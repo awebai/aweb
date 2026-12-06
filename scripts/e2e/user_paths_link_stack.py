@@ -127,7 +127,7 @@ SCRIPTS = [
 ATTENDED = os.environ.get("LINK_ATTENDED")
 # What the attended verdict cannot judge: kept by its owner and referenced.
 ATTENDED_EXTERNAL = [
-    "the issuing browser's confirmation: the link (Dashboard's own receipt)"
+    "the issuing browser's confirmation of the link: aweb-cloud main 6a7bdda's own tests"
 ]
 # What the run keeps from the client container: public ids, exits, the
 # attendee's reported prompt counts and the readback's judged rows.
@@ -1121,6 +1121,16 @@ def link_sheet(address, record):
         "Attended link run: Juan's steps at the client container's terminal and",
         "in the issuing browser. Only you answer the prompts, unlock the human",
         "key and confirm; nothing else answers for you.",
+        "",
+        "Before any step: these hold for the whole run. If one does not, stop",
+        "and tell the run owner.",
+        "- Mail in this run is local only: no message reaches a real inbox. The",
+        "  sign-in code is read only in the attached terminal, with:",
+        f"  python3 /work/user_paths_link_code.py {address}",
+        f"- Sign in only with this run's fixture address: {address}",
+        "  Never start a sign-in for any other address.",
+        "- Do not touch the browser until the link step asks for the link code",
+        "  (step 3 below).",
         "",
         "1. Open a terminal on this host and attach to the client container:",
         f"   {attended.attach_command()}",

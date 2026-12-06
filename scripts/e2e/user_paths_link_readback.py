@@ -102,7 +102,9 @@ ROWS = [
     ("the link grants no membership", unchanged),
 ]
 # What this readback cannot judge: kept by its owner and referenced.
-EXTERNAL = ["the issuing browser observed the link: Dashboard's own receipt"]
+EXTERNAL = [
+    "the issuing browser observed the link: aweb-cloud main 6a7bdda's own tests"
+]
 
 
 def rows(keeps, staged, readback, origin):

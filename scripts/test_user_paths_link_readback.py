@@ -198,6 +198,9 @@ class Rows(unittest.TestCase):
         names = " ".join(name for name, _ in self.readback.ROWS)
         self.assertNotIn("browser", names)
         self.assertIn("browser", self.readback.EXTERNAL[0])
+        # The browser side is attributed to the product's own tests.
+        self.assertNotIn("Dashboard", self.readback.EXTERNAL[0])
+        self.assertIn("aweb-cloud main 6a7bdda", self.readback.EXTERNAL[0])
 
 
 if __name__ == "__main__":

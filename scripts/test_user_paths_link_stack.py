@@ -1224,8 +1224,21 @@ class Attended(Stage):
         )
         return self.stage.link_sheet("person-ab12@example.test", record)
 
-    def test_the_sheet_gives_the_attendee_every_command_in_order(self):
+    def test_the_sheet_states_its_hard_preconditions_before_any_step(self):
         text = self.sheet()
+        first_step = text.index("1. Open a terminal")
+        for precondition in (
+            "Mail in this run is local only",
+            "python3 /work/user_paths_link_code.py person-ab12@example.test",
+            "Sign in only with this run's fixture address: person-ab12@example.test",
+            "Do not touch the browser until the link step asks for the link code",
+        ):
+            with self.subTest(precondition):
+                self.assertLess(text.index(precondition), first_step)
+
+    def test_the_sheet_gives_the_attendee_every_command_in_order(self):
+        sheet = self.sheet()
+        text = sheet[sheet.index("1. Open a terminal") :]
         expected = [
             self.stage.attended.attach_command(),
             "python3 /work/user_paths_attended_keyring.py",
@@ -1246,7 +1259,7 @@ class Attended(Stage):
         self.assertNotIn("trusting only", text)
         self.assertIn("certificate-error exception for this run's leaf only", text)
         self.assertEqual(
-            (self.stage.stack.EVIDENCE / "link/sheet.txt").read_text(), text
+            (self.stage.stack.EVIDENCE / "link/sheet.txt").read_text(), sheet
         )
 
     def test_only_the_person_answers_and_confirms(self):
@@ -1281,6 +1294,8 @@ class Attended(Stage):
         self.assertEqual(verdict["status"], "PASSED")
         self.assertEqual(verdict["credited"], ["a", "b"])
         self.assertEqual(verdict["external"], self.stage.ATTENDED_EXTERNAL)
+        self.assertNotIn("Dashboard", " ".join(self.stage.ATTENDED_EXTERNAL))
+        self.assertIn("aweb-cloud main 6a7bdda", " ".join(self.stage.ATTENDED_EXTERNAL))
         written = json.loads(
             (self.stage.stack.EVIDENCE / "link/attended.json").read_text()
         )
