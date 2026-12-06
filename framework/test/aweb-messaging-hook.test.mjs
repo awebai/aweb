@@ -34,6 +34,8 @@ if (op === "receive" || op === "import") console.log(JSON.stringify({ ...stamp, 
 if (op === "approve") process.stdout.write("{\\"response\\":1}\\n");
 if (op === "admit") console.log(JSON.stringify({ surface: f.surface, mode: "effect", operation: "admit", ...stamp, status: "admitted", admission: { team_id: f.binding.team.id, registry_url: f.binding.team.registry_url, member_did_key: f.seat.did_key, certificate_id: "c-1", certificate_sha256: "c".repeat(64) }, registration: "current" }));
 if (op === "fetch") console.log(JSON.stringify({ status: "installed", team_id: f.binding.team.id, alias: "dev-1", certificate_id: f.call.arguments.certificate_id, cert_path: "/seat/crew.pem", ...stamp }));
+if (op === "connect") console.log(JSON.stringify({ status: "connected", team_id: f.call.arguments.team_id, alias: "dev-1", aweb_url: f.call.arguments.api_base, workspace_id: "ws-1", ...stamp }));
+if (op === "wake") console.log(JSON.stringify({ status: "registered", home: f.binding.instance_home, identity_home: f.binding.seat_home, team_id: f.binding.team.id, delivery: f.binding.team.delivery.mode, runtime_delivery: f.binding.team.delivery.runtime_owner, ...stamp }));
 `;
 
 function world(t) {
@@ -82,23 +84,17 @@ function runSpawnHook(env) {
   });
 }
 
-test("the spawn hook publishes each frame on fd 3 after the ack of the last on fd 4, runs every guarded effect and its check, and fails the spawn at connect", async (t) => {
+test("the spawn hook publishes each frame on fd 3 after the ack of the last on fd 4, runs every guarded effect and its check, and completes the start", async (t) => {
   const w = world(t);
   const r = await runSpawnHook(w.env);
-  assert.notEqual(r.code, 0);
-  assert.match(r.err, /seat_effect_guard_unavailable/);
-  // The kernel shows an operator a failed hook's own diagnosis from its last stdout line's warning,
-  // whole; without it the operator gets the hook's command line and a cut stderr.
-  const last = JSON.parse(r.out.trim().split("\n").pop());
-  assert.deepEqual(Object.keys(last), ["warning"]);
-  assert.match(last.warning, /^aweb\.messaging: seat_effect_guard_unavailable: the seat stops before connect/);
-  assert.deepEqual(r.frames.map((f) => f.seq), Array.from({ length: 17 }, (_, i) => i + 1));
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, "", "a completed start answers nothing beyond its receipt");
+  assert.deepEqual(r.frames.map((f) => f.seq), Array.from({ length: 21 }, (_, i) => i + 1));
   assert.equal(r.frames[0].receipt.binding.issuer.did_key, "did:key:z6MkM");
   const steps = r.frames.at(-1).receipt.steps;
-  for (const step of ["create", "invite", "request", "receive", "approve", "import", "admit", "certificate"]) assert.equal(steps[step].state, "done", step);
-  for (const step of ["connect", "wake"]) assert.equal(steps[step].state, "unstarted", step);
+  for (const step of ["create", "invite", "request", "receive", "approve", "import", "admit", "certificate", "connect", "wake"]) assert.equal(steps[step].state, "done", step);
   const calls = readFileSync(w.env.CLIENT_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual(calls.map((a) => a.slice(a.indexOf("id"), a.indexOf("id") + 3).join(" ")), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id seat-binding preflight", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id seat-binding preflight", "id team add-member", "id seat-binding preflight", "id team fetch-cert"]);
+  assert.deepEqual(calls.map((a) => { const at = a.findIndex((x) => ["id", "workspace", "wake"].includes(x)); return a.slice(at, at + 3).join(" "); }), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id seat-binding preflight", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id seat-binding preflight", "id team add-member", "id seat-binding preflight", "id team fetch-cert", "workspace connect --team", "wake register --registration-json"]);
 });
 
 test("the retire hook answers its outcome as the last JSON line", (t) => {
@@ -114,5 +110,5 @@ test("the readiness check answers one document for one request", (t) => {
   const r = spawnSync(process.execPath, [BIN, "binding-check"], { env: w.env, input: JSON.stringify(req), encoding: "utf8" });
   assert.equal(r.status, 0);
   const answer = JSON.parse(r.stdout);
-  assert.equal(answer.result.problems[0].code, "seat_effect_guard_unavailable");
+  assert.deepEqual(answer.result, { status: "ready", problems: [], warnings: [] });
 });

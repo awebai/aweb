@@ -3,10 +3,12 @@
 // issuance; invite, request, receive, approve and import; the check before admission. Each effect
 // is published intended with its attempt and intent before it runs, and done only on its own
 // answer. Then admit, the team key's guarded admission of the seat; the check before activation;
-// and the certificate step, the seat's guarded fetch of its admitted certificate. The start then
-// refuses before connect, the first effect the native client offers no guard for (seat-binding r4
-// §4-§5; coordinator 436325e1; Egress cac53e98, a575c25e, 00adebcd). A start that ran an effect
-// leaves the seat partial: its steps stay in the receipt, and retire keeps the home.
+// the certificate step, the seat's guarded fetch of its admitted certificate; connect, the seat's
+// guarded connect to the bound service; and wake, the guarded registration of the seat with the
+// standing wake broker for the bound delivery. Then the start is complete (seat-binding r4 §4-§5;
+// coordinator 436325e1, d72207a9, cdab20dc; Egress cac53e98, a575c25e, 00adebcd, 2b8c7d42). A start
+// that stops after an effect leaves the seat partial: its steps stay in the receipt, and retire
+// keeps the home.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -20,7 +22,7 @@ const MACHINE_KEY = "did:key:z6MkMachine";
 const SEAT_KEY = "did:key:z6MkSeat";
 const REQUEST_BYTES = '{"request":"signed by the seat"}\n';
 const RESPONSE_BODY = '{"certificate":"signed by the machine","request_id":"req-1"}';
-const EFFECT_STEPS = ["create", "invite", "request", "receive", "approve", "import", "admit", "certificate"];
+const EFFECT_STEPS = ["create", "invite", "request", "receive", "approve", "import", "admit", "certificate", "connect", "wake"];
 // A step's effect operation, where it is not the step's own name.
 const OPERATION = { certificate: "fetch" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -71,6 +73,8 @@ function world(t) {
   };
   answers.before_activation = (f) => ({ status: 0, json: { surface: f.surface, mode: "check", stage: "before_activation", binding_id: f.binding.binding_id, machine: {}, team: {}, seat: f.seat, admission: { certificate_id: f.admission.certificate_id, certificate_sha256: f.admission.certificate_sha256, verified: true } } });
   answers.fetch = (f, bytes) => stamped(f, bytes, { team_id: f.binding.team.id, alias: "dev-1", certificate_id: f.call.arguments.certificate_id, cert_path: "/seat/team-certs/crew.pem" }, "installed");
+  answers.connect = (f, bytes) => stamped(f, bytes, { team_id: f.call.arguments.team_id, alias: "dev-1", aweb_url: f.call.arguments.api_base, workspace_id: "ws-1" }, "connected");
+  answers.wake = (f, bytes) => stamped(f, bytes, { home: f.binding.instance_home, identity_home: f.binding.seat_home, team_id: f.binding.team.id, delivery: "session", runtime_delivery: "external-session" }, "registered");
   const printed = (json) => ({ status: 0, json, stdout: `${JSON.stringify(json)}\n` });
   const stamped = (f, bytes, fields, status = "done") => ({ status: 0, json: { ...fields, binding_id: f.binding.binding_id, attempt_key: f.call.attempt_key, intent_sha256: sha(bytes), status } });
   const timeouts = [];
@@ -91,17 +95,15 @@ function world(t) {
   return { root, home, settings, env, calls, timeouts, frames, answers, printed, run, publish, client };
 }
 
-const subcommand = (argv) => argv.slice(argv.indexOf("id"), argv.indexOf("id") + 3).join(" ");
-const ORDER = ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id seat-binding preflight", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id seat-binding preflight", "id team add-member", "id seat-binding preflight", "id team fetch-cert"];
+const subcommand = (argv) => { const at = argv.findIndex((a) => ["id", "workspace", "wake"].includes(a)); return argv.slice(at, at + 3).join(" "); };
+const ORDER = ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id seat-binding preflight", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id seat-binding preflight", "id team add-member", "id seat-binding preflight", "id team fetch-cert", "workspace connect --team", "wake register --registration-json"];
+// A start that ran every step: the answer has nothing to report.
+const completed = (answer, what = "the start completes") => assert.deepEqual(answer, { ok: true }, what);
 
-test("the reads pass, frame 1 binds the seat, each guarded effect runs in order for its published attempt after its check, and the spawn refuses before connect", (t) => {
+test("the reads pass, frame 1 binds the seat, each guarded effect runs in order for its published attempt after its check, and the start completes", (t) => {
   const w = world(t);
   const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
-  assert.equal(answer.ok, false);
-  assert.equal(answer.code, "seat_effect_guard_unavailable");
-  assert.match(answer.message, /^the seat stops before connect: this version of the aweb client has no guarded connect/);
-  assert.match(answer.message, /installed its team certificate/);
-  assert.match(answer.message, /partial/);
+  completed(answer);
 
   assert.deepEqual(w.calls.map(subcommand), ORDER);
   for (const argv of w.calls) assert.equal(argv[0], w.client.path, "every call runs the pinned client");
@@ -239,8 +241,28 @@ test("the reads pass, frame 1 binds the seat, each guarded effect runs in order 
   assert.deepEqual(w.calls[13], [w.client.path, "--identity-home", binding.seat_home, "id", "team", "fetch-cert", "--team", "crew", "--namespace", "acme.com", "--cert-id", "cert-1", "--expected-binding-file", effects.certificate.path, "--json"]);
   assert.equal(JSON.parse(results.certificate.bytes).status, "installed");
 
+  // connect: the seat, in its own home, connects to the bound team at the bound service, continuing
+  // the same Admission.
+  assert.deepEqual(effects.connect.json.call.arguments, { team_id: "crew:acme.com", api_base: "https://app.acme.com/api" });
+  assert.deepEqual(effects.connect.json.prior, Admission);
+  assert.equal(effects.connect.json.membership, null);
+  assert.deepEqual(w.calls[14], [w.client.path, "--identity-home", binding.seat_home, "workspace", "connect", "--team", "crew:acme.com", "--service", "https://app.acme.com/api", "--expected-binding-file", effects.connect.path, "--json"]);
+  assert.equal(JSON.parse(results.connect.bytes).status, "connected");
+
+  // wake: the registration file names the instance home, the seat as the primary and receiving
+  // identity, and the bound delivery; the guarded register registers it, continuing the Admission.
+  const W = join(dir, "10-registration.json");
+  const registration = readFileSync(W);
+  assert.deepEqual(JSON.parse(registration), { home: w.home, identity_home: binding.seat_home, delivery: "session", runtime_delivery: "external-session", primary_identity_home: binding.seat_home });
+  assert.equal(lstatSync(W).mode & 0o777, 0o600);
+  assert.deepEqual(effects.wake.json.call.arguments, { registration_file: { path: W, sha256: sha(registration) } });
+  assert.deepEqual(effects.wake.json.prior, Admission);
+  assert.equal(effects.wake.json.membership, null);
+  assert.deepEqual(w.calls[15], [w.client.path, "wake", "register", "--registration-json", W, "--expected-binding-file", effects.wake.path, "--json"]);
+  assert.equal(JSON.parse(results.wake.bytes).status, "registered");
+
   // Limits: each effect its own, each read the usual.
-  w.timeouts.forEach((limit, i) => assert.equal(limit, [3, 5, 6, 7, 8, 9, 11, 13].includes(i) ? EFFECT_TIMEOUT_MS : NATIVE_TIMEOUT_MS, ORDER[i]));
+  w.timeouts.forEach((limit, i) => assert.equal(limit, [3, 5, 6, 7, 8, 9, 11, 13, 14, 15].includes(i) ? EFFECT_TIMEOUT_MS : NATIVE_TIMEOUT_MS, ORDER[i]));
   assert.ok(EFFECT_TIMEOUT_MS > 60_000, "past the create's own 60-second check deadline");
 
   // Frames: the binding, then each effect intended and then done, in order, nothing else moving.
@@ -313,7 +335,7 @@ test("a resumed or already-made create of this attempt is done", (t) => {
     const real = w.answers.create;
     w.answers.create = (f, bytes) => { const a = real(f, bytes); return { ...a, json: { ...a.json, status } }; };
     const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
-    assert.equal(answer.code, "seat_effect_guard_unavailable", status);
+    completed(answer, status);
     assert.equal(w.frames[2].steps.create.state, "done", status);
   }
 });
@@ -329,7 +351,7 @@ test("a refused before_issue stops with create done and nothing issued", (t) => 
   assert.equal(w.frames[2].steps.invite.state, "unstarted");
 });
 
-test("a refused or unknown issuance effect keeps its step intended, the steps before it done, and runs nothing after it", (t) => {
+test("a refused or unknown effect after create keeps its step intended, the steps before it done, and runs nothing after it", (t) => {
   const endings = { refused: { status: 2, json: { error: { code: "seat_binding_mismatch", message: "another attempt holds it" } } }, unknown: { status: -1, json: null, stdout: "" } };
   for (const [i, step] of EFFECT_STEPS.entries()) {
     if (step === "create") continue;
@@ -343,7 +365,7 @@ test("a refused or unknown issuance effect keeps its step intended, the steps be
       const last = w.frames.at(-1);
       assert.equal(last.steps[step].state, "intended", what);
       for (const before of EFFECT_STEPS.slice(0, i)) assert.equal(last.steps[before].state, "done", `${what}: ${before}`);
-      assert.equal(w.calls.at(-1)[w.calls.at(-1).indexOf("id") + 2], { invite: "invite", request: "request", receive: "receive", approve: "approve", import: "import", admit: "add-member", certificate: "fetch-cert" }[step], `${what}: nothing runs after it`);
+      assert.equal(subcommand(w.calls.at(-1)), { invite: "id child invite", request: "id parent request", receive: "id child receive", approve: "id child approve", import: "id parent import", admit: "id team add-member", certificate: "id team fetch-cert", connect: "workspace connect --team", wake: "wake register --registration-json" }[step], `${what}: nothing runs after it`);
       assert.ok(!existsSync(join(w.home, ".aweb-seat-binding-v1", `${String(i + 1).padStart(2, "0")}-result.json`)), `${what}: no result`);
     }
   }
@@ -376,7 +398,7 @@ test("a replayed issuance answer of this attempt is done", (t) => {
     w.answers[step] = (f, bytes) => { const a = real(f, bytes); return { ...a, json: { ...a.json, status: "replayed" } }; };
   }
   const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
-  assert.equal(answer.code, "seat_effect_guard_unavailable");
+  completed(answer);
   for (const step of EFFECT_STEPS) assert.equal(w.frames.at(-1).steps[step].state, "done", step);
 });
 
@@ -417,7 +439,7 @@ test("an admission of this attempt that is admitted, recovered or already admitt
     const real = w.answers.admit;
     w.answers.admit = (f, bytes) => w.printed({ ...real(f, bytes).json, status });
     const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
-    assert.equal(answer.code, "seat_effect_guard_unavailable", status);
+    completed(answer, status);
     assert.equal(w.frames.at(-1).steps.admit.state, "done", status);
   }
 });
@@ -500,8 +522,83 @@ test("a fetch of this attempt that is already installed is done", (t) => {
   const real = w.answers.fetch;
   w.answers.fetch = (f, bytes) => { const a = real(f, bytes); return { ...a, json: { ...a.json, status: "already_installed" } }; };
   const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
-  assert.equal(answer.code, "seat_effect_guard_unavailable");
+  completed(answer);
   assert.equal(w.frames.at(-1).steps.certificate.state, "done");
+});
+
+test("a connect answer for another attempt, intent, binding, team or service, or not connected, is not taken as done", (t) => {
+  const changes = {
+    attempt_key: (j) => ({ ...j, attempt_key: "00000000-0000-4000-8000-000000000000" }),
+    intent_sha256: (j) => ({ ...j, intent_sha256: "0".repeat(64) }),
+    binding_id: (j) => ({ ...j, binding_id: "00000000-0000-4000-8000-000000000000" }),
+    team_id: (j) => ({ ...j, team_id: "other:acme.com" }),
+    aweb_url: (j) => ({ ...j, aweb_url: "https://other.acme.com/api" }),
+    status: (j) => ({ ...j, status: "done" }),
+  };
+  for (const [what, change] of Object.entries(changes)) {
+    const w = world(t);
+    const real = w.answers.connect;
+    w.answers.connect = (f, bytes) => { const a = real(f, bytes); return { ...a, json: change(a.json) }; };
+    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
+    assert.equal(answer.code, "seat_native_unreadable", what);
+    assert.match(answer.message, /connect stays intended/, what);
+    assert.equal(w.frames.at(-1).steps.connect.state, "intended", what);
+    assert.ok(!w.calls.some((a) => a.includes("wake")), `${what}: wake is not run`);
+  }
+});
+
+test("a refused connect keeps its step intended, and wake is not run", (t) => {
+  const w = world(t);
+  w.answers.connect = () => ({ status: 2, json: { error: { code: "seat_binding_mismatch", message: "the seat is selected for another team" } } });
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
+  assert.equal(answer.code, "seat_binding_mismatch");
+  assert.match(answer.message, /connect stays intended/);
+  assert.equal(w.frames.at(-1).steps.connect.state, "intended");
+  assert.equal(w.frames.at(-1).steps.certificate.state, "done");
+  assert.ok(!w.calls.some((a) => a.includes("wake")), "wake is not run");
+});
+
+test("a wake registration of this attempt that is already registered is done", (t) => {
+  const w = world(t);
+  const real = w.answers.wake;
+  w.answers.wake = (f, bytes) => { const a = real(f, bytes); return { ...a, json: { ...a.json, status: "already_registered" } }; };
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
+  completed(answer);
+  assert.equal(w.frames.at(-1).steps.wake.state, "done");
+});
+
+test("a wake answer for another attempt, intent, binding, home, seat, team or delivery, or not registered, is not taken as done", (t) => {
+  const changes = {
+    attempt_key: (j) => ({ ...j, attempt_key: "00000000-0000-4000-8000-000000000000" }),
+    intent_sha256: (j) => ({ ...j, intent_sha256: "0".repeat(64) }),
+    binding_id: (j) => ({ ...j, binding_id: "00000000-0000-4000-8000-000000000000" }),
+    home: (j) => ({ ...j, home: "/elsewhere" }),
+    identity_home: (j) => ({ ...j, identity_home: "/elsewhere/.aw" }),
+    team_id: (j) => ({ ...j, team_id: "other:acme.com" }),
+    delivery: (j) => ({ ...j, delivery: "native" }),
+    runtime_delivery: (j) => ({ ...j, runtime_delivery: "channel" }),
+    status: (j) => ({ ...j, status: "done" }),
+  };
+  for (const [what, change] of Object.entries(changes)) {
+    const w = world(t);
+    const real = w.answers.wake;
+    w.answers.wake = (f, bytes) => { const a = real(f, bytes); return { ...a, json: change(a.json) }; };
+    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
+    assert.equal(answer.code, "seat_native_unreadable", what);
+    assert.match(answer.message, /wake stays intended/, what);
+    assert.equal(w.frames.at(-1).steps.wake.state, "intended", what);
+    assert.equal(w.frames.at(-1).steps.connect.state, "done", what);
+  }
+});
+
+test("a refused wake registration keeps its step intended, with the seat connected", (t) => {
+  const w = world(t);
+  w.answers.wake = () => ({ status: 2, json: { error: { code: "seat_binding_mismatch", message: "instance home is registered otherwise" } } });
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
+  assert.equal(answer.code, "seat_binding_mismatch");
+  assert.match(answer.message, /registered otherwise; wake stays intended/);
+  assert.equal(w.frames.at(-1).steps.wake.state, "intended");
+  assert.equal(w.frames.at(-1).steps.connect.state, "done");
 });
 
 test("a fetch answer for another attempt, intent, binding, team, certificate or name, or with another status or no path, is not taken as done", (t) => {
@@ -592,7 +689,7 @@ test("a run with exactly its limit and the time after it left starts", (t) => {
   // create with exactly an effect's limit left runs, and so does everything after it. The check
   // before admission with exactly its own limit left runs; admit after it then has too little.
   for (const [after, left, code, calls] of [
-    [3, EFFECT_TIMEOUT_MS + AFTER_RUN_MS, "seat_effect_guard_unavailable", ORDER.length],
+    [3, EFFECT_TIMEOUT_MS + AFTER_RUN_MS, undefined, ORDER.length],
     [10, NATIVE_TIMEOUT_MS + AFTER_RUN_MS, "seat_start_out_of_time", ORDER.indexOf("id team add-member")],
   ]) {
     const w = world(t);
@@ -613,7 +710,7 @@ test("the default clock is monotonic", (t) => {
   Date.now = () => realNow() + (++calls > 1 ? 3_600_000 : 0);
   t.after(() => { Date.now = realNow; });
   const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
-  assert.equal(answer.code, "seat_effect_guard_unavailable");
+  completed(answer);
 });
 
 test("the hook's time is the kernel's limit for a spawn hook that publishes its receipt", () => {

@@ -77,13 +77,22 @@ order:
      receipt. It carries no membership;
    - the certificate step, `id team fetch-cert` (operation `fetch`), from the
      seat home, of the Admission's certificate, which it continues as its
-     prior.
-7. It stops before connect, with `seat_effect_guard_unavailable`.
+     prior;
+   - connect, `workspace connect --team <team id> --service <api_base>`,
+     from the seat home, to the bound team at the bound service. It
+     continues the same Admission;
+   - wake, `wake register --registration-json W`, of the registration file
+     `<home>/.aweb-seat-binding-v1/10-registration.json`. W names the
+     instance home, the seat home as the primary and receiving identity, and
+     the bound delivery (`session`, by `external-session`). It continues the
+     same Admission.
+7. The start is complete, and the spawn goes on.
 
 Each effect's input is its step's intent file, `NN-intent.json`, under the
 artifact directory. That file is the effect with a new attempt key: the
-binding, the seat's key, the operation's arguments, the request it continues
-and, for create, invite, approve and admit, the membership reference. Its exact bytes
+binding, the seat's key, the operation's arguments, the request or
+Admission it continues and, for create, invite, approve and admit, the
+membership reference. Its exact bytes
 are the attempt's intent. Before an effect runs, its step is published
 `intended` with that attempt and intent. Once the effect answers done for
 exactly this attempt, binding and intent, the answer is kept as
@@ -94,18 +103,16 @@ admit, done is `admitted`, `recovered` or `already_admitted` with the
 registration `current`, of this seat to this team at this registry. Its
 exact output is kept as the owner's receipt. For the certificate step,
 done is `installed` or `already_installed`, of the Admission's certificate,
-for the bound team under the instance's name.
+for the bound team under the instance's name. For connect, done is
+`connected`, to the bound team at the bound service. For wake, done is
+`registered` or `already_registered`, of the instance home with the seat in
+the bound team and the bound delivery; the guarded register never replaces
+another registration of the home.
 
-This version of the aweb client has no guarded connect: nothing binds the
-expected seat home, intent and attempt there. So the start goes no further,
-and no setting changes that. The seat's certificate has been issued and
-installed, the seat has been admitted to the team and has installed its
-team certificate, but it is not connected, so the seat is partial. The spawn
+A start that stops after an effect leaves the seat partial. The spawn
 fails, and its rollback asks retire, which reconciles no started step
 (`seat_steps_unreconciled`). The kernel keeps the instance home,
-quarantined, with the seat in it, until `oats retire` finishes it. The same
-stop holds in every environment. When the client offers a guarded
-connect, the start continues by the same rule.
+quarantined, with the seat in it, until `oats retire` finishes it.
 
 Once an effect is published `intended`, only its done answer moves the
 step. A native refusal, a run ended by its limit, or an answer for another
@@ -136,7 +143,7 @@ codes are:
   `seat_soul_unresolved`;
 - `seat_binding_changed`, `seat_receipt_too_large`,
   `seat_artifacts_unsafe`, `seat_native_unreadable`;
-- `seat_start_out_of_time`, `seat_effect_guard_unavailable`.
+- `seat_start_out_of_time`.
 
 ## Retire
 
@@ -144,7 +151,8 @@ Retire reconciles only within the receipt it is handed, and it revokes
 nothing.
 - With no step started and no seat home, there is `nothing-to-delete`.
 - A started step is an incomplete cleanup that keeps the home:
-  `seat_steps_unreconciled`.
+  `seat_steps_unreconciled`. That includes a completed start: retire does
+  not disconnect the seat or remove its wake registration.
 - So is a seat home the receipt does not account for
   (`seat_home_unaccounted`), a home moved since its binding
   (`binding_instance_home_mismatch`), a receipt whose binding names no seat
@@ -157,14 +165,9 @@ nothing.
 
 The check answers from local state only. A missing or wrong host setting, a
 changed client or an unmapped team is its own problem, with the status
-`needs-configuration`. A complete configuration still reports
-`seat_effect_guard_unavailable` with the status `unavailable`, because no
-setting fixes it. So an operator learns of the stop before spawning, and
-that a spawn leaves a partial seat.
+`needs-configuration`. A complete configuration is `ready`.
 
-Nothing selects `aweb.messaging` by default, and no seat finishes its start
-with this version: the capability is for testing the seat's start until the
-client offers a guarded connect.
+Nothing selects `aweb.messaging` by default.
 
 ## Hooks and the interpreter
 

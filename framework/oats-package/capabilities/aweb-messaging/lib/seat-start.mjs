@@ -4,10 +4,10 @@
 // §4's order, after its own check: create; the check before issuance; invite, request, receive,
 // approve and import (docs/design/aweb-cli.md, the guarded rows); the check before admission;
 // admit; the check before activation; the certificate step, the seat's fetch of its admitted
-// certificate. Each effect is published intended with its attempt and intent before it runs, and
-// done with its answer after. The start stops before connect, the first effect the client offers
-// no guard for (r4 §4: an effect must itself bind the expected home, intent and attempt). The same
-// stop applies in every environment.
+// certificate; connect, the seat's connect to the bound service; and wake, the seat's
+// registration with the standing wake broker for the bound delivery. Each effect is published
+// intended with its attempt and intent before it runs, and done with its answer after; a start
+// that runs them all is complete.
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { performance } from "node:perf_hooks";
@@ -32,12 +32,12 @@ export const INVITE_EXPIRES_SECONDS = 3600;
 export const HOOK_BUDGET_MS = 120_000;
 /** The time a run leaves after its limit for the receipt frame that follows it and the hook's exit. */
 export const AFTER_RUN_MS = 5_000;
-/** The first effect this client offers no guard for. */
-export const FIRST_UNGUARDED = "connect";
 const CREATED = new Set(["created", "resumed", "already_exists"]);
 const ISSUED = new Set(["done", "replayed"]);
 const ADMITTED = new Set(["admitted", "recovered", "already_admitted"]);
 const INSTALLED = new Set(["installed", "already_installed"]);
+const CONNECTED = new Set(["connected"]);
+const REGISTERED = new Set(["registered", "already_registered"]);
 
 const refuse = (code, message) => ({ ok: false, code, message });
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -60,12 +60,6 @@ function nativeAnswer(what, answer) {
   if (error?.code) return refuse(error.code, `${what}: ${error.message ?? error.code}`);
   return refuse("seat_native_unreadable", `${what} exited ${answer.status} without an answer`);
 }
-
-/** The stop before an effect whose native guard does not exist; `context` says where the seat is. */
-export const GUARD_UNAVAILABLE = (step, context) => refuse(
-  "seat_effect_guard_unavailable",
-  `the seat stops before ${step}: this version of the aweb client has no guarded ${step}, one that binds the expected seat home, intent and attempt. ${context} No setting changes this; a client version with a guarded ${step} does.`,
-);
 
 /** The checks that need no command and no service: the host settings, the team, and the bytes of
  *  the client, the enrollment result and the membership artifact they pin. */
@@ -148,6 +142,16 @@ function installedCertificate(binding, admission, alias) {
     const expected = { team_id: binding.team.id, certificate_id: admission.certificate_id, alias };
     for (const [k, v] of Object.entries(expected)) if (done.json[k] !== v) return { why: `with ${k} ${JSON.stringify(done.json[k])}, not ${JSON.stringify(v)}` };
     if (typeof done.json.cert_path !== "string" || done.json.cert_path === "") return { why: "with no installed certificate path" };
+    return done;
+  };
+}
+
+/** An answer of this attempt, done, whose named fields are the expected values. */
+function doneWith(statuses, expected) {
+  return (answer, attempt) => {
+    const done = issuedAnswer(answer, attempt, statuses);
+    if (done.kept === undefined) return done;
+    for (const [k, v] of Object.entries(expected)) if (done.json[k] !== v) return { why: `with ${k} ${JSON.stringify(done.json[k])}, not ${JSON.stringify(v)}` };
     return done;
   };
 }
@@ -350,9 +354,31 @@ export function startSeat({ env, run, publish, now = () => performance.now() }) 
       argv: (f) => ["--identity-home", seatHome, "id", "team", "fetch-cert", "--team", fetchArgs.team, "--namespace", fetchArgs.namespace, "--cert-id", certificate_id, "--expected-binding-file", f, "--json"],
     });
     if (!installed.ok) return installed;
+
+    // connect, in the seat's home: the guarded connect to the bound team at its service
+    // (docs/design/aweb-cli.md, the guarded connect row), continuing the same Admission.
+    const connectArgs = { team_id: binding.team.id, api_base: binding.team.api_base };
+    const connected = effect("connect", {
+      seat, args: connectArgs, prior: admission, read: doneWith(CONNECTED, { team_id: binding.team.id, aweb_url: binding.team.api_base }),
+      argv: (f) => ["--identity-home", seatHome, "workspace", "connect", "--team", connectArgs.team_id, "--service", connectArgs.api_base, "--expected-binding-file", f, "--json"],
+    });
+    if (!connected.ok) return connected;
+
+    // wake: W names the instance home, the seat as its primary and receiving identity, and the
+    // bound delivery; the guarded register registers it with the standing wake broker
+    // (docs/design/aweb-cli.md, the guarded wake row), continuing the same Admission.
+    const { delivery } = binding.team;
+    const registration = JSON.stringify({ home: binding.instance_home, identity_home: seatHome, delivery: delivery.mode, runtime_delivery: delivery.runtime_owner, primary_identity_home: delivery.primary_identity_home }, null, 2) + "\n";
+    const W = writeDurable(refs.dir, "10-registration.json", registration);
+    const registered = effect("wake", {
+      seat, args: { registration_file: { path: W, sha256: sha256(registration) } }, prior: admission,
+      read: doneWith(REGISTERED, { home: binding.instance_home, identity_home: seatHome, team_id: binding.team.id, delivery: delivery.mode, runtime_delivery: delivery.runtime_owner }),
+      argv: (f) => ["wake", "register", "--registration-json", W, "--expected-binding-file", f, "--json"],
+    });
+    if (!registered.ok) return registered;
   } catch (e) {
     if (e instanceof UnsafeArtifacts) return refuse("seat_artifacts_unsafe", e.message);
     throw e;
   }
-  return GUARD_UNAVAILABLE(FIRST_UNGUARDED, "The seat was issued its certificate by the machine, admitted to the team and installed its team certificate; it is not connected. The seat is partial: retire keeps its home until it is reconciled.");
+  return { ok: true };
 }

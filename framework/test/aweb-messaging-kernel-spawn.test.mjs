@@ -1,8 +1,7 @@
 // aweb.messaging through the kernel's own spawn: the shipped capability directory, host settings in
 // oats-local.yaml, the soul's default team mapped, and a stand-in client that answers the reads, the
-// checks and every guarded effect. The spawn runs create, issuance, admission and activation with
-// their checks, and refuses before connect; the kernel's rollback asks retire, which reconciles no started step, so
-// the home is retained, quarantined, with the seat's partial start in it for `oats retire`.
+// checks and every guarded effect. The spawn runs create, issuance, admission, activation, connect and
+// the wake registration with their checks, and succeeds: the home holds the seat's whole start.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -35,6 +34,8 @@ if (op === "receive" || op === "import") console.log(JSON.stringify({ ...stamp, 
 if (op === "approve") process.stdout.write("{\\"response\\":1}\\n");
 if (op === "admit") console.log(JSON.stringify({ surface: f.surface, mode: "effect", operation: "admit", ...stamp, status: "admitted", admission: { team_id: f.binding.team.id, registry_url: f.binding.team.registry_url, member_did_key: f.seat.did_key, certificate_id: "c-1", certificate_sha256: "c".repeat(64) }, registration: "current" }));
 if (op === "fetch") console.log(JSON.stringify({ status: "installed", team_id: f.binding.team.id, alias: "dev-seat", certificate_id: f.call.arguments.certificate_id, cert_path: "/seat/crew.pem", ...stamp }));
+if (op === "connect") console.log(JSON.stringify({ status: "connected", team_id: f.call.arguments.team_id, alias: "dev-seat", aweb_url: f.call.arguments.api_base, workspace_id: "ws-1", ...stamp }));
+if (op === "wake") console.log(JSON.stringify({ status: "registered", home: f.binding.instance_home, identity_home: f.binding.seat_home, team_id: f.binding.team.id, delivery: f.binding.team.delivery.mode, runtime_delivery: f.binding.team.delivery.runtime_owner, ...stamp }));
 `;
 
 function deployment(t) {
@@ -68,36 +69,30 @@ function hostSettings(t, out) {
   };
 }
 
-test("the kernel's spawn of a soul with aweb.messaging runs create, issuance, admission and activation with their checks, is refused before connect, and its rollback retains the home with the partial seat", (t) => {
+test("the kernel's spawn of a soul with aweb.messaging runs create, issuance, admission, activation, connect and the wake registration with their checks, and succeeds", (t) => {
   const { fx, log } = deployment(t);
   const r = fx.cli(["spawn", "dev", "--name", "dev-seat", "--no-launch", "--json"], { env: { AWEB_STANDIN_LOG: log } });
-  assert.equal(r.status, 1, r.stdout + r.stderr);
-  const { error } = r.json();
-  assert.equal(error.code, "E_REQUIRED_HOOK_FAILED");
-  assert.match(error.message, /aweb\.messaging spawn hook \(declared required\)/);
-  // The operator reads the hook's whole refusal, whatever the length of the home's path.
-  assert.match(error.message, /aweb\.messaging: seat_effect_guard_unavailable: the seat stops before connect: .* The seat is partial: .* No setting changes this; a client version with a guarded connect does\./);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
   const home = join(fx.root, "dev", "instances", "dev-seat");
-  assert.match(error.message, /rollback INCOMPLETE/);
-  assert.ok(error.message.includes(`RETAINED at ${home}`), error.message);
-  assert.match(error.message, /retire hook aweb\.messaging: reported incomplete cleanup \(seat_steps_unreconciled\)/);
+  assert.ok(!existsSync(join(home, ".oats-rollback-incomplete.json")), "nothing is rolled back");
 
-  // The reads, create on the seat home and the check before issuance ran through the pinned client.
+  // Every read, check and effect ran through the pinned client, in order; create, connect and the
+  // wake registration name the seat home.
   const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual(calls.map((a) => a.slice(a.indexOf("id"), a.indexOf("id") + 3).join(" ")), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id seat-binding preflight", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id seat-binding preflight", "id team add-member", "id seat-binding preflight", "id team fetch-cert"]);
+  assert.deepEqual(calls.map((a) => { const at = a.findIndex((x) => ["id", "workspace", "wake"].includes(x)); return a.slice(at, at + 3).join(" "); }), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id seat-binding preflight", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id seat-binding preflight", "id team add-member", "id seat-binding preflight", "id team fetch-cert", "workspace connect --team", "wake register --registration-json"]);
   const seatHome = join(realpathSync(home), ".aweb-standing-seat");
   assert.deepEqual(calls[3].slice(0, 2), ["--identity-home", seatHome]);
+  assert.deepEqual(calls[14].slice(0, 2), ["--identity-home", seatHome]);
+  const W = join(realpathSync(home), ".aweb-seat-binding-v1", "10-registration.json");
+  assert.deepEqual(calls[15].slice(0, 4), ["wake", "register", "--registration-json", W]);
+  assert.deepEqual(JSON.parse(readFileSync(W, "utf8")), { home: realpathSync(home), identity_home: seatHome, delivery: "session", runtime_delivery: "external-session", primary_identity_home: seatHome });
 
-  // The home is quarantined for `oats retire`, with the seat's binding artifacts and the create's
-  // intent and result in it, and retire's answer recorded.
-  const marker = JSON.parse(readFileSync(join(home, ".oats-rollback-incomplete.json"), "utf8"));
-  assert.deepEqual(marker.cleanup.outstanding.hooks, ["aweb.messaging"]);
-  assert.deepEqual(marker.compensationReported, { "aweb.messaging": { retired: false, reason: "seat_steps_unreconciled" } });
-  const steps = ["01", "02", "03", "04", "05", "06", "07", "08"].flatMap((n) => [`${n}-intent.json`, `${n}-result.json`]);
-  assert.deepEqual(readdirSync(join(home, ".aweb-seat-binding-v1")).sort(), [...steps, "03-request.json", "binding-before_activation.json", "binding-before_admission.json", "binding-before_create.json", "binding-before_issue.json", "binding-resolve.json"].sort());
+  // The home holds the seat's binding artifacts and every step's intent and result.
+  const steps = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10"].flatMap((n) => [`${n}-intent.json`, `${n}-result.json`]);
+  assert.deepEqual(readdirSync(join(home, ".aweb-seat-binding-v1")).sort(), [...steps, "03-request.json", "10-registration.json", "binding-before_activation.json", "binding-before_admission.json", "binding-before_create.json", "binding-before_issue.json", "binding-resolve.json"].sort());
   const effect = JSON.parse(readFileSync(join(home, ".aweb-seat-binding-v1", "01-intent.json"), "utf8"));
   const created = JSON.parse(readFileSync(join(home, ".aweb-seat-binding-v1", "01-result.json"), "utf8"));
   assert.equal(created.attempt_key, effect.call.attempt_key);
   assert.deepEqual(created.seat, { did_key: "did:key:z6MkS" });
-  assert.deepEqual(JSON.parse(readFileSync(join(home, ".aweb-seat-binding-v1", "binding-before_issue.json"), "utf8")).seat, { did_key: "did:key:z6MkS" });
+  assert.equal(JSON.parse(readFileSync(join(home, ".aweb-seat-binding-v1", "10-result.json"), "utf8")).status, "registered");
 });
