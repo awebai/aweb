@@ -260,7 +260,7 @@ only the secrets, the logins and the installs that capture their shell.
      capability for it is installed. Say so; don't promise more.
 6. **Messaging: not available at this review checkpoint.** Messaging
    setup for this framework's release comes from aweb's native setup over
-   its standing client, which is not built yet (aweb-adyx.25). Set up
+   its standing client, which is not built yet. Set up
    none, and never use the frozen OATS line's `oats.aweb` provider,
    `oats aweb` commands or `aw` setup in its place. Say in the hand-back,
    plainly, that their agents can't message each other yet.

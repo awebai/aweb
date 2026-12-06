@@ -147,7 +147,7 @@ developers' model.
 
 **Not available at this review checkpoint.** Messaging setup for this
 framework's release comes from aweb's native setup over its standing
-client, which is not built yet (aweb-adyx.25): the workspace has no
+client, which is not built yet: the workspace has no
 messaging account. Never use the frozen OATS line's `oats.aweb` provider,
 `oats aweb` commands or `aw` setup in its place.
 
