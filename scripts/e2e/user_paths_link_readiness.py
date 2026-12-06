@@ -169,9 +169,7 @@ def main(argv):
     link.system_store_only(os.environ)
     status, answer = ready(origin, time.monotonic() + 120)
     checks = dict(
-        origin=origin_check(
-            status, answer, service_sha, link.origin_faults(origin, dict(os.environ))
-        )
+        origin=origin_check(status, answer, service_sha, link.origin_faults(origin))
     )
     started, _ = request(
         origin + "/auth/email/start",

@@ -4,7 +4,10 @@ public counts, statuses and addresses are kept."""
 
 import json
 import os
+from pathlib import Path
+import ssl
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -48,6 +51,82 @@ class Origin(unittest.TestCase):
         )
         self.assertFalse(check["ok"])
         self.assertEqual(check["detail"]["faults"], ["unsigned link answered 200"])
+
+
+class OriginThroughMain(unittest.TestCase):
+    """readiness.main's origin piece through registry-proof's real
+    origin_faults: one unsigned POST over verified TLS (the default context,
+    which here also trusts the test CA) to a stand-in link service. Only
+    /ready and the later pieces, which other controls judge, are stand-ins."""
+
+    @classmethod
+    def setUpClass(cls):
+        import test_user_paths_link as fixtures
+
+        cls.fixtures = fixtures
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.server, cls.ca = fixtures.serve(
+            cls.directory.name, "localhost", "127.0.0.1"
+        )
+        cls.origin = f"https://localhost:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.directory.cleanup()
+
+    def run_main(self):
+        readiness = load_readiness()
+        real = ssl.create_default_context
+        output = Path(self.directory.name) / "readiness.json"
+
+        def trusting_default(*args, **kwargs):
+            context = real(*args, **kwargs)
+            context.load_verify_locations(cafile=str(self.ca))
+            return context
+
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("SSL_CERT_FILE", "SSL_CERT_DIR")
+        }
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch("ssl.create_default_context", trusting_default),
+            mock.patch.object(
+                readiness, "ready", lambda origin, deadline: (200, {"git_sha": SHA})
+            ),
+            mock.patch.object(readiness, "request", lambda url, **kw: (202, None)),
+            mock.patch.object(readiness, "sink_listing", lambda address, deadline: []),
+            mock.patch.object(readiness, "store_row", lambda deadline: None),
+            mock.patch.object(
+                readiness,
+                "link_reads",
+                lambda: dict(ok=True, kind="behaviour", detail={}),
+            ),
+        ):
+            readiness.main([self.origin, SHA, ADDRESS, str(output)])
+        return json.loads(output.read_text())["origin"]
+
+    def test_the_origin_piece_runs_the_real_check_over_verified_tls(self):
+        self.fixtures.Service.answer = dict(
+            status=401,
+            body=b'{"code":"request_unauthenticated"}',
+            headers={"Cache-Control": "no-store"},
+        )
+        origin = self.run_main()
+        self.assertTrue(origin["ok"], origin)
+        self.assertEqual(origin["detail"]["faults"], [])
+
+    def test_a_service_that_accepts_the_unsigned_link_fails_the_piece(self):
+        self.fixtures.Service.answer = dict(
+            status=202,
+            body=b'{"code":"confirm_in_browser"}',
+            headers={"Cache-Control": "no-store"},
+        )
+        origin = self.run_main()
+        self.assertFalse(origin["ok"])
+        self.assertTrue(origin["detail"]["faults"])
 
 
 class WorkerAndSink(unittest.TestCase):
