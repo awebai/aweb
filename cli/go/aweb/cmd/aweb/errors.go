@@ -33,10 +33,6 @@ type cliErrorBody struct {
 
 func errorEnvelope(err error, message string) cliErrorEnvelope {
 	detail := awid.DescribeError(err)
-	var plain *plainRefusal
-	if errors.As(err, &plain) && plain.jsonMessage != "" {
-		message = plain.jsonMessage
-	}
 	body := cliErrorBody{Code: detail.Code, Message: message, HTTPStatus: detail.HTTPStatus, Detail: detail.Detail, Reason: detail.Reason}
 	var coded *codedError
 	if errors.As(err, &coded) {
@@ -55,8 +51,6 @@ func errorEnvelope(err error, message string) cliErrorEnvelope {
 type plainRefusal struct {
 	text string
 	err  error
-	// Preserve the server's sentence in JSON when terminal text names a target.
-	jsonMessage string
 }
 
 func (e *plainRefusal) Error() string { return e.text }
