@@ -5,7 +5,7 @@ TEST_EGRESS_RUNNER ?= python3 $(abspath scripts/test-egress/native.py) --
 SERVER_TEST_WORKERS ?= $(or $(AWEB_SERVER_TEST_WORKERS),0)
 SERVER_PYTEST_PARALLEL = $(if $(filter-out 0,$(SERVER_TEST_WORKERS)),-n $(SERVER_TEST_WORKERS) --dist loadscope --max-worker-restart=0,)
 
-.PHONY: help clean test test-shipping production-awid-sync test-server test-awid test-awid-pooler test-key-holder test-hermes-platform test-hermes-platform-source test-cli test-cli-auth-v2 test-node-deps test-channel test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-channel-core-process-guard test-pi-extension candidate-gate test-candidate-ledger release-candidate release-publish release test-sot-source-inventories test-vector-provenance test-federation-error-reference regenerate-federation-error-reference test-cli-reference regenerate-cli-reference test-mcp-tools-reference prepare-oats-test-root check-oats-launch-environment-contract check-oats-pi-launch-order test-oats test-oats-proof-helpers test-tmux-guard test-a2a test-e2e test-federation-harness test-federation-e2e test-a2a-gateway-e2e check-a2a-copy-guardrails build \
+.PHONY: help clean test test-shipping production-awid-sync test-server test-awid test-awid-pooler test-key-holder test-hermes-platform test-hermes-platform-standing test-hermes-platform-source test-cli test-cli-auth-v2 test-node-deps test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-channel-core-process-guard test-pi-extension candidate-gate test-candidate-ledger release-candidate release-publish release test-sot-source-inventories test-vector-provenance test-federation-error-reference regenerate-federation-error-reference test-cli-reference regenerate-cli-reference test-mcp-tools-reference prepare-oats-test-root check-oats-launch-environment-contract check-oats-pi-launch-order test-oats test-oats-proof-helpers test-tmux-guard test-a2a test-e2e test-federation-harness test-federation-e2e test-a2a-gateway-e2e check-a2a-copy-guardrails build \
 	freshness check-go-vulnerability-audit check-node-audit test-go-vulnerability-audit \
 	awid-prod-verify awid-prod-dump awid-prod-restore awid-prod-migrate \
 	check-aw-commit-repo-stamp check-cli-go-tidy check-cli-release-vcs-stamps \
@@ -49,6 +49,7 @@ help:
 	@echo "  test-awid    Run awid service tests"
 	@echo "  test-key-holder Run the key holder's tests (PostgreSQL and REDIS_URL)"
 	@echo "  test-hermes-platform Run the Hermes plugin's tests on Hermes's own locked environment (release precondition)"
+	@echo "  test-hermes-platform-standing Run the standing Hermes plugin's tests on the same environment"
 	@echo "  test-cli     Run CLI tests"
 	@echo "  test-cli-released-home  Verify the prepared released aw against the current home reader"
 	@echo "  test-channel Run channel tests"
@@ -110,7 +111,7 @@ build: sync-doc-copies
 #
 # These cheap committed-source controls run first on every ordinary test run.
 # The expensive complete release proof is owned by the clean local-Docker gate.
-test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-hermes-platform-source test-cli test-channel test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
+test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-hermes-platform-source test-cli test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
 
 # Discover the host/script controls together, including generators that import
 # the server's MCP registration. Use the locked server environment rather than
@@ -354,15 +355,22 @@ test-key-holder:
 HERMES_SOURCE_SHA := 3b421578588243f920886e6fe79a6faa87ea026e
 HERMES_CACHE ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/aweb-oss/hermes-$(HERMES_SOURCE_SHA)
 HERMES_PLATFORM_TESTS := test_adapter test_content_boundary test_hermes_lifecycle test_home_notice test_startup_health test_team_policy test_live_chat test_live_delivery
+HERMES_PLATFORM_STANDING_TESTS := test_stdio_wire test_adapter test_content_boundary test_hermes_lifecycle test_home_notice test_startup_health test_team_policy test_live_chat test_live_delivery
 
 # The Hermes plugin's controls that need no Hermes run in the server's locked
 # environment, in make test and the gate.
+# $(call HERMES_SOURCE_RUN,<package directory>,<test modules>)
+define HERMES_SOURCE_RUN
+cd server && for test in $(2); do \
+		PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync \
+			python -m unittest discover -s ../packages/$(1)/tests -p "$$test.py" -v || exit 1; \
+	done
+endef
+
 test-hermes-platform-source:
 	cd server && uv sync --frozen
-	cd server && for test in test_fixture_registry test_probe_timing test_hermes_output; do \
-		PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync \
-			python -m unittest discover -s ../packages/hermes-aweb-platform/tests -p "$$test.py" -v || exit 1; \
-	done
+	$(call HERMES_SOURCE_RUN,hermes-aweb-platform,test_fixture_registry test_probe_timing test_hermes_output)
+	$(call HERMES_SOURCE_RUN,hermes-aweb-platform-standing,test_probe_timing test_hermes_output)
 
 # The Hermes plugin's tests on Hermes's own frozen environment, built once per
 # pinned revision under the user's cache. Hermes supports Python 3.14 only and
@@ -372,8 +380,9 @@ test-hermes-platform-source:
 # deleted here. The live tests skip unless their environment is set. The
 # tests run with HERMES_HOME unset and HOME at a new empty directory, which
 # must still be empty afterwards: the suite never acts on a real Hermes home.
-test-hermes-platform:
-	set -e; dir="$(HERMES_CACHE)"; \
+# $(call HERMES_PLATFORM_RUN,<package directory>,<test modules>)
+define HERMES_PLATFORM_RUN
+set -e; dir="$(HERMES_CACHE)"; \
 	if [ ! -f "$$dir/.aweb-hermes-ready" ]; then \
 		if [ -e "$$dir" ]; then \
 			echo "incomplete Hermes environment at $$dir: remove it and rerun" >&2; exit 1; \
@@ -387,14 +396,22 @@ test-hermes-platform:
 	test "$$(git -C "$$dir" rev-parse HEAD)" = "$(HERMES_SOURCE_SHA)"; \
 	home="$$(mktemp -d "$${TMPDIR:-/tmp}/aweb-hermes-test-home.XXXXXX")"; \
 	status=0; \
-	cd packages/hermes-aweb-platform; \
-	for test in $(HERMES_PLATFORM_TESTS); do \
+	cd packages/$(1); \
+	for test in $(2); do \
 		env -u HERMES_HOME HOME="$$home" PYTHONPYCACHEPREFIX=/tmp/pycache "$$dir/.venv/bin/python" -m unittest discover -s tests -p "$$test.py" -v || { status=1; break; }; \
 	done; \
 	if [ -n "$$(ls -A "$$home")" ]; then \
 		echo "the Hermes plugin tests wrote under HOME ($$home):" >&2; (cd "$$home" && find . -mindepth 1 | sort) >&2; status=1; \
 	fi; \
 	exit $$status
+endef
+
+test-hermes-platform:
+	$(call HERMES_PLATFORM_RUN,hermes-aweb-platform,$(HERMES_PLATFORM_TESTS))
+
+# The standing edition's tests, on the same environment.
+test-hermes-platform-standing:
+	$(call HERMES_PLATFORM_RUN,hermes-aweb-platform-standing,$(HERMES_PLATFORM_STANDING_TESTS))
 
 # awid's database session tests through a real transaction-mode PgBouncer.
 test-awid-pooler:
@@ -474,6 +491,11 @@ test-aweb-wake-runner-bundle:
 
 test-channel:
 	cd packages/channel && $(TEST_EGRESS_RUNNER) npm test
+
+# The standing seats' Claude Code plugin (aweb-channel-standing), beside the aw
+# channel: its own package, plugin ID and MCP server.
+test-channel-standing:
+	cd packages/channel-standing && $(TEST_EGRESS_RUNNER) npm test
 
 # packages/channel/package.json excludes test/integration.test.ts from `npm test`, so
 # `make test` never ran the one test that drives Channel against a REAL aweb
@@ -795,3 +817,24 @@ test-egress-controls:
 .PHONY: e2e-user-paths
 e2e-user-paths:
 	USER_PATHS_EVIDENCE="$${CANDIDATE_LOG_DIR:-/tmp/aweb-user-paths-evidence}/user-paths" bash scripts/e2e-user-paths.sh
+
+# The Hermes stage's client image: the tree-labelled runtime image
+# (CANDIDATE_GATE_IMAGE) with Hermes at HERMES_SOURCE_SHA on uv's pinned
+# CPython, its packages at uv.lock's hashes. This build is the stage's only
+# network use.
+.PHONY: user-paths-hermes-image
+user-paths-hermes-image:
+	@test -n "$(CANDIDATE_GATE_IMAGE)" || (echo "CANDIDATE_GATE_IMAGE is required"; exit 2)
+	@test -n "$(USER_PATHS_HERMES_IMAGE)" || (echo "USER_PATHS_HERMES_IMAGE is required"; exit 2)
+	docker build --build-arg RUNTIME_IMAGE="$(CANDIDATE_GATE_IMAGE)" \
+		--build-arg HERMES_SOURCE_SHA=$(HERMES_SOURCE_SHA) \
+		-f scripts/e2e/user_paths_hermes.Dockerfile -t "$(USER_PATHS_HERMES_IMAGE)" scripts/e2e
+
+# The standing Hermes plugin's live probes on one disposable user-path stack,
+# whose client runs USER_PATHS_HERMES_IMAGE. The run itself needs no network.
+.PHONY: e2e-user-paths-hermes
+e2e-user-paths-hermes:
+	@test -n "$(USER_PATHS_HERMES_IMAGE)" || (echo "USER_PATHS_HERMES_IMAGE is required"; exit 2)
+	USER_PATHS_EVIDENCE="$${CANDIDATE_LOG_DIR:-/tmp/aweb-user-paths-evidence}/user-paths-hermes" \
+		USER_PATHS_HERMES_IMAGE="$(USER_PATHS_HERMES_IMAGE)" HERMES_SOURCE_SHA=$(HERMES_SOURCE_SHA) \
+		python3 scripts/e2e/user_paths_hermes_stack.py

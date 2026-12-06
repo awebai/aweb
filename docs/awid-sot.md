@@ -1650,6 +1650,19 @@ client obtained it. `CachedRegistryClient.id_chain_evidence(bundle, subject,
 `RegistryClient.fetch_id_certificate_status(domain, request)` is the raw POST,
 which raises.
 
+`RegistryClient.fetch_namespace_epochs(domain, *, registry_origin=None)` sends
+the namespace-only request `{v: 1, domain, ids: []}` the same way and returns a
+`NamespaceEpochSnapshot` (`awid/src/awid/id_certificates.py`): the returned
+domain, `observed_at`, the ordered epochs (`seq`, `did_key`, `registered_at`,
+`retired_at`, `continuity`) under the namespace epoch rules of
+[id-certificates.md](id-certificates.md), the single open epoch,
+the delegation when served, and the local monotonic time acquisition began.
+A 503 raises `NamespaceEpochsError` with code `evidence_unavailable`; an answer
+that is not a valid snapshot of exactly that domain (with empty `identities`
+and `missing`) raises code `evidence_malformed`; any other refusal raises its
+`RegistryError`. The snapshot is evidence only: its consumer binds it to the
+selected controller, delegation, DNS, pin and freshness rules.
+
 - `domain` is always supplied by the caller. A chainless local subject, or a
   request the verifier would refuse before reading evidence (another domain,
   an oversized bundle), does no DNS or HTTP work and gets evidence without an
