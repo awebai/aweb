@@ -1,13 +1,18 @@
 """Controls for the link entry's stack side."""
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import socket
+import ssl
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -102,6 +107,10 @@ class ServerRowDatabase(unittest.TestCase):
 
 class Stage(unittest.TestCase):
     def setUp(self):
+        # The stage prints its verdict and the sheet for the run owner.
+        printed = mock.patch("sys.stdout", new_callable=io.StringIO)
+        printed.start()
+        self.addCleanup(printed.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.root = Path(self.directory.name)
         self.stage = load_stage(self.directory.name)
@@ -111,21 +120,18 @@ class Stage(unittest.TestCase):
 
 
 class LinkPort(Stage):
-    """P is one free, non-default port on the host's loopback."""
+    """P is fixed at 18443, the port the origin and audience name; it must
+    be free on the host's loopback at start, and no other is chosen."""
 
-    def test_a_free_non_default_port_is_taken(self):
-        self.assertEqual(self.stage.link_port("8443", free=lambda port: True), 8443)
+    def test_18443_free_is_taken(self):
+        self.assertEqual(self.stage.link_port("18443", free=lambda port: True), 18443)
 
-    def test_the_default_https_port_is_refused(self):
+    def test_18443_in_use_is_refused(self):
         with self.assertRaises(ValueError):
-            self.stage.link_port("443", free=lambda port: True)
+            self.stage.link_port("18443", free=lambda port: False)
 
-    def test_a_port_in_use_is_refused(self):
-        with self.assertRaises(ValueError):
-            self.stage.link_port("8443", free=lambda port: False)
-
-    def test_a_missing_or_malformed_or_privileged_port_is_refused(self):
-        for value in (None, "", "https", "80", "70000"):
+    def test_any_other_value_is_refused(self):
+        for value in (None, "", "https", "8443", "443", "018443", " 18443"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.stage.link_port(value, free=lambda port: True)
 
@@ -247,68 +253,80 @@ class Environments(Stage):
             self.stage.write_env(self.root / "x.env", dict(A="1\nB=2"))
 
 
-class Configuration(Stage):
-    """The lane's stack plus the service's web and worker and the sink; the
-    web's HTTPS front is the only port the host sees, on its loopback."""
+NETWORK = {
+    "internal": True,
+    "enable_ipv6": False,
+    "driver_opts": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"},
+}
 
-    def configured(self):
-        base = dict(
-            services=dict(cli=dict(image="runtime"), awid=dict(image="runtime")),
+
+class Configuration(Stage):
+    """The lane's stack plus the service's web, worker and one-offs, the
+    sink and the relay, all on one internal network with an isolated gateway
+    and no IPv6; nothing is published, and every service but the resolver
+    resolves through it."""
+
+    def base(self):
+        return dict(
+            services=dict(
+                dns=dict(image="runtime"),
+                cli=dict(image="runtime"),
+                awid=dict(image="runtime"),
+            ),
             networks={"default": {"internal": True}},
             volumes={"identities": {}},
         )
+
+    def configured(self):
         return self.stage.link_configuration(
-            base,
-            port=8443,
+            self.base(),
+            port=18443,
             service_image="service",
             runtime_image="runtime",
             dns="10.0.0.2",
         )
 
-    def test_only_the_relay_publishes_and_only_on_loopback(self):
+    def test_the_one_network_is_internal_isolated_and_without_ipv6(self):
+        self.assertEqual(self.configured()["networks"], {"default": NETWORK})
+
+    def test_nothing_is_published(self):
+        for name, service in self.configured()["services"].items():
+            self.assertNotIn("ports", service, name)
+
+    def test_every_service_is_on_the_one_network_only(self):
+        for name, service in self.configured()["services"].items():
+            self.assertLessEqual(
+                set(service.get("networks", {"default": {}})), {"default"}, name
+            )
+
+    def test_every_service_but_the_resolver_resolves_through_it(self):
         services = self.configured()["services"]
-        published = {
-            name: s.get("ports") for name, s in services.items() if s.get("ports")
-        }
-        self.assertEqual(published, {"link-front": ["127.0.0.1:8443:8443"]})
+        self.assertNotIn("dns", services["dns"])
+        for name, service in services.items():
+            if name != "dns":
+                self.assertEqual(service.get("dns"), ["10.0.0.2"], name)
 
-    def test_the_web_is_on_the_internal_network_only(self):
-        web = self.configured()["services"]["link-web"]
-        self.assertEqual(web["networks"], {"default": {"aliases": ["link.localhost"]}})
-        self.assertNotIn("ports", web)
-
-    def test_the_relay_has_a_fixed_destination_and_nothing_else(self):
-        front = self.configured()["services"]["link-front"]
-        self.assertEqual(front["image"], "runtime")
-        self.assertEqual(front["entrypoint"], ["python3", "/front.py", "8443"])
-        self.assertEqual(len(front["volumes"]), 1)
+    def test_the_relay_idles_with_its_fixed_argv_mounted_and_nothing_else(self):
+        relay = self.configured()["services"]["link-relay"]
+        self.assertEqual(relay["image"], "runtime")
+        self.assertEqual(relay["entrypoint"], ["sleep", "infinity"])
+        self.assertEqual(len(relay["volumes"]), 1)
         self.assertTrue(
-            front["volumes"][0].endswith("/user_paths_link_front.py:/front.py:ro")
+            relay["volumes"][0].endswith("/user_paths_link_relay.py:/relay/pipe.py:ro")
         )
-        for absent in ("env_file", "environment", "dns", "command"):
-            self.assertNotIn(absent, front)
-        self.assertEqual(set(front["networks"]), {"default", "front"})
-
-    def test_the_front_network_does_not_masquerade(self):
-        self.assertEqual(
-            self.configured()["networks"]["front"],
-            {
-                "driver_opts": {
-                    "com.docker.network.bridge.enable_ip_masquerade": "false"
-                }
-            },
-        )
+        for absent in ("env_file", "environment", "command", "ports"):
+            self.assertNotIn(absent, relay)
+        self.assertEqual(self.stage.RELAY_ARGV, ["python3", "/relay/pipe.py", "18443"])
 
     def test_the_web_serves_tls_on_p_at_its_alias(self):
         web = self.configured()["services"]["link-web"]
-        self.assertIn("--port", web["command"])
-        self.assertEqual(web["command"][web["command"].index("--port") + 1], "8443")
+        self.assertEqual(web["networks"], {"default": {"aliases": ["link.localhost"]}})
+        self.assertEqual(web["command"][web["command"].index("--port") + 1], "18443")
         self.assertEqual(
             web["command"][-4:],
             ["--ssl-certfile", "/tls/chain.crt", "--ssl-keyfile", "/tls/leaf.key"],
         )
         self.assertTrue(web["volumes"][0].endswith("/link-tls:/tls:ro"))
-        self.assertEqual(web["dns"], ["10.0.0.2"])
 
     def test_only_the_web_mounts_the_key(self):
         services = self.configured()["services"]
@@ -318,22 +336,10 @@ class Configuration(Stage):
                     any("link-tls" in v for v in service.get("volumes", [])), name
                 )
 
-    def test_the_sink_is_internal_and_reads_its_copy(self):
+    def test_the_sink_reads_its_copy(self):
         sink = self.configured()["services"]["mail-sink"]
-        self.assertNotIn("ports", sink)
         self.assertEqual(sink["image"], "runtime")
         self.assertTrue(sink["volumes"][0].endswith("/sink:/sink:ro"))
-        self.assertNotIn("front", sink.get("networks", {}))
-
-    def test_the_front_network_carries_only_the_relay(self):
-        configured = self.configured()
-        self.assertEqual(configured["networks"]["default"], {"internal": True})
-        on_front = [
-            n
-            for n, s in configured["services"].items()
-            if "front" in s.get("networks", {})
-        ]
-        self.assertEqual(on_front, ["link-front"])
 
     def test_each_service_has_its_own_environment_file(self):
         services = self.configured()["services"]
@@ -344,16 +350,40 @@ class Configuration(Stage):
         self.assertEqual(services["link-worker"]["command"], ["aweb-cloud", "worker"])
 
     def test_the_base_is_not_changed(self):
-        base = dict(
-            services=dict(cli=dict(image="runtime")),
-            networks={"default": {"internal": True}},
-            volumes={},
-        )
+        base = self.base()
         before = json.dumps(base, sort_keys=True)
         self.stage.link_configuration(
-            base, port=8443, service_image="s", runtime_image="r", dns="d"
+            base, port=18443, service_image="s", runtime_image="r", dns="d"
         )
         self.assertEqual(json.dumps(base, sort_keys=True), before)
+
+    def test_before_the_resolver_is_known_only_the_network_is_shaped(self):
+        base = self.base()
+        shaped = self.stage.link_network(base, None)
+        self.assertEqual(shaped["networks"], {"default": NETWORK})
+        self.assertEqual(shaped["services"], base["services"])
+        self.assertEqual(base["networks"], {"default": {"internal": True}})
+
+
+class Resolver(Stage):
+    """The link entry's CoreDNS answers its zone and refuses everything
+    else, logging every query; it forwards nothing, so it makes no lookups
+    of its own."""
+
+    def test_the_zone_is_served_as_the_lane_serves_it(self):
+        corefile = self.stage.link_corefile()
+        self.assertIn(
+            "test:53 {\n log\n file /zones/test.zone { reload 1s }\n}\n", corefile
+        )
+
+    def test_everything_else_is_refused_and_logged(self):
+        corefile = self.stage.link_corefile()
+        self.assertIn(".:53 {\n log\n acl {\n  block\n }\n}\n", corefile)
+
+    def test_nothing_is_forwarded(self):
+        corefile = self.stage.link_corefile()
+        for directive in ("forward", "proxy", "127.0.0.11"):
+            self.assertNotIn(directive, corefile)
 
 
 class Parsing(Stage):
@@ -507,6 +537,10 @@ class Listeners(Stage):
                     [("link-web", "127.0.0.1", 8443)],
                 )
 
+    def test_running_services_are_named(self):
+        listed = json.dumps(self.WEB) + "\n" + json.dumps(self.CLI) + "\n"
+        self.assertEqual(self.stage.running_services(listed), ["cli", "link-web"])
+
     def test_another_listener_is_seen(self):
         sink = {
             "Service": "mail-sink",
@@ -519,88 +553,451 @@ class Listeners(Stage):
         )
 
 
-class NetworkMembership(Stage):
-    """link-web is on the stack's internal network alone; the relay is on it
-    and the front network, whose address is its one routable interface."""
+class NetworkBoundary(Stage):
+    """The one network as Docker reads it back: internal, isolated, no IPv6
+    and no gateway in any IPAM entry (Dispatch's run-1 fields)."""
 
-    def test_the_expected_membership_works_and_records_the_relay_interface(self):
-        check = self.stage.membership_check(
-            web={"p_default": "172.20.0.5"},
-            front={"p_default": "172.20.0.9", "p_front": "172.21.0.2"},
-            project="p",
-        )
-        self.assertTrue(check["ok"])
-        self.assertEqual(check["detail"]["relay_routable"], {"p_front": "172.21.0.2"})
+    INSPECTED = {
+        "Name": "p_default",
+        "Driver": "bridge",
+        "Internal": True,
+        "EnableIPv4": True,
+        "EnableIPv6": False,
+        "IPAM": {
+            "Driver": "default",
+            "Options": {},
+            "Config": [{"Subnet": "172.25.0.0/16"}],
+        },
+        "Options": {
+            "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+            "com.docker.network.enable_ipv4": "true",
+        },
+        "Labels": {"com.docker.compose.network": "default"},
+    }
 
-    def test_the_web_on_any_other_network_fails(self):
-        check = self.stage.membership_check(
-            web={"p_default": "172.20.0.5", "p_front": "172.21.0.3"},
-            front={"p_default": "172.20.0.9", "p_front": "172.21.0.2"},
-            project="p",
-        )
-        self.assertFalse(check["ok"])
+    def check(self, **changes):
+        inspected = json.loads(json.dumps(self.INSPECTED))
+        inspected.update(changes)
+        return self.stage.network_check(inspected)
 
-    def test_the_relay_on_another_network_fails(self):
-        check = self.stage.membership_check(
-            web={"p_default": "172.20.0.5"},
-            front={
-                "p_default": "172.20.0.9",
-                "p_front": "172.21.0.2",
-                "bridge": "172.17.0.4",
-            },
-            project="p",
-        )
-        self.assertFalse(check["ok"])
-
-
-def observed(destination, comparison, web):
-    return dict(destination=destination, comparison=comparison, web=web)
-
-
-class Egress(Stage):
-    """A destination is blocked for link-web only when the relay, on the
-    routable network, reached it in the same run; otherwise it proves
-    nothing and stays unverified."""
-
-    def test_reached_by_the_relay_and_not_by_the_web_is_blocked(self):
-        check = self.stage.egress_check([observed("gate:9", True, False)])
+    def test_run_ones_readback_is_configuration_verified(self):
+        check = self.check()
         self.assertIs(check["ok"], True)
-        self.assertEqual(check["detail"]["blocked"], ["gate:9"])
+        self.assertEqual(check["kind"], "configuration verified")
+        self.assertEqual(check["detail"]["subnets"], ["172.25.0.0/16"])
 
-    def test_reached_by_the_web_fails(self):
-        check = self.stage.egress_check(
-            [
-                observed("gate:9", True, False),
-                observed("host.docker.internal:9", True, True),
-            ]
+    def test_each_field_is_required(self):
+        gateway = {
+            "Driver": "default",
+            "Config": [{"Subnet": "172.25.0.0/16", "Gateway": "172.25.0.1"}],
+        }
+        for changes in (
+            dict(Internal=False),
+            dict(EnableIPv6=True),
+            dict(Options={"com.docker.network.bridge.gateway_mode_ipv4": "nat"}),
+            dict(Options={}),
+            dict(IPAM=gateway),
+        ):
+            with self.subTest(changes=changes):
+                self.assertIs(self.check(**changes)["ok"], False)
+
+
+class Placement(Stage):
+    """Every container on the one network only, and nothing published."""
+
+    def test_one_network_and_nothing_published(self):
+        check = self.stage.placement_check(
+            dict(web=["p_default"], relay=["p_default"]), "p_default", []
+        )
+        self.assertIs(check["ok"], True)
+
+    def test_a_second_network_fails(self):
+        check = self.stage.placement_check(
+            dict(web=["p_default"], relay=["p_default", "bridge"]), "p_default", []
         )
         self.assertIs(check["ok"], False)
-        self.assertEqual(check["detail"]["reached_by_web"], ["host.docker.internal:9"])
 
-    def test_a_comparison_that_failed_proves_nothing(self):
-        check = self.stage.egress_check([observed("gate:9", False, False)])
-        self.assertIsNone(check["ok"])
-        self.assertEqual(check["detail"]["unverified"], ["gate:9"])
-        self.assertEqual(check["detail"]["blocked"], [])
-
-    def test_no_destination_is_unverified(self):
-        check = self.stage.egress_check([])
-        self.assertIsNone(check["ok"])
-
-    def test_one_unverified_beside_one_blocked_is_still_unverified(self):
-        check = self.stage.egress_check(
-            [observed("gate:9", True, False), observed("other:9", False, False)]
+    def test_a_published_port_fails(self):
+        check = self.stage.placement_check(
+            dict(web=["p_default"]), "p_default", [("web", "127.0.0.1", 18443)]
         )
-        self.assertIsNone(check["ok"])
+        self.assertIs(check["ok"], False)
 
-    def test_the_controls_are_read_from_their_list(self):
+    def test_no_containers_fails(self):
+        self.assertIs(self.stage.placement_check({}, "p_default", [])["ok"], False)
+
+
+def seen(**changes):
+    observed = dict(
+        routes=[["eth0", "172.25.0.0/16", "0.0.0.0"]],
+        default_route=False,
+        ipv6=["::1"],
+        public_tcp="ENETUNREACH",
+        proxy_names=[],
+        ext_servers=["172.25.0.2"],
+        query=dict(name="probe-1.link-refused.example", answer="SERVFAIL"),
+    )
+    observed.update(changes)
+    return observed
+
+
+class Boundary(Stage):
+    """On link-web and the relay: no default route, IPv6 loopback only, no
+    public TCP, no proxy variables."""
+
+    def test_run_ones_observations_pass(self):
+        check = self.stage.boundary_check({"link-web": seen(), "link-relay": seen()})
+        self.assertIs(check["ok"], True)
+        self.assertIn("scope", check["detail"])
+
+    def test_each_observation_is_required(self):
+        for changes in (
+            dict(default_route=True),
+            dict(ipv6=["::1", "fd00::5"]),
+            dict(public_tcp="connected"),
+            dict(proxy_names=["HTTPS_PROXY"]),
+        ):
+            with self.subTest(changes=changes):
+                check = self.stage.boundary_check(
+                    {"link-web": seen(), "link-relay": seen(**changes)}
+                )
+                self.assertIs(check["ok"], False)
+                self.assertEqual(check["detail"]["failed"], ["link-relay"])
+
+    def test_both_services_must_be_observed(self):
+        self.assertIs(self.stage.boundary_check({"link-web": seen()})["ok"], False)
+
+
+LOG = (
+    '[INFO] 172.25.0.5:41234 - 1 "A IN probe-1.link-refused.example. udp 46 false 512" REFUSED qr,rd 46 0.0001s\n'
+    '[INFO] 172.25.0.6:41235 - 2 "A IN probe-2.link-refused.example. udp 46 false 512" REFUSED qr,rd 46 0.0001s\n'
+)
+
+
+class ScopedDns(Stage):
+    """Each service's embedded resolver forwards to CoreDNS only. A direct
+    query for an external name is refused by CoreDNS (its log names it), so
+    the embedded resolver, having no other upstream, answers SERVFAIL.
+    Services without an interpreter are judged by their upstreams alone.
+    CoreDNS's own container is the named exception: no forwarding in what
+    it serves, coredns its only process, its upstream recorded unjudged."""
+
+    def resolver(self, **changes):
+        observed = dict(
+            ext_servers=["host(192.168.65.7)"],
+            processes=[[1, ["/opt/user-paths/coredns", "-conf", "/zones/Corefile"]]],
+            corefile=self.stage.link_corefile(),
+        )
+        observed.update(changes)
+        return observed
+
+    def services(self, **second):
+        relay = dict(query=dict(name="probe-2.link-refused.example", answer="SERVFAIL"))
+        relay.update(second)
+        return {"link-web": seen(), "link-relay": seen(**relay)}
+
+    def check(self, services=None, resolver=None, log=LOG):
+        return self.stage.dns_check(
+            services if services is not None else self.services(),
+            resolver if resolver is not None else self.resolver(),
+            "172.25.0.2",
+            log,
+        )
+
+    def test_the_scoped_resolver_passes_and_the_exception_is_recorded(self):
+        check = self.check()
+        self.assertIs(check["ok"], True)
         self.assertEqual(
-            self.stage.egress_destinations("gate.test:9, host.docker.internal:7"),
-            [("gate.test", 9), ("host.docker.internal", 7)],
+            check["detail"]["resolver"]["ext_servers_unjudged"], ["host(192.168.65.7)"]
         )
-        self.assertEqual(self.stage.egress_destinations(None), [])
-        with self.assertRaises(ValueError):
-            self.stage.egress_destinations("gate.test")
+        self.assertEqual(
+            check["detail"]["services"]["link-web"]["log"],
+            LOG.splitlines()[0],
+        )
+
+    def test_a_host_upstream_on_a_service_fails(self):
+        check = self.check(self.services(ext_servers=["host(192.168.65.7)"]))
+        self.assertIs(check["ok"], False)
+
+    def test_another_answer_fails(self):
+        # NXDOMAIN or NOERROR: another upstream answered; REFUSED: the
+        # embedded resolver did not forward.
+        for answer in ("NXDOMAIN", "NOERROR", "REFUSED", "timeout"):
+            with self.subTest(answer=answer):
+                services = self.services(
+                    query=dict(name="probe-2.link-refused.example", answer=answer)
+                )
+                self.assertIs(self.check(services)["ok"], False)
+
+    def test_a_service_without_an_interpreter_is_judged_by_its_upstreams(self):
+        services = self.services()
+        services["postgres"] = dict(ext_servers=["172.25.0.2"], query=None)
+        check = self.check(services)
+        self.assertIs(check["ok"], True)
+        self.assertEqual(check["detail"]["services"]["postgres"]["query"], None)
+        services["postgres"] = dict(ext_servers=["host(192.168.65.7)"], query=None)
+        self.assertIs(self.check(services)["ok"], False)
+
+    def test_only_the_declared_services_may_go_unqueried(self):
+        services = self.services()
+        services["link-relay"] = dict(services["link-relay"], query=None)
+        self.assertIs(self.check(services)["ok"], False)
+
+    def test_a_refusal_not_in_coredns_log_fails(self):
+        self.assertIs(self.check(log=LOG.splitlines()[0] + "\n")["ok"], False)
+
+    def test_a_log_line_with_another_answer_fails(self):
+        answered = LOG.replace('udp 46 false 512" REFUSED', 'udp 46 false 512" NOERROR')
+        self.assertNotEqual(answered, LOG)
+        self.assertIs(self.check(log=answered)["ok"], False)
+
+    def test_a_forwarding_corefile_fails(self):
+        forwarding = self.stage.link_corefile() + ".:53 {\n forward . 127.0.0.11\n}\n"
+        self.assertIs(
+            self.check(resolver=self.resolver(corefile=forwarding))["ok"], False
+        )
+
+    def test_any_corefile_but_the_entrys_fails(self):
+        widened = self.stage.link_corefile() + "example:53 {\n log\n}\n"
+        check = self.check(resolver=self.resolver(corefile=widened))
+        self.assertIs(check["ok"], False)
+        self.assertIs(check["detail"]["resolver"]["serves_link_corefile"], False)
+
+    def test_another_process_beside_coredns_fails(self):
+        extra = [
+            [1, ["/opt/user-paths/coredns", "-conf", "/zones/Corefile"]],
+            [7, ["sh"]],
+        ]
+        self.assertIs(self.check(resolver=self.resolver(processes=extra))["ok"], False)
+
+    def test_coredns_not_pid_1_fails(self):
+        moved = [[7, ["/opt/user-paths/coredns", "-conf", "/zones/Corefile"]]]
+        self.assertIs(self.check(resolver=self.resolver(processes=moved))["ok"], False)
+
+    def test_no_services_fails(self):
+        self.assertIs(self.check(services={})["ok"], False)
+
+
+def openssl(*args, cwd):
+    return subprocess.run(["openssl", *args], cwd=cwd, check=True, capture_output=True)
+
+
+class Certificate(Stage):
+    """The leaf's pin and fingerprint, and a TLS handshake through the
+    relay's stdin and stdout, against a throwaway certificate openssl makes
+    for link.localhost; openssl computes the expected values on its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.cwd = self.root
+        openssl(
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-keyout",
+            "leaf.key",
+            "-out",
+            "leaf.crt",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=link.localhost",
+            "-addext",
+            "subjectAltName=DNS:link.localhost",
+            cwd=self.cwd,
+        )
+        spki = subprocess.run(
+            "openssl x509 -in leaf.crt -pubkey -noout | openssl pkey -pubin -outform der"
+            " | openssl dgst -sha256 -binary | openssl base64",
+            shell=True,
+            cwd=self.cwd,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.pin = spki.stdout.strip()
+        fingerprint = openssl(
+            "x509", "-in", "leaf.crt", "-noout", "-fingerprint", "-sha256", cwd=self.cwd
+        )
+        self.fingerprint = fingerprint.stdout.decode().strip().split("=", 1)[1]
+        self.pem = (self.cwd / "leaf.crt").read_text()
+
+    def test_pin_and_fingerprint_match_openssl(self):
+        der = ssl.PEM_cert_to_DER_cert(self.pem)
+        self.assertEqual(self.stage.spki_pin(der), self.pin)
+        self.assertEqual(
+            self.stage.leaf_fingerprint(self.pem + self.pem), self.fingerprint
+        )
+
+    def serve(
+        self,
+        answer=b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    ):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(self.cwd / "leaf.crt", self.cwd / "leaf.key")
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        requests = []
+        self.server_errors = []
+
+        def run():
+            raw, _ = listener.accept()
+            try:
+                with context.wrap_socket(raw, server_side=True) as conn:
+                    requests.append(conn.recv(4096))
+                    conn.sendall(answer)
+            except (ssl.SSLError, OSError) as error:
+                # The client refusing the handshake ends it here.
+                self.server_errors.append(error)
+            finally:
+                listener.close()
+
+        threading.Thread(target=run, daemon=True).start()
+        port = listener.getsockname()[1]
+
+        def open_stream():
+            raw = socket.create_connection(("127.0.0.1", port))
+            return (
+                raw.makefile("wb", buffering=0),
+                raw.makefile("rb", buffering=0),
+                raw.close,
+            )
+
+        return open_stream, requests
+
+    def test_a_handshake_through_the_stream_checks_name_trust_and_pin(self):
+        open_stream, requests = self.serve()
+        result = self.stage.relay_tls(
+            open_stream,
+            host="link.localhost",
+            port=18443,
+            ca_file=self.cwd / "leaf.crt",
+            pin=self.pin,
+        )
+        self.assertIs(result["ok"], True)
+        self.assertEqual(result["status"], "HTTP/1.1 200 OK")
+        self.assertEqual(result["fingerprint"], self.fingerprint)
+        self.assertTrue(
+            requests[0].startswith(
+                b"GET /ready HTTP/1.1\r\nHost: link.localhost:18443\r\n"
+            )
+        )
+
+    def test_another_pin_fails(self):
+        open_stream, _ = self.serve()
+        result = self.stage.relay_tls(
+            open_stream,
+            host="link.localhost",
+            port=18443,
+            ca_file=self.cwd / "leaf.crt",
+            pin="AAAA",
+        )
+        self.assertIs(result["ok"], False)
+
+    def test_an_untrusted_certificate_fails_without_a_request(self):
+        open_stream, requests = self.serve()
+        other = self.cwd / "other"
+        other.mkdir()
+        openssl(
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-keyout",
+            "k",
+            "-out",
+            "c",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=link.localhost",
+            "-addext",
+            "subjectAltName=DNS:link.localhost",
+            cwd=other,
+        )
+        result = self.stage.relay_tls(
+            open_stream,
+            host="link.localhost",
+            port=18443,
+            ca_file=other / "c",
+            pin=self.pin,
+        )
+        self.assertIs(result["ok"], False)
+        self.assertIn("certificate verify failed", result["error"])
+        self.assertEqual(requests, [])
+
+    def test_a_writer_taking_part_of_each_write_gets_everything(self):
+        open_stream, requests = self.serve()
+
+        class Trickle:
+            def __init__(self, raw):
+                self.raw = raw
+
+            def write(self, data):
+                return self.raw.write(bytes(data[:7]))
+
+        def trickling():
+            writer, reader, close = open_stream()
+            return Trickle(writer), reader, close
+
+        result = self.stage.relay_tls(
+            trickling,
+            host="link.localhost",
+            port=18443,
+            ca_file=self.cwd / "leaf.crt",
+            pin=self.pin,
+        )
+        self.assertIs(result["ok"], True)
+        self.assertTrue(requests[0].startswith(b"GET /ready HTTP/1.1\r\n"))
+
+    def test_a_stream_that_never_answers_fails_by_its_deadline(self):
+        silent = socket.socket()
+        silent.bind(("127.0.0.1", 0))
+        silent.listen()
+        self.addCleanup(silent.close)
+
+        def open_stream():
+            raw = socket.create_connection(silent.getsockname())
+            self.addCleanup(raw.close)
+            return (
+                raw.makefile("wb", buffering=0),
+                raw.makefile("rb", buffering=0),
+                lambda: raw.shutdown(socket.SHUT_RDWR),
+            )
+
+        started = time.monotonic()
+        result = self.stage.relay_tls(
+            open_stream,
+            host="link.localhost",
+            port=18443,
+            ca_file=self.cwd / "leaf.crt",
+            pin=self.pin,
+            timeout=0.5,
+        )
+        self.assertIs(result["ok"], False)
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_non_200_answer_fails(self):
+        open_stream, _ = self.serve(
+            answer=b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
+        )
+        result = self.stage.relay_tls(
+            open_stream,
+            host="link.localhost",
+            port=18443,
+            ca_file=self.cwd / "leaf.crt",
+            pin=self.pin,
+        )
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["status"], "HTTP/1.1 503 Service Unavailable")
 
 
 class Attended(Stage):
@@ -647,20 +1044,98 @@ class Attended(Stage):
             2000,
         )
 
-    def test_dashboard_gets_origin_pin_and_deadline_only(self):
+    def test_the_browser_gets_origin_pin_fingerprint_and_deadline_only(self):
         (self.stage.stack.EVIDENCE / "link").mkdir(parents=True)
-        record = self.stage.browser_record("https://link.localhost:8443", "pin=", 3400)
+        record = self.stage.browser_record(
+            "https://link.localhost:18443", "pin=", "AB:CD", 3400
+        )
         self.assertEqual(
             record,
-            dict(origin="https://link.localhost:8443", pin="pin=", deadline=3400),
+            dict(
+                origin="https://link.localhost:18443",
+                pin="pin=",
+                fingerprint="AB:CD",
+                deadline=3400,
+            ),
         )
         written = self.stage.stack.EVIDENCE / "link/browser.json"
         self.assertEqual(json.loads(written.read_text()), record)
 
+    def test_the_relay_is_named_exactly_for_the_wrapper(self):
+        (self.stage.stack.EVIDENCE / "link").mkdir(parents=True)
+        record = self.stage.relay_record("project-1", "c0ffee")
+        self.assertEqual(
+            record,
+            dict(
+                project="project-1",
+                container="c0ffee",
+                argv=["python3", "/relay/pipe.py", "18443"],
+            ),
+        )
+        written = self.stage.stack.EVIDENCE / "link/relay.json"
+        self.assertEqual(json.loads(written.read_text()), record)
+
+    def test_the_hand_over_writes_ready_after_everything_the_wrapper_reads(self):
+        link = self.stage.stack.EVIDENCE / "link"
+        link.mkdir(parents=True)
+        present_at_ready = []
+        real = self.stage.mark_ready
+
+        def watched(verdict):
+            present_at_ready.extend(sorted(p.name for p in link.iterdir()))
+            return real(verdict)
+
+        verdict = dict(
+            status="READY", unverified=[], failed=[], checks={}, pending_attendance=[]
+        )
+        with mock.patch.object(self.stage, "mark_ready", watched):
+            self.stage.hand_over(
+                verdict,
+                relay=("project-1", "c0ffee"),
+                browser=("https://link.localhost:18443", "pin=", "AB:CD", 3400),
+                address="person-ab12@example.test",
+            )
+        self.assertEqual(
+            present_at_ready,
+            [
+                "browser.json",
+                "readiness.json",
+                "relay.json",
+                "sheet.txt",
+                "summary.txt",
+            ],
+        )
+        self.assertTrue((link / "ready").exists())
+
+    def test_ready_is_withdrawn_and_withdrawing_twice_is_harmless(self):
+        (self.stage.stack.EVIDENCE / "link").mkdir(parents=True)
+        self.stage.mark_ready(dict(status="READY", unverified=[]))
+        self.stage.withdraw_ready()
+        self.assertFalse((self.stage.stack.EVIDENCE / "link/ready").exists())
+        self.stage.withdraw_ready()
+
+    def test_ready_is_marked_only_for_ready_with_nothing_unverified(self):
+        (self.stage.stack.EVIDENCE / "link").mkdir(parents=True)
+        marker = self.stage.stack.EVIDENCE / "link/ready"
+        for verdict in (
+            dict(status="FAILED", unverified=[]),
+            dict(status="READY", unverified=["scoped DNS"]),
+        ):
+            with self.subTest(verdict=verdict):
+                self.assertIs(self.stage.mark_ready(verdict), False)
+                self.assertFalse(marker.exists())
+        self.assertIs(self.stage.mark_ready(dict(status="READY", unverified=[])), True)
+        self.assertTrue(marker.exists())
+
     def sheet(self):
         self.stage.stack.EVIDENCE.mkdir(parents=True, exist_ok=True)
         (self.stage.stack.EVIDENCE / "link").mkdir(exist_ok=True)
-        record = dict(origin="https://link.localhost:8443", pin="pin=", deadline=3400)
+        record = dict(
+            origin="https://link.localhost:18443",
+            pin="pin=",
+            fingerprint="AB:CD",
+            deadline=3400,
+        )
         return self.stage.link_sheet("person-ab12@example.test", record)
 
     def test_the_sheet_gives_the_attendee_every_command_in_order(self):
@@ -669,14 +1144,17 @@ class Attended(Stage):
             self.stage.attended.attach_command(),
             "python3 /work/user_paths_attended_keyring.py",
             "python3 /work/user_paths_link_steps.py next",
-            "https://link.localhost:8443",
+            "https://link.localhost:18443",
+            "pin=",
+            "AB:CD",
             "person-ab12@example.test",
             "python3 /work/user_paths_link_code.py person-ab12@example.test",
-            "pin=",
-            f"touch {self.stage.attended.RELEASE}",
+            str(self.stage.attended.RELEASE),
         ]
         positions = [text.index(line) for line in expected]
         self.assertEqual(positions, sorted(positions))
+        # The wrapper writes the release after its own ordered cleanup.
+        self.assertNotIn("touch", text)
         self.assertEqual(
             (self.stage.stack.EVIDENCE / "link/sheet.txt").read_text(), text
         )
@@ -735,6 +1213,23 @@ class Attended(Stage):
 
 class Readiness(Stage):
     """READY only when every piece worked; what needs a person is pending."""
+
+    def test_the_pieces_are_the_single_network_entrys(self):
+        self.assertEqual(
+            self.stage.READINESS,
+            [
+                ("private DNS", "behaviour"),
+                ("same-registry selection", "behaviour"),
+                ("network boundary", "configuration verified"),
+                ("one network, nothing published", "configuration verified"),
+                ("in-run boundary", "behaviour"),
+                ("scoped DNS", "behaviour"),
+                ("HTTPS origin on P", "behaviour"),
+                ("audience", "configuration verified"),
+                ("worker and mail sink", "behaviour"),
+                ("store readback", "behaviour"),
+            ],
+        )
 
     def checks(self, failing=()):
         return {

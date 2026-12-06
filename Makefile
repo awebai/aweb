@@ -864,7 +864,8 @@ e2e-user-paths-attended:
 # The link entry's disposable stack and readiness check: the attended stack
 # plus the link service (LINK_SERVICE_IMAGE, built from the clean
 # LINK_SERVICE_CHECKOUT) and the run-local mail sink (LINK_SINK_CHECKOUT),
-# served at https://link.localhost:LINK_PORT under a run CA. It stops before
+# served at https://link.localhost:18443 under a run CA; LINK_PORT must be
+# 18443 and free on the host's loopback. It stops before
 # the first human prompt. The run CA is made with the service checkout's own
 # locked environment (uv run --locked); the stack itself needs no network.
 .PHONY: e2e-user-paths-link

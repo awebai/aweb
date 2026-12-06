@@ -271,6 +271,66 @@ class UserPathsAdmission(unittest.TestCase):
                 else:
                     os.environ[key] = value
 
+    def started(self, stack, **kwargs):
+        """start_stack against a recording compose: each `up` with the
+        services it names and the compose file it read."""
+        ups = []
+
+        class Done:
+            stdout = "dns-container\n"
+
+        def compose(*args, **_):
+            if args[0] == "up":
+                named = [a for a in args[1:] if not a.startswith("-") and a != "never"]
+                ups.append((named, json.loads(stack.COMPOSE.read_text())))
+            return Done()
+
+        class Inspected:
+            stdout = "172.25.0.2\n"
+
+        stack.compose = compose
+        stack.run = lambda *args, **kwargs: Inspected()
+        stack.wait_ready = lambda: None
+        stack.start_stack(**kwargs)
+        return ups
+
+    def test_the_stack_starts_its_services_only_once_the_resolver_is_known(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stack = self.stack_module(directory, Path(directory) / "evidence")
+            stack.LOCAL_IMAGES.update(
+                runtime="runtime", postgres="postgres", redis="redis"
+            )
+            (Path(directory) / "work/dns").mkdir(parents=True, exist_ok=True)
+            stack.WORK = Path(directory) / "work"
+            stack.COMPOSE = Path(directory) / "compose.json"
+            ups = self.started(stack)
+            self.assertEqual(ups[0], (["dns"], stack.configuration()))
+            for named, written in ups[1:]:
+                self.assertEqual(written, stack.configuration("172.25.0.2"))
+            later = [name for named, _ in ups[1:] for name in named]
+            for name in ("postgres", "redis", "awid", "server", "peer", "cli"):
+                self.assertIn(name, later)
+
+    def test_a_stage_can_configure_every_compose_file_the_stack_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stack = self.stack_module(directory, Path(directory) / "evidence")
+            stack.LOCAL_IMAGES.update(
+                runtime="runtime", postgres="postgres", redis="redis"
+            )
+            (Path(directory) / "work/dns").mkdir(parents=True, exist_ok=True)
+            stack.WORK = Path(directory) / "work"
+            stack.COMPOSE = Path(directory) / "compose.json"
+
+            def configure(configured, dns):
+                return dict(configured, stage=dns)
+
+            ups = self.started(stack, configure=configure)
+            self.assertEqual(ups[0][1], dict(stack.configuration(), stage=None))
+            for _, written in ups[1:]:
+                self.assertEqual(
+                    written, dict(stack.configuration("172.25.0.2"), stage="172.25.0.2")
+                )
+
     def test_the_client_has_a_writable_home_of_its_own(self):
         # aweb keeps its trust store under the user's HOME and reports a
         # sender verification_stale when it cannot save a pin. The client

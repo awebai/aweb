@@ -238,10 +238,13 @@ for origin in ['http://awid:8010','http://server:8000/api','http://peer:8000']:
     )
 
 
-def start_stack():
+def start_stack(configure=lambda configured, dns: configured):
+    """The resolver first, then every other service once its address is
+    known. configure(configuration, dns) lets a stage shape each compose
+    file the stack writes, before any service it shapes is created."""
     (WORK / "dns/test.zone").write_text(EMPTY_ZONE)
-    COMPOSE.write_text(json.dumps(configuration()))
-    compose("up", "--pull", "never", "-d", "dns", "postgres", "redis")
+    COMPOSE.write_text(json.dumps(configure(configuration(), None)))
+    compose("up", "--pull", "never", "-d", "dns")
     dns = run(
         "docker",
         "inspect",
@@ -250,7 +253,8 @@ def start_stack():
         compose("ps", "-q", "dns", capture=True).stdout.strip(),
         capture=True,
     ).stdout.strip()
-    COMPOSE.write_text(json.dumps(configuration(dns)))
+    COMPOSE.write_text(json.dumps(configure(configuration(dns), dns)))
+    compose("up", "--pull", "never", "-d", "redis")
     compose("up", "--pull", "never", "-d", "--wait", "postgres")
     compose("up", "--pull", "never", "-d", "awid", "server", "peer", "cli")
     # The public CLI owns each identity. Only the empty parent needs chown.

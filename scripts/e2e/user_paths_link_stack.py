@@ -3,28 +3,34 @@
 the lane's user-path stack, plus the link service's web and worker (the
 service image built from the aweb-cloud checkout) on a database and Redis
 of their own, and the run-local mail sink. The web serves TLS under a run CA
-at ORIGIN = https://link.localhost:P, on one free non-default port P, and
-stays on the stack's internal network; the host reaches it through one raw
-TCP relay published on its loopback only (user_paths_link_front); nothing
-else is published.
+at ORIGIN = https://link.localhost:P, P = 18443. Every service is on one
+internal, IPv4-isolated network without IPv6, and nothing is published. The
+host reaches the web only by exec'ing RELAY_ARGV in the idle relay
+(user_paths_link_relay), as the run owner's wrapper does for each loopback
+connection. Every service but the resolver resolves through the stack's
+CoreDNS, which serves the test zone and refuses every other name.
 
 The readiness check stops before the first human prompt. Nothing here acts
 as a person: no native prompt is answered, nothing is confirmed and no key
 is unlocked. It reports which pieces worked: private DNS, same-registry
-selection, network membership and port binding (configuration verified),
-the HTTPS origin on P, the audience (configuration verified), the worker
-and mail sink, the store readback and the web's egress against gate-owned
-controls (unverified without them). What only a person can show, the signed
-native proposal and the issuing browser's confirmation, stays pending
-attendance.
+selection, the network boundary and one network with nothing published
+(configuration verified), the in-run boundary and scoped DNS (each
+container's own view, user_paths_link_probe), the HTTPS origin on P from
+the client and through the relay, the audience (configuration verified),
+the worker and mail sink and the store readback. What only a person can
+show, the signed native proposal and the issuing browser's confirmation,
+stays pending attendance.
 
-With LINK_ATTENDED=1 and a READY readiness, the attended phase follows: the
-sheet and Dashboard's record (origin, pin, deadline), the attended stack's
-own hold while Juan runs the person steps (user_paths_link_steps) and the
-issuing browser, then, once the run owner releases it, the readback judged
-with registry-proof's rows (user_paths_link_readback). Only Juan answers the
-prompts, unlocks the key and confirms; the run keeps no passphrase, code or
-cookie.
+With LINK_ATTENDED=1 and a READY readiness with nothing unverified, the
+attended phase follows: link/relay.json (the relay's project, container and
+argv), link/browser.json (origin, pin, leaf fingerprint, deadline), the
+readiness verdict and the sheet, then link/ready, the wrapper's signal to
+open. The attended stack's own hold runs while Juan runs the person steps
+(user_paths_link_steps) and the issuing browser; once the wrapper has
+closed everything it opened and written the release, the readback is
+judged with registry-proof's rows (user_paths_link_readback). Cleanup
+withdraws link/ready first. Only Juan answers the prompts, unlocks the key
+and confirms; the run keeps no passphrase, code or cookie.
 
 The stack, its admission, timings and cleanup are user_paths_stack's own;
 the customer's namespace is the attended entry's world, unchanged."""
@@ -41,11 +47,14 @@ import secrets
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
+import threading
 import time
 
 import user_paths_stack as stack
 import user_paths_attended_stack as attended
+import user_paths_link_probe as probing
 
 IMAGE = os.environ.get("USER_PATHS_ATTENDED_IMAGE")
 SERVICE_IMAGE = os.environ.get("LINK_SERVICE_IMAGE")
@@ -55,6 +64,31 @@ SINK_CHECKOUT = os.environ.get("LINK_SINK_CHECKOUT")
 SINK_FLOOR = "48a1e49f"
 SINK_FILE = "scripts/journey_mail_sink.py"
 HOST = "link.localhost"
+# The port ORIGIN and the audience name; the wrapper's loopback listener and
+# the web both use it.
+PORT = 18443
+# What the attended wrapper runs by `docker exec -i` in the relay container,
+# once per browser connection.
+RELAY_ARGV = ["python3", "/relay/pipe.py", str(PORT)]
+# Where the in-run boundary is observed, each from its own view.
+BOUNDARY_SERVICES = ("link-relay", "link-web")
+# Services whose images have no Python to run the probe's query in; their
+# resolver upstreams are read with cat and judged alone.
+UNQUERIED_SERVICES = ("postgres", "redis")
+# The interpreter on each service image's PATH: the service image's
+# python, the runtime image's python3 elsewhere.
+INTERPRETERS = {"link-web": "python", "link-worker": "python"}
+# CoreDNS refuses an external name, and Docker's embedded resolver, which
+# then has no other upstream to try, answers the client SERVFAIL
+# (moby daemon/libnetwork/resolver.go, forwardExtDNS).
+EMBEDDED_ANSWER = "SERVFAIL"
+# The stack's one network: no route out of the subnet, no gateway address
+# on the host side of the bridge, no IPv6.
+NETWORK = {
+    "internal": True,
+    "enable_ipv6": False,
+    "driver_opts": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"},
+}
 REGISTRY = "http://awid:8010"
 # The service image runs as this user; its TLS key must be readable by it.
 SERVICE_USER = "1001:1001"
@@ -76,7 +110,8 @@ SCRIPTS = [
     "scripts/e2e/user_paths_attended_world.py",
     "scripts/e2e/user_paths_link_readiness.py",
     "scripts/e2e/user_paths_link.py",
-    "scripts/e2e/user_paths_link_front.py",
+    "scripts/e2e/user_paths_link_relay.py",
+    "scripts/e2e/user_paths_link_probe.py",
     "scripts/e2e/user_paths_attended_steps.py",
     "scripts/e2e/user_paths_attended_keyring.py",
     "scripts/e2e/user_paths_link_steps.py",
@@ -103,18 +138,15 @@ KEPT = [
 READINESS = [
     ("private DNS", "behaviour"),
     ("same-registry selection", "behaviour"),
-    ("network membership", "configuration verified"),
-    ("port binding", "configuration verified"),
+    ("network boundary", "configuration verified"),
+    ("one network, nothing published", "configuration verified"),
+    ("in-run boundary", "behaviour"),
+    ("scoped DNS", "behaviour"),
     ("HTTPS origin on P", "behaviour"),
     ("audience", "configuration verified"),
     ("worker and mail sink", "behaviour"),
     ("store readback", "behaviour"),
-    ("web egress denied", "behaviour"),
 ]
-# Gate-owned TCP destinations (host:port, comma-separated) with a listener
-# the relay can reach: the comparison that lets a failure from link-web mean
-# the network blocked it.
-EGRESS_CONTROLS = os.environ.get("LINK_EGRESS_CONTROLS")
 PENDING_ATTENDANCE = [
     "the native signed proposal answers 202 confirm_in_browser:"
     " the service accepts the audience",
@@ -148,13 +180,10 @@ def port_is_free(port):
 
 
 def link_port(value, free=port_is_free):
-    """P: one free, unprivileged port that is not HTTPS's default."""
-    try:
-        port = int(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"LINK_PORT {value!r} is not a port number") from None
-    if not 1024 <= port <= 65535:
-        raise ValueError(f"LINK_PORT {port} is not an unprivileged port")
+    """P: PORT, free on the host's loopback now; no other port is chosen."""
+    if value != str(PORT):
+        raise ValueError(f"LINK_PORT is {value!r}: this entry serves only {PORT}")
+    port = PORT
     if not free(port):
         raise ValueError(f"LINK_PORT {port} is in use on 127.0.0.1")
     return port
@@ -254,12 +283,35 @@ def write_env(path, values):
     Path(path).chmod(0o600)
 
 
+def link_corefile():
+    """The entry's CoreDNS: the lane's test zone, and a refusal for every
+    other name. Each query is logged. It forwards nothing, so it makes no
+    lookups of its own; Docker's embedded resolver answers the stack's
+    container names and aliases before it asks CoreDNS."""
+    return (
+        "test:53 {\n log\n file /zones/test.zone { reload 1s }\n}\n"
+        ".:53 {\n log\n acl {\n  block\n }\n}\n"
+    )
+
+
+def link_network(base, dns):
+    """base on the entry's one network; once the resolver's address is
+    known, every service but the resolver itself resolves through it, so
+    Docker's embedded resolver forwards to CoreDNS and not to the host."""
+    configured = deepcopy(base)
+    configured["networks"]["default"] = deepcopy(NETWORK)
+    if dns:
+        for name, service in configured["services"].items():
+            if name != "dns":
+                service["dns"] = [dns]
+    return configured
+
+
 def link_configuration(base, *, port, service_image, runtime_image, dns):
     """base, the lane's stack, plus the link service's web, worker and
-    one-offs, the mail sink and the loopback relay. Every service stays on
-    the stack's internal network; the relay alone also joins the front
-    network, whose one published port is P on the host's loopback, and
-    relays it to the web."""
+    one-offs, the mail sink and the relay, all on the one network, with
+    nothing published. The wrapper reaches the web only through the relay's
+    fixed argv."""
     configured = deepcopy(base)
     limits = dict(mem_limit="1g", pids_limit=256)
     service = dict(image=service_image, dns=[dns], **limits)
@@ -308,23 +360,16 @@ def link_configuration(base, *, port, service_image, runtime_image, dns):
                 volumes=[f"{SINK}:/sink:ro"],
                 **limits,
             ),
-            # Docker publishes no port from an internal network; the relay
-            # is the one service that can be reached from the host.
-            "link-front": dict(
+            # Idle until the wrapper runs RELAY_ARGV in it.
+            "link-relay": dict(
                 image=runtime_image,
-                entrypoint=["python3", "/front.py", str(port)],
-                volumes=[f"{stack.WORK}/user_paths_link_front.py:/front.py:ro"],
-                networks={"default": {}, "front": {}},
-                ports=[f"127.0.0.1:{port}:{port}"],
+                entrypoint=["sleep", "infinity"],
+                volumes=[f"{stack.WORK}/user_paths_link_relay.py:/relay/pipe.py:ro"],
                 **limits,
             ),
         }
     )
-    # Masquerade off is defence in depth only: no claim rests on it.
-    configured["networks"]["front"] = {
-        "driver_opts": {"com.docker.network.bridge.enable_ip_masquerade": "false"}
-    }
-    return configured
+    return link_network(configured, dns)
 
 
 def outbox_key(stdout):
@@ -371,65 +416,261 @@ def configured_audience(environment, origin, registry):
     )
 
 
-def membership_check(*, web, front, project):
-    """Network membership from each container's networks (name -> address):
-    the web on the stack's internal network alone, the relay on it and the
-    front network. Records the relay's one routable interface."""
-    internal, routable = f"{project}_default", f"{project}_front"
+def network_check(inspected):
+    """The one network as Docker reads it back: internal, the isolated
+    gateway mode, no IPv6 and no gateway in any IPAM entry."""
+    config = (inspected.get("IPAM") or {}).get("Config") or []
+    options = inspected.get("Options") or {}
     return dict(
-        ok=set(web) == {internal} and set(front) == {internal, routable},
+        ok=inspected.get("Internal") is True
+        and inspected.get("EnableIPv6") is False
+        and options.get("com.docker.network.bridge.gateway_mode_ipv4") == "isolated"
+        and not any(entry.get("Gateway") for entry in config),
         kind="configuration verified",
         detail=dict(
-            web=sorted(web),
-            relay=sorted(front),
-            relay_routable={name: front[name] for name in front if name == routable},
+            name=inspected.get("Name"),
+            internal=inspected.get("Internal"),
+            ipv6=inspected.get("EnableIPv6"),
+            gateway_mode_ipv4=options.get(
+                "com.docker.network.bridge.gateway_mode_ipv4"
+            ),
+            gateways=[entry["Gateway"] for entry in config if entry.get("Gateway")],
+            subnets=[entry.get("Subnet") for entry in config],
         ),
     )
 
 
-def egress_destinations(listed):
-    """LINK_EGRESS_CONTROLS as (host, port) pairs."""
-    destinations = []
-    for entry in (listed or "").split(","):
-        if entry.strip():
-            host, _, port = entry.strip().rpartition(":")
-            if not host or not port.isdigit():
-                raise ValueError(f"egress control {entry.strip()!r} is not host:port")
-            destinations.append((host, int(port)))
-    return destinations
-
-
-def egress_check(observations):
-    """Whether link-web's egress is denied, from each destination's two TCP
-    connects in this run: the relay's on the routable network (the
-    comparison) and link-web's. A destination is blocked only when the relay
-    reached it and link-web did not; one link-web reached fails the check;
-    with no comparison reached the check proves nothing (ok None)."""
-    blocked = [
-        o["destination"] for o in observations if o["comparison"] and not o["web"]
-    ]
-    reached = [o["destination"] for o in observations if o["web"]]
-    unverified = [
-        o["destination"] for o in observations if not o["comparison"] and not o["web"]
-    ]
-    if reached:
-        ok = False
-    elif observations and not unverified:
-        ok = True
-    else:
-        ok = None
+def placement_check(attached, network, published):
+    """Every container on network only, and nothing published."""
+    elsewhere = sorted(name for name, names in attached.items() if names != [network])
     return dict(
-        ok=ok,
+        ok=bool(attached) and not elsewhere and not published,
+        kind="configuration verified",
+        detail=dict(networks=attached, elsewhere=elsewhere, published=published),
+    )
+
+
+def boundary_check(observed):
+    """From each of link-web's and the relay's own view: no default route,
+    IPv6 loopback only, no public TCP, no proxy variables."""
+
+    def holds(seen):
+        return (
+            not seen["default_route"]
+            and set(seen["ipv6"]) <= {"::1"}
+            and seen["public_tcp"] != "connected"
+            and not seen["proxy_names"]
+        )
+
+    failed = sorted(
+        name
+        for name in BOUNDARY_SERVICES
+        if name not in observed or not holds(observed[name])
+    )
+    return dict(
+        ok=not failed,
         kind="behaviour",
         detail=dict(
-            blocked=blocked,
-            reached_by_web=reached,
-            unverified=unverified,
-            scope="TCP connect from link-web (internal network only) and from the"
-            " relay (internal and front networks), to each gate-owned destination,"
-            " in this run",
+            failed=failed,
+            observed={
+                name: {
+                    key: seen[key]
+                    for key in (
+                        "routes",
+                        "default_route",
+                        "ipv6",
+                        "public_tcp",
+                        "proxy_names",
+                    )
+                }
+                for name, seen in observed.items()
+            },
+            scope="each container's own route table, IPv6 addresses, environment and one TCP"
+            " connect to 1.1.1.1:443, in this run; host access paths Docker Desktop keeps"
+            " outside the route table are not observed",
         ),
     )
+
+
+def dns_check(services, resolver, dns, log):
+    """Each service's embedded resolver forwards to CoreDNS only. Its direct
+    query for an external name reaches CoreDNS, whose log line for that
+    name says REFUSED, and comes back EMBEDDED_ANSWER; UNQUERIED_SERVICES
+    are judged by their upstreams alone. CoreDNS's own container is the
+    named exception: it serves link_corefile exactly, which forwards
+    nothing, and coredns is PID 1 and its only other process; its
+    upstreams are recorded, unjudged."""
+    lines = log.splitlines()
+    judged, failed = {}, []
+    for name, seen in sorted(services.items()):
+        holds = seen["ext_servers"] == [dns]
+        line = None
+        if seen["query"] is None:
+            holds = holds and name in UNQUERIED_SERVICES
+        else:
+            asked = seen["query"]["name"]
+            logged = [entry for entry in lines if f'"A IN {asked}. ' in entry]
+            refused = [entry for entry in logged if '" REFUSED ' in entry]
+            line = refused[0] if refused else (logged[0] if logged else None)
+            holds = (
+                holds and seen["query"]["answer"] == EMBEDDED_ANSWER and bool(refused)
+            )
+        judged[name] = dict(
+            ext_servers=seen["ext_servers"], query=seen["query"], log=line
+        )
+        if not holds:
+            failed.append(name)
+    corefile = resolver["corefile"]
+    exception_holds = (
+        corefile == link_corefile()
+        and len(resolver["processes"]) == 1
+        and resolver["processes"][0][0] == 1
+        and resolver["processes"][0][1][:1] == ["/opt/user-paths/coredns"]
+    )
+    if not exception_holds:
+        failed.append("dns")
+    return dict(
+        ok=bool(services) and not failed,
+        kind="behaviour",
+        detail=dict(
+            failed=failed,
+            services=judged,
+            resolver=dict(
+                ext_servers_unjudged=resolver["ext_servers"],
+                processes=resolver["processes"],
+                serves_link_corefile=corefile == link_corefile(),
+            ),
+            scope="each service's resolv.conf upstreams and, where it has Python,"
+            " one direct query to 127.0.0.11 for a name of its own, matched in"
+            " CoreDNS's log, in this run",
+        ),
+    )
+
+
+def der_items(data):
+    """The DER elements in data, as (tag, whole element, content)."""
+    items, at = [], 0
+    while at < len(data):
+        tag, length = data[at], data[at + 1]
+        head = 2
+        if length & 0x80:
+            count = length & 0x7F
+            length = int.from_bytes(data[at + 2 : at + 2 + count], "big")
+            head += count
+        items.append(
+            (tag, data[at : at + head + length], data[at + head : at + head + length])
+        )
+        at += head + length
+    return items
+
+
+def spki_pin(der):
+    """The base64 SHA-256 of a certificate's SubjectPublicKeyInfo."""
+    ((_, _, certificate),) = der_items(der)
+    _, _, tbs = der_items(certificate)[0]
+    fields = der_items(tbs)
+    # version [0] is optional; then serial, signature, issuer, validity,
+    # subject, subjectPublicKeyInfo.
+    if fields[0][0] == 0xA0:
+        fields = fields[1:]
+    return base64.b64encode(hashlib.sha256(fields[5][1]).digest()).decode()
+
+
+def leaf_fingerprint(chain_pem):
+    """The SHA-256 fingerprint of the chain's first certificate, as
+    colon-separated upper-case hex."""
+    first = chain_pem[
+        : chain_pem.index("-----END CERTIFICATE-----")
+        + len("-----END CERTIFICATE-----")
+    ]
+    digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(first)).hexdigest().upper()
+    return ":".join(digest[i : i + 2] for i in range(0, len(digest), 2))
+
+
+def relay_tls(open_stream, *, host, port, ca_file, pin, timeout=30):
+    """GET /ready over TLS through one stream the relay carries, trusting
+    only ca_file, checking host and requiring pin. open_stream() -> (writer,
+    reader, close); the stream is closed after timeout seconds whatever its
+    state. -> dict(ok, status, pin, fingerprint) or the error."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cafile=str(ca_file))
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    tls = context.wrap_bio(incoming, outgoing, server_hostname=host)
+    writer, reader, close_stream = open_stream()
+    closing = threading.Lock()
+    closed = []
+
+    def close():
+        with closing:
+            if not closed:
+                closed.append(True)
+                close_stream()
+
+    deadline = threading.Timer(timeout, close)
+    deadline.start()
+
+    def flush():
+        pending = memoryview(outgoing.read())
+        while pending:
+            pending = pending[writer.write(pending) :]
+
+    def fill():
+        data = reader.read(65536)
+        if data:
+            incoming.write(data)
+        else:
+            incoming.write_eof()
+
+    def step(operation, *args):
+        while True:
+            try:
+                answer = operation(*args)
+                flush()
+                return answer
+            except ssl.SSLWantReadError:
+                flush()
+                fill()
+
+    try:
+        step(tls.do_handshake)
+        der = tls.getpeercert(binary_form=True)
+        presented = spki_pin(der)
+        fingerprint = hashlib.sha256(der).hexdigest().upper()
+        fingerprint = ":".join(
+            fingerprint[i : i + 2] for i in range(0, len(fingerprint), 2)
+        )
+        if presented != pin:
+            return dict(
+                ok=False,
+                pin=presented,
+                fingerprint=fingerprint,
+                error="the leaf's pin differs",
+            )
+        step(
+            tls.write,
+            f"GET /ready HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n".encode(),
+        )
+        answer = b""
+        while b"\r\n" not in answer:
+            try:
+                chunk = step(tls.read, 65536)
+            except (ssl.SSLZeroReturnError, ssl.SSLEOFError):
+                break
+            if not chunk:
+                break
+            answer += chunk
+        status = answer.split(b"\r\n", 1)[0].decode(errors="replace")
+        return dict(
+            ok=status.split(" ")[1:2] == ["200"],
+            status=status,
+            pin=presented,
+            fingerprint=fingerprint,
+        )
+    except (ssl.SSLError, OSError, IndexError, ValueError) as error:
+        return dict(ok=False, error=str(error))
+    finally:
+        deadline.cancel()
+        close()
 
 
 def readiness(checks, cleanup_errors=()):
@@ -516,21 +757,31 @@ def add_link_database():
         )
 
 
-def published_ports(listed):
-    """The ports `compose ps --format json` reports published, as
-    (service, address, port), from one object per line or one array."""
+def ps_entries(listed):
+    """`compose ps --format json`'s entries, from one object per line or
+    one array."""
     text = listed.strip()
-    entries = (
+    return (
         json.loads(text)
         if text.startswith("[")
         else [json.loads(line) for line in text.splitlines() if line.strip()]
     )
+
+
+def published_ports(listed):
+    """The ports `compose ps --format json` reports published, as
+    (service, address, port)."""
     return sorted(
         (entry["Service"], publisher.get("URL"), publisher.get("PublishedPort"))
-        for entry in entries
+        for entry in ps_entries(listed)
         for publisher in entry.get("Publishers") or []
         if publisher.get("PublishedPort")
     )
+
+
+def running_services(listed):
+    """The services `compose ps --format json` lists running."""
+    return sorted({entry["Service"] for entry in ps_entries(listed)})
 
 
 def admit_service_image(reference):
@@ -670,7 +921,7 @@ def start_service(origin, port, run_secrets):
         "mail-sink",
         "link-worker",
         "link-web",
-        "link-front",
+        "link-relay",
         timeout=120,
     )
     return outbox[0]
@@ -685,46 +936,6 @@ def trust_run_ca():
         "cp /work/link-tls/ca.crt /usr/local/share/ca-certificates/link-run.crt && update-ca-certificates",
         timeout=60,
         user="0:0",
-    )
-
-
-def only_listener(port):
-    """Whether the run's one published port is the web's P on loopback."""
-    published = published_ports(
-        stack.compose("ps", "--format", "json", capture=True, timeout=30).stdout
-    )
-    return published == [("link-front", "127.0.0.1", port)], published
-
-
-def host_front(origin, port, pin):
-    """GET origin/ready from the host through its loopback, trusting only
-    the run CA and requiring the leaf's pin. -> (ok, status)."""
-    answered = subprocess.run(
-        [
-            "curl",
-            "--silent",
-            "--show-error",
-            "--max-time",
-            "20",
-            "--resolve",
-            f"{HOST}:{port}:127.0.0.1",
-            "--cacert",
-            str(TLS / "ca.crt"),
-            "--pinnedpubkey",
-            f"sha256//{pin}",
-            "--output",
-            "/dev/null",
-            "--write-out",
-            "%{http_code}",
-            origin + "/ready",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    return (
-        answered.returncode == 0 and answered.stdout == "200",
-        answered.stdout or answered.stderr.strip(),
     )
 
 
@@ -753,25 +964,66 @@ def networks(service):
     return {name: network.get("IPAddress") for name, network in attached.items()}
 
 
-def connects(service, python, host, port):
-    """Whether a TCP connect from inside service to host:port succeeds
-    within five seconds."""
-    try:
-        stack.compose(
+def probe(service, *argv):
+    """user_paths_link_probe run in service by its own source, so the
+    service needs no mount of it. -> what it observed."""
+    source = (stack.REPO / "scripts/e2e/user_paths_link_probe.py").read_text()
+    interpreter = INTERPRETERS.get(service, "python3")
+    done = stack.compose(
+        "exec",
+        "-T",
+        service,
+        interpreter,
+        "-c",
+        source,
+        *argv,
+        capture=True,
+        timeout=60,
+    )
+    return json.loads(done.stdout)
+
+
+def upstreams(service):
+    """The embedded resolver's upstreams in a service with no Python."""
+    done = stack.compose(
+        "exec", "-T", service, "cat", "/etc/resolv.conf", capture=True, timeout=30
+    )
+    return probing.ext_servers(done.stdout)
+
+
+def relay_stream():
+    """One stream through the relay as the wrapper opens it: RELAY_ARGV
+    exec'd in the relay's container, its stdin and stdout the stream."""
+    process = subprocess.Popen(
+        [
+            "docker",
+            "compose",
+            "-p",
+            stack.PROJECT,
+            "-f",
+            str(stack.COMPOSE),
             "exec",
             "-T",
-            service,
-            python,
-            "-c",
-            "import socket,sys;socket.create_connection((sys.argv[1],int(sys.argv[2])),5)",
-            host,
-            str(port),
-            capture=True,
-            timeout=30,
-        )
-    except subprocess.CalledProcessError:
-        return False
-    return True
+            "link-relay",
+            *RELAY_ARGV,
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        bufsize=0,
+        cwd=stack.REPO,
+    )
+
+    def close():
+        process.stdin.close()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        process.stdout.close()
+
+    return process.stdin, process.stdout, close
 
 
 def keep_outputs():
@@ -800,14 +1052,51 @@ def browser_deadline(*, now, hold_seconds, certificate_until):
     return int(min(now + hold_seconds, certificate_until))
 
 
-def browser_record(origin, pin, deadline):
-    """What Dashboard's issuing browser is given: the origin, the leaf's pin
-    and the deadline, all public."""
-    record = dict(origin=origin, pin=pin, deadline=deadline)
+def browser_record(origin, pin, fingerprint, deadline):
+    """What the issuing browser is given: the origin, the leaf's pin and
+    fingerprint and the deadline, all public."""
+    record = dict(origin=origin, pin=pin, fingerprint=fingerprint, deadline=deadline)
     (stack.EVIDENCE / "link/browser.json").write_text(
         json.dumps(record, indent=2) + "\n"
     )
     return record
+
+
+def relay_record(project, container):
+    """What the wrapper execs for each connection: the relay's container in
+    this run's compose project, and RELAY_ARGV."""
+    record = dict(project=project, container=container, argv=RELAY_ARGV)
+    (stack.EVIDENCE / "link/relay.json").write_text(json.dumps(record, indent=2) + "\n")
+    return record
+
+
+def hand_over(verdict, *, relay, browser, address):
+    """Everything the wrapper and the attendee read, then link/ready last:
+    the wrapper opens on ready and reads the rest at once."""
+    relay_record(*relay)
+    record = browser_record(*browser)
+    write_verdict(verdict)
+    link_sheet(address, record)
+    mark_ready(verdict)
+
+
+def withdraw_ready():
+    """Remove link/ready, so nothing opens on a stack being taken down."""
+    (stack.EVIDENCE / "link/ready").unlink(missing_ok=True)
+
+
+def may_open(verdict):
+    """Whether the wrapper may open: READY with nothing unverified."""
+    return verdict["status"] == "READY" and not verdict["unverified"]
+
+
+def mark_ready(verdict):
+    """Write link/ready, the wrapper's go signal, only when may_open.
+    -> whether it was written."""
+    if not may_open(verdict):
+        return False
+    (stack.EVIDENCE / "link/ready").write_text("READY\n")
+    return True
 
 
 def link_sheet(address, record):
@@ -825,20 +1114,23 @@ def link_sheet(address, record):
         "   the link step asks for the dashboard's link code:",
         "   python3 /work/user_paths_link_steps.py next",
         "   A refused step stays next; tell the run owner before going on.",
-        "4. In the issuing browser, open the dashboard and sign in:",
+        "4. The run owner's wrapper opens the issuing browser, trusting only",
+        "   this run's certificate; check it shows the dashboard at:",
         f"   origin {record['origin']}",
+        f"   pin (SPKI SHA-256) {record['pin']}",
+        f"   leaf fingerprint (SHA-256) {record['fingerprint']}",
+        "   Sign in with:",
         f"   address {address}",
         "   The sign-in code is in this run's own mail sink; read it in the",
         "   attached terminal (it prints the code and keeps nothing):",
         f"   python3 /work/user_paths_link_code.py {address}",
-        "   The browser must trust only this run's certificate:",
-        f"   pin (SPKI SHA-256) {record['pin']}",
         "5. Issue a link code in the dashboard, paste it at the link step's",
         "   prompt and answer its confirmation yourself.",
         "6. In the issuing browser, check the displayed ID is the one the link",
         "   step proposed, then confirm it there.",
-        "7. When the browser shows the link, the run owner releases the hold:",
-        f"   touch {attended.RELEASE}",
+        "7. When the browser shows the link, tell the run owner. Their wrapper",
+        "   closes the listener and the browser and removes its profile, then",
+        f"   writes {attended.RELEASE}, which ends the hold.",
         "",
         f"The hold ends as not attended at {record['deadline']} (Unix seconds) without a release.",
     ]
@@ -890,16 +1182,13 @@ def main():
         port = link_port(os.environ.get("LINK_PORT"))
         sources = dict(service_sha=service_source(SERVICE_CHECKOUT))
         sources.update(sink_source(SINK_CHECKOUT, SINK))
-        return (
-            port,
-            sources,
-            egress_destinations(EGRESS_CONTROLS),
-            attended_requested(ATTENDED),
-        )
+        return port, sources, attended_requested(ATTENDED)
 
-    port, sources, egress, attend = admit_inputs(inputs)
+    port, sources, attend = admit_inputs(inputs)
     origin = f"https://{HOST}:{port}"
     stack.prepare_container_inputs()
+    # The link stack's resolver forwards nothing; the zone is the lane's.
+    (stack.WORK / "dns/Corefile").write_text(link_corefile())
     add_link_database()
     for relative in SCRIPTS:
         shutil.copy2(stack.REPO / relative, stack.WORK / Path(relative).name)
@@ -925,7 +1214,7 @@ def main():
             json.dumps(sources, indent=2) + "\n"
         )
         with stack.phase("setup"):
-            stack.start_stack()
+            stack.start_stack(configure=link_network)
             start_service(
                 origin, port, dict(ring=run_secret(), email_hash_key=run_secret())
             )
@@ -967,53 +1256,87 @@ def main():
                 timeout=300,
             )
             inside = json.loads((stack.WORK / "link-readiness.json").read_text())
-            checks["network membership"] = membership_check(
-                web=networks("link-web"),
-                front=networks("link-front"),
-                project=stack.PROJECT,
+            network = f"{stack.PROJECT}_default"
+            checks["network boundary"] = network_check(
+                json.loads(
+                    stack.run(
+                        "docker",
+                        "network",
+                        "inspect",
+                        network,
+                        capture=True,
+                        timeout=30,
+                    ).stdout
+                )[0]
             )
-            listener_ok, listened = only_listener(port)
-            checks["port binding"] = dict(
-                ok=listener_ok,
-                kind="configuration verified",
-                detail=dict(published=listened),
+            listed = stack.compose(
+                "ps", "--format", "json", capture=True, timeout=30
+            ).stdout
+            running = running_services(listed)
+            checks["one network, nothing published"] = placement_check(
+                {service: sorted(networks(service)) for service in running},
+                network,
+                published_ports(listed),
             )
-            front_ok, front = host_front(origin, port, pin)
+            token = secrets.token_hex(4)
+            observed = {
+                service: probe(
+                    service, "boundary", f"{service}-{token}.link-refused.example"
+                )
+                for service in running
+                if service != "dns" and service not in UNQUERIED_SERVICES
+            }
+            checks["in-run boundary"] = boundary_check(
+                {name: observed[name] for name in BOUNDARY_SERVICES if name in observed}
+            )
+            for service in UNQUERIED_SERVICES:
+                observed[service] = dict(ext_servers=upstreams(service), query=None)
+            checks["scoped DNS"] = dns_check(
+                observed,
+                probe("dns", "resolver"),
+                json.loads(stack.COMPOSE.read_text())["services"]["awid"]["dns"][0],
+                stack.compose(
+                    "logs", "--no-color", "dns", capture=True, timeout=30
+                ).stdout,
+            )
+            fingerprint = leaf_fingerprint((TLS / "chain.crt").read_text())
+            through_relay = relay_tls(
+                relay_stream, host=HOST, port=port, ca_file=TLS / "ca.crt", pin=pin
+            )
             checks["HTTPS origin on P"] = dict(
-                ok=inside["origin"]["ok"] and front_ok,
+                ok=inside["origin"]["ok"]
+                and through_relay["ok"]
+                and through_relay.get("fingerprint") == fingerprint,
                 kind="behaviour",
                 detail=dict(
                     client=inside["origin"]["detail"],
-                    host_loopback_with_pin=front,
+                    host_through_relay=through_relay,
+                    leaf_fingerprint=fingerprint,
                     scope="the client container through the system store; the host"
-                    " through 127.0.0.1:P and the relay, trusting only the run CA"
-                    " and requiring the leaf's pin",
+                    " through RELAY_ARGV exec'd in the relay, as the wrapper runs it,"
+                    " trusting only the run CA and requiring the leaf's pin",
                 ),
             )
             environment = inspected("link-web", "{{json .Config.Env}}")
             checks["audience"] = configured_audience(environment, origin, REGISTRY)
-            checks["web egress denied"] = egress_check(
-                [
-                    dict(
-                        destination=f"{host}:{number}",
-                        comparison=connects("link-front", "python3", host, number),
-                        web=connects("link-web", "python", host, number),
-                    )
-                    for host, number in egress
-                ]
-            )
             checks["worker and mail sink"] = inside["worker and mail sink"]
             checks["store readback"] = inside["store readback"]
         if attend:
             outcome = "readiness not READY"
-        if attend and readiness(checks)["status"] == "READY":
+        before_hold = readiness(checks)
+        if attend and may_open(before_hold):
             address = fixture_address()
             deadline = browser_deadline(
                 now=time.time(),
                 hold_seconds=attended.HOLD_SECONDS,
                 certificate_until=certificate_until,
             )
-            link_sheet(address, browser_record(origin, pin, deadline))
+            hand_over(
+                before_hold,
+                relay=(stack.PROJECT, container("link-relay")),
+                browser=(origin, pin, fingerprint, deadline),
+                address=address,
+            )
             with stack.phase("hold"):
                 outcome = attended.hold(max(0, deadline - time.time()))
             if outcome == "released":
@@ -1034,7 +1357,9 @@ def main():
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-        cleanup_errors = stack.owned_cleanup([("link outputs", keep_outputs)])
+        cleanup_errors = stack.owned_cleanup(
+            [("ready withdrawn", withdraw_ready), ("link outputs", keep_outputs)]
+        )
         stack.TIMINGS["total"] = round(time.monotonic() - stack.START, 3)
         (stack.EVIDENCE / "timings.json").write_text(
             json.dumps(stack.TIMINGS, indent=2) + "\n"
