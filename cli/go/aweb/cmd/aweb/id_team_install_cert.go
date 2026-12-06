@@ -116,7 +116,7 @@ func newTeamInstallCertCmd() *cobra.Command {
 }
 
 func newTeamFetchCertCmd() *cobra.Command {
-	var namespace, team, certificateID, human, humanDomain, export string
+	var namespace, team, certificateID, human, humanDomain, export, fetchBinding string
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "fetch-cert",
@@ -129,6 +129,14 @@ func newTeamFetchCertCmd() *cobra.Command {
 			"and nothing is installed." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("expected-binding-file") {
+				for _, name := range []string{"export", "human", "human-domain"} {
+					if cmd.Flags().Changed(name) {
+						return usage("--%s does not take --expected-binding-file: the guarded fetch is the bound seat's", name)
+					}
+				}
+				return runGuardedFetch(cmd, fetchBinding, team, namespace, certificateID)
+			}
 			if cmd.Flags().Changed("export") {
 				person, err := teamExportSelection(cmd, human, humanDomain, export, force)
 				if err != nil {
@@ -166,6 +174,7 @@ func newTeamFetchCertCmd() *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Namespace domain")
 	cmd.Flags().StringVar(&team, "team", "", "Team name")
 	cmd.Flags().StringVar(&certificateID, "cert-id", "", "Certificate ID to fetch")
+	cmd.Flags().StringVar(&fetchBinding, "expected-binding-file", "", "A seat binding's fetch effect: install the seat's one admitted certificate, after before_activation's checks")
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing local certificate for the team")
 	addPersonFlags(cmd, &human, &humanDomain, "Fetch")
 	cmd.Flags().StringVar(&export, "export", "", "Write the person's membership to this new file instead of installing it")
@@ -366,6 +375,13 @@ var saveAdmittedCertificate = awid.SaveTeamCertificate
 // are read again and must be those that were checked, before the update
 // begins.
 func commitTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, member certificateMember, pin string) (certificateInstallStatus, certificateTarget, error) {
+	return commitExpectedTeamCertificate(home, cert, command, replacement, member, pin, nil)
+}
+
+// commitExpectedTeamCertificate is commitTeamCertificate with expect, when
+// given, checked inside the locked update against the exact file bytes
+// being recorded.
+func commitExpectedTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, member certificateMember, pin string, expect func(encoded []byte) error) (certificateInstallStatus, certificateTarget, error) {
 	encoded, err := awid.EncodeTeamCertificateFile(cert)
 	if err != nil {
 		return "", certificateTarget{}, err
@@ -394,6 +410,11 @@ func commitTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, c
 		}
 		if recheck != pin {
 			return fmt.Errorf("the registry of %s changed while installing; install again", filepath.ToSlash(home.Root))
+		}
+		if expect != nil {
+			if err := expect(encoded); err != nil {
+				return err
+			}
 		}
 		if status, target, err = homeInstallStatus(home.Root, cert, replacement, command); err != nil {
 			return err
