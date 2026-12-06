@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/awebai/aw/aweb/internal/wake"
 )
 
 const wakeAttempt = "d4e5f6a7-b8c9-4dda-8beb-fc0d1e2f3a4b"
@@ -104,6 +106,8 @@ func wakeStoreTree(t *testing.T) map[string]string {
 func TestGuardedWakeRegister(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
+	// Built before the world isolates HOME, with the user's Go caches.
+	bin := awebBinary(t)
 	w := newSeatBindingMembershipWorld(t, ctx)
 	binding, key, receipt, admitted := w.connectedByGuard(t, ctx, "c3d4e5f6-a7b8-4c9d-8eaf-b0c1d2e3f4a5")
 	seat := binding["seat_home"].(string)
@@ -261,6 +265,43 @@ func TestGuardedWakeRegister(t *testing.T) {
 		if !reflect.DeepEqual(wakeStoreTree(t), before) {
 			t.Fatal("the refusal changed the wake store")
 		}
+	})
+
+	t.Run("the running broker answers the same", func(t *testing.T) {
+		store, err := wakeStore("", false)
+		if err != nil || store == nil {
+			t.Fatalf("the wake store: %v", err)
+		}
+		instance := binding["instance_home"].(string)
+		broker := startWakeRun(t, ctx, bin, instance, os.Environ(), "--oats-bin", writeTerminalOATS(t, t.TempDir(), filepath.Join(t.TempDir(), "typed")))
+		broker.waitForSocket(t, wakeSocketPath(store.Dir()))
+		saved := func() []byte {
+			key, err := wake.CanonicalHome(instance)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(filepath.Join(store.Dir(), "registry.d", wake.HomeKey(key)+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return raw
+		}
+		before := saved()
+
+		registration := wakeRegistrationFile(t, binding, nil)
+		file := w.wakeEffect(t, binding, key, receipt, admitted, registration)
+		run := guardedWake(t, registration, file)
+		var answer map[string]any
+		if run.exit != 0 || json.Unmarshal(run.stdout, &answer) != nil || answer["status"] != "already_registered" {
+			t.Fatalf("identical: exit %d; %s; broker stderr %s", run.exit, run.stdout, broker.stderr)
+		}
+
+		other := wakeRegistrationFile(t, binding, func(r map[string]any) { r["backend"] = "tmux" })
+		requireGuardRefusal(t, guardedWake(t, other, w.wakeEffect(t, binding, key, receipt, admitted, other)), codeSeatBindingMismatch, 2)
+		if !bytes.Equal(saved(), before) {
+			t.Fatal("the running broker's registration changed")
+		}
+		broker.stop(t)
 	})
 }
 

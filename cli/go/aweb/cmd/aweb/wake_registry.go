@@ -228,6 +228,18 @@ func registerInStandingStore(store *wake.Store, reg wake.Registration) error {
 	return store.ResetInstanceLifecycle(reg.Home)
 }
 
+// registerExclusiveInStandingStore registers, with the daemon stopped, a home
+// that has no registration. A home the store already holds exactly so is
+// answered held, with nothing written; one registered otherwise is refused
+// with wake.ErrHomeRegistered and kept.
+func registerExclusiveInStandingStore(store *wake.Store, reg wake.Registration) (bool, error) {
+	held, err := store.HoldsRegistration(reg)
+	if err != nil || held {
+		return held, err
+	}
+	return false, registerInStandingStore(store, reg)
+}
+
 // bindingKey names one receive stream: its identity home and team.
 func bindingKey(identityHome, teamID string) string {
 	return identityHome + "\x00" + strings.TrimSpace(teamID)

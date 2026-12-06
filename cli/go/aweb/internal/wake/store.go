@@ -1,6 +1,7 @@
 package wake
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -629,6 +630,43 @@ func (s *Store) LoadRegistration(home string) (Registration, bool, error) {
 		r = normalized
 	}
 	return r, ok, nil
+}
+
+// ErrHomeRegistered prefixes the refusal of an exclusive registration whose
+// home is already registered otherwise.
+const ErrHomeRegistered = "E_WAKE_HOME_REGISTERED"
+
+// HoldsRegistration reports whether the store already holds reg for its home,
+// apart from when it was registered. A home with no registration is false; a
+// home registered otherwise, or whose file is not a readable registration, is
+// an ErrHomeRegistered refusal. The caller holds the store's serialization.
+func (s *Store) HoldsRegistration(reg Registration) (bool, error) {
+	canonical, err := CanonicalHome(reg.Home)
+	if err != nil {
+		return false, err
+	}
+	var existing Registration
+	ok, err := readJSON(s.registryPath(HomeKey(canonical)), &existing)
+	if err != nil {
+		return false, fmt.Errorf("%s: instance home %s has a registration that cannot be read: %v", ErrHomeRegistered, canonical, err)
+	}
+	if !ok {
+		return false, nil
+	}
+	existing, err = existing.normalized()
+	if err != nil || !SameRegistration(existing, reg) {
+		return false, fmt.Errorf("%s: instance home %s is registered otherwise", ErrHomeRegistered, canonical)
+	}
+	return true, nil
+}
+
+// SameRegistration compares two normalized registrations apart from when each
+// was made.
+func SameRegistration(a, b Registration) bool {
+	a.RegisteredAt, b.RegisteredAt = time.Time{}, time.Time{}
+	ja, errA := json.Marshal(a)
+	jb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(ja, jb)
 }
 
 // DeleteRegistration removes a registration and its instance state. It reports

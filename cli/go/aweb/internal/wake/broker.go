@@ -653,19 +653,38 @@ func (b *Broker) dispatchStream(key string, ev awid.AgentEvent) {
 
 // Register durably stores and applies one home without waiting for a disk sweep.
 func (b *Broker) Register(reg Registration) error {
+	_, err := b.register(reg, false)
+	return err
+}
+
+// RegisterExclusive registers a home that has no registration. A home already
+// registered exactly so is answered existed, with nothing written; one
+// registered otherwise is refused with ErrHomeRegistered and kept. The decision
+// is taken under the same serialization as the write.
+func (b *Broker) RegisterExclusive(reg Registration) (bool, error) {
+	return b.register(reg, true)
+}
+
+func (b *Broker) register(reg Registration, exclusive bool) (bool, error) {
 	canonical, err := CanonicalHome(reg.Home)
 	if err != nil {
-		return err
+		return false, err
 	}
 	reg.Home = canonical
 	reg, err = reg.Normalized()
 	if err != nil {
-		return err
+		return false, err
 	}
 	b.reconcileMu.Lock()
 	defer b.reconcileMu.Unlock()
+	if exclusive {
+		held, err := b.cfg.Store.HoldsRegistration(reg)
+		if err != nil || held {
+			return held, err
+		}
+	}
 	if err := b.refuseDuplicateBinding(reg); err != nil {
-		return err
+		return false, err
 	}
 	if reg.RegisteredAt.IsZero() {
 		reg.RegisteredAt = b.cfg.Now()
@@ -681,7 +700,7 @@ func (b *Broker) Register(reg Registration) error {
 		bindingsChanged = !sameReceiveBindings(existing.ReceiveBindings(), reg.ReceiveBindings())
 	}
 	if err := b.cfg.Store.SaveRegistration(reg); err != nil {
-		return err
+		return false, err
 	}
 	b.registrationChangedLocked(canonical)
 	// Live runners own their state writes; resetting the file concurrently can
@@ -689,11 +708,11 @@ func (b *Broker) Register(reg Registration) error {
 	if !hadExistingRunner {
 		state, err := b.cfg.Store.LoadInstance(reg.Home)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !hadExistingRegistration || state.Inactive || bindingsChanged {
 			if err := b.cfg.Store.ResetInstanceLifecycle(reg.Home); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
@@ -706,7 +725,7 @@ func (b *Broker) Register(reg Registration) error {
 			runner.reactivateRegistration()
 		}
 	}
-	return nil
+	return false, nil
 }
 
 func (b *Broker) refuseDuplicateBinding(reg Registration) error {

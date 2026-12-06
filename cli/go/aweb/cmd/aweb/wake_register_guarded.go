@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"reflect"
 	"strings"
 	"time"
 
@@ -25,9 +24,9 @@ import (
 // delivery and runtime owner, and its one receiving identity, the seat in the
 // bound team, are the binding's. The seat must hold the Admission's
 // certificate and be connected to the bound team at its exact API base and
-// registry. A home already registered as W names it answers
-// already_registered and registers nothing again; one registered otherwise is
-// never replaced.
+// registry. The register owners decide under their own serialization: a home
+// already registered as W names it answers already_registered and registers
+// nothing again; one registered otherwise is never replaced.
 
 const (
 	wakeRegistered        = "registered"
@@ -129,29 +128,27 @@ func executeGuardedWakeRegister(effect seatBindingEffect, ref seatBindingRef, st
 	if err != nil {
 		return guardedWakeOutput{}, err
 	}
-	saved, err := loadStandingRegistrations(store)
-	if err != nil {
-		return guardedWakeOutput{}, seatBindingUnavailable("read the wake store's registrations: %v", err)
-	}
 	out := guardedWakeOutput{
 		Status: wakeRegistered, Home: reg.Home, IdentityHome: b.SeatHome, TeamID: b.Team.ID,
 		Delivery: reg.Delivery, RuntimeDelivery: reg.RuntimeDelivery,
 		BindingID: b.BindingID, AttemptKey: effect.attemptKey, IntentSHA256: effect.intent,
 	}
-	for _, other := range saved.Accepted {
-		if other.Home != reg.Home {
-			continue
+	// The register owners decide under their own serialization: the running
+	// broker, or the store with the daemon stopped.
+	held := false
+	resp, err := wakeCallOrFallback(store, wake.ControlRequest{Op: wake.OpRegisterExclusive, Registration: &reg}, func() error {
+		var err error
+		held, err = registerExclusiveInStandingStore(store, reg)
+		return err
+	})
+	if err != nil {
+		if strings.HasPrefix(err.Error(), wake.ErrHomeRegistered) {
+			return guardedWakeOutput{}, seatBindingMismatch("%v; the guarded registration never replaces it", err)
 		}
-		if !sameRegistration(other, reg) {
-			return guardedWakeOutput{}, seatBindingMismatch("instance home %s is registered otherwise; the guarded registration never replaces it", reg.Home)
-		}
-		out.Status = wakeAlreadyRegistered
-		return out, nil
-	}
-	if _, err := wakeCallOrFallback(store, wake.ControlRequest{Op: wake.OpRegister, Registration: &reg}, func() error {
-		return registerInStandingStore(store, reg)
-	}); err != nil {
 		return guardedWakeOutput{}, err
+	}
+	if held || resp.Existed {
+		out.Status = wakeAlreadyRegistered
 	}
 	return out, nil
 }
@@ -210,13 +207,4 @@ func checkConnectedSeat(effect seatBindingEffect, admission seatBindingAdmission
 		return seatBindingMismatch("seat %s holds certificate %s for %s, not the admission's %s", b.SeatHome, service.Certificate.CertificateID, b.Team.ID, admission.CertificateID)
 	}
 	return nil
-}
-
-// sameRegistration compares two normalized registrations apart from when
-// each was made.
-func sameRegistration(a, b wake.Registration) bool {
-	a.RegisteredAt, b.RegisteredAt = time.Time{}, time.Time{}
-	ja, errA := json.Marshal(a)
-	jb, errB := json.Marshal(b)
-	return errA == nil && errB == nil && reflect.DeepEqual(ja, jb)
 }
