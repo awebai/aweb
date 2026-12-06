@@ -311,15 +311,25 @@ def once_served(flags, command, record):
         time.sleep(0.5)
 
 
-def server_row(sql, *args):
-    """One row read from the server's own database, as the store holds it."""
+# The stack's databases a read-back may name: the server's own, and the link
+# service's in the link entry.
+STORE_DATABASES = ("aweb", "link")
+
+
+def server_row(sql, *args, database="aweb"):
+    """One row read from the stack's database (the server's own unless told
+    another of STORE_DATABASES), as the store holds it."""
+    if database not in STORE_DATABASES:
+        raise ValueError(
+            f"{database!r} is not one of the stack's databases {STORE_DATABASES}"
+        )
     result = subprocess.run(
         [
             SERVER_PYTHON,
             "-c",
             "import asyncio,json,sys,asyncpg\n"
             "async def main():\n"
-            " c=await asyncpg.connect('postgresql://aweb:disposable@postgres:5432/aweb')\n"
+            f" c=await asyncpg.connect('postgresql://aweb:disposable@postgres:5432/{database}')\n"
             " row=await c.fetchrow(sys.argv[1],*sys.argv[2:])\n"
             " print(json.dumps(dict(row) if row else None,default=str))\n"
             " await c.close()\n"
