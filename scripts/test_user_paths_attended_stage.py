@@ -133,13 +133,13 @@ class AttendedStage(unittest.TestCase):
             finally:
                 sys.modules.pop("user_paths_stack", None)
 
-    def concluded(self, stage, keeps, readback, stages):
+    def concluded(self, stage, keeps, readback, stages, failure=None):
         seat, keeps = stage.seat_readback(stages, keeps)
         return stage.conclude(
             "released",
             keeps=keeps,
             readback={**readback, **seat},
-            failure=stage.first_failure(stages),
+            failure=failure,
         )
 
 
@@ -157,6 +157,14 @@ class AttendedStageVerdict(AttendedStage):
             self.assertEqual(verdict["credited"], [])
             summary = (stage.stack.EVIDENCE / "attended/summary.txt").read_text()
             self.assertTrue(summary.startswith("user-paths-attended NOT ATTENDED"))
+
+    def test_a_run_that_never_reached_its_hold_fails_rather_than_unattended(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = self.stage(directory)
+            stage.begin()
+            verdict = stage.conclude("not concluded", keeps={}, readback={})
+            self.assertEqual(verdict["status"], "FAILED")
+            self.assertEqual(verdict["credited"], [])
 
     def test_a_release_credits_only_rows_the_run_itself_produced(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -233,14 +241,14 @@ class AttendedStageVerdict(AttendedStage):
             stage = self.stage(directory)
             stage.begin()
             keeps, readback, stages = own_run()
-            stages["spawn"] = dict(
-                ok=False,
-                failed=dict(
-                    command="aweb spawn --no-launch", exit=1, stdout="", stderr="no"
-                ),
+            failed = dict(
+                command="aweb spawn --no-launch", exit=1, stdout="", stderr="no"
             )
+            stages["spawn"] = dict(ok=False, failed=failed)
             del stages["exchange"]
-            verdict = self.concluded(stage, keeps, readback, stages)
+            verdict = self.concluded(
+                stage, keeps, readback, stages, failure=dict(stage="spawn", **failed)
+            )
             self.assertEqual(verdict["status"], "FAILED")
             self.assertEqual(verdict["first_failure"]["stage"], "spawn")
             self.assertEqual(
@@ -330,17 +338,28 @@ class AttendedPair(AttendedStage):
 
 
 class AttendedMain(AttendedStage):
-    def run_main(self, stage, cleanup_errors, failing=None):
+    def run_main(self, stage, cleanup_errors, fail=None, hold="released"):
         """The entry's main over this run's own answers, with the stack's
-        infrastructure (images, compose, git) answered in place. failing
-        names a seat stage that fails. -> (the raised failure, the seat
-        stages run)."""
+        infrastructure (images, compose, git) answered in place. fail maps a
+        phase run in the client to how it fails: "report" (its stage answer
+        says it failed, and its process exits 1), "green" (its answer says
+        ok, written before its process exits 137), "exit" (its process exits
+        23 with no answer) or "timeout". -> (the raised failure, the phases
+        run in the client)."""
         keeps, readback, stages = own_run()
+        fail = fail or {}
         ran = []
 
         def in_client(name, *argv, timeout):
+            ran.append(name)
             work = stage.stack.WORK
             (work / "attended").mkdir(parents=True, exist_ok=True)
+            how = fail.get(name)
+            command = ["docker", "compose", "exec", "-T", "cli", *argv]
+            if how == "exit":
+                raise subprocess.CalledProcessError(23, command, "out", "refused")
+            if how == "timeout":
+                raise subprocess.TimeoutExpired(command, timeout, b"partial", b"")
             if name == "world":
                 (work / "attended-world.json").write_text(
                     json.dumps(dict(inputs=dict(team_id="crew:run.test")))
@@ -350,13 +369,14 @@ class AttendedMain(AttendedStage):
                     json.dumps(dict(keeps=keeps, readback=readback))
                 )
             elif name in stages:
-                ran.append(name)
                 answer = stages[name]
-                if name == failing:
+                if how == "report":
                     answer = dict(ok=False, failed=dict(command="aweb spawn", exit=1))
                 (work / f"attended/{name}.json").write_text(json.dumps(answer))
-                if not answer["ok"]:
-                    raise subprocess.CalledProcessError(1, argv)
+                if how == "report":
+                    raise subprocess.CalledProcessError(1, command, "", "")
+                if how == "green":
+                    raise subprocess.CalledProcessError(137, command, "", "killed")
             return ""
 
         def owned_cleanup(evidence):
@@ -372,7 +392,7 @@ class AttendedMain(AttendedStage):
             mock.patch.object(stage.stack, "owned_cleanup", owned_cleanup),
             mock.patch.object(stage, "in_client", in_client),
             mock.patch.object(stage, "prepare_inputs"),
-            mock.patch.object(stage, "hold", return_value="released"),
+            mock.patch.object(stage, "hold", return_value=hold),
             mock.patch("sys.stdout"),
         ):
             stage.stack.WORK.mkdir(parents=True, exist_ok=True)
@@ -385,35 +405,125 @@ class AttendedMain(AttendedStage):
     def verdict(self, stage):
         return json.loads((stage.stack.EVIDENCE / "attended/verdict.json").read_text())
 
+    EVERY_PHASE = [
+        "install",
+        "world",
+        "workspace",
+        "counterpart",
+        "readback",
+        "spawn",
+        "exchange",
+    ]
+
     def test_main_passes_a_released_run_whose_cleanup_is_clean(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = self.stage(directory)
             failed, ran = self.run_main(stage, cleanup_errors=[])
             self.assertIsNone(failed)
-            self.assertEqual(
-                ran, ["install", "workspace", "counterpart", "spawn", "exchange"]
-            )
-            self.assertEqual(self.verdict(stage)["status"], "PASSED")
+            self.assertEqual(ran, self.EVERY_PHASE)
+            verdict = self.verdict(stage)
+            self.assertEqual(verdict["status"], "PASSED")
+            self.assertNotIn("first_failure", verdict)
+
+    def test_a_hold_no_one_releases_is_not_attended_with_no_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = self.stage(directory)
+            failed, ran = self.run_main(stage, cleanup_errors=[], hold="not attended")
+            self.assertIsNotNone(failed)
+            self.assertEqual(ran, ["install", "world", "workspace", "counterpart"])
+            verdict = self.verdict(stage)
+            self.assertEqual(verdict["status"], "NOT ATTENDED")
+            self.assertNotIn("first_failure", verdict)
 
     def test_a_failed_seat_stage_ends_the_run_there_and_fails_it(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = self.stage(directory)
-            failed, ran = self.run_main(stage, cleanup_errors=[], failing="spawn")
+            failed, ran = self.run_main(
+                stage, cleanup_errors=[], fail=dict(spawn="report")
+            )
             self.assertIsNotNone(failed)
-            self.assertEqual(ran, ["install", "workspace", "counterpart", "spawn"])
+            self.assertEqual(ran, self.EVERY_PHASE[:-1])
             verdict = self.verdict(stage)
             self.assertEqual(verdict["status"], "FAILED")
-            self.assertEqual(verdict["first_failure"]["stage"], "spawn")
+            self.assertEqual(
+                (
+                    verdict["first_failure"]["stage"],
+                    verdict["first_failure"]["command"],
+                ),
+                ("spawn", "aweb spawn"),
+            )
 
     def test_a_failed_install_runs_nothing_after_it(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = self.stage(directory)
-            failed, ran = self.run_main(stage, cleanup_errors=[], failing="install")
+            failed, ran = self.run_main(
+                stage, cleanup_errors=[], fail=dict(install="report")
+            )
             self.assertIsNotNone(failed)
             self.assertEqual(ran, ["install"])
             verdict = self.verdict(stage)
             self.assertEqual(verdict["first_failure"]["stage"], "install")
             self.assertEqual(verdict["credited"], [])
+
+    def test_a_stage_whose_process_failed_fails_though_its_answer_says_ok(self):
+        # Each stage with the row its answer would credit.
+        for name, row in (("install", 3), ("spawn", 4)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                stage = self.stage(directory)
+                failed, ran = self.run_main(
+                    stage, cleanup_errors=[], fail={name: "green"}
+                )
+                self.assertIsNotNone(failed)
+                self.assertEqual(ran[-1], name)
+                verdict = self.verdict(stage)
+                self.assertEqual(verdict["status"], "FAILED")
+                failure = verdict["first_failure"]
+                self.assertEqual(
+                    (failure["stage"], failure["outcome"], failure["exit"]),
+                    (name, "exited", 137),
+                )
+                self.assertEqual(failure["stderr"], "killed")
+                self.assertIn("user_paths_attended_seat.py", failure["command"])
+                # The answer the stage wrote is kept as it was, and credits
+                # nothing.
+                kept = json.loads(
+                    (stage.stack.WORK / f"attended/{name}.json").read_text()
+                )
+                self.assertTrue(kept["ok"])
+                self.assertNotIn(stage.ROWS[row][0], verdict["credited"])
+
+    def test_a_failed_world_or_readback_is_the_first_failure_and_ends_the_run(self):
+        for name, how in (
+            ("world", "exit"),
+            ("world", "timeout"),
+            ("readback", "exit"),
+            ("readback", "timeout"),
+        ):
+            with (
+                self.subTest(f"{name} {how}"),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                stage = self.stage(directory)
+                failed, ran = self.run_main(stage, cleanup_errors=[], fail={name: how})
+                self.assertIsNotNone(failed)
+                self.assertEqual(
+                    ran, self.EVERY_PHASE[: self.EVERY_PHASE.index(name) + 1]
+                )
+                verdict = self.verdict(stage)
+                self.assertEqual(verdict["status"], "FAILED")
+                failure = verdict["first_failure"]
+                self.assertEqual(failure["stage"], name)
+                self.assertIn(f"user_paths_attended_{name}.py", failure["command"])
+                if how == "exit":
+                    self.assertEqual(
+                        (failure["outcome"], failure["exit"], failure["stderr"]),
+                        ("exited", 23, "refused"),
+                    )
+                else:
+                    self.assertEqual(
+                        (failure["outcome"], failure["exit"], failure["stdout"]),
+                        ("timeout", None, "partial"),
+                    )
 
     def test_a_cleanup_failure_fails_the_run_and_is_recorded(self):
         with tempfile.TemporaryDirectory() as directory:

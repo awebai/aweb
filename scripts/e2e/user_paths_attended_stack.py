@@ -30,6 +30,7 @@ import shutil
 import signal
 import subprocess
 import time
+import traceback
 from pathlib import Path
 
 import user_paths_stack as stack
@@ -214,11 +215,15 @@ def matches(readback, keeps, checks):
 
 def conclude(outcome, keeps, readback, cleanup_errors=(), failure=None):
     """The run's verdict from the hold's outcome, the person steps' kept
-    public ids, the readback, the first stage that failed and the owned
-    cleanup's failures. A run whose cleanup failed does not pass; the rows
-    its readback matched stay recorded. -> the recorded verdict."""
-    if outcome != "released":
+    public ids, the readback, the first phase that failed and the owned
+    cleanup's failures. Only a hold no one released is NOT ATTENDED; a run
+    that never reached its hold's release credits nothing and fails. A run
+    whose cleanup failed does not pass; the rows its readback matched stay
+    recorded. -> the recorded verdict."""
+    if outcome == "not attended":
         verdict = dict(status="NOT ATTENDED", outcome=outcome, credited=[])
+    elif outcome != "released":
+        verdict = dict(status="FAILED", outcome=outcome, credited=[])
     else:
         credited = [name for name, checks in ROWS if matches(readback, keeps, checks)]
         verdict = dict(
@@ -407,9 +412,44 @@ def write_workspace(package):
     )
 
 
+def printed(output):
+    if isinstance(output, bytes):
+        return output.decode(errors="replace")
+    return output or ""
+
+
+def failure_of(phase, error):
+    """The record of what ended phase: the command, how it ended (exited or
+    timeout), its exit and its output, or the error raised. -> the record."""
+    if isinstance(error, subprocess.CalledProcessError):
+        return dict(
+            stage=phase,
+            command=" ".join(str(part) for part in error.cmd),
+            outcome="exited",
+            exit=error.returncode,
+            stdout=printed(error.stdout),
+            stderr=printed(error.stderr),
+        )
+    if isinstance(error, subprocess.TimeoutExpired):
+        return dict(
+            stage=phase,
+            command=" ".join(str(part) for part in error.cmd),
+            outcome="timeout",
+            exit=None,
+            timeout=error.timeout,
+            stdout=printed(error.stdout),
+            stderr=printed(error.stderr),
+        )
+    return dict(stage=phase, error="".join(traceback.format_exception(error)))
+
+
 def seat_stage(stage, timeout):
-    """One stage of user_paths_attended_seat.py in the client. -> its
-    recorded answer; a stage that failed records the failure itself."""
+    """One stage of user_paths_attended_seat.py in the client. It passes only
+    when its process exits 0 and its answer says ok. -> (the answer the run
+    goes on with, the failure or None). A stage whose process failed
+    credits nothing, whatever its answer says; that answer stays on disk as
+    the stage wrote it."""
+    ended = None
     try:
         in_client(
             stage,
@@ -420,14 +460,19 @@ def seat_stage(stage, timeout):
             stage,
             timeout=timeout,
         )
-    except subprocess.CalledProcessError:
-        pass
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        ended = failure_of(stage, error)
     answer = stack.WORK / f"attended/{stage}.json"
-    if not answer.exists():
-        return dict(
-            stage=stage, ok=False, failed=dict(error="the stage wrote no answer")
-        )
-    return json.loads(answer.read_text())
+    record = json.loads(answer.read_text()) if answer.exists() else None
+    if record is not None and not record.get("ok"):
+        failure = dict(stage=stage, **record["failed"])
+    elif ended is not None:
+        failure = ended
+    elif record is None:
+        failure = dict(stage=stage, error="the stage wrote no answer")
+    else:
+        return record, None
+    return dict(stage=stage, ok=False, failed=failure), failure
 
 
 def seat_readback(stages, keeps):
@@ -484,14 +529,6 @@ def seat_readback(stages, keeps):
     return readback, keeps
 
 
-def first_failure(stages):
-    for name in ["install", *BEFORE_HOLD, *AFTER_RELEASE]:
-        stage = stages.get(name)
-        if stage is not None and not stage.get("ok"):
-            return dict(stage=name, **stage["failed"])
-    return None
-
-
 def prepare_inputs():
     """The attended scripts beside the lane's own inputs, readable by the
     lane's user in the client container."""
@@ -516,21 +553,28 @@ def keep_outputs():
 
 def run_stages(package, run):
     """The run from the stack's start to its last stage, recording into run:
-    the hold's outcome, the person steps' keeps, the readback and each seat
-    stage's answer. A seat stage that fails ends the run there."""
+    the hold's outcome, the person steps' keeps, the readback, each seat
+    stage's answer and the first failure. The first phase that fails, by
+    its command's exit, a timeout or an error, ends the run there."""
     stages = run["stages"]
 
-    def staged(name, timeout):
+    def step(name, action):
         with stack.phase(name):
-            stages[name] = seat_stage(name, timeout)
-        return stages[name]["ok"]
+            try:
+                action()
+            except Exception as error:
+                run["failure"] = failure_of(name, error)
+        return "failure" not in run
 
-    with stack.phase("setup"):
-        stack.start_stack()
-    # Every aweb command from here on is the installed pair's.
-    if not staged("install", 180):
-        return
-    with stack.phase("world"):
+    def staged(name, timeout):
+        def seat():
+            stages[name], failure = seat_stage(name, timeout)
+            if failure:
+                run["failure"] = failure
+
+        return step(name, seat)
+
+    def world():
         in_client(
             "world",
             "env",
@@ -540,16 +584,11 @@ def run_stages(package, run):
             "/work/attended-world.json",
             timeout=180,
         )
-    write_workspace(package)
-    for name in BEFORE_HOLD:
-        if not staged(name, 300):
-            return
-    sheet()
-    with stack.phase("hold"):
+
+    def held():
         run["outcome"] = hold(HOLD_SECONDS)
-    if run["outcome"] != "released":
-        return
-    with stack.phase("readback"):
+
+    def readback():
         in_client(
             "readback",
             "env",
@@ -561,6 +600,25 @@ def run_stages(package, run):
         )
         read = json.loads((stack.WORK / "attended/readback.json").read_text())
         run["keeps"], run["readback"] = read["keeps"], read["readback"]
+
+    if not step("setup", stack.start_stack):
+        return
+    # Every aweb command from here on is the installed pair's.
+    if not staged("install", 180):
+        return
+    if not step("world", world):
+        return
+    if not step("workspace-host", lambda: write_workspace(package)):
+        return
+    for name in BEFORE_HOLD:
+        if not staged(name, 300):
+            return
+    if not step("sheet", sheet) or not step("hold", held):
+        return
+    if run["outcome"] != "released":
+        return
+    if not step("readback", readback):
+        return
     for name in AFTER_RELEASE:
         if not staged(name, 360):
             return
@@ -604,7 +662,7 @@ def main():
             keeps,
             {**run["readback"], **seat_read},
             cleanup_errors,
-            first_failure(run["stages"]),
+            run.get("failure"),
         )
         if cleanup_errors:
             raise RuntimeError("; ".join(cleanup_errors))
