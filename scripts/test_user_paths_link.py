@@ -226,7 +226,7 @@ class LinkReadbackTests(unittest.TestCase):
             with self.subTest(row=row):
                 self.assertNotEqual(link.arrival_faults(row, ACCOUNT, PERSON_KEY), [])
 
-    def test_a_confirmed_link_is_this_person_at_that_account_and_adds_no_membership(
+    def test_a_confirmed_link_is_this_person_at_the_proposed_account_and_adds_no_membership(
         self,
     ):
         decided = challenge(decided_at="2026-12-06 10:01:00+00")
@@ -236,32 +236,29 @@ class LinkReadbackTests(unittest.TestCase):
             issuer_domain="x.test",
             linked_at="2026-12-06 10:01:00+00",
         )
+        before, after = unlinked(), unlinked(linked="1")
         self.assertEqual(
-            link.confirmed_faults(
-                decided, person, unlinked(), unlinked(linked="1"), PERSON
-            ),
-            [],
+            link.confirmed_faults(decided, person, before, after, PERSON, ACCOUNT), []
         )
         for args in [
-            (challenge(), person, unlinked(), unlinked(linked="1")),
-            (decided, None, unlinked(), unlinked(linked="1")),
+            (challenge(), person, before, after),
+            (decided, None, before, after),
+            (decided, dict(person, account_id="another"), before, after),
+            (decided, dict(person, did_aw="did:aw:another"), before, after),
+            (decided, person, before, unlinked(linked="1", membership="[]")),
+            (decided, person, before, unlinked(linked="1", assignments="4")),
+            # The decided challenge names another account than the proposal.
+            (dict(decided, account_id="another"), person, before, after),
+            # Both final rows moved together to an account nobody proposed.
             (
-                decided,
+                dict(decided, account_id="another"),
                 dict(person, account_id="another"),
-                unlinked(),
-                unlinked(linked="1"),
+                before,
+                after,
             ),
-            (
-                decided,
-                dict(person, did_aw="did:aw:another"),
-                unlinked(),
-                unlinked(linked="1"),
-            ),
-            (decided, person, unlinked(), unlinked(linked="1", membership="[]")),
-            (decided, person, unlinked(), unlinked(linked="1", assignments="4")),
         ]:
             with self.subTest(args=args):
-                self.assertNotEqual(link.confirmed_faults(*args, PERSON), [])
+                self.assertNotEqual(link.confirmed_faults(*args, PERSON, ACCOUNT), [])
 
 
 def mint(directory, name):

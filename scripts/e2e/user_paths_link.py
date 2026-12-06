@@ -171,19 +171,22 @@ def arrival_faults(challenge, account, person_key):
     return faults
 
 
-def confirmed_faults(challenge, linked, before, after, person):
-    """After the browser's confirmation: the challenge is decided, the people
-    row links the person to the challenge's account, and the person's
-    membership and the assignments are what they were before."""
+def confirmed_faults(challenge, linked, before, after, person, account):
+    """After the browser's confirmation: the challenge is decided, and it and
+    the people row both name account, the one the person proposed to (the
+    link step's answer and its arrival); the people row is the person's, and
+    their membership and the assignments are what they were before."""
     if challenge is None or challenge["decided_at"] is None:
         return ["the challenge is not decided"]
     if linked is None:
         return ["no people row links the person"]
     faults = []
-    if linked["account_id"] != challenge["account_id"]:
+    if challenge["account_id"] != account:
         faults.append(
-            f"linked to {linked['account_id']!r}, not {challenge['account_id']!r}"
+            f"the decided challenge is account {challenge['account_id']!r}, not {account!r}"
         )
+    if linked["account_id"] != account:
+        faults.append(f"linked to {linked['account_id']!r}, not {account!r}")
     if linked["did_aw"] != person:
         faults.append(f"the people row is {linked['did_aw']!r}, not {person!r}")
     for name in ("membership", "assignments"):
