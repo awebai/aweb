@@ -30,6 +30,48 @@ type IDInvitation struct {
 	// invitation is for: a person's invitation for their registered
 	// machine. A request for another ID or key binds nothing.
 	Subject *IDInvitationSubject `json:"subject,omitempty"`
+	// Effects, when set, names the guarded seat-binding attempt each of
+	// this invitation's effects was made for, kept in the write that made
+	// the effect.
+	Effects *IDInvitationEffects `json:"effects,omitempty"`
+}
+
+// IDEffectStamp names the guarded seat-binding attempt an exchange effect
+// was made for: the binding, the attempt and the sha256 of its exact
+// expected-binding file.
+type IDEffectStamp struct {
+	BindingID    string `json:"binding_id"`
+	AttemptKey   string `json:"attempt_key"`
+	IntentSHA256 string `json:"intent_sha256"`
+}
+
+// IDExchangeOption adjusts one exchange effect.
+type IDExchangeOption func(*idExchangeOptions)
+
+type idExchangeOptions struct {
+	stamp *IDEffectStamp
+}
+
+// WithEffectStamp keeps stamp with the effect, in the write that first keeps
+// the effect.
+func WithEffectStamp(stamp *IDEffectStamp) IDExchangeOption {
+	return func(o *idExchangeOptions) { o.stamp = stamp }
+}
+
+func idExchangeOptionsOf(options []IDExchangeOption) idExchangeOptions {
+	var o idExchangeOptions
+	for _, option := range options {
+		option(&o)
+	}
+	return o
+}
+
+// IDInvitationEffects are the guarded attempts of an invitation's own
+// effects: fixing it, receiving its request and approving that request.
+type IDInvitationEffects struct {
+	Invite  *IDEffectStamp `json:"invite,omitempty"`
+	Receive *IDEffectStamp `json:"receive,omitempty"`
+	Approve *IDEffectStamp `json:"approve,omitempty"`
 }
 
 // IDInvitationSubject is the registered ID and current did:key an invitation
@@ -86,7 +128,8 @@ type IDChildRequest struct {
 // binds it, pending, to the issuer's own invitation it names. A
 // byte-identical retry changes nothing; a request proving a different key
 // voids the invitation.
-func ReceiveIDChildRequest(store IDInvitationStore, issuer map[string]any, raw []byte) (*IDInvitation, error) {
+func ReceiveIDChildRequest(store IDInvitationStore, issuer map[string]any, raw []byte, options ...IDExchangeOption) (*IDInvitation, error) {
+	opts := idExchangeOptionsOf(options)
 	request, err := DecodeIDCertificateRequest(raw)
 	if err != nil {
 		return nil, err
@@ -153,6 +196,12 @@ func ReceiveIDChildRequest(store IDInvitationStore, issuer map[string]any, raw [
 		return nil, idCertificateRefusal(IDRefusalInvitationConflict)
 	}
 	inv.Request = &IDRequestRecord{RequestID: requestID, Request: string(raw), State: IDRequestPending}
+	if opts.stamp != nil {
+		if inv.Effects == nil {
+			inv.Effects = &IDInvitationEffects{}
+		}
+		inv.Effects.Receive = opts.stamp
+	}
 	if err := store.PutInvitation(inv); err != nil {
 		return nil, err
 	}
@@ -166,7 +215,8 @@ func ReceiveIDChildRequest(store IDInvitationStore, issuer map[string]any, raw [
 // both before anything is returned, so a retry returns the same bytes
 // without signing again. parentChain is an identity parent's own current
 // chain, ending in the parent; a namespace parent has none.
-func ApproveIDChildRequest(invitations IDInvitationStore, issuance IDIssuanceStore, requestID string, approval IDHumanApproval, parentChain []any, evidence *IDChainEvidence, sign IDCertificateSigner, now time.Time) ([]byte, error) {
+func ApproveIDChildRequest(invitations IDInvitationStore, issuance IDIssuanceStore, requestID string, approval IDHumanApproval, parentChain []any, evidence *IDChainEvidence, sign IDCertificateSigner, now time.Time, options ...IDExchangeOption) ([]byte, error) {
+	opts := idExchangeOptionsOf(options)
 	inv, err := idInvitationForRequest(invitations, requestID)
 	if err != nil {
 		return nil, err
@@ -211,6 +261,12 @@ func ApproveIDChildRequest(invitations IDInvitationStore, issuance IDIssuanceSto
 		inv.Request.State = IDRequestIssued
 		inv.Request.Response = string(encoded)
 		inv.Request.NewCertificateID = id
+		if opts.stamp != nil {
+			if inv.Effects == nil {
+				inv.Effects = &IDInvitationEffects{}
+			}
+			inv.Effects.Approve = opts.stamp
+		}
 		if err := invitations.PutInvitation(inv); err != nil {
 			return err
 		}
