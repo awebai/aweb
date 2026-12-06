@@ -126,6 +126,12 @@ def own_run():
                     verification_status="verified",
                     sender_membership=dict(team_id="crew:run.test", state="active"),
                 ),
+                verified=dict(
+                    outcome="nearest_human",
+                    human_id="did:aw:run",
+                    identity_valid=True,
+                    kind="human",
+                ),
                 reply=dict(message_id="m2", conversation_id="c1"),
             ),
         ),
@@ -198,13 +204,15 @@ class AttendedStageVerdict(AttendedStage):
             mismatched = self.concluded(
                 stage, keeps, foreign["readback"], foreign["stages"]
             )
-            # Every row naming an identity, a team or the pair's executable
-            # is refused. The reply row compares the reply's conversation
-            # with the one the same send kept, so it holds within any one
-            # exchange's answer.
-            for name, _checks in stage.ROWS[:-1]:
-                self.assertNotIn(name, mismatched["credited"])
-            self.assertEqual(mismatched["credited"], [stage.ROWS[-1][0]])
+            # Every row naming the person, the machine, a team or the pair's
+            # executable is refused. Two rows compare values within the seat
+            # stages' own answers, so they hold within any one consistent
+            # set: the signature row (the mail's sender is the seat the spawn
+            # recorded) and the reply row (the reply's conversation is the
+            # one the same send kept).
+            signature = stage.ROWS[6][0]
+            self.assertIn("signature verified", signature)
+            self.assertEqual(mismatched["credited"], [signature, stage.ROWS[-1][0]])
             self.assertEqual(mismatched["status"], "FAILED")
             recorded = json.loads(
                 (stage.stack.EVIDENCE / "attended/verdict.json").read_text()
@@ -215,30 +223,60 @@ class AttendedStageVerdict(AttendedStage):
         with tempfile.TemporaryDirectory() as directory:
             stage = self.stage(directory)
             stage.begin()
+
+            def received(answers):
+                return answers["exchange"]["answer"]["received"]
+
+            def verified(answers):
+                return answers["exchange"]["answer"]["verified"]
+
             changes = {
-                "pair": ("install", "aweb_sha256", "f" * 64),
-                "seat start": ("spawn", "09", "refused"),
-                "who": ("exchange", "who", "did:aw:other"),
-                "first mail": ("exchange", "received", "unverified"),
-                "reply": ("exchange", "reply", "c-other"),
+                "pair": lambda a: a["install"]["answer"].update(aweb_sha256="f" * 64),
+                "seat start": lambda a: a["spawn"]["answer"]["files"][
+                    "09-result.json"
+                ].update(status="refused"),
+                "who": lambda a: a["exchange"]["answer"]["who"].update(
+                    human_id="did:aw:other"
+                ),
+                "signature": lambda a: received(a).update(
+                    verification_status="unverified"
+                ),
+                "membership": lambda a: received(a)["sender_membership"].update(
+                    state="inactive"
+                ),
+                "person: unknown": lambda a: verified(a).update(outcome="unknown"),
+                "person: another human": lambda a: verified(a).update(
+                    human_id="did:aw:other"
+                ),
+                "person: invalid identity": lambda a: verified(a).update(
+                    identity_valid=False
+                ),
+                "reply": lambda a: a["exchange"]["answer"]["reply"].update(
+                    conversation_id="c-other"
+                ),
             }
-            for label, (name, where, value) in changes.items():
+            refused = {}
+            for label, change in changes.items():
                 with self.subTest(label):
                     keeps, readback, stages = own_run()
-                    answer = stages[name]["answer"]
-                    if where == "09":
-                        answer["files"]["09-result.json"]["status"] = value
-                    elif where == "who":
-                        answer["who"]["human_id"] = value
-                    elif where == "received":
-                        answer["received"]["verification_status"] = value
-                    elif where == "reply":
-                        answer["reply"]["conversation_id"] = value
-                    else:
-                        answer[where] = value
+                    change(stages)
                     verdict = self.concluded(stage, keeps, readback, stages)
                     self.assertEqual(len(verdict["credited"]), len(stage.ROWS) - 1)
                     self.assertEqual(verdict["status"], "FAILED")
+                    refused[label] = [
+                        name
+                        for name, _checks in stage.ROWS
+                        if name not in verdict["credited"]
+                    ]
+            # The signature, the team membership and the nearest responsible
+            # human are distinct rows.
+            rows = {
+                label: refused[label][0]
+                for label in ("signature", "membership", "person: unknown")
+            }
+            self.assertEqual(len(set(rows.values())), 3, rows)
+            for label in ("person: another human", "person: invalid identity"):
+                self.assertEqual(refused[label][0], rows["person: unknown"])
 
     def test_a_stage_that_failed_is_the_first_failure_and_fails_the_run(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -296,7 +334,15 @@ class AttendedPair(AttendedStage):
     def test_the_package_is_the_source_revisions_own_tree(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = self.stage(directory)
-            package = stage.prepare_pair()
+            # Git's own trace of every command the package's preparation runs.
+            trace = Path(directory) / "git-trace.txt"
+            with mock.patch.dict(os.environ, GIT_TRACE=str(trace)):
+                package = stage.prepare_pair()
+            # No Git process outlives the preparation: a detached maintenance
+            # run would still be writing the package repository while the
+            # run's cleanup removes it.
+            self.assertIn("commit", trace.read_text())
+            self.assertNotIn("maintenance run", trace.read_text())
             source_tree = subprocess.run(
                 [
                     "git",

@@ -86,9 +86,21 @@ class SeatStages(unittest.TestCase):
             0,
         )
         homes = []
+        verified = dict(
+            outcome="nearest_human", human_id="did:aw:run", identity_valid=True
+        )
 
         def aweb(*args, env=None, **_kwargs):
-            homes.append(("aweb", args[args.index("--identity-home") + 1]))
+            if "verify" in args:
+                envelope = Path(args[args.index("verify") + 1])
+                registry = args[args.index("--registry") + 1]
+                homes.append(("verify", envelope.read_text(), registry))
+                return completed(verified)
+            home = args[args.index("--identity-home") + 1]
+            if "--envelope" in args:
+                homes.append(("envelope", home, args[args.index("--message-id") + 1]))
+                return subprocess.CompletedProcess([], 0, stdout="signed m1", stderr="")
+            homes.append(("aweb", home))
             return completed(dict(human_id="did:aw:run", identity_valid=True))
 
         def mail(member, command, *args):
@@ -114,10 +126,66 @@ class SeatStages(unittest.TestCase):
                 ("aweb", seat_home),
                 ("send", seat_home),
                 ("inbox", counter_home),
+                ("envelope", counter_home, "m1"),
+                ("verify", "signed m1", "http://awid:8010"),
                 ("reply", counter_home),
             ],
         )
         self.assertEqual(answer["sent"]["conversation_id"], "c1")
+        self.assertEqual(answer["verified"], verified)
+
+    def test_a_verify_that_refuses_the_first_mail_fails_the_exchange_before_the_reply(
+        self,
+    ):
+        for refusal in (1, 2):
+            with self.subTest(exit=refusal):
+                self.run_stage(
+                    "spawn",
+                    dict(
+                        instance="seat-1",
+                        seat_home="/s",
+                        seat_did="did:key:seat",
+                        files={},
+                    ),
+                )
+                self.run_stage(
+                    "counterpart", dict(home="/c", alias="counterpart", did="did:k")
+                )
+                replies = []
+
+                def aweb(*args, env=None, **_kwargs):
+                    if "verify" in args:
+                        return subprocess.CompletedProcess(
+                            [], refusal, stdout='{"outcome":"invalid"}', stderr="no"
+                        )
+                    if "--envelope" in args:
+                        return subprocess.CompletedProcess([], 0, stdout="e", stderr="")
+                    return completed(dict(human_id="did:aw:run"))
+
+                def mail(member, command, *args):
+                    replies.append(command)
+                    if command == "send":
+                        return completed(dict(message_id="m1", conversation_id="c1"))
+                    return completed(dict(messages=[dict(message_id="m1")]))
+
+                lane = self.seat.lane
+                with (
+                    mock.patch.object(lane, "aweb", aweb),
+                    mock.patch.object(lane, "mail", mail),
+                    mock.patch.object(lane, "exact_read"),
+                    mock.patch.object(lane, "body_file", return_value="/work/b.md"),
+                    mock.patch("sys.stdout"),
+                ):
+                    self.assertEqual(self.seat.main("exchange"), 1)
+                self.assertNotIn("reply", replies)
+                failed = json.loads((self.files / "exchange.json").read_text())[
+                    "failed"
+                ]
+                self.assertEqual(
+                    (failed["command"], failed["outcome"], failed["exit"]),
+                    ("aweb verify (counterpart)", "exited", refusal),
+                )
+                self.assertEqual(failed["stderr"], "no")
 
     def test_the_exchange_refuses_an_earlier_stage_that_failed_and_runs_nothing(self):
         self.run_stage(

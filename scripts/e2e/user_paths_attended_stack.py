@@ -62,6 +62,7 @@ KEPT = [
     "attended/workspace.json",
     "attended/counterpart.json",
     "attended/spawn.json",
+    "attended/first-mail.envelope",
     "attended/exchange.json",
     "attended/enrollment-result.json",
     "oats/deployment/oats-lock.json",
@@ -142,13 +143,27 @@ ROWS = [
     ),
     (
         "the counterpart, a member of the customer's team, read the seat's first"
-        " mail verified from the seat's key, with the service attesting the"
-        " seat's membership of the team",
+        " mail with its signature verified from the seat's key",
         [
             ("first_mail", "verification_status", "=verified"),
             ("first_mail", "from_did", "seat_did"),
+        ],
+    ),
+    (
+        "the service attests the first mail's sender as an active member of the"
+        " selected team",
+        [
             ("first_mail", "membership_team_id", "team_id"),
             ("first_mail", "membership_state", "=active"),
+        ],
+    ),
+    (
+        "the counterpart's own verify of the first mail's envelope names the"
+        " run's person as the sender's nearest responsible human",
+        [
+            ("first_mail_person", "outcome", "=nearest_human"),
+            ("first_mail_person", "human_id", "person"),
+            ("first_mail_person", "identity_valid", "=true"),
         ],
     ),
     (
@@ -320,12 +335,17 @@ def installed_aweb():
 
 
 def git(*args, cwd):
+    """Git in cwd as the run. No automatic maintenance: a commit would
+    otherwise start a detached maintenance run that outlives the command and
+    races the run's own cleanup of the repository."""
     return stack.run(
         "git",
         "-c",
         "user.name=attended run",
         "-c",
         "user.email=attended-run@example.invalid",
+        "-c",
+        "maintenance.auto=false",
         "-C",
         str(cwd),
         *args,
@@ -520,6 +540,12 @@ def seat_readback(stages, keeps):
             from_did=received.get("from_did"),
             membership_team_id=membership.get("team_id"),
             membership_state=membership.get("state"),
+        )
+        verified = answer["verified"]
+        readback["first_mail_person"] = dict(
+            outcome=verified.get("outcome"),
+            human_id=verified.get("human_id"),
+            identity_valid=str(verified.get("identity_valid")).lower(),
         )
         # The exchange stage's exact read of the reply passed.
         readback["reply"] = dict(

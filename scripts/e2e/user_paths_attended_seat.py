@@ -127,10 +127,15 @@ def ran(command, argv, *, env=None, cwd=None, timeout=120, kept=dict):
     return result
 
 
-def answered(command, result):
+def succeeded(command, result):
+    """-> the stdout of a command that exited 0."""
     if result.returncode != 0:
         raise Failed(command, "exited", result.returncode, result.stdout, result.stderr)
-    return json.loads(result.stdout)
+    return result.stdout
+
+
+def answered(command, result):
+    return json.loads(succeeded(command, result))
 
 
 def stage_answer(stage):
@@ -373,6 +378,34 @@ def exchange():
     received = next((m for m in inbox["messages"] if m["message_id"] == first), None)
     if received is None:
         raise AssertionError(f"the counterpart's inbox lacks {first}: {inbox}")
+    # The counterpart's own verification of the first mail: its signed
+    # envelope, verified against the run's registry for the sender's nearest
+    # responsible human.
+    envelope = FILES / "first-mail.envelope"
+    envelope.write_text(
+        succeeded(
+            "aweb mail show --envelope (counterpart)",
+            lane.aweb(
+                "--identity-home",
+                counter["home"],
+                "mail",
+                "show",
+                "--message-id",
+                first,
+                "--envelope",
+            ),
+        )
+    )
+    verified = answered(
+        "aweb verify (counterpart)",
+        lane.aweb(
+            "verify",
+            str(envelope),
+            "--registry",
+            env["AWID_REGISTRY_URL"],
+            "--json",
+        ),
+    )
     reply_body = body + "/reply"
     replied = answered(
         "aweb mail reply (counterpart)",
@@ -400,6 +433,7 @@ def exchange():
             # As carried by the message; no native read verifies it.
             id_chain=received.get("id_chain"),
         ),
+        verified=verified,
         stored=lane.message_row(first),
         reply=replied,
         reply_stored=lane.message_row(replied["message_id"]),
