@@ -54,14 +54,39 @@ class AttendedStageVerdict(unittest.TestCase):
             self.assertEqual(nothing["credited"], [])
             self.assertEqual(nothing["status"], "FAILED")
             # A readback naming identities the run did not produce.
-            keeps = dict(person="did:aw:run", certificate_id="cert-run")
-            foreign = dict(
-                registry_person=dict(id="did:aw:other"),
-                server_person=dict(did_aw="did:aw:other", kind="human"),
-                membership=dict(certificate_id="cert-other"),
+            keeps = dict(
+                person="did:aw:run",
+                machine="did:aw:run-machine",
+                certificate_id="cert-run",
+                team_id="crew:run.test",
+            )
+            own = dict(
+                server_person=dict(
+                    did_aw="did:aw:run",
+                    certificate_id="cert-run",
+                    verified_human="true",
+                ),
+                preflight_machine=dict(
+                    id="did:aw:run-machine", immediate_parent="did:aw:run"
+                ),
+                preflight_membership=dict(
+                    team_id="crew:run.test", certificate_id="cert-run", verified="true"
+                ),
+                preflight_team=dict(id="crew:run.test", verified="true"),
+            )
+            credited = stage.conclude("released", keeps=keeps, readback=own)
+            self.assertEqual(len(credited["credited"]), len(stage.ROWS))
+            self.assertEqual(credited["status"], "PASSED")
+            # The same readback naming identities this run did not produce.
+            foreign = json.loads(
+                json.dumps(own)
+                .replace("did:aw:run-machine", "did:aw:other-machine")
+                .replace("did:aw:run", "did:aw:other")
+                .replace("cert-run", "cert-other")
             )
             mismatched = stage.conclude("released", keeps=keeps, readback=foreign)
             self.assertEqual(mismatched["credited"], [])
+            self.assertEqual(mismatched["status"], "FAILED")
             recorded = json.loads(
                 (stage.stack.EVIDENCE / "attended/verdict.json").read_text()
             )

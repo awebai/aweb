@@ -37,16 +37,32 @@ STAGE_OUTPUTS = [
 # keeps. A row is credited only when every pair matches and is non-empty.
 ROWS = [
     (
-        "person registered at the customer's registry",
-        [("registry_person", "id", "person")],
+        "the person is a verified human member of the customer's team at its server",
+        [
+            ("server_person", "did_aw", "person"),
+            ("server_person", "certificate_id", "certificate_id"),
+            ("server_person", "verified_human", "=true"),
+        ],
     ),
     (
-        "person is a human member at the customer's server",
-        [("server_person", "did_aw", "person"), ("server_person", "kind", "=human")],
+        "the person issued the machine: its registered chain names the person as"
+        " its immediate parent (native preflight's read)",
+        [
+            ("preflight_machine", "id", "machine"),
+            ("preflight_machine", "immediate_parent", "person"),
+        ],
     ),
     (
-        "person's membership certificate",
-        [("membership", "certificate_id", "certificate_id")],
+        "native before_create preflight on an attended person's machine;"
+        " expected-binding file supplied by the harness: the person's current"
+        " membership at its exact digest and the team's signed server record",
+        [
+            ("preflight_membership", "team_id", "team_id"),
+            ("preflight_membership", "certificate_id", "certificate_id"),
+            ("preflight_membership", "verified", "=true"),
+            ("preflight_team", "id", "team_id"),
+            ("preflight_team", "verified", "=true"),
+        ],
     ),
 ]
 
