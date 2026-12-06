@@ -849,3 +849,14 @@ user-paths-attended-image:
 	@test -n "$(USER_PATHS_ATTENDED_IMAGE)" || (echo "USER_PATHS_ATTENDED_IMAGE is required"; exit 2)
 	docker build --build-arg RUNTIME_IMAGE="$(CANDIDATE_GATE_IMAGE)" \
 		-f scripts/e2e/user_paths_attended.Dockerfile -t "$(USER_PATHS_ATTENDED_IMAGE)" scripts/e2e
+
+# The attended customer-stack run on one disposable user-path stack, whose
+# client runs USER_PATHS_ATTENDED_IMAGE: it prepares the customer, prints the
+# attendee's sheet and holds until the run owner releases it or the hold
+# times out. The run itself needs no network.
+.PHONY: e2e-user-paths-attended
+e2e-user-paths-attended:
+	@test -n "$(USER_PATHS_ATTENDED_IMAGE)" || (echo "USER_PATHS_ATTENDED_IMAGE is required"; exit 2)
+	USER_PATHS_EVIDENCE="$${CANDIDATE_LOG_DIR:-/tmp/aweb-user-paths-evidence}/user-paths-attended" \
+		USER_PATHS_ATTENDED_IMAGE="$(USER_PATHS_ATTENDED_IMAGE)" \
+		python3 scripts/e2e/user_paths_attended_stack.py
