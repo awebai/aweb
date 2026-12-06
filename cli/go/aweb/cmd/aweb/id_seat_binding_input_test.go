@@ -126,6 +126,18 @@ func seatBindingTestIssue(t *testing.T) map[string]any {
 	return v
 }
 
+func TestReadSeatBindingInputAcceptsABeforeAdmissionCheckWithItsSeat(t *testing.T) {
+	v := seatBindingTestIssue(t)
+	v["stage"] = "before_admission"
+	input, err := readSeatBindingInput(writeSeatBindingJSON(t, v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input.stage != "before_admission" || input.seat == nil || input.seat.DIDKey != v["seat"].(map[string]any)["did_key"] || input.membership == nil {
+		t.Fatalf("input %+v", input)
+	}
+}
+
 func TestReadSeatBindingInputAcceptsABeforeIssueCheckWithItsSeat(t *testing.T) {
 	v := seatBindingTestIssue(t)
 	input, err := readSeatBindingInput(writeSeatBindingJSON(t, v))
@@ -200,8 +212,10 @@ func TestReadSeatBindingInputRefusesShapesOutsideTheContract(t *testing.T) {
 		},
 		"stage not in this client": func(t *testing.T) any {
 			v := seatBindingTestCreate(t)
-			v["stage"] = "before_admission"
+			v["stage"] = "before_activation"
 			v["seat"] = map[string]any{"did_key": v["binding"].(map[string]any)["issuer"].(map[string]any)["did_key"]}
+			delete(v, "membership")
+			v["admission"] = map[string]any{}
 			return v
 		},
 		"string for an object": func(t *testing.T) any {

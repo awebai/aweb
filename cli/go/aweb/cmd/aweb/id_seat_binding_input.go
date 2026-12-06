@@ -116,8 +116,9 @@ type seatBindingInput struct {
 }
 
 // The check stages of r4 §3, with the members each carries beside surface,
-// mode, stage and binding. This client checks before_create and
-// before_issue; the other stages are recognised and refused before any read.
+// mode, stage and binding. This client checks before_create, before_issue
+// and before_admission; before_activation is recognised and refused before
+// any read.
 var seatBindingCheckStages = map[string][]string{
 	"before_create":     {"membership"},
 	"before_issue":      {"seat", "membership"},
@@ -283,7 +284,7 @@ func seatBindingInputFrom(object map[string]any) (seatBindingInput, error) {
 		if err := checkSeatBindingSurface(object["surface"]); err != nil {
 			return seatBindingInput{}, err
 		}
-		if stage != "before_create" && stage != "before_issue" {
+		if stage == "before_activation" {
 			return seatBindingInput{}, seatBindingInputRefusal("stage %s is not checked by this client", stage)
 		}
 		binding, err := seatBindingFrom(object["binding"], "binding", false)
@@ -295,7 +296,7 @@ func seatBindingInputFrom(object map[string]any) (seatBindingInput, error) {
 			return seatBindingInput{}, err
 		}
 		input := seatBindingInput{mode: mode, stage: stage, binding: binding, membership: &membership}
-		if stage == "before_issue" {
+		if stage != "before_create" {
 			seat := newSeatBindingFields(object["seat"], "seat", "did_key")
 			input.seat = &seatBindingSeat{DIDKey: seat.didKey("did_key", false)}
 			if seat.err != nil {

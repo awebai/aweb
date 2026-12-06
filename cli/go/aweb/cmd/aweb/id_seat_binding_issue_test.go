@@ -29,24 +29,12 @@ func TestSeatBindingBeforeIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	membership := handbackRef(t, encodeMembershipHandback(w.handback))
-	// created is a binding whose seat home a guarded create made, and the
-	// seat's key.
-	created := func(t *testing.T) (map[string]any, string) {
-		binding := w.bindingJSON(t)
-		seat := filepath.Join(canonicalDir(t), "seat")
-		binding["seat_home"] = seat
-		binding["team"].(map[string]any)["delivery"].(map[string]any)["primary_identity_home"] = seat
-		file := writeSeatBindingJSON(t, w.createEffect(t, binding, guardedAttempt))
-		return binding, requireGuardedCreated(t, w.guardedCreate(t, seat, file), file, seat, "created")
-	}
 	issue := func(t *testing.T, binding map[string]any, seatKey string) string {
-		return writeSeatBindingJSON(t, map[string]any{
-			"surface": seatBindingTestSurface(), "mode": "check", "stage": "before_issue", "binding": binding,
-			"seat":       map[string]any{"did_key": seatKey},
-			"membership": map[string]any{"path": membership.Path, "sha256": membership.SHA256},
-		})
+		return w.seatCheck(t, "before_issue", binding, seatKey)
 	}
+	created := func(t *testing.T) (map[string]any, string) { return w.createdSeat(t) }
+	requested := func(t *testing.T, seat string) string { return w.requestSeat(t, ctx, w.machine, seat) }
+	issued := func(t *testing.T, seat string) { w.issueSeat(t, ctx, w.machine, seat) }
 
 	t.Run("answers the seat's key and the facts it verified", func(t *testing.T) {
 		binding, key := created(t)
@@ -66,37 +54,6 @@ func TestSeatBindingBeforeIssue(t *testing.T) {
 			t.Fatal("the read changed the seat home")
 		}
 	})
-
-	// requested runs the seat's side of the exchange up to the machine's
-	// signature: invite, the seat's request and the machine's receipt.
-	requested := func(t *testing.T, seat string) string {
-		machineHome := resolvedHome(t, w.machine.Root)
-		invitation, err := executeIDChildInvite(ctx, issuerSelection{Home: machineHome}, idChildInviteRequest{Kind: "agent", Recipient: "seat", Expires: time.Hour, Resolver: resolver})
-		if err != nil {
-			t.Fatalf("invite: %v", err)
-		}
-		_, request, err := executeIDParentRequest(resolvedHome(t, seat), idParentRequestInput{InvitationID: invitation.InvitationID, Parent: w.binding.Issuer.ID, Domain: w.binding.Issuer.Domain})
-		if err != nil {
-			t.Fatalf("request: %v", err)
-		}
-		received, err := executeIDChildReceive(ctx, issuerSelection{Home: machineHome}, request, resolver)
-		if err != nil {
-			t.Fatalf("receive: %v", err)
-		}
-		return received.RequestID
-	}
-
-	// issued has the machine sign the seat's request and the seat import it.
-	issued := func(t *testing.T, seat string) {
-		requestID := requested(t, seat)
-		response, err := executeIDChildApprove(ctx, issuerSelection{Home: resolvedHome(t, w.machine.Root)}, requestID, resolver)
-		if err != nil {
-			t.Fatalf("approve: %v", err)
-		}
-		if _, err := executeIDParentImport(ctx, resolvedHome(t, seat), response, idParentImportInput{Domain: w.binding.Issuer.Domain, Registry: w.op.stack.RegistryURL, Resolver: resolver}); err != nil {
-			t.Fatalf("import: %v", err)
-		}
-	}
 
 	t.Run("answers a seat whose request waits for the machine's signature", func(t *testing.T) {
 		binding, key := created(t)
@@ -183,4 +140,67 @@ func TestSeatBindingBeforeIssue(t *testing.T) {
 			})
 		}
 	})
+}
+
+// createdSeat is a binding whose seat home a guarded create made, and the
+// seat's key.
+func (w seatBindingMembershipWorld) createdSeat(t *testing.T) (map[string]any, string) {
+	t.Helper()
+	binding := w.bindingJSON(t)
+	seat := filepath.Join(canonicalDir(t), "seat")
+	binding["seat_home"] = seat
+	binding["team"].(map[string]any)["delivery"].(map[string]any)["primary_identity_home"] = seat
+	file := writeSeatBindingJSON(t, w.createEffect(t, binding, guardedAttempt))
+	return binding, requireGuardedCreated(t, w.guardedCreate(t, seat, file), file, seat, "created")
+}
+
+// seatCheck is a stage's check input for binding's seat at seatKey, with
+// the person's membership.
+func (w seatBindingMembershipWorld) seatCheck(t *testing.T, stage string, binding map[string]any, seatKey string) string {
+	t.Helper()
+	membership := handbackRef(t, encodeMembershipHandback(w.handback))
+	return writeSeatBindingJSON(t, map[string]any{
+		"surface": seatBindingTestSurface(), "mode": "check", "stage": stage, "binding": binding,
+		"seat":       map[string]any{"did_key": seatKey},
+		"membership": map[string]any{"path": membership.Path, "sha256": membership.SHA256},
+	})
+}
+
+// requestSeat runs the exchange up to the machine's signature: machine's
+// invitation, the seat's request and the machine's receipt.
+func (w seatBindingMembershipWorld) requestSeat(t *testing.T, ctx context.Context, machine standinghome.Home, seat string) string {
+	t.Helper()
+	resolver := w.op.stack.TXTResolver()
+	machineHome := resolvedHome(t, machine.Root)
+	self, err := loadStandingIdentity(machineHome, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invitation, err := executeIDChildInvite(ctx, issuerSelection{Home: machineHome}, idChildInviteRequest{Kind: "agent", Recipient: "seat", Expires: time.Hour, Resolver: resolver})
+	if err != nil {
+		t.Fatalf("invite: %v", err)
+	}
+	_, request, err := executeIDParentRequest(resolvedHome(t, seat), idParentRequestInput{InvitationID: invitation.InvitationID, Parent: self.id, Domain: invitation.Domain})
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	received, err := executeIDChildReceive(ctx, issuerSelection{Home: machineHome}, request, resolver)
+	if err != nil {
+		t.Fatalf("receive: %v", err)
+	}
+	return received.RequestID
+}
+
+// issueSeat has machine sign the seat's request and the seat import it.
+func (w seatBindingMembershipWorld) issueSeat(t *testing.T, ctx context.Context, machine standinghome.Home, seat string) {
+	t.Helper()
+	resolver := w.op.stack.TXTResolver()
+	requestID := w.requestSeat(t, ctx, machine, seat)
+	response, err := executeIDChildApprove(ctx, issuerSelection{Home: resolvedHome(t, machine.Root)}, requestID, resolver)
+	if err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	if _, err := executeIDParentImport(ctx, resolvedHome(t, seat), response, idParentImportInput{Domain: w.binding.Issuer.Domain, Registry: w.op.stack.RegistryURL, Resolver: resolver}); err != nil {
+		t.Fatalf("import: %v", err)
+	}
 }

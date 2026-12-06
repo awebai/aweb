@@ -50,8 +50,14 @@ func (w seatBindingMembershipWorld) bindingJSON(t *testing.T) map[string]any {
 // touch, and checks the home was not created.
 func (w seatBindingMembershipWorld) preflight(t *testing.T, file string) commandRun {
 	t.Helper()
+	return w.preflightWith(t, w.op.stack.TXTResolver(), file)
+}
+
+// preflightWith is preflight with resolver answering its DNS reads.
+func (w seatBindingMembershipWorld) preflightWith(t *testing.T, resolver awid.TXTResolver, file string) commandRun {
+	t.Helper()
 	ambient := filepath.Join(canonicalDir(t), "ambient")
-	run := runCommandLine(t, w.op.stack.TXTResolver(), ambient, "id", "seat-binding", "preflight", "--expected-binding-file", file)
+	run := runCommandLine(t, resolver, ambient, "id", "seat-binding", "preflight", "--expected-binding-file", file)
 	if _, err := os.Stat(ambient); !os.IsNotExist(err) {
 		t.Fatalf("the preflight touched the ambient home %s: %v", ambient, err)
 	}
