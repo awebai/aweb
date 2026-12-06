@@ -214,6 +214,20 @@ class Environments(Stage):
         )
         self.assertEqual(env["web"]["AWEB_CLOUD_OUTBOX_ACTIVE_KEY_ID"], "1")
 
+    def test_the_web_requires_registered_certificates_and_key_pins(self):
+        # The cloud web refuses to start unless both are true (6a7bdda1
+        # main.py lifespan; Pilot d12dfb89). Only the web reads them.
+        env = self.stage.service_env(ORIGIN, SECRETS, outbox=("1", "pub"))
+        self.assertEqual(env["web"]["AWEB_REQUIRE_REGISTERED_CERTIFICATES"], "true")
+        self.assertEqual(env["web"]["AWEB_ENFORCE_TEAM_KEY_PINS"], "true")
+
+    def test_the_web_sends_no_mail_events(self):
+        # SES region and events topic are optional on the web, and only as
+        # a pair; this run's web sets neither.
+        web = self.stage.service_env(ORIGIN, SECRETS, outbox=("1", "pub"))["web"]
+        self.assertNotIn("AWEB_CLOUD_SES_REGION", web)
+        self.assertNotIn("AWEB_CLOUD_SES_EVENTS_TOPIC_ARN", web)
+
     def test_the_worker_sends_to_the_sink_with_the_ring(self):
         worker = self.stage.service_env(ORIGIN, SECRETS, outbox=("1", "pub"))["worker"]
         self.assertEqual(worker["AWEB_CLOUD_SES_ENDPOINT_URL"], "http://mail-sink:8025")

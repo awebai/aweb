@@ -274,7 +274,14 @@ def service_env(origin, run_secrets, outbox):
         AWEB_CLOUD_OUTBOX_PUBLIC_KEYS=json.dumps({key_id: public_key}),
         AWEB_CLOUD_OUTBOX_ACTIVE_KEY_ID=key_id,
     )
-    return dict(worker=dict(worker, **published), web=dict(base, **published))
+    # The web refuses to start unless both are true; nothing else reads them.
+    web_only = dict(
+        AWEB_REQUIRE_REGISTERED_CERTIFICATES="true",
+        AWEB_ENFORCE_TEAM_KEY_PINS="true",
+    )
+    return dict(
+        worker=dict(worker, **published), web=dict(base, **published, **web_only)
+    )
 
 
 def write_env(path, values):
