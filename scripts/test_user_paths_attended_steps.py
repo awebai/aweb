@@ -5,6 +5,7 @@ and a refusal or a missing kept field leaves the same step next."""
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -21,6 +22,21 @@ with open(os.environ["FIXTURE_ARGV"], "a") as f:
 sys.stdout.write(os.environ.get("FIXTURE_OUT", ""))
 sys.exit(int(os.environ.get("FIXTURE_EXIT", "0")))
 """
+
+
+def load_stage(directory):
+    """The attended entry as a run imports it, over its own evidence."""
+    env = dict(
+        USER_PATHS_EVIDENCE=str(Path(directory) / "evidence"),
+        AWEB_DOCKER_BIND_ROOT=directory,
+        USER_PATHS_ATTENDED_IMAGE="aweb-user-paths-attended:control",
+    )
+    with mock.patch.dict(os.environ, env):
+        sys.modules.pop("user_paths_stack", None)
+        try:
+            return load("user_paths_attended_stack")
+        finally:
+            sys.modules.pop("user_paths_stack", None)
 
 
 class AttendedSteps(unittest.TestCase):
@@ -47,16 +63,89 @@ class AttendedSteps(unittest.TestCase):
         sys.modules.pop("user_paths_aweb", None)
         self.directory.cleanup()
 
-    def run_next(self, out="", exit_code=0, answers=("1", "1", "")):
+    def run_next(self, out="", exit_code=0, answers=("", "1", "1", "")):
         env = dict(
             FIXTURE_ARGV=str(self.argv), FIXTURE_OUT=out, FIXTURE_EXIT=str(exit_code)
         )
         with (
             mock.patch.dict(os.environ, env),
-            mock.patch("builtins.input", side_effect=["", *answers]),
+            mock.patch("builtins.input", side_effect=answers),
             mock.patch("sys.stdout"),
         ):
             return self.steps.run_next()
+
+    def ran(self):
+        if not self.argv.exists():
+            return []
+        return [json.loads(line) for line in self.argv.read_text().splitlines()]
+
+    def first_answer(self):
+        first = self.lane.PERSON_STEPS[0]
+        self.assertTrue(first["attended"])
+        return first, {field: f"answered-{field}" for field in first["keep"].values()}
+
+    def check_report_cut_short(self, cut):
+        first, answer = self.first_answer()
+        self.assertEqual(self.run_next(json.dumps(answer), answers=("", cut)), 130)
+        # The command ran once, and what it answered is kept before the report.
+        self.assertEqual(len(self.ran()), 1)
+        state = self.state()
+        self.assertEqual(state["next"], 1)
+        self.assertEqual(
+            state["keeps"],
+            {name: f"answered-{field}" for name, field in first["keep"].items()},
+        )
+        self.assertEqual(state["steps"][0]["exit"], 0)
+        self.assertEqual(state["steps"][0]["attendee_reported"], "incomplete")
+        # The next invocation completes the report and runs nothing.
+        self.assertEqual(self.run_next(answers=("2", "3", "")), 0)
+        self.assertEqual(len(self.ran()), 1)
+        state = self.state()
+        self.assertEqual(state["next"], 1)
+        self.assertEqual(
+            state["steps"][0]["attendee_reported"],
+            dict(human_key_unlocks="2", signature_lines="3", other_prompts=""),
+        )
+        self.assertNotIn("pending_report", state)
+
+    def test_an_interrupt_at_the_report_keeps_the_run_step_and_resumes_the_report(self):
+        self.check_report_cut_short(KeyboardInterrupt())
+
+    def test_an_end_of_input_at_the_report_keeps_the_run_step_and_resumes_the_report(
+        self,
+    ):
+        self.check_report_cut_short(EOFError())
+
+    def test_the_driver_starts_with_only_the_sheets_attach_environment(self):
+        """A fresh process with only what the sheet's attach command sets
+        (beside PATH and HOME) gets past loading the lane, to the world it
+        reads."""
+        stage = load_stage(self.directory.name)
+        command = stage.attach_command().split()
+        settings = dict(
+            command[i + 1].split("=", 1)
+            for i, word in enumerate(command)
+            if word == "-e"
+        )
+        self.assertEqual(settings.get("AWEB_BIN"), stage.stack.AWEB_BINARY)
+        env = dict(PATH=os.environ["PATH"], HOME=self.directory.name, **settings)
+        driver = Path(self.steps.__file__)
+        lane = driver.parent / "user_paths_aweb.py"
+        work = Path(self.directory.name) / "work"
+        work.mkdir()
+        for source in (driver, lane):
+            (work / source.name).write_text(source.read_text())
+        script = (work / driver.name).read_text().replace('"/work', f'"{work}')
+        (work / driver.name).write_text(script)
+        done = subprocess.run(
+            [sys.executable, str(work / driver.name), "next"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertNotIn("KeyError", done.stderr)
+        self.assertIn("attended-world.json", done.stderr)
 
     def state(self):
         return json.loads(self.steps.STATE.read_text())

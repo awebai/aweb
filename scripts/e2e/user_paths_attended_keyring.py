@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import warnings
 
 DAEMON = "gnome-keyring-daemon"
 RECORD = Path("/work/attended/keyring.txt")
@@ -29,6 +30,16 @@ def main():
         return 2
     version = subprocess.run([DAEMON, "--version"], capture_output=True, text=True)
     print(version.stdout.strip())
+    # getpass reads the controlling terminal without echo; with none it falls
+    # back to echoing stdin after a warning. Refuse that before reading.
+    try:
+        os.close(os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY))
+    except OSError:
+        print(
+            "There is no terminal to read the password without echo; nothing was read."
+        )
+        return 2
+    warnings.simplefilter("error", getpass.GetPassWarning)
     try:
         password = getpass.getpass(
             "Choose a throwaway password for this run's keyring (not the passphrase): "
@@ -36,6 +47,11 @@ def main():
         if password != getpass.getpass("Type it again: "):
             print("The two did not match; nothing was started.")
             return 1
+    except getpass.GetPassWarning:
+        print(
+            "There is no terminal to read the password without echo; nothing was read."
+        )
+        return 2
     except (KeyboardInterrupt, EOFError):
         print("\nStopped; nothing was started.")
         return 130

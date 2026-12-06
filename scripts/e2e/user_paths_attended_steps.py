@@ -23,6 +23,8 @@ import subprocess
 import sys
 import time
 
+# The lane names its aweb binary from AWEB_BIN, which the sheet's attach
+# command sets for the attended session.
 sys.path.insert(0, "/work")
 import user_paths_aweb as lane  # noqa: E402
 
@@ -79,9 +81,36 @@ def show(step, original, filled, keeps):
     print("  Command: aweb " + " ".join(filled["argv"]))
 
 
+def report(state, position):
+    """The attendee's report for the step recorded at position. A step's
+    command result is saved before its report is asked, so a report cut
+    short stays incomplete and the next invocation asks it again, running
+    nothing. -> 0, or 130 when cut short."""
+    record = state["steps"][position]
+    state["pending_report"] = position
+    record["attendee_reported"] = "incomplete"
+    save_state(state)
+    try:
+        answers = {key: input(question) for key, question in QUESTIONS}
+    except (KeyboardInterrupt, EOFError):
+        print(
+            f"\nStep {record['step']} ran and is recorded; its report is incomplete."
+            " Run next again to finish the report."
+        )
+        return 130
+    record["attendee_reported"] = answers
+    del state["pending_report"]
+    save_state(state)
+    return 0
+
+
 def run_next():
     world = json.loads(WORLD.read_text())
     state = load_state()
+    if "pending_report" in state:
+        position = state["pending_report"]
+        print(f"Step {state['steps'][position]['step']} ran; finish its report.")
+        return report(state, position)
     index = state["next"]
     if index >= len(lane.PERSON_STEPS):
         print("All person steps are done. Tell the run owner.")
@@ -145,16 +174,14 @@ def run_next():
                 )
                 return 1
             kept[name] = answered[field]
-    if filled["attended"]:
-        record["attendee_reported"] = {
-            key: input(question) for key, question in QUESTIONS
-        }
     record["kept"] = kept
     state["keeps"].update(kept)
     state["steps"].append(record)
     state["next"] = index + 1
     save_state(state)
     print(f"\nStep {index + 1} done.")
+    if filled["attended"]:
+        return report(state, len(state["steps"]) - 1)
     return 0
 
 

@@ -91,6 +91,8 @@ def write_verdict(verdict):
     summary = f"user-paths-attended {verdict['status']}; credited {len(verdict['credited'])}/{len(ROWS)}"
     if verdict["credited"]:
         summary += ": " + "; ".join(verdict["credited"])
+    if verdict.get("cleanup_errors"):
+        summary += "; cleanup failed: " + "; ".join(verdict["cleanup_errors"])
     (stack.EVIDENCE / "attended/summary.txt").write_text(summary + "\n")
     print(summary, flush=True)
 
@@ -129,9 +131,11 @@ def matches(readback, keeps, checks):
     return True
 
 
-def conclude(outcome, keeps, readback):
+def conclude(outcome, keeps, readback, cleanup_errors=()):
     """The run's verdict from the hold's outcome, the person steps' kept
-    public ids and the readback. -> the recorded verdict."""
+    public ids, the readback and the owned cleanup's failures. A run whose
+    cleanup failed does not pass; the rows its readback matched stay
+    recorded. -> the recorded verdict."""
     if outcome != "released":
         verdict = dict(status="NOT ATTENDED", outcome=outcome, credited=[])
     else:
@@ -141,6 +145,8 @@ def conclude(outcome, keeps, readback):
             outcome=outcome,
             credited=credited,
         )
+    if cleanup_errors:
+        verdict.update(status="FAILED", cleanup_errors=list(cleanup_errors))
     write_verdict(verdict)
     return verdict
 
@@ -157,12 +163,19 @@ def in_client(name, *argv, timeout):
     return done.stdout
 
 
+def attach_command():
+    """The attendee's terminal in the client container: one session bus for
+    every step, and the run's aweb binary, which the person-step driver
+    loads the lane with."""
+    return (
+        f"docker compose -p {stack.PROJECT} -f {stack.COMPOSE} exec"
+        f" -e AWEB_BIN={stack.AWEB_BINARY} cli dbus-run-session -- bash --login"
+    )
+
+
 def sheet():
     """The attendee's commands, in the order they type them."""
-    attach = (
-        f"docker compose -p {stack.PROJECT} -f {stack.COMPOSE} exec cli"
-        " dbus-run-session -- bash --login"
-    )
+    attach = attach_command()
     lines = [
         "Attended run: the person's steps at the client container's terminal.",
         "",
@@ -263,7 +276,7 @@ def main():
         (stack.EVIDENCE / "timings.json").write_text(
             json.dumps(stack.TIMINGS, indent=2) + "\n"
         )
-        verdict = conclude(outcome, keeps, readback)
+        verdict = conclude(outcome, keeps, readback, cleanup_errors)
         if cleanup_errors:
             raise RuntimeError("; ".join(cleanup_errors))
     assert verdict["status"] == "PASSED", verdict
