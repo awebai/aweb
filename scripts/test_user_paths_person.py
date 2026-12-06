@@ -40,6 +40,26 @@ lane = load_user_paths_aweb()
 PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
 
 
+def output_fields(type_name):
+    """The complete JSON names of one native output struct."""
+    found = re.search(
+        r"^type %s struct \{\n(.*?)^\}" % re.escape(type_name),
+        native_source(),
+        re.S | re.M,
+    )
+    if found is None:
+        raise AssertionError(f"no native output type {type_name}")
+    return {
+        name.split(",")[0] for name in re.findall(r'`json:"([^"]+)"', found.group(1))
+    }
+
+
+def all_output_fields():
+    return {
+        name.split(",")[0] for name in re.findall(r'`json:"([^"]+)"', native_source())
+    }
+
+
 def native_source():
     return "\n".join(
         path.read_text()
@@ -122,19 +142,23 @@ class PersonStepsTests(unittest.TestCase):
             self.assertEqual(used - known, set(), step["name"])
             known |= set(step["keep"])
 
-    def test_a_kept_output_is_a_field_of_the_commands_json(self):
+    def test_a_kept_output_is_a_field_of_the_commands_own_output(self):
         for step in lane.PERSON_STEPS:
-            if step["keep"]:
-                self.assertIn("--json", step["argv"], step["name"])
+            if not step["keep"]:
+                self.assertIsNone(step["output"], step["name"])
+                continue
+            self.assertIn("--json", step["argv"], step["name"])
+            fields = output_fields(step["output"])
             for field in step["keep"].values():
-                self.assertTrue(
-                    any(
-                        '`json:"%s' % field in path.read_text()
-                        for path in NATIVE_SOURCE.glob("*.go")
-                        if not path.name.endswith("_test.go")
-                    ),
-                    f"{step['name']}: no native output field {field}",
-                )
+                self.assertIn(field, fields, f"{step['name']}: {step['output']}")
+
+    def test_the_output_check_rejects_a_field_of_another_command(self):
+        init = lane.PERSON_STEPS[0]
+        self.assertEqual(init["argv"][:3], ["id", "human", "init"])
+        fields = output_fields(init["output"])
+        self.assertLessEqual({"id", "did_key"}, fields)
+        self.assertIn("workspace_id", all_output_fields())
+        self.assertNotIn("workspace_id", fields)
 
     def test_what_the_attendee_sees_is_the_native_clients_text(self):
         source = native_source()

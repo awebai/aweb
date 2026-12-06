@@ -1965,7 +1965,9 @@ def init_unsupported_zero_effects():
 # in the native client's words, empty when the command asks nothing, and
 # `signs` its signing session's operation, shown through PERSON_UNLOCK and
 # PERSON_SIGN; `keep` names the public outputs kept from the
-# command's JSON, as placeholder: field. No step takes or keeps a secret.
+# command's JSON, as placeholder: field, of its native output type
+# `output`. No step takes or keeps a secret; the person types their own
+# passphrase and confirmations.
 PERSON_FIXTURE_LABEL = (
     "attended: a person at the client container's terminal types their own"
     " passphrase and confirmations; the harness supplies the derived client"
@@ -2009,6 +2011,7 @@ PERSON_STEPS = [
             "Type the passphrase again: ",
         ],
         signs=None,
+        output="idHumanInitOutput",
         keep=dict(person="id", person_key="did_key"),
     ),
     dict(
@@ -2032,6 +2035,7 @@ PERSON_STEPS = [
         ],
         sees=[],
         signs=None,
+        output="idChildInviteOutput",
         keep=dict(person_invitation="invitation_id"),
     ),
     dict(
@@ -2054,6 +2058,7 @@ PERSON_STEPS = [
             "Tell your parent this fingerprint through a different trusted channel: "
         ],
         signs=dict(operation="aweb id parent"),
+        output="idParentRequestOutput",
         keep=dict(person_request="request_id", person_fingerprint="fingerprint"),
     ),
     dict(
@@ -2074,6 +2079,7 @@ PERSON_STEPS = [
         ],
         sees=[],
         signs=None,
+        output=None,
         keep=dict(),
     ),
     dict(
@@ -2097,6 +2103,7 @@ PERSON_STEPS = [
             "Fingerprint {person_fingerprint}. Does it match what {person_name} told you? [y/N] "
         ],
         signs=None,
+        output=None,
         keep=dict(),
     ),
     dict(
@@ -2115,6 +2122,7 @@ PERSON_STEPS = [
         ],
         sees=[],
         signs=dict(operation="aweb id parent"),
+        output="idParentImportOutput",
         keep=dict(person_registration="registration"),
     ),
     dict(
@@ -2142,6 +2150,7 @@ PERSON_STEPS = [
         ],
         sees=[],
         signs=None,
+        output="teamAddMemberOutput",
         keep=dict(certificate_id="certificate_id"),
     ),
     dict(
@@ -2165,6 +2174,7 @@ PERSON_STEPS = [
         signs=dict(
             operation="install membership certificate {certificate_id} of {team_id}"
         ),
+        output=None,
         keep=dict(),
     ),
     dict(
@@ -2183,6 +2193,7 @@ PERSON_STEPS = [
         ],
         sees=[],
         signs=dict(operation="connect to {service} as {person_name} of {team_id}"),
+        output=None,
         keep=dict(),
     ),
     dict(
@@ -2208,6 +2219,7 @@ PERSON_STEPS = [
         signs=dict(
             operation="export membership certificate {certificate_id} of {team_id}"
         ),
+        output=None,
         keep=dict(),
     ),
     dict(
@@ -2229,6 +2241,7 @@ PERSON_STEPS = [
         ],
         sees=[],
         signs=None,
+        output="idChildInviteOutput",
         keep=dict(machine_invitation="invitation_id"),
     ),
     dict(
@@ -2253,6 +2266,7 @@ PERSON_STEPS = [
         ],
         sees=[],
         signs=None,
+        output="idParentRequestOutput",
         keep=dict(machine_request="request_id", machine_fingerprint="fingerprint"),
     ),
     dict(
@@ -2269,6 +2283,7 @@ PERSON_STEPS = [
         ],
         sees=[],
         signs=None,
+        output=None,
         keep=dict(),
     ),
     dict(
@@ -2288,6 +2303,7 @@ PERSON_STEPS = [
             "Fingerprint {machine_fingerprint}. Does it match what {machine} told you? [y/N] "
         ],
         signs=dict(operation="issue a child as human {person}"),
+        output=None,
         keep=dict(),
     ),
     dict(
@@ -2307,6 +2323,7 @@ PERSON_STEPS = [
         ],
         sees=[],
         signs=None,
+        output="idParentImportOutput",
         keep=dict(machine_registration="registration"),
     ),
 ]
