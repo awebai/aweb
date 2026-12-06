@@ -794,14 +794,22 @@ test("a sync of the upgrade's swap that fails rolls the record back durably: the
   assert.notEqual(rolled.json().error.code, "E_UPGRADE_PARTIAL", "no hook ran: the move rolls back whole");
   assert.deepEqual(readFileSync(join(homeOf(fx, "dev-rb"), "instance.json")), original, "the original record, byte for byte");
   assert.equal(rcptRow(fx, "dev-rb").spawnReceipt, true);
-  // The restore's own directory sync fails: the backup, the witness, is kept, and the upgrade's
-  // second rollback restores again, whole and synced: two syncs more, and no more.
-  const second = upgradeWith(fx, "dev-rb-2", [{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 7, throws: "EIO" }, { name: "ninth", fn: "fsyncSync", prefix: "", nth: 9, throws: "EIO" }, { name: "twelfth", fn: "fsyncSync", prefix: "", nth: 12, throws: "EIO" }]);
-  assert.deepEqual(second.fired, ["dirsync", "ninth"], "the second rollback made its two syncs, the home's directory last, and no more");
-  assert.notEqual(second.status, 0);
+  // The restore's own directory sync fails: the backup, the witness, is kept with the staging and
+  // the receipt, and a retry restores again, whole and synced: two syncs, and no more.
+  const second = upgradeWith(fx, "dev-rb-2", [{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 7, throws: "EIO" }, { name: "ninth", fn: "fsyncSync", prefix: "", nth: 9, throws: "EIO" }, { name: "tenth", fn: "fsyncSync", prefix: "", nth: 10, throws: "EIO" }]);
+  assert.deepEqual(second.fired, ["dirsync", "ninth"], "the rollback made its two syncs, the home's directory last, and no more");
+  assert.equal(second.json().error.code, "E_MATERIALIZE_HOME", second.stdout + second.stderr);
+  assert.equal(second.json().error.details.rolledBack, false);
   assert.deepEqual(readFileSync(join(homeOf(fx, "dev-rb-2"), "instance.json")), original2, "the original record is in");
+  const [kept] = stagingOf(fx, "dev-rb-2");
+  assert.deepEqual(readFileSync(join(kept, "previous", "instance.json")), original2, "the witness is kept, the restore not known durable");
+  const done = second.again([{ name: "third", fn: "fsyncSync", prefix: "", nth: 3, throws: "EIO" }], 1);
+  assert.deepEqual(done.fired, [], "the retry's restore: the copy's bytes and the home's directory, and no more");
+  assert.equal(done.json().error.details.rolledBack, true, done.stdout + done.stderr);
+  assert.deepEqual(readFileSync(join(homeOf(fx, "dev-rb-2"), "instance.json")), original2);
   assert.equal(rcptRow(fx, "dev-rb-2").spawnReceipt, true);
   assert.deepEqual(stagingOf(fx, "dev-rb-2"), [], "the staging goes only once the restore is durable");
+  assert.ok(!existsSync(second.receiptFile));
 });
 
 test("a rollback whose restore is never made durable keeps the witness and is never resumed forward: each retry rolls back, retained and reported while the sync fails, and once it holds, the original record, durably", async (t) => {
@@ -814,23 +822,27 @@ test("a rollback whose restore is never made durable keeps the witness and is ne
     assert.deepEqual(more, []);
     assert.deepEqual(readFileSync(join(staging, "previous", "instance.json")), original, `${what}: the original record is kept as the witness`);
     assert.ok(existsSync(r.receiptFile), `${what}: the upgrade's receipt is kept`);
+    const journal = JSON.parse(readFileSync(join(staging, ".materialize-transaction.json"), "utf8"));
+    assert.equal(journal.direction, "rollback", `${what}: the journal records the rollback, so nothing resumes forward`);
+    assert.notEqual(journal.operations.find((row) => row.label === "instance.json").phase, "restored", `${what}: the record is not counted restored`);
   };
-  // Each directory sync fails, the swap's (7) and each restore's after its rename (9, 11): the restore
-  // is in the home, and never durably.
+  // The swap's directory sync (7) and the restore's after its rename (9) fail: the restore is in the
+  // home, never durably, and the attempt makes one rollback pass (no eleventh sync).
   const r = upgradeWith(fx, "dev-rb-kept", [7, 9, 11].map((nth) => ({ name: `dirsync${nth}`, fn: "fsyncSync", prefix: "", nth, throws: "EIO" })));
-  assert.deepEqual(r.fired, ["dirsync7", "dirsync9", "dirsync11"]);
+  assert.deepEqual(r.fired, ["dirsync7", "dirsync9"]);
   kept(r, "the first attempt");
   // A retry is never resumed forward over it: it rolls back, and its restore's directory sync (its
   // second sync) fails again, so it is retained and reported again.
-  const again = r.again([{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 2, throws: "EIO" }, { name: "retrydir", fn: "fsyncSync", prefix: "", nth: 4, throws: "EIO" }], 1);
-  assert.deepEqual(again.fired, ["dirsync", "retrydir"], "the retry restored twice, each from a synced copy, and each directory sync failed");
+  const again = r.again([{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 2, throws: "EIO" }, { name: "fourth", fn: "fsyncSync", prefix: "", nth: 4, throws: "EIO" }], 1);
+  assert.deepEqual(again.fired, ["dirsync"], "the retry restored from a synced copy, its directory sync failed, and it made no second pass");
   kept(again, "a retry whose sync fails");
   // Once the sync holds: the retry restores once more, two syncs and no more, and the move is
   // rolled back whole: the original record, the staging and the receipt gone.
   const done = r.again([{ name: "third", fn: "fsyncSync", prefix: "", nth: 3, throws: "EIO" }], 2);
   assert.deepEqual(done.fired, [], "the restore's file and the home's directory, and no more");
   assert.notEqual(done.status, 0, "the move is not made: the answer is its rollback");
-  assert.match(done.json().error.message, /was begun and not made durable: the move is rolled back, not resumed/);
+  assert.match(done.json().error.message, /was rolled back/);
+  assert.equal(done.json().error.details.rolledBack, true);
   assert.deepEqual(readFileSync(join(home, "instance.json")), original);
   assert.equal(statSync(join(home, "instance.json")).mode, mode, "with its mode, which the retirement baseline digests");
   assert.equal(rcptRow(fx, "dev-rb-kept").spawnReceipt, true);
