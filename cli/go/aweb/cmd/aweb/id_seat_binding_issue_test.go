@@ -1,0 +1,120 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+)
+
+// before_issue reads, before the machine signs, that the seat home holds the
+// local key its guarded create made for this binding and nothing issued yet,
+// with the machine, team, registry and membership checks of before_create.
+func TestSeatBindingBeforeIssue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	w := newSeatBindingMembershipWorld(t, ctx)
+	resolver := w.op.stack.TXTResolver()
+	machine, err := checkSeatBindingMachine(ctx, w.binding.Issuer, w.binding.Person, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	team, err := checkSeatBindingTeam(ctx, w.binding.Team, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	membership := handbackRef(t, encodeMembershipHandback(w.handback))
+	// created is a binding whose seat home a guarded create made, and the
+	// seat's key.
+	created := func(t *testing.T) (map[string]any, string) {
+		binding := w.bindingJSON(t)
+		seat := filepath.Join(canonicalDir(t), "seat")
+		binding["seat_home"] = seat
+		binding["team"].(map[string]any)["delivery"].(map[string]any)["primary_identity_home"] = seat
+		file := writeSeatBindingJSON(t, w.createEffect(t, binding, guardedAttempt))
+		return binding, requireGuardedCreated(t, w.guardedCreate(t, seat, file), file, seat, "created")
+	}
+	issue := func(t *testing.T, binding map[string]any, seatKey string) string {
+		return writeSeatBindingJSON(t, map[string]any{
+			"surface": seatBindingTestSurface(), "mode": "check", "stage": "before_issue", "binding": binding,
+			"seat":       map[string]any{"did_key": seatKey},
+			"membership": map[string]any{"path": membership.Path, "sha256": membership.SHA256},
+		})
+	}
+
+	t.Run("answers the seat's key and the facts it verified", func(t *testing.T) {
+		binding, key := created(t)
+		seat := binding["seat_home"].(string)
+		before := treeOf(t, seat)
+		out := w.preflight(t, issue(t, binding, key)).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat", "membership")
+		want := map[string]any{
+			"surface": map[string]any{"name": "standing-seat-binding", "version": float64(1)}, "mode": "check", "stage": "before_issue",
+			"binding_id": "0b6f0f5e-6a0e-4c4b-9a52-2c3a4f1b7d10", "machine": asJSONObject(t, machine), "team": asJSONObject(t, team),
+			"seat":       map[string]any{"did_key": key},
+			"membership": map[string]any{"team_id": w.op.teamID, "certificate_id": w.handback.CertificateID, "certificate_sha256": w.handback.CertificateSHA256, "verified": true},
+		}
+		if !reflect.DeepEqual(out, want) {
+			t.Fatalf("answer %v\nwant %v", out, want)
+		}
+		if !reflect.DeepEqual(treeOf(t, seat), before) {
+			t.Fatal("the read changed the seat home")
+		}
+	})
+
+	t.Run("refuses a seat home that is not this binding's created seat", func(t *testing.T) {
+		for name, prepare := range map[string]func(t *testing.T) (map[string]any, string){
+			"another seat key": func(t *testing.T) (map[string]any, string) {
+				binding, _ := created(t)
+				return binding, w.binding.Issuer.DIDKey
+			},
+			"another binding's create": func(t *testing.T) (map[string]any, string) {
+				binding, key := created(t)
+				binding["binding_id"] = "1c7f1f6e-7b1e-4d5c-8b63-3d4b5f2c8e21"
+				return binding, key
+			},
+			"a local identity no guarded create made": func(t *testing.T) (map[string]any, string) {
+				binding := w.bindingJSON(t)
+				seat := filepath.Join(canonicalDir(t), "seat")
+				binding["seat_home"] = seat
+				binding["team"].(map[string]any)["delivery"].(map[string]any)["primary_identity_home"] = seat
+				out, err := executeUnaddressedCreate(ctx, freshHomeAt(t, seat), unaddressedCreate{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return binding, out["did_key"].(string)
+			},
+			"a seat that already holds a chain": func(t *testing.T) (map[string]any, string) {
+				binding, key := created(t)
+				if err := os.WriteFile(filepath.Join(binding["seat_home"].(string), "id-chain.json"), []byte("{}\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return binding, key
+			},
+			"a seat whose key was replaced after its create": func(t *testing.T) (map[string]any, string) {
+				binding, key := created(t)
+				_, other, err := awid.GenerateKeypair()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := awid.SaveSigningKey(filepath.Join(binding["seat_home"].(string), "signing.key"), other); err != nil {
+					t.Fatal(err)
+				}
+				return binding, key
+			},
+			"no seat home": func(t *testing.T) (map[string]any, string) {
+				binding := w.bindingJSON(t)
+				return binding, w.binding.Issuer.DIDKey
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				binding, key := prepare(t)
+				run := w.preflight(t, issue(t, binding, key))
+				requireGuardRefusal(t, run, codeSeatBindingMismatch, 2)
+			})
+		}
+	})
+}

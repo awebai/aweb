@@ -2,9 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
 )
 
@@ -13,8 +19,8 @@ import (
 // lock and writes nothing. Keys are read only by the existing owners: the
 // machine's signing key, to check it is the key its record names, and a
 // private team's reader home key, to sign the read of the team's server
-// record. This client answers a resolve and a
-// before_create check; the input reader refuses every other stage before
+// record. This client answers a resolve and the before_create and
+// before_issue checks; the input reader refuses every other stage before
 // any read.
 
 type seatBindingSurface struct {
@@ -41,6 +47,17 @@ type seatBindingCreateCheckOK struct {
 	Membership seatBindingMembershipFacts `json:"membership"`
 }
 
+type seatBindingIssueCheckOK struct {
+	Surface    seatBindingSurface         `json:"surface"`
+	Mode       string                     `json:"mode"`
+	Stage      string                     `json:"stage"`
+	BindingID  string                     `json:"binding_id"`
+	Machine    seatBindingMachineFacts    `json:"machine"`
+	Team       seatBindingTeamFacts       `json:"team"`
+	Seat       guardedCreateSeat          `json:"seat"`
+	Membership seatBindingMembershipFacts `json:"membership"`
+}
+
 func newIDSeatBindingCommand() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "seat-binding",
@@ -59,7 +76,9 @@ func newIDSeatBindingPreflightCmd() *cobra.Command {
 			"as JSON the facts this read verified: for a resolve, the machine directly\n" +
 			"under the bound person and the bound team's signed server record; for a\n" +
 			"before_create check, those, a fresh seat home and the person's current\n" +
-			"membership of the team (G5). Nothing is locked or written. The machine's\n" +
+			"membership of the team (G5); for a before_issue check, those, with the\n" +
+			"seat home holding the key its guarded create made and nothing issued yet.\n" +
+			"Nothing is locked or written. The machine's\n" +
 			"signing key is read to check it is the key its record names, and a private\n" +
 			"team's server record is read signed by the reader home's own key.",
 		Args: cobra.NoArgs,
@@ -91,12 +110,18 @@ func newIDSeatBindingPreflightCmd() *cobra.Command {
 }
 
 // executeSeatBindingPreflight reads the facts input asks for. A check's
-// local precondition, a fresh seat home, is read before any network read.
+// local precondition, a fresh seat home or a created seat, is read before
+// any network read.
 func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, resolver awid.TXTResolver) (any, error) {
 	b := input.binding
 	surface := seatBindingSurface{Name: seatBindingSurfaceName, Version: seatBindingSurfaceVersion}
-	if input.mode == "check" {
+	switch {
+	case input.stage == "before_create":
 		if err := checkSeatHomeFresh(b.SeatHome); err != nil {
+			return nil, err
+		}
+	case input.stage == "before_issue":
+		if err := checkSeatCreated(b, *input.seat); err != nil {
 			return nil, err
 		}
 	}
@@ -125,10 +150,51 @@ func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, re
 	if err != nil {
 		return nil, err
 	}
+	if input.stage == "before_issue" {
+		return seatBindingIssueCheckOK{
+			Surface: surface, Mode: "check", Stage: input.stage, BindingID: b.BindingID,
+			Machine: machine, Team: team, Seat: guardedCreateSeat{DIDKey: input.seat.DIDKey}, Membership: membership,
+		}, nil
+	}
 	return seatBindingCreateCheckOK{
 		Surface: surface, Mode: "check", Stage: input.stage, BindingID: b.BindingID,
 		Machine: machine, Team: team, SeatHome: "fresh", Membership: membership,
 	}, nil
+}
+
+// checkSeatCreated is before_issue's local precondition, read before any
+// network read: the bound seat home holds the local identity its guarded
+// create made for this binding, at seat's key, and no chain yet. A home
+// that holds the key but no guarded create's record is not this binding's
+// seat.
+func checkSeatCreated(b seatBinding, seat seatBindingSeat) error {
+	home, err := standinghome.Resolve("", &b.SeatHome)
+	if err != nil || home.State != standinghome.StateStanding {
+		return seatBindingMismatch("seat home %s is not a standing identity home", b.SeatHome)
+	}
+	record, err := readGuardedCreateRecord(home.Root)
+	if err != nil {
+		return err
+	}
+	if record == nil || record.State != guardedCreateDone || record.BindingID != b.BindingID || record.SeatHome != home.Root {
+		return seatBindingMismatch("seat home %s holds no finished guarded create for binding %s", home.Root, b.BindingID)
+	}
+	if record.DIDKey != seat.DIDKey {
+		return seatBindingMismatch("seat home %s's guarded create made %s, not the seat %s", home.Root, record.DIDKey, seat.DIDKey)
+	}
+	if _, err := os.Lstat(filepath.Join(home.Root, "id-chain.json")); !errors.Is(err, os.ErrNotExist) {
+		return seatBindingMismatch("seat home %s already holds a chain: the seat has been issued", home.Root)
+	}
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil || identity.DID != seat.DIDKey || identity.IdentityScope != awid.IdentityModeLocal ||
+		identity.StableID != "" || identity.RegistryURL != "" {
+		return seatBindingMismatch("seat home %s does not hold the local identity %s", home.Root, seat.DIDKey)
+	}
+	key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
+	if err != nil || awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)) != seat.DIDKey {
+		return seatBindingMismatch("seat home %s's signing key is not the seat %s", home.Root, seat.DIDKey)
+	}
+	return nil
 }
 
 // checkSeatBindingCreatable is before_create's check beyond the seat home and
