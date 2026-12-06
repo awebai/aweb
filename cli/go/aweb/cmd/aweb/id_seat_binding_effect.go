@@ -3,7 +3,9 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -170,9 +172,16 @@ func readSeatBindingEffect(path, operation string) (seatBindingEffect, error) {
 }
 
 // sameAttempt reports whether a retained stamp is this effect's attempt; a
-// stamp of this binding under another attempt or intent refuses.
+// stamp of this binding under another attempt or intent refuses, and so
+// does a stamp that is not whole, which is never taken for another binding.
 func (e seatBindingEffect) sameAttempt(retained *awid.IDEffectStamp, where string) (bool, error) {
-	if retained == nil || retained.BindingID != e.binding.BindingID {
+	if retained == nil {
+		return false, nil
+	}
+	if err := checkStamp(retained, where); err != nil {
+		return false, err
+	}
+	if retained.BindingID != e.binding.BindingID {
 		return false, nil
 	}
 	if retained.AttemptKey != e.attemptKey || retained.IntentSHA256 != e.intent {
@@ -193,4 +202,34 @@ func readRefBytes(ref seatBindingRef, max int, what string) ([]byte, error) {
 		return nil, seatBindingInputRefusal("the %s %s is not the referenced digest %s", what, ref.Path, ref.SHA256)
 	}
 	return raw, nil
+}
+
+// checkStamp requires a present stamp to be whole: canonical binding and
+// attempt UUIDs and a 64-hex intent digest.
+func checkStamp(s *awid.IDEffectStamp, where string) error {
+	if !seatBindingUUIDPattern.MatchString(s.BindingID) || !seatBindingUUIDPattern.MatchString(s.AttemptKey) || !seatBindingHashPattern.MatchString(s.IntentSHA256) {
+		return seatBindingMismatch("%s holds an attempt stamp that is not whole; it is kept as it is", where)
+	}
+	return nil
+}
+
+// stampedFor reports whether a present, whole stamp names binding.
+func stampedFor(s *awid.IDEffectStamp, bindingID, where string) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	if err := checkStamp(s, where); err != nil {
+		return false, err
+	}
+	return s.BindingID == bindingID, nil
+}
+
+// guardedLockRefusal is a guarded effect's answer when its home is held by
+// another run: temporary, with nothing kept, and the same file to run again
+// once that run ends. Every other error passes as it is.
+func guardedLockRefusal(err error) error {
+	if errors.Is(err, awconfig.ErrLockUnavailable) {
+		return seatBindingUnavailable("%v; nothing was kept: run the same expected-binding file again once that run ends", err)
+	}
+	return err
 }

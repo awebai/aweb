@@ -73,7 +73,7 @@ func runGuardedImport(cmd *cobra.Command, file, response, domain, registry strin
 	}
 	result, err := executeGuardedImport(cmd.Context(), home, effect, teamServiceResolver)
 	if err != nil {
-		return err
+		return guardedLockRefusal(err)
 	}
 	raw, err := json.Marshal(result)
 	if err != nil {
@@ -118,7 +118,13 @@ func executeGuardedImport(ctx context.Context, home standinghome.Home, effect se
 		if current == nil || current.Request != string(request) {
 			return false, seatBindingMismatch("the seat keeps no request %s with the effect's bytes", effect.prior.RequestID)
 		}
-		if current.Effects == nil || current.Effects.Request == nil || current.Effects.Request.BindingID != b.BindingID {
+		if current.Effects == nil {
+			return false, seatBindingMismatch("request %s was not made for binding %s", effect.prior.RequestID, b.BindingID)
+		}
+		if made, err := stampedFor(current.Effects.Request, b.BindingID, "request "+current.RequestID); err != nil || !made {
+			if err != nil {
+				return false, err
+			}
 			return false, seatBindingMismatch("request %s was not made for binding %s", effect.prior.RequestID, b.BindingID)
 		}
 		same, err := effect.sameAttempt(current.Effects.Import, "request "+current.RequestID)

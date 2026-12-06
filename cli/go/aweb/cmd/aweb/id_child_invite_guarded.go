@@ -56,7 +56,7 @@ func runGuardedInvite(cmd *cobra.Command, file, kind, recipient string, expires 
 	}
 	out, err := executeGuardedInvite(cmd.Context(), home, effect, teamServiceResolver)
 	if err != nil {
-		return err
+		return guardedLockRefusal(err)
 	}
 	raw, err := json.Marshal(out)
 	if err != nil {
@@ -125,15 +125,17 @@ func executeGuardedInvite(ctx context.Context, home standinghome.Home, effect se
 	return answer(out, status), nil
 }
 
-// keptInvitation is the invitation store keeps for effect's binding: nil
-// when there is none, the invitation when it is this attempt's, and a
-// refusal for another attempt or a store that cannot all be read, which is
-// never taken for absence.
+// keptInvitation is the invitation store keeps for effect's binding, read
+// from every invitation: nil when there is none, the invitation when exactly
+// one is this attempt's, and a refusal for another attempt, a stamp that is
+// not whole, two invitations of the attempt, or a store that cannot all be
+// read, none of which is ever taken for absence.
 func keptInvitation(effect seatBindingEffect, store awid.IDInvitationStore) (*awid.IDInvitation, error) {
 	invitations, err := store.Invitations()
 	if err != nil {
 		return nil, seatBindingMismatch("the machine's invitations cannot all be read: %v", err)
 	}
+	var kept *awid.IDInvitation
 	for _, inv := range invitations {
 		if inv.Effects == nil {
 			continue
@@ -142,11 +144,14 @@ func keptInvitation(effect seatBindingEffect, store awid.IDInvitationStore) (*aw
 		if err != nil {
 			return nil, err
 		}
+		if same && kept != nil {
+			return nil, seatBindingMismatch("invitations %s and %s both hold binding %s's invite attempt; they are kept as they are", kept.InvitationID, inv.InvitationID, effect.binding.BindingID)
+		}
 		if same {
-			return inv, nil
+			kept = inv
 		}
 	}
-	return nil, nil
+	return kept, nil
 }
 
 // issuerInvitations is a standing issuer home's invitation store.
