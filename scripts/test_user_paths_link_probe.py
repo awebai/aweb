@@ -54,6 +54,66 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.probe.ipv6_addresses(""), [])
 
 
+class Observations(unittest.TestCase):
+    """What the probe could read is said, not assumed: a readable file, an
+    absent one and one it could not read or make sense of are distinct."""
+
+    def setUp(self):
+        self.probe = load("user_paths_link_probe")
+
+    def test_a_file_is_read_absent_or_unreadable(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as root:
+            readable = Path(root) / "route"
+            readable.write_text(ON_LINK)
+            self.assertEqual(self.probe.observe(readable), ("read", ON_LINK))
+            self.assertEqual(self.probe.observe(Path(root) / "missing"), ("absent", ""))
+            self.assertEqual(self.probe.observe(Path(root)), ("unreadable", ""))
+
+    def test_the_route_table_is_judged_only_when_read_and_well_formed(self):
+        self.assertEqual(
+            self.probe.route_view("read", ON_LINK),
+            dict(
+                route_read="read",
+                routes=[("eth0", "172.25.0.0/16", "0.0.0.0")],
+                default_route=False,
+            ),
+        )
+        self.assertEqual(self.probe.route_view("read", DEFAULT)["default_route"], True)
+        for status, text in (
+            ("unreadable", ""),
+            ("absent", ""),
+            ("read", ""),
+            ("read", "eth0\t00000000\n"),
+            ("read", ON_LINK + "eth0\t0000\n"),
+        ):
+            with self.subTest(status=status, text=text):
+                view = self.probe.route_view(status, text)
+                self.assertNotEqual(view["route_read"], "read")
+                self.assertIsNone(view["routes"])
+                self.assertIsNone(view["default_route"])
+
+    def test_ipv6_addresses_are_judged_only_when_read_or_absent(self):
+        self.assertEqual(
+            self.probe.ipv6_view("read", LOOPBACK_ONLY),
+            dict(ipv6_read="read", ipv6=["::1"]),
+        )
+        # No if_inet6 at all: the kernel has no IPv6, so no address.
+        self.assertEqual(
+            self.probe.ipv6_view("absent", ""), dict(ipv6_read="absent", ipv6=[])
+        )
+        self.assertEqual(
+            self.probe.ipv6_view("unreadable", ""),
+            dict(ipv6_read="unreadable", ipv6=None),
+        )
+        self.assertEqual(
+            self.probe.ipv6_view("read", "not hex lo\n"),
+            dict(ipv6_read="malformed", ipv6=None),
+        )
+
+
 class Environment(unittest.TestCase):
     def setUp(self):
         self.probe = load("user_paths_link_probe")

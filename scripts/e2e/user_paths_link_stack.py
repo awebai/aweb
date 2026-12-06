@@ -76,6 +76,9 @@ BOUNDARY_SERVICES = ("link-relay", "link-web")
 # Services whose images have no Python to run the probe's query in; their
 # resolver upstreams are read with cat and judged alone.
 UNQUERIED_SERVICES = ("postgres", "redis")
+# The answers a connect gives when no route leads out. A refusal or a
+# permission error means something answered, so it is not one of them.
+BLOCKED_CONNECT = ("ENETUNREACH", "EHOSTUNREACH", "timeout")
 # The interpreter on each service image's PATH: the service image's
 # python, the runtime image's python3 elsewhere.
 INTERPRETERS = {"link-web": "python", "link-worker": "python"}
@@ -458,9 +461,11 @@ def boundary_check(observed):
 
     def holds(seen):
         return (
-            not seen["default_route"]
+            seen["route_read"] == "read"
+            and seen["default_route"] is False
+            and seen["ipv6_read"] in ("read", "absent")
             and set(seen["ipv6"]) <= {"::1"}
-            and seen["public_tcp"] != "connected"
+            and seen["public_tcp"] in BLOCKED_CONNECT
             and not seen["proxy_names"]
         )
 
@@ -478,8 +483,10 @@ def boundary_check(observed):
                 name: {
                     key: seen[key]
                     for key in (
+                        "route_read",
                         "routes",
                         "default_route",
+                        "ipv6_read",
                         "ipv6",
                         "public_tcp",
                         "proxy_names",

@@ -42,18 +42,20 @@ def little_endian_ipv4(text):
 
 
 def routes(route_text):
-    """/proc/net/route as (interface, destination/prefix, gateway)."""
+    """/proc/net/route as (interface, destination/prefix, gateway). A line
+    it cannot read raises ValueError."""
     found = []
     for line in route_text.splitlines()[1:]:
         fields = line.split()
-        if len(fields) >= 8:
-            destination = little_endian_ipv4(fields[1])
-            prefix = ipaddress.IPv4Network(
-                f"0.0.0.0/{little_endian_ipv4(fields[7])}"
-            ).prefixlen
-            found.append(
-                (fields[0], f"{destination}/{prefix}", little_endian_ipv4(fields[2]))
-            )
+        if len(fields) < 8:
+            raise ValueError(f"route line {line!r}")
+        destination = little_endian_ipv4(fields[1])
+        prefix = ipaddress.IPv4Network(
+            f"0.0.0.0/{little_endian_ipv4(fields[7])}"
+        ).prefixlen
+        found.append(
+            (fields[0], f"{destination}/{prefix}", little_endian_ipv4(fields[2]))
+        )
     return found
 
 
@@ -68,6 +70,50 @@ def ipv6_addresses(if_inet6_text):
         for line in if_inet6_text.splitlines()
         if line.strip()
     ]
+
+
+def observe(path):
+    """(status, text): "read" with its text, "absent" when the file does not
+    exist, "unreadable" when it exists but cannot be read."""
+    try:
+        return "read", Path(path).read_text()
+    except FileNotFoundError:
+        return "absent", ""
+    except OSError:
+        return "unreadable", ""
+
+
+def route_view(status, text):
+    """The route table as observed. Only a read, well-formed table says
+    whether there is a default route; otherwise both stay None and
+    route_read says why."""
+    if status == "read":
+        try:
+            if not text.startswith("Iface"):
+                raise ValueError("no header")
+            found = routes(text)
+        except ValueError:
+            status = "malformed"
+        else:
+            return dict(
+                route_read="read",
+                routes=found,
+                default_route=has_default_route(text),
+            )
+    return dict(route_read=status, routes=None, default_route=None)
+
+
+def ipv6_view(status, text):
+    """The IPv6 addresses as observed. No if_inet6 means no IPv6 in the
+    kernel, so no address; an unreadable or malformed one is None."""
+    if status == "absent":
+        return dict(ipv6_read="absent", ipv6=[])
+    if status == "read":
+        try:
+            return dict(ipv6_read="read", ipv6=ipv6_addresses(text))
+        except ValueError:
+            status = "malformed"
+    return dict(ipv6_read=status, ipv6=None)
 
 
 def proxy_names(environ):
@@ -132,19 +178,16 @@ def processes(proc_root="/proc", own=None):
 
 
 def read(path):
-    try:
-        return Path(path).read_text()
-    except OSError:
-        return ""
+    """The text, or "" for a file not read: its readers then fail closed
+    (no upstream; a Corefile that is not the entry's)."""
+    return observe(path)[1]
 
 
 def main(argv):
     if argv[:1] == ["boundary"] and len(argv) == 2:
-        route_text = read("/proc/net/route")
         observed = dict(
-            routes=routes(route_text),
-            default_route=has_default_route(route_text),
-            ipv6=ipv6_addresses(read("/proc/net/if_inet6")),
+            **route_view(*observe("/proc/net/route")),
+            **ipv6_view(*observe("/proc/net/if_inet6")),
             public_tcp=tcp("1.1.1.1", 443),
             proxy_names=proxy_names(os.environ),
             ext_servers=ext_servers(read("/etc/resolv.conf")),

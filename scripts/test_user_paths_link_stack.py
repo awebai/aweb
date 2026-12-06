@@ -644,8 +644,10 @@ class Placement(Stage):
 
 def seen(**changes):
     observed = dict(
+        route_read="read",
         routes=[["eth0", "172.25.0.0/16", "0.0.0.0"]],
         default_route=False,
+        ipv6_read="read",
         ipv6=["::1"],
         public_tcp="ENETUNREACH",
         proxy_names=[],
@@ -678,6 +680,61 @@ class Boundary(Stage):
                 )
                 self.assertIs(check["ok"], False)
                 self.assertEqual(check["detail"]["failed"], ["link-relay"])
+
+    def test_only_a_blocked_connect_counts(self):
+        # The network-only boundary leaves no route: unreachable or a
+        # timeout. A refusal or a permission error is something answering.
+        for answer in ("ENETUNREACH", "EHOSTUNREACH", "timeout"):
+            with self.subTest(answer=answer):
+                check = self.stage.boundary_check(
+                    {"link-web": seen(), "link-relay": seen(public_tcp=answer)}
+                )
+                self.assertIs(check["ok"], True)
+        for answer in (
+            "connected",
+            "ECONNREFUSED",
+            "EACCES",
+            "EPERM",
+            "ECONNRESET",
+            "something",
+        ):
+            with self.subTest(answer=answer):
+                check = self.stage.boundary_check(
+                    {"link-web": seen(), "link-relay": seen(public_tcp=answer)}
+                )
+                self.assertIs(check["ok"], False)
+
+    def test_an_observation_the_probe_could_not_make_fails(self):
+        for changes in (
+            dict(route_read="unreadable", routes=None, default_route=None),
+            dict(route_read="absent", routes=None, default_route=None),
+            dict(route_read="malformed", routes=None, default_route=None),
+            dict(ipv6_read="unreadable", ipv6=None),
+            dict(ipv6_read="malformed", ipv6=None),
+        ):
+            with self.subTest(changes=changes):
+                check = self.stage.boundary_check(
+                    {"link-web": seen(), "link-relay": seen(**changes)}
+                )
+                self.assertIs(check["ok"], False)
+                self.assertEqual(check["detail"]["failed"], ["link-relay"])
+
+    def test_no_one_field_vouches_for_the_route_table_alone(self):
+        for changes in (
+            dict(route_read="unreadable", default_route=False),
+            dict(route_read="read", default_route=None),
+        ):
+            with self.subTest(changes=changes):
+                check = self.stage.boundary_check(
+                    {"link-web": seen(), "link-relay": seen(**changes)}
+                )
+                self.assertIs(check["ok"], False)
+
+    def test_no_ipv6_stack_at_all_holds(self):
+        check = self.stage.boundary_check(
+            {"link-web": seen(), "link-relay": seen(ipv6_read="absent", ipv6=[])}
+        )
+        self.assertIs(check["ok"], True)
 
     def test_both_services_must_be_observed(self):
         self.assertIs(self.stage.boundary_check({"link-web": seen()})["ok"], False)
