@@ -19,13 +19,15 @@ function script(t, body) {
 test("a run past its limit is ended, with no answer", (t) => {
   const client = script(t, "sleep 5\necho '{}'");
   const started = Date.now();
-  assert.deepEqual(runNative([client], { timeoutMs: 200 }), { status: -1, json: null });
+  const r = runNative([client], { timeoutMs: 200 });
+  assert.equal(r.status, -1);
+  assert.equal(r.json, null);
   assert.ok(Date.now() - started < 4_000, "ended at its limit");
 });
 
-test("a run within its limit answers its status and JSON", (t) => {
+test("a run within its limit answers its status, its JSON and its stdout as printed", (t) => {
   const client = script(t, "sleep 0.3\necho '{\"ok\":1}'\nexit 3");
-  assert.deepEqual(runNative([client], { timeoutMs: 5_000 }), { status: 3, json: { ok: 1 } });
+  assert.deepEqual(runNative([client], { timeoutMs: 5_000 }), { status: 3, json: { ok: 1 }, stdout: '{"ok":1}\n' });
 });
 
 test("the client never sees a home selector from the environment", (t) => {

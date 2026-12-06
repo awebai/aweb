@@ -1,7 +1,7 @@
 // aweb.messaging through the kernel's own spawn: the shipped capability directory, host settings in
 // oats-local.yaml, the soul's default team mapped, and a stand-in client that answers the reads, the
-// guarded create and the check before issuance. The spawn runs create, checks before issuance, and
-// refuses before invite; the kernel's rollback asks retire, which reconciles no started step, so
+// checks and every guarded effect. The spawn runs create and issuance with their checks, and
+// refuses before admit; the kernel's rollback asks retire, which reconciles no started step, so
 // the home is retained, quarantined, with the seat's partial start in it for `oats retire`.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -18,15 +18,21 @@ const sha = (b) => createHash("sha256").update(b).digest("hex");
 // Answers by subcommand, as the hook test's stand-in does, and logs every argv it is run with.
 const CLIENT = `#!/usr/bin/env node
 const { createHash } = require("node:crypto");
-const { readFileSync, appendFileSync } = require("node:fs");
+const { readFileSync, appendFileSync, writeFileSync } = require("node:fs");
 const argv = process.argv.slice(2);
 appendFileSync(process.env.AWEB_STANDIN_LOG, JSON.stringify(argv) + "\\n");
 if (argv.includes("show-server")) { console.log(JSON.stringify({ status: "ok", team_id: "crew:acme.com", server_url: "https://app.acme.com/api", registry_url: "https://r.acme.com" })); process.exit(0); }
 const bytes = readFileSync(argv[argv.indexOf("--expected-binding-file") + 1]);
 const f = JSON.parse(bytes);
 if (f.mode === "resolve") { console.log(JSON.stringify({ surface: f.surface, mode: "resolve", binding: { ...f.expected, issuer: { ...f.expected.issuer, did_key: "did:key:z6MkM" } } })); process.exit(0); }
-if (f.mode === "effect") { console.log(JSON.stringify({ surface: f.surface, mode: "effect", operation: "create", binding_id: f.binding.binding_id, attempt_key: f.call.attempt_key, intent_sha256: createHash("sha256").update(bytes).digest("hex"), status: "created", seat: { did_key: "did:key:z6MkS" } })); process.exit(0); }
-console.log(JSON.stringify({ surface: f.surface, mode: "check", stage: f.stage, binding_id: f.binding.binding_id }));
+if (f.mode === "check") { console.log(JSON.stringify({ surface: f.surface, mode: "check", stage: f.stage, binding_id: f.binding.binding_id })); process.exit(0); }
+const stamp = { binding_id: f.binding.binding_id, attempt_key: f.call.attempt_key, intent_sha256: createHash("sha256").update(bytes).digest("hex") };
+const op = f.call.operation;
+if (op === "create") console.log(JSON.stringify({ surface: f.surface, mode: "effect", operation: "create", ...stamp, status: "created", seat: { did_key: "did:key:z6MkS" } }));
+if (op === "invite") console.log(JSON.stringify({ invitation_id: "inv-1", ...stamp, status: "done" }));
+if (op === "request") { writeFileSync(f.call.arguments.out, "{\\"request\\":1}\\n", { flag: "wx", mode: 0o600 }); console.log(JSON.stringify({ request_id: "req-1", ...stamp, status: "done" })); }
+if (op === "receive" || op === "import") console.log(JSON.stringify({ ...stamp, status: "done" }));
+if (op === "approve") process.stdout.write("{\\"response\\":1}\\n");
 `;
 
 function deployment(t) {
@@ -60,7 +66,7 @@ function hostSettings(t, out) {
   };
 }
 
-test("the kernel's spawn of a soul with aweb.messaging runs create and the check before issuance, is refused before invite, and its rollback retains the home with the partial seat", (t) => {
+test("the kernel's spawn of a soul with aweb.messaging runs create and issuance with their checks, is refused before admit, and its rollback retains the home with the partial seat", (t) => {
   const { fx, log } = deployment(t);
   const r = fx.cli(["spawn", "dev", "--name", "dev-seat", "--no-launch", "--json"], { env: { AWEB_STANDIN_LOG: log } });
   assert.equal(r.status, 1, r.stdout + r.stderr);
@@ -68,7 +74,7 @@ test("the kernel's spawn of a soul with aweb.messaging runs create and the check
   assert.equal(error.code, "E_REQUIRED_HOOK_FAILED");
   assert.match(error.message, /aweb\.messaging spawn hook \(declared required\)/);
   // The operator reads the hook's whole refusal, whatever the length of the home's path.
-  assert.match(error.message, /aweb\.messaging: seat_effect_guard_unavailable: the seat stops before invite: .* the seat is partial, .* No setting changes this; a client version with a guarded invite does\./);
+  assert.match(error.message, /aweb\.messaging: seat_effect_guard_unavailable: the seat stops before admit: .* The seat is partial: .* No setting changes this; a client version with a guarded admit does\./);
   const home = join(fx.root, "dev", "instances", "dev-seat");
   assert.match(error.message, /rollback INCOMPLETE/);
   assert.ok(error.message.includes(`RETAINED at ${home}`), error.message);
@@ -76,7 +82,7 @@ test("the kernel's spawn of a soul with aweb.messaging runs create and the check
 
   // The reads, create on the seat home and the check before issuance ran through the pinned client.
   const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual(calls.map((a) => a.slice(a.indexOf("id"), a.indexOf("id") + 3).join(" ")), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id seat-binding preflight"]);
+  assert.deepEqual(calls.map((a) => a.slice(a.indexOf("id"), a.indexOf("id") + 3).join(" ")), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id seat-binding preflight", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id seat-binding preflight"]);
   const seatHome = join(realpathSync(home), ".aweb-standing-seat");
   assert.deepEqual(calls[3].slice(0, 2), ["--identity-home", seatHome]);
 
@@ -85,7 +91,8 @@ test("the kernel's spawn of a soul with aweb.messaging runs create and the check
   const marker = JSON.parse(readFileSync(join(home, ".oats-rollback-incomplete.json"), "utf8"));
   assert.deepEqual(marker.cleanup.outstanding.hooks, ["aweb.messaging"]);
   assert.deepEqual(marker.compensationReported, { "aweb.messaging": { retired: false, reason: "seat_steps_unreconciled" } });
-  assert.deepEqual(readdirSync(join(home, ".aweb-seat-binding-v1")).sort(), ["01-intent.json", "01-result.json", "binding-before_create.json", "binding-before_issue.json", "binding-resolve.json"]);
+  const steps = ["01", "02", "03", "04", "05", "06"].flatMap((n) => [`${n}-intent.json`, `${n}-result.json`]);
+  assert.deepEqual(readdirSync(join(home, ".aweb-seat-binding-v1")).sort(), [...steps, "03-request.json", "binding-before_admission.json", "binding-before_create.json", "binding-before_issue.json", "binding-resolve.json"].sort());
   const effect = JSON.parse(readFileSync(join(home, ".aweb-seat-binding-v1", "01-intent.json"), "utf8"));
   const created = JSON.parse(readFileSync(join(home, ".aweb-seat-binding-v1", "01-result.json"), "utf8"));
   assert.equal(created.attempt_key, effect.call.attempt_key);

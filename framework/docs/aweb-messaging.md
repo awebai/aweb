@@ -50,41 +50,62 @@ order:
    always fits one frame.
 5. It runs the preflight `before_create` check on the fresh seat home and
    the membership artifact.
-6. It runs the guarded create
-   (`id create --local --expected-binding-file F --json`, from the seat
-   home `<home>/.aweb-standing-seat`). F is the create step's intent file,
-   `01-intent.json`: the effect with a new attempt key, the binding and the
-   membership reference. Its exact bytes are the attempt's intent. Before
-   create runs, the step is published `intended` with that attempt and
-   intent. Once create answers `created`, `resumed` or `already_exists` for
-   exactly this attempt, binding and intent, with the seat's key, the
-   answer is kept as `01-result.json` and the step is published `done`.
-7. It runs the preflight `before_issue` check on the seat that create made,
-   at the key it answered.
-8. It stops before invite, with `seat_effect_guard_unavailable`.
+6. It runs each guarded effect in r4's order, from the home the operation
+   belongs to (docs/design/aweb-cli.md, the guarded rows):
+   - create, `id create --local`, from the seat home
+     `<home>/.aweb-standing-seat`;
+   - the preflight `before_issue` check, on the seat at the key create
+     answered;
+   - invite, `id child invite --kind agent`, from the machine's home, for the
+     recipient `seat <binding_id>`, open for 3600 s;
+   - request, `id parent request`, from the seat home, for that invitation.
+     It publishes the request file at the fixed path
+     `<home>/.aweb-seat-binding-v1/03-request.json`;
+   - receive, `id child receive`, from the machine's home, of that request
+     file at its digest;
+   - approve, `id child approve --out -`, from the machine's home. Its
+     answer is the response body and exactly one LF, and the body alone is
+     the response file;
+   - import, `id parent import`, from the seat home, of that response at its
+     digest;
+   - the preflight `before_admission` check, on the issued seat.
+7. It stops before admit, with `seat_effect_guard_unavailable`.
 
-This version of the aweb client has no guarded invite, the first issuance
-step: nothing binds the expected seat home, intent and attempt there. So the
-start goes no further, and no setting changes that. The seat's key exists and
-nothing was issued, so the seat is partial. The spawn fails, and its rollback
-asks retire, which reconciles no started step (`seat_steps_unreconciled`).
-The kernel keeps the instance home, quarantined, with the seat in it, until
-`oats retire` finishes it. The same stop holds in every environment. When
-the client offers a guarded invite, the start continues by the same rule.
+Each effect's input is its step's intent file, `NN-intent.json`, under the
+artifact directory. That file is the effect with a new attempt key: the
+binding, the seat's key, the operation's arguments, the request it continues
+and, for create, invite and approve, the membership reference. Its exact bytes
+are the attempt's intent. Before an effect runs, its step is published
+`intended` with that attempt and intent. Once the effect answers done for
+exactly this attempt, binding and intent, the answer is kept as
+`NN-result.json` and the step is published `done`. For create, done is
+`created`, `resumed` or `already_exists` with the seat's key. For the others
+it is `done` or `replayed`, and for approve it is the response body.
 
-Once create is published `intended`, only its done answer moves the step.
-A native refusal, a run ended by its limit, or an answer for another
+This version of the aweb client has no guarded admit: nothing binds the
+expected seat home, intent and attempt there. So the start goes no further,
+and no setting changes that. The seat's certificate has been issued and
+installed, and nothing has been admitted, so the seat is partial. The spawn
+fails, and its rollback asks retire, which reconciles no started step
+(`seat_steps_unreconciled`). The kernel keeps the instance home,
+quarantined, with the seat in it, until `oats retire` finishes it. The same
+stop holds in every environment. When the client offers a guarded admit,
+the start continues by the same rule.
+
+Once an effect is published `intended`, only its done answer moves the
+step. A native refusal, a run ended by its limit, or an answer for another
 attempt, binding or intent leaves it `intended`, and the native owner's
 record of the attempt decides what happened.
 
-Each native run has a limit: create 75 s, past its own 60-second deadline
-for its checks, and every other run 30 s. The hook has the kernel's 120 s.
-A run starts only when its limit, and 5 s for the receipt and exit after
-it, is left of those 120 s, measured on a monotonic clock. Otherwise the
-start stops with `seat_start_out_of_time`. That check runs before create's
-intent is published, and again after the kernel acknowledges it. A stop
-after the acknowledgement leaves the intent published and runs no create.
-The kernel starts its timer earlier and is still the hard limit.
+Each native run has a limit: every guarded effect 75 s, past the create's
+own 60-second deadline for its checks, and every other run 30 s. The hook
+has the kernel's 120 s. A run starts only when its limit, and 5 s for the
+receipt and exit after it, is left of those 120 s, measured on a monotonic
+clock. Otherwise the start stops with `seat_start_out_of_time`. For an
+effect, that check runs before its intent is published, and again after the
+kernel acknowledges it. A stop after the acknowledgement leaves the intent
+published and runs no effect. The kernel starts its timer earlier and is
+still the hard limit.
 
 A native refusal is reported with its own code (`seat_binding_input`,
 `seat_binding_mismatch`, `seat_binding_unavailable`). The capability's own
@@ -123,7 +144,7 @@ that a spawn leaves a partial seat.
 
 Nothing selects `aweb.messaging` by default, and no seat finishes its start
 with this version: the capability is for testing the seat's start until the
-client offers a guarded invite.
+client offers a guarded admit.
 
 ## Hooks and the interpreter
 

@@ -1,11 +1,12 @@
 // A seat's start (docs/design/oats-machine-identity.md §4; seat-binding r4). Every read the
 // binding needs goes through the pinned client, from the homes the host settings name; the
-// binding is published as receipt frame 1. Then each effect the native client guards runs in its
-// order, after its own check: the guarded create, published intended with its attempt and intent
-// before it runs and done with its answer after; then the check before issuance on the seat it
-// made. The start stops before invite, the first effect the client offers no guard for (r4 §4:
-// an effect must itself bind the expected home, intent and attempt). The same stop applies in
-// every environment.
+// binding is published as receipt frame 1. Then each effect the native client guards runs in r4
+// §4's order, after its own check: create; the check before issuance; invite, request, receive,
+// approve and import (docs/design/aweb-cli.md, the guarded rows); the check before admission.
+// Each effect is published intended with its attempt and intent before it runs, and done with its
+// answer after. The start stops before admit, the first effect the client offers no guard for
+// (r4 §4: an effect must itself bind the expected home, intent and attempt). The same stop applies
+// in every environment.
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { performance } from "node:perf_hooks";
@@ -18,9 +19,12 @@ const SURFACE = { name: "standing-seat-binding", version: 1 };
 
 /** The time limit of one native run. */
 export const NATIVE_TIMEOUT_MS = 30_000;
-/** The guarded create's limit: past its own 60-second deadline for its checks (docs/design/aweb-cli.md,
- *  "The guarded local create"), with time left for its local writes. */
-export const CREATE_TIMEOUT_MS = 75_000;
+/** A guarded effect's limit: past the create's own 60-second deadline for its checks
+ *  (docs/design/aweb-cli.md, "The guarded local create"), with time left for its local writes. The
+ *  issuance effects set no deadline of their own and make the same checks, so they have the same. */
+export const EFFECT_TIMEOUT_MS = 75_000;
+/** How long the seat's invitation stays open: the whole start runs inside the hook's budget. */
+export const INVITE_EXPIRES_SECONDS = 3600;
 /** The kernel's time limit for this hook (framework/lib/core.mjs SPAWN_HOOK_TIMEOUT_MS), the
  *  budget a run's start is decided against. The kernel starts its timer earlier and stays the hard
  *  limit. */
@@ -28,8 +32,9 @@ export const HOOK_BUDGET_MS = 120_000;
 /** The time a run leaves after its limit for the receipt frame that follows it and the hook's exit. */
 export const AFTER_RUN_MS = 5_000;
 /** The first effect this client offers no guard for. */
-export const FIRST_UNGUARDED = "invite";
+export const FIRST_UNGUARDED = "admit";
 const CREATED = new Set(["created", "resumed", "already_exists"]);
+const ISSUED = new Set(["done", "replayed"]);
 
 const refuse = (code, message) => ({ ok: false, code, message });
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -45,9 +50,9 @@ function canonical(v) {
   return JSON.stringify(v);
 }
 
-/** A native answer: its document, or the refusal it carried. */
+/** A native answer: its document and the bytes it printed, or the refusal it carried. */
 function nativeAnswer(what, answer) {
-  if (answer.status === 0 && answer.json && !answer.json.error) return { ok: true, json: answer.json };
+  if (answer.status === 0 && answer.json && !answer.json.error) return { ok: true, json: answer.json, stdout: answer.stdout };
   const error = answer.json?.error;
   if (error?.code) return refuse(error.code, `${what}: ${error.message ?? error.code}`);
   return refuse("seat_native_unreadable", `${what} exited ${answer.status} without an answer`);
@@ -89,14 +94,33 @@ function clientChanged(s) {
 
 /** The create's answer when it is this attempt's, done: the operation, binding, attempt and intent
  *  its input named, a done status and the seat's key; otherwise why it is not. */
-function createdSeat(json, { bindingId, attemptKey, intentSha256 }) {
+function createdSeat(answer, { bindingId, attemptKey, intentSha256 }) {
+  const json = answer.json;
   const fields = { mode: "effect", operation: "create", binding_id: bindingId, attempt_key: attemptKey, intent_sha256: intentSha256 };
   if (canonical(json?.surface) !== canonical(SURFACE)) return { why: "for another surface" };
   for (const [k, v] of Object.entries(fields)) if (json[k] !== v) return { why: `with ${k} ${JSON.stringify(json[k])}, not ${JSON.stringify(v)}` };
   if (!CREATED.has(json.status)) return { why: `with the status ${JSON.stringify(json.status)}` };
   const didKey = json.seat?.did_key;
   if (typeof didKey !== "string" || !didKey.startsWith("did:key:")) return { why: "with no seat key" };
-  return { didKey };
+  return { kept: JSON.stringify(json, null, 2) + "\n", json };
+}
+
+/** An issuance effect's JSON answer when it is this attempt's, done (docs/design/aweb-cli.md, the
+ *  guarded rows: the command's JSON with the binding, attempt, intent and `done|replayed`). */
+function issuedAnswer(answer, { bindingId, attemptKey, intentSha256 }) {
+  const json = answer.json;
+  const fields = { binding_id: bindingId, attempt_key: attemptKey, intent_sha256: intentSha256 };
+  for (const [k, v] of Object.entries(fields)) if (json[k] !== v) return { why: `with ${k} ${JSON.stringify(json[k])}, not ${JSON.stringify(v)}` };
+  if (!ISSUED.has(json.status)) return { why: `with the status ${JSON.stringify(json.status)}` };
+  return { kept: JSON.stringify(json, null, 2) + "\n", json };
+}
+
+/** The guarded approve's answer: the canonical response body and exactly one LF. The body alone is
+ *  the response file (r4 §5). */
+function approvedResponse(answer) {
+  const out = typeof answer.stdout === "string" ? answer.stdout : "";
+  if (!out.endsWith("\n") || out.length < 2 || out.endsWith("\n\n")) return { why: "without a response body and exactly one LF" };
+  return { kept: out.slice(0, -1) };
 }
 
 /**
@@ -172,39 +196,97 @@ export function startSeat({ env, run, publish, now = () => performance.now() }) 
     const creatable = check("seat binding before_create", "binding-before_create.json", { surface: SURFACE, mode: "check", stage: "before_create", binding, membership });
     if (!creatable.ok) return creatable;
 
-    // The guarded create (docs/design/aweb-cli.md, "The guarded local create"): its input is the
-    // step's intent file, whose exact bytes are the attempt's intent, and the step is published
-    // intended with its attempt before it runs. From then on only this attempt's done answer moves
-    // it: a refusal or an unknown outcome leaves it intended, for its native owner's record.
-    const NOTHING_RAN = "Create was not run, and no seat exists.";
-    const early = outOfTime("before create", CREATE_TIMEOUT_MS, NOTHING_RAN);
-    if (early) return early;
-    const attemptKey = randomUUID();
-    const effect = JSON.stringify({ surface: SURFACE, mode: "effect", binding, seat: null, call: { operation: "create", attempt_key: attemptKey, arguments: {} }, prior: null, membership }, null, 2) + "\n";
-    const intentPath = writeDurable(refs.dir, basename(refs.intent("create")), effect);
-    const intent = { path: intentPath, sha256: sha256(effect) };
-    receipt = withStep(receipt, "create", { state: "intended", attempt_key: attemptKey, intent });
-    publish(receipt);
-    // The kernel's acknowledgement of the intent may itself take time: the budget is read again.
-    const late = outOfTime("before create", CREATE_TIMEOUT_MS, "Create was not run; its intent stays published, intended, and the seat home holds nothing of it.");
-    if (late) return late;
-    const stays = (r) => ({ ...r, message: `${r.message}; create stays intended, for its native owner's record of this attempt` });
-    const created = native("seat create", ["--identity-home", seatHome, "id", "create", "--local", "--expected-binding-file", intentPath, "--json"], CREATE_TIMEOUT_MS);
-    if (!created.ok) return stays(created);
-    const seat = createdSeat(created.json, { bindingId: binding.binding_id, attemptKey, intentSha256: intent.sha256 });
-    if (!seat.didKey) return stays(refuse("seat_native_unreadable", `seat create answered ${seat.why}`));
-    const answer = JSON.stringify(created.json, null, 2) + "\n";
-    const resultPath = writeDurable(refs.dir, basename(refs.result("create")), answer);
-    receipt = withStep(receipt, "create", { state: "done", attempt_key: attemptKey, intent, result: { path: resultPath, sha256: sha256(answer) } });
-    publish(receipt);
+    // Each guarded effect (docs/design/aweb-cli.md, "The guarded local create" and the guarded
+    // rows): its input is the step's intent file, whose exact bytes are the attempt's intent, and
+    // the step is published intended with its attempt before it runs. From then on only this
+    // attempt's done answer moves it: a refusal or an unknown outcome leaves it intended, for its
+    // native owner's record. `argv(intentPath)` is the run; `read(answer, attempt)` takes a done
+    // answer to the bytes kept as the step's result, or says why it is not one.
+    const effect = (step, { seat, args, prior = null, withMembership = false, argv, read }) => {
+      const early = outOfTime(`before ${step}`, EFFECT_TIMEOUT_MS, step === "create" ? "Create was not run, and no seat exists." : `${step} was not run.`);
+      if (early) return early;
+      const attemptKey = randomUUID();
+      const input = JSON.stringify({ surface: SURFACE, mode: "effect", binding, seat, call: { operation: step, attempt_key: attemptKey, arguments: args }, prior, membership: withMembership ? membership : null }, null, 2) + "\n";
+      const intentPath = writeDurable(refs.dir, basename(refs.intent(step)), input);
+      const intent = { path: intentPath, sha256: sha256(input) };
+      receipt = withStep(receipt, step, { state: "intended", attempt_key: attemptKey, intent });
+      publish(receipt);
+      // The kernel's acknowledgement of the intent may itself take time: the budget is read again.
+      const late = outOfTime(`before ${step}`, EFFECT_TIMEOUT_MS, `${step} was not run; its intent stays published, intended, and nothing of it was dispatched.`);
+      if (late) return late;
+      const stays = (r) => ({ ...r, message: `${r.message}; ${step} stays intended, for its native owner's record of this attempt` });
+      const answer = native(`seat ${step}`, argv(intentPath), EFFECT_TIMEOUT_MS);
+      if (!answer.ok) return stays(answer);
+      const done = read(answer, { bindingId: binding.binding_id, attemptKey, intentSha256: intent.sha256 });
+      if (done.kept === undefined) return stays(refuse("seat_native_unreadable", `seat ${step} answered ${done.why}`));
+      const resultPath = writeDurable(refs.dir, basename(refs.result(step)), done.kept);
+      receipt = withStep(receipt, step, { state: "done", attempt_key: attemptKey, intent, result: { path: resultPath, sha256: sha256(done.kept) } });
+      publish(receipt);
+      return { ok: true, json: done.json, result: { path: resultPath, sha256: sha256(done.kept) } };
+    };
+    const M = binding.issuer.identity_home;
 
-    const unchecked = outOfTime("before the check before issuance", NATIVE_TIMEOUT_MS, "The seat's key was created and nothing was issued: the seat is partial, and retire keeps its home until it is reconciled.");
-    if (unchecked) return unchecked;
-    const issuable = check("seat binding before_issue", "binding-before_issue.json", { surface: SURFACE, mode: "check", stage: "before_issue", binding, seat: { did_key: seat.didKey }, membership });
+    const created = effect("create", {
+      seat: null, args: {}, withMembership: true, read: createdSeat,
+      argv: (f) => ["--identity-home", seatHome, "id", "create", "--local", "--expected-binding-file", f, "--json"],
+    });
+    if (!created.ok) return created;
+    const seat = { did_key: created.json.seat.did_key };
+
+    const ISSUED_PARTIAL = "The seat is partial: retire keeps its home until it is reconciled.";
+    const before = (stage, after) => {
+      const late = outOfTime(`before the check before ${stage === "issue" ? "issuance" : stage}`, NATIVE_TIMEOUT_MS, after);
+      if (late) return late;
+      return check(`seat binding before_${stage}`, `binding-before_${stage}.json`, { surface: SURFACE, mode: "check", stage: `before_${stage}`, binding, seat, membership });
+    };
+    const issuable = before("issue", `The seat's key was created and nothing was issued. ${ISSUED_PARTIAL}`);
     if (!issuable.ok) return issuable;
+
+    const recipient = `seat ${binding.binding_id}`;
+    const invited = effect("invite", {
+      seat, args: { kind: "agent", recipient, expires_seconds: INVITE_EXPIRES_SECONDS }, withMembership: true, read: issuedAnswer,
+      argv: (f) => ["--identity-home", M, "id", "child", "invite", "--kind", "agent", "--recipient", recipient, "--expires", `${INVITE_EXPIRES_SECONDS}s`, "--expected-binding-file", f, "--json"],
+    });
+    if (!invited.ok) return invited;
+
+    // Q, the request file, is fixed beside the step's own files; the native request publishes it.
+    const q = join(refs.dir, "03-request.json");
+    const requestArgs = { domain: binding.issuer.domain, invitation_id: invited.json.invitation_id, parent: binding.issuer.id, out: q };
+    const requested = effect("request", {
+      seat, args: requestArgs, read: (answer, attempt) => {
+        const done = issuedAnswer(answer, attempt);
+        if (done.kept === undefined) return done;
+        return fileDigest(q) ? done : { why: `done, with no request file at ${q}` };
+      },
+      argv: (f) => ["--identity-home", seatHome, "id", "parent", "request", "--domain", requestArgs.domain, "--parent", requestArgs.parent, "--invitation-id", requestArgs.invitation_id, "--out", q, "--expected-binding-file", f, "--json"],
+    });
+    if (!requested.ok) return requested;
+    const requestFile = { path: q, sha256: fileDigest(q) };
+    const prior = { request_id: requested.json.request_id, request_file: requestFile };
+
+    const received = effect("receive", {
+      seat, args: { request_file: requestFile }, prior, read: issuedAnswer,
+      argv: (f) => ["--identity-home", M, "id", "child", "receive", q, "--expected-binding-file", f, "--json"],
+    });
+    if (!received.ok) return received;
+
+    const approved = effect("approve", {
+      seat, args: { request_id: prior.request_id, out: "-" }, prior, withMembership: true, read: approvedResponse,
+      argv: (f) => ["--identity-home", M, "id", "child", "approve", prior.request_id, "--out", "-", "--expected-binding-file", f, "--json"],
+    });
+    if (!approved.ok) return approved;
+
+    const imported = effect("import", {
+      seat, args: { response_file: approved.result, domain: binding.issuer.domain, registry_url: binding.issuer.registry_url }, prior, read: issuedAnswer,
+      argv: (f) => ["--identity-home", seatHome, "id", "parent", "import", approved.result.path, "--domain", binding.issuer.domain, "--registry", binding.issuer.registry_url, "--expected-binding-file", f, "--json"],
+    });
+    if (!imported.ok) return imported;
+
+    const admissible = before("admission", `The seat was issued to the seat and installed, and nothing was admitted. ${ISSUED_PARTIAL}`);
+    if (!admissible.ok) return admissible;
   } catch (e) {
     if (e instanceof UnsafeArtifacts) return refuse("seat_artifacts_unsafe", e.message);
     throw e;
   }
-  return GUARD_UNAVAILABLE(FIRST_UNGUARDED, "The seat's key was created and passed the check before issuance, and nothing was issued: the seat is partial, its home and key stay, and retire keeps them until it is reconciled.");
+  return GUARD_UNAVAILABLE(FIRST_UNGUARDED, "The seat's certificate was issued to the seat and installed, and it passed the check before admission; nothing was admitted. The seat is partial: retire keeps its home until it is reconciled.");
 }
