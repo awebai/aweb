@@ -187,7 +187,7 @@ func newIDChildCommand() *cobra.Command {
 func newIDParentCommand() *cobra.Command {
 	parent := &cobra.Command{Use: "parent", Short: "Request and import this identity's certificate from a parent"}
 
-	var invitationID, parentID, requestDomain, out, human, humanDomain string
+	var invitationID, parentID, requestDomain, out, human, humanDomain, requestBinding string
 	var rootParent bool
 	request := &cobra.Command{
 		Use:   "request",
@@ -203,6 +203,9 @@ func newIDParentCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(out) == "" || out == "-" {
 				return usage("--out is required: the file to write the request to")
+			}
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedRequest(cmd, requestBinding, requestDomain, invitationID, parentID, out)
 			}
 			sel, err := childIssuerSelection(cmd, human, humanDomain)
 			if err != nil {
@@ -224,6 +227,7 @@ func newIDParentCommand() *cobra.Command {
 	request.Flags().StringVar(&out, "out", "", "File to write the request to")
 	request.Flags().StringVar(&human, "human", "", "Request as this person (did:aw) prepared on this machine")
 	request.Flags().StringVar(&humanDomain, "human-domain", "", "The person's domain, with --human")
+	request.Flags().StringVar(&requestBinding, "expected-binding-file", "", "A seat binding's request effect: keep the seat's request once and publish only its bytes")
 	request.Flags().BoolVar(&rootParent, "root-parent", false, "The parent is the namespace root: of the person's domain with --human, else of --domain for this home's local seat")
 
 	var importDomain, registry, importHuman, importHumanDomain string

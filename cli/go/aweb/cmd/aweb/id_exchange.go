@@ -629,6 +629,11 @@ type idParentRequestInput struct {
 	// standing home.
 	Person   *personSelection
 	Resolver awid.TXTResolver
+	// Retain, when set, runs under the requester's lock before the request
+	// is kept, with the store and the new record. It may stamp the record,
+	// refuse, or return a kept record to answer in its place, keeping
+	// nothing new.
+	Retain func(store awconfig.IDRequestFileStore, request *awconfig.IDOutgoingRequest) (*awconfig.IDOutgoingRequest, error)
 }
 
 type idParentRequestOutput struct {
@@ -709,7 +714,18 @@ func executeIDParentRequest(home standinghome.Home, in idParentRequestInput) (id
 		if err := r.unchanged(); err != nil {
 			return err
 		}
-		return r.requests().Put(&awconfig.IDOutgoingRequest{RequestID: requestID, InvitationID: in.InvitationID, Request: string(raw), State: awconfig.IDRequestOutstanding})
+		outgoing := &awconfig.IDOutgoingRequest{RequestID: requestID, InvitationID: in.InvitationID, Request: string(raw), State: awconfig.IDRequestOutstanding}
+		if in.Retain != nil {
+			kept, err := in.Retain(r.requests(), outgoing)
+			if err != nil {
+				return err
+			}
+			if kept != nil {
+				requestID, raw = kept.RequestID, []byte(kept.Request)
+				return nil
+			}
+		}
+		return r.requests().Put(outgoing)
 	}); err != nil {
 		return idParentRequestOutput{}, nil, err
 	}

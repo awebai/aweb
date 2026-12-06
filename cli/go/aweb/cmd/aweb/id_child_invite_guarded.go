@@ -19,6 +19,10 @@ import (
 // invitation needs the seat created and not yet issued and the machine,
 // team, same-registry and membership checks of before_issue.
 
+// afterGuardedInviteChecks, when set by a test, runs after a new
+// invitation's checks and before it is fixed.
+var afterGuardedInviteChecks func()
+
 type guardedInviteOutput struct {
 	idChildInviteOutput
 	BindingID    string `json:"binding_id"`
@@ -96,6 +100,9 @@ func executeGuardedInvite(ctx context.Context, home standinghome.Home, effect se
 	}
 	if _, err := checkSeatBindingCreatable(ctx, b, machine, team, *effect.membership, resolver); err != nil {
 		return guardedInviteOutput{}, err
+	}
+	if afterGuardedInviteChecks != nil {
+		afterGuardedInviteChecks()
 	}
 	status := "done"
 	out, err := executeIDChildInvite(ctx, issuerSelection{Home: home}, idChildInviteRequest{

@@ -41,7 +41,8 @@ type seatBindingExchangeOperation struct {
 }
 
 var seatBindingExchangeOperations = map[string]seatBindingExchangeOperation{
-	"invite": {arguments: inviteEffectArguments, membership: true},
+	"invite":  {arguments: inviteEffectArguments, membership: true},
+	"request": {arguments: requestEffectArguments},
 }
 
 func inviteEffectArguments(value any) (map[string]any, error) {

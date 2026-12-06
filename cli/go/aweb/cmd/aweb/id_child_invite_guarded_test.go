@@ -158,6 +158,28 @@ func TestGuardedInvite(t *testing.T) {
 		}
 	})
 
+	t.Run("an attempt kept while this one was checked wins under the lock", func(t *testing.T) {
+		binding, key := w.createdSeatFor(t, "b6d74859-a3b4-45c6-91e8-5d6e7f809102")
+		file := writeSeatBindingJSON(t, w.exchangeEffect(t, binding, key, "invite", inviteAttempt, inviteArguments(), nil, true))
+		before := len(w.invitations(t))
+		afterGuardedInviteChecks = func() {
+			competing := &awid.IDInvitation{
+				InvitationID: "1f2e3d4c-5b6a-4978-9887-766554433221", Mode: awid.IDInvitationSelfCustodial,
+				Parent: map[string]any{"kind": "identity", "id": w.binding.Issuer.ID}, Domain: w.binding.Issuer.Domain,
+				Kind: "agent", Recipient: "seat", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+				Effects: &awid.IDInvitationEffects{Invite: &awid.IDEffectStamp{BindingID: binding["binding_id"].(string), AttemptKey: "9c4d5e6f-7a8b-4c3d-8e4f-5a6b7c8d9e0f", IntentSHA256: fileSHA256(t, file)}},
+			}
+			if err := (awconfig.IDInvitationFileStore{Dir: awconfig.IdentityInvitationsDir(machine)}).PutInvitation(competing); err != nil {
+				t.Fatal(err)
+			}
+		}
+		defer func() { afterGuardedInviteChecks = nil }()
+		requireGuardRefusal(t, w.guardedInvite(t, machine, file), codeSeatBindingMismatch, 2)
+		if len(w.invitations(t)) != before+1 {
+			t.Fatalf("%d invitations, want only the competing one added", len(w.invitations(t))-before)
+		}
+	})
+
 	t.Run("refuses before fixing anything", func(t *testing.T) {
 		for name, c := range map[string]struct {
 			prepare func(t *testing.T) (home, file string)
