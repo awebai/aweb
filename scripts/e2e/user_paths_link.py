@@ -2,19 +2,27 @@
 """The ID-link journey on the link entry's stack (aweb-adyx.16.5.1/.18.1),
 run in the lane's `cli` container through the built aweb.
 
-A self-held person, made by the attended person steps through registration
-(LINK_PERSON_STEPS), proposes their ID to the dashboard account they are
-signed in to (LINK_STEP): they paste the link code the dashboard issued,
+The attended sheet: a person at the client container's terminal makes their
+self-held ID with the attended person steps through registration
+(LINK_PERSON_STEPS), then proposes it to the dashboard account they are
+signed in to (LINK_STEP). They paste the link code their own browser issued,
 see the service, account and address, confirm, and their key signs one v2
 identity request to the code's service. The service records a candidate,
-which only the issuing browser confirms (Pilot's exchange r2/r2.1).
+which only the issuing browser confirms (Pilot's exchange r2/r2.1). No
+harness answers these prompts: every step is the person's own.
 
 The stack's one service origin is the code's service, the native POST target
-and the signed audience. Before anyone attends, origin_faults checks it from
+and the signed audience. Before anyone attends, and before any prompt,
+origin_faults checks it from
 this container: its TLS chain verifies against the container's own trust
 store, and an unsigned link is refused exactly. The namespace's _awid record
 needs no check of its own: the world's team create succeeds only once this
 container's resolver serves it (user_paths_aweb.once_served).
+
+After each attended stage the readback reads the link service's own rows for
+the person (READS) and judges them: linked nowhere before, the proposal of
+this person's key to the issuing account, the confirmed link to that same
+account, and no membership change.
 
 Nothing here takes, prints or keeps a passphrase, a link code or a session
 credential.
@@ -41,22 +49,19 @@ LINK_PERSON_STEPS = lane.PERSON_STEPS[
     + 1
 ]
 
-# What the link step needs beyond the person steps: the service origin, and
-# the account and address the dashboard's code names.
-LINK_STEP_INPUTS = ("origin", "account", "address")
-
 LINK_STEP = dict(
     name="person proposes their ID to the dashboard account",
     actor="person",
     attended=True,
     argv=["id", "human", "link", *lane._AS_PERSON, "--json"],
+    # The account, address and service come from the person's own code, so
+    # the sheet shows the confirmation by its fixed text.
     sees=[
         "Paste the link code from the dashboard: ",
-        "Propose {person} for account {account} ({address}) at {origin}?"
-        " You then confirm it in that dashboard; a link grants no team access."
-        " [y/N] ",
+        "Propose {person} for account ",
+        "You then confirm it in that dashboard; a link grants no team access. [y/N] ",
     ],
-    signs=dict(operation="link to account {account} at {origin}"),
+    signs=dict(operation="link to account"),
     output="idLinkOutput",
     keep=dict(link_status="status", link_service="service"),
 )
@@ -66,20 +71,16 @@ UNSIGNED_STATUS = 401
 UNSIGNED_BODY = {"code": "request_unauthenticated"}
 
 
-def pending_faults(stdout, values):
-    """What is wrong with stdout as the link command's pending proposal of
-    values' person to values' account and address at values' origin."""
+def pending_faults(stdout, origin, person, account):
+    """What is wrong with the attended link step's stdout as its pending
+    proposal of person to account at origin. account is the one the service's
+    challenge row names (READS["challenge"]); the address is the dashboard
+    session's, which only the code carries, so it must be present."""
     try:
         answer = json.loads(stdout)
     except ValueError:
         return [f"not a JSON answer: {stdout!r}"]
-    expected = dict(
-        status="pending",
-        service=values["origin"],
-        account=values["account"],
-        address=values["address"],
-        did_aw=values["person"],
-    )
+    expected = dict(status="pending", service=origin, account=account, did_aw=person)
     if not isinstance(answer, dict):
         return [f"not a JSON object: {stdout!r}"]
     faults = [
@@ -87,22 +88,101 @@ def pending_faults(stdout, values):
         for name, value in expected.items()
         if answer.get(name) != value
     ]
-    if set(answer) != set(expected):
-        faults.append(f"fields {sorted(answer)}, not {sorted(expected)}")
+    if not isinstance(answer.get("address"), str) or not answer["address"]:
+        faults.append(f"address is {answer.get('address')!r}, not the session's")
+    if set(answer) != set(expected) | {"address"}:
+        faults.append(
+            f"fields {sorted(answer)}, not {sorted(set(expected) | {'address'})}"
+        )
     return faults
 
 
-def refused_as(stdout, code):
-    """Whether stdout is the native refusal envelope with code."""
-    try:
-        answer = json.loads(stdout)
-    except ValueError:
-        return False
-    return (
-        isinstance(answer, dict)
-        and isinstance(answer.get("error"), dict)
-        and answer["error"].get("code") == code
+# The link service's own database (`link`), read back after each phase for
+# that phase's person (aweb-cloud 6a7bdda1, migration 007_people.sql): one
+# row each, named columns only. challenge_hash is the code's fingerprint and
+# candidate_chain is bulky; neither is ever read.
+READS = dict(
+    linked="SELECT count(*)::text AS linked FROM aweb_cloud.people WHERE did_aw = $1",
+    # Every team membership row of the person, by ID or key: linking must
+    # write none (the service's test_linking_adds_no_membership).
+    membership=(
+        "SELECT coalesce(json_agg(json_build_array(team_id, did_key, did_aw,"
+        " agent_type, deleted_at) ORDER BY team_id, did_key), '[]')::text"
+        " AS membership FROM aweb.agents WHERE did_aw = $1 OR did_key = $2"
+    ),
+    assignments=(
+        "SELECT count(*)::text AS assignments FROM aweb_cloud.operation_assignments"
+    ),
+    challenge=(
+        "SELECT account_id::text, candidate_did_key, arrived_at::text,"
+        " decided_at::text FROM aweb_cloud.id_link_challenges"
+        " WHERE candidate_did_aw = $1 ORDER BY created_at DESC LIMIT 1"
+    ),
+    person=(
+        "SELECT account_id::text, did_aw, issuer_domain, linked_at::text"
+        " FROM aweb_cloud.people WHERE did_aw = $1"
+    ),
+)
+
+
+def unlinked_state(read, person, person_key):
+    """What a link must leave alone, read through read(sql, *args): whether
+    the person is linked, their membership rows and the assignments count."""
+    return dict(
+        linked=read(READS["linked"], person)["linked"],
+        membership=read(READS["membership"], person, person_key)["membership"],
+        assignments=read(READS["assignments"])["assignments"],
     )
+
+
+def before_faults(before):
+    """Before the link step the person is linked to no account."""
+    if before["linked"] != "0":
+        return [f"the person is already linked: {before['linked']} people rows"]
+    return []
+
+
+def arrival_faults(challenge, account, person_key):
+    """After the native 202: the newest challenge naming the person arrived,
+    signed by the person's own key, for the account that issued the code,
+    and is undecided."""
+    if challenge is None:
+        return ["no challenge names the person"]
+    faults = []
+    if challenge["account_id"] != account:
+        faults.append(
+            f"the challenge is account {challenge['account_id']!r}, not {account!r}"
+        )
+    if challenge["candidate_did_key"] != person_key:
+        faults.append(
+            f"the candidate key is {challenge['candidate_did_key']!r}, not {person_key!r}"
+        )
+    if challenge["arrived_at"] is None:
+        faults.append("the challenge has no arrival")
+    if challenge["decided_at"] is not None:
+        faults.append(f"the challenge was decided at {challenge['decided_at']}")
+    return faults
+
+
+def confirmed_faults(challenge, linked, before, after, person):
+    """After the browser's confirmation: the challenge is decided, the people
+    row links the person to the challenge's account, and the person's
+    membership and the assignments are what they were before."""
+    if challenge is None or challenge["decided_at"] is None:
+        return ["the challenge is not decided"]
+    if linked is None:
+        return ["no people row links the person"]
+    faults = []
+    if linked["account_id"] != challenge["account_id"]:
+        faults.append(
+            f"linked to {linked['account_id']!r}, not {challenge['account_id']!r}"
+        )
+    if linked["did_aw"] != person:
+        faults.append(f"the people row is {linked['did_aw']!r}, not {person!r}")
+    for name in ("membership", "assignments"):
+        if after[name] != before[name]:
+            faults.append(f"{name} changed: {before[name]} -> {after[name]}")
+    return faults
 
 
 def system_store_only(env):

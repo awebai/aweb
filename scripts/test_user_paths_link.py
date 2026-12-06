@@ -52,12 +52,7 @@ ORIGIN = "https://link.localhost:8443"
 
 def link_values():
     values = person.example_values()
-    values.update(
-        person=PERSON,
-        origin=ORIGIN,
-        account="acct_example",
-        address="person@example.test",
-    )
+    values.update(person=PERSON)
     return values
 
 
@@ -79,7 +74,7 @@ class LinkStepTests(unittest.TestCase):
         self.assertNotIn("passphrase", " ".join(step["argv"]).lower())
 
     def test_every_placeholder_is_known_before_the_link_step(self):
-        known = set(lane.PERSON_STEP_INPUTS) | set(link.LINK_STEP_INPUTS)
+        known = set(lane.PERSON_STEP_INPUTS)
         for step in link.LINK_PERSON_STEPS:
             known |= set(step["keep"])
         step = link.LINK_STEP
@@ -137,39 +132,137 @@ class LinkAnswerTests(unittest.TestCase):
         answer.update(changed)
         return json.dumps(answer)
 
+    def faults(self, stdout):
+        return link.pending_faults(stdout, ORIGIN, PERSON, "acct_example")
+
     def test_the_pending_proposal_of_this_person_to_this_account(self):
-        self.assertEqual(link.pending_faults(self.pending(), link_values()), [])
+        self.assertEqual(self.faults(self.pending()), [])
 
     def test_any_other_pending_answer_is_a_fault(self):
         for field, other in [
             ("status", "linked"),
             ("service", "https://other.localhost:8443"),
             ("account", "acct_other"),
-            ("address", "other@example.test"),
+            ("address", ""),
+            ("address", None),
             ("did_aw", "did:aw:other"),
         ]:
-            with self.subTest(field=field):
-                self.assertNotEqual(
-                    link.pending_faults(self.pending(**{field: other}), link_values()),
-                    [],
-                )
+            with self.subTest(field=field, other=other):
+                self.assertNotEqual(self.faults(self.pending(**{field: other})), [])
 
-    def test_a_pending_answer_with_another_field_is_a_fault(self):
+    def test_a_pending_answer_with_another_or_a_missing_field_is_a_fault(self):
         answer = json.loads(self.pending())
         answer["linked"] = True
-        self.assertNotEqual(link.pending_faults(json.dumps(answer), link_values()), [])
+        self.assertNotEqual(self.faults(json.dumps(answer)), [])
+        answer = json.loads(self.pending())
+        del answer["address"]
+        self.assertNotEqual(self.faults(json.dumps(answer)), [])
 
     def test_a_refusal_is_not_pending(self):
         refused = json.dumps(dict(error=dict(code="challenge_unknown", message="m")))
-        self.assertNotEqual(link.pending_faults(refused, link_values()), [])
-        self.assertNotEqual(link.pending_faults("", link_values()), [])
+        self.assertNotEqual(self.faults(refused), [])
+        self.assertNotEqual(self.faults(""), [])
 
-    def test_the_refusal_named_and_no_other(self):
-        refused = json.dumps(dict(error=dict(code="challenge_unknown", message="m")))
-        self.assertTrue(link.refused_as(refused, "challenge_unknown"))
-        self.assertFalse(link.refused_as(refused, "not_a_person"))
-        self.assertFalse(link.refused_as(self.pending(), "challenge_unknown"))
-        self.assertFalse(link.refused_as("not json", "challenge_unknown"))
+
+PERSON_KEY = "did:key:z6Mkp2o8wPSdEFHyxnFbci7jjoK5LEFcQNF8Tv7gCs2uy1pm"
+ACCOUNT = "0b6f6c1e-9a52-4c39-9d3e-1f0f8f9c2a11"
+
+
+def unlinked(**changed):
+    state = dict(
+        linked="0",
+        membership='[["crew:x.test", "k", "d", "human", null]]',
+        assignments="3",
+    )
+    state.update(changed)
+    return state
+
+
+def challenge(**changed):
+    row = dict(
+        account_id=ACCOUNT,
+        candidate_did_key=PERSON_KEY,
+        arrived_at="2026-12-06 10:00:00+00",
+        decided_at=None,
+    )
+    row.update(changed)
+    return row
+
+
+class LinkReadbackTests(unittest.TestCase):
+    def test_no_read_selects_the_code_hash_or_the_carried_chain(self):
+        for sql in link.READS.values():
+            self.assertNotIn("challenge_hash", sql)
+            self.assertNotIn("candidate_chain", sql)
+            self.assertNotIn("*", sql.replace("count(*)", ""))
+
+    def test_the_reads_are_one_row_each_keyed_by_the_person(self):
+        calls = []
+
+        def read(sql, *args):
+            calls.append((sql, args))
+            return dict(linked="0", membership="[]", assignments="0")
+
+        state = link.unlinked_state(read, PERSON, PERSON_KEY)
+        self.assertEqual(set(state), {"linked", "membership", "assignments"})
+        for sql, args in calls:
+            if "$1" in sql:
+                self.assertEqual(args[0], PERSON)
+            if "$2" in sql:
+                self.assertEqual(args[1], PERSON_KEY)
+
+    def test_before_the_link_the_person_is_linked_nowhere(self):
+        self.assertEqual(link.before_faults(unlinked()), [])
+        self.assertNotEqual(link.before_faults(unlinked(linked="1")), [])
+
+    def test_the_arrival_is_this_persons_key_for_the_issuing_account(self):
+        self.assertEqual(link.arrival_faults(challenge(), ACCOUNT, PERSON_KEY), [])
+        for row in [
+            None,
+            challenge(account_id="another"),
+            challenge(candidate_did_key="did:key:another"),
+            challenge(arrived_at=None),
+            challenge(decided_at="2026-12-06 10:01:00+00"),
+        ]:
+            with self.subTest(row=row):
+                self.assertNotEqual(link.arrival_faults(row, ACCOUNT, PERSON_KEY), [])
+
+    def test_a_confirmed_link_is_this_person_at_that_account_and_adds_no_membership(
+        self,
+    ):
+        decided = challenge(decided_at="2026-12-06 10:01:00+00")
+        person = dict(
+            account_id=ACCOUNT,
+            did_aw=PERSON,
+            issuer_domain="x.test",
+            linked_at="2026-12-06 10:01:00+00",
+        )
+        self.assertEqual(
+            link.confirmed_faults(
+                decided, person, unlinked(), unlinked(linked="1"), PERSON
+            ),
+            [],
+        )
+        for args in [
+            (challenge(), person, unlinked(), unlinked(linked="1")),
+            (decided, None, unlinked(), unlinked(linked="1")),
+            (
+                decided,
+                dict(person, account_id="another"),
+                unlinked(),
+                unlinked(linked="1"),
+            ),
+            (
+                decided,
+                dict(person, did_aw="did:aw:another"),
+                unlinked(),
+                unlinked(linked="1"),
+            ),
+            (decided, person, unlinked(), unlinked(linked="1", membership="[]")),
+            (decided, person, unlinked(), unlinked(linked="1", assignments="4")),
+        ]:
+            with self.subTest(args=args):
+                self.assertNotEqual(link.confirmed_faults(*args, PERSON), [])
 
 
 def mint(directory, name):
