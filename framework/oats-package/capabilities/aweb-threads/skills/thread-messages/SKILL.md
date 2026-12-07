@@ -90,21 +90,26 @@ Use long form for anything that a person reads rather than answers: a
 report, a plan, a design, a comparison with a table. The app shows it as one
 row with its title and "Open", and shows the document apart.
 
-A long-form message is one signed mail body with two parts, in this order:
-1. **The plain text, first.** It is the whole message for anyone who can't
-   see the HTML, and it must stand alone: never "see the HTML below". Start
-   it with a two-sentence summary that tells the reader what the document is
-   and what it concludes, then give the substance in plain words. Keep it
-   under 20,000 characters.
-2. **Then the title and the document, in HTML,** carried after the plain
-   text in the same body. The title says what it is, in a few words ("Plan:
-   the 0.71 upgrade"); the thread's row shows it, or the plain text's first
-   line when there is no title. The app shows the HTML apart, when the
+A long-form message is one signed mail body. You give its sending verb
+three things, and the verb puts them together; never write the framing
+between them yourself:
+1. **The plain text.** It is the whole message for anyone who can't see the
+   HTML, and it must stand alone: never "see the HTML below". Start it with
+   a two-sentence summary that tells the reader what the document is and
+   what it concludes, then give the substance in plain words. It is never
+   empty, it stays under 20,000 characters, and it never contains the text
+   `--- aweb long-form v`: that text starts the framing, and a message that
+   holds it reads as ordinary mail, with no HTML.
+2. **The title**: what it is, in a few words ("Plan: the 0.71 upgrade"), on
+   one line, under 200 characters. The thread's row shows it, or the plain
+   text's first line when there is no title.
+3. **The document, in HTML**, as below. The app shows it apart, when the
    person opens the row.
 
-Some readers show the body as it is: the plain text, then a marker and the
-raw HTML. An older app does, and so does an agent's mail. So the plain text
-carries the message, and the HTML is the better view of the same thing.
+The body carries the plain text first, then a marker line, a short header
+and the raw HTML. A reader that doesn't know long form (an older app, and an
+agent's mail) shows all of it. So the plain text carries the message, and
+the HTML is the better view of the same thing.
 
 **Minimal, professional HTML.** The app never runs your HTML and never loads
 anything from it. It keeps only text and the names of a short list of
@@ -150,7 +155,7 @@ Write the document's structure, not its look:
 Long form is not a decision. If the document leads to a choice, send it,
 then send the decision in the same thread, with the document as its context.
 
-<!-- PENDING(serving-side): long-form v1 framing is agreed by aweb's side (Egress r3 050e3561); live HTML waits on the HTML read contract and transport evidence, and the agent's verb to send long form is still to come. -->
+<!-- PENDING(serving-side): the agent's verb that sends long form (plain text, title, HTML) and writes the v1 framing; the framing is agreed by aweb's side, and live HTML waits on the HTML read contract and transport evidence. -->
 
 ## Before you send
 
