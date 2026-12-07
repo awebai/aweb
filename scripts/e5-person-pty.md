@@ -24,7 +24,10 @@ terminal, and is never a command argument or environment value.
 
 The runtime environment is inherited, never sanitized. The isolated role
 containers must start without agent markers; a marked role is refused rather
-than repaired. Separate negative calls set a marker and require the shipped
+than repaired. Both implicit selectors, `AWEB_IDENTITY_HOME` and
+`AWEB_STANDING_IDENTITY_HOME`, must also be empty, matching the shipped person's
+principal-selection boundary (`person_participation.go:56-65` at d987fdfec9).
+Separate negative calls set a marker and require the shipped
 client's ordinary `human_approval_required` refusal for init and root approval.
 `human_session.go:28-45` remains untouched. Automated fixture confirmation is
 explicitly synthetic: it proves neither independent human comparison nor UX.

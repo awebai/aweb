@@ -107,22 +107,30 @@ class Terminal(unittest.TestCase):
 
 
 class RoleGuard(unittest.TestCase):
+    def metadata(self, env):
+        return {
+            "Id": "fixture-container-id",
+            "Name": "/e5p-person-fixture",
+            "Image": adapter.IMAGE,
+            "State": {"Running": True},
+            "HostConfig": {"Privileged": False},
+            "Config": {"Env": env},
+            "Mounts": [
+                {"Destination": "/exchange", "Source": "/fixture/exchange"},
+                {"Destination": "/usr/local/bin/aweb", "RW": False},
+            ],
+        }
+
     def test_each_recorded_runtime_marker_refuses_before_role_exec(self):
         journey = object.__new__(adapter.Journey)
         journey.exchange = Path("/fixture/exchange")
         journey.plain = lambda *_: self.fail("executed marked role")
-        for marker in (*adapter.MARKERS, "AWEB_IDENTITY_HOME"):
-            info = {
-                "Name": "/e5p-person-fixture",
-                "Image": adapter.IMAGE,
-                "State": {"Running": True},
-                "HostConfig": {"Privileged": False},
-                "Config": {"Env": [marker + "=fixture-value"]},
-                "Mounts": [
-                    {"Destination": "/exchange", "Source": str(journey.exchange)},
-                    {"Destination": "/usr/local/bin/aweb", "RW": False},
-                ],
-            }
+        for marker in (
+            *adapter.MARKERS,
+            "AWEB_IDENTITY_HOME",
+            "AWEB_STANDING_IDENTITY_HOME",
+        ):
+            info = self.metadata([marker + "=fixture-value"])
             with (
                 self.subTest(marker=marker),
                 patch.object(
@@ -135,6 +143,38 @@ class RoleGuard(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(RuntimeError, "do not clear"):
                     journey.inspect("e5p-person-fixture")
+
+    def test_clean_role_keeps_the_native_hash_read(self):
+        journey = object.__new__(adapter.Journey)
+        journey.exchange = Path("/fixture/exchange")
+        for env in (
+            [],
+            ["AWEB_IDENTITY_HOME=", "AWEB_STANDING_IDENTITY_HOME="],
+            ["AWEB_IDENTITY_HOME=  ", "AWEB_STANDING_IDENTITY_HOME=  "],
+        ):
+            calls = []
+
+            def plain(role, args):
+                calls.append((role, args))
+                return adapter.NATIVE_SHA + "  /usr/local/bin/aweb\n"
+
+            journey.plain = plain
+            with (
+                self.subTest(env=env),
+                patch.object(
+                    adapter.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(
+                        returncode=0, stdout=json.dumps([self.metadata(env)])
+                    ),
+                ),
+            ):
+                self.assertEqual(
+                    journey.inspect("e5p-person-fixture"), "fixture-container-id"
+                )
+            self.assertEqual(
+                calls, [("e5p-person-fixture", ["sha256sum", "/usr/local/bin/aweb"])]
+            )
 
     def test_nonzero_native_exit_is_saved_and_stops_the_call(self):
         journey = object.__new__(adapter.Journey)

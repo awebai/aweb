@@ -174,7 +174,12 @@ class Journey:
         env = dict(line.split("=", 1) for line in info["Config"]["Env"] if "=" in line)
         require(
             not any(
-                env.get(key, "").strip() for key in (*MARKERS, "AWEB_IDENTITY_HOME")
+                env.get(key, "").strip()
+                for key in (
+                    *MARKERS,
+                    "AWEB_IDENTITY_HOME",
+                    "AWEB_STANDING_IDENTITY_HOME",
+                )
             ),
             "role has an agent marker or implicit identity selector; do not clear it",
         )
