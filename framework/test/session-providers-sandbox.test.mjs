@@ -9,6 +9,8 @@ import { FAKE_CAPABILITY, fakeManifest, fakeProvider, providerDeployment } from 
 import { briefingCore } from "./helpers/briefing-core.mjs";
 import { capabilityFiles } from "./helpers/v2-deployment.mjs";
 import { REQUIRES_LAYERS_SINCE } from "../lib/capability-contract.mjs";
+import { kernelModuleDir } from "../lib/home-integrity.mjs";
+import { contentDigest, OATS_ALIAS_SYMLINK } from "../lib/remote.mjs";
 
 const MSG = "acme.msg";
 /** A deployment whose soul `dev` runs on the fake provider and whose messaging provider is acme.msg. */
@@ -374,13 +376,31 @@ const coreSoul = (extra = {}) => ({ schemaVersion: 2, name: "dev", description: 
   capabilities: { "oats.core": { from: "here" }, [FAKE_CAPABILITY]: { from: "here" }, [MSG]: { from: "here" }, ...extra }, messaging: { server: "https://app.example.org/x" } });
 const allowed = (fx) => ({ domains: [{ host: "app.example.org", capability: MSG, setting: "server" }], write: [{ path: eventsOf(fx), reason: "oats events" }], missing: [] });
 
-test("a home whose workspace's oats.core moved to a release without the work briefing keeps its allowances at a start; a new home of its soul is refused", async (t) => {
+test("a home spawned with an oats.core that carries no work briefing, still the workspace's, keeps its allowances at a start under this kernel; a new home of its soul is refused", async (t) => {
   const fx = providerDeployment(t, { capabilities: { [MSG]: MSG_LINE, ...briefingCore() }, souls: { dev: { soul: coreSoul() } } });
   const { home } = await fx.launch("one");
-  // The core the workspace offers now carries no briefing (a kernel upgraded before its framework pin, as a
-  // home spawned by the earlier kernel meets it).
+  // The home as the kernel before this one left it (this one refuses to spawn it): its oats.core carries no
+  // briefing and no injects/, in the kernel's copy and in the home's; the record's digest is that copy's;
+  // its briefing blocks have no `capability`. And the workspace still offers that core.
   const { workBriefing, ...core } = briefingCore()["oats.core"].manifest; void workBriefing;
-  fx.commit(capabilityFiles("oats.core", { ...core, version: "2.17.0" }), "oats.core without the work briefing");
+  const old = { ...core, version: "2.17.0" };
+  const copies = [kernelModuleDir(home, "oats.core"), join(home, ".oats", "modules", "oats.core")];
+  for (const dir of copies) {
+    writeFileSync(join(dir, "oats.json"), `${JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "oats.json"), "utf8")), ...old, workBriefing: undefined }, null, 2)}\n`);
+    rmSync(join(dir, "injects"), { recursive: true, force: true });
+  }
+  const metaFile = join(home, "instance.json");
+  const meta = JSON.parse(readFileSync(metaFile, "utf8"));
+  meta.modules["oats.core"].digest = contentDigest(copies[1], { allowSymlinks: OATS_ALIAS_SYMLINK });
+  const unprovenanced = (blocks) => blocks.map(({ capability, ...block }) => (void capability, block));
+  meta.instructions = unprovenanced(meta.instructions);
+  if (Array.isArray(meta.composition?.materialized?.instructions)) meta.composition.materialized.instructions = unprovenanced(meta.composition.materialized.instructions);
+  writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
+  for (const dir of copies) {
+    assert.equal(JSON.parse(readFileSync(join(dir, "oats.json"), "utf8")).workBriefing, undefined, dir);
+    assert.equal(existsSync(join(dir, "injects")), false, dir);
+  }
+  fx.commit(capabilityFiles("oats.core", old), "oats.core without the work briefing");
   assert.equal(readWorkspace(fx).json().error.code, "E_CORE_BRIEFING_MISSING", "a new home of the soul is refused");
   fx.clearCalls();
   const restarted = startCli(fx, home, "restart");
