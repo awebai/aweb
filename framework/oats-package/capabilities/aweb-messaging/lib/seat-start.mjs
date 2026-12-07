@@ -154,6 +154,9 @@ function admittedSeat(binding, seat, operation = "admit") {
 
 const PENDING_REASONS = new Set(["unsettled", "unavailable", "transport_uncertain"]);
 const SLOT_IDS = ["invite_id", "admission_id", "certificate_id"];
+// The pending variant's members, each required, the last three nullable (the guarded accept).
+const PENDING_MEMBERS = ["surface", "mode", "operation", "binding_id", "attempt_key", "intent_sha256", "status", "registration", "reason", "result", "retry_after_seconds"];
+const sameMembers = (object, members) => canonical(Object.keys(object).sort()) === canonical([...members].sort());
 
 /** The hosted accept's answer when it is this attempt's (the guarded accept): its pending and not
  *  current variants are read first, and have no admission. Not current is the operator's. Pending
@@ -169,20 +172,25 @@ function acceptedSeat(binding, seat) {
     const json = answer.json;
     if (json?.status !== "pending" && json?.status !== "not_current") {
       const done = settled(answer, attempt);
-      if (done.kept !== undefined && slot && json.admission.certificate_id !== slot.certificate_id) return { why: `with admission.certificate_id ${JSON.stringify(json.admission.certificate_id)}, not the ${JSON.stringify(slot.certificate_id)} its pending answer gave` };
+      if (done.kept === undefined) return done;
+      // The whole Admission: the certificate's id and the digest of its file, which activation reads.
+      const { certificate_id: id, certificate_sha256: digest } = json.admission;
+      if (typeof id !== "string" || id === "") return { why: `with admission.certificate_id ${JSON.stringify(id)}` };
+      if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) return { why: `with admission.certificate_sha256 ${JSON.stringify(digest)}` };
+      if (slot && id !== slot.certificate_id) return { why: `with admission.certificate_id ${JSON.stringify(id)}, not the ${JSON.stringify(slot.certificate_id)} its pending answer gave` };
       return done;
     }
     const differs = stampDiffers(json, { mode: "effect", operation: "accept", binding_id: attempt.bindingId, attempt_key: attempt.attemptKey, intent_sha256: attempt.intentSha256 });
     if (differs) return { why: differs };
     if (json.status === "not_current") return { refusal: admissionNotCurrent(binding, seat, json.registration) };
-    if ("admission" in json) return { why: "pending, with an admission" };
+    if (!sameMembers(json, PENDING_MEMBERS)) return { why: `pending, with the members ${Object.keys(json).sort().join(", ")}, not ${[...PENDING_MEMBERS].sort().join(", ")}` };
     if (json.registration !== "unknown") return { why: `pending, with registration ${JSON.stringify(json.registration)}` };
     if (!PENDING_REASONS.has(json.reason)) return { why: `pending, with the reason ${JSON.stringify(json.reason)}` };
-    const result = json.result ?? null;
-    if (result !== null && !(typeof result === "object" && SLOT_IDS.every((k) => typeof result[k] === "string" && result[k] !== ""))) return { why: `pending, with the result ${JSON.stringify(result)}` };
+    const { result } = json;
+    if (result !== null && !(typeof result === "object" && !Array.isArray(result) && sameMembers(result, SLOT_IDS) && SLOT_IDS.every((k) => typeof result[k] === "string" && result[k] !== ""))) return { why: `pending, with the result ${JSON.stringify(result)}` };
     if (result !== null && slot && SLOT_IDS.some((k) => result[k] !== slot[k])) return { why: `pending, with the result ${JSON.stringify(result)}, not the ${JSON.stringify(slot)} an earlier answer gave` };
     slot ??= result && Object.fromEntries(SLOT_IDS.map((k) => [k, result[k]]));
-    const after = json.retry_after_seconds ?? null;
+    const after = json.retry_after_seconds;
     if (after !== null && !(Number.isInteger(after) && after >= 0)) return { why: `pending, with the wait ${JSON.stringify(after)}` };
     // A wait past any exact number of milliseconds is past the hook's window.
     const waitMs = after === null ? PENDING_RETRY_MS : Number.isSafeInteger(after * 1000) ? Math.max(after * 1000, PENDING_RETRY_MS) : Infinity;

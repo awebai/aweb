@@ -1040,11 +1040,16 @@ test("a pending accept outside native's closed pending variant is not taken, and
     "a negative wait": { retry_after_seconds: -1 },
     "a fractional wait": { retry_after_seconds: 1.5 },
     "a wait that is text": { retry_after_seconds: "5" },
+    "no result": { result: undefined },
+    "no wait": { retry_after_seconds: undefined },
+    "a member of its own": { extra: true },
+    "a result with a member of its own": { result: { invite_id: "inv-h", admission_id: "adm-h", certificate_id: "cert-1", extra: "x" } },
   };
   for (const [what, change] of Object.entries(changes)) {
     const w = world(t, { hosted: true });
     invite(w);
-    w.answers.accept = (f, bytes) => pendingOf(w, f, bytes, change);
+    // An undefined member is left out of the printed answer.
+    w.answers.accept = (f, bytes) => { const p = pendingOf(w, f, bytes, change); return w.printed(JSON.parse(p.stdout)); };
     const c = clocked();
     const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
     assert.equal(answer.code, "seat_native_unreadable", what);
@@ -1066,5 +1071,25 @@ test("a pending accept for another attempt, intent, binding or operation is not 
     const c = clocked();
     assert.equal(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }).code, "seat_native_unreadable", what);
     assert.equal(accepts(w).length, 1, what);
+  }
+});
+
+test("a hosted accept is done only with its whole Admission: a certificate id and the certificate's digest", (t) => {
+  for (const [what, change] of Object.entries({
+    "no certificate id": { certificate_id: undefined },
+    "an empty certificate id": { certificate_id: "" },
+    "no certificate digest": { certificate_sha256: undefined },
+    "a digest that is not 64 lowercase hex": { certificate_sha256: "C".repeat(64) },
+  })) {
+    const w = world(t, { hosted: true });
+    invite(w);
+    w.answers.accept = (f, bytes) => { const j = w.answers.admit(f, bytes).json; return w.printed(JSON.parse(JSON.stringify({ ...j, operation: "accept", admission: { ...j.admission, ...change } }))); };
+    const c = clocked();
+    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
+    assert.equal(answer.code, "seat_native_unreadable", what);
+    assert.match(answer.message, /admit stays intended/, what);
+    assert.equal(accepts(w).length, 1, what);
+    assert.equal(w.frames.at(-1).steps.admit.state, "intended", what);
+    assert.ok(!w.calls.some((a) => a.includes("fetch-cert")), what);
   }
 });

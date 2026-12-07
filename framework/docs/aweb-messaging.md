@@ -153,10 +153,12 @@ with the membership reference. The receipt keeps the step `admit`.
 The accept's answer is read with its pending and not-current variants
 first; neither carries an Admission.
 - **Pending.** The service took the accept and has not settled it. The
-  answer must be the client's closed variant: registration `unknown`, the
-  reason `unsettled`, `unavailable` or `transport_uncertain`, the slot's
-  `invite_id`, `admission_id` and `certificate_id` or none yet, and
-  `retry_after_seconds`, a whole number or null. The start runs the same
+  answer must be the client's closed variant, with its stamp and exactly
+  these members, each present: registration `unknown`, the reason
+  `unsettled`, `unavailable` or `transport_uncertain`, `result`, either null
+  or exactly the slot's `invite_id`, `admission_id` and `certificate_id`,
+  and `retry_after_seconds`, a whole number or null. Any other pending
+  answer is `seat_native_unreadable`, and the accept is not run again. The start runs the same
   intent again after that wait, or 2 s when the answer names none, and
   never sooner than 2 s. The client sends the original request again,
   which reads the original slot. No new attempt is published, and admit
@@ -168,7 +170,9 @@ first; neither carries an Admission.
 - **Not current.** It stops at once with `seat_admission_not_current`.
 
 Only admitted, recovered or already admitted, with registration `current`
-and the Admission of this seat to this team at this registry, is done. Its
+and the whole Admission of this seat to this team at this registry, is
+done: its `certificate_id` non-empty and its `certificate_sha256` 64
+lowercase hex digits. Its
 exact output is the owner's receipt, as the controller's is. A refusal, or
 a run ended by its limit, stops the start with admit `intended`: the client
 keeps the original request for the same intent. None of these halts makes a
