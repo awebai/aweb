@@ -1,6 +1,6 @@
 # The core capability's id becomes `aweb.core`
 
-**Status:** proposal r1, 2026-12-07. A contract change: nothing here is built until both
+**Status:** proposal r2, 2026-12-07 (r2 takes aweb's side's frame: both options compared, one effective core, the alias's cost). A contract change: nothing here is built until both
 sides agree on this text. It builds on sections 1 and 2 of
 `2026-12-07-core-briefings-and-threads.md` (built in #414) and takes up the rename that
 record's section 5 deferred. Items marked **FOR PEPE AND JUAN** are not decided.
@@ -11,34 +11,81 @@ aweb; the core capability's id is one of the names they see in soul files, works
 previews and errors.
 
 **What it is.** The core capability (operating guidance, the waiting hooks, and since #414
-the work briefing) gets the id `aweb.core`. For a window, the package also ships an
-identical copy under `oats.core`, and the new kernel reads the old id as the new one. No
+the work briefing) gets the id `aweb.core`. The new kernel reads the old id as the new one,
+so one core resolves; for a window, the package also ships the same files under
+`oats.core`, for kernels that don't know the new id. No
 command, environment name, package id or other capability id changes here (section 5).
 
-## 1. The shape
+## 1. The shape: two options compared
 
-| | What ships | What a file naming `oats.core` meets on the new kernel | Verdict |
-|---|---|---|---|
-| **A. New capability beside the old one** (a copy, no kernel change) | The package exports `aweb.core` and `oats.core` | `oats.core` keeps resolving as itself. A workspace default of `aweb.core` with a soul's `oats.core: off` does not turn the core off: the soul silently gets the core it opted out of. A soul that names both meets `E_WORK_BRIEFING_CONFLICT`. | Rejected alone: two live ids for one capability, and opt-outs stop working without a word. |
-| **B. Rename, no copy** | The package exports `aweb.core` only | The kernel reads `oats.core` as `aweb.core` | Rejected: an old kernel finds no `oats.core` in the new package, so the package can no longer move before the kernel (#414's option A), and every workspace must change in one step. |
-| **C. Rename with a copy and an alias** (recommended) | The package exports `aweb.core`, and for the window an identical copy under `oats.core` | The kernel reads `oats.core` wherever a soul, a team default or a workspace default names it (including `off`) as `aweb.core`: one id resolves. Preview, spawn, `doctor --soul` and `oats doctor` warn: `capability-renamed: <file> names oats.core, which is now aweb.core; rename it there`. | Recommended: an old kernel keeps resolving the copy; a new kernel resolves one id; every file keeps working and says what to change. |
+aweb's side's frame (relayed 7 December): look first at one implementation resolving to
+one effective core. A second copy can double-supply the briefing, the skills and the spawn,
+launch and upgrade hooks when a workspace default selects one id and a soul the other. An
+alias has its own cost: an old kernel never learns a new alias. Both options below keep one
+source of the core's files; they differ in how many manifests the package ships.
 
-Pepe's copy is shape C's package half; the alias is what keeps one id per soul on the new
-kernel.
+| | **I. One manifest, `aweb.core`; the kernel aliases `oats.core`** | **II. Two manifests over one source; one effective core on every kernel** (recommended) |
+|---|---|---|
+| What the package ships | `capabilities/aweb-core` only | `capabilities/aweb-core`, and for the window `capabilities/oats-core` with the same files under the old id; `npm run validate` refuses any difference but the id, the description and the floor |
+| `aweb.core`'s `compatibility.oats` | the first kernel with the alias | the first kernel with the alias (an older kernel refuses `aweb.core` with `E_CAPABILITY_INCOMPATIBLE`, naming the range) |
+| The `oats.core` copy's floor | (none) | `>=0.49.0`, as today |
+| Old kernel + new package, existing `oats.core` pin (option A) | **Broken:** the package no longer provides `oats.core` (`E_PACKAGE_MISSING`); the kernel must move first | Works: the copy resolves, exactly as before |
+| Old kernel, a workspace that names `aweb.core` | Refused (the floor) | Refused (the floor): an old kernel never resolves `aweb.core`, so it never resolves both |
+| New kernel, default `oats.core` and a soul's `aweb.core` | One core: the alias maps the default | One core: the alias maps the default, and the copy is never resolved |
+| Second contract move | none | the copy goes at the window's end |
 
-**At the window's end** (a release the release lane names, announced in the release notes
-one release before): the copy leaves the package, and a file that still names `oats.core` is
-refused: `E_CAPABILITY_RENAMED: <file> names oats.core, which is now aweb.core. Rename it in
+**Recommended: II.** It is I plus a copy that only an old kernel can resolve. On every kernel
+one core resolves: the new kernel maps the old id before resolution, and an old kernel can't
+resolve `aweb.core` at all. Option A's combination keeps working. I fails option A, which
+both sides agreed in #414.
+
+**What a file naming `oats.core` meets on the new kernel** (both options): the kernel reads
+`oats.core` wherever a soul, a team default or a workspace default names it, `off`
+included, as `aweb.core`, and preview, spawn, `doctor --soul` and `oats doctor` warn:
+`capability-renamed: <file> names oats.core, which is now aweb.core; rename it there`. The
+alias maps only when the locked package provides `aweb.core` (the lock's `capabilities`
+list); with an older package the soul resolves `oats.core` as named (section 4).
+
+**At the window's end** (a release the release lane names, announced one release before):
+the copy leaves the package, and a file that still names `oats.core` is refused:
+`E_CAPABILITY_RENAMED: <file> names oats.core, which is now aweb.core. Rename it in
 <file>.` The catalog's entry for `oats.core` becomes a renaming alias, the shape it already
 supports (`{ "package": "oats.framework", "capability": "aweb.core" }`).
 
 **An existing home keeps what it has.** Its recorded module is `oats.core`, with its copies,
-its hooks, its `AGENTS.md` and its record; starting, restarting and reading it change
-nothing (the rule #414's successor holds for its refusals holds here too). `instance upgrade`
-during the window moves it within `oats.core` (the copy, at the locked version); it never
-renames a home's module in place, because the id names the module's directory, its hooks'
-paths and its record. After the window an upgrade plan of such a home is refused with
+hooks, `AGENTS.md` and record. Starting, restarting, inspecting and reading it change nothing
+(the rule #414's successor holds for its refusals holds here too). `instance upgrade` during
+the window moves it within `oats.core` (the copy, at the locked version); it never renames a
+home's module in place, because the id names the module's directory, its hooks' paths and
+its record. After the window an upgrade plan of such a home is refused with
 `E_CAPABILITY_RENAMED`, and the remedy is a respawn.
+
+## 1a. What is persisted, and what reads it
+
+| Record | New homes and files | Old ones | Who reads it |
+|---|---|---|---|
+| `instance.json` `modules`, `capabilities`, `capabilityRuntime`, `capabilityMeta` | `aweb.core` | `oats.core`, kept | the kernel (start, inspect, status, upgrade, retire): it reads whichever id the home recorded and never compares it with the workspace's |
+| The briefing blocks' provenance (`"capability"`, #414) | `aweb.core` | `oats.core`, or absent before #414 | the same |
+| `.oats/modules/<id>/` | `aweb.core` | `oats.core` | the hooks the home recorded (their paths name the directory) |
+| `oats-lock.json` `capabilities` of `oats.framework` | `aweb.core` and, during the window, `oats.core` | `oats.core` | sync and spawn (`from: package` looks the id up); the alias reads it to decide whether `aweb.core` is there |
+| Waiting claims (`--producer`) | `oats.core` (unchanged, section 3) | `oats.core` | status, events, wake holds, the clients: unchanged |
+| The workspace default written at onboarding | `aweb.core` | `oats.core` | the resolver, through the alias |
+
+## 1b. What must be demonstrated (tests, and real `--no-launch` spawns in a scratch deployment)
+
+1. **One briefing and one run of each hook.** New kernel, workspace default `oats.core`, a
+   soul that names `aweb.core`: one module, one boundary and one mode block, and the core's
+   spawn, launch and upgrade hooks each run once. The same with the ids swapped.
+2. **Opt-out by the existing id.** A soul's `oats.core: off` under a default `aweb.core`:
+   no core, `no-work-briefing`.
+3. **Option A.** The last released kernel with the new package and an existing `oats.core`
+   pin: `AGENTS.md` identical to the same kernel with the old package. The same kernel with
+   a workspace that names `aweb.core`: refused by the floor, naming the range.
+4. **An old home on the new kernel.** A home spawned with `oats.core`: `inspect --home`,
+   restart and `instance upgrade --plan` and apply read and keep `oats.core`; its waiting
+   claims still show and clear.
+5. **Mixed references in one workspace.** Defaults and souls naming both ids at different
+   levels: one core each, precedence as stated; both at one level: `E_CAPABILITY_ALIAS_CONFLICT`.
 
 ## 2. Both ids at once
 
@@ -52,10 +99,8 @@ paths and its record. After the window an upgrade plan of such a home is refused
 - **The workspace default is `aweb.core`.** Onboarding and the docs write it
   (`docs/workspaces.md`, `oats-package/README.md`, the onboarding skill), and the standalone
   default (`STANDALONE_DEFAULT_CAPABILITY`) is `aweb.core`. Nothing writes both.
-- **On an old kernel**, a workspace that names both resolves both: a kernel before #414
-  composes both injects, and #414's kernel refuses with `E_WORK_BRIEFING_CONFLICT`. The
-  warning above tells a person to rename, never to add, so a file reaches that state only
-  by hand.
+- **On an old kernel** (option II), `aweb.core` is refused by its floor, so the pair never
+  resolves together there either.
 
 ## 3. Where the id is named, and the order
 
@@ -82,7 +127,7 @@ capability id: homes record it, and a person clears a stuck claim with
 `--producer oats.core` (`oats-operate`). It moves with the verbs (section 5), not here.
 
 **Readers that stay on the frozen line.** Pepe, 7 December: the new framework is used only
-in the new UI. So the old Desktop (`packages/desktop`), the TUI (`packages/tui`) and the
+in the new UI; aweb's side agrees, and nothing is deleted. So the old Desktop (`packages/desktop`), the TUI (`packages/tui`) and the
 readers they share (`packages/client`) are not clients of this change, and this record does
 not migrate them: `packages/client/needs-input-reporting-gap.mjs` and the Desktop's context
 panel find the core by the id `oats.core`, and `packages/client/instance-name.mjs` names it
@@ -91,17 +136,16 @@ so it shows no "needs input isn't reported" note for an old core (the note only 
 concerned cores before oats.framework 1.6.0, which an `aweb.core` home never has), and
 nothing else in it reads the id. Whether those packages leave the repository is Juan's
 side's and Pepe's call; this effort neither deletes nor changes them. The clients held to
-this contract are the new app, through the contracts page (revision 6), and whatever the new
-`aw` entry runs.
+this contract are the new app, through the contracts page (revision 6), the CLI's JSON
+answers, existing home records, and whatever the new `aw` entry runs.
 
 ## 4. Option A's promise: the package before the kernel
 
 - **An old kernel with the new package.** A workspace that names `oats.core` resolves the
   copy, exactly as before (a kernel before #414 ignores `workBriefing` and composes its own
-  identical briefing). A workspace onboarded by a new kernel names `aweb.core`; an old kernel
-  resolves it as an ordinary capability, with the same inject, skills and hooks, and
-  composes its own briefing: the `AGENTS.md` text is the same, and only the inject's marker
-  names `aweb.core`.
+  identical briefing). A workspace that names `aweb.core` (one a new kernel onboarded, or
+  one already renamed) is refused by `aweb.core`'s floor, naming the kernel to install: that
+  workspace has moved to the new line.
 - **A new kernel with an old package** (no `aweb.core` in it): the alias maps only when the
   package provides `aweb.core`; otherwise the soul resolves `oats.core` as named, and
   #414's `E_CORE_BRIEFING_MISSING` names the pin to set. So kernel-first meets the one error
@@ -114,8 +158,12 @@ this contract are the new app, through the contracts page (revision 6), and what
 ## 5. What it does not do
 
 - The agents' `oats` commands and the `OATS_*` environment names stay. aweb's side is moving
-  the verbs into `aw` one at a time (`spawn` is in); the instruction sweep follows each verb.
-  That is the next piece, with its own record.
+  the verbs into `aw` one at a time; its proposed order is spawn (with preview and team
+  selection), then the reads around it (souls, capabilities, inspect, status), then local
+  lifecycle (start, stop, retire), then doctor, upgrade and the rest. The instructions are
+  swept one verb at a time, only once the installed pair runs the documented invocation,
+  labelled by release line so a frozen agent keeps instructions its executable supports.
+  That is a later piece, with its own record.
 - The waiting producer name (section 3), the package id `oats.framework`, and the other
   `oats.*` capabilities (`oats.setup`, `oats.onboarding` and the rest) keep their ids.
 - `aweb.threads` (#413) is born with its aweb id: nothing changes there.
@@ -127,5 +175,6 @@ this contract are the new app, through the contracts page (revision 6), and what
 - **FOR PEPE AND JUAN:** how long the window lasts, that is, the release in which the copy
   goes and `oats.core` becomes `E_CAPABILITY_RENAMED`. Recommended: announced in the release
   notes of the release that adds `aweb.core`, enforced no earlier than the next one.
-- **FOR PEPE AND JUAN:** whether the old Desktop's assumption in section 3 is acceptable for
-  homes viewed there during the window.
+- aweb's side has asked its framework, installed-client and serving owners whether any
+  supported mixed deployment pairs a released Desktop or TUI with a new-line host. If one
+  does, section 3's assumption needs its evidence.
