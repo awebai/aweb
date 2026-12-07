@@ -224,8 +224,9 @@ answers, existing home records, and whatever the new `aw` entry runs.
   `E_CORE_BRIEFING_MISSING` names the pin to set; if it carries it, it composes normally.
   A soul that selects `aweb.core` from such a package meets the existing `E_PACKAGE_MISSING`,
   naming the package pin that supplies it and how to sync (section 1b, case 6). That
-  release is its own named constant (the first `oats.framework` with `aweb.core`), set by
-  the release lane; it equals #414's `WORK_BRIEFING_FRAMEWORK_SINCE` only if the two ship
+  release is its own named constant, `CORE_ALIAS_FRAMEWORK_SINCE`: the first `oats.framework`
+  package that really provides `aweb.core`. The release sets it; a probe's local tags
+  establish no release. It equals #414's `WORK_BRIEFING_FRAMEWORK_SINCE` only if the two ship
   together.
 - **Recommended sequencing:** the rename ships in the same release as #414, so
   oats.framework 1.33.0 (#414's `WORK_BRIEFING_FRAMEWORK_SINCE`) is the first framework with
