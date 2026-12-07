@@ -7,7 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { LOGIN_FALLBACK_WARNING, fixtureBase, inheritedEnv, loginFallbackReason, noLoginShell, oatsSocket, fakeProgram, killTmuxServer, waitForExit } from "./helpers/host-fixture.mjs";
@@ -320,13 +320,16 @@ test("a tmux teardown with no server returns; one whose server answers but whose
   const live = () => { const p = spawn("sleep", ["30"], { stdio: "ignore" }); t.after(() => p.kill("SIGKILL")); return p; };
   // A stand-in for tmux: the server is `server`, its panes are what `panes` prints, kill-server ends the server.
   const tmux = (name, { server, panes }) => fakeProgram(dir, name, `case " $* " in
-  *" display-message "*) ${server ? `echo ${server.pid}` : "echo 'no server running' >&2; exit 1"} ;;
+  *" display-message "*) echo ${server.pid} ;;
   *" list-panes "*) ${panes} ;;
-  *" kill-server "*) kill ${server?.pid ?? 0} ;;
+  *" kill-server "*) kill ${server.pid} ;;
 esac`);
   const socket = join(dir, "oats");
 
-  await killTmuxServer(socket, tmux("none", {}), 500);
+  // No server: every call is recorded and none signals anything; only display-message may be asked.
+  const calls = join(dir, "calls");
+  await killTmuxServer(socket, fakeProgram(dir, "none", `echo "$*" >> '${calls}'\necho 'no server running' >&2\nexit 1`), 500);
+  assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), [`-u -S ${socket} display-message -p #{pid}`], "with no server, the teardown asks only whether one answers");
 
   const unlisted = live(), pane = live();
   await assert.rejects(killTmuxServer(socket, tmux("unlisted", { server: unlisted, panes: "echo 'lost server' >&2; exit 1" }), 500),
