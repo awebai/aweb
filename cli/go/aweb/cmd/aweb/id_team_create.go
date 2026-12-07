@@ -43,6 +43,8 @@ type idTeamCreateRequest struct {
 
 func newTeamCreateCmd() *cobra.Command {
 	var request idTeamCreateRequest
+	var hosted hostedTeamCreateRequest
+	var human, humanDomain string
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a team in a namespace whose controller this home holds",
@@ -50,9 +52,24 @@ func newTeamCreateCmd() *cobra.Command {
 			"(prepared with `aweb id namespace prepare-controller`). The namespace is\n" +
 			"registered when it is not yet, and the team key is saved in the home before\n" +
 			"the registry pins the team to it, so the same command completes an\n" +
-			"interrupted create.",
+			"interrupted create.\n\n" +
+			"With --service, a person (--human, --human-domain) asks their acting team's\n" +
+			"service to create the team in the acting team's namespace, as their member\n" +
+			"of the team --team names, which must hold teams.create. The service holds the\n" +
+			"new team's key. The request is kept before it is sent and sent once; a\n" +
+			"pending answer is followed up by running the same command again, and a\n" +
+			"registered answer is reported only once the registry confirms the team.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("service") {
+				hosted.Name = request.Name
+				return runHostedTeamCreate(cmd, hosted, human, humanDomain)
+			}
+			for _, name := range []string{"display-name", "visibility", "human", "human-domain"} {
+				if cmd.Flags().Changed(name) {
+					return usage("--%s is the hosted create's; give --service", name)
+				}
+			}
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
@@ -68,6 +85,10 @@ func newTeamCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.Name, "name", "", "Team name")
 	cmd.Flags().StringVar(&request.Namespace, "namespace", "", "Namespace domain whose controller this home holds")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The controller's pinned registry origin, when you name it")
+	cmd.Flags().StringVar(&hosted.Service, "service", "", "The acting team's service API base: create the team there, as --human")
+	cmd.Flags().StringVar(&hosted.DisplayName, "display-name", "", "The new team's display name, with --service")
+	cmd.Flags().StringVar(&hosted.Visibility, "visibility", "", "private or public, with --service")
+	addPersonFlags(cmd, &human, &humanDomain, "Create the team")
 	return cmd
 }
 
