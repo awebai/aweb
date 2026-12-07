@@ -1,6 +1,6 @@
 # The core capability's id becomes `aweb.core`
 
-**Status:** proposal r4, 2026-12-07 (r4: section 1b's nine cases, alias selection by the declaration's selected source, the upgrade path; r3: no supported journey pairs the old clients with a new-line host; r2 takes aweb's side's frame: both options compared, one effective core shown before a shape is chosen, the alias's cost; the migration pairings out of scope). A contract change: nothing here is built until both
+**Status:** proposal r5, 2026-12-07 (r5: the shape-II probe's findings: one core per soul across sources, the `off` warning, the release constant, the post-window upgrade; r4: section 1b's nine cases, alias selection by the declaration's selected source, the upgrade path; r3: no supported journey pairs the old clients with a new-line host; r2 takes aweb's side's frame: both options compared, one effective core shown before a shape is chosen, the alias's cost; the migration pairings out of scope). A contract change: nothing here is built until both
 sides agree on this text. It builds on sections 1 and 2 of
 `2026-12-07-core-briefings-and-threads.md` (built in #414) and takes up the rename that
 record's section 5 deferred. Items marked **FOR PEPE AND JUAN** are not decided.
@@ -77,8 +77,9 @@ hooks, `AGENTS.md` and record. Starting, restarting, inspecting and reading it c
 (the rule #414's successor holds for its refusals holds here too). `instance upgrade` during
 the window moves it within `oats.core` (the copy, at the locked version); it never renames a
 home's module in place, because the id names the module's directory, its hooks' paths and
-its record. After the window an upgrade plan of such a home is refused with
-`E_CAPABILITY_RENAMED`, and the remedy is a respawn.
+its record. After the window the copy has left the package, so such a home has no
+`oats.core` to move to: its upgrade plan is refused with `E_CAPABILITY_RENAMED`, naming the
+respawn as the remedy, and the home keeps running on what it has.
 
 ## 1a. What is persisted, and what reads it
 
@@ -96,7 +97,7 @@ its record. After the window an upgrade plan of such a home is refused with
 Real runs in a scratch deployment, disposable homes and local package pins. Composition may
 be shown by a `--no-launch` spawn; hook counts need an actual disposable launch and an
 applied upgrade, with each hook's receipt kept. Both sides agreed cases 1 to 5 and the scratch
-probe; aweb's side added 6 to 9.
+probe; aweb's side added 6 to 9; the probe's findings added 10.
 
 1. **Mixed names, both directions.** New kernel, workspace default `oats.core` and a soul
    that names `aweb.core`, and the reverse: one core module, one boundary and one mode block,
@@ -133,6 +134,11 @@ probe; aweb's side added 6 to 9.
 9. **An old home's status.** While its `oats.core` module matches the lock, status shows it
    current, with no missing-capability or package-drift report caused by the rename.
 
+10. **One core across sources.** A workspace default `aweb.core` from the package and a
+   soul's `oats.core` from a member's own copy, and from a catalog override to an older
+   package: `E_CAPABILITY_ALIAS_CONFLICT`, no home. Each of those sources alone resolves
+   `oats.core`, with no alias and no warning.
+
 The declaration and upgrade refusals after the window (`E_CAPABILITY_RENAMED`) are tests of
 the release that enforces removal; that release is for Juan and Pepe to choose.
 
@@ -144,7 +150,15 @@ the release that enforces removal; that release is for Juan and Pepe to choose.
   defaults): refused, `E_CAPABILITY_ALIAS_CONFLICT: <file> names both oats.core and
   aweb.core; keep aweb.core.` A silent winner would hide which settings apply.
 - **At different levels**, ordinary precedence after the mapping: a soul's `oats.core: off`
-  turns off a workspace default `aweb.core`.
+  turns off a workspace default `aweb.core`. An `oats.core: off` is a reference to the old id
+  too, so it gets the `capability-renamed` warning.
+- **One core per soul, whatever the sources.** The alias maps a declaration only when its
+  selected source provides `aweb.core`, so two declarations with different sources (a
+  workspace default `aweb.core` from the package, a soul's `oats.core` from a member's own
+  copy or a catalog override to an older package) could both resolve. That is refused
+  before any home is created: `E_CAPABILITY_ALIAS_CONFLICT`, naming both declarations, their
+  levels and the source each resolved from, and "keep aweb.core". Like #414's refusals, it
+  is a check of composing a soul, never of starting an existing home.
 - **The workspace default is `aweb.core`.** Onboarding and the docs write it
   (`docs/workspaces.md`, `oats-package/README.md`, the onboarding skill), and the standalone
   default (`STANDALONE_DEFAULT_CAPABILITY`) is `aweb.core`. Nothing writes both.
@@ -201,7 +215,10 @@ answers, existing home records, and whatever the new `aw` entry runs.
   If that core lacks the briefing (a package from before #414), #414's
   `E_CORE_BRIEFING_MISSING` names the pin to set; if it carries it, it composes normally.
   A soul that selects `aweb.core` from such a package meets the existing `E_PACKAGE_MISSING`,
-  naming the package pin that supplies it and how to sync (section 1b, case 6).
+  naming the package pin that supplies it and how to sync (section 1b, case 6). That
+  release is its own named constant (the first `oats.framework` with `aweb.core`), set by
+  the release lane; it equals #414's `WORK_BRIEFING_FRAMEWORK_SINCE` only if the two ship
+  together.
 - **Recommended sequencing:** the rename ships in the same release as #414, so
   oats.framework 1.33.0 (#414's `WORK_BRIEFING_FRAMEWORK_SINCE`) is the first framework with
   both the briefing and `aweb.core`, and an operator has one pin to set. The release lane
