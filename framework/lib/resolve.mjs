@@ -656,7 +656,7 @@ async function lookupChoice(discovery, soulEntry, soul, { name, from, via }, { l
  * - Settings keyed by the other id (oats-local.yaml, --provider) follow the effective core.
  * - Standalone, the kernel's own default `aweb.core` is read as `oats.core` when the lock's package provides
  *   only that (a standalone lock of a framework before CORE_ALIAS_FRAMEWORK_SINCE).
- * → { workspace, definition, local, spawn, warnings, conflict }: the caller's objects where nothing changed,
+ * → { workspace, definition, local, spawn, warnings, conflict, spelling }: the caller's objects where nothing changed,
  *   copies where something did; never the caller's objects changed.
  */
 function aliasCoreDeclarations({ discovery, soulEntry, soul, workspace, definition, local, spawn, lock }) {
@@ -677,8 +677,10 @@ function aliasCoreDeclarations({ discovery, soulEntry, soul, workspace, definiti
   const selectsNew = (choice, via) => {
     if (!isObject(choice) || typeof choice.from !== "string") return false;
     try {
-      if (choice.from === "package" || (choice.from === "here" && typeof soulEntry.package === "string")) {
-        const { entry } = choice.from === "here" ? ownPackageEntry(lock, OLD, via, soul, soulEntry.package) : lookupPackage(lock, OLD, via, soul, declaredPackages);
+      // A package soul's `from: here` selects its own package, whichever ids it provides.
+      if (choice.from === "here" && typeof soulEntry.package === "string") { ownPackageEntry(lock, NEW, via, soul, soulEntry.package); return true; }
+      if (choice.from === "package") {
+        const { entry } = lookupPackage(lock, OLD, via, soul, declaredPackages);
         return Array.isArray(entry?.capabilities) && entry.capabilities.includes(NEW);
       }
       lookupMember(discovery, soul, NEW, choice.from, via, lock);
@@ -724,7 +726,9 @@ function aliasCoreDeclarations({ discovery, soulEntry, soul, workspace, definiti
   // The effective core (null when the soul turns it off, or none is declared). Settings keyed by the other id
   // follow it; a file with both keeps the effective one's, and is the conflict.
   const effective = soulCore ? (soulCaps[soulCore] === "off" ? null : soulCore) : wsCore;
-  const follow = (map, file) => {
+  // The id each file spelled a followed key with, for its settings' provenance: { <effective id>: <as written> }.
+  const spelling = { host: {}, spawn: {} };
+  const follow = (map, file, layer) => {
     if (!isObject(map)) return map;
     // Both ids in one file are the conflict whether or not the soul composes the core.
     if (both(map, file)) return effective ? without(map, effective === NEW ? OLD : NEW) : map;
@@ -732,18 +736,19 @@ function aliasCoreDeclarations({ discovery, soulEntry, soul, workspace, definiti
     const other = effective === NEW ? OLD : NEW;
     if (!has(map, other)) return map;
     if (effective === NEW) warn(file);
+    spelling[layer][effective] = other;
     return renamed(map, other, effective);
   };
   const settingsIn = isObject(local?.settings) ? local.settings : null;
-  const settings = follow(settingsIn, "oats-local.yaml");
+  const settings = follow(settingsIn, "oats-local.yaml", "host");
   const providersIn = isObject(spawn?.providers) ? spawn.providers : null;
-  const providers = follow(providersIn, `--provider ${OLD}`);
+  const providers = follow(providersIn, `--provider ${OLD}`, "spawn");
   return {
     workspace: wsCaps === wsIn ? workspace : { ...workspace, defaults: { ...workspace.defaults, capabilities: wsCaps } },
     definition: soulCaps === soulIn ? definition : { ...definition, capabilities: soulCaps },
     local: settings === settingsIn ? local : { ...local, settings },
     spawn: providers === providersIn ? spawn : { ...spawn, providers },
-    warnings, conflict,
+    warnings, conflict, spelling,
   };
 }
 
@@ -947,10 +952,12 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
       committed(workspace[m.layer], `/${m.layer}`, { kind: "workspace", at: `oats-workspace.yaml#/${m.layer}` });
     }
     if (m.layer && isObject(definition[m.layer])) { assertNoReservedKey(definition[m.layer], `/${m.layer}`); committed(definition[m.layer], `/${m.layer}`, { kind: "soul", at: `soul.yaml#/${m.layer}` }); }
-    if (Object.hasOwn(settings, m.name) && isObject(settings[m.name])) { assertHostSettings(settings[m.name], { capability: m.name, layer: m.layer, manifest: m.manifest }); add(settings[m.name], { kind: "host", at: `oats-local.yaml#/settings/${m.name}` }); } // the host layer: hostOnly keys are legal here, committedOnly ones are not
+    // A core setting followed to the effective id keeps the key it was written under in its provenance.
+    const hostKey = aliased.spelling.host[m.name] ?? m.name, spawnKey = aliased.spelling.spawn[m.name] ?? m.name;
+    if (Object.hasOwn(settings, m.name) && isObject(settings[m.name])) { assertHostSettings(settings[m.name], { capability: m.name, layer: m.layer, manifest: m.manifest }); add(settings[m.name], { kind: "host", at: `oats-local.yaml#/settings/${hostKey}` }); } // the host layer: hostOnly keys are legal here, committedOnly ones are not
     if (Object.hasOwn(providers, m.name) && isObject(providers[m.name])) {
-      notCommitted(providers[m.name], `/spawn/providers/${m.name}`, "spawn", `--provider ${m.name}`);
-      committed(providers[m.name], `/spawn/providers/${m.name}`, { kind: "spawn", at: `--provider ${m.name}` });
+      notCommitted(providers[m.name], `/spawn/providers/${spawnKey}`, "spawn", `--provider ${spawnKey}`);
+      committed(providers[m.name], `/spawn/providers/${spawnKey}`, { kind: "spawn", at: `--provider ${spawnKey}` });
     }
     payloads[m.name] = mergePayload(...layers);
     origins[m.name] = payloadOrigins(sourced);

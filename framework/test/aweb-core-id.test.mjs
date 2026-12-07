@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
+import { packageRepo } from "./helpers/package-repo.mjs";
 import { WORK_BRIEFING } from "./helpers/briefing-core.mjs";
 import { FRAMEWORK, coreReceipts, fixtureCore, frameworkPackage, lockPackages, packageEntry, workspaceWith } from "./helpers/core-id.mjs";
 import { KERNEL_VERSION, assertComposable, resolveSoul, revisionOf } from "../lib/resolve.mjs";
@@ -58,7 +59,7 @@ async function refusedAt(promise, code) {
 const noHome = (fx, soul) => assert.deepEqual(existsSync(join(fx.root, soul, "instances")) ? readdirSync(join(fx.root, soul, "instances")).filter((n) => !n.startsWith(".")) : [], [], `no home of ${soul}`);
 const briefingMarkers = (home) => markers(readFileSync(join(home, "AGENTS.md"), "utf8")).filter(([source]) => !source.startsWith("capability:"));
 
-test("case 1: a default of one id and a soul of the other, both directions: one core, one boundary and one mode block, its spawn hook run once", async (t) => {
+test("case 1: a default of one id and a soul of the other, both directions: one core, one boundary and one mode block, its spawn, upgrade and launch hooks each run once", async (t) => {
   const fx = deployment(t, { named: { soul: { capabilities: { "aweb.core": PKG() } } }, former: { soul: { capabilities: { "oats.core": PKG() } } } });
   // The workspace default names oats.core, the soul aweb.core: the default is read as aweb.core (its package
   // provides it) and the soul's declaration replaces it.
@@ -95,6 +96,20 @@ test("case 1: a default of one id and a soul of the other, both directions: one 
   assert.deepEqual(doctor.warnings.filter((w) => w.code === "capability-renamed"), [renamed("souls/former/soul.yaml")], "plain doctor: the one file that names oats.core");
   const text = fx.cli(["doctor"]);
   assert.match(text.stdout, /warning {2}capability-renamed {2}souls\/former\/soul\.yaml names oats\.core, which is now aweb\.core; rename it there/);
+  // Each home's upgrade (both cores to 3.1.1) runs the one core's upgrade hook once, and its start the one
+  // core's launch hook once. The workspace still names aweb.core and soul `former` oats.core.
+  fx.commit(frameworkPackage("fw", { version: "1.33.1", coreVersion: "3.1.1" }));
+  lockPackages(fx, { [FRAMEWORK]: packageEntry(fx, "fw") });
+  for (const [home, instance] of [[a.home, "a"], [b.home, "b"]]) {
+    const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, instance, { remoteOptions: fx.remoteOptions }));
+    assert.deepEqual(plan.modules.map((m) => [m.capability, m.to.version]), [["aweb.core", "1.33.1"]], instance);
+    const applied = await fx.inEnv(() => applyUpgrade(fx.dep, fx.root, instance, { remoteOptions: fx.remoteOptions, planRevision: plan.planRevision, idempotencyKey: `up-${instance}` }));
+    assert.equal(applied.status, "complete", instance);
+    const started = fx.cli(["session", "start", "--home", home, "--json"]);
+    assert.equal(started.status, 0, `${instance}: ${started.stdout}${started.stderr}`);
+    assert.deepEqual(coreReceipts(home), ["aweb.core spawn", "aweb.core upgrade", "aweb.core launch"], `${instance}: one core's hooks, once each`);
+    assert.deepEqual(Object.keys(json(join(home, "instance.json")).modules), ["aweb.core"], instance);
+  }
 });
 
 test("case 2: a soul's oats.core: off under a default aweb.core composes no core, warns no-work-briefing, and is read as aweb.core: off", async (t) => {
@@ -232,6 +247,34 @@ test("a soul's floor on oats.core holds for the one core it composes, under eith
     const e = await refusedAt(settings.prepare(soul), "E_CAPABILITY_ALIAS_CONFLICT");
     assert.equal(e.message, conflictMessage("oats-local.yaml"), soul);
   }
+});
+
+test("a package soul's oats.core from here, over its own package that provides aweb.core alone, resolves aweb.core from that package, with the warning", async (t) => {
+  const core = fixtureCore("aweb.core");
+  const pkg = packageRepo({
+    souls: { keeper: { soul: { capabilities: { "acme-tool": { from: "here" }, "oats.core": { from: "here" } } } } },
+    manifest: { capabilities: ["capabilities/acme-tool", "capabilities/aweb-core"] },
+    files: { "capabilities/aweb-core/oats.json": { capability: "aweb.core", ...core.manifest }, ...Object.fromEntries(Object.entries(core.files).map(([rel, text]) => [`capabilities/aweb-core/${rel}`, text])) },
+  });
+  t.after(pkg.cleanup);
+  const fx = v2Deployment({ t, souls: { dev: {} }, workspace: { packages: { "acme.pkg": `${pkg.ref}@v1.0.0` } } });
+  assert.equal(fx.cli(["sync", "--json"]).json().ok, true);
+  const spawned = fx.cli(["spawn", "acme.pkg/keeper", "--name", "k", "--no-launch", "--json"]).json();
+  assert.equal(spawned.ok, true, JSON.stringify(spawned));
+  const meta = json(join(spawned.result.home, "instance.json"));
+  assert.deepEqual(Object.entries(meta.modules).map(([name, m]) => [name, m.from.kind, m.from.package]).sort(), [["acme-tool", "package", "acme.pkg"], ["aweb.core", "package", "acme.pkg"]]);
+  assert.ok(spawned.result.warnings.some((w) => /^capability-renamed: \S*souls\/keeper\/soul\.yaml names oats\.core, which is now aweb\.core; rename it there$/.test(w)), JSON.stringify(spawned.result.warnings));
+  assert.deepEqual(coreReceipts(spawned.result.home), ["aweb.core spawn"]);
+});
+
+test("a core setting written under oats.core, in oats-local.yaml or --provider, reaches aweb.core, its provenance naming the key as written", async (t) => {
+  const fx = deployment(t, { dev: {} }, { local: { settings: { "oats.core": { mode: "host" } } } }).use({ "aweb.core": PKG() });
+  let r = await resolutionOf(fx, "dev");
+  assert.deepEqual([r.payloads["aweb.core"].mode, r.payloadOrigins["aweb.core"]["/mode"].at], ["host", "oats-local.yaml#/settings/oats.core"]);
+  assert.deepEqual(warningsOf(r, "capability-renamed"), [renamed("oats-local.yaml")]);
+  r = (await fx.prepare("dev", { providers: { "oats.core": { mode: "spawn" } } })).prepared.resolution;
+  assert.deepEqual([r.payloads["aweb.core"].mode, r.payloadOrigins["aweb.core"]["/mode"].at], ["spawn", "--provider oats.core"]);
+  assert.deepEqual(warningsOf(r, "capability-renamed"), [renamed("oats-local.yaml"), renamed("--provider oats.core")]);
 });
 
 test("a same-level conflict survives a copy and a JSON round trip of the resolution, which still refuses it; its fingerprints are unchanged", async (t) => {

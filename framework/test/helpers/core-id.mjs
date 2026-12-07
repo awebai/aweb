@@ -18,8 +18,8 @@ export const FRAMEWORK = "oats.framework";
 /** Where each id's capability lives in a package, as in the real framework package. */
 export const CORE_DIRS = Object.freeze({ "aweb.core": "aweb-core", "oats.core": "oats-core" });
 
-/** A fixture core's spawn and upgrade hook. Each run appends `<capability> <event>` to <home>/core-receipts,
- *  but an upgrade's plan, which writes nothing and adopts any move, as the real core's does. */
+/** A fixture core's spawn, launch and upgrade hook. Each run appends `<capability> <event>` to
+ *  <home>/core-receipts, but an upgrade's plan, which writes nothing and adopts any move, as the real core's does. */
 const RECEIPT = `import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 if (process.env.OATS_EVENT === "upgrade" && process.env.OATS_UPGRADE_PHASE === "plan") { console.log(JSON.stringify({ adopt: true })); process.exit(0); }
@@ -35,7 +35,7 @@ export function fixtureCore(id, { version = "3.1.0", briefing = true } = {}) {
   const { manifest, files } = briefingCore({ id })[id];
   const { workBriefing, ...rest } = manifest;
   return {
-    manifest: { ...rest, version, description: `Fixture core ${id}`, ...(briefing ? { workBriefing } : {}), hooks: { spawn: "receipt.mjs", upgrade: "receipt.mjs" } },
+    manifest: { ...rest, version, description: `Fixture core ${id}`, ...(briefing ? { workBriefing } : {}), hooks: { spawn: "receipt.mjs", launch: "receipt.mjs", upgrade: "receipt.mjs" } },
     files: { ...(briefing ? files : {}), "receipt.mjs": RECEIPT },
   };
 }
