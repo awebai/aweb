@@ -162,6 +162,10 @@ type hostedAnswer struct {
 	body   map[string]any
 }
 
+// lostAnswer is a request the service received whose answer never reaches
+// the person: the connection closes after the request was read.
+const lostAnswer = 0
+
 func (s *hostedService) answer(status int, body map[string]any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -197,6 +201,12 @@ func hostedWorld(t *testing.T, ctx context.Context) (personTeamWorld, *hostedSer
 		}
 		next := service.answers[0]
 		service.answers = service.answers[1:]
+		if next.status == lostAnswer {
+			if conn, _, err := rw.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
 		rw.Header().Set("Cache-Control", "no-store")
 		rw.Header().Set("Content-Type", "application/json")
 		rw.WriteHeader(next.status)
@@ -284,7 +294,22 @@ func TestHostedTeamCreatePendingIsRetainedAndFollowedUp(t *testing.T) {
 	if cert, err := awid.DecodeTeamCertificateHeader(sent.Get(awid.HeaderTeamCertificate)); err != nil || cert.Team != w.op.teamID {
 		t.Fatalf("not the person's certificate in the acting team: %+v, %v", cert, err)
 	}
-	retained := treeOf(t, w.recordDir(t))
+	kept := hostedTeamCreateRecord(w.recordDir(t), w.op.domain, "builders")
+	// keptOriginal is the kept request and its instruction, and how many sends
+	// were started for it.
+	keptOriginal := func() (hostedTeamCreateAttempt, int) {
+		attempt, err := readHostedTeamCreate(kept)
+		if err != nil || attempt == nil {
+			t.Fatalf("no kept original: %+v, %v", attempt, err)
+		}
+		sends := attempt.Sends
+		attempt.Sends = 0
+		return *attempt, sends
+	}
+	retained, sends := keptOriginal()
+	if retained.InstructionID != "instruction-1" || sends != 1 {
+		t.Fatalf("kept %+v after %d sends", retained, sends)
+	}
 
 	t.Run("the identical request follows the original up", func(t *testing.T) {
 		service.answer(http.StatusAccepted, pending)
@@ -294,6 +319,9 @@ func TestHostedTeamCreatePendingIsRetainedAndFollowedUp(t *testing.T) {
 		}
 		if !bytes.Equal(service.bodies[1], service.bodies[0]) {
 			t.Fatalf("the follow-up sent %s, not the original %s", service.bodies[1], service.bodies[0])
+		}
+		if original, sends := keptOriginal(); original != retained || sends != 2 {
+			t.Fatalf("kept %+v after %d sends", original, sends)
 		}
 	})
 	t.Run("a changed request is refused before it is sent", func(t *testing.T) {
@@ -313,8 +341,8 @@ func TestHostedTeamCreatePendingIsRetainedAndFollowedUp(t *testing.T) {
 			if _, err := w.hostedCreate(ctx, w.builders(service), &prompts); confirmationClass(err) != "team_create_contradicted" {
 				t.Fatalf("got %v", err)
 			}
-			if !reflect.DeepEqual(treeOf(t, w.recordDir(t)), retained) {
-				t.Fatal("the original attempt was changed")
+			if original, _ := keptOriginal(); original != retained {
+				t.Fatalf("the original attempt was changed: %+v", original)
 			}
 		})
 	}
@@ -420,6 +448,133 @@ func TestHostedTeamCreateServiceRefusals(t *testing.T) {
 			}
 			if _, err := os.Stat(kept); err != nil {
 				t.Fatalf("the request was not kept: %v", err)
+			}
+		})
+	}
+}
+
+// An original whose earlier send has an unknown outcome is kept through a
+// later refusal that recorded nothing: that refusal proves nothing about the
+// earlier send, so a changed request is still refused before it is sent. A
+// refusal answering the original's only send releases it, as above.
+func TestHostedTeamCreateAnUncertainOriginalOutlivesALaterRefusal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, service := hostedWorld(t, ctx)
+	kept := hostedTeamCreateRecord(w.recordDir(t), w.op.domain, "builders")
+	for name, uncertain := range map[string]hostedAnswer{
+		"a status outside the table": {http.StatusBadGateway, map[string]any{"detail": "proxy"}},
+		"a lost answer":              {lostAnswer, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			prompts := 0
+			service.answer(uncertain.status, uncertain.body)
+			if _, err := w.hostedCreate(ctx, w.builders(service), &prompts); confirmationClass(err) != "team_create_unknown" {
+				t.Fatalf("first send: %v", err)
+			}
+			service.answer(http.StatusForbidden, map[string]any{"code": "not_a_current_holder"})
+			if _, err := w.hostedCreate(ctx, w.builders(service), &prompts); confirmationClass(err) != "not_a_current_holder" {
+				t.Fatalf("later refusal: %v", err)
+			}
+			if attempt, err := readHostedTeamCreate(kept); err != nil || attempt == nil {
+				t.Fatalf("the uncertain original was released: %+v, %v", attempt, err)
+			}
+			changed := w.builders(service)
+			changed.DisplayName = "The Builders"
+			sent := service.sent()
+			if _, err := w.hostedCreate(ctx, changed, &prompts); confirmationClass(err) != "team_create_changed" || service.sent() != sent {
+				t.Fatalf("a changed request replaced the uncertain original: %v (sent %d more)", err, service.sent()-sent)
+			}
+			if err := kept.Remove(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// actingResolver answers as the stack does, and runs act once, at its first
+// lookup after the service has received the request numbered after: inside the
+// registry confirmation, before the confirmed create is released.
+type actingResolver struct {
+	awid.TXTResolver
+	service *hostedService
+	after   int
+	act     func()
+	once    sync.Once
+}
+
+func (r *actingResolver) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	if r.service.sent() > r.after {
+		r.once.Do(r.act)
+	}
+	return r.TXTResolver.LookupTXT(ctx, name)
+}
+
+// A confirmed create releases only its own original: the same request with
+// the instruction it was answered under. A record that another completion
+// released and a later run kept again, changed or identical, stays.
+func TestHostedTeamCreateReleasesOnlyItsOwnOriginal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, service := hostedWorld(t, ctx)
+	resolver := w.op.stack.TXTResolver()
+	teamID := awid.BuildTeamID(w.op.domain, "builders")
+	created, err := w.op.teamCreate(t, ctx, "builders", resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.op.run(t, w.op.home, "id", "team", "set-server", "--team", "builders", "--namespace", w.op.domain, "--url", service.base).answer(t, serverKeys...)
+	kept := hostedTeamCreateRecord(w.recordDir(t), w.op.domain, "builders")
+	original := func() hostedTeamCreateAttempt {
+		attempt, err := readHostedTeamCreate(kept)
+		if err != nil || attempt == nil {
+			t.Fatalf("no kept original: %+v, %v", attempt, err)
+		}
+		return *attempt
+	}
+	for name, later := range map[string]func(hostedTeamCreateAttempt) *hostedTeamCreateAttempt{
+		"nothing, another completion having released it": func(hostedTeamCreateAttempt) *hostedTeamCreateAttempt { return nil },
+		"a changed request": func(a hostedTeamCreateAttempt) *hostedTeamCreateAttempt {
+			a.Request = `{"display_name":"The Builders","name":"builders","visibility":"private"}`
+			a.InstructionID, a.Sends = "", 1
+			return &a
+		},
+		"a changed request the service answered under the same instruction": func(a hostedTeamCreateAttempt) *hostedTeamCreateAttempt {
+			a.Request = `{"display_name":"The Builders","name":"builders","visibility":"private"}`
+			a.Sends = 1
+			return &a
+		},
+		"the identical request, not yet answered": func(a hostedTeamCreateAttempt) *hostedTeamCreateAttempt {
+			a.InstructionID, a.Sends = "", 1
+			return &a
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var want *hostedTeamCreateAttempt
+			sentBefore := service.sent()
+			acting := &actingResolver{TXTResolver: resolver, service: service, after: sentBefore, act: func() {
+				want = later(original())
+				if err := kept.Remove(); err != nil {
+					t.Error(err)
+				}
+				if want != nil {
+					if err := writeHostedTeamCreate(kept, *want); err != nil {
+						t.Error(err)
+					}
+				}
+			}}
+			service.answer(http.StatusOK, map[string]any{"status": "registered", "instruction_id": "instruction-1", "team_id": teamID, "team_did_key": created.TeamDIDKey, "server_url": service.base})
+			prompts := 0
+			out, err := executeHostedTeamCreate(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.builders(service), acting)
+			if err != nil || out.Status != "registered" {
+				t.Fatalf("confirmed create: %+v, %v", out, err)
+			}
+			got, err := readHostedTeamCreate(kept)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("kept %+v (%v), want %+v", got, err, want)
+			}
+			if err := kept.Remove(); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
 			}
 		})
 	}
