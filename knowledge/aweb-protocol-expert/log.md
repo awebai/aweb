@@ -1,5 +1,10 @@
 # Knowledge log
 
+## 2026-12-07
+* **Harvest**: OKF proposal from seat aweb-protocol-expert-bundle-entry with three backing notes; kernel claims checked on aweb one-organisation at 4ec836e5e and the parse5 product reproduced at 1,101 start tags. Message identifiers and the probe's local paths are omitted.
+* **Update**: [tmux isolation for agent runtimes](/aweb-protocol-expert/lessons/tmux-isolation-for-agent-runtimes.md) gains "Disposable OATS launches": the kernel's `tmux -L oats` server resolves under `TMUX_TMPDIR`, so a launch harness sets it privately and checks the start answer's socket.
+* **Creation**: lessons [a start-tag count does not bound what an HTML parser builds](/aweb-protocol-expert/lessons/a-start-tag-count-does-not-bound-an-html-parse.md) and [instruction block sources are parsed by prefix](/aweb-protocol-expert/lessons/instruction-block-sources-are-parsed-by-prefix.md).
+
 ## 2026-11-06
 * **Fix**: review of the db-access proposal on npm gitHead, PubSub release and stream checkouts: hosted specifics in [stream bodies leave the request connection scope](/aweb-protocol-expert/lessons/stream-bodies-leave-the-request-connection-scope.md) and [an npm tarball publish records no gitHead](/aweb-protocol-expert/lessons/npm-tarball-publish-records-no-githead.md) are stated generically or dropped, as the OSS and Cloud boundary requires.
 * **Update**: [SSE cleanup is cancelled on client disconnect](/aweb-protocol-expert/lessons/sse-cleanup-is-cancelled-on-disconnect.md) and [a PubSub release survives any cancellation](/aweb-protocol-expert/decisions/pubsub-release-survives-any-cancellation.md) link each other: the AnyIO shield covers Starlette's disconnect, not native task cancellation.
