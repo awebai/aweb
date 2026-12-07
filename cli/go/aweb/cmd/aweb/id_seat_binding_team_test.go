@@ -85,8 +85,9 @@ func TestSeatBindingTeamFacts(t *testing.T) {
 }
 
 // The machine's identity and issuance are native, and it has no team
-// membership. These are real registry/policy/native CLI/preflight reads, not
-// the scripted HTTP evidence peer used by the signature/refusal controls.
+// membership. These are real registry/policy/native CLI/preflight reads for
+// both accepted profiles. Hosted branch selection is distinguished separately
+// by TestPublicTeamRoutingHostedProfile's route-specific controls.
 func TestPublicTeamRoutingNonmemberMachine(t *testing.T) {
 	testPublicTeamRoutingNonmemberMachine(t, false)
 }
@@ -109,14 +110,11 @@ func testPublicTeamRoutingNonmemberMachine(t *testing.T, hosted bool) {
 		t.Fatal(err)
 	}
 	w.binding.Team.ReaderHome = w.machine.Root
-	binding := func() map[string]any {
-		b := w.bindingJSON(t)
-		if hosted {
-			team := b["team"].(map[string]any)
-			team["admission"] = "hosted"
-			team["admission_home"] = nil
-		}
-		return b
+	binding := w.bindingJSON(t)
+	if hosted {
+		team := binding["team"].(map[string]any)
+		team["admission"] = "hosted"
+		team["admission_home"] = nil
 	}
 	registry, err := registrysel.Client(resolver, w.op.pin(t))
 	if err != nil {
@@ -140,8 +138,9 @@ func testPublicTeamRoutingNonmemberMachine(t *testing.T, hosted bool) {
 	if answer["team_id"] != w.op.teamID || answer["server_url"] != w.op.base || answer["registry_url"] != w.op.pin(t) {
 		t.Fatalf("routing answer: %v", answer)
 	}
-	resolved := writeSeatBindingJSON(t, map[string]any{"surface": seatBindingTestSurface(), "mode": "resolve", "expected": binding()})
+	resolved := writeSeatBindingJSON(t, map[string]any{"surface": seatBindingTestSurface(), "mode": "resolve", "expected": binding})
 	resolvedAnswer := w.preflight(t, resolved).answer(t, "surface", "mode", "binding", "machine", "team")
+	resolvedBinding := resolvedAnswer["binding"].(map[string]any)
 	requireTeamFacts := func(answer map[string]any) {
 		t.Helper()
 		facts := answer["team"].(map[string]any)
@@ -151,7 +150,7 @@ func testPublicTeamRoutingNonmemberMachine(t *testing.T, hosted bool) {
 	}
 	requireTeamFacts(resolvedAnswer)
 	if hosted {
-		resolvedTeam := resolvedAnswer["binding"].(map[string]any)["team"].(map[string]any)
+		resolvedTeam := resolvedBinding["team"].(map[string]any)
 		admissionHome, present := resolvedTeam["admission_home"]
 		if resolvedTeam["admission"] != "hosted" || !present || admissionHome != nil {
 			t.Fatalf("resolve lost hosted binding: %v", resolvedTeam)
@@ -160,7 +159,7 @@ func testPublicTeamRoutingNonmemberMachine(t *testing.T, hosted bool) {
 
 	membership := handbackRef(t, encodeMembershipHandback(w.handback))
 	checked := writeSeatBindingJSON(t, map[string]any{
-		"surface": seatBindingTestSurface(), "mode": "check", "stage": "before_create", "binding": binding(),
+		"surface": seatBindingTestSurface(), "mode": "check", "stage": "before_create", "binding": resolvedBinding,
 		"membership": map[string]any{"path": membership.Path, "sha256": membership.SHA256},
 	})
 	checkedAnswer := w.preflight(t, checked).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat_home", "membership")

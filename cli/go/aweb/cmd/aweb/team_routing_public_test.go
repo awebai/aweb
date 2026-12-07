@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -35,6 +36,7 @@ type publicRoutingPeer struct {
 	metadataCode, metadataMessage              string
 	actStatus                                  int
 	actReads                                   atomic.Int32
+	otherReads                                 atomic.Int32
 }
 
 func newPublicRoutingPeer(t *testing.T, change func(*publicRoutingPeer, ed25519.PrivateKey, ed25519.PrivateKey)) *publicRoutingPeer {
@@ -270,10 +272,12 @@ func TestPublicTeamRoutingTypedSelectorAndFriendlyCause(t *testing.T) {
 // Its HTTP answers are an explicit evidence peer, not hosted acceptance.
 func TestPublicTeamRoutingHostedProfile(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		change func(*publicRoutingPeer, ed25519.PrivateKey, ed25519.PrivateKey)
-		code   string
-		exit   int
+		name    string
+		change  func(*publicRoutingPeer, ed25519.PrivateKey, ed25519.PrivateKey)
+		prepare func(*testing.T, *publicRoutingPeer)
+		code    string
+		exit    int
+		message string
 	}{
 		{name: "current create"},
 		{name: "current rotation", change: func(p *publicRoutingPeer, c, k ed25519.PrivateKey) {
@@ -284,15 +288,66 @@ func TestPublicTeamRoutingHostedProfile(t *testing.T) {
 		}, code: codeSeatBindingMismatch, exit: 2},
 		{name: "unread key authority", change: func(p *publicRoutingPeer, _, _ ed25519.PrivateKey) { p.actStatus = 503 }, code: codeSeatBindingUnavailable, exit: 1},
 		{name: "missing server", change: func(p *publicRoutingPeer, _, _ ed25519.PrivateKey) { p.serverStatus = 404 }, code: codeSeatBindingMismatch, exit: 2},
+		{name: "namespace names another registry", prepare: func(t *testing.T, p *publicRoutingPeer) {
+			name := awid.AWIDTXTName(p.domain)
+			p.resolver[name][0] += " registry=https://elsewhere.example;"
+		}, code: codeSeatBindingUnavailable, exit: 1, message: "verify the hosted team's registry against its namespace"},
+		{name: "recorded pin cannot be read", prepare: func(t *testing.T, p *publicRoutingPeer) {
+			path, err := standinghome.ControllerMetaPath(p.home, p.domain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("["), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, code: codeSeatBindingUnavailable, exit: 1, message: "read the hosted team's recorded registry"},
+		{name: "recorded pin differs from binding", prepare: func(t *testing.T, p *publicRoutingPeer) {
+			other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				p.otherReads.Add(1)
+				http.Error(w, "the other registry must not be read", http.StatusForbidden)
+			}))
+			t.Cleanup(other.Close)
+			meta, err := standinghome.LoadControllerMeta(p.home, p.domain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta.RegistryURL = other.URL
+			if err := standinghome.SaveControllerMeta(p.home, p.domain, meta); err != nil {
+				t.Fatal(err)
+			}
+		}, code: codeSeatBindingMismatch, exit: 2, message: "the hosted team's recorded registry differs from the binding"},
+		{name: "bound registry without a recorded controller pin", prepare: func(t *testing.T, p *publicRoutingPeer) {
+			path, err := standinghome.ControllerMetaPath(p.home, p.domain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newPublicRoutingPeer(t, tc.change)
+			if tc.prepare != nil {
+				tc.prepare(t, p)
+			}
+			if _, err := standinghome.LoadControllerKey(p.home, p.domain); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the hosted reader must hold no controller key: %v", err)
+			}
 			bound := p.bound()
 			bound.Admission = "hosted"
 			bound.AdmissionHome = ""
 			facts, err := checkSeatBindingTeam(context.Background(), bound, p.resolver)
 			if tc.code != "" {
 				requireSeatBindingRefusal(t, err, tc.code, tc.exit)
+				if tc.message != "" {
+					if !strings.Contains(err.Error(), tc.message) {
+						t.Fatalf("wrong hosted refusal: %v", err)
+					}
+					if p.actReads.Load() != 0 || p.otherReads.Load() != 0 {
+						t.Fatalf("hosted refusal made authority reads: key-act%d other-registry%d", p.actReads.Load(), p.otherReads.Load())
+					}
+				}
 				return
 			}
 			if err != nil || !facts.Verified || facts.TeamDIDKey != p.act.TeamDIDKey {
