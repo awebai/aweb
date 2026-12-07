@@ -18,6 +18,10 @@ import (
 
 const hostedAcceptRecordLimit = 1024 * 1024
 
+// The new private writer emits every member, including empty result fields.
+// Check these exact names before encoding/json's folded struct-field matching.
+const hostedAcceptRecordMembers = "version binding_id attempt_key intent_sha256 team_id team_did_key registry_url api_base member_did_key alias creator_id subject_issuer_domain invitation_file invite_id admission_id certificate_id certificate certificate_sha256 state request request_sha256 token_sha256 preparation_request_sha256 preparation_response_sha256"
+
 // A hosted record is H's original request and observed result, never a team
 // signing authority. Controller records in admissions/*.json keep their owner.
 // All secret-bearing storage is reached through an explicit closure accessor;
@@ -33,6 +37,7 @@ type hostedAcceptMeta struct {
 	AttemptKey        string `json:"attempt_key"`
 	IntentSHA256      string `json:"intent_sha256"`
 	TeamID            string `json:"team_id"`
+	TeamDIDKey        string `json:"team_did_key"`
 	RegistryURL       string `json:"registry_url"`
 	APIBase           string `json:"api_base"`
 	MemberDIDKey      string `json:"member_did_key"`
@@ -91,6 +96,10 @@ func (r *hostedAcceptRecord) check(bindingID string) error {
 	if m.TeamID == "" || m.RegistryURL == "" || m.APIBase == "" || m.MemberDIDKey == "" || m.Alias == "" || m.CreatorID == "" || m.SubjectDomain == "" || !filepath.IsAbs(m.InvitationFile) || m.InviteID == "" {
 		return errors.New("original selection")
 	}
+	teamPublicKey, err := awid.ExtractPublicKey(m.TeamDIDKey)
+	if err != nil || awid.ComputeDIDKey(teamPublicKey) != m.TeamDIDKey {
+		return errors.New("original independent team authority")
+	}
 	if !seatBindingUUIDPattern.MatchString(m.InviteID) || (m.AdmissionID != "" && !seatBindingUUIDPattern.MatchString(m.AdmissionID)) || (m.CertificateID != "" && !seatBindingUUIDPattern.MatchString(m.CertificateID)) || (m.CertificateID != "" && m.AdmissionID == "") {
 		return errors.New("original result coordinates")
 	}
@@ -146,7 +155,7 @@ func (r *hostedAcceptRecord) check(bindingID string) error {
 	if m.Certificate != "" {
 		record := admissionRecord{TeamID: m.TeamID, RegistryURL: m.RegistryURL, MemberDIDKey: m.MemberDIDKey, Alias: m.Alias, CertificateID: m.CertificateID, Certificate: m.Certificate, CertificateSHA256: m.CertificateSHA256}
 		cert, err := record.certificate()
-		if err != nil || cert.Team != m.TeamID || cert.MemberDIDKey != m.MemberDIDKey || cert.CertificateID != m.CertificateID || cert.Alias != m.Alias || cert.IdentityScope != awid.IdentityModeLocal || cert.MemberDIDAW != "" || cert.MemberAddress != "" {
+		if err != nil || cert.Team != m.TeamID || cert.TeamDIDKey != m.TeamDIDKey || cert.MemberDIDKey != m.MemberDIDKey || cert.CertificateID != m.CertificateID || cert.Alias != m.Alias || cert.IdentityScope != awid.IdentityModeLocal || cert.MemberDIDAW != "" || cert.MemberAddress != "" {
 			return errors.New("original certificate")
 		}
 	}
@@ -231,8 +240,12 @@ func readHostedAcceptRecordFile(root, bindingID string) (*hostedAcceptRecord, er
 	if err != nil {
 		return nil, seatBindingUnavailable("the hosted admission record cannot be read; keep its original attempt")
 	}
-	if _, err := parseSeatBindingObject(raw, "the hosted admission record"); err != nil {
+	object, err := parseSeatBindingObject(raw, "the hosted admission record")
+	if err != nil {
 		return nil, seatBindingMismatch("the hosted admission record is malformed; it is kept unchanged")
+	}
+	if err := closedMembers(object, "the hosted admission record", strings.Fields(hostedAcceptRecordMembers)...); err != nil {
+		return nil, seatBindingMismatch("the hosted admission record has noncanonical members; keep its original bytes and check the retained attempt")
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()

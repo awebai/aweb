@@ -39,7 +39,7 @@ func hostedAcceptRecordFixture(t *testing.T) *hostedAcceptRecord {
 	if err != nil {
 		t.Fatal(err)
 	}
-	meta := hostedAcceptMeta{Version: 1, BindingID: "0b6f0f5e-6a0e-4c4b-9a52-2c3a4f1b7d10", AttemptKey: admitAttempt, IntentSHA256: strings.Repeat("b", 64), TeamID: "cohort:new.example", RegistryURL: "https://registry.new.example", APIBase: "https://child.example/api", MemberDIDKey: chain.Leaf().ID(), Alias: "seat-agent", CreatorID: chain.Leaf().Parent().ID(), SubjectDomain: chain.Leaf().Domain(), InvitationFile: "/private/invitation", InviteID: "10000000-0000-4000-8000-000000000001", State: "prepared"}
+	meta := hostedAcceptMeta{Version: 1, BindingID: "0b6f0f5e-6a0e-4c4b-9a52-2c3a4f1b7d10", AttemptKey: admitAttempt, IntentSHA256: strings.Repeat("b", 64), TeamID: "cohort:new.example", TeamDIDKey: didOf(hostedAcceptFixtureTeamKey()), RegistryURL: "https://registry.new.example", APIBase: "https://child.example/api", MemberDIDKey: chain.Leaf().ID(), Alias: "seat-agent", CreatorID: chain.Leaf().Parent().ID(), SubjectDomain: chain.Leaf().Domain(), InvitationFile: "/private/invitation", InviteID: "10000000-0000-4000-8000-000000000001", State: "prepared"}
 	body, err := json.Marshal(map[string]any{"token": hostedAcceptToken(t), "subject_id": meta.MemberDIDKey, "subject_did_key": meta.MemberDIDKey, "subject_id_chain": bundle, "identity_scope": "local", "alias": meta.Alias})
 	if err != nil {
 		t.Fatal(err)
@@ -122,14 +122,16 @@ func TestHostedAcceptPrivateRecordRoundTrip(t *testing.T) {
 
 func TestHostedAcceptRecordRejectsMalformedCoordinates(t *testing.T) {
 	for name, mutate := range map[string]func(*hostedAcceptRecord){
-		"invite id":                func(r *hostedAcceptRecord) { r.meta.InviteID = "not-an-id" },
-		"admission id":             func(r *hostedAcceptRecord) { r.meta.AdmissionID = "not-an-id" },
-		"certificate without slot": func(r *hostedAcceptRecord) { r.meta.CertificateID = "20000000-0000-4000-8000-000000000002" },
-		"registry":                 func(r *hostedAcceptRecord) { r.meta.RegistryURL = "https://registry.new.example/path" },
-		"noncanonical service":     func(r *hostedAcceptRecord) { r.meta.APIBase += "/" },
-		"unclean file":             func(r *hostedAcceptRecord) { r.meta.InvitationFile = "/private/../invitation" },
-		"unbound hash":             func(r *hostedAcceptRecord) { r.meta.CertificateSHA256 = strings.Repeat("a", 64) },
-		"refused without slot":     func(r *hostedAcceptRecord) { r.meta.State = "refused" },
+		"missing independent team key": func(r *hostedAcceptRecord) { r.meta.TeamDIDKey = "" },
+		"invalid independent team key": func(r *hostedAcceptRecord) { r.meta.TeamDIDKey = "not-a-key" },
+		"invite id":                    func(r *hostedAcceptRecord) { r.meta.InviteID = "not-an-id" },
+		"admission id":                 func(r *hostedAcceptRecord) { r.meta.AdmissionID = "not-an-id" },
+		"certificate without slot":     func(r *hostedAcceptRecord) { r.meta.CertificateID = "20000000-0000-4000-8000-000000000002" },
+		"registry":                     func(r *hostedAcceptRecord) { r.meta.RegistryURL = "https://registry.new.example/path" },
+		"noncanonical service":         func(r *hostedAcceptRecord) { r.meta.APIBase += "/" },
+		"unclean file":                 func(r *hostedAcceptRecord) { r.meta.InvitationFile = "/private/../invitation" },
+		"unbound hash":                 func(r *hostedAcceptRecord) { r.meta.CertificateSHA256 = strings.Repeat("a", 64) },
+		"refused without slot":         func(r *hostedAcceptRecord) { r.meta.State = "refused" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := hostedAcceptRecordFixture(t)
@@ -255,11 +257,17 @@ func TestHostedAcceptSlotCoordinatesNeverChange(t *testing.T) {
 	if _, err := retainHostedAcceptIDs(home, other, issued, kept, ids); err == nil {
 		t.Fatal("another attempt adopted the original")
 	}
+	if _, err := changeHostedAcceptRecord(home, e, issued, kept, func(m *hostedAcceptMeta) error {
+		m.TeamDIDKey = didOf(newKey(t))
+		return nil
+	}); err == nil {
+		t.Fatal("a later observation replaced the original independently selected team authority")
+	}
 }
 
 func TestHostedAcceptActivationRequiresTheOriginalHReceipt(t *testing.T) {
 	home, e, _, r := hostedAcceptLocalOwner(t)
-	cert, err := awid.SignTeamCertificate(newKey(t), awid.TeamCertificateFields{Team: r.meta.TeamID, MemberDIDKey: r.meta.MemberDIDKey, Alias: r.meta.Alias, IdentityScope: awid.IdentityModeLocal})
+	cert, err := awid.SignTeamCertificate(hostedAcceptFixtureTeamKey(), awid.TeamCertificateFields{Team: r.meta.TeamID, MemberDIDKey: r.meta.MemberDIDKey, Alias: r.meta.Alias, IdentityScope: awid.IdentityModeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,4 +331,101 @@ func mustHostedAcceptPath(t *testing.T, root, id string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// PUBLIC SYNTHETIC team authority for storage/receipt component controls only.
+func hostedAcceptFixtureTeamKey() ed25519.PrivateKey {
+	return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{42}, 32))
+}
+
+func TestHostedAcceptRecordBindsTheIndependentlySelectedTeamKey(t *testing.T) {
+	for _, different := range []bool{false, true} {
+		name := "original key"
+		if different {
+			name = "different key"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := hostedAcceptRecordFixture(t)
+			root := t.TempDir()
+			if err := writeHostedAcceptRecord(root, r); err != nil {
+				t.Fatal(err)
+			}
+			path := mustHostedAcceptPath(t, root, r.meta.BindingID)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := hostedAcceptFixtureTeamKey()
+			if different {
+				key = newKey(t)
+			}
+			certificate, err := awid.SignTeamCertificate(key, awid.TeamCertificateFields{Team: r.meta.TeamID, MemberDIDKey: r.meta.MemberDIDKey, Alias: r.meta.Alias, IdentityScope: awid.IdentityModeLocal})
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := awid.EncodeTeamCertificateFile(certificate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := newHostedAcceptRecord(r.meta, r.private())
+			next.meta.AdmissionID = "20000000-0000-4000-8000-000000000002"
+			next.meta.CertificateID = certificate.CertificateID
+			next.meta.Certificate = base64.RawURLEncoding.EncodeToString(encoded)
+			next.meta.CertificateSHA256 = hostedAcceptDigest(encoded)
+			err = writeHostedAcceptRecord(root, next)
+			if different {
+				if err == nil {
+					t.Fatal("a returned certificate supplied its own different team authority")
+				}
+				after, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(before, after) {
+					t.Fatal("different team authority replaced the original request")
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestHostedAcceptRecordRefusesAmbiguousRootMembers(t *testing.T) {
+	for _, kind := range []string{"canonical", "folded attempt", "duplicate attempt", "unknown member", "missing empty field"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			r := hostedAcceptRecordFixture(t)
+			if err := writeHostedAcceptRecord(root, r); err != nil {
+				t.Fatal(err)
+			}
+			path := mustHostedAcceptPath(t, root, r.meta.BindingID)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "folded attempt":
+				raw = append(bytes.TrimSpace(raw)[:len(bytes.TrimSpace(raw))-1], []byte(",\"ATTEMPT_KEY\":\"50000000-0000-4000-8000-000000000005\"}\n")...)
+			case "duplicate attempt":
+				raw = append(bytes.TrimSpace(raw)[:len(bytes.TrimSpace(raw))-1], []byte(",\"attempt_key\":\"50000000-0000-4000-8000-000000000005\"}\n")...)
+			case "unknown member":
+				raw = append(bytes.TrimSpace(raw)[:len(bytes.TrimSpace(raw))-1], []byte(",\"another_attempt\":\"unused\"}\n")...)
+			case "missing empty field":
+				raw = bytes.Replace(raw, []byte(`"certificate":"",`), nil, 1)
+			}
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			kept, err := readHostedAcceptRecord(root, r.meta.BindingID)
+			if kind == "canonical" {
+				if err != nil || kept == nil || kept.meta.AttemptKey != r.meta.AttemptKey {
+					t.Fatalf("canonical original: %v", err)
+				}
+			} else if err == nil {
+				t.Fatal("ambiguous or incomplete root changed the original record's interpretation")
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(raw, after) {
+				t.Fatal("rejected original bytes changed")
+			}
+		})
+	}
 }
