@@ -770,6 +770,9 @@ export function routeCommand(serverId, cmd, oatsArgs, io = {}) {
     // Feature instance-background: an older host would refuse the flag as unknown, or place the instance
     // in the main list; either is said here, before anything is sent.
     if (oatsArgs.includes("--background") || oatsArgs.includes("--no-background")) requireRemoteFeature(remote, target, "instance-background");
+    // Feature spawn-team: an older host would refuse --team as unknown, or start the instance in the soul's
+    // default team; refused here, before anything is sent; never dropped.
+    if (oatsArgs.includes("--team")) requireRemoteFeature(remote, target, "spawn-team");
     // Feature launch-choices: refused here for a host without it, before anything is sent; never dropped.
     if (oatsArgs.includes("--launch-choice")) requireRemoteFeature(remote, target, LAUNCH_CHOICES_FEATURE);
     // Feature instance-related-work: the flag as this host takes it (relatedWorkSpawnArgs), or refused here,

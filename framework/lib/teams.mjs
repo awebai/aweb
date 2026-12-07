@@ -189,8 +189,9 @@ export function chosenTeam(model, t, label) {
 
 /** A home's teams here, as a live read gives them: soulTeams' answer for its soul key, narrowed to the
  *  team its start chose (instance.json teamChoice), when it chose one. A choice no longer offered here
- *  answers no teams and no default, never the soul's default instead. → { teams: [TeamRow], defaultTeam }
- *  (report rows); throws soulTeams' refusals. */
+ *  answers no teams and no default, never the soul's default instead, and names the lost choice
+ *  (`teamChoiceLost: { label, code }`, the refusal's code). → { teams: [TeamRow], defaultTeam,
+ *  teamChoiceLost? } (report rows); throws soulTeams' refusals. */
 export function homeTeams(model, key, meta) {
   const t = soulTeams(model, key);
   if (typeof meta?.teamChoice !== "string") return { teams: reportRows(t.teams), defaultTeam: t.defaultTeam };
@@ -199,7 +200,7 @@ export function homeTeams(model, key, meta) {
     return { teams: reportRows(c.teams), defaultTeam: c.defaultTeam };
   } catch (e) {
     if (e?.code !== "E_TEAM_NOT_ELIGIBLE" && e?.code !== "E_TEAM_UNKNOWN") throw e;
-    return { teams: [], defaultTeam: null };
+    return { teams: [], defaultTeam: null, teamChoiceLost: { label: meta.teamChoice, code: e.code } };
   }
 }
 

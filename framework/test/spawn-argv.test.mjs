@@ -13,7 +13,7 @@ const fail = (r) => { const j = r.json(); assert.equal(j.ok, false, r.stdout + r
 
 test("a bare key=value, an unknown flag and an extra positional are each refused with a message naming the argument", (t) => {
   const fx = v2Deployment(); t.after(fx.cleanup);
-  assert.deepEqual(fail(fx.cli(["spawn", "dev", "join=oats", "--json"])), { code: "E_BAD_ARGS", message: `oats spawn: unexpected argument "join=oats" after the soul "dev": a capability setting is given as --provider <capability> key=value (here: --provider <capability> join=oats)` });
+  assert.deepEqual(fail(fx.cli(["spawn", "dev", "join=oats", "--json"])), { code: "E_BAD_ARGS", message: `oats spawn: unexpected argument "join=oats" after the soul "dev": a capability setting is given as --provider <capability> key=value (here: --provider <capability> join=oats), and a task of that one word as --task "join=oats"` });
   assert.deepEqual(fail(fx.cli(["spawn", "dev", "--frobnicate", "--json"])), { code: "E_BAD_ARGS", message: "oats spawn: unknown flag --frobnicate" });
   assert.deepEqual(fail(fx.cli(["spawn", "dev", "a task", "other", "--json"])), { code: "E_BAD_ARGS", message: `oats spawn: unexpected argument "other" after the task "a task": spawn takes one soul and one task` });
   // The inline form is the spaced one: an unknown --x=v is the unknown flag --x.

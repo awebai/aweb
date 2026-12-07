@@ -9,10 +9,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
+import { fixtureBase } from "./helpers/host-fixture.mjs";
+import { KERNEL_FEATURES } from "../lib/kernel-features.mjs";
+import { REMOTE_SNAPSHOT_DIR, routeCommand } from "../lib/servers.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 
 const envProbe = "const u=(k)=>process.env[k]===undefined?null:process.env[k];console.log(JSON.stringify({schemaVersion:1,ok:true,result:{def:u('OATS_DEFAULT_TEAM'),id:u('OATS_DEFAULT_TEAM_ID'),from:u('OATS_DEFAULT_TEAM_FROM'),source:u('OATS_TEAMS_SOURCE'),old:[u('OATS_TEAM_LABEL'),u('OATS_TEAM_LABELS'),u('OATS_TEAM_ID')],teams:u('OATS_TEAMS')===null?null:JSON.parse(process.env.OATS_TEAMS)}}))\n";
@@ -427,6 +430,33 @@ test("spawn --team <offered label>: that team only, from \"spawn\", in the previ
   writeFileSync(join(fx.dep, "oats-local.yaml"), BASE_LOCAL(fx));
   const gone = ok(fx.cli(["chat", "teams", "--json"], { cwd: home, env: { OATS_INSTANCE_HOME: home } }), "chat teams once mine is gone");
   assert.deepEqual([gone.def, gone.source, gone.teams], [null, "live", []], "no default and no teams, live: never the workspace's default instead");
+  // ...and the reports say why: the lost choice, by label and code, and what to do.
+  const doc = ok(fx.cli(["inspect", "--home", home, "--json"]), "inspect --home once mine is gone");
+  assert.deepEqual([doc.teams, doc.defaultTeam, doc.teamsSource, doc.teamChoiceLost], [[], null, "live", { label: "mine", code: "E_TEAM_UNKNOWN" }]);
+  const items = ok(fx.cli(["readiness", "--home", home, "--json"]), "readiness --home once mine is gone").checks.configured.items.filter((i) => i.producer === "team model");
+  const lost = items.find((i) => i.code === "team-choice-lost");
+  assert.deepEqual([lost?.subject, lost?.status, lost?.required, lost?.label, lost?.refusal, lost?.remedy], ["team mine", "fail", true, "mine", "E_TEAM_UNKNOWN", "respawn"], JSON.stringify(items));
+  assert.match(lost.reason, /mine/);
+  assert.match(lost.reason, /start a new instance in a team this soul is offered/);
+  assert.equal(items.some((i) => i.code === "default-team-changed"), false, "the lost choice is the one item, not a changed default too");
+});
+
+// The chosen team is part of what a confirmed spawn binds (as `background` is, and only when one was given):
+// an apply of a previewed --team without it, or with another, is stale; a key replayed with another is a conflict.
+test("spawn --team is bound by the confirmed decision and by the idempotency key", (t) => {
+  const fx = fixture({ local: { teams: { mine: { team: "mine:me.aweb.ai" } } }, workspace: { defaultTeam: "oats" } }); t.after(fx.cleanup);
+  const spawn = (...extra) => fx.cli(["spawn", "dev", "--name", "dev-bound", ...extra, "--json"]);
+  const plain = ok(spawn("--preview"), "preview without --team");
+  assert.equal(Object.hasOwn(plain.decision.effective, "team"), false, "a decision without a choice binds none");
+  const chosen = ok(spawn("--team", "mine", "--preview"), "preview --team mine");
+  assert.equal(chosen.decision.effective.team, "mine");
+  assert.notEqual(chosen.decision.revision, plain.decision.revision);
+  const rev = chosen.decision.revision;
+  for (const team of [[], ["--team", "oats"]]) refused(spawn(...team, "--expect-decision", rev, "--no-launch"), "E_DECISION_STALE", `apply of --team mine with ${team.join(" ") || "no --team"}`);
+  assert.equal(existsSync(join(fx.root, "dev", "instances", "dev-bound")), false, "nothing written");
+  ok(spawn("--team", "mine", "--expect-decision", rev, "--idempotency-key", "k-bound", "--no-launch"), "the confirmed apply");
+  for (const team of [[], ["--team", "oats"]]) refused(spawn(...team, "--expect-decision", rev, "--idempotency-key", "k-bound", "--no-launch"), "E_IDEMPOTENCY_CONFLICT", `replay with ${team.join(" ") || "no --team"}`);
+  assert.equal(ok(spawn("--team", "mine", "--expect-decision", rev, "--idempotency-key", "k-bound", "--no-launch"), "the same replay").replayed, true);
 });
 
 test("spawn --team refuses a team the soul is not offered here and an undeclared one, before anything is written", (t) => {
@@ -451,4 +481,46 @@ test("spawn <soul> \"<task>\": the positional task is --task's; with --task or -
   }
   refused(fx.cli(["spawn", "dev", "a", "b", "--no-launch", "--json"]), "E_BAD_ARGS", "two positional arguments after the soul");
   assert.equal(existsSync(join(fx.root, "dev", "instances", "dev-both")), false, "no home");
+});
+
+// A routed spawn with --team needs a host that reads it: an older one would refuse the flag as unknown, or
+// start the instance in the soul's default team. Either is said here, before anything is sent; never dropped.
+test("routed spawn --team needs a host that advertises spawn-team: refused before the spawn is sent, else the flag travels", () => {
+  assert.ok(KERNEL_FEATURES.includes("spawn-team"), "this kernel advertises it");
+  const base = fixtureBase("oats-rteam-");
+  const prevHomeDir = process.env.OATS_HOME_DIR; process.env.OATS_HOME_DIR = join(base, "oats-home"); mkdirSync(process.env.OATS_HOME_DIR);
+  try {
+    const server = { id: "build", sshHost: "h", workspace: "/w", oatsPath: "oats" };
+    const warnings = [];
+    const warn = (m) => warnings.push(m);
+    const probe = (features) => ({ schemaVersion: 1, name: "@awebai/oats", version: "0.68.1", desktopApi: 1, harnesses: ["pi", "claude"], sessionBackends: ["tmux"], launchOptions: [], remote: ["spawn", "status"], features });
+    const status = { schemaVersion: 1, ok: true, result: { root: "/w/agents", agents: [{ name: "dev", harness: "claude", instances: [] }] } };
+    const remote = (features) => {
+      const sent = [];
+      const exec = (bin, argv) => {
+        const word = String(argv.at(-1));
+        sent.push(word);
+        if (word.includes("version --json")) return JSON.stringify(probe(features));
+        if (word.includes(" status ")) return JSON.stringify(status);
+        if (word.includes(" spawn ")) return JSON.stringify({ schemaVersion: 1, ok: true, result: { instance: "dev-1", agent: "dev", home: "/w/agents/dev/instances/dev-1", launched: false } });
+        throw new Error(`unexpected remote call: ${word}`);
+      };
+      return { exec, spawned: () => sent.filter((w) => w.includes(" spawn ")) };
+    };
+    const old = remote(["spawn-preview-2", "spawn-name"]);
+    assert.throws(() => routeCommand("build", "spawn", ["dev", "--purpose", "x", "--team", "mine"], { server, execFileSync: old.exec, warn }),
+      (e) => e.code === "E_REMOTE_INCOMPATIBLE" && e.message === "remote oats 0.68.1 at h does not advertise spawn-team; upgrade it there; nothing was sent");
+    assert.deepEqual(old.spawned(), [], "nothing sent");
+    const current = remote(["spawn-team"]);
+    routeCommand("build", "spawn", ["dev", "--purpose", "x", "--team", "mine"], { server, execFileSync: current.exec, warn });
+    assert.match(current.spawned()[0], / spawn dev --purpose x --team mine --dir \/w --json$/);
+    rmSync(REMOTE_SNAPSHOT_DIR(), { recursive: true, force: true });
+    const plain = remote([]);
+    routeCommand("build", "spawn", ["dev", "--purpose", "y"], { server, execFileSync: plain.exec, warn });
+    assert.equal(plain.spawned().length, 1, "without --team an older host is asked nothing new");
+    for (const m of warnings) assert.match(m, /^ssh to build runs without connection reuse: /, "the only warning a route may give here");
+  } finally {
+    if (prevHomeDir === undefined) delete process.env.OATS_HOME_DIR; else process.env.OATS_HOME_DIR = prevHomeDir;
+    rmSync(base, { recursive: true, force: true });
+  }
 });

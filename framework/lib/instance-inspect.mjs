@@ -151,7 +151,7 @@ export async function homeTarget(home, meta, { remoteOptions, discover = true, l
   catch { launchCurrent = null; }
   return {
     kind: "instance", home: realHome, meta, deployment, agentsRoot, teams: live.teams, defaultTeam: live.defaultTeam ?? null, teamsSource: live.source, launch, launchCurrent, session: newSessionDefaults(deployment),
-    recordedDefaultTeam: recordedTeams(meta).defaultTeam, teamModel: model, teamKey,
+    recordedDefaultTeam: recordedTeams(meta).defaultTeam, teamModel: model, teamKey, teamChoiceLost: live.teamChoiceLost ?? null,
     subject: { kind: "instance", instance: meta.instance, home, soul: meta.agent },
     // The soul as its hooks and dispatched commands get it (OATS_AGENT, OATS_SOUL_ID): not reported.
     soulIdentity: { agent: meta.agent, id: stableSoulId({ home: realHome, soulDir, agentName: meta.agent }) },
@@ -547,6 +547,8 @@ export function inspectDocument(t, { kernel }) {
     // default it was spawned with.
     teams: t.teams ?? null, defaultTeam: t.defaultTeam ?? null, teamsSource: t.teamsSource ?? null,
     ...(t.home ? { recordedDefaultTeam: t.recordedDefaultTeam ?? null } : {}),
+    // The home's chosen team (spawn --team), when a live read finds it no longer offered: its label and the refusal's code.
+    ...(t.home && t.teamChoiceLost ? { teamChoiceLost: t.teamChoiceLost } : {}),
     // Feature launch-preference: a soul's launch here; a home's recorded launch and launchCurrent.
     launch: t.launch ?? null,
     ...(t.home ? { launchCurrent: t.launchCurrent ?? null } : {}),
@@ -578,7 +580,13 @@ function teamItems(t) {
   if (!t.teamModel) return [];
   const problems = teamProblems(t.teamModel, { key: t.teamKey, messaging: !!t.slots?.messaging, soulKeys: t.discovery ? discoveredTeamKeys(t.discovery) : null });
   const same = (a, b) => (a?.label ?? null) === (b?.label ?? null) && (a?.team ?? null) === (b?.team ?? null);
-  if (t.home && t.teamsSource === "live" && t.meta?.defaultTeam !== undefined && !same(t.recordedDefaultTeam, t.defaultTeam)) {
+  // A start's chosen team no longer offered here: the home has no team and so no messaging, and only a new
+  // instance in an offered team has one again (nothing falls back to another team).
+  const lost = t.home && t.teamsSource === "live" ? t.teamChoiceLost : null;
+  if (lost) {
+    problems.push({ code: "team-choice-lost", severity: "failure", label: lost.label, refusal: lost.code,
+      message: `this instance's start chose team ${lost.label}, which this soul is no longer offered here (${lost.code}), so it has no team and no messaging: start a new instance in a team this soul is offered`, fix: "respawn" });
+  } else if (t.home && t.teamsSource === "live" && t.meta?.defaultTeam !== undefined && !same(t.recordedDefaultTeam, t.defaultTeam)) {
     problems.push({ code: "default-team-changed", severity: "warning", recorded: t.recordedDefaultTeam, current: t.defaultTeam,
       message: `this instance was spawned in ${t.recordedDefaultTeam?.label ?? "no default team"}; the default is now ${t.defaultTeam?.label ?? "none"}`, fix: "respawn" });
   }
