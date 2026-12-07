@@ -3,8 +3,9 @@
 # file's, step for step. What differs: the triggers, the concurrency group's
 # name, `defaults.run.working-directory: framework`, and each step's own
 # working directory under framework/. One job is aweb's own and has no
-# counterpart there: `bundle`, the private framework bundle's packager and
-# launcher tests (docs/design/aweb-cli.md section 2.8.1), run from the root.
+# counterpart there: `bundle`, the private framework bundle's packager,
+# launcher and development pair builder tests (docs/design/aweb-cli.md section
+# 2.8.1), run from the root.
 name: Framework CI
 
 on:
@@ -15,6 +16,8 @@ on:
       - "scripts/framework-bundle.mjs"
       - "scripts/test-framework-bundle.mjs"
       - "scripts/test-aweb-framework-launcher.mjs"
+      - "scripts/build-aweb-dev-pair.sh"
+      - "scripts/test-build-aweb-dev-pair.mjs"
   pull_request:
     paths:
       - "framework/**"
@@ -22,6 +25,8 @@ on:
       - "scripts/framework-bundle.mjs"
       - "scripts/test-framework-bundle.mjs"
       - "scripts/test-aweb-framework-launcher.mjs"
+      - "scripts/build-aweb-dev-pair.sh"
+      - "scripts/test-build-aweb-dev-pair.mjs"
   workflow_dispatch:
 
 permissions:
@@ -243,6 +248,7 @@ jobs:
   # The private framework bundle (aweb's own job): the packager's conformance to
   # the digest vector, and the launcher staged from the real framework and run
   # as the native aweb runs it. The launcher test stages the runtime closure.
+  # The development pair builder's test builds a pair for another target.
   bundle:
     name: Node 22 / private bundle packager and launcher
     runs-on: ubuntu-latest
@@ -257,6 +263,10 @@ jobs:
         with:
           node-version: 22
 
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cli/go/go.mod
+
       - name: Install the framework's runtime closure
         run: npm ci --omit=dev --ignore-scripts
         working-directory: framework
@@ -266,6 +276,9 @@ jobs:
 
       - name: Launcher staged and run as the native aweb runs it
         run: node scripts/test-aweb-framework-launcher.mjs
+
+      - name: Development pair built for a target other than the runner's
+        run: node scripts/test-build-aweb-dev-pair.mjs
 
   # The one check to wait on (the name reviewers and merge tooling already know).
   gate:

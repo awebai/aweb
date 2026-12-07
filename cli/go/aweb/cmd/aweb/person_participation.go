@@ -375,17 +375,7 @@ func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, t
 	sign := personSigner(session, personDomain, selected)
 	// The person reads their private team as its member, through the same
 	// session.
-	readTeam := func(ctx context.Context, client *awid.RegistryClient, pin string) (*awid.RegistryTeam, error) {
-		current, err := client.GetTeamWithSigner(ctx, pin, membership.domain, membership.team, record.DIDKey, sign)
-		if friendly := friendlyTeamReadError(err, membership.teamID, true); friendly != err {
-			return nil, friendly
-		}
-		if err != nil {
-			return nil, fmt.Errorf("load AWID team %s: %w", membership.teamID, err)
-		}
-		return current, nil
-	}
-	if _, err := verifyTeamServerRead(ctx, resolver, membership.pin, membership.domain, membership.team, membership.teamID, base, readTeam); err != nil {
+	if _, err := verifyTeamServerRead(ctx, resolver, membership.pin, membership.domain, membership.team, membership.teamID, base, personTeamRead(membership, record.DIDKey, sign)); err != nil {
 		return connectOutput{}, err
 	}
 	client, err := awid.NewWithInteractiveSigner(base, record.DIDKey, membership.cert, sign)

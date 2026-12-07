@@ -23,9 +23,10 @@ type seatBindingTeamFacts struct {
 // bound reader home, through show-server's owner (its recorded pin checked
 // against the namespace's _awid record, the record verified under the team's
 // current key), and requires it at the bound registry and service base. A
-// team with no record is a verified disagreement with the binding; a read the
-// registry refused (a private team this reader cannot read) or could not
-// answer is unavailable, as r4 §3 maps an indeterminate authority read. The
+// team with no record is a verified disagreement with the binding; an unreadable
+// authority is unavailable, as r4 §3 maps an indeterminate authority read.
+// An exact private-metadata refusal selects public controller-signed routing
+// evidence through the same owner; it grants no private metadata access. The
 // record is read by the bound name and namespace, which the input reader
 // already holds to team.ID.
 func checkSeatBindingTeam(ctx context.Context, team seatBindingTeam, resolver awid.TXTResolver) (seatBindingTeamFacts, error) {
@@ -55,6 +56,10 @@ func checkSeatBindingTeam(ctx context.Context, team seatBindingTeam, resolver aw
 		shown, err = executeTeamShowServer(ctx, home, team.Name, team.Namespace, resolver)
 	}
 	if err != nil {
+		var coded *codedError
+		if errors.As(err, &coded) && coded.code == codeTeamRoutingMismatch {
+			return seatBindingTeamFacts{}, seatBindingMismatch("team %s's server record from %s: %v", team.ID, team.ReaderHome, err)
+		}
 		var classified *classifiedError
 		var missing *teamServerRecordMissing
 		if errors.As(err, &missing) || (errors.As(err, &classified) && classified.classification == "team_server_record_missing") {

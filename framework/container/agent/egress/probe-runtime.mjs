@@ -34,6 +34,9 @@ export async function httpsStatus({host,path,timeoutMs,frontAddress,ca,port=443,
 export async function probeRuntime(plan, io = {}) {
   const fs = io.fs || await import("node:fs");
   const net = await import("node:net");
+  // The body runs alone in the container (runtimeProgram), so it takes node:crypto here, through a
+  // require the identity inventory follows to each use, never through a dynamic import it cannot follow.
+  const require = (await import("node:module")).createRequire(import.meta.url);
   const expect = (ok, label) => { if (!ok) { const error = new Error(label); error.name = "BoundaryFailure"; throw error; } };
   const {policy,allowedPaths,deniedBackends,remoteEndpoints,gateway,caFile} = plan;
   let roles;
@@ -69,7 +72,7 @@ export async function probeRuntime(plan, io = {}) {
     if (caFile === "/etc/agent-trust/ca.pem") {
       const env = io.environment || process.env;
       expect(env.SSL_CERT_FILE === caFile && env.NODE_EXTRA_CA_CERTS === caFile,"public CA trust settings differ");
-      try { publicCACheck(fs, await import("node:crypto")); } catch { expect(false,"public CA material or read-only mount is invalid"); }
+      try { publicCACheck(fs, require("node:crypto")); } catch { expect(false,"public CA material or read-only mount is invalid"); }
       // The approved image input extends the process's normal trust store.
       // Explicit `ca` would replace it and reject publicly certified targets.
       ca = undefined;
@@ -109,7 +112,7 @@ export async function probeRuntime(plan, io = {}) {
     try { answers=await resolver.resolveTxt(record.name); } catch { expect(false,"namespace authority lookup failed"); }
     expect(answers.length === 1 && answers[0].join("") === record.text,"namespace authority differs from provisioned profile");
   }
-  const {randomUUID}=await import("node:crypto");
+  const {randomUUID}=require("node:crypto");
   const unlistedHost="denied-"+randomUUID()+".invalid";
   const humanHost=policy.humanOrigin ? new URL(policy.humanOrigin).hostname : undefined;
   const deniedHosts = humanHost ? [humanHost,unlistedHost] : [unlistedHost];
