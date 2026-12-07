@@ -387,3 +387,45 @@ func TestHostedAcceptRecordBindsTheIndependentlySelectedTeamKey(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedAcceptRecordRefusesAmbiguousRootMembers(t *testing.T) {
+	for _, kind := range []string{"canonical", "folded attempt", "duplicate attempt", "unknown member", "missing empty field"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			r := hostedAcceptRecordFixture(t)
+			if err := writeHostedAcceptRecord(root, r); err != nil {
+				t.Fatal(err)
+			}
+			path := mustHostedAcceptPath(t, root, r.meta.BindingID)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "folded attempt":
+				raw = append(bytes.TrimSpace(raw)[:len(bytes.TrimSpace(raw))-1], []byte(",\"ATTEMPT_KEY\":\"50000000-0000-4000-8000-000000000005\"}\n")...)
+			case "duplicate attempt":
+				raw = append(bytes.TrimSpace(raw)[:len(bytes.TrimSpace(raw))-1], []byte(",\"attempt_key\":\"50000000-0000-4000-8000-000000000005\"}\n")...)
+			case "unknown member":
+				raw = append(bytes.TrimSpace(raw)[:len(bytes.TrimSpace(raw))-1], []byte(",\"another_attempt\":\"unused\"}\n")...)
+			case "missing empty field":
+				raw = bytes.Replace(raw, []byte(`"certificate":"",`), nil, 1)
+			}
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			kept, err := readHostedAcceptRecord(root, r.meta.BindingID)
+			if kind == "canonical" {
+				if err != nil || kept == nil || kept.meta.AttemptKey != r.meta.AttemptKey {
+					t.Fatalf("canonical original: %v", err)
+				}
+			} else if err == nil {
+				t.Fatal("ambiguous or incomplete root changed the original record's interpretation")
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(raw, after) {
+				t.Fatal("rejected original bytes changed")
+			}
+		})
+	}
+}

@@ -18,6 +18,10 @@ import (
 
 const hostedAcceptRecordLimit = 1024 * 1024
 
+// The new private writer emits every member, including empty result fields.
+// Check these exact names before encoding/json's folded struct-field matching.
+const hostedAcceptRecordMembers = "version binding_id attempt_key intent_sha256 team_id team_did_key registry_url api_base member_did_key alias creator_id subject_issuer_domain invitation_file invite_id admission_id certificate_id certificate certificate_sha256 state request request_sha256 token_sha256 preparation_request_sha256 preparation_response_sha256"
+
 // A hosted record is H's original request and observed result, never a team
 // signing authority. Controller records in admissions/*.json keep their owner.
 // All secret-bearing storage is reached through an explicit closure accessor;
@@ -236,8 +240,12 @@ func readHostedAcceptRecordFile(root, bindingID string) (*hostedAcceptRecord, er
 	if err != nil {
 		return nil, seatBindingUnavailable("the hosted admission record cannot be read; keep its original attempt")
 	}
-	if _, err := parseSeatBindingObject(raw, "the hosted admission record"); err != nil {
+	object, err := parseSeatBindingObject(raw, "the hosted admission record")
+	if err != nil {
 		return nil, seatBindingMismatch("the hosted admission record is malformed; it is kept unchanged")
+	}
+	if err := closedMembers(object, "the hosted admission record", strings.Fields(hostedAcceptRecordMembers)...); err != nil {
+		return nil, seatBindingMismatch("the hosted admission record has noncanonical members; keep its original bytes and check the retained attempt")
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
