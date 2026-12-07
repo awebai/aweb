@@ -11,7 +11,7 @@ copied in at spawn; nothing changes under you while you run.
 - `/oats-token-saving`: before you message another instance. Message only
   whoever will act on it, briefly.
 
-`aweb.core` (formerly `oats.core`) is day-to-day operation from inside this instance; workspace setup
+`oats.core` is day-to-day operation from inside this instance; workspace setup
 and configuration are `oats.setup`'s.
 
 **IMPORTANT: WHENEVER YOU NEED ANYTHING FROM A HUMAN, SET NEEDS-INPUT.

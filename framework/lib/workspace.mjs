@@ -987,7 +987,10 @@ export function standaloneRepo(ref, commit, discovery, { remote: injected } = {}
       const from = isObject(choice) ? choice.from : null;
       if (choice === "off") continue;
       if (from === "here" || sameRepo(from, key)) {
-        if (!capNames.has(name)) problems.push({ code: "E_CAPABILITY_MISSING", repoKey: key, path: `${soul.path}/soul.yaml#/capabilities/${pointerKey(name)}`, message: `${key} has no capabilities/*/oats.json declaring ${show(name)}` });
+        // The core's former id where this repo carries only aweb.core: kept, so resolveSoul reads it as aweb.core
+        // from here (the alias, per the source it selects), as the workspace view does.
+        const present = capNames.has(name) || (name === "oats.core" && capNames.has(STANDALONE_DEFAULT_CAPABILITY));
+        if (!present) problems.push({ code: "E_CAPABILITY_MISSING", repoKey: key, path: `${soul.path}/soul.yaml#/capabilities/${pointerKey(name)}`, message: `${key} has no capabilities/*/oats.json declaring ${show(name)}` });
         else kept[name] = { from: "here" };
       } else if (from === "package") {
         // The operator's lock (oats sync against a catalog) is where package

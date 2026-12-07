@@ -59,7 +59,7 @@ import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { oatsError as baseOatsError } from "./errors.mjs";
 import { compareVersions, parseVersion, satisfiesRange } from "./version-range.mjs";
-import { CORE_ALIAS_FRAMEWORK_SINCE, CORE_CAPABILITY, OLD_CORE_CAPABILITY, composesNoBriefing, noWorkBriefingWarning, workBriefingOf } from "./work-briefing.mjs";
+import { CORE_ALIAS_FRAMEWORK_SINCE, CORE_CAPABILITY, OLD_CORE_CAPABILITY, composesNoBriefing, isCoreCapability, noWorkBriefingWarning, workBriefingOf } from "./work-briefing.mjs";
 import * as defaultRemote from "./remote.mjs";
 import { BY_TEAM_REMOVED, chosenTeam, reportRows, soulTeams, teamKeyOf, teamModel } from "./teams.mjs";
 import { bindRemote, packageProviding, readPackageManifests, validateLock } from "./packages.mjs";
@@ -711,6 +711,10 @@ function aliasCoreDeclarations({ discovery, soulEntry, soul, workspace, definiti
     }
   } else if (standalone && has(soulCaps, NEW) && !has(fileCaps, NEW) && isObject(lock?.packages) && !safePackageProviding(lock, NEW) && safePackageProviding(lock, OLD)) {
     soulCaps = renamed(soulCaps, NEW, OLD);
+  } else if (standalone && fileCaps?.[OLD] === "off" && isObject(lock?.packages) && safePackageProviding(lock, NEW)) {
+    // Standalone, the inherited core is the kernel's default, aweb.core where the lock provides it, and the
+    // projection keeps no `off` (lib/workspace.mjs standaloneRepo): the file's `oats.core: off` turns that off.
+    warn(soulFile);
   }
   const soulCore = coreOf(soulCaps);
 
@@ -721,9 +725,11 @@ function aliasCoreDeclarations({ discovery, soulEntry, soul, workspace, definiti
   // follow it; a file with both keeps the effective one's, and is the conflict.
   const effective = soulCore ? (soulCaps[soulCore] === "off" ? null : soulCore) : wsCore;
   const follow = (map, file) => {
-    if (!effective || !isObject(map)) return map;
+    if (!isObject(map)) return map;
+    // Both ids in one file are the conflict whether or not the soul composes the core.
+    if (both(map, file)) return effective ? without(map, effective === NEW ? OLD : NEW) : map;
+    if (!effective) return map;
     const other = effective === NEW ? OLD : NEW;
-    if (both(map, file)) return without(map, other);
     if (!has(map, other)) return map;
     if (effective === NEW) warn(file);
     return renamed(map, other, effective);
@@ -982,7 +988,8 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
 
   // Compatibility floors (soul.compatibility) are constraints on PACKAGE versions.
   for (const [cap, range] of Object.entries(isObject(definition.compatibility) ? definition.compatibility : {})) {
-    const m = modules.find((x) => x.name === cap);
+    // A floor on the core by either id holds for the one core the soul composes (its two ids share their versions).
+    const m = modules.find((x) => x.name === cap) ?? (isCoreCapability(cap) ? modules.find((x) => isCoreCapability(x.name)) : undefined);
     if (!m || m.from.kind !== "package") continue;
     const where = { capability: cap, package: m.from.package, version: m.from.version, range, soul: soul.name };
     // A git:<repo>@<OID> package carries the OID as its version: unversioned, so no floor can be met (even an all-digit OID).

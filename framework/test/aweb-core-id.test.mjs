@@ -29,10 +29,12 @@ const conflictMessage = (file) => `${file} names both oats.core and aweb.core; k
 
 /** A deployment whose repository holds the framework packages a test locks: `fw` (both ids, the briefing),
  *  `fw-old` (oats.core 2.17.0 alone, no briefing: oats.framework 1.32.0, before #414) and `fw-briefed` (oats.core
- *  alone, with the briefing). `member: true` adds a member core that provides oats.core alone. */
-function deployment(t, souls, { member = false } = {}) {
-  const fx = v2Deployment({ t, souls,
-    capabilities: member ? { "oats.core": fixtureCore("oats.core") } : {},
+ *  alone, with the briefing). `member: true` adds a member core that provides oats.core alone, and `member:
+ *  "aweb.core"` one that provides aweb.core alone; `local` goes into oats-local.yaml. */
+function deployment(t, souls, { member = false, local = {} } = {}) {
+  const memberId = member === true ? "oats.core" : member;
+  const fx = v2Deployment({ t, souls, local,
+    capabilities: memberId ? { [memberId]: fixtureCore(memberId) } : {},
     files: {
       ...frameworkPackage("fw"),
       ...frameworkPackage("fw-old", { version: "1.32.0", ids: ["oats.core"], coreVersion: "2.17.0", briefing: false }),
@@ -190,6 +192,46 @@ test("case 10: one core across sources: the soul's declaration wins, from its ow
   r = await resolutionOf(fx, "dev");
   assert.deepEqual(coresOf(r), [["oats.core", "member"]]);
   assert.deepEqual(r.warnings, [], "no alias, no warning");
+});
+
+test("standalone, the soul file's oats.core is read as the core its source selects: from here, over a member that provides aweb.core alone, it resolves aweb.core with the warning; off turns the kernel's default aweb.core off, with the warning", async (t) => {
+  const fx = deployment(t, {
+    mine: { soul: { capabilities: { "oats.core": { from: "here" } } } },
+    "former-off": { soul: { capabilities: { "oats.core": "off" } } },
+    dev: {},
+  }, { member: "aweb.core" }).use({});
+  writeFileSync(join(fx.dep, "oats-local.yaml"), `schemaVersion: 2\nworkspace: ${fx.ref}\nstandalone: ${fx.ref}\n`);
+  let r = await resolutionOf(fx, "mine");
+  assert.deepEqual(coresOf(r), [["aweb.core", "member"]]);
+  assert.deepEqual(warningsOf(r, "capability-renamed"), [renamed("souls/mine/soul.yaml")]);
+  const mine = await fx.spawn("mine", { name: "m", noLaunch: true });
+  assert.deepEqual(coreReceipts(mine.home), ["aweb.core spawn"]);
+  r = await resolutionOf(fx, "former-off");
+  assert.deepEqual(coresOf(r), []);
+  assert.deepEqual(warningsOf(r, "capability-renamed"), [renamed("souls/former-off/soul.yaml")]);
+  r = await resolutionOf(fx, "dev");
+  assert.deepEqual(coresOf(r), [["aweb.core", "package"]]);
+  assert.deepEqual(warningsOf(r, "capability-renamed"), []);
+  // A framework lock with oats.core alone: the default is read as oats.core, and off names the core it has.
+  fx.use({}, "fw-briefed");
+  r = await resolutionOf(fx, "former-off");
+  assert.deepEqual([coresOf(r), warningsOf(r, "capability-renamed")], [[], []]);
+});
+
+test("a soul's floor on oats.core holds for the one core it composes, under either id; oats-local.yaml naming both ids is refused even where the soul turns the core off", async (t) => {
+  const fx = deployment(t, { floored: { soul: { capabilities: { "oats.core": PKG() }, compatibility: { "oats.core": ">=9.0.0" } } } });
+  for (const [dir, version] of [["fw-briefed", "1.32.5"], ["fw", "1.33.0"]]) {
+    fx.use({}, dir);
+    const e = await refusedAt(fx.prepare("floored"), "E_COMPATIBILITY");
+    assert.deepEqual([e.details.capability, e.details.version, e.details.range], ["oats.core", version, ">=9.0.0"], dir);
+  }
+  noHome(fx, "floored");
+  const settings = deployment(t, { "new-off": { soul: { capabilities: { "aweb.core": "off" } } }, dev: {} },
+    { local: { settings: { "oats.core": {}, "aweb.core": {} } } }).use({ "aweb.core": PKG() });
+  for (const soul of ["new-off", "dev"]) {
+    const e = await refusedAt(settings.prepare(soul), "E_CAPABILITY_ALIAS_CONFLICT");
+    assert.equal(e.message, conflictMessage("oats-local.yaml"), soul);
+  }
 });
 
 test("a same-level conflict survives a copy and a JSON round trip of the resolution, which still refuses it; its fingerprints are unchanged", async (t) => {
