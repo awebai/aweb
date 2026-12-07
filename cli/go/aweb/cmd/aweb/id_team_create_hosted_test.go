@@ -592,6 +592,7 @@ func TestHostedTeamCreateRefusesAKeptOriginalWithoutItsSendHistory(t *testing.T)
 	}
 	for name, history := range map[string]func(map[string]any){
 		"no sends member":  func(f map[string]any) { delete(f, "sends") },
+		"a null count":     func(f map[string]any) { f["sends"] = nil },
 		"no sends counted": func(f map[string]any) { f["sends"] = 0 },
 		"a negative count": func(f map[string]any) { f["sends"] = -1 },
 		"a fractional one": func(f map[string]any) { f["sends"] = 1.5 },
