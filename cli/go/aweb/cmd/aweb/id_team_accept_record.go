@@ -33,6 +33,7 @@ type hostedAcceptMeta struct {
 	AttemptKey        string `json:"attempt_key"`
 	IntentSHA256      string `json:"intent_sha256"`
 	TeamID            string `json:"team_id"`
+	TeamDIDKey        string `json:"team_did_key"`
 	RegistryURL       string `json:"registry_url"`
 	APIBase           string `json:"api_base"`
 	MemberDIDKey      string `json:"member_did_key"`
@@ -91,6 +92,10 @@ func (r *hostedAcceptRecord) check(bindingID string) error {
 	if m.TeamID == "" || m.RegistryURL == "" || m.APIBase == "" || m.MemberDIDKey == "" || m.Alias == "" || m.CreatorID == "" || m.SubjectDomain == "" || !filepath.IsAbs(m.InvitationFile) || m.InviteID == "" {
 		return errors.New("original selection")
 	}
+	teamPublicKey, err := awid.ExtractPublicKey(m.TeamDIDKey)
+	if err != nil || awid.ComputeDIDKey(teamPublicKey) != m.TeamDIDKey {
+		return errors.New("original independent team authority")
+	}
 	if !seatBindingUUIDPattern.MatchString(m.InviteID) || (m.AdmissionID != "" && !seatBindingUUIDPattern.MatchString(m.AdmissionID)) || (m.CertificateID != "" && !seatBindingUUIDPattern.MatchString(m.CertificateID)) || (m.CertificateID != "" && m.AdmissionID == "") {
 		return errors.New("original result coordinates")
 	}
@@ -146,7 +151,7 @@ func (r *hostedAcceptRecord) check(bindingID string) error {
 	if m.Certificate != "" {
 		record := admissionRecord{TeamID: m.TeamID, RegistryURL: m.RegistryURL, MemberDIDKey: m.MemberDIDKey, Alias: m.Alias, CertificateID: m.CertificateID, Certificate: m.Certificate, CertificateSHA256: m.CertificateSHA256}
 		cert, err := record.certificate()
-		if err != nil || cert.Team != m.TeamID || cert.MemberDIDKey != m.MemberDIDKey || cert.CertificateID != m.CertificateID || cert.Alias != m.Alias || cert.IdentityScope != awid.IdentityModeLocal || cert.MemberDIDAW != "" || cert.MemberAddress != "" {
+		if err != nil || cert.Team != m.TeamID || cert.TeamDIDKey != m.TeamDIDKey || cert.MemberDIDKey != m.MemberDIDKey || cert.CertificateID != m.CertificateID || cert.Alias != m.Alias || cert.IdentityScope != awid.IdentityModeLocal || cert.MemberDIDAW != "" || cert.MemberAddress != "" {
 			return errors.New("original certificate")
 		}
 	}

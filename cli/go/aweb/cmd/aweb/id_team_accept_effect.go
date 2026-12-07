@@ -189,7 +189,7 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 			return nil, seatBindingInputRefusal("the hosted invitation requires a supported final local alias and prepared subject")
 		}
 		q, s := prepared.PreparationHashes()
-		candidate := newHostedAcceptRecord(hostedAcceptMeta{Version: 1, BindingID: b.BindingID, AttemptKey: e.attemptKey, IntentSHA256: e.intent, TeamID: b.Team.ID, RegistryURL: b.Team.RegistryURL, APIBase: b.Team.APIBase, MemberDIDKey: e.seat.DIDKey, Alias: a["name"].(string), CreatorID: b.Issuer.ID, SubjectDomain: b.Issuer.Domain, InvitationFile: a["invitation_file"].(string), InviteID: inspection.InviteID, State: "prepared"}, hostedAcceptPrivate{Request: body.Body(), RequestSHA256: hostedAcceptDigest(body.Body()), TokenSHA256: hostedAcceptDigest([]byte(token.Encoded())), PreparationRequestSHA256: hex.EncodeToString(q[:]), PreparationResponseSHA256: hex.EncodeToString(s[:])})
+		candidate := newHostedAcceptRecord(hostedAcceptMeta{Version: 1, BindingID: b.BindingID, AttemptKey: e.attemptKey, IntentSHA256: e.intent, TeamID: b.Team.ID, TeamDIDKey: team.TeamDIDKey, RegistryURL: b.Team.RegistryURL, APIBase: b.Team.APIBase, MemberDIDKey: e.seat.DIDKey, Alias: a["name"].(string), CreatorID: b.Issuer.ID, SubjectDomain: b.Issuer.Domain, InvitationFile: a["invitation_file"].(string), InviteID: inspection.InviteID, State: "prepared"}, hostedAcceptPrivate{Request: body.Body(), RequestSHA256: hostedAcceptDigest(body.Body()), TokenSHA256: hostedAcceptDigest([]byte(token.Encoded())), PreparationRequestSHA256: hex.EncodeToString(q[:]), PreparationResponseSHA256: hex.EncodeToString(s[:])})
 		err = withHomeLock(home, func() error {
 			if err := sameHostedAcceptHome(b, e.seat, issued); err != nil {
 				return err
@@ -304,6 +304,9 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 		cert, err := awid.DecodeTeamCertificateHeader(fields.TeamCert)
 		if err != nil || cert.Team != b.Team.ID || cert.MemberDIDKey != e.seat.DIDKey || cert.CertificateID != fields.CertificateID || cert.Alias != a["name"] || cert.IdentityScope != awid.IdentityModeLocal || cert.MemberDIDAW != "" || cert.MemberAddress != "" {
 			return nil, seatBindingMismatch("the returned certificate is not the original local seat's admission")
+		}
+		if cert.TeamDIDKey != kept.meta.TeamDIDKey {
+			return nil, seatBindingMismatch("the returned certificate names another team key than the original independently verified authority; keep this attempt and ask the team owner")
 		}
 		encoded, err := awid.EncodeTeamCertificateFile(cert)
 		if err != nil {

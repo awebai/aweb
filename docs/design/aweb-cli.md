@@ -1462,7 +1462,8 @@ repeat that first-slot test when recovering after expiry or revocation.
 Under H's existing marker lock, native durably retains the complete original
 accept body privately in `admissions/hosted/<binding_id>.json` before a possible
 POST. This auxiliary record contains the original binding/attempt/intent,
-selection, invitation correlation and checked preparation fingerprints. Its
+selection, the public team key independently matched between G5 and the signed
+service read, invitation correlation and checked preparation fingerprints. Its
 token, body and native-only fingerprints never enter framework results or
 diagnostics. A changed invitation, path or operand refuses without replacing
 the original. The full index must be readable and unambiguous; a second binding
@@ -1487,7 +1488,10 @@ authorizes a new attempt. A definitive not-current observation answers
 without a fabricated Admission.
 
 Only a closed 200 for the original slot, exact team/member/local alias and
-certificate can become a full Admission. Native independently reads current
+certificate can become a full Admission. The certificate must name the original
+independently established team key; a registry-reported different key cannot
+supply its own change authority. That immutable expectation survives recovery.
+Native independently reads current
 registered certificate authority, then fetches the exact original certificate
 under H's own possession signer. ID, team, member and canonical file digest
 must agree. Confirmation rechecks H and the original observation's freshness
