@@ -1879,7 +1879,7 @@ unverified data at decoding time.
 | 403 | `status: refused`, `invite_id`, `admission_id`, `code` (the gate's opaque refusal code); no certificate field |
 | 409, after identifying the original row | `status: admitted_not_current`, `I`, `code`: `certificate_revoked`, `team_key_rotated`, `certificate_unregistered` or `certificate_conflict` |
 | 503, after identifying the original row | `status: unavailable`, `I`, `code: evidence_unavailable` |
-| Before a slot/result is disclosed | Only `code`: HTTP400 `malformed`; 401 `possession_unproved`; 404 `invitation_unknown`; 409 `commitment_mismatch`, `invitation_already_accepted` or `human_condition_mismatch`; 410 `invitation_expired` or `invitation_revoked`; 503 `evidence_unavailable` |
+| Before a slot/result is disclosed | Only `code`: HTTP400 `malformed`; 401 `possession_unproved`; 404 `invitation_unknown`; 409 `commitment_mismatch`, `invitation_already_accepted`, `human_condition_mismatch` or `team_not_in_service_custody`; 410 `invitation_expired` or `invitation_revoked`; 503 `evidence_unavailable` |
 
 The native decoder refuses missing, duplicate, extra, null or mistyped fields,
 unknown variants and an HTTP/body disagreement. JSON layout and key order need
@@ -1892,6 +1892,19 @@ installation or journal transition. The caller must bind the original intent
 and use the existing current identity/certificate owners before effects.
 The code-only family is not proof that an earlier retained attempt had no
 effect; decoding never frees or replaces that attempt.
+
+The code-only HTTP409 `team_not_in_service_custody` is a positive finding
+that the selected team lacks the service's applicable held-key custody. It
+contains no token or result IDs and grants no controller authority. The service
+checks it only before allocating an acceptance slot, after possession and
+commitment matching and selection of any original slot. Existing slots keep
+the original current-read/progress table above; later loss of custody does not
+prove an earlier dispatch absent. Unreadable custody evidence is HTTP503
+`evidence_unavailable`, including an unreadable configured key store/ring.
+The web reads custody metadata without receiving the private key. Native
+accept stops with an actionable custody refusal and retains its original
+request and learned IDs. BYOT keeps its controller-owned admission route
+(docs/trust-model.md, “Hosted authority and custodial identity”).
 
 The code-only `human_condition_mismatch` is the service's refusal of the
 joining subject's current human condition (docs/id-certificates.md:1032–1070).
@@ -2024,7 +2037,8 @@ accept contract even after expiry or revocation.
 
 Code-only mint refusals are HTTP400 `malformed`; 401 `request_unauthenticated`;
 403 `starter_not_a_current_member`; 409 `commitment_mismatch`,
-`human_condition_mismatch` or `invitation_already_outstanding`; 503
+`human_condition_mismatch`, `invitation_already_outstanding` or
+`team_not_in_service_custody`; 503
 `evidence_unavailable`. Inspect's code-only
 refusals are only HTTP400 `malformed` and 404 `invitation_unknown`. The starter's
 same-team gate always needs current valid, unexpired chain evidence, even for
