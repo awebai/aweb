@@ -272,12 +272,15 @@ test("the kernel's own line, from a real start in a session environment, is each
   const { out, stderr } = inFixture(t, `
 const restore = H.isolateSessionEnvironment(base);
 const core = await import(${JSON.stringify(CORE)});
-/** Kill the fixture's server and wait until it has exited: the next call plans a start again. */
+/** Kill the fixture's server and wait until it and its panes have exited: the next call plans a start
+ *  again. A pane the server forked a moment ago may not have closed the server's descriptors yet; while
+ *  it holds the listening socket, a client connects to it and is dropped ("server exited unexpectedly"),
+ *  which is not a server's absence. */
 const killServer = () => {
   const on = (...args) => execFileSync("tmux", ["-S", H.oatsSocket(), ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  const pid = Number(on("display-message", "-p", "#{pid}"));
+  const pids = [Number(on("display-message", "-p", "#{pid}")), ...on("list-panes", "-a", "-F", "#{pane_pid}").split("\\n").filter(Boolean).map(Number)];
   on("kill-server");
-  const gone = () => { try { process.kill(pid, 0); return false; } catch { return true; } };
+  const gone = () => pids.every((pid) => { try { process.kill(pid, 0); return false; } catch { return true; } });
   for (let i = 0; !gone() && i < 400; i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
 };
 /** What the kernel writes on stderr while it makes sure of the session, held as a test holds it. */
