@@ -115,6 +115,17 @@ test("build refuses on a dirty tree before touching anything", (t) => {
   assert.ok(!existsSync(stage), "nothing staged");
 });
 
+test("every phase refuses a prerelease tag: an integration head (0.71.0-0) is never tagged or built as it is", (t) => {
+  const { repo } = fixtureRepo(t);
+  const stage = join(repo, "stage");
+  for (const phase of ["build", "tag", "status"]) {
+    const r = lane([phase, "--tag", "v0.71.0-0", "--stage", stage, "--allow-off-main"], { cwd: repo });
+    assert.notEqual(r.status, 0, phase);
+    assert.match(r.stderr, /--tag must look like vX\.Y\.Z \(got "v0\.71\.0-0"\)/, phase);
+  }
+  assert.ok(!existsSync(stage), "nothing staged");
+});
+
 test("build refuses when the SHA is not on origin/main unless --allow-off-main", (t) => {
   const { repo } = fixtureRepo(t);
   const r = lane(["build", "--tag", "v9.9.9", "--stage", join(repo, "stage")], { cwd: repo });

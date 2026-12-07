@@ -34,16 +34,54 @@ test("a production kernel install brings no pi messaging extension or harness", 
   }
 });
 
-test("all release manifests and lock roots agree; Desktop accepts the actual CLI probe", () => {
-  const version = checkReleaseVersions();
-  const probe = JSON.parse(execFileSync(process.execPath, [join(ROOT, "bin/oats.mjs"), "version", "--json"], { encoding: "utf8" }));
+// A version with a prerelease part (0.71.0-0) is an integration head, never a release candidate: release prep
+// replaces it, and the release lane tags only vX.Y.Z (test/release-lane.test.mjs, "every phase refuses a
+// prerelease tag"). This one helper decides which path the release checks below take; both paths assert.
+const isPrerelease = (version) => (parseVersion(version)?.prerelease.length ?? 0) > 0;
+
+/** The release manifests of `root` against the CLI's `probe`. A released version is a release candidate: the
+ *  Desktop of this release judges its own kernel inside its tested bound, with no notice and nothing held back
+ *  (#1879), and the candidate has its release notes. A prerelease is not: the manifests and lock roots still
+ *  agree, and the Desktop refuses its probe as a prerelease (its policy, pinned here, not changed). */
+function checkReleaseManifests(root, probe) {
+  const version = checkReleaseVersions(root);
   assert.equal(probe.version, version);
   assert.equal(probe.desktopApi, 1);
-  // The Desktop of this release judges its own kernel inside its tested bound: no notice, nothing held back (#1879).
-  assert.deepEqual(acceptProbe(probe, json("packages/desktop/package.json").version), { ok: true });
-  assert.ok(existsSync(join(ROOT, "docs/release-notes", `v${version}.md`)), "candidate needs matching release notes");
+  const desktop = JSON.parse(readFileSync(join(root, "packages/desktop/package.json"), "utf8")).version;
+  if (isPrerelease(version)) {
+    const verdict = acceptProbe(probe, desktop);
+    assert.equal(verdict.ok, false, "the Desktop pairs with released kernels only");
+    assert.match(verdict.reason, new RegExp(`^prerelease version ${version.replaceAll(".", "\\.")} not accepted`));
+    return version;
+  }
+  assert.deepEqual(acceptProbe(probe, desktop), { ok: true });
+  assert.ok(existsSync(join(root, "docs/release-notes", `v${version}.md`)), "candidate needs matching release notes");
+  return version;
+}
+const RELEASE_MANIFESTS = ["package.json", "package-lock.json", "packages/pi/package.json", "packages/desktop/package.json", "packages/desktop/package-lock.json"];
+const cliProbe = () => JSON.parse(execFileSync(process.execPath, [join(ROOT, "bin/oats.mjs"), "version", "--json"], { encoding: "utf8" }));
+
+test("all release manifests and lock roots agree; Desktop accepts the actual CLI probe (refuses it, for a prerelease)", () => {
+  checkReleaseManifests(ROOT, cliProbe());
   assert.ok(!json("package.json").files.includes("oats-package/"), "Git-only optional payload is not an npm export");
   for (const dir of ["capabilities/", "mirrors/"]) assert.ok(!json("package.json").files.includes(dir), `${dir} is Git content, not an npm export`);
+});
+
+test("a released version keeps the release-candidate checks: the same manifests at a released version demand its notes, and the Desktop accepts its probe", (t) => {
+  const root = scratch(t);
+  const { major, minor, patch } = parseVersion(checkReleaseVersions());
+  const released = `${major}.${minor}.${patch}`;
+  for (const file of RELEASE_MANIFESTS) {
+    const value = JSON.parse(readFileSync(join(ROOT, file), "utf8"));
+    value.version = released;
+    if (file.endsWith("package-lock.json")) value.packages[""].version = released;
+    write(join(root, file), JSON.stringify(value));
+  }
+  const probe = { ...cliProbe(), version: released };
+  assert.equal(isPrerelease(released), false);
+  assert.throws(() => checkReleaseManifests(root, probe), /candidate needs matching release notes/);
+  write(join(root, "docs/release-notes", `v${released}.md`), "# notes\n");
+  assert.equal(checkReleaseManifests(root, probe), released);
 });
 
 // #1879 acceptance 2 (one source): the Desktop's tested bound is the minor of the version the release manifests
@@ -72,12 +110,19 @@ test("the tested bound is the minor of the version the release manifests carry, 
 // Up to the last Desktop with the hard ceiling (LAST_HARD_CEILING_DESKTOP, lib/pi-bridge.mjs) the page states that
 // Desktop's band and that it goes first. From the next version it states the floor and the tested bound, and either
 // order works (#1879): release prep writes that form from then on.
-test("the upgrade page opens with the version being tagged and only its Desktop's range", () => {
-  const version = checkReleaseVersions();
-  const page = readFileSync(join(ROOT, "docs/upgrading.md"), "utf8");
+/** `page` (docs/upgrading.md) against the manifests' `version`. A released version is the one being tagged: the
+ *  page opens with it and only its Desktop's range. A prerelease is never tagged (an integration head): the page
+ *  still opens with a released version, lower than the manifests'. */
+function checkUpgradePage(page, version) {
   const headings = [...page.matchAll(/^## (.+)$/gm)].map((m) => m[1]);
   assert.equal(headings[0], "Upgrading to the latest version", "the page opens with the latest version");
   const section = page.slice(page.indexOf("## Upgrading to the latest version"), page.indexOf(`## ${headings[1]}`));
+  if (isPrerelease(version)) {
+    const opening = /\*\*OATS (\S+)\*\*/.exec(section)?.[1];
+    assert.ok(opening && parseVersion(opening) && !isPrerelease(opening), `"Upgrading to the latest version" opens with a released version (${opening})`);
+    assert.ok(compareVersions(parseVersion(opening), parseVersion(version)) < 0, `the page's ${opening} is lower than the manifests' ${version}`);
+    return opening;
+  }
   const { major, minor } = parseVersion(version);
   const floor = ACCEPT_RANGE.min.join(".");
   const hard = compareVersions(parseVersion(version), parseVersion(LAST_HARD_CEILING_DESKTOP)) <= 0;
@@ -92,6 +137,19 @@ test("the upgrade page opens with the version being tagged and only its Desktop'
     assert.ok(allowed.includes(other), `"Upgrading to the latest version" names ${other}, not the version being tagged (${version})`);
   }
   assert.deepEqual([...page.matchAll(/`>=[^`<]*<[^`]*`/g)].map((m) => m[0]), hard ? [`\`${bandText}\``] : [], "the page states only the current Desktop's range");
+  return version;
+}
+
+test("the upgrade page opens with the version being tagged and only its Desktop's range (a released version, for a prerelease)", () => {
+  checkUpgradePage(readFileSync(join(ROOT, "docs/upgrading.md"), "utf8"), checkReleaseVersions());
+});
+
+test("a released version keeps the upgrade page's checks: the page must name the version being tagged", () => {
+  const page = readFileSync(join(ROOT, "docs/upgrading.md"), "utf8");
+  const opening = /\*\*OATS (\S+)\*\*/.exec(page)?.[1];
+  assert.equal(checkUpgradePage(page, opening), opening, "the page holds for the released version it names");
+  const { major, minor, patch } = parseVersion(opening);
+  assert.throws(() => checkUpgradePage(page, `${major}.${minor}.${patch + 1}`), /names \*\*OATS \d+\.\d+\.\d+\*\*/, "a released version the page does not name is refused");
 });
 
 test("release alignment rejects stale lock metadata even when all three manifests agree", (t) => {
