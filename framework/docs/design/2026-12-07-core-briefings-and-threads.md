@@ -1,7 +1,9 @@
 # The core carries the work briefings; threads are a capability
 
-**Status:** proposal r1, 2026-12-07. Nothing here is built until both sides approve it. Items
-marked **ASK** need the answer of aweb's maintainers.
+**Status:** proposal r2, 2026-12-07. Nothing here is built until both sides approve it. Items
+marked **ASK** need the answer of aweb's maintainers. r2 says what an agent without threads
+does once `attention` is gone, orders the release so that section 3 never ships before the
+thread verbs, and says what an older home's inspection shows.
 
 **What it is.** Three changes to what deployments rely on, decided on the OATS side on
 2026-12-06, and one new capability:
@@ -53,8 +55,9 @@ capability's inject: `kernel:instance-boundary` (`injects/instance-boundary.md`)
 - Block sources become `capability:<id>:instance-boundary` and
   `capability:<id>:work-mode:<mode>` (today `kernel:instance-boundary` and
   `work-mode:<mode>`), in the composed text's markers and in the `blocks` of
-  `inspect --soul`'s `composedInstructions`. The Desktop's reader accepts both forms, since a
-  home spawned before keeps its recorded answer.
+  `inspect --soul`'s `composedInstructions`. A home composed before keeps its recorded
+  sources: `inspect --home` shows `kernel:instance-boundary` and `work-mode:<mode>` for it
+  until it is respawned or upgraded. So a reader (the Desktop, the app) accepts both forms.
 
 **Who may change them.** Any capability may declare `workBriefing`. A soul that wants other
 briefings turns the core off and names its own capability.
@@ -86,6 +89,12 @@ rises: its manifest gains a field the kernel now depends on) and the catalog pin
 `docs/` pages that own the rule (`capabilities.md` "What an instance receives",
 `souls-and-instances.md` "Work modes", `desktop-cli-api.md`) change with it.
 
+**Order across this record.** Sections 1 and 2 can ship first, alone. Section 3 ships with,
+or after, the release in which an agent with `aweb.threads` can really ask in a thread (the
+serving side's verbs of section 6). Before that, removing `attention` would leave such an
+agent with no way to ask: its threads can't ask yet, and its skill tells it not to use the
+harness's dialog.
+
 ## 2. A capability that needs a layer
 
 `aweb.threads` is useless without messaging, and its text would tell an agent to use mail it
@@ -110,17 +119,25 @@ terminal signal. An agent no longer sets it itself, with or without threads.
 **Proposed.**
 
 - `oats instance attention` and `oats instance board set|unset|ask` are removed: `E_REMOVED:
-  oats instance attention was removed in OATS <v>. Ask your person in a thread (aweb.threads),
-  or in the terminal, where the harness shows that you wait.` The `instance-board` feature
-  leaves `oats version --json`'s `features`.
+  oats instance attention was removed in OATS <v>. With aweb.threads, ask your person in the
+  thread of the matter. Without it, ask through your harness's own question dialog: that
+  dialog is what shows your person that you wait.` The `instance-board` feature leaves
+  `oats version --json`'s `features`.
+- **An agent without threads** asks through its harness's question dialog (Claude Code's
+  question tool, pi's extension dialog), one of the two sources. A question written as plain
+  text at the end of a turn gives no signal, so the core's text tells such an agent never to
+  ask that way. **An agent with threads** asks in a thread and never through that dialog.
 - `oats instance waiting set|clear` stays for the harness producers (oats.core's hooks, the pi
   bridge). `--producer agent` is refused, as it already is from outside the session.
 - A claim an agent set before the upgrade stays until its session's next start, restart or
   stop clears it, as today. The board file is no longer read.
 - The `attention` reason stays: a failed turn's claim uses it, and that comes from the harness.
 - Text: the core's inject and `oats-operate` lose "set needs-input". They say: ask your person
-  where your instructions say (a thread, with `aweb.threads`); otherwise ask in the terminal.
-  The support and setup capabilities' mentions change with them.
+  where your instructions say (a thread, with `aweb.threads`); otherwise ask through your
+  harness's question dialog, never as plain text. The support and setup capabilities' mentions
+  change with them.
+- A harness with no question dialog (Codex reports none) leaves an agent without threads no
+  signal; such a soul should resolve `aweb.threads`. This is stated, not solved here.
 
 ## 4. `aweb.threads`
 
