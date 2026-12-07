@@ -78,9 +78,12 @@ root-parent request, root receive, declined approval, still-pending show,
 affirmative approval, retained exact approval replay, own-key import and
 registration, retained import replay, then the independent current read.
 Command arguments/outputs come from `id_exchange_cmd.go:145-169,195-274`,
-`id_exchange.go:128-135,226-242,660-666,769-774` and `id_human.go:67-74,181-186`
-at the shipped source d987. The original public request/response bytes remain
-unmodified. JSON request/certificate joins do not replace native verification.
+`id_exchange.go:128-135,226-242,660-666,769-774` and `id_human.go:67-74,181-186`.
+These line numbers are at ee07aacc; the unguarded paths used here are unchanged
+from the shipped source d987fdfec9. The adapter never passes
+`--expected-binding-file`, which selects the later guarded branches. The original
+public request/response bytes remain unmodified. JSON request/certificate joins
+do not replace native verification.
 
 The readback must verify the exact issued human leaf, namespace controller,
 domain, original subject key and registered current head at the checked R,
