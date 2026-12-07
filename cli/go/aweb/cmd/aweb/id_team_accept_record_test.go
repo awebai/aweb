@@ -429,3 +429,38 @@ func TestHostedAcceptRecordRefusesAmbiguousRootMembers(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedAcceptCustodyRefusalStopsAndKeepsTheOriginal(t *testing.T) {
+	home, e, _, r := hostedAcceptLocalOwner(t)
+	for _, known := range []bool{false, true} {
+		if known {
+			r.meta.AdmissionID = "20000000-0000-4000-8000-000000000002"
+			r.meta.CertificateID = "30000000-0000-4000-8000-000000000003"
+		}
+		if err := writeHostedAcceptRecord(home.Root, r); err != nil {
+			t.Fatal(err)
+		}
+		path, _ := hostedAcceptFile(home.Root, r.meta.BindingID).Path()
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, err := hostedAcceptCodeOnlyAnswer(e, r, "team_not_in_service_custody")
+		if answer != nil || err == nil || !strings.Contains(err.Error(), "not in this service's custody") || !strings.Contains(err.Error(), "controller-owned admission") {
+			t.Fatalf("unsupported custody must halt actionably: %v", err)
+		}
+		refused, ok := err.(*refusal)
+		if !ok || refused.code != codeSeatBindingMismatch || refused.exit != 2 {
+			t.Fatal("unsupported custody did not stop in the guarded refusal family")
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatal("custody refusal changed the original")
+		}
+		answer, err = hostedAcceptCodeOnlyAnswer(e, r, "evidence_unavailable")
+		pending, ok := answer.(hostedAcceptPending)
+		if err != nil || !ok || pending.Reason != "unavailable" || (pending.Result != nil) != known {
+			t.Fatal("outage lost pending/original IDs neighbour")
+		}
+	}
+}

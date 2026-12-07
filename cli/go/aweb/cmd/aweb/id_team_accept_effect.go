@@ -269,10 +269,7 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 	}
 	fields := decoded.Fields()
 	if decoded.Kind() == awid.AgentAdmissionCodeOnly {
-		if fields.Code == "evidence_unavailable" {
-			return hostedAcceptPendingAnswer(e, kept, "unavailable", nil), nil
-		}
-		return nil, seatBindingMismatch("the hosted service refused this original invitation; keep its attempt and check with the team owner")
+		return hostedAcceptCodeOnlyAnswer(e, kept, fields.Code)
 	}
 	kept, err = retainHostedAcceptIDs(home, e, issued, kept, fields)
 	if err != nil {
@@ -361,4 +358,15 @@ func inspectHostedAccept(ctx context.Context, client *awid.Client, token awid.Ho
 		return awid.AgentInvitationCommitment{}, seatBindingMismatch("the original invitation has expired; no acceptance was sent")
 	}
 	return fields.Commitment, nil
+}
+
+// A code-only refusal never clears the original request or its learned IDs.
+func hostedAcceptCodeOnlyAnswer(e seatBindingEffect, kept *hostedAcceptRecord, code string) (any, error) {
+	if code == "evidence_unavailable" {
+		return hostedAcceptPendingAnswer(e, kept, "unavailable", nil), nil
+	}
+	if code == "team_not_in_service_custody" {
+		return nil, seatBindingMismatch("the selected team is not in this service's custody; keep this original attempt and ask the team owner to use its controller-owned admission route")
+	}
+	return nil, seatBindingMismatch("the hosted service refused this original invitation; keep its attempt and check with the team owner")
 }
