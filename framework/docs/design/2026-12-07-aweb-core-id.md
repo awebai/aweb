@@ -1,6 +1,6 @@
 # The core capability's id becomes `aweb.core`
 
-**Status:** proposal r6, 2026-12-07 (r6: the probe's result and the implementation's requirements; r5: the shape-II probe's findings and aweb's review of it: the core is one entry across both ids, the higher level wins and `off` under either id removes either, the `off` warning, the release constant, the post-window upgrade; r4: section 1b's nine cases, alias selection by the declaration's selected source, the upgrade path; r3: no supported journey pairs the old clients with a new-line host; r2 takes aweb's side's frame: both options compared, one effective core shown before a shape is chosen, the alias's cost; the migration pairings out of scope). A contract change: nothing here is built until both
+**Status:** proposal r7, 2026-12-07 (r7: shape II accepted as the implementation's basis; case 7 as it ran, and its stationary-core regression test; r6: the probe's result and the implementation's requirements; r5: the shape-II probe's findings and aweb's review of it: the core is one entry across both ids, the higher level wins and `off` under either id removes either, the `off` warning, the release constant, the post-window upgrade; r4: section 1b's nine cases, alias selection by the declaration's selected source, the upgrade path; r3: no supported journey pairs the old clients with a new-line host; r2 takes aweb's side's frame: both options compared, one effective core shown before a shape is chosen, the alias's cost; the migration pairings out of scope). A contract change: nothing here is built until both
 sides agree on this text. It builds on sections 1 and 2 of
 `2026-12-07-core-briefings-and-threads.md` (built in #414) and takes up the rename that
 record's section 5 deferred. Items marked **FOR PEPE AND JUAN** are not decided.
@@ -142,10 +142,19 @@ probe; aweb's side added 6 to 9; the probe's findings added 10.
    as it supplies, with no alias and no warning when it provides only `oats.core`. And an
    existing sandboxed home of such a soul restarts with its allowances.
 
-**The probe's result.** Shape II, at scratch `375ded6e` over #414 (`4ec836e5`): aweb's
-side's framework owner acknowledged the source and its compatibility owner passed the
-installed review, both against r5. A new `aweb.core` home writes 12 Claude hook entries, the
-same set as an `oats.core` home, after spawn and after a start.
+**The probe's result.** Shape II, at scratch `375ded6e` over #414 (`4ec836e5`), is
+accepted by aweb's side as the basis for the implementation design: its framework owner
+acknowledged the source and its compatibility owner passed the installed review, both against
+r5, and the framework owner checked the evidence packet (`03e0c3d6`). A new `aweb.core` home
+writes 12 Claude hook entries, the same set as an `oats.core` home, after spawn and after a
+start; an upgrade runs its hook once at apply and once per plan computed. The recorded
+Notification and Stop commands, run with synthetic events in a live stub session, set the
+permission claim under `oats.core` and cleared it.
+
+**Case 7 as it ran.** In the refused plan, the core did not stay put: the probe's package tag
+that moved `oats.setup` (1.32.9) carried a byte-identical copy of the pre-#414 core, so the
+core moved to that copy with `oats.setup`. The refusal and the intact instructions were
+shown; a genuinely stationary core was not.
 
 **For the implementation** (aweb's side's framework review of the probe):
 - A same-level conflict survives copying and a JSON round trip of the resolution, without
@@ -154,6 +163,10 @@ same set as an `oats.core` home, after spawn and after a start.
 - Composition from declarations requires the resolution; it never rebuilds one without the
   conflict.
 - `instance upgrade` selects composition from the home's recorded modules explicitly.
+- **Regression test, source-reviewed and pending execution:** a home whose pre-#414 core is
+  pinned at `oats.framework` 1.32.0 stays there while another module moves (from another
+  package, or a member). The upgrade plan gives `E_CORE_BRIEFING_MISSING` naming the recorded
+  1.32.0 package, and the home's existing instructions stay intact.
 
 The declaration and upgrade refusals after the window (`E_CAPABILITY_RENAMED`) are tests of
 the release that enforces removal; that release is for Juan and Pepe to choose.
