@@ -1,11 +1,11 @@
 # The core carries the work briefings; threads are a capability
 
-**Status:** proposal r4, 2026-12-07. Nothing here is built until both sides agree on this text.
-aweb's side answered r2 (`0b0be350`): yes to the shapes, with the conditions that r3 folded in.
-r4 takes their two source findings on r3: the block sources keep their names, with the
-capability as optional provenance; and the wire facts of section 6.
-Items marked **FOR PEPE AND JUAN** or **TO CONFIRM WITH PEPE** are not decided and must not be
-built on.
+**Status:** proposal r5, 2026-12-07. Nothing here is built until both sides agree on this text.
+aweb's side answered r2 (`0b0be350`): yes to the shapes, with conditions (r3), two source
+findings (r4: the block sources keep their names; the wire facts of section 6), and their
+framework review (r5: whether a home has a signal is a fact of its launch; the default seam;
+the compatibility floors; discovery; the removed-verb convention). Items marked **ASK**,
+**FOR PEPE AND JUAN** or **TO CONFIRM WITH PEPE** are not decided and must not be built on.
 
 **What it is.** Three changes to what deployments rely on, and one new capability:
 
@@ -66,7 +66,9 @@ capability's inject: `kernel:instance-boundary` (`injects/instance-boundary.md`)
   that does not exist, and the kernel's upgrade filter would drop the closing blocks
   (verified by aweb's side at `1fcc3d2f`).
 - **A home composed before keeps its recorded composition**, with its provenance absent. A
-  reader treats a block without provenance as it does today.
+  reader treats a block without provenance as it does today. Provenance is added beside the
+  block's existing `file`; the `file` and path fields keep their current meaning for older
+  readers.
 
 **Who may change them.** Any capability may declare `workBriefing`. A soul that wants other
 briefings turns the core off and names its own capability.
@@ -85,7 +87,7 @@ release that carries it.
 | Kernel | `oats.framework` | Result |
 | --- | --- | --- |
 | old | old | As today: the kernel composes its own briefings. |
-| old | new | Refused with `E_CAPABILITY_INCOMPATIBLE`, naming the core's range: the new core's `compatibility.oats` starts at the new kernel. Without that floor an older runtime would ignore the field and compose its own copy, but the combination would rest on that leniency, so it is refused instead. |
+| old | new | Depends on the core's floor: composed by the old kernel's own copy (option A below), or refused with `E_CAPABILITY_INCOMPATIBLE` (option B). |
 | new | old | Refused with `E_CORE_BRIEFING_MISSING` (above), naming the pin to set. |
 | new | new | Composed from the core: the same text, order and source names as before; the two blocks carry the core's id as provenance. |
 | new | either, core off | Spawns with no briefing; warning `no-work-briefing`. |
@@ -94,6 +96,18 @@ A running or stopped home is unchanged in every row: its `AGENTS.md` was compose
 `oats instance upgrade` recomposes with the new arrangement, and refuses in its plan in the
 "new / old" row. The standalone default (`STANDALONE_DEFAULT_CAPABILITY`) resolves through
 the catalog pin, which moves in the same release.
+
+**The core's compatibility floor. ASK, back to aweb's side; not settled here.**
+
+| Option | The "old kernel, new package" row | What it costs an existing deployment |
+| --- | --- | --- |
+| **A. Keep the core's existing floor** (`>=0.49.0`) | The old kernel ignores `workBriefing` at run time and composes its own copy: the same text, since the files move unchanged. | Nothing in the upgrade order: the package can move first, then the kernel. It rests on an older runtime ignoring an unknown manifest field, which needs a cross-version run to prove (none is claimed yet), and on the schema check below. |
+| **B. Raise the core's floor to the new kernel** | Refused with `E_CAPABILITY_INCOMPATIBLE`, naming the range. | Neither order works alone: kernel first meets `E_CORE_BRIEFING_MISSING`, package first meets `E_CAPABILITY_INCOMPATIBLE`. The kernel and the framework pin must move in one step on every host. |
+
+**Recommendation: A**, with one acceptance: a spawn on the last old kernel with the new
+package composes the same `AGENTS.md` as with the old package. aweb's side's line is the same
+(keep the existing core's floor if older kernels are to accept the new core). `aweb.threads`
+takes the new kernel's floor in either option (section 2).
 
 **Runtime and schema are two checks.** That an older runtime ignores an unknown manifest
 field at run time says nothing about tooling: the published manifest schema
@@ -124,10 +138,13 @@ capability whose required slot is empty is refused: `E_CAPABILITY_LAYER_MISSING:
 aweb.threads needs a messaging capability, and <soul> has messaging: none. Fill the
 messaging slot, or turn aweb.threads off for <soul>.`
 
-- **Onboarding.** A workspace default of `aweb.threads` does not apply to a soul with
-  `messaging: none`: such a soul gets threads off, and preview says so. A soul that names
-  `aweb.threads` itself with `messaging: none` is refused as above: an explicit choice is
-  diagnosed, never dropped.
+- **The default seam.** A workspace default of `aweb.threads` is omitted for a soul whose
+  resolved messaging slot is empty, and preview, spawn and `doctor --soul` say so
+  (`threads-default-omitted: <soul> has no messaging capability, so the workspace default
+  aweb.threads is left out`). A soul that names `aweb.threads` itself with an empty slot is
+  refused with `E_CAPABILITY_LAYER_MISSING`: an explicit choice is diagnosed, never dropped.
+- **Acceptance:** the bundled setup expert (`oats-setup-expert`) inherits the workspace's
+  messaging choice and still onboards a fresh workspace, which has no messaging yet.
 - **A filled slot establishes the layer, not the threads.** Any capability in the
   messaging slot satisfies `requiresLayers`. The instance has usable threads only when the
   selected messaging provider also supports the thread operations of section 6; until then
@@ -153,11 +170,13 @@ person seeing and answering a real question on each supported route (below).
 
 **Proposed.**
 
-- `oats instance attention` and `oats instance board set|unset|ask` are removed: `E_REMOVED:
-  oats instance attention was removed in OATS <v>. With aweb.threads, ask your person in the
-  thread of the matter. Without it, ask through your harness's own question dialog: that
-  dialog is what shows your person that you wait.` The `instance-board` feature leaves
-  `oats version --json`'s `features`.
+- `oats instance attention` and `oats instance board set|unset|ask` are removed, by the
+  kernel's existing convention for removed verbs: `E_UNKNOWN_COMMAND`, with `removed` and
+  `replacement` in its details. The message: `unknown command "instance attention": removed
+  in OATS <v>. With aweb.threads, ask your person in the thread of the matter. Without it, ask
+  through your harness's question tool, where your launch has one.` No consumer is known that
+  needs a distinct `E_REMOVED`. The `instance-board` feature leaves `oats version --json`'s
+  `features`.
 - Harness-produced signals stay: `oats instance waiting set|clear` for the harness producers
   (oats.core's hooks, the pi bridge), with the permission, question and failed-turn claims and
   the `attention` reason a failed turn uses. `--producer agent` is refused, as it already is
@@ -170,19 +189,27 @@ person seeing and answering a real question on each supported route (below).
   retired, before the cutover; it is never dropped unseen. A claim an agent set stays until
   its session's next start, restart or stop clears it, as today.
 - Text: the core's inject and `oats-operate` lose "set needs-input". They say: ask your person
-  where your instructions say (a thread, with `aweb.threads`); otherwise ask through your
-  harness's question dialog, never as plain text at the end of a turn, which gives no signal.
+  where your instructions say (a thread, with `aweb.threads`); otherwise through your
+  harness's question tool where your launch has one; never as plain text at the end of a
+  turn, which gives no signal.
 
 **The routes, and what a person sees on each.**
 
-| Configuration | How the agent asks | What the person sees | Accepted when |
-| --- | --- | --- | --- |
-| `aweb.threads`, any harness | A decision in the thread | The thread needs them, with its question | A person answers a real question in the app, and the agent acts on the answer |
-| No threads, Claude Code | Claude's question dialog | The harness's question claim, on the terminal | A person answers it in the terminal |
-| No threads, pi | The extension's dialog (`@awebai/oats-pi` claim) | The same | A person answers it in the terminal |
-| No threads, a harness with no dialog the kernel sees (Codex) | Nothing that signals | Nothing | **Not covered:** see below |
+Whether a home has a signal is a fact of its launch, not of its harness's name. Whether an
+existing home may lose its board is decided by that fact.
 
-**The no-threads, no-dialog case. FOR PEPE AND JUAN; neither way is chosen here.**
+| Configuration (the actual launch) | How the agent asks | What the person sees | Signal |
+| --- | --- | --- | --- |
+| `aweb.threads` | A decision in the thread | The thread needs them, with its question | Yes, once section 6 exists. Accepted when a person answers a real question in the app and the agent acts on the answer |
+| No threads; Claude Code launched with the applicable `oats.core` hooks | Claude's question tool | The hooks' question claim, on the terminal | Yes: a producer exists. Accepted when a person answers it in the terminal |
+| No threads; pi whose launch includes a question tool and the bridge | That tool | The bridge's claim (`@awebai/oats-pi`, pi 0.84.4 and later) | Yes, on that launch only |
+| No threads; the default pi launch | No tool: the bridge observes dialogs other extensions open, and supplies none | Nothing | **No** |
+| No threads; Codex | No tool the kernel sees | Nothing | **No** |
+| No threads; other Claude launch modes, provider-backed homes | Unknown | Unknown | **Needs evidence** before such a home loses its board |
+
+**The no-threads, no-signal case. FOR PEPE AND JUAN; neither way is chosen here.** It is
+larger than Codex alone: it includes the default pi launch, and possibly other Claude launch
+modes and provider-backed homes until evidence says otherwise.
 
 - **(a)** That configuration keeps the old path (`attention`) on its supported version until a
   usable replacement exists: the removal does not apply to it, or such a deployment stays on
@@ -283,6 +310,9 @@ owner and an authorized route are known.
   name alone does not establish the owner or the route.
 - **Capability discovery.** From the effective installed instance's resolved capability ids,
   scoped to that instance and its revision. An unknown or stale resolution stays observable.
+  The local read exists: `oats inspect --home <home> --json`, `capabilities[].id`, from the
+  modules recorded at spawn or upgrade. The hosted read needs its own producer and caller
+  binding, and publishes no home path.
   `resolvesThreads` answers whether the instance resolves `aweb.threads`; `boundToThreads`
   answers whether this viewer has the thread binding. The two stay separate facts, in lists,
   counts and detail reads.
