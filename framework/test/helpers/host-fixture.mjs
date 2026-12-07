@@ -603,13 +603,17 @@ export async function waitForExit(pids, description, timeoutMs) {
  *  forked a moment ago may not have closed the server's descriptors yet, and while it holds the listening
  *  socket a client connects to it and is dropped the same way: the panes are waited for too. They are
  *  listed before the kill; the server forks a session's pane before it answers the command that made it,
- *  so a caller that starts no session meanwhile leaves none out. */
+ *  so a caller that starts no session meanwhile leaves none out. A server that answers but whose panes
+ *  cannot be listed fails the teardown, naming why. */
 export async function killTmuxServer(socket, tmux = "tmux", timeoutMs = 5000) {
-  const run = (...args) => execFileSync(tmux, ["-u", "-S", socket, ...args], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"] });
+  const run = (...args) => execFileSync(tmux, ["-u", "-S", socket, ...args], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"] });
   let server;
   try { server = Number(run("display-message", "-p", "#{pid}").trim()); } catch { return; }
-  let panes = [];
-  try { panes = run("list-panes", "-a", "-F", "#{pane_pid}").split("\n").filter(Boolean).map(Number); } catch { /* it is exiting */ }
+  // A server that answered has panes this teardown must wait for: when they cannot be listed, the
+  // teardown cannot know it is complete, and fails here rather than let the next read meet them.
+  let panes;
+  try { panes = run("list-panes", "-a", "-F", "#{pane_pid}").split("\n").filter(Boolean).map(Number); }
+  catch (e) { throw new Error(`the tmux server on ${socket} answered (pid ${server}) but its panes could not be listed: ${String(e.stderr || e.message).trim()}`); }
   try { run("kill-server"); } catch { /* it exited meanwhile */ }
   await waitForExit([server, ...panes], `the tmux server on ${socket} and its panes to exit`, timeoutMs);
 }

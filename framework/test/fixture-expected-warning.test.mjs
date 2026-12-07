@@ -10,7 +10,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
-import { LOGIN_FALLBACK_WARNING, fixtureBase, inheritedEnv, loginFallbackReason, noLoginShell, oatsSocket, waitForExit } from "./helpers/host-fixture.mjs";
+import { LOGIN_FALLBACK_WARNING, fixtureBase, inheritedEnv, loginFallbackReason, noLoginShell, oatsSocket, fakeProgram, killTmuxServer, waitForExit } from "./helpers/host-fixture.mjs";
 
 const HOST = new URL("./helpers/host-fixture.mjs", import.meta.url).href;
 const CORE = new URL("../lib/core.mjs", import.meta.url).href;
@@ -312,4 +312,27 @@ test("a teardown whose processes outlast its wait stops there, naming them, befo
   await waitForExit([sleeper.pid], "the server and its panes to exit", 10000);
   read = true;
   assert.equal(read, true);
+});
+
+test("a tmux teardown with no server returns; one whose server answers but whose panes cannot be listed fails there, naming why; one whose panes are listed waits for them", async (t) => {
+  const dir = fixtureBase("oats-few-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const live = () => { const p = spawn("sleep", ["30"], { stdio: "ignore" }); t.after(() => p.kill("SIGKILL")); return p; };
+  // A stand-in for tmux: the server is `server`, its panes are what `panes` prints, kill-server ends the server.
+  const tmux = (name, { server, panes }) => fakeProgram(dir, name, `case " $* " in
+  *" display-message "*) ${server ? `echo ${server.pid}` : "echo 'no server running' >&2; exit 1"} ;;
+  *" list-panes "*) ${panes} ;;
+  *" kill-server "*) kill ${server?.pid ?? 0} ;;
+esac`);
+  const socket = join(dir, "oats");
+
+  await killTmuxServer(socket, tmux("none", {}), 500);
+
+  const unlisted = live(), pane = live();
+  await assert.rejects(killTmuxServer(socket, tmux("unlisted", { server: unlisted, panes: "echo 'lost server' >&2; exit 1" }), 500),
+    new RegExp(`the tmux server on ${socket} answered \\(pid ${unlisted.pid}\\) but its panes could not be listed: .*lost server`));
+
+  const listed = live();
+  await assert.rejects(killTmuxServer(socket, tmux("listed", { server: listed, panes: `echo ${pane.pid}` }), 500),
+    new RegExp(`timed out waiting for the tmux server on ${socket} and its panes to exit: ${pane.pid} still there`));
 });
