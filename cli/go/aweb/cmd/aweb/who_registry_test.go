@@ -137,6 +137,18 @@ func newRegisteredMachine(t *testing.T, ctx context.Context) registeredMachine {
 	if _, err := registry.RegisterNamespaceAt(ctx, stack.RegistryURL, domain, didOf(namespaceKey), namespaceKey); err != nil {
 		t.Fatalf("register the namespace: %v", err)
 	}
+	return rootIssuedMachine(t, ctx, stack, domain, namespaceKey)
+}
+
+// rootIssuedMachine is a machine registered at stack and issued directly by
+// domain's namespace key, with no human above it.
+func rootIssuedMachine(t *testing.T, ctx context.Context, stack realStack, domain string, namespaceKey ed25519.PrivateKey) registeredMachine {
+	t.Helper()
+	resolver := stack.TXTResolver()
+	registry := awid.NewAWIDRegistryClient(nil, resolver)
+	if err := registry.Resolver.TrustRegistryOrigin(stack.RegistryURL); err != nil {
+		t.Fatal(err)
+	}
 	machineKey := newKey(t)
 	didKey := didOf(machineKey)
 	didAW := awid.ComputeStableID(machineKey.Public().(ed25519.PublicKey))

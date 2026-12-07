@@ -194,6 +194,32 @@ func (w personWorld) machineUnderPerson(t *testing.T, ctx context.Context) (stan
 	return resolvedHome(t, machine.Root), machineID, imported
 }
 
+// seatUnderMachine runs the machine -> local seat exchange to its import and
+// returns the seat's home, whose chain is root -> person -> machine -> seat.
+func (w personWorld) seatUnderMachine(t *testing.T, ctx context.Context, machine standinghome.Home, machineID string) standinghome.Home {
+	t.Helper()
+	seat, _ := localSeat(t, ctx)
+	invitation, err := executeIDChildInvite(ctx, issuerSelection{Home: machine}, idChildInviteRequest{Kind: "agent", Recipient: "seat", Expires: time.Hour, Resolver: w.Resolver})
+	if err != nil {
+		t.Fatalf("machine invites its seat: %v", err)
+	}
+	requested, request, err := executeIDParentRequest(seat, idParentRequestInput{InvitationID: invitation.InvitationID, Parent: machineID, Domain: w.Domain})
+	if err != nil {
+		t.Fatalf("seat requests: %v", err)
+	}
+	if _, err := executeIDChildReceive(ctx, issuerSelection{Home: machine}, request, w.Resolver); err != nil {
+		t.Fatalf("machine receives: %v", err)
+	}
+	response, err := executeIDChildApprove(ctx, issuerSelection{Home: machine}, requested.RequestID, w.Resolver)
+	if err != nil {
+		t.Fatalf("machine approves its seat: %v", err)
+	}
+	if _, err := executeIDParentImport(ctx, seat, response, idParentImportInput{Domain: w.Domain, Registry: w.Stack.RegistryURL, Resolver: w.Resolver}); err != nil {
+		t.Fatalf("seat imports: %v", err)
+	}
+	return resolvedHome(t, seat.Root)
+}
+
 // A self-held person signs their registered machine, which registers and
 // reads back its exact leaf, then signs a local seat. The seat's own chain
 // is root -> person -> machine -> seat, and who names the person as its
@@ -214,26 +240,8 @@ func TestPersonSignsARegisteredMachineThatSignsASeat(t *testing.T) {
 		t.Fatalf("who on the machine: %+v", machineWho)
 	}
 
-	seat, _ := localSeat(t, ctx)
-	invitation, err := executeIDChildInvite(ctx, issuerSelection{Home: machine}, idChildInviteRequest{Kind: "agent", Recipient: "seat", Expires: time.Hour, Resolver: w.Resolver})
-	if err != nil {
-		t.Fatalf("machine invites its seat: %v", err)
-	}
-	requested, request, err := executeIDParentRequest(seat, idParentRequestInput{InvitationID: invitation.InvitationID, Parent: machineID, Domain: w.Domain})
-	if err != nil {
-		t.Fatalf("seat requests: %v", err)
-	}
-	if _, err := executeIDChildReceive(ctx, issuerSelection{Home: machine}, request, w.Resolver); err != nil {
-		t.Fatalf("machine receives: %v", err)
-	}
-	response, err := executeIDChildApprove(ctx, issuerSelection{Home: machine}, requested.RequestID, w.Resolver)
-	if err != nil {
-		t.Fatalf("machine approves its seat: %v", err)
-	}
-	if _, err := executeIDParentImport(ctx, seat, response, idParentImportInput{Domain: w.Domain, Registry: w.Stack.RegistryURL, Resolver: w.Resolver}); err != nil {
-		t.Fatalf("seat imports: %v", err)
-	}
-	who, err := executeWho(ctx, resolvedHome(t, seat.Root), "", w.Resolver)
+	seat := w.seatUnderMachine(t, ctx, machine, machineID)
+	who, err := executeWho(ctx, seat, "", w.Resolver)
 	if err != nil {
 		t.Fatalf("who on the seat: %v", err)
 	}
