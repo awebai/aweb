@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-12-07
+* **Harvest**: OKF proposal from aweb-protocol-expert/aweb-protocol-expert-bundle-entry with one backing note; kernel version and capability floor checked at #417's head 31100c63.
+* **Creation**: lesson [a floor above the source version needs two installed builds](/aweb-protocol-expert/lessons/a-floor-above-the-source-version-needs-two-installed-builds.md).
+
 ## 2026-11-06
 * **Fix**: review of the db-access proposal on npm gitHead, PubSub release and stream checkouts: hosted specifics in [stream bodies leave the request connection scope](/aweb-protocol-expert/lessons/stream-bodies-leave-the-request-connection-scope.md) and [an npm tarball publish records no gitHead](/aweb-protocol-expert/lessons/npm-tarball-publish-records-no-githead.md) are stated generically or dropped, as the OSS and Cloud boundary requires.
 * **Update**: [SSE cleanup is cancelled on client disconnect](/aweb-protocol-expert/lessons/sse-cleanup-is-cancelled-on-disconnect.md) and [a PubSub release survives any cancellation](/aweb-protocol-expert/decisions/pubsub-release-survives-any-cancellation.md) link each other: the AnyIO shield covers Starlette's disconnect, not native task cancellation.
