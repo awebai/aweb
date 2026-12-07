@@ -609,7 +609,7 @@ function manifestHookCommands(manifest) {
   return out;
 }
 
-const PACKAGED_INJECTS_DIR = join(PKG_ROOT, "injects");
+const PACKAGED_INJECTS_DIR = join(PKG_ROOT, "oats-package", "capabilities", "oats-core", "injects");
 
 /** A replayed spawn's contract warnings (contractWarningMessages), from the home's module copies in
  *  module-name order; none when they cannot be read (the replay answers what it can, as before). */

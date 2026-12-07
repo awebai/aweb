@@ -36,7 +36,6 @@
     "lib/",
     "share/oats-login-receive",
     "skills/",
-    "injects/",
     "docs/",
     "package.json",
     "LICENSE",
