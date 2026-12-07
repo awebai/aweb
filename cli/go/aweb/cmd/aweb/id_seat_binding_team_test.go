@@ -88,6 +88,15 @@ func TestSeatBindingTeamFacts(t *testing.T) {
 // membership. These are real registry/policy/native CLI/preflight reads, not
 // the scripted HTTP evidence peer used by the signature/refusal controls.
 func TestPublicTeamRoutingNonmemberMachine(t *testing.T) {
+	testPublicTeamRoutingNonmemberMachine(t, false)
+}
+
+func TestPublicTeamRoutingHostedNonmemberMachine(t *testing.T) {
+	testPublicTeamRoutingNonmemberMachine(t, true)
+}
+
+func testPublicTeamRoutingNonmemberMachine(t *testing.T, hosted bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w := newSeatBindingMembershipWorld(t, ctx)
@@ -100,6 +109,15 @@ func TestPublicTeamRoutingNonmemberMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.binding.Team.ReaderHome = w.machine.Root
+	binding := func() map[string]any {
+		b := w.bindingJSON(t)
+		if hosted {
+			team := b["team"].(map[string]any)
+			team["admission"] = "hosted"
+			team["admission_home"] = nil
+		}
+		return b
+	}
 	registry, err := registrysel.Client(resolver, w.op.pin(t))
 	if err != nil {
 		t.Fatal(err)
@@ -122,13 +140,30 @@ func TestPublicTeamRoutingNonmemberMachine(t *testing.T) {
 	if answer["team_id"] != w.op.teamID || answer["server_url"] != w.op.base || answer["registry_url"] != w.op.pin(t) {
 		t.Fatalf("routing answer: %v", answer)
 	}
-	resolved := writeSeatBindingJSON(t, map[string]any{"surface": seatBindingTestSurface(), "mode": "resolve", "expected": w.bindingJSON(t)})
-	w.preflight(t, resolved).answer(t, "surface", "mode", "binding", "machine", "team")
+	resolved := writeSeatBindingJSON(t, map[string]any{"surface": seatBindingTestSurface(), "mode": "resolve", "expected": binding()})
+	resolvedAnswer := w.preflight(t, resolved).answer(t, "surface", "mode", "binding", "machine", "team")
+	requireTeamFacts := func(answer map[string]any) {
+		t.Helper()
+		facts := answer["team"].(map[string]any)
+		if facts["id"] != w.op.teamID || facts["registry_url"] != w.op.pin(t) || facts["api_base"] != w.op.base || facts["verified"] != true {
+			t.Fatalf("preflight lost verified team routing: %v", facts)
+		}
+	}
+	requireTeamFacts(resolvedAnswer)
+	if hosted {
+		resolvedTeam := resolvedAnswer["binding"].(map[string]any)["team"].(map[string]any)
+		admissionHome, present := resolvedTeam["admission_home"]
+		if resolvedTeam["admission"] != "hosted" || !present || admissionHome != nil {
+			t.Fatalf("resolve lost hosted binding: %v", resolvedTeam)
+		}
+	}
+
 	membership := handbackRef(t, encodeMembershipHandback(w.handback))
 	checked := writeSeatBindingJSON(t, map[string]any{
-		"surface": seatBindingTestSurface(), "mode": "check", "stage": "before_create", "binding": w.bindingJSON(t),
+		"surface": seatBindingTestSurface(), "mode": "check", "stage": "before_create", "binding": binding(),
 		"membership": map[string]any{"path": membership.Path, "sha256": membership.SHA256},
 	})
-	w.preflight(t, checked).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat_home", "membership")
+	checkedAnswer := w.preflight(t, checked).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat_home", "membership")
+	requireTeamFacts(checkedAnswer)
 	assertPrivate()
 }

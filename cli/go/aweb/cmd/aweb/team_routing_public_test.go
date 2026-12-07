@@ -264,3 +264,43 @@ func TestPublicTeamRoutingTypedSelectorAndFriendlyCause(t *testing.T) {
 		}
 	}
 }
+
+// The composed native hosted branch must consume the same public proof and
+// preserve its refusal mapping without using a controller signing key.
+// Its HTTP answers are an explicit evidence peer, not hosted acceptance.
+func TestPublicTeamRoutingHostedProfile(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*publicRoutingPeer, ed25519.PrivateKey, ed25519.PrivateKey)
+		code   string
+		exit   int
+	}{
+		{name: "current create"},
+		{name: "current rotation", change: func(p *publicRoutingPeer, c, k ed25519.PrivateKey) {
+			p.act = p.signedAct(t, c, "rotate_team_key", didOf(k))
+		}},
+		{name: "wrong controller", change: func(p *publicRoutingPeer, _, k ed25519.PrivateKey) {
+			p.act = p.signedAct(t, newKey(t), "create_team", didOf(k))
+		}, code: codeSeatBindingMismatch, exit: 2},
+		{name: "unread key authority", change: func(p *publicRoutingPeer, _, _ ed25519.PrivateKey) { p.actStatus = 503 }, code: codeSeatBindingUnavailable, exit: 1},
+		{name: "missing server", change: func(p *publicRoutingPeer, _, _ ed25519.PrivateKey) { p.serverStatus = 404 }, code: codeSeatBindingMismatch, exit: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPublicRoutingPeer(t, tc.change)
+			bound := p.bound()
+			bound.Admission = "hosted"
+			bound.AdmissionHome = ""
+			facts, err := checkSeatBindingTeam(context.Background(), bound, p.resolver)
+			if tc.code != "" {
+				requireSeatBindingRefusal(t, err, tc.code, tc.exit)
+				return
+			}
+			if err != nil || !facts.Verified || facts.TeamDIDKey != p.act.TeamDIDKey {
+				t.Fatalf("hosted routing facts: %+v %v", facts, err)
+			}
+			bound.APIBase = "https://elsewhere.example/api"
+			_, err = checkSeatBindingTeam(context.Background(), bound, p.resolver)
+			requireSeatBindingRefusal(t, err, codeSeatBindingMismatch, 2)
+		})
+	}
+}
