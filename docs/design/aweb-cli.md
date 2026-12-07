@@ -1959,6 +1959,37 @@ undo or repoint an accepted slot, and no automatic retry or re-mint is added by
 the decoder. The service's enforcement and native management/caller integration
 still require their own implementation and proof.
 
+### 3.7 Hosted team creation (.33)
+
+`aweb id team create --service <B> --team <acting team>`, run by a person
+(`--human`, `--human-domain`) who is a member of the acting team, asks the
+hosted service B to create a team in that team's namespace. The service keeps
+the new team's key; the person's membership authorizes the request and confers
+no controller authority.
+
+This deliberately adds one hosted endpoint instance to the private-boundary
+baseline: `/api/v1/organisations/teams`, a POST at B's API base, keeping its
+mount. The body is the closed `{name, display_name, visibility}`. It is signed
+by the existing team request signer with the person's certificate and ID chain,
+whose `team_id` is the acting team. The answers are `202 {status: "unsettled",
+instruction_id, team_id}` and `200 {status: "registered", instruction_id,
+team_id, team_did_key, server_url}`; the refusals are 400 `malformed`, 401
+`request_unauthenticated`, 403 `not_a_current_holder` and 409
+`organisation_not_active` or `team_exists`, each recording nothing; 503
+`evidence_unavailable` leaves the state unknown. The client carries public
+identity and team proofs, never a hosted account schema. Implementing the
+target is an operator responsibility; its presence in the native client does
+not establish service support.
+
+The transport makes one POST attempt with bounded response reads, no
+redirects, cookie authority or automatic retry. The client keeps the original
+request before sending it and sends only that request again; a 202 is pending.
+A 200 counts as created only once the registry confirms it through two
+anonymous reads at the acting team's registry pin: the original `create_team`
+key act for that team and key, signed by the namespace controller, and the
+team's current signed server record under that key naming B. Otherwise the
+command reports the team unconfirmed or contradicted.
+
 ## Appendix A. The released provider's calls into `aw`
 
 The calls shipped oats-aweb v1.49.2 (commit `1c5c972382`) makes, with the

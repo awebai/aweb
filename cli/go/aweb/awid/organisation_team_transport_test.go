@@ -91,7 +91,7 @@ func TestOrganisationTeamTransportSendsOnce(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				w.Header().Set("Location", "/api/v1/organisations/teams/elsewhere")
+				w.Header().Set("Location", "/elsewhere")
 				w.WriteHeader(status)
 			}))
 			defer server.Close()
