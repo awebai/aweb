@@ -1605,6 +1605,23 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         line = f'INSTALLED_PAIR_ROW = "{row}"\n' if row else ""
         return self.journeys_head(journey_gate(sink_commit, sink_sha256) + line)
 
+    def real_pair(self, name="pair", **changes):
+        """A pair whose receipt names a framework commit the operator's aweb repository holds."""
+        from test_installed_pair import BUNDLE, framework_commit, write_pair
+
+        commit, tree = framework_commit(self.repo)
+        directory = self.root / name
+        pinned = write_pair(
+            directory,
+            framework={
+                "source_revision": commit,
+                "source_tree": tree,
+                "bundle_sha256": BUNDLE,
+            },
+            **changes,
+        )
+        return directory, pinned, commit
+
     def pair_evidence(self, head, row="PASSED"):
         stages = {stage: "PASSED" for stage in (*PILOT_STAGES, "journeys")}
         if row is not None:
@@ -1617,8 +1634,7 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         self.without_hermes_key()
         sink, sink_commit, sink_sha256 = self.sink_repository()
         head = self.pair_head(sink_commit, sink_sha256)
-        pair = self.root / "pair"
-        pinned = write_pair(pair)
+        pair, pinned, source_commit = self.real_pair()
         extra = (
             "--sink-repo",
             str(sink),
@@ -1645,6 +1661,13 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         self.assertEqual(inputs["pair"]["receipt"]["sha256"], pinned)
         self.assertEqual(inputs["private"], "/run/vm-gate-private-" + receipt["run_id"])
         self.assertEqual(installed["private_directory"], inputs["private"])
+        # The pair's own source commit ships as a bundle, its digest in the receipt.
+        bundle = inputs["pair_source"]["bundle"]
+        self.assertEqual(installed["source_bundle_sha256"], digest(bundle.read_bytes()))
+        self.assertEqual(
+            git(self.root, "bundle", "list-heads", str(bundle)).split(),
+            [source_commit, "refs/heads/pair-source"],
+        )
         command = call["command"]
         self.assertIn("AWEB_GATE_PAIR_DIR=/opt/vm-gate/release-files/pair", command)
         self.assertIn(
@@ -1656,10 +1679,11 @@ class ProjectJob(CloudFixture, unittest.TestCase):
 
         self.without_hermes_key()
         sink, sink_commit, sink_sha256 = self.sink_repository()
-        pair = self.root / "pair"
-        pinned = write_pair(pair)
-        arm = self.root / "arm-pair"
-        arm_pinned = write_pair(arm, target="linux/arm64")
+        pair, pinned, _ = self.real_pair()
+        arm, arm_pinned, _ = self.real_pair("arm-pair", target="linux/arm64")
+        # A pair whose receipt names a commit the operator's repository does not hold.
+        foreign = self.root / "foreign-pair"
+        foreign_pinned = write_pair(foreign)
         with_row = self.pair_head(sink_commit, sink_sha256)
         without_row = self.pair_head(sink_commit, sink_sha256, row=None)
         sinks = ("--sink-repo", str(sink))
@@ -1694,6 +1718,18 @@ class ProjectJob(CloudFixture, unittest.TestCase):
                 with_row,
                 (*sinks, "--pair", str(arm), "--pair-receipt-sha256", arm_pinned),
                 "linux/arm64",
+            ),
+            (
+                "a pair whose source commit the operator lacks",
+                with_row,
+                (
+                    *sinks,
+                    "--pair",
+                    str(foreign),
+                    "--pair-receipt-sha256",
+                    foreign_pinned,
+                ),
+                "holds no commit",
             ),
         ):
             with self.subTest(name=name):

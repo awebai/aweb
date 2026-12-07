@@ -34,6 +34,9 @@ SHA = re.compile(r"[0-9a-f]{40}")
 GUEST_FILES = REMOTE + "/release-files"
 # An installed client pair (--pair), read-only to the gate, and the run's private channel beside it.
 GUEST_PAIR = GUEST_FILES + "/pair"
+# The pair's own source commit: its bundle, and the read-only repository the guest makes of it.
+GUEST_PAIR_SOURCE_BUNDLE = GUEST_FILES + "/pair-source.bundle"
+GUEST_PAIR_SOURCE = GUEST_FILES + "/pair-source.git"
 PRIVATE_PREFIX = "/run/vm-gate-private-"
 PAIR_RECEIPT = "build-receipt.json"
 PAIR_INSTALLER_MODE = "0555"
@@ -363,6 +366,11 @@ def admit_pair(directory, receipt_sha256, platform):
         and PAIR_BUNDLE.fullmatch(framework["bundle_sha256"])
     ):
         raise Refused("the pair receipt's bundle_sha256 is not sha256-<hex>")
+    if not (
+        isinstance(framework.get("source_tree"), str)
+        and SHA.fullmatch(framework["source_tree"])
+    ):
+        raise Refused("the pair receipt's source_tree is not a tree id")
     files = {}
     for role in ("archive", "installer"):
         name = receipt.get(role)
@@ -399,6 +407,7 @@ def admit_pair(directory, receipt_sha256, platform):
         "target": receipt["target"],
         "version": receipt.get("version"),
         "source_revision": framework["source_revision"],
+        "source_tree": framework["source_tree"],
         "bundle": framework["bundle_sha256"],
     }
 
@@ -410,6 +419,66 @@ def pair_files(pair):
         (pair["archive"]["name"], pair["archive"]["sha256"], PAIR_FILE_MODE),
         (pair["installer"]["name"], pair["installer"]["sha256"], PAIR_INSTALLER_MODE),
     ]
+
+
+def pair_source_bundle(repo, pair, out):
+    """The pair's own source for the guest: its receipt's commit as refs/heads/pair-source, refused before boot
+    unless REPO (the operator's aweb repository) holds that commit and its framework/ tree is the receipt's
+    source_tree. Returns the bundle's sha256."""
+    commit, tree = pair["source_revision"], pair["source_tree"]
+    shown = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "-e", commit + "^{commit}"],
+        capture_output=True,
+        env=child_environment(),
+    )
+    if shown.returncode:
+        raise Refused(f"the operator's aweb repository holds no commit {commit}")
+    # commit:framework must be a tree object (a directory), not a blob of that name.
+    kind = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "-t", commit + ":framework"],
+        capture_output=True,
+        text=True,
+        env=child_environment(),
+    )
+    if kind.returncode or kind.stdout.strip() != "tree":
+        raise Refused(f"{commit} has no framework/ directory")
+    found = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            commit + ":framework",
+        ],
+        capture_output=True,
+        text=True,
+        env=child_environment(),
+    )
+    if found.stdout.strip() != tree:
+        raise Refused(
+            f"{commit}'s framework tree is {found.stdout.strip()}, not the receipt's {tree}"
+        )
+    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    with tempfile.TemporaryDirectory() as scratch:
+        borrowed = Path(scratch) / "borrowed.git"
+        git(scratch, "init", "--quiet", "--bare", str(borrowed))
+        (borrowed / "objects/info/alternates").write_text(
+            str(common / "objects") + "\n"
+        )
+        git(borrowed, "update-ref", "refs/heads/pair-source", commit)
+        git(borrowed, "bundle", "create", str(out), "refs/heads/pair-source")
+        # Self-contained: an empty repository with no alternates accepts it, and it names exactly the one ref.
+        empty = Path(scratch) / "empty.git"
+        git(scratch, "init", "--quiet", "--bare", str(empty))
+        git(empty, "bundle", "verify", str(out))
+        heads = git(empty, "bundle", "list-heads", str(out)).splitlines()
+        if heads != [f"{commit} refs/heads/pair-source"]:
+            raise Refused(
+                f"the pair source bundle names {heads}, not {commit} refs/heads/pair-source"
+            )
+    return sha256(out)
 
 
 def sink_bundle(sink_repo, sink, out):
@@ -730,11 +799,16 @@ def guest_script(
     pair_check = ""
     if pair is not None:
         pair_dir = remote + "/release-files/pair"
+        source_git = remote + "/release-files/pair-source.git"
+        # The gate user reads a root-owned repository: name it safe for these reads alone.
+        source = f"git -c safe.directory={Q(source_git)} --git-dir={Q(source_git)}"
         cloud_env += [
             f"AWEB_GATE_PAIR_DIR={pair_dir}",
             f"AWEB_GATE_PAIR_RECEIPT_SHA256={pair['receipt']['sha256']}",
             f"AWEB_GATE_PAIR_EXECUTABLE_SHA256={pair['executable_sha256']}",
             f"AWEB_GATE_PRIVATE_DIR={private}",
+            f"AWEB_GATE_PAIR_SOURCE_GIT={source_git}",
+            f"AWEB_GATE_PAIR_SOURCE_COMMIT={pair['source_revision']}",
         ]
         listing = "\n".join(sorted(name for name, _, _ in pair_files(pair)))
         checks = "".join(
@@ -748,6 +822,10 @@ def guest_script(
         )
         pair_check = f"""test "$(ls -A {Q(pair_dir)})" = {Q(listing)} || exit 70
 {checks}python3 -c {Q(private_ok)} {Q(private)} {Q(private_owner)} || exit 70
+test "$({source} rev-parse --verify HEAD)" = {Q(pair["source_revision"])} || exit 70
+test "$({source} rev-parse --verify refs/heads/pair-source)" = {Q(pair["source_revision"])} || exit 70
+test "$({source} cat-file -t {Q(pair["source_revision"] + ":framework")})" = tree || exit 70
+test "$({source} rev-parse --verify {Q(pair["source_revision"] + ":framework")})" = {Q(pair["source_tree"])} || exit 70
 """
     sink_checkout = ""
     if sink is not None:
@@ -819,6 +897,7 @@ class ReleaseExecutor(Executor):
                 f"install -d -m 0700 -o gateuser -g gateuser {Q(self.release['private'])}",
                 "private-directory",
             )
+            self.prepare_pair_source(pair)
         if self.release["hermes_key"] is None:
             return
         self.run(
@@ -831,6 +910,27 @@ class ReleaseExecutor(Executor):
             owner="gateuser:gateuser",
             mode="0600",
         )
+
+    def prepare_pair_source(self, pair):
+        """The pair's source as a root-owned, read-only bare repository, checked against its bundle and the
+        receipt's commit and framework tree before the gate starts."""
+        source = self.release["pair_source"]
+        self.upload(source["bundle"], GUEST_PAIR_SOURCE_BUNDLE, mode="0444")
+        commit, tree = pair["source_revision"], pair["source_tree"]
+        program = f"""set -euo pipefail
+echo {Q(source["sha256"] + "  " + GUEST_PAIR_SOURCE_BUNDLE)} | sha256sum -c -
+test ! -e {GUEST_PAIR_SOURCE}
+git init --quiet --bare {GUEST_PAIR_SOURCE}
+git --git-dir={GUEST_PAIR_SOURCE} fetch --quiet {GUEST_PAIR_SOURCE_BUNDLE} refs/heads/pair-source:refs/heads/pair-source
+git --git-dir={GUEST_PAIR_SOURCE} symbolic-ref HEAD refs/heads/pair-source
+test "$(git --git-dir={GUEST_PAIR_SOURCE} rev-parse --verify HEAD)" = {Q(commit)}
+test "$(git --git-dir={GUEST_PAIR_SOURCE} rev-parse --verify refs/heads/pair-source)" = {Q(commit)}
+test "$(git --git-dir={GUEST_PAIR_SOURCE} cat-file -t {Q(commit + ":framework")})" = tree
+test "$(git --git-dir={GUEST_PAIR_SOURCE} rev-parse --verify {Q(commit + ":framework")})" = {Q(tree)}
+chown -R root:root {GUEST_PAIR_SOURCE}
+chmod -R a-w {GUEST_PAIR_SOURCE}
+"""
+        self.run("bash -c " + Q(program), "pair-source")
 
     def collect(self, server, timeout):
         self.deadline = time.monotonic() + timeout

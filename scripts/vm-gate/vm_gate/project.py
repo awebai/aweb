@@ -647,11 +647,19 @@ def cloud_runtime(
         pair=record.get("installed_pair"),
         private=(record.get("installed_pair") or {}).get("private_directory"),
     )
+    pair_source = None
+    if record.get("installed_pair"):
+        # The pair's own source commit, from the operator's aweb repository, bound to the admitted receipt.
+        path = directory / "pair-source.bundle"
+        digest = release.pair_source_bundle(aweb_repo, record["installed_pair"], path)
+        record["installed_pair"]["source_bundle_sha256"] = "sha256:" + digest
+        pair_source = {"bundle": path, "sha256": digest}
     inputs = {
         "bundle": bundle,
         "archive": archive,
         "hermes_key": key,
         "sink": sink_path,
+        "pair_source": pair_source,
         "pair": record.get("installed_pair"),
         "private": (record.get("installed_pair") or {}).get("private_directory"),
     }

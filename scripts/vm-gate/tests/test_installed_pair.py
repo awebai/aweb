@@ -131,6 +131,7 @@ class PairAdmission(unittest.TestCase):
         self.assertEqual(admitted["target"], "linux/amd64")
         self.assertEqual(admitted["source_revision"], SOURCE)
         self.assertEqual(admitted["bundle"], BUNDLE)
+        self.assertEqual(admitted["source_tree"], "e" * 40)
         self.assertEqual(admitted["version"], "0.0.0-dev.aaaaaaaa")
 
     def test_a_receipt_that_is_not_the_pinned_one(self):
@@ -160,13 +161,36 @@ class PairAdmission(unittest.TestCase):
             ),
             (
                 "a source that is no commit",
-                {"framework": {"source_revision": "abc", "bundle_sha256": BUNDLE}},
+                {
+                    "framework": {
+                        "source_revision": "abc",
+                        "bundle_sha256": BUNDLE,
+                        "source_tree": "e" * 40,
+                    }
+                },
                 "source_revision",
             ),
             (
                 "a bundle that is no digest",
-                {"framework": {"source_revision": SOURCE, "bundle_sha256": "x"}},
+                {
+                    "framework": {
+                        "source_revision": SOURCE,
+                        "bundle_sha256": "x",
+                        "source_tree": "e" * 40,
+                    }
+                },
                 "bundle_sha256",
+            ),
+            (
+                "a framework tree that is no tree id",
+                {
+                    "framework": {
+                        "source_revision": SOURCE,
+                        "bundle_sha256": BUNDLE,
+                        "source_tree": "x",
+                    }
+                },
+                "source_tree",
             ),
         ):
             with self.subTest(name=name):
@@ -226,6 +250,87 @@ class PairAdmission(unittest.TestCase):
             self.admit("ABC")
 
 
+def framework_commit(repo):
+    """A commit in REPO with a framework/ directory: (commit, framework tree)."""
+    (repo / "framework").mkdir(exist_ok=True)
+    count = len(git(repo, "rev-list", "--all").split())
+    (repo / "framework" / "package.json").write_text(
+        f'{{"name": "framework", "n": {count}}}\n'
+    )
+    git(repo, "add", "framework/package.json")
+    git(repo, "commit", "--quiet", "-m", "framework")
+    return git(repo, "rev-parse", "HEAD"), git(repo, "rev-parse", "HEAD:framework")
+
+
+class PairSourceBundle(CloudFixture, unittest.TestCase):
+    """The pair's own source: one commit of the operator's aweb repository, bound to the receipt."""
+
+    def test_the_receipts_commit_ships_as_one_ref(self):
+        commit, tree = framework_commit(self.repo)
+        out = self.root / "pair-source.bundle"
+        digest = release.pair_source_bundle(
+            self.repo, {"source_revision": commit, "source_tree": tree}, out
+        )
+        self.assertEqual(digest, hashlib.sha256(out.read_bytes()).hexdigest())
+        heads = git(self.root, "bundle", "list-heads", str(out)).splitlines()
+        self.assertEqual(heads, [f"{commit} refs/heads/pair-source"])
+        # Self-contained: an empty repository with no alternates takes it whole.
+        empty = self.root / "empty.git"
+        git(self.root, "init", "--quiet", "--bare", str(empty))
+        git(empty, "bundle", "verify", str(out))
+        # The operator's own refs are untouched.
+        self.assertEqual(
+            git(
+                self.repo,
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/heads/pair-source",
+            ),
+            "",
+        )
+
+    def test_a_commit_the_repository_lacks_or_another_framework_tree_is_refused(self):
+        commit, tree = framework_commit(self.repo)
+        for name, pair, says in (
+            (
+                "absent commit",
+                {"source_revision": "1" * 40, "source_tree": tree},
+                "1" * 40,
+            ),
+            (
+                "another framework tree",
+                {"source_revision": commit, "source_tree": "2" * 40},
+                "framework tree",
+            ),
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(Refused, says):
+                release.pair_source_bundle(
+                    self.repo, pair, self.root / f"{name.replace(' ', '-')}.bundle"
+                )
+
+    def test_a_framework_that_is_a_file_is_refused(self):
+        (self.repo / "framework").write_text("not a directory\n")
+        git(self.repo, "add", "framework")
+        git(self.repo, "commit", "--quiet", "-m", "framework file")
+        commit = git(self.repo, "rev-parse", "HEAD")
+        blob = git(self.repo, "rev-parse", "HEAD:framework")
+        with self.assertRaisesRegex(Refused, "framework"):
+            release.pair_source_bundle(
+                self.repo,
+                {"source_revision": commit, "source_tree": blob},
+                self.root / "blob.bundle",
+            )
+
+    def test_a_commit_without_a_framework_is_refused(self):
+        commit = git(self.repo, "rev-parse", "HEAD")
+        with self.assertRaisesRegex(Refused, "framework"):
+            release.pair_source_bundle(
+                self.repo,
+                {"source_revision": commit, "source_tree": "3" * 40},
+                self.root / "none.bundle",
+            )
+
+
 @unittest.skipUnless(shutil.which("sha256sum"), "needs sha256sum")
 class PairGuestScript(CloudFixture, unittest.TestCase):
     """The guest checks the uploaded pair and the private directory before Cloud's gate starts."""
@@ -256,10 +361,31 @@ class PairGuestScript(CloudFixture, unittest.TestCase):
             (self.stubs / name).write_text(text)
             (self.stubs / name).chmod(0o755)
         self.pair_dir = self.remote / "release-files/pair"
-        self.receipt_sha256 = write_pair(self.pair_dir)
+        commit, tree = framework_commit(self.repo)
+        self.receipt_sha256 = write_pair(
+            self.pair_dir,
+            framework={
+                "source_revision": commit,
+                "source_tree": tree,
+                "bundle_sha256": BUNDLE,
+            },
+        )
         self.admitted = release.admit_pair(
             self.pair_dir, self.receipt_sha256, "linux/amd64"
         )
+        bundle = self.root / "pair-source.bundle"
+        release.pair_source_bundle(self.repo, self.admitted, bundle)
+        self.source_git = self.remote / "release-files/pair-source.git"
+        git(self.root, "init", "--quiet", "--bare", str(self.source_git))
+        git(
+            self.source_git,
+            "fetch",
+            "--quiet",
+            str(bundle),
+            "refs/heads/pair-source:refs/heads/pair-source",
+        )
+        git(self.source_git, "symbolic-ref", "HEAD", "refs/heads/pair-source")
+        self.commit = commit
 
     def run_script(self):
         script = release.guest_script(
@@ -310,6 +436,15 @@ class PairGuestScript(CloudFixture, unittest.TestCase):
         self.assertEqual(env["AWEB_GATE_PAIR_RECEIPT_SHA256"], self.receipt_sha256)
         self.assertEqual(env["AWEB_GATE_PAIR_EXECUTABLE_SHA256"], EXECUTABLE)
         self.assertEqual(env["AWEB_GATE_PRIVATE_DIR"], str(self.private))
+        self.assertEqual(env["AWEB_GATE_PAIR_SOURCE_GIT"], str(self.source_git))
+        self.assertEqual(env["AWEB_GATE_PAIR_SOURCE_COMMIT"], self.commit)
+
+    def test_a_source_repository_at_another_commit_stops_before_the_gate(self):
+        other = git(self.repo, "rev-parse", "HEAD~1")
+        git(self.source_git, "update-ref", "refs/heads/pair-source", other)
+        _, result = self.run_script()
+        self.assertEqual(result.returncode, 70, result.stderr)
+        self.assertFalse(self.gate_ran())
 
     def test_a_pair_changed_in_the_guest_stops_before_the_gate(self):
         for name in (
@@ -562,6 +697,8 @@ class PairExecutor(unittest.TestCase):
         self.admitted = release.admit_pair(
             self.pair_dir, write_pair(self.pair_dir), "linux/amd64"
         )
+        self.source_bundle = Path(self.tmp.name) / "pair-source.bundle"
+        self.source_bundle.write_bytes(b"bundle")
 
     def executor(self, transport, *, pair=True):
         inputs = {
@@ -573,6 +710,10 @@ class PairExecutor(unittest.TestCase):
         if pair:
             inputs["pair"] = self.admitted
             inputs["private"] = "/run/vm-gate-private-vm-0123"
+            inputs["pair_source"] = {
+                "bundle": self.source_bundle,
+                "sha256": hashlib.sha256(b"bundle").hexdigest(),
+            }
         executor = release.ReleaseExecutor(
             {"ledger": "/tmp/fixture/ledger", "owner": "fixture"},
             self.directory,
@@ -614,6 +755,36 @@ class PairExecutor(unittest.TestCase):
         self.assertIn(
             "install -d -m 0700 -o gateuser -g gateuser /run/vm-gate-private-vm-0123",
             commands,
+        )
+        # The pair's source: its bundle read-only, then a root-owned read-only repository checked against it.
+        self.assertEqual(
+            targets["pair-source.bundle"],
+            "/opt/vm-gate/release-files/pair-source.bundle",
+        )
+        self.assertIn(
+            "chmod 0444 /opt/vm-gate/release-files/pair-source.bundle", commands
+        )
+        source = [
+            c
+            for c in transport.commands
+            if "pair-source.git" in c and "init --quiet --bare" in c
+        ]
+        self.assertEqual(len(source), 1)
+        self.assertIn(
+            hashlib.sha256(b"bundle").hexdigest()
+            + "  /opt/vm-gate/release-files/pair-source.bundle",
+            source[0],
+        )
+        self.assertIn(self.admitted["source_revision"], source[0])
+        self.assertIn(self.admitted["source_tree"], source[0])
+        self.assertIn(
+            "chmod -R a-w /opt/vm-gate/release-files/pair-source.git", source[0]
+        )
+        self.assertIn("symbolic-ref HEAD refs/heads/pair-source", source[0])
+        # HEAD and the ref are set before they are checked, and both are checked.
+        self.assertLess(
+            source[0].index("symbolic-ref HEAD"),
+            source[0].index("rev-parse --verify HEAD"),
         )
         # The directory is closed to writes only after every file is in it.
         closed = transport.commands.index(f"chmod 0555 {pair}")
