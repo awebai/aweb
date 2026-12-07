@@ -1,6 +1,8 @@
 # The core carries the work briefings; threads are a capability
 
-**Status:** proposal r5, 2026-12-07. Nothing here is built until both sides agree on this text.
+**Status:** proposal r6, 2026-12-07. Sections 1 and 2 are agreed by both sides (option A) and
+being built; r6 changes only sections 6 and 7, with aweb's side's protocol review of r5.
+Earlier: r5, Nothing here is built until both sides agree on this text.
 aweb's side answered r2 (`0b0be350`): yes to the shapes, with conditions (r3), two source
 findings (r4: the block sources keep their names; the wire facts of section 6), and their
 framework review (r5: whether a home has a signal is a fact of its launch; the default seam;
@@ -293,8 +295,20 @@ owner and an authorized route are known.
   answer keeps its first result. An FYI leaves no question open. **Answering one particular
   question is a new wire requirement**: today's reply signs the conversation, not the
   question, and has no structured choice.
-- **Long form.** The plain text is the message: it travels with it. An HTML representation is
-  optional and waits for an agreed inert rendering contract. The app's renderer is the
+
+  **Protocol's design review of r5** (a recommendation; no structured exchange has run):
+  carry a versioned question, and a versioned answer, inside the existing signed mail body,
+  which existing clients can already verify and display. A structured answer names the exact
+  signed question and conversation, the stable choice id and the answering person. The
+  receiver checks that the question came from the bound agent, offered that choice, and
+  addressed a person authorized to answer. Replaying an accepted answer returns its first
+  result. **An ordinary reply, such as a typed "2", stays ordinary mail: it does not answer
+  the question.** So in the app a visible reply alone cannot clear an open question. With
+  encrypted mail the service sees routing and parent metadata but not the choice: recording
+  "answered" there needs an explicitly authorized action by a party that can read the answer.
+- **Long form.** The plain text is the message: it travels with it; plain text and Markdown
+  already work. An HTML representation is optional and waits for an agreed inert rendering
+  contract. The app's renderer is the
   proposal for that contract: the elements it keeps, no attributes or styles, its limits.
   Until it is agreed, the skill teaches plain text or Markdown and names HTML as the later
   form.
@@ -317,10 +331,10 @@ owner and an authorized route are known.
   answers whether this viewer has the thread binding. The two stay separate facts, in lists,
   counts and detail reads.
 
-**Open, for both sides, before a serving contract can ship:**
-- the runtime-to-mail binding (section 7);
-- the product rules for reopening a resolved thread, and for a question still open when its
-  thread is resolved.
+**Open, FOR PEPE AND JUAN, before a serving contract can ship:**
+- the runtime-to-mail join itself (section 7);
+- who may answer a question, and who may resolve and reopen a thread;
+- what happens when resolution meets an unanswered question, and when answers compete.
 
 ## 7. Where the thread lives
 
@@ -331,6 +345,11 @@ organization / agent / person / thread binding. This record teaches aweb mail co
 conversation, and the runtime binds the chosen conversation to that person and that instance.
 This keeps existing mail and the app's scoped read. A mail conversation by itself opens no
 other participant's history and gives no right to resolve it: the binding does.
+
+**Protocol's design review:** the join is compatible if the runtime binds the exact
+conversation to the organization, the instance revision, the agent and the current authorized
+person. Resolution may then be runtime state scoped to that binding. A portable claim that a
+participant resolved a thread would need that participant's own signed event.
 
 If Pepe does not confirm it, the alternative is r5 section 3.8 read on its own: a thread the
 runtime keeps apart from mail. That choice is then for Juan and Pepe to decide, and sections
