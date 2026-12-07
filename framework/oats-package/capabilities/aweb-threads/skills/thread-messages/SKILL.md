@@ -90,16 +90,21 @@ Use long form for anything that a person reads rather than answers: a
 report, a plan, a design, a comparison with a table. The app shows it as one
 row with its title and "Open", and shows the document apart.
 
-A long-form message has three parts:
-1. **A title**: what it is, in a few words ("Plan: the 0.71 upgrade"). The
-   thread's row shows it; with no title, the row shows the plain text's first
-   line.
-2. **The document**, in HTML. The app shows it apart, when the person opens
-   the row.
-3. **Its plain text**: the same document, readable without the HTML, under
-   20,000 characters. Start it with a two-sentence summary that tells the
-   reader what the document is and what it concludes. Where the HTML can't
-   be shown, the plain text is what the person reads.
+A long-form message is one signed mail body with two parts, in this order:
+1. **The plain text, first.** It is the whole message for anyone who can't
+   see the HTML, and it must stand alone: never "see the HTML below". Start
+   it with a two-sentence summary that tells the reader what the document is
+   and what it concludes, then give the substance in plain words. Keep it
+   under 20,000 characters.
+2. **Then the title and the document, in HTML,** carried after the plain
+   text in the same body. The title says what it is, in a few words ("Plan:
+   the 0.71 upgrade"); the thread's row shows it, or the plain text's first
+   line when there is no title. The app shows the HTML apart, when the
+   person opens the row.
+
+Some readers show the body as it is: the plain text, then a marker and the
+raw HTML. An older app does, and so does an agent's mail. So the plain text
+carries the message, and the HTML is the better view of the same thing.
 
 **Minimal, professional HTML.** The app never runs your HTML and never loads
 anything from it. It keeps only text and the names of a short list of
@@ -145,7 +150,7 @@ Write the document's structure, not its look:
 Long form is not a decision. If the document leads to a choice, send it,
 then send the decision in the same thread, with the document as its context.
 
-<!-- PENDING(serving-side): the agent's verb to send long form (title, HTML and plain text). -->
+<!-- PENDING(serving-side): the versioned trailer that carries the title and the HTML after the plain text (its grammar is aweb's side's), and the agent's verb to send it. -->
 
 ## Before you send
 
