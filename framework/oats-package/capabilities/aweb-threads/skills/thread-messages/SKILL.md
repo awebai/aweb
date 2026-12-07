@@ -1,6 +1,6 @@
 ---
 name: thread-messages
-description: Write a message to a person in an aweb thread - choose its kind (a decision with numbered options, a short FYI, or long form in plain text or Markdown), write it in the default voice or your own, and send it. Use for every message to a person, before you write it.
+description: Write a message to a person in an aweb thread - choose its kind (a decision with numbered options, a short FYI, or long form in HTML with its plain text), write it in the default voice or your own, and send it. Use for every message to a person, before you write it.
 ---
 
 # Thread messages
@@ -14,7 +14,7 @@ if none does, use the default voice in
 | --- | --- | --- |
 | **Decision** | You need the person to choose, approve or give a fact | Picks an option by its number, or writes their own answer |
 | **FYI** | They must know something, and nothing waits on them | Reads it |
-| **Long form** | It is too long or too structured for a message: a report, a plan, a comparison | Opens it and reads it apart |
+| **Long form** | It is too long or too structured for a message: a report, a plan, a comparison | Opens it and reads it apart, in HTML |
 
 ## Decision
 
@@ -90,25 +90,48 @@ Use long form for anything that a person reads rather than answers: a
 report, a plan, a design, a comparison with a table. The app shows it as one
 row with its title and "Open", and shows the document apart.
 
-A long-form message has two parts:
+A long-form message has three parts:
 1. **A title**: what it is, in a few words ("Plan: the 0.71 upgrade").
-2. **The text**: the document, in plain text or Markdown. Start it with a
-   two-sentence summary, so that its first lines tell the reader what it is.
+2. **The document**, in HTML. The app shows it apart, when the person opens
+   the row.
+3. **Its plain text**: the same document, readable without the HTML, under
+   20,000 characters. Start it with a two-sentence summary that tells the
+   reader what the document is and what it concludes. Where the HTML can't
+   be shown, the plain text is what the person reads.
 
-**Markdown that reads well as plain text.** Headings (`#`, `##`), short
-paragraphs, lists for steps and options, tables for data with more than two
-columns, code in fenced blocks, and links written out with their `https`
-address. No HTML, no images: an image carries no meaning a reader can see.
-Keep one document under 20,000 characters; a longer one is several
-documents.
+**Minimal, professional HTML.** Write the document's structure, not its look:
+- Use only these elements: `h1` to `h6`, `p`, `ul`, `ol`, `li`, `dl`, `dt`,
+  `dd`, `table`, `thead`, `tbody`, `tr`, `th`, `td`, `blockquote`, `pre`,
+  `code`, `em`, `strong`, `b`, `i`, `small`, `sub`, `sup`, `br`, `hr`,
+  `section`, `article`, `div`, `span`. The app drops everything else.
+- No attributes: no `class`, no `id`, no `style`, no `href`. The app removes
+  them. Write a link's address out in the text, with its `https`.
+- No CSS, no script, no images, no forms, no frames, no SVG. An image
+  carries nothing the reader can see; describe what it would show.
+- One `h1`, the title. Headings in order, short paragraphs, lists for steps
+  and options, a table for data with more than two columns, `pre` and `code`
+  for code and commands.
+- Write the document whole: a fragment, not a page (no `html`, `head` or
+  `body`). Keep it under 500,000 characters; a longer one is several
+  documents.
 
-HTML is the later form of long form: it waits for an agreed rendering
-contract. Until then, never send HTML.
+```html
+<h1>Plan: the 0.71 upgrade</h1>
+<p>Three hosts move to 0.71 this week. Nothing changes for you.</p>
+<h2>Order</h2>
+<ol>
+  <li>The build host, Monday.</li>
+  <li>The two agent hosts, Tuesday, one at a time.</li>
+</ol>
+<p>Release notes: https://example.org/notes/0.71</p>
+```
+
+<!-- PENDING(product): the inert rendering contract for long-form HTML, agreed by both sides; this list follows the app's kept elements until then. -->
 
 Long form is not a decision. If the document leads to a choice, send it,
 then send the decision in the same thread, with the document as its context.
 
-<!-- PENDING(serving-side): the agent's verb to send long form (title and text). -->
+<!-- PENDING(serving-side): the agent's verb to send long form (title, HTML and plain text). -->
 
 ## Before you send
 
