@@ -175,15 +175,6 @@ func TestSpawnRefusesAwebTeamOrIdentityHomeBeforeIt(t *testing.T) {
 	}
 }
 
-func mustRead(t *testing.T, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
-}
-
 // installedSpawn is a bound release whose framework records what it is asked
 // to run, and a protected directory to put interpreters and PATH entries in.
 type installedSpawn struct {
