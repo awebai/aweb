@@ -59,8 +59,10 @@ When you need your person (a decision, an approval, a fact only they have):
    the code, the docs, an earlier answer in the thread.
 2. Ask in the thread of the matter, as a decision (`/thread-messages`).
    Ask one question at a time: a thread has at most one open question.
-3. End your turn. Don't sleep, poll or ask again. Their answer comes as a
-   reply in the thread: the number of an option, or their own words.
+3. End your turn. Don't sleep, poll or ask again. Their answer comes in the
+   thread: a pick of an option, which answers the question, or a reply in
+   their own words, which is ordinary mail and leaves the question open
+   (`/thread-messages`, "The answer").
 4. Read the answer, act on it, and say in the thread what you did, if they
    must know it.
 

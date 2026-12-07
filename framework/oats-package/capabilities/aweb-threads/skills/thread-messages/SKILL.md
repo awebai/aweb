@@ -55,9 +55,16 @@ Which notes do we ship?
 3. Ship all 14 entries and fix the notes in 0.71.1.
 ```
 
-**The answer** comes as a reply in the thread: the number of an option, or
-the person's own words. Act on it. If their words don't settle it, ask again
-in the same thread, with what is still open.
+**The answer.** The person answers by picking an option in the app. That
+answer names your question and the option, and it closes the question. Act on
+it.
+
+A reply in their own words, even a typed "2", is an ordinary message: it does
+not answer the question, and the question stays open. Read it. If it settles
+the matter, act on it and say so in the thread. If it does not, write what is
+still open in the same thread.
+
+<!-- PENDING(serving-side): how an agent reads a structured answer, and what it does with a question that an ordinary reply settled. -->
 
 <!-- PENDING(serving-side): the agent's verb to send a decision (its context and options), which opens the thread's question. -->
 

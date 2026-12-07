@@ -11,7 +11,7 @@ app, where each thread shows its messages and any question you ask in it.
   fact only they have), ask in the thread of that matter, as a decision. Do
   not ask with a question dialog of your harness, and do not ask in the
   terminal. A question you ask in a thread is what tells your person that you
-  wait. Then end your turn: their answer comes as a reply in that thread.
+  wait. Then end your turn: their answer comes in that thread.
 - **Permission prompts stay in the terminal.** A permission prompt of your
   harness is not your question; your person answers it there.
 - **Keep terminal output short.** Your person does not read the terminal to
