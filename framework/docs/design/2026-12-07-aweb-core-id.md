@@ -1,6 +1,6 @@
 # The core capability's id becomes `aweb.core`
 
-**Status:** proposal r2, 2026-12-07 (r2 takes aweb's side's frame: both options compared, one effective core, the alias's cost). A contract change: nothing here is built until both
+**Status:** proposal r2, 2026-12-07 (r2 takes aweb's side's frame: both options compared, one effective core shown before a shape is chosen, the alias's cost; the migration pairings out of scope). A contract change: nothing here is built until both
 sides agree on this text. It builds on sections 1 and 2 of
 `2026-12-07-core-briefings-and-threads.md` (built in #414) and takes up the rename that
 record's section 5 deferred. Items marked **FOR PEPE AND JUAN** are not decided.
@@ -34,7 +34,19 @@ source of the core's files; they differ in how many manifests the package ships.
 | New kernel, default `oats.core` and a soul's `aweb.core` | One core: the alias maps the default | One core: the alias maps the default, and the copy is never resolved |
 | Second contract move | none | the copy goes at the window's end |
 
-**Recommended: II.** It is I plus a copy that only an old kernel can resolve. On every kernel
+**What a copy or an alias can't do alone** (aweb's side's owners): two copies resolved
+together conflict on the work briefing and on the core's three skills; and a catalog alias
+alone can't migrate a hook's absolute path, the waiting-claim producer, the recorded metadata,
+an opt-out or the installed module key. So II never lets the two resolve together (the floor
+on an old kernel, the declaration-time alias on a new one), and it migrates nothing in an
+existing home: the home keeps its module key, hook paths, metadata and producer (section 1a).
+The alias lives in the kernel's resolver, before resolution, so it covers opt-outs; the
+catalog's renaming alias is only the window's end.
+
+**Recommended: II, provisionally.** Both sides choose the shape only after one effective
+core is shown across an old pin, mixed old and new references, restart and upgrade (section
+1b): a probe on a scratch branch, before any implementation is specified. It is I plus a
+copy that only an old kernel can resolve. On every kernel
 one core resolves: the new kernel maps the old id before resolution, and an old kernel can't
 resolve `aweb.core` at all. Option A's combination keeps working. I fails option A, which
 both sides agreed in #414.
@@ -169,6 +181,12 @@ answers, existing home records, and whatever the new `aw` entry runs.
 - `aweb.threads` (#413) is born with its aweb id: nothing changes there.
 - The old OATS line (`awebai/oats` and its package repositories) is frozen: nothing there.
 - The old Desktop, the TUI and `packages/client`: unchanged (section 3).
+- **The migration design, not this record:** old and new kernels on one host that share the
+  deployments registry, homes and tmux sessions (how the lines select distinct state, or
+  refuse a cross-line start, stop or retire); remote hosts in both directions, including a
+  bundle-only remote with no `oats` on PATH; and the TUI's exposure in the new release.
+  aweb's side's framework and compatibility owners raised these; they belong to the line's
+  migration design.
 
 ## Open
 
