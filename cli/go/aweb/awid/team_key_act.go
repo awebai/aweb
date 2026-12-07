@@ -97,7 +97,7 @@ func VerifyTeamKeyAct(record TeamKeyActRecord, domain, name, teamDIDKey string) 
 	if !ok {
 		return nil, teamKeyActRefusal("malformed", "timestamp")
 	}
-	signedAt, err := time.Parse(time.RFC3339Nano, timestamp)
+	signedAt, err := parseTeamKeyActTimestamp(timestamp)
 	if err != nil {
 		return nil, teamKeyActRefusal("malformed", "timestamp")
 	}

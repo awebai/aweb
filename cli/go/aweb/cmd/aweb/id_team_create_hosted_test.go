@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -88,6 +89,81 @@ func TestHostedTeamIsConfirmedByTheRegistrysAnonymousReads(t *testing.T) {
 			t.Fatalf("another registry: %v", err)
 		}
 	})
+}
+
+// The registry keeps the controller's create_team act with the timestamp
+// exactly as the controller signed it, in each zoned form the released
+// profile reads (test-vectors/trust/team-key-act-timestamp-v1.json), and the
+// team is confirmed from those original bytes. The client's own writes sign
+// T and Z; another controller may sign a space or a numeric offset.
+func TestHostedTeamIsConfirmedWhicheverZonedFormTheControllerSigned(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	op := newServiceOperator(t, ctx)
+	op.register(t, op.base).answer(t, registerKeys...)
+	resolver := op.stack.TXTResolver()
+	pin := op.pin(t)
+	registry := op.registry(t)
+	client := op.stack.RegistryHTTPClient(t)
+	if client == nil {
+		client = http.DefaultClient
+	}
+	for i, layout := range []string{"2006-01-02T15:04:05Z", "2006-01-02 15:04:05+00:00", "2006-01-02T15:04:05+0000"} {
+		t.Run(layout, func(t *testing.T) {
+			name := fmt.Sprintf("signed-%d", i)
+			teamPub, teamKey, err := awid.GenerateKeypair()
+			if err != nil {
+				t.Fatal(err)
+			}
+			teamDIDKey := awid.ComputeDIDKey(teamPub)
+			body, err := awid.CanonicalJSONValue(map[string]any{"name": name, "team_did_key": teamDIDKey, "visibility": "private"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := "/v1/namespaces/" + op.domain + "/teams"
+			timestamp := time.Now().UTC().Format(layout)
+			payload, err := awid.ControllerRequestPayload(pin, http.MethodPost, path, []byte(body), timestamp, op.domain, "create_team", map[string]any{"name": name, "team_did_key": teamDIDKey})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, pin+path, strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(awid.HeaderRequestTimestamp, timestamp)
+			req.Header.Set(awid.HeaderSignedPayload, base64.RawURLEncoding.EncodeToString(payload))
+			req.Header.Set("Authorization", "DIDKey "+didOf(op.controller)+" "+base64.RawStdEncoding.EncodeToString(ed25519.Sign(op.controller, payload)))
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode/100 != 2 {
+				t.Fatalf("the registry refused the controller's create signed at %q: %d %s", timestamp, resp.StatusCode, answer)
+			}
+			act, err := registry.GetTeamKeyAct(ctx, pin, op.domain, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kept, err := base64.RawURLEncoding.DecodeString(act.SignedPayload); err != nil || !bytes.Equal(kept, payload) {
+				t.Fatalf("the registry served other bytes than the controller signed: %s (%v)", kept, err)
+			}
+			teamID := awid.BuildTeamID(op.domain, name)
+			record := awid.NewTeamServerRecord(teamID, teamDIDKey, op.base, time.Now().UTC())
+			signature, err := awid.SignTeamServerRecord(teamKey, record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := registry.PublishTeamServerRecord(ctx, pin, op.domain, name, record, signature); err != nil {
+				t.Fatal(err)
+			}
+			if err := confirmHostedTeam(ctx, resolver, pin, op.domain, name, teamDIDKey, op.base); err != nil {
+				t.Fatalf("a team created with an act signed at %q: %v", timestamp, err)
+			}
+		})
+	}
 }
 
 // createdTeamAct is decided from the act alone, so each act the registry
