@@ -1,6 +1,6 @@
 # The core capability's id becomes `aweb.core`
 
-**Status:** proposal r2, 2026-12-07 (r2 takes aweb's side's frame: both options compared, one effective core shown before a shape is chosen, the alias's cost; the migration pairings out of scope). A contract change: nothing here is built until both
+**Status:** proposal r3, 2026-12-07 (r3: no supported journey pairs the old clients with a new-line host; r2 takes aweb's side's frame: both options compared, one effective core shown before a shape is chosen, the alias's cost; the migration pairings out of scope). A contract change: nothing here is built until both
 sides agree on this text. It builds on sections 1 and 2 of
 `2026-12-07-core-briefings-and-threads.md` (built in #414) and takes up the rename that
 record's section 5 deferred. Items marked **FOR PEPE AND JUAN** are not decided.
@@ -139,7 +139,8 @@ capability id: homes record it, and a person clears a stuck claim with
 `--producer oats.core` (`oats-operate`). It moves with the verbs (section 5), not here.
 
 **Readers that stay on the frozen line.** Pepe, 7 December: the new framework is used only
-in the new UI; aweb's side agrees, and nothing is deleted. So the old Desktop (`packages/desktop`), the TUI (`packages/tui`) and the
+in the new UI; aweb's side agrees, its four owners found no supported journey that pairs a
+released Desktop or TUI with a new-line host, and nothing is deleted. So the old Desktop (`packages/desktop`), the TUI (`packages/tui`) and the
 readers they share (`packages/client`) are not clients of this change, and this record does
 not migrate them: `packages/client/needs-input-reporting-gap.mjs` and the Desktop's context
 panel find the core by the id `oats.core`, and `packages/client/instance-name.mjs` names it
@@ -193,6 +194,3 @@ answers, existing home records, and whatever the new `aw` entry runs.
 - **FOR PEPE AND JUAN:** how long the window lasts, that is, the release in which the copy
   goes and `oats.core` becomes `E_CAPABILITY_RENAMED`. Recommended: announced in the release
   notes of the release that adds `aweb.core`, enforced no earlier than the next one.
-- aweb's side has asked its framework, installed-client and serving owners whether any
-  supported mixed deployment pairs a released Desktop or TUI with a new-line host. If one
-  does, section 3's assumption needs its evidence.
