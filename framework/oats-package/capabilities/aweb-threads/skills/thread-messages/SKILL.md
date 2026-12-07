@@ -150,7 +150,7 @@ Write the document's structure, not its look:
 Long form is not a decision. If the document leads to a choice, send it,
 then send the decision in the same thread, with the document as its context.
 
-<!-- PENDING(serving-side): the versioned trailer that carries the title and the HTML after the plain text (its grammar is aweb's side's), and the agent's verb to send it. -->
+<!-- PENDING(serving-side): long-form v1 framing is agreed by aweb's side (Egress r3 050e3561); live HTML waits on the HTML read contract and transport evidence, and the agent's verb to send long form is still to come. -->
 
 ## Before you send
 
