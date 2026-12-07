@@ -559,3 +559,33 @@ func TestSpawnLeavesTheFrameworkAnInterruptsDefault(t *testing.T) {
 		t.Fatalf("exit = %d, printed %q; want 128+SIGINT", code, printed)
 	}
 }
+
+// A termination sent to aweb alone, as `kill <aweb pid>` does, reaches the
+// framework: aweb waits for its cleanup and ending, delivers what it prints
+// and ends with its status. Without it the framework would run on after aweb.
+func TestSpawnHandsTheFrameworkATerminationSentToAweb(t *testing.T) {
+	code, printed, awebEnded := spawnSignalled(t, `process.on("SIGTERM", () => setTimeout(() => { console.log("terminated"); process.exit(5); }, 300));
+console.log("ready");
+setTimeout(() => { console.log("never terminated"); process.exit(0); }, 3000);
+`, "", syscall.SIGTERM, false)
+
+	if awebEnded {
+		t.Fatalf("aweb was ended by the termination before the framework; printed %q", printed)
+	}
+	if code != 5 || !strings.Contains(printed, "terminated\n") || strings.Contains(printed, "never terminated") {
+		t.Fatalf("exit = %d, printed %q; want the framework's 5 and its termination line", code, printed)
+	}
+}
+
+// A framework that does not handle a termination is ended by it, and aweb
+// reports that as a shell does: 128 + SIGTERM.
+func TestSpawnReportsAFrameworkEndedByATerminationSentToAweb(t *testing.T) {
+	code, printed, awebEnded := spawnSignalled(t, "", "echo ready\nexec /bin/sleep 3\n", syscall.SIGTERM, false)
+
+	if awebEnded {
+		t.Fatalf("aweb was ended by the termination before the framework; printed %q", printed)
+	}
+	if code != 128+int(syscall.SIGTERM) {
+		t.Fatalf("exit = %d, printed %q; want 128+SIGTERM", code, printed)
+	}
+}

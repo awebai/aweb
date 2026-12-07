@@ -144,7 +144,28 @@ func runFramework(ctx context.Context, node, launcher string, args []string, std
 	discarded := make(chan os.Signal, 1)
 	signal.Notify(discarded, os.Interrupt, syscall.SIGQUIT)
 	defer signal.Stop(discarded)
-	err := run.Run()
+	// A termination sent to aweb alone (`kill <aweb pid>`) is handed to the
+	// framework, which would otherwise run on after aweb; aweb then waits for
+	// its ending as for an interrupt's.
+	terminations := make(chan os.Signal, 1)
+	signal.Notify(terminations, syscall.SIGTERM)
+	defer signal.Stop(terminations)
+	if err := run.Start(); err != nil {
+		return 0, err
+	}
+	waited := make(chan struct{})
+	defer close(waited)
+	go func() {
+		for {
+			select {
+			case <-terminations:
+				_ = run.Process.Signal(syscall.SIGTERM)
+			case <-waited:
+				return
+			}
+		}
+	}()
+	err := run.Wait()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
