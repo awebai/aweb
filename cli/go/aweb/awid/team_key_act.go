@@ -23,20 +23,24 @@ import (
 // maxTeamKeyActPayload is the SDK's MAX_SIGNED_PAYLOAD_BYTES.
 const maxTeamKeyActPayload = 16384
 
-// TeamKeyActRecord is the registry's answer for a team's key act.
+// TeamKeyActRecord is the registry's answer for a team's key act
+// (docs/awid-sot.md, GET .../key-act).
 type TeamKeyActRecord struct {
+	TeamID        string `json:"team_id"`
 	TeamDIDKey    string `json:"team_did_key"`
 	SignerDIDKey  string `json:"signer_did_key"`
 	SignedPayload string `json:"signed_payload"`
 	Signature     string `json:"signature"`
 }
 
-// TeamKeyAct is a verified act: the team and key it names, its stated signer
-// and when it was signed.
+// TeamKeyAct is a verified act: the team and key it names, the operation
+// that named it (create_team or rotate_team_key), its stated signer and when
+// it was signed.
 type TeamKeyAct struct {
 	Domain       string
 	Name         string
 	TeamDIDKey   string
+	Operation    string
 	SignerDIDKey string
 	SignedAt     time.Time
 }
@@ -97,8 +101,9 @@ func VerifyTeamKeyAct(record TeamKeyActRecord, domain, name, teamDIDKey string) 
 	if err != nil {
 		return nil, teamKeyActRefusal("malformed", "timestamp")
 	}
+	operation, _ := payload["operation"].(string)
 	var keyClaim string
-	switch payload["operation"] {
+	switch operation {
 	case "create_team":
 		keyClaim = "team_did_key"
 	case "rotate_team_key":
@@ -115,7 +120,7 @@ func VerifyTeamKeyAct(record TeamKeyActRecord, domain, name, teamDIDKey string) 
 	if !teamKeyActSignatureValid(record.SignerDIDKey, raw, record.Signature) {
 		return nil, teamKeyActRefusal("bad_signature", "")
 	}
-	return &TeamKeyAct{Domain: domain, Name: name, TeamDIDKey: teamDIDKey, SignerDIDKey: record.SignerDIDKey, SignedAt: signedAt}, nil
+	return &TeamKeyAct{Domain: domain, Name: name, TeamDIDKey: teamDIDKey, Operation: operation, SignerDIDKey: record.SignerDIDKey, SignedAt: signedAt}, nil
 }
 
 // decodeTeamKeyActPayload is the SDK's _decode_payload: bounded base64url,

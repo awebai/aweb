@@ -71,12 +71,12 @@ func TestVerifyTeamKeyActAcceptsTheControllersActForTheTeamAndKey(t *testing.T) 
 	if err != nil {
 		t.Fatalf("create act: %v", err)
 	}
-	if act.SignerDIDKey != f.signerDIDKey() || act.TeamDIDKey != f.teamDIDKey || act.Domain != "acme.example" || act.Name != "builders" {
+	if act.SignerDIDKey != f.signerDIDKey() || act.TeamDIDKey != f.teamDIDKey || act.Domain != "acme.example" || act.Name != "builders" || act.Operation != "create_team" {
 		t.Fatalf("verified %+v", act)
 	}
 	rotated := f.act(t, "rotate_team_key", map[string]any{"name": "builders", "new_team_did_key": f.teamDIDKey})
-	if _, err := VerifyTeamKeyAct(rotated, "acme.example", "builders", f.teamDIDKey); err != nil {
-		t.Fatalf("rotate act: %v", err)
+	if act, err := VerifyTeamKeyAct(rotated, "acme.example", "builders", f.teamDIDKey); err != nil || act.Operation != "rotate_team_key" {
+		t.Fatalf("rotate act: %+v, %v", act, err)
 	}
 }
 
