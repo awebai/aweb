@@ -247,6 +247,7 @@ answers, existing home records, and whatever the new `aw` entry runs.
 
 ## Open
 
-- **FOR PEPE AND JUAN:** how long the window lasts, that is, the release in which the copy
-  goes and `oats.core` becomes `E_CAPABILITY_RENAMED`. Recommended: announced in the release
-  notes of the release that adds `aweb.core`, enforced no earlier than the next one.
+- **The window: Pepe's side accepted (7 December); Juan's side pending.** `oats.core` stays
+  valid, with the `capability-renamed` warning and its documented remedy, through the release
+  that introduces `aweb.core` and one complete following release. Removal comes no earlier
+  than the release after those two, on the migration evidence and both owners' decision.
