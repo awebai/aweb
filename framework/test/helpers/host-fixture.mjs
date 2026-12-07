@@ -585,15 +585,33 @@ export function zombieSync(pid, { signal = "SIGKILL", timeoutMs = 10000 } = {}) 
   }
 }
 
-/** Kill the tmux server on `socket`, when one answers, and wait until its process has exited.
+/** Wait until every process in `pids` has exited. Only kill(pid, 0) answering ESRCH says a pid is gone:
+ *  EPERM is a process this user may not signal, still there. A timeout fails, naming the pids still there,
+ *  so whatever comes next never runs without the teardown it relies on. */
+export async function waitForExit(pids, description, timeoutMs) {
+  const there = () => pids.filter((pid) => { try { process.kill(pid, 0); return true; } catch (e) { if (e.code === "ESRCH") return false; if (e.code === "EPERM") return true; throw e; } });
+  const deadline = Date.now() + timeoutMs;
+  for (let left = there(); left.length > 0; left = there()) {
+    assert.ok(Date.now() < deadline, `timed out waiting for ${description}: ${left.join(", ")} still there`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+/** Kill the tmux server on `socket`, when one answers, and wait until it and every pane it had have exited.
  *  `kill-server` returns before the server is gone, and a lookup on the socket in between reads
- *  "server exited unexpectedly", which the kernel reports as an error, not as no server. */
+ *  "server exited unexpectedly", which the kernel reports as an error, not as no server. A pane the server
+ *  forked a moment ago may not have closed the server's descriptors yet, and while it holds the listening
+ *  socket a client connects to it and is dropped the same way: the panes are waited for too. They are
+ *  listed before the kill; the server forks a session's pane before it answers the command that made it,
+ *  so a caller that starts no session meanwhile leaves none out. */
 export async function killTmuxServer(socket, tmux = "tmux", timeoutMs = 5000) {
   const run = (...args) => execFileSync(tmux, ["-u", "-S", socket, ...args], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"] });
-  let pid;
-  try { pid = Number(run("display-message", "-p", "#{pid}").trim()); } catch { return; }
+  let server;
+  try { server = Number(run("display-message", "-p", "#{pid}").trim()); } catch { return; }
+  let panes = [];
+  try { panes = run("list-panes", "-a", "-F", "#{pane_pid}").split("\n").filter(Boolean).map(Number); } catch { /* it is exiting */ }
   try { run("kill-server"); } catch { /* it exited meanwhile */ }
-  await waitUntil(() => { try { process.kill(pid, 0); return false; } catch (e) { return e.code === "ESRCH"; } }, `the tmux server on ${socket} to exit`, timeoutMs);
+  await waitForExit([server, ...panes], `the tmux server on ${socket} and its panes to exit`, timeoutMs);
 }
 
 /** A fake program: an executable shell script `name` in `dir` that runs `body` → its path. For a
