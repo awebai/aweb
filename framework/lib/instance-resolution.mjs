@@ -653,10 +653,11 @@ export async function prepareFirstProviding(contextDir, provides, { remoteOption
 
 
 /** Materialize a prepared resolution into `home`. Called by spawnInstance after
- *  the home directory exists and before the harness is launched. `prepared.blocks`
- *  (the kernel's blocks) close the AGENTS.md, after the capability injects. */
+ *  the home directory exists and before the harness is launched. `prepared.workBriefing`
+ *  (the composition's: lib/work-briefing.mjs workBriefingFiles) follows the capability injects;
+ *  `prepared.blocks`, already rendered, close the AGENTS.md. */
 export async function materializePrepared(prepared, home) {
-  return materialize(prepared.resolution, home, { lock: prepared.lock, remoteOptions: prepared.remoteOptions, soulAgentsMd: prepared.soulAgentsMd, soulDir: prepared.soulDir, blocks: prepared.blocks });
+  return materialize(prepared.resolution, home, { lock: prepared.lock, remoteOptions: prepared.remoteOptions, soulAgentsMd: prepared.soulAgentsMd, soulDir: prepared.soulDir, blocks: prepared.blocks, workBriefing: prepared.workBriefing });
 }
 /** The capability skills materializePrepared would copy, named before anything is fetched (the spawn preview). */
 export async function plannedPreparedSkills(prepared) {
@@ -707,6 +708,17 @@ export function toCapabilityRows(resolution, home, { moduleDirs = {} } = {}) {
 export function resolutionContractWarnings(resolution) {
   return [...(resolution?.modules || [])].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).flatMap((m) => locatedContractWarnings(m.manifest,
     m.from?.kind === "package" ? `package:${m.from.package}:${m.dir}/oats.json` : `${m.from?.repoKey}:${m.dir}/oats.json`));
+}
+
+/** What a resolution says about its composition (lib/resolve.mjs `warnings`): a workspace default left
+ *  out for a layer it needs (`threads-default-omitted`), a soul that composes no work briefing
+ *  (`no-work-briefing`). → [{ code, message, capability?, layer? }]; [] for a resolution without them. */
+export function resolutionWarnings(resolution) {
+  return Array.isArray(resolution?.warnings) ? resolution.warnings.map((w) => ({ ...w })) : [];
+}
+/** The same as a spawn and its preview carry them, among their other warning strings: `<code>: <message>`. */
+export function resolutionWarningMessages(resolution) {
+  return resolutionWarnings(resolution).map((w) => `${w.code}: ${w.message}`);
 }
 
 /** The hooks a row carries: the events this kernel runs. An unknown event (a newer

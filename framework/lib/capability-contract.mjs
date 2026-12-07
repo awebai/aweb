@@ -8,8 +8,20 @@
  *  manifest is READ instead: the launch environment a capability may declare
  *  (names, namespaces), its hooks (approved events, an unknown one a warning unless
  *  required; declaration shape, `required` only on spawn and worktree, the script
- *  inside the capability), and a provider payload's value against the manifest's
- *  `settings.<key>.values`. Dependency-free. */
+ *  inside the capability), the work briefing's shape (`workBriefing`), the layers it needs
+ *  (`requiresLayers`, and a range that excludes kernels that do not enforce them), and a provider
+ *  payload's value against the manifest's `settings.<key>.values`. Dependency-free: it imports only
+ *  the kernel's leaf modules. */
+
+import { WORK_MODES } from "./work-briefing.mjs";
+import { rangeAdmitsBelow } from "./version-range.mjs";
+
+/** The layer slots a manifest's `requiresLayers` may name. */
+export const REQUIRABLE_LAYERS = Object.freeze(["knowledge", "messaging", "tasks"]);
+/** The first kernel that enforces `requiresLayers` (E_CAPABILITY_LAYER_MISSING): a manifest declaring it
+ *  must not admit an older kernel in compatibility.oats, which would compose it unchecked. The release
+ *  lane sets release versions and confirms this one at release. */
+export const REQUIRES_LAYERS_SINCE = "0.71.0";
 
 export const APPROVED_HOOKS = new Set(["soul-scaffold", "spawn", "retire", "launch", "worktree", "upgrade"]);
 /** The events whose hook may be declared `required: true`: each has a moment
@@ -31,6 +43,9 @@ export const PROCESS_BOOTSTRAP_PREFIXES = [
 ];
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+/** A manifest-declared file path that stays inside the capability: relative, non-empty, no `..`. */
+const relativeInside = (p) => typeof p === "string" && p.trim() !== "" && !/^[\\/~]/.test(p) && !/^[A-Za-z]:[\\/]/.test(p) && !p.includes("\0")
+  && !p.split(/[\\/]/).includes("..") && p.split(/[\\/]/).some((c) => c !== "" && c !== ".");
 const pointerKey = (k) => String(k).replace(/~/g, "~0").replace(/\//g, "~1");
 
 /** A hook's script, the first word of its command: relative to the capability root and inside it. */
@@ -111,6 +126,52 @@ export function manifestContract(m) {
     else if (known && isObject(value) && value.required === true && !REQUIRABLE_HOOKS.has(event)) bad(`${at}/required`, `hook "${event}" cannot be required — only the spawn and worktree hooks are enforced (upgrade uses its adoption protocol; retire, launch and soul-scaffold run outside a transaction that can fail closed)`);
     if (hookScriptEscapes(command)) bad(isObject(value) ? `${at}/command` : at, `hook "${event}" script ${JSON.stringify(command.trim().split(/\s+/)[0])} escapes the capability directory; a hook script is a path inside it`);
     if (!known && problems.length === sound) warnings.push({ code: "hook-event-unsupported", pointer: at, message: `capability ${id} declares hook "${event}", which this kernel does not run; it is ignored (this kernel runs ${[...APPROVED_HOOKS].join(", ")})` });
+  }
+
+  // `workBriefing` (design record 2026-12-07, section 1): the boundary file and one file per work mode
+  // the kernel knows, each a path inside the capability. Presence in the module copy is checked where
+  // the copy is made (lib/materialize.mjs), as for `inject`.
+  if (m.workBriefing !== undefined) {
+    const wb = m.workBriefing;
+    if (!isObject(wb)) bad("/workBriefing", "manifest workBriefing must be an object { boundary, modes }");
+    else {
+      const unknown = Object.keys(wb).filter((k) => k !== "boundary" && k !== "modes");
+      if (unknown.length) bad("/workBriefing", `manifest workBriefing has unsupported keys: ${unknown.join(", ")}`);
+      if (!relativeInside(wb.boundary)) bad("/workBriefing/boundary", "manifest workBriefing.boundary must be a relative path inside the capability");
+      if (!isObject(wb.modes)) bad("/workBriefing/modes", `manifest workBriefing.modes must be an object naming a file for every work mode (${WORK_MODES.join(", ")})`);
+      else {
+        const missing = WORK_MODES.filter((mode) => !Object.hasOwn(wb.modes, mode));
+        const extra = Object.keys(wb.modes).filter((mode) => !WORK_MODES.includes(mode));
+        if (missing.length) bad("/workBriefing/modes", `manifest workBriefing.modes must name every work mode: missing ${missing.join(", ")}`);
+        if (extra.length) bad("/workBriefing/modes", `manifest workBriefing.modes names work modes this kernel does not know: ${extra.join(", ")} (it knows ${WORK_MODES.join(", ")})`);
+        for (const mode of WORK_MODES) {
+          if (Object.hasOwn(wb.modes, mode) && !relativeInside(wb.modes[mode])) bad(`/workBriefing/modes/${mode}`, `manifest workBriefing.modes.${mode} must be a relative path inside the capability`);
+        }
+      }
+    }
+  }
+
+  // `requiresLayers` (section 2): the layer slots a soul must fill to compose this capability. Only a
+  // kernel from REQUIRES_LAYERS_SINCE on enforces it, so the manifest's own range must exclude every older one.
+  if (m.requiresLayers !== undefined) {
+    const layers = m.requiresLayers;
+    if (!Array.isArray(layers)) bad("/requiresLayers", `manifest requiresLayers must be an array of layers (${REQUIRABLE_LAYERS.join(", ")})`);
+    else {
+      layers.forEach((layer, i) => {
+        if (!REQUIRABLE_LAYERS.includes(layer)) bad(`/requiresLayers/${i}`, `manifest requiresLayers entry ${JSON.stringify(layer)} is not a layer (${REQUIRABLE_LAYERS.join(", ")})`);
+        else if (layers.indexOf(layer) !== i) bad(`/requiresLayers/${i}`, `manifest requiresLayers names ${layer} twice`);
+      });
+      const range = isObject(m.compatibility) && Object.hasOwn(m.compatibility, "oats") ? m.compatibility.oats : undefined;
+      const older = `only OATS ${REQUIRES_LAYERS_SINCE} and later enforce requiresLayers, and an older kernel would compose this capability unchecked`;
+      if (range === undefined) bad("/compatibility", `declares requiresLayers but no compatibility.oats: ${older}; declare compatibility.oats ">=${REQUIRES_LAYERS_SINCE}" or later`);
+      else {
+        let admits;
+        try { admits = rangeAdmitsBelow(range, REQUIRES_LAYERS_SINCE); }
+        catch (e) { if (e?.code !== "E_COMPATIBILITY") throw e; admits = null; }
+        if (admits === null) bad("/compatibility/oats", `compatibility.oats ${JSON.stringify(range)} is not a version range`);
+        else if (admits) bad("/compatibility/oats", `declares requiresLayers, but its compatibility.oats ${JSON.stringify(range)} admits a kernel older than ${REQUIRES_LAYERS_SINCE}: ${older}; raise it to ">=${REQUIRES_LAYERS_SINCE}" or later`);
+      }
+    }
   }
 
   if (m.spawnReceipt !== undefined) {

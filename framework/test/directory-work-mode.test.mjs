@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { findAgent, fingerprintTree, listInstances, RETIRE_DELETE_BRANCH_REFUSED, retireInstance, spawnInstanceAsync, startInstanceSession } from "../lib/core.mjs";
 import { expectLoginFallback, leaveEnclosingInstance } from "./helpers/host-fixture.mjs";
 import { git, v2Deployment } from "./helpers/v2-deployment.mjs";
+import { briefingCore, withBriefingCore } from "./helpers/briefing-core.mjs";
 
 const CLI = realpathSync(new URL("../bin/oats.mjs", import.meta.url));
 const HOST_PATH = process.env.PATH;
@@ -29,9 +30,10 @@ console.log(JSON.stringify({meta: {context: e.OATS_CONTEXT, repo: e.OATS_REPO, r
       "retire.mjs": `console.log(JSON.stringify({meta: {retired: true}}));\n`,
     } : {}),
   };
+  // The soul names oats.core too (a fixture carrying only the work briefing), as an instance composes its directory-mode block.
   const fx = v2Deployment({
-    souls: { worker: { soul: { work: "directory", capabilities: { "example.worker": { from: "here" } } }, agents: "# Generic worker\n" } },
-    capabilities: { "example.worker": { manifest, files } },
+    souls: { worker: { soul: withBriefingCore({ work: "directory", capabilities: { "example.worker": { from: "here" } } }), agents: "# Generic worker\n" } },
+    capabilities: { "example.worker": { manifest, files }, ...briefingCore() },
   });
   const saved = { ...process.env };
   // A worker inside an instance home (a developer agent running the suite from its work tree) is

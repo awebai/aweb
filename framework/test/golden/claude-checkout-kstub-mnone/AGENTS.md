@@ -13,7 +13,7 @@ Your durable knowledge is at `soul/knowledge/index.md`.
 Your working state for this instance is `STATE.md` and `notes/`.
 <!-- /oats:capability:golden.knowledge -->
 
-<!-- oats:kernel:instance-boundary src=<kernel>/injects/instance-boundary.md -->
+<!-- oats:kernel:instance-boundary src=<base>/deployment/agents/dev/instances/dev-claude-checkout-kstub-mnone/.oats/modules/oats.core/injects/instance-boundary.md -->
 ## Your two directories
 
 **IMPORTANT: ALWAYS FOLLOW THESE INSTRUCTIONS FOR WORKING**, here and in your
@@ -44,7 +44,7 @@ mode grants it.
 - Reports and scratch files go where your task and tooling direct.
 <!-- /oats:kernel:instance-boundary -->
 
-<!-- oats:work-mode:checkout src=<kernel>/injects/work-checkout.md -->
+<!-- oats:work-mode:checkout src=<base>/deployment/agents/dev/instances/dev-claude-checkout-kstub-mnone/.oats/modules/oats.core/injects/work-checkout.md -->
 ## Work mode: checkout
 
 Your `./work` is the repository's **shared checkout**: the human and other

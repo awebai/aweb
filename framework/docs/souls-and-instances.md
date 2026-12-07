@@ -133,7 +133,7 @@ full copy** of every capability the soul resolved to:
 
 ```text
 <agents-root>/<soul>/instances/<instance>/
-  AGENTS.md                        # generated: soul AGENTS.md + each module's inject + kernel/work-mode blocks
+  AGENTS.md                        # generated: soul AGENTS.md + each module's inject + the work briefing (boundary, work mode)
   CLAUDE.md → AGENTS.md
   .agents/skills/                  # canonical skill tree, flat: the soul's skills and every module's, full copies
     <skill>/SKILL.md               # one level deep, where every harness discovers skills
@@ -1935,7 +1935,13 @@ branch stays in the repository either way.
 A work mode decides what `./work` points at and what discipline the agent must
 follow. Every mode sits inside the same home/work boundary, which the generated
 instructions state just before the work-mode block, the two closing the file
-after the capability injects (`injects/instance-boundary.md`):
+after the capability injects. Both blocks are the **work briefing** of the one
+resolved capability that declares `workBriefing`: `oats.core` by default, from
+its `injects/instance-boundary.md` and `injects/work-<mode>.md`
+([capabilities.md](capabilities.md#what-an-instance-receives)). A soul that turns
+`oats.core` off can name a capability of its own that carries one; with none,
+the instance spawns without either block and preview, spawn and `doctor --soul`
+warn `no-work-briefing`. The boundary, as `oats.core` states it:
 
 - `<instance-home>` — the gitignored instance directory, `$OATS_INSTANCE_HOME` —
   holds the brain (the composed `AGENTS.md`; there is no soul link), the task, the provenance

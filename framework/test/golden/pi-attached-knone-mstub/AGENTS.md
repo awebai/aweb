@@ -12,7 +12,7 @@ You are the golden-fixture developer soul.
 You are reachable over the stub broker named in `$GOLDEN_BROKER_ENDPOINT`.
 <!-- /oats:capability:golden.messaging -->
 
-<!-- oats:kernel:instance-boundary src=<kernel>/injects/instance-boundary.md -->
+<!-- oats:kernel:instance-boundary src=<base>/deployment/agents/dev/instances/dev-pi-attached-knone-mstub/.oats/modules/oats.core/injects/instance-boundary.md -->
 ## Your two directories
 
 **IMPORTANT: ALWAYS FOLLOW THESE INSTRUCTIONS FOR WORKING**, here and in your
@@ -43,7 +43,7 @@ mode grants it.
 - Reports and scratch files go where your task and tooling direct.
 <!-- /oats:kernel:instance-boundary -->
 
-<!-- oats:work-mode:attached src=<kernel>/injects/work-attached.md -->
+<!-- oats:work-mode:attached src=<base>/deployment/agents/dev/instances/dev-pi-attached-knone-mstub/.oats/modules/oats.core/injects/work-attached.md -->
 ## Work mode: attached
 
 Your `./work` is **another instance's work tree**, its branch and uncommitted

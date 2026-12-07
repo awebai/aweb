@@ -3,12 +3,13 @@
 // (lib/soul-composition.mjs composeSoulInstructions, lib/instance-inspect.mjs withComposedInstructions).
 //
 // What is pinned here, over real deployments (test/helpers/v2-deployment.mjs) and real spawns:
-// - `text` is byte-equal to the spawned home's AGENTS.md once its capability markers are made
-//   home-relative (`src=<home>/` → `src=`); kernel markers keep absolute paths in both. Across
+// - `text` is byte-equal to the spawned home's AGENTS.md once its markers are made home-relative
+//   (`src=<home>/` → `src=`): every block, the work briefing's too, comes from a module copy. Across
 //   work modes, a package soul, a soul with no capability inject, non-ASCII bodies and bodies with
 //   no / several trailing newlines.
 // - the ranges tile the text (body, then every source in order, the last ending at text.length),
-//   each source slice is exactly its marked block, and `file` is home-relative or null.
+//   each source slice is exactly its marked block, and `file` is home-relative; a work-briefing
+//   block (kernel:instance-boundary, work-mode:<mode>) names the capability that carried it.
 // - `resolution` is the revision a spawn at the same resolution records in instance.json.
 // - the scratch home lives in the process's TMPDIR and is gone afterwards (success and failure);
 //   without the flag nothing is composed (no key, no scratch home).
@@ -19,13 +20,16 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
+import { briefingCore, withBriefingCore } from "./helpers/briefing-core.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
 import { composeSoulInstructions } from "../lib/soul-composition.mjs";
 import { inspectDocument, withComposedInstructions } from "../lib/instance-inspect.mjs";
 
 const SCRATCH = "oats-compose-home-";
-const ops = { "acme.ops": { manifest: { inject: "inject.md" }, files: { "inject.md": "## Ops instructions\n\nRun the ops.\n" } } };
-const withOps = (soul = {}) => ({ capabilities: { "acme.ops": { from: "here" } }, ...soul });
+// Every soul here names oats.core (a fixture that carries only the work briefing: test/helpers/briefing-core.mjs).
+const ops = { "acme.ops": { manifest: { inject: "inject.md" }, files: { "inject.md": "## Ops instructions\n\nRun the ops.\n" } }, ...briefingCore() };
+const withOps = (soul = {}) => withBriefingCore({ capabilities: { "acme.ops": { from: "here" } }, ...soul });
+const BRIEFING = (mode = "directory") => [["kernel:instance-boundary", ".oats/modules/oats.core/injects/instance-boundary.md"], [`work-mode:${mode}`, `.oats/modules/oats.core/injects/work-${mode}.md`]];
 
 /** A private TMPDIR for one child process (inside the fixture base, outside the deployment):
  *  the only place a scratch home of that process can land. */
@@ -85,7 +89,8 @@ function assertTiling(ci, { bodyFile } = {}) {
   if (!sources.length) assert.equal(body.end, text.length);
   else assert.equal(sources[0].start, body.end);
   sources.forEach((s, i) => {
-    assert.deepEqual(Object.keys(s).sort(), ["end", "file", "source", "start", "truncated"]);
+    const briefing = /^(kernel:instance-boundary|work-mode:\S+)$/.test(s.source);
+    assert.deepEqual(Object.keys(s).sort(), briefing ? ["capability", "end", "file", "source", "start", "truncated"] : ["end", "file", "source", "start", "truncated"]);
     assert.equal(s.truncated, false);
     assert.ok(s.start < s.end, `${s.source}: a non-empty part`);
     if (i + 1 < sources.length) assert.equal(sources[i + 1].start, s.end, `${s.source} ends where the next part starts`);
@@ -101,10 +106,10 @@ function assertTiling(ci, { bodyFile } = {}) {
       assert.ok(s.file.startsWith(`.oats/modules/${s.source.slice("capability:".length)}/`), s.file);
       assert.ok(slice.startsWith(`<!-- oats:${s.source} src=${s.file} -->\n`), `${s.source}: the marker names the same home-relative file`);
     } else {
-      assert.match(s.source, /^(kernel|work-mode):/);
-      assert.equal(s.file, null, `${s.source}: no file reported`);
-      const src = slice.match(/^<!-- oats:\S+ src=(\S+) -->/)?.[1];
-      assert.ok(src && isAbsolute(src), `${s.source}: a kernel marker keeps its absolute path (${src})`);
+      assert.ok(briefing, `${s.source}: a capability's block or the work briefing's`);
+      assert.equal(typeof s.capability, "string", `${s.source}: names the capability that carried it`);
+      assert.ok(!isAbsolute(s.file) && s.file.startsWith(`.oats/modules/${s.capability}/`), `${s.source}: the carrying capability's copy, home-relative (${s.file})`);
+      assert.ok(slice.startsWith(`<!-- oats:${s.source} src=${s.file} -->\n`), `${s.source}: the marker names the same home-relative file`);
     }
   });
   if (bodyFile !== undefined) {
@@ -127,10 +132,10 @@ test("inspect --soul --instructions is what spawn writes (member soul, directory
   const { result, ci } = inspectComposed(fx, "dev");
   assertTiling(ci, { bodyFile: body });
   assert.deepEqual(ci.sources.map((s) => [s.source, s.file]), [
-    ["capability:acme.ops", ".oats/modules/acme.ops/inject.md"], ["kernel:instance-boundary", null], ["work-mode:directory", null]]);
+    ["capability:acme.ops", ".oats/modules/acme.ops/inject.md"], ...BRIEFING()]);
   assert.ok(ci.text.includes("Café — 日本語 🎉 naïve ✓"));
   const opsPart = ci.sources[0];
-  // Not the last part: it runs through the blank separator line before the kernel's first block.
+  // Not the last part: it runs through the blank separator line before the work briefing's first block.
   assert.equal(ci.text.slice(opsPart.start, opsPart.end), "<!-- oats:capability:acme.ops src=.oats/modules/acme.ops/inject.md -->\n## Ops instructions\n\nRun the ops.\n<!-- /oats:capability:acme.ops -->\n\n");
   // The rest of the soul row is what plain inspect reports.
   const { composedInstructions: _, ...row } = result.souls[0];
@@ -139,7 +144,7 @@ test("inspect --soul --instructions is what spawn writes (member soul, directory
 
   // A spawn at the same resolution writes the same document and records the same revision.
   const s = spawned(fx, "dev", "eq");
-  assert.equal(ci.text, s.text, "text is what the spawn wrote, capability markers home-relative");
+  assert.equal(ci.text, s.text, "text is what the spawn wrote, markers home-relative");
   assert.ok(s.raw.includes(`src=${s.home}/.oats/modules/acme.ops/inject.md`), "the spawned file names the inject inside its home");
   assert.equal(ci.resolution, s.meta.workspace.resolution);
 
@@ -172,14 +177,15 @@ test("every work mode composes its own work-mode block, as its spawn does", (t) 
   }
 });
 
-test("composition order: the soul's capabilities in its listing order (a re-listed workspace default at the soul's place), then the defaults in the workspace's order, then the kernel's blocks; spawn, its record and inspect --soul agree", (t) => {
+test("composition order: the soul's capabilities in its listing order (a re-listed workspace default at the soul's place), then the defaults in the workspace's order, then the work briefing; spawn, its record and inspect --soul agree", (t) => {
   const inject = (name) => ({ manifest: { inject: "inject.md" }, files: { "inject.md": `## ${name} instructions\n` } });
-  const caps = Object.fromEntries(["acme.zeta", "acme.alpha", "acme.mid", "acme.dflt-b", "acme.dflt-a", "acme.quiet"].map((n) => [n, n === "acme.quiet" ? { manifest: {} } : inject(n)]));
-  // Name order would be alpha, dflt-a, dflt-b, mid, zeta.
+  const caps = { ...Object.fromEntries(["acme.zeta", "acme.alpha", "acme.mid", "acme.dflt-b", "acme.dflt-a", "acme.quiet"].map((n) => [n, n === "acme.quiet" ? { manifest: {} } : inject(n)])), ...briefingCore() };
+  // Name order would be alpha, dflt-a, dflt-b, mid, zeta. oats.core, a workspace default here, carries the work briefing
+  // and no inject: its blocks close the document whatever its place in the order.
   const fx = v2Deployment({ souls: { dev: { soul: { capabilities: { "acme.zeta": { from: "here" }, "acme.mid": { from: "here" }, "acme.alpha": { from: "here" } } } } }, capabilities: caps });
   t.after(fx.cleanup);
   fx.commit({ "oats-workspace.yaml": { yaml: { schemaVersion: 2, name: "fixture", members: [fx.ref], teams: { global: { description: "Fixture team" } },
-    defaults: { knowledge: "none", messaging: "none", capabilities: { "acme.dflt-b": { from: fx.key }, "acme.quiet": { from: fx.key }, "acme.mid": { from: fx.key }, "acme.dflt-a": { from: fx.key } }, tasks: "none" } } } }, "defaults");
+    defaults: { knowledge: "none", messaging: "none", capabilities: { "oats.core": { from: fx.key }, "acme.dflt-b": { from: fx.key }, "acme.quiet": { from: fx.key }, "acme.mid": { from: fx.key }, "acme.dflt-a": { from: fx.key } }, tasks: "none" } } } }, "defaults");
   const order = ["capability:acme.zeta", "capability:acme.mid", "capability:acme.alpha", "capability:acme.dflt-b", "capability:acme.dflt-a", "kernel:instance-boundary", "work-mode:directory"];
 
   const { ci } = inspectComposed(fx, "dev");
@@ -191,24 +197,24 @@ test("composition order: the soul's capabilities in its listing order (a re-list
   assert.deepEqual(s.meta.instructions.map((b) => b.source), order, "instance.json instructions");
   assert.deepEqual(s.meta.composition.materialized.instructions.map((b) => b.source), order);
   assert.deepEqual(s.meta.composition.expected.filter((r) => r.type === "instruction-block").map((r) => r.source), order, "composition.expected");
-  assert.deepEqual(Object.keys(s.meta.modules), ["acme.alpha", "acme.dflt-a", "acme.dflt-b", "acme.mid", "acme.quiet", "acme.zeta"], "modules keep name order");
-  assert.deepEqual(s.meta.capabilities.map((c) => c.id), ["acme.alpha", "acme.dflt-a", "acme.dflt-b", "acme.mid", "acme.quiet", "acme.zeta"], "capability rows keep name order");
+  assert.deepEqual(Object.keys(s.meta.modules), ["acme.alpha", "acme.dflt-a", "acme.dflt-b", "acme.mid", "acme.quiet", "acme.zeta", "oats.core"], "modules keep name order");
+  assert.deepEqual(s.meta.capabilities.map((c) => c.id), ["acme.alpha", "acme.dflt-a", "acme.dflt-b", "acme.mid", "acme.quiet", "acme.zeta", "oats.core"], "capability rows keep name order");
 });
 
-test("a soul with no capability inject has only kernel blocks; a body with no trailing newline or several is normalized as spawn normalizes it", (t) => {
+test("a soul with no capability inject has only the work briefing's blocks; a body with no trailing newline or several is normalized as spawn normalizes it", (t) => {
   const bodies = { bare: "# bare\n\nno trailing newline", many: "# many\n\nseveral trailing newlines\n\n\n\n", plain: "# plain\n" };
-  const fx = v2Deployment({ souls: Object.fromEntries(Object.entries(bodies).map(([n, agents]) => [n, { agents }])) });
+  const fx = v2Deployment({ souls: Object.fromEntries(Object.entries(bodies).map(([n, agents]) => [n, { soul: withBriefingCore(), agents }])), capabilities: briefingCore() });
   t.after(fx.cleanup);
   for (const [name, body] of Object.entries(bodies)) {
     const { ci } = inspectComposed(fx, name);
     assertTiling(ci, { bodyFile: body });
-    assert.deepEqual(ci.sources.map((s) => [s.source, s.file]), [["kernel:instance-boundary", null], ["work-mode:directory", null]]);
+    assert.deepEqual(ci.sources.map((s) => [s.source, s.file]), BRIEFING());
     assert.equal(ci.text.slice(0, ci.body.end), `${body.replace(/\n*$/, "")}\n\n`);
     assert.equal(ci.text, spawned(fx, name, "eq").text, name);
   }
 });
 
-test("a package soul (<package>/<soul>) composes as its spawn does, its capability inject home-relative", (t) => {
+test("a package soul (<package>/<soul>) composes as its spawn does, its capability inject home-relative (no oats.core: no work briefing)", (t) => {
   const pkg = packageRepo({
     souls: { keeper: { soul: { capabilities: { "acme-tool": { from: "here" }, "pkg-ops": { from: "here" } } }, agents: "# keeper (package)\n\nKeeps — 保管.\n" } },
     manifest: { capabilities: ["capabilities/acme-tool", "capabilities/pkg-ops"] },
@@ -225,7 +231,7 @@ test("a package soul (<package>/<soul>) composes as its spawn does, its capabili
   assert.equal(result.souls[0].name, "keeper");
   assertTiling(ci, { bodyFile: "# keeper (package)\n\nKeeps — 保管.\n" });
   assert.deepEqual(ci.sources.map((s) => [s.source, s.file]), [
-    ["capability:pkg-ops", ".oats/modules/pkg-ops/docs/inject.md"], ["kernel:instance-boundary", null], ["work-mode:directory", null]]);
+    ["capability:pkg-ops", ".oats/modules/pkg-ops/docs/inject.md"]]);
   const s = spawned(fx, "acme.pkg/keeper", "eq");
   assert.equal(ci.text, s.text);
   assert.equal(ci.resolution, s.meta.workspace.resolution);
@@ -255,7 +261,7 @@ test("a soul that resolves but cannot be composed here: composedInstructions nul
   const fx = v2Deployment({
     souls: { dev: { soul: withOps() } },
     // The manifest's inject names a file the capability does not carry: materialize refuses it.
-    capabilities: { "acme.ops": { manifest: { inject: "missing.md" }, files: { "README.md": "no inject here\n" } } },
+    capabilities: { "acme.ops": { manifest: { inject: "missing.md" }, files: { "README.md": "no inject here\n" } }, ...briefingCore() },
   });
   t.after(fx.cleanup);
   const plain = okResult(fx.cli(["inspect", "--soul", "dev", "--json"]), "inspect --soul (no flag)");
@@ -350,7 +356,7 @@ test("composeSoulInstructions caps the text and clamps every range: a cut part e
   assertTiling(ci, { bodyFile: body });
   assert.equal(full.text, ci.text, "under the cap the reported text is the whole document");
   assert.equal(full.blocks.length, 3);
-  assert.deepEqual(full.blocks.filter((b) => b.materialized).map((b) => [b.source, b.file]), [["capability:acme.ops", ".oats/modules/acme.ops/inject.md"]]);
+  assert.deepEqual(full.blocks.filter((b) => b.materialized).map((b) => [b.source, b.file]), [["capability:acme.ops", ".oats/modules/acme.ops/inject.md"], ...BRIEFING()]);
   const [boundary, mode, cap] = ci.sources;
 
   // (a)+(b): the cap falls inside the work-mode block: it is cut, the capability block is wholly past.
@@ -363,8 +369,8 @@ test("composeSoulInstructions caps the text and clamps every range: a cut part e
   assert.deepEqual(capped.body, { ...ci.body, truncated: false });
   assert.deepEqual(capped.sources, [
     { ...boundary, truncated: false },
-    { source: mode.source, file: null, start: mode.start, end: cut, truncated: true },
-    { source: cap.source, file: cap.file, start: cut, end: cut, truncated: true },
+    { source: mode.source, file: mode.file, capability: mode.capability, start: mode.start, end: cut, truncated: true },
+    { source: cap.source, file: cap.file, capability: cap.capability, start: cut, end: cut, truncated: true },
   ]);
   // A cap exactly at a part's end does not cut that part.
   const atEnd = (await compose(boundary.end)).composedInstructions;
@@ -398,7 +404,7 @@ test("composeSoulInstructions refuses a materialize that wrote something other t
   await assert.rejects(run(async (p, home) => {
     const block = { source: "capability:acme.ops", file: join(fx.base, "elsewhere.md"), content: "x" };
     const { renderInstructionText } = await import("../lib/instruction-composition.mjs");
-    // Written as materialize writes it (the capability block, then the kernel's), so only containment refuses it.
+    // Written as materialize writes it (the capability block, then any rendered block it was handed), so only containment refuses it.
     const blocks = [block, ...p.blocks];
     writeFileSync(join(home, "AGENTS.md"), renderInstructionText(p.soulAgentsMd, blocks));
     return { blocks };
@@ -439,7 +445,7 @@ test("withComposedInstructions: a coded refusal is null plus a {code, message} p
   assert.equal(Object.hasOwn(without.souls[0], "composedInstructions"), false);
 });
 
-test("doctor --soul reports capability blocks home-relative (materialized) and kernel blocks absolute, from the same composition inspect reports", (t) => {
+test("doctor --soul reports every block home-relative (materialized), the work briefing's naming the capability that carried it, from the same composition inspect reports", (t) => {
   const fx = v2Deployment({ souls: { dev: { soul: withOps(), agents: "# dev — ドクター\n" } }, capabilities: ops });
   t.after(fx.cleanup);
   const tmp = privateTmp(fx, "doctor");
@@ -448,16 +454,11 @@ test("doctor --soul reports capability blocks home-relative (materialized) and k
   const doctor = JSON.parse(r.stdout);
   assert.deepEqual(scratchHomes(tmp), []);
   assert.match(doctor.composedInstructions, /<!-- oats:capability:acme\.ops src=\.oats\/modules\/acme\.ops\/inject\.md -->/);
-  for (const m of doctor.composedInstructions.matchAll(/<!-- oats:(\S+) src=(\S+) -->/g)) {
-    if (m[1].startsWith("capability:")) assert.ok(m[2].startsWith(".oats/modules/"), `${m[1]}: ${m[2]}`);
-    else assert.ok(isAbsolute(m[2]), `${m[1]} keeps its absolute path: ${m[2]}`);
-  }
+  for (const m of doctor.composedInstructions.matchAll(/<!-- oats:(\S+) src=(\S+) -->/g)) assert.ok(m[2].startsWith(".oats/modules/"), `${m[1]}: ${m[2]}`);
   const capBlocks = doctor.instructionBlocks.filter((b) => b.source.startsWith("capability:"));
   assert.deepEqual(capBlocks.map((b) => [b.source, b.file, b.materialized]), [["capability:acme.ops", ".oats/modules/acme.ops/inject.md", true]]);
-  for (const b of doctor.instructionBlocks.filter((x) => !x.source.startsWith("capability:"))) {
-    assert.ok(isAbsolute(b.file), `${b.source}: ${b.file}`);
-    assert.notEqual(b.materialized, true);
-  }
+  assert.deepEqual(doctor.instructionBlocks.filter((x) => !x.source.startsWith("capability:")).map((b) => [b.source, b.file, b.materialized, b.capability]),
+    BRIEFING().map(([source, file]) => [source, file, true, "oats.core"]));
   const { ci } = inspectComposed(fx, "dev");
   assert.equal(doctor.composedInstructions, ci.text, "doctor and inspect answer one composition");
   assert.equal(doctor.composedInstructions, spawned(fx, "dev", "doc").text);

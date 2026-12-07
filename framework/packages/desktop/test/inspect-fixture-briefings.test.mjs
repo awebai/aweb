@@ -1,7 +1,8 @@
 // #682: the inspect fixtures carry the briefing a current instance receives. Every composed AGENTS.md string
 // under test/fixtures holds the kernel's instance-boundary and work-mode blocks verbatim between their markers;
 // each must equal what the kernel composes for that block today: its own goldens (test/golden/*/AGENTS.md at the
-// repository root), or, for a mode no golden composes (directory), the inject it is composed from. #678 changed
+// repository root), or, for a mode no golden composes (directory), the oats.core file it is composed from
+// (oats-package/capabilities/oats-core/injects/, its workBriefing). #678 changed
 // both blocks and nothing failed, so a fixture silently showed a pre-0.42.1 instance. When this fails after a
 // kernel change, align the fixture's block by hand to the golden: there is no Desktop fixture generator.
 import test from 'node:test';
@@ -41,7 +42,7 @@ for (const dir of readdirSync(join(ROOT, 'test', 'golden'))) {
 const expected = name => {
   if (composed.has(name)) return composed.get(name);
   const inject = name === 'kernel:instance-boundary' ? 'instance-boundary.md' : `work-${name.slice('work-mode:'.length)}.md`;
-  return new Set([readFileSync(join(ROOT, 'injects', inject), 'utf8').replace(/\n+$/, '')]);
+  return new Set([readFileSync(join(ROOT, 'oats-package', 'capabilities', 'oats-core', 'injects', inject), 'utf8').replace(/\n+$/, '')]);
 };
 
 test('every composed briefing in the Desktop fixtures carries the kernel blocks the current kernel composes', () => {

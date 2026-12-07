@@ -104,6 +104,50 @@ A self-contained package has an `oats.json`:
   slot.
 - `skills` entries can be skill directories or roots containing skills.
 - `inject` is optional instance instruction Markdown.
+- `workBriefing` is optional: the **work briefing**, the two blocks every
+  composed `AGENTS.md` closes with. `boundary` names the instance-boundary
+  file (which directory is the instance's home and which its work), and
+  `modes` names one file for each work mode, every one of `attached`,
+  `checkout`, `directory`, `workspace` and `worktree`:
+
+  ```json
+  "workBriefing": {
+    "boundary": "injects/instance-boundary.md",
+    "modes": {
+      "attached": "injects/work-attached.md",
+      "checkout": "injects/work-checkout.md",
+      "directory": "injects/work-directory.md",
+      "workspace": "injects/work-workspace.md",
+      "worktree": "injects/work-worktree.md"
+    }
+  }
+  ```
+
+  Each path is relative and inside the capability, as `inject` is, and the
+  file must be in the capability's copy; a missing mode, an unknown key or
+  mode, or a path outside the capability is a manifest error, with its JSON
+  pointer (`/workBriefing/modes`, `/workBriefing/modes/<mode>`, …).
+  `oats.core` declares it. A soul composes the briefing of the one resolved
+  capability that declares it ([What an instance receives](#what-an-instance-receives)).
+- `requiresLayers` is optional: the core layers (`knowledge`, `messaging`,
+  `tasks`) the capability is useless without, as in `"requiresLayers":
+  ["messaging"]`. Wherever a soul resolves, a capability the **soul** names
+  whose required slot is empty is refused with `E_CAPABILITY_LAYER_MISSING`
+  (`<capability> needs a messaging capability, and <soul> has messaging:
+  none. Fill the messaging slot, or turn <capability> off for <soul>.`). A
+  **workspace default** whose required slot is empty is left out of that
+  soul instead, and preview, spawn and `doctor --soul` say so with the
+  warning `threads-default-omitted: <soul> has no messaging capability, so
+  the workspace default <capability> is left out`. The resolved slot counts:
+  a slot the soul or a default leaves `none` is empty, and a slot any
+  capability fills satisfies the requirement. A soul that turns the
+  capability `off` has nothing to check. A kernel before 0.71.0 does not
+  enforce the field, so a manifest that declares it must also declare
+  `compatibility.oats` that admits no earlier kernel (`">=0.71.0"`):
+  otherwise its manifest is refused at `/compatibility/oats` (or
+  `/compatibility` when it has none), and an older kernel refuses the
+  capability with `E_CAPABILITY_INCOMPATIBLE` instead of composing it
+  unchecked.
 - The hooks are `spawn`, `launch`, `retire`, `worktree` and `upgrade`
   ([The worktree event](#the-worktree-event),
   [The upgrade event](#the-upgrade-event)). A hook is a
@@ -541,8 +585,23 @@ Every spawned instance gets a **full copy** of each capability its soul
 resolved to, under `<home>/.oats/modules/<capability>/` (manifest, `bin/`,
 injects, skills), and those skills flat under `<home>/.agents/skills/<skill>/`
 beside the soul's own, one level deep where harnesses discover them. Its generated `AGENTS.md` is the
-soul's `AGENTS.md`, then each module's inject, then the kernel's instance-boundary
-and work-mode blocks, last. The injects take the order the soul and the workspace
+soul's `AGENTS.md`, then each module's inject, then the **work briefing**, last:
+the instance-boundary block, then the block of the instance's work mode, from the
+copy of the one resolved capability that declares `workBriefing` (`oats.core`,
+unless the soul turns it off and names its own). The kernel keeps no briefing
+text of its own. The two blocks keep their sources, `kernel:instance-boundary`
+and `work-mode:<mode>`, and a home spawned since 0.71.0 records the capability
+that carried them beside each block's `file` (`"capability": "oats.core"`).
+Two resolved capabilities that declare it are refused with
+`E_WORK_BRIEFING_CONFLICT` (`<a> and <b> both carry the work briefing; a soul
+composes one. Turn one off in <soul>'s soul.yaml.`). An `oats.core` that resolves
+at a version without it (a kernel upgraded before its `oats.framework` pin) is
+refused with `E_CORE_BRIEFING_MISSING`, which names the version to pin; this
+holds at spawn, `spawn --preview`, `inspect --soul`, `doctor --soul` and
+`instance upgrade --plan`. A soul that composes no briefing at all (the core off,
+and no capability of its own carrying one) spawns, and preview, spawn and
+`doctor --soul` warn `no-work-briefing: <soul> composes no instance-boundary or
+work-mode briefing`. The injects take the order the soul and the workspace
 give them: first the capabilities the soul lists, in its `capabilities:` order (a
 soul entry that re-lists a workspace default sits at the soul's place), then the
 workspace defaults the soul does not list, in the order the workspace's
@@ -557,7 +616,7 @@ with no inject adds nothing, and one the soul turns `off` or a slot `none` drops
 is not composed. Only the instructions take this order: modules, skills and hooks
 stay in name order, and reordering a soul's list is not a composition change (no
 drift). `oats instance upgrade` keeps the order a home recorded and puts the
-kernel's blocks last. Two composed skills with one name fail the spawn
+work briefing last. Two composed skills with one name fail the spawn
 (`E_SKILL_DUPLICATE`). The harness then starts normally, with its own skill
 discovery; the details are in [souls-and-instances.md](souls-and-instances.md).
 Change a capability's inject or skills in its repository, then spawn a new

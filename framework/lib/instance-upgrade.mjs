@@ -35,6 +35,7 @@ import {
   materializedHookCommands,
   shq,
   composeInstanceAgentsMd,
+  instructionRecord,
   retirementHomeChanged,
   rebaseUpgradeRetirementBaseline,
   planInstanceResources,
@@ -738,6 +739,9 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
     const blocks = composition.blocks.filter(
       (b) => !b.source.startsWith("capability:"),
     );
+    // The work briefing of the capability that carries it, recomposed from its upgraded copy
+    // (composeInstanceAgentsMd refused the plan when the core carries none: E_CORE_BRIEFING_MISSING).
+    const workBriefing = composition.workBriefing;
     let memberDrift = [];
     if (Object.values(meta.modules).some((m) => m.from.kind === "member")) {
       const local = loadLocal(deployment).local;
@@ -760,6 +764,7 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
       launch: meta.launch,
       body,
       blocks,
+      workBriefing,
       moving,
       kept,
       lock,
@@ -785,6 +790,7 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
       hookTargets,
       soulAgentsMd: body,
       blocks,
+      workBriefing,
       lock,
       scratch,
       restored,
@@ -864,10 +870,7 @@ function derivedMetadata(p, tx, receipt) {
       source: `module:${s.module}`,
     })),
   ];
-  const instructions = outcome.blocks.map(({ source, file }) => ({
-    source,
-    file,
-  }));
+  const instructions = outcome.blocks.map(instructionRecord);
   const capabilities = rows.map((cap) => ({
     id: cap.id,
     layer: cap.layer,
@@ -923,7 +926,7 @@ function derivedMetadata(p, tx, receipt) {
     }
   }
   for (const block of outcome.blocks.filter((b) =>
-    b.source.startsWith("capability:"),
+    b.source.startsWith("capability:") || typeof b.capability === "string",
   ))
     expected.push({
       type: "instruction-block",
@@ -1025,7 +1028,7 @@ function derivedMetadata(p, tx, receipt) {
 }
 /** The home's capability-block order, from the `instructions` it recorded (its AGENTS.md as
  *  spawned or last upgraded); a module with no recorded block follows, by name. An upgrade
- *  keeps that order, and the kernel's blocks close the recomposed AGENTS.md. */
+ *  keeps that order, and the work briefing closes the recomposed AGENTS.md. */
 /** What a move does to the kernel's own copies of a provider home's modules → `{ before, next }`,
  *  or null for a home on no session provider. `before` is the composition the receipt names now;
  *  `next` the one its ONE write will name:
@@ -1558,6 +1561,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         existingModules: p.existingModules,
         soulAgentsMd: p.soulAgentsMd,
         blocks: p.blocks,
+        workBriefing: p.workBriefing,
         lock: p.lock,
       });
       receipt.nextMeta = derivedMetadata(p, tx, receipt);

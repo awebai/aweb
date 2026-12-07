@@ -6,7 +6,7 @@ You are the golden-fixture developer soul.
 
 - Do repository work in `./work`.
 
-<!-- oats:kernel:instance-boundary src=<kernel>/injects/instance-boundary.md -->
+<!-- oats:kernel:instance-boundary src=<base>/deployment/agents/dev/instances/dev-pi-workspace-knone-mnone/.oats/modules/oats.core/injects/instance-boundary.md -->
 ## Your two directories
 
 **IMPORTANT: ALWAYS FOLLOW THESE INSTRUCTIONS FOR WORKING**, here and in your
@@ -37,7 +37,7 @@ mode grants it.
 - Reports and scratch files go where your task and tooling direct.
 <!-- /oats:kernel:instance-boundary -->
 
-<!-- oats:work-mode:workspace src=<kernel>/injects/work-workspace.md -->
+<!-- oats:work-mode:workspace src=<base>/deployment/agents/dev/instances/dev-pi-workspace-knone-mnone/.oats/modules/oats.core/injects/work-workspace.md -->
 ## Work mode: workspace
 
 Your `./work` is the **whole workspace**, not one repository: every member

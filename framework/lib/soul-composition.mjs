@@ -2,12 +2,12 @@
  *  behind `oats doctor --soul` and `oats inspect --soul --instructions`.
  *
  * It runs spawn's own two halves: the kernel half (composeInstanceAgentsMd: the soul's
- * AGENTS.md, the instance-boundary and work-mode blocks) and materialize (each capability's
- * inject, in the resolution's instruction order, before the kernel's blocks), into a scratch
- * home OUTSIDE the deployment that is removed before it returns (and at exit). Nothing in the
- * deployment is written. Capability blocks are reported home-relative
- * (`.oats/modules/<cap>/<inject>`, where an instance carries them); kernel blocks keep the
- * installed package's absolute path, as spawn writes them.
+ * AGENTS.md, and which capability carries the work briefing) and materialize (each capability's
+ * inject, in the resolution's instruction order, then that capability's instance-boundary and
+ * work-mode blocks), into a scratch home OUTSIDE the deployment that is removed before it returns
+ * (and at exit). Nothing in the deployment is written. Every block is reported home-relative
+ * (`.oats/modules/<cap>/<file>`, where an instance carries it); a work-briefing block keeps its
+ * source (`kernel:instance-boundary`, `work-mode:<mode>`) and names the capability that carried it.
  *
  * Single-path guard: the reported text is re-rendered by renderInstructionParts (for the
  * ranges), so rendering the same parts with the scratch paths must give back, byte for byte,
@@ -37,8 +37,8 @@ function clampSpan({ start, end }, length) {
 /** Compose `prepared`'s soul, whose copy is at `soulDir`, as a spawn here with no flags would.
  *  → { text, blocks, resolved, oatsCoreDeclared, composedInstructions }
  *  - text: the full document (capability markers home-relative);
- *  - blocks: every block in text order ({ source, file, content }, capability blocks
- *    home-relative and `materialized: true`);
+ *  - blocks: every block in text order ({ source, file, content }, materialized blocks
+ *    home-relative and `materialized: true`, a work-briefing block with its `capability`);
  *  - composedInstructions: inspect's `{ file: null, text, truncated, resolution, body, sources }`,
  *    `text` capped at `cap` and every range clamped to it.
  *  Throws an E_ coded error when the soul cannot be composed here. `materialize` is a test seam.
@@ -68,9 +68,10 @@ export async function composeSoulInstructions({ deployment, prepared, soulDir, c
   process.once("exit", remove);
   try {
     const kernelBlocks = composition.blocks.filter((b) => !b.source.startsWith("capability:"));
-    const outcome = await materialize({ ...prepared, soulAgentsMd: body, blocks: kernelBlocks, soulDir }, scratch);
+    const outcome = await materialize({ ...prepared, soulAgentsMd: body, blocks: kernelBlocks, workBriefing: composition.workBriefing, soulDir }, scratch);
     const written = readFileSync(join(scratch, "AGENTS.md"), "utf8");
-    // The capability blocks materialize reported, in its order; the kernel's blocks close the document.
+    // The blocks materialize reported, in its order (the work briefing's two last); any block the
+    // caller passed in (none today) closes the document.
     const isKernel = (b) => kernelBlocks.some((k) => k.source === b.source && k.file === b.file);
     const materialized = (Array.isArray(outcome?.blocks) ? outcome.blocks : []).filter((b) => !isKernel(b));
     if (renderInstructionParts(body, [...materialized, ...kernelBlocks]).text !== written) {
@@ -81,7 +82,7 @@ export async function composeSoulInstructions({ deployment, prepared, soulDir, c
       if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw fail("E_COMPOSITION_INCOMPLETE", `soul "${soulName}": a capability block (${file}) is not inside the composed home`);
       return rel.split(sep).join("/");
     };
-    const capabilityBlocks = materialized.map((b) => ({ source: b.source, file: homeRelative(b.file), content: b.content, materialized: true }));
+    const capabilityBlocks = materialized.map((b) => ({ source: b.source, file: homeRelative(b.file), content: b.content, materialized: true, ...(typeof b.capability === "string" ? { capability: b.capability } : {}) }));
     const blocks = [...capabilityBlocks, ...kernelBlocks];
     const parts = renderInstructionParts(body, blocks);
     const length = Math.min(parts.text.length, cap);
@@ -92,7 +93,7 @@ export async function composeSoulInstructions({ deployment, prepared, soulDir, c
         file: null, text: parts.text.slice(0, length), truncated: parts.text.length > length,
         resolution: prepared.resolution?.revision ?? null,
         body: clampSpan(parts.body, length),
-        sources: parts.blocks.map((span, i) => ({ source: blocks[i].source, file: i < capabilityBlocks.length ? blocks[i].file : null, ...clampSpan(span, length) })),
+        sources: parts.blocks.map((span, i) => ({ source: blocks[i].source, file: i < capabilityBlocks.length ? blocks[i].file : null, ...(typeof blocks[i].capability === "string" ? { capability: blocks[i].capability } : {}), ...clampSpan(span, length) })),
       },
     };
   } catch (e) {

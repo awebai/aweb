@@ -113,10 +113,12 @@ async function plannedSkillsDefault(prepared) { const m = await import("./instan
 // (manifest, settings, origin, trust; no skills/inject since the copies are not
 // there yet) and REBUILT after materialize against what actually landed. Static
 // import: instance-resolution.mjs does not depend on core.mjs (no cycle).
-import { cloneRemoteFor, deploymentLock, resolutionContractWarnings, toCapabilityRows, verifyMemberClone } from "./instance-resolution.mjs";
+import { cloneRemoteFor, deploymentLock, resolutionContractWarnings, resolutionWarningMessages, toCapabilityRows, verifyMemberClone } from "./instance-resolution.mjs";
 import { GIT_FETCH_TIMEOUT_MS, GIT_TIMEOUT_MS, gitEnv } from "./remote.mjs";
 import { loadLocal, loadMachineLaunchConfigs } from "./workspace.mjs";
 import { renderInstructionText } from "./instruction-composition.mjs";
+import { KERNEL_VERSION, requiredLayersOf } from "./resolve.mjs";
+import { isWorkBriefingSource, workBriefingFiles, workBriefingOf } from "./work-briefing.mjs";
 import { APPROVED_HOOKS, PORTABLE_ENV_NAME_RE, CORE_LAUNCH_ENV, PROCESS_BOOTSTRAP_ENV, PROCESS_BOOTSTRAP_PREFIXES, manifestContractProblems, disposableHomeRootProblem, disposableHomeRootMatches, contractWarningMessages, locatedContractWarnings } from "./capability-contract.mjs";
 import { validateBindingInterface } from "./provider-binding.mjs";
 /** Retirement/rollback tree fingerprint (exported for scope tests: kernel-field neutrality is opt-in per instance home),
@@ -609,7 +611,6 @@ function manifestHookCommands(manifest) {
   return out;
 }
 
-const PACKAGED_INJECTS_DIR = join(PKG_ROOT, "oats-package", "capabilities", "oats-core", "injects");
 
 /** A replayed spawn's contract warnings (contractWarningMessages), from the home's module copies in
  *  module-name order; none when they cannot be read (the replay answers what it can, as before). */
@@ -863,13 +864,6 @@ function manifestPath(manifest, rel) {
 }
 /** Resolve an executable declared by a manifest through the same artifact boundary as hooks. */
 export function capabilityExecutablePath(manifest, rel) { return manifestPath(manifest, rel); }
-/** Packaged default injection for a capability or work mode (undefined if none shipped). */
-export function packagedInject(name, startDir) {
-  const m = capabilityManifest(name, startDir);
-  if (m?.inject) { const p = manifestPath(m, m.inject); if (p) return p; }
-  const p = join(PACKAGED_INJECTS_DIR, `${name}.md`);
-  return existsSync(p) ? p : undefined;
-}
 
 /** Capability rows for a prepared spawn BEFORE its home exists: the same shape
  * `toCapabilityRows` builds (manifest, settings, origin, provenance, trust, hooks,
@@ -911,9 +905,14 @@ export function materializedHookCommands(row, home) {
 /** Compose, but never mutate, an instance instruction view from canonical soul instructions.
  * `kind` tunes composition: "capability" suppresses the knowledge layer's injection (ephemeral service
  * agents — reviewers, harvesters — carry no episodic memory by design).
- * → { text, body, blocks, resolved, oatsCoreDeclared }: `body` is the soul's AGENTS.md; `blocks` are the
- * capability blocks whose inject already exists (none before materialize), in the resolution's
- * instructionOrder, then the kernel's instance-boundary and work-mode blocks, last. */
+ * → { text, body, blocks, resolved, oatsCoreDeclared, workBriefing }: `body` is the soul's AGENTS.md;
+ * `blocks` are the capability blocks whose inject already exists (none before materialize), in the
+ * resolution's instructionOrder. The kernel composes no block of its own: `workBriefing` names the
+ * instance-boundary and work-mode blocks of the one capability that carries them
+ * (lib/work-briefing.mjs workBriefingFiles), which materialize reads from that module's copy and
+ * places after every inject; [] when no capability carries one. Refuses E_WORK_BRIEFING_CONFLICT,
+ * E_CORE_BRIEFING_MISSING and E_CAPABILITY_LAYER_MISSING over the resolution it is given, so a
+ * resolution the resolver did not make (an upgrade's, from the home's record) is held to them too. */
 export function composeInstanceAgentsMd(soulDir, contextDir, soulName, workMode, kind, prepared = undefined, { launchConfigs = true } = {}) {
   const agentsMd = join(soulDir, "AGENTS.md");
   if (!existsSync(agentsMd)) throw new Error(`canonical soul instructions missing: ${agentsMd}`);
@@ -934,19 +933,35 @@ export function composeInstanceAgentsMd(soulDir, contextDir, soulName, workMode,
   for (const cap of capabilities) {
     if (cap.inject && existsSync(cap.inject)) wanted.push([`capability:${cap.id}`, cap.inject]);
   }
-  // The kernel's blocks close the document. The home/work boundary is
-  // runtime-neutral and mode-independent: every instance — including capability
-  // service agents in attached mode — needs to know which directory is its
-  // brain and which is the repository, and where `aw`/`oats` resolve their
-  // scope from. It precedes the mode block, which then adds only that mode's
-  // ownership and branch rules.
-  const boundaryInject = packagedInject("instance-boundary");
-  if (boundaryInject && existsSync(boundaryInject)) wanted.push(["kernel:instance-boundary", boundaryInject]);
-  const workModeInject = packagedInject(`work-${workMode || "checkout"}`);
-  if (workModeInject && existsSync(workModeInject)) wanted.push([`work-mode:${workMode || "checkout"}`, workModeInject]);
+  // The work briefing closes the document: the home/work boundary, which every
+  // instance needs (capability service agents in attached mode included), then
+  // the block of the instance's work mode. A capability carries it (oats.core by
+  // default); a soul that turns that off composes none.
+  const modules = prepared.resolution?.modules || [];
+  const soul = soulName ?? basename(dirname(soulDir));
+  assertLayersFilled(modules, soul);
+  const workBriefing = workBriefingFiles(workBriefingOf(modules, { soul, kernel: KERNEL_VERSION }), workMode);
   const blocks = wanted.map(([source, file]) => ({ source, file, content: readFileSync(file, "utf8").trim() }));
   const body = readFileSync(agentsMd, "utf8");
-  return { text: renderInstructionText(body, blocks), body, blocks, resolved, oatsCoreDeclared };
+  return { text: renderInstructionText(body, blocks), body, blocks, resolved, oatsCoreDeclared, workBriefing };
+}
+
+/** A composed block as a home records it (`instructions`, `composition.materialized.instructions`):
+ *  its source and the file its text came from, and for a work-briefing block the capability that
+ *  carried it (optional provenance: a home composed before has none, and keeps its record). */
+export function instructionRecord(b) {
+  return { source: b.source, file: b.file, ...(typeof b.capability === "string" ? { capability: b.capability } : {}) };
+}
+
+/** E_CAPABILITY_LAYER_MISSING over resolved modules alone: a module whose required layer no module
+ *  fills. The resolver already applied the rule with the soul's own choices (a default left out, a
+ *  named capability refused); this holds a resolution it did not make (an upgrade's) to it too. */
+function assertLayersFilled(modules, soul) {
+  const filled = new Set(modules.map((m) => m?.manifest?.layer).filter(Boolean));
+  for (const m of modules) {
+    const layer = requiredLayersOf(m?.manifest).find((l) => !filled.has(l));
+    if (layer) throw Object.assign(oatsError("E_CAPABILITY_LAYER_MISSING", `${m.name} needs a ${layer} capability, and ${soul} has ${layer}: none. Fill the ${layer} slot, or turn ${m.name} off for ${soul}.`, { capability: m.name, layer, soul }), { details: { capability: m.name, layer, soul } });
+  }
 }
 
 /** Per slot `{ capability, from }` (from: "soul" | "workspace" | "team:<label>", the Desktop's
@@ -4701,7 +4716,7 @@ function* spawnBody(root, agent, o = {}) {
     const preparedSettingsOrigins = Object.fromEntries(o.prepared.resolution.modules.map((m) => [m.name, structuredClone(o.prepared.resolution.payloadOrigins?.[m.name] ?? {})]));
     // The preview's warnings are strings: the launchPromptAnswers notice, then what a module declares and this kernel ignores.
     // The development-channel statement is the apply's: no launch hook runs here, so the argv is unknown.
-    const previewWarnings = [...(launchPromptNotice ? [launchPromptNotice] : []), ...contractWarningMessages(resolutionContractWarnings(o.prepared.resolution)), ...[previewReadWarning(), previewCheckWarning].filter(Boolean)];
+    const previewWarnings = [...(launchPromptNotice ? [launchPromptNotice] : []), ...contractWarningMessages(resolutionContractWarnings(o.prepared.resolution)), ...resolutionWarningMessages(o.prepared.resolution), ...[previewReadWarning(), previewCheckWarning].filter(Boolean)];
     previewWarnings.push(...relayedCheckWarnings(previewCheckWarned, previewWarnings.length));
     const preparedSettings = Object.fromEntries(o.prepared.resolution.modules.map((m) => [m.name, structuredClone(o.prepared.resolution.payloads?.[m.name] && typeof o.prepared.resolution.payloads[m.name] === "object" ? o.prepared.resolution.payloads[m.name] : {})]));
     return deliver({
@@ -4814,7 +4829,8 @@ function* spawnBody(root, agent, o = {}) {
   let materializeOutcome = null;
   if (o.prepared) {
     // The soul's AGENTS.md is the body materialize composes onto: the capability
-    // injects in the resolution's instruction order, then the kernel's blocks.
+    // injects in the resolution's instruction order, then the work briefing (the
+    // boundary and work-mode blocks) from the copy of the capability that carries it.
     // The copy is the one wait between the home's creation and its first hook. A SIGINT, SIGTERM
     // or SIGHUP that arrives during it is held (signalGuard, as while the worktree hooks run): the
     // process is not ended with a home that has no record. The copy ends, by itself or because the
@@ -4822,7 +4838,7 @@ function* spawnBody(root, agent, o = {}) {
     const copyGuard = signalGuard();
     try {
       const kernelBlocks = composition.blocks.filter((b) => !b.source.startsWith("capability:"));
-      try { materializeOutcome = yield () => (o.materialize ?? materializePreparedDefault)({ ...o.prepared, soulAgentsMd: composition.body, blocks: kernelBlocks, soulDir }, home); }
+      try { materializeOutcome = yield () => (o.materialize ?? materializePreparedDefault)({ ...o.prepared, soulAgentsMd: composition.body, blocks: kernelBlocks, workBriefing: composition.workBriefing, soulDir }, home); }
       catch (e) { if (!copyGuard.signal) throw e; }
       if (copyGuard.signal) {
         throw Object.assign(oatsError("E_INTERRUPTED", `the spawn was interrupted by ${copyGuard.signal} while its capabilities were copied into the home; no hook had run`),
@@ -4832,21 +4848,23 @@ function* spawnBody(root, agent, o = {}) {
       if (!Array.isArray(rows)) throw new Error("toCapabilityRows returned no rows");
       for (const row of rows) row.hooks = materializedHookCommands(row, home);
       resolvedCfg.capabilities = rows;
-      // S1: the capability blocks materialize appended are part of the composed
+      // S1: the capability blocks materialize appended (each inject, then the
+      // work briefing a capability carries) are part of the composed
       // instructions. Read the markers back from the AGENTS.md that was WRITTEN
       // (the authority on what the instance sees) and merge them into the
       // composition so meta.instructions / composition.expected and the
       // completeness check below describe the whole file, not only the kernel's
-      // half.
+      // half. A briefing block keeps the capability that carried it as provenance.
       const written = readFileSync(join(home, "AGENTS.md"), "utf8");
       const known = new Set(composition.blocks.map((b) => `${b.source}\u0000${b.file}`));
       const outcomeBlocks = Array.isArray(materializeOutcome?.blocks) ? materializeOutcome.blocks : [];
-      for (const m of written.matchAll(/^<!-- oats:(capability:[^\s]+) src=(.+?) -->$/gm)) {
+      for (const m of written.matchAll(/^<!-- oats:(capability:[^\s]+|kernel:instance-boundary|work-mode:[^\s]+) src=(.+?) -->$/gm)) {
         const source = m[1], file = m[2];
         if (known.has(`${source}\u0000${file}`)) continue;
         const fromOutcome = outcomeBlocks.find((b) => b.source === source && b.file === file);
+        if (isWorkBriefingSource(source) && typeof fromOutcome?.capability !== "string") continue; // not a block materialize wrote: a marker inside a block's text
         const content = fromOutcome?.content ?? (existsSync(file) ? readFileSync(file, "utf8").trim() : "");
-        composition.blocks.push({ source, file, content, materialized: true });
+        composition.blocks.push({ source, file, content, materialized: true, ...(isWorkBriefingSource(source) ? { capability: fromOutcome.capability } : {}) });
         // S1: the appended block is part of what the composition PROMISES the instance.
         expectedResources.push({ type: "instruction-block", source, declared: file, path: file, materialized: true });
         known.add(`${source}\u0000${file}`);
@@ -5063,7 +5081,7 @@ function* spawnBody(root, agent, o = {}) {
   }
 
   // What the composed modules declare and this kernel ignores (an unknown hook event), as the preview said.
-  const warnings = [...(launchPromptNotice ? [launchPromptNotice] : []), ...contractWarningMessages(resolutionContractWarnings(o.prepared?.resolution))];
+  const warnings = [...(launchPromptNotice ? [launchPromptNotice] : []), ...contractWarningMessages(resolutionContractWarnings(o.prepared?.resolution)), ...resolutionWarningMessages(o.prepared?.resolution)];
 
   // Establish directory ownership while these are still the kernel's own roots.
   // A hook may replace either path; it must never mint authority for that target.
@@ -5617,7 +5635,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
         ...(cap.environmentNamespaces?.length ? { environmentNamespaces: [...cap.environmentNamespaces] } : {}),
       })),
       skills: [...[...chosen].sort(([a], [b]) => a.localeCompare(b)).map(([name, v]) => ({ name, source: v.source })), ...moduleSkills.map(({ name, source }) => ({ name, source }))],
-      instructions: composition.blocks.map((b) => ({ source: b.source, file: b.file })),
+      instructions: composition.blocks.map(instructionRecord),
       // The auditable record of the curriculum: what the resolved composition
       // PROMISED, and what actually landed. Both are asserted equal before launch;
       // keeping both makes an instance's surface reviewable after the fact without
@@ -5626,7 +5644,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
         expected: expectedResources.map((r) => ({ type: r.type, source: r.source, declared: r.declared, resolved: r.path, origin: r.origin, level: r.level, ...(r.deferred ? { deferred: r.deferred } : {}) })),
         materialized: {
           skills: [...materialized.map((m) => ({ name: m.name, source: m.source, from: m.from })), ...moduleSkills],
-          instructions: composition.blocks.map((b) => ({ source: b.source, file: b.file })),
+          instructions: composition.blocks.map(instructionRecord),
           // `filtered` records that the operator's settings entry narrows this
           // package's resources. A non-empty filter is a deliberate choice whose
           // glob semantics belong to the harness, so it is auditable here rather

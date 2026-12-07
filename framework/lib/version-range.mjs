@@ -104,3 +104,40 @@ export function satisfiesRange(version, range) {
   }
   return false;
 }
+
+/** The least version greater than `v` (a parsed version): the next patch's first prerelease, or for
+ *  a prerelease, the same prerelease with one more identifier. */
+function successor(v) {
+  return v.prerelease.length ? { ...v, prerelease: [...v.prerelease, 0] } : { major: v.major, minor: v.minor, patch: v.patch + 1, prerelease: [0] };
+}
+/** The least version there is: 0.0.0-0. */
+const LEAST_VERSION = Object.freeze({ major: 0, minor: 0, patch: 0, prerelease: Object.freeze([0]) });
+
+/**
+ * Does `range` admit any version below `floor`? True when one of its `||` alternatives is satisfied
+ * by some version lower than `floor`: its least admitted version (the greatest of its lower bounds,
+ * or 0.0.0-0 with none) satisfies its upper bounds and is below the floor. What a manifest field that
+ * only a kernel from `floor` on enforces is checked by: a range that lets an older kernel load the
+ * manifest would let it run unchecked. Throws E_COMPATIBILITY { why: "range" } for an unparseable
+ * range or floor, as satisfiesRange does.
+ */
+export function rangeAdmitsBelow(range, floor) {
+  const limit = parseVersion(floor);
+  if (!limit) throw fail("E_COMPATIBILITY", `cannot compare ${show(floor)}: not a version`, { why: "version", version: floor, range });
+  if (typeof range !== "string") throw fail("E_COMPATIBILITY", `not a version range: ${show(range)}`, { why: "range", range });
+  for (const alt of range.split("||").map((a) => a.trim())) {
+    const comparators = [];
+    for (const token of alt.length ? alt.split(/\s+/) : [""]) {
+      const expanded = expandComparator(token);
+      if (expanded === null) throw fail("E_COMPATIBILITY", `not a version range: ${show(range)} (at ${show(token)})`, { why: "range", range, token });
+      comparators.push(...expanded);
+    }
+    let least = LEAST_VERSION;
+    for (const c of comparators) {
+      const bound = c.op === ">" ? successor(c.version) : c.op === ">=" || c.op === "=" ? c.version : null;
+      if (bound && compareVersions(bound, least) > 0) least = bound;
+    }
+    if (compareVersions(least, limit) < 0 && comparators.every((c) => OPS[c.op](compareVersions(least, c.version)))) return true;
+  }
+  return false;
+}

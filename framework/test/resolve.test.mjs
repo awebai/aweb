@@ -12,6 +12,7 @@ import {
 } from "../lib/resolve.mjs";
 // Secondary exports (fromOfVia, KERNEL_VERSION, kernelCompatibility) are reached through the namespace.
 import * as resolveLib from "../lib/resolve.mjs";
+import { REQUIRES_LAYERS_SINCE } from "../lib/capability-contract.mjs";
 
 /* ───────────────────────────── identities ─────────────────────────────── */
 
@@ -101,7 +102,7 @@ const M = {
   altOkf: manifest("nw-notes", { layer: "knowledge", skills: ["skills/notes"] }),
   chat: manifest("nw-chat", { layer: "messaging", skills: ["skills/chat"] }),
   // Package-tier manifests (read over the remote from oats-package/)
-  core: manifest("oats.core", { version: "1.1.3", skills: ["skills/oats-operate"], inject: "injects/oats.md" }),
+  core: manifest("oats.core", { version: "1.1.3", skills: ["skills/oats-operate"], inject: "injects/oats.md", workBriefing: { boundary: "injects/instance-boundary.md", modes: { attached: "injects/work-attached.md", checkout: "injects/work-checkout.md", directory: "injects/work-directory.md", workspace: "injects/work-workspace.md", worktree: "injects/work-worktree.md" } } }),
   okf: manifest("oats.okf", { version: "2.1.3", layer: "knowledge", skills: ["skills/okf"], inject: "injects/okf.md", commands: { validate: "bin/okf.mjs validate" } }),
   lint: manifest("nw-lint", { version: "0.4.0", skills: ["skills/lint"], commands: { lint: "bin/nw-lint.mjs" } }),
   deploy: manifest("nw-deploy", { version: "0.4.0", skills: ["skills/deploy"], commands: { deploy: "bin/nw-deploy.mjs" } }),
@@ -1314,4 +1315,80 @@ test("resolveSoul takes a kept package module's repo key only after a slot none 
   assert.equal(r.modules.some((m) => m.name === "oats.okf"), false);
   const kept = discovery({ workspace: workspace(), souls: { reader: soulDef("reader") } });
   await rejectsCode(resolveSoul(kept, findSoul(kept, "reader"), opts({ remote: refusing() })), "E_REPO_REF");
+});
+
+/* ───────────────────────── requiresLayers (design record 2026-12-07, section 2) ───────────── */
+
+test("requiresLayers: a workspace default whose layer is empty is left out with threads-default-omitted (and what it filled empties too); a filled slot composes it; a soul that names it with the slot empty is refused", async () => {
+  const floor = REQUIRES_LAYERS_SINCE;
+  const needs = (capability, layers, extra = {}) => manifest(capability, { compatibility: { oats: `>=${floor}` }, requiresLayers: layers, ...extra });
+  const threads = needs("nw-threads", ["messaging"], { inject: "injects/threads.md" });
+  const tasker = needs("nw-tasker", ["messaging"], { layer: "tasks" });      // fills tasks, needs messaging
+  const planner = needs("nw-planner", ["tasks"]);                            // needs what nw-tasker fills
+  const repos = remoteRepos();
+  Object.assign(repos[K.agents][C.agents], {
+    "capabilities/nw-threads/oats.json": threads, "capabilities/nw-threads/injects/threads.md": "## Threads\n",
+    "capabilities/nw-tasker/oats.json": tasker, "capabilities/nw-planner/oats.json": planner,
+  });
+  const ws = workspaceFile({ defaults: { capabilities: { "oats.core": { from: "package" }, "nw-threads": { from: K.agents }, "nw-tasker": { from: K.agents }, "nw-planner": { from: K.agents } }, knowledge: "none", messaging: "none", tasks: "none" } });
+  const d = discovery({ workspace: ws, agentsCaps: [threads, tasker, planner, M.chat].map((m) => capEntry(K.agents, C.agents, m)), souls: {
+    plain: soulDef("plain"),
+    talkative: soulDef("talkative", { capabilities: { "nw-chat": { from: K.agents } } }),
+    named: soulDef("named", { capabilities: { "nw-threads": { from: K.agents } } }),
+    declines: soulDef("declines", { capabilities: { "nw-threads": "off", "nw-tasker": "off", "nw-planner": "off" } }),
+  } });
+  const o = (extra = {}) => opts({ remote: fakeRemote(repos), kernel: floor, ...extra });
+
+  // No messaging: every default that needs it is left out, and nw-planner with them, since the tasks slot nw-tasker filled is empty again.
+  const plain = await resolveSoul(d, findSoul(d, "plain"), o());
+  assert.deepEqual(plain.modules.map((m) => m.name), ["oats.core"]);
+  assert.deepEqual(plain.slots, { knowledge: null, messaging: null, tasks: null });
+  assert.deepEqual(plain.injects.map((i) => i.module), ["oats.core"], "a default left out leaves no inject behind");
+  assert.ok(!("nw-threads" in plain.payloads));
+  assert.deepEqual(plain.warnings.map((w) => [w.code, w.capability, w.layer, w.message]), [
+    ["threads-default-omitted", "nw-tasker", "messaging", "plain has no messaging capability, so the workspace default nw-tasker is left out"],
+    ["threads-default-omitted", "nw-threads", "messaging", "plain has no messaging capability, so the workspace default nw-threads is left out"],
+    ["threads-default-omitted", "nw-planner", "tasks", "plain has no tasks capability, so the workspace default nw-planner is left out"],
+  ]);
+  // A filled slot satisfies it, whoever filled it (here the soul's own messaging).
+  const talkative = await resolveSoul(d, findSoul(d, "talkative"), o());
+  assert.deepEqual(talkative.modules.map((m) => m.name), ["nw-chat", "nw-planner", "nw-tasker", "nw-threads", "oats.core"]);
+  assert.deepEqual(talkative.slots, { knowledge: null, messaging: "nw-chat", tasks: "nw-tasker" });
+  assert.deepEqual(talkative.warnings, []);
+  // An explicit choice is diagnosed, never dropped.
+  await rejectsCode(resolveSoul(d, findSoul(d, "named"), o()), "E_CAPABILITY_LAYER_MISSING", (e) => {
+    assert.equal(e.message, "nw-threads needs a messaging capability, and named has messaging: none. Fill the messaging slot, or turn nw-threads off for named.");
+    assert.deepEqual(e.details, { capability: "nw-threads", layer: "messaging", soul: "named" });
+  });
+  // A soul that turns them off has nothing to check.
+  assert.deepEqual((await resolveSoul(d, findSoul(d, "declines"), o())).warnings, []);
+  // The layer rule comes before each capability's own range: a default left out is never judged by it, and a
+  // composed one still is (a kernel older than the floor refuses it).
+  assert.deepEqual((await resolveSoul(d, findSoul(d, "plain"), o({ kernel: "0.70.8" }))).modules.map((m) => m.name), ["oats.core"]);
+  await rejectsCode(resolveSoul(d, findSoul(d, "named"), o({ kernel: "0.70.8" })), "E_CAPABILITY_LAYER_MISSING");
+  await rejectsCode(resolveSoul(d, findSoul(d, "talkative"), o({ kernel: "0.70.8" })), "E_CAPABILITY_INCOMPATIBLE");
+});
+
+test("the work briefing: one carrier resolves (no warning); none warns no-work-briefing; two refuse E_WORK_BRIEFING_CONFLICT; oats.core without one refuses E_CORE_BRIEFING_MISSING", async () => {
+  const d0 = discovery();
+  assert.deepEqual((await resolveSoul(d0, findSoul(d0, "release-manager"), opts())).warnings, [], "the framework's oats.core carries it");
+  const d = discovery({ souls: { bare: soulDef("bare", { capabilities: { "oats.core": "off" } }) } });
+  assert.deepEqual((await resolveSoul(d, findSoul(d, "bare"), opts())).warnings, [{ code: "no-work-briefing", message: "bare composes no instance-boundary or work-mode briefing" }]);
+  // A member capability of its own that carries one too.
+  const own = manifest("nw-briefing", { workBriefing: M.core.workBriefing });
+  const repos = remoteRepos(); repos[K.agents][C.agents]["capabilities/nw-briefing/oats.json"] = own;
+  const d2 = discovery({ agentsCaps: [capEntry(K.agents, C.agents, own), capEntry(K.agents, C.agents, M.houseStyle)], souls: {
+    both: soulDef("both", { capabilities: { "nw-briefing": { from: K.agents } } }),
+    own: soulDef("own", { capabilities: { "oats.core": "off", "nw-briefing": { from: K.agents } } }),
+  } });
+  await rejectsCode(resolveSoul(d2, findSoul(d2, "both"), opts({ remote: fakeRemote(repos) })), "E_WORK_BRIEFING_CONFLICT", (e) => {
+    assert.equal(e.message, "nw-briefing and oats.core both carry the work briefing; a soul composes one. Turn one off in both's soul.yaml.");
+  });
+  assert.deepEqual((await resolveSoul(d2, findSoul(d2, "own"), opts({ remote: fakeRemote(repos) }))).warnings, []);
+  // The framework pinned at a release whose oats.core carries none (a kernel upgraded before its framework pin).
+  const old = remoteRepos(); const { workBriefing, ...oldCore } = M.core; void workBriefing;
+  old[K.framework][C.framework]["oats-package/capabilities/oats-core/oats.json"] = oldCore;
+  await rejectsCode(resolveSoul(d0, findSoul(d0, "release-manager"), opts({ remote: fakeRemote(old), kernel: "9.9.9" })), "E_CORE_BRIEFING_MISSING", (e) => {
+    assert.match(e.message, /^oats\.core 1\.1\.3 \(oats\.framework 1\.1\.3\) carries no work briefing, and OATS 9\.9\.9 no longer composes one itself\. Pin oats\.framework \d+\.\d+\.\d+ or later in oats-workspace\.yaml and run oats sync; or turn oats\.core off for the souls that should run without one\.$/);
+  });
 });

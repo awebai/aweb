@@ -59,6 +59,7 @@ import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { oatsError as baseOatsError } from "./errors.mjs";
 import { compareVersions, parseVersion, satisfiesRange } from "./version-range.mjs";
+import { noWorkBriefingWarning, workBriefingOf } from "./work-briefing.mjs";
 import * as defaultRemote from "./remote.mjs";
 import { BY_TEAM_REMOVED, chosenTeam, reportRows, soulTeams, teamKeyOf, teamModel } from "./teams.mjs";
 import { bindRemote, packageProviding, readPackageManifests, validateLock } from "./packages.mjs";
@@ -699,6 +700,12 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
       if (!inject) throw fail(module.from.kind === "package" ? "E_PACKAGE_MANIFEST" : "E_CAPABILITY_MISSING", `${name} declares inject ${show(module.manifest.inject)}, which is not a relative path inside the capability`, { capability: name, inject: module.manifest.inject, why: "unsafe" });
       injects.push({ module: name, path: inject });
     }
+    // The work briefing's files are paths inside the capability, as `inject` is (the manifest contract
+    // checks the shape; the module copy holds the files: lib/materialize.mjs).
+    const briefing = isObject(module.manifest.workBriefing) ? module.manifest.workBriefing : null;
+    for (const [key, rel] of briefing ? [["boundary", briefing.boundary], ...Object.entries(isObject(briefing.modes) ? briefing.modes : {}).map(([mode, p]) => [`modes.${mode}`, p])] : []) {
+      if (!declaredPath(rel)) throw fail(module.from.kind === "package" ? "E_PACKAGE_MANIFEST" : "E_CAPABILITY_MISSING", `${name} declares workBriefing.${key} ${show(rel)}, which is not a relative path inside the capability`, { capability: name, workBriefing: key, path: rel ?? null, why: "unsafe" });
+    }
     modules.push(module);
   }
 
@@ -721,6 +728,29 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
     if (slots[m.layer]) throw fail("E_SLOT_CONFLICT", `slot ${m.layer}: both ${slots[m.layer]} and ${m.name} declare layer ${m.layer}; a soul fills each slot with at most one capability`, { slot: m.layer, modules: [slots[m.layer], m.name], soul: soul.name });
     slots[m.layer] = m.name;
     slotsFrom[m.layer] = fromOfVia(via);
+  }
+
+  // Layers a capability needs (manifest `requiresLayers`; design record 2026-12-07, section 2), judged on
+  // the slots as resolved (a soul's `none`, a team's or the workspace's default: whatever fills them). A
+  // capability the soul names itself with a required slot empty is refused; a workspace default is left
+  // out, with a warning (the default seam), and when it filled a slot itself that slot empties too, so the
+  // rule runs until nothing changes. Before the kernel-range check: a default left out is never composed.
+  const warnings = [];
+  for (;;) {
+    const lacking = modules.map((m) => ({ m, layer: requiredLayersOf(m.manifest).find((l) => !slots[l]) })).filter((x) => x.layer);
+    if (!lacking.length) break;
+    const named = lacking.find(({ m }) => viaOf.get(m.name) === "soul");
+    if (named) {
+      const { m, layer } = named;
+      throw fail("E_CAPABILITY_LAYER_MISSING", `${m.name} needs a ${layer} capability, and ${soul.name} has ${layer}: none. Fill the ${layer} slot, or turn ${m.name} off for ${soul.name}.`, { capability: m.name, layer, soul: soul.name });
+    }
+    for (const { m, layer } of lacking) {
+      modules.splice(modules.indexOf(m), 1);
+      for (let i = skills.length - 1; i >= 0; i--) if (skills[i].module === m.name) skills.splice(i, 1);
+      for (let i = injects.length - 1; i >= 0; i--) if (injects[i].module === m.name) injects.splice(i, 1);
+      if (m.layer && slots[m.layer] === m.name) { slots[m.layer] = null; slotsFrom[m.layer] = null; }
+      warnings.push({ code: "threads-default-omitted", capability: m.name, layer, message: `${soul.name} has no ${layer} capability, so the workspace default ${m.name} is left out` });
+    }
   }
 
   // Duplicate skill names within the composed set (decision 16).
@@ -811,6 +841,10 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
     throw fail("E_CAPABILITY_AGENTS_REMOVED", `${m.name} declares \`agents:\` (${agents.join(", ") || "…"}); capability-defined agents were removed in OATS 0.29.0 — ${remedy}`, { capability: m.name, agents, from: m.from });
   }
 
+  // The work briefing (design record 2026-12-07, section 1): the one capability that carries it, or a
+  // warning when none does. Two carriers, or oats.core at a version without one, refuse the soul.
+  if (workBriefingOf(modules, { soul: soul.name, kernel }) === null) warnings.push(noWorkBriefingWarning(soul.name));
+
   // Compatibility floors (soul.compatibility) are constraints on PACKAGE versions.
   for (const [cap, range] of Object.entries(isObject(definition.compatibility) ? definition.compatibility : {})) {
     const m = modules.find((x) => x.name === cap);
@@ -849,7 +883,9 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   // then the workspace defaults' file order) is provenance too: reordering a soul's list is no composition change.
   const order = instructionOrder(composedWorkspace, composedSoul, declared).filter((name) => moduleNames.has(name));
   turnedOff.sort((a, b) => byCodepoint(a.name, b.name));
-  return deepFreeze({ ...decl, payloads, payloadOrigins: origins, teams, defaultTeam, teamChoice, slotsFrom, capabilitiesFrom, instructionOrder: order, turnedOff, declRevision, payloadRevision, revision });
+  // `warnings` (what preview, spawn and `doctor --soul` say about the composition: a default left out for
+  // a layer it needs, no work briefing) is provenance too, outside both fingerprints.
+  return deepFreeze({ ...decl, payloads, payloadOrigins: origins, teams, defaultTeam, teamChoice, slotsFrom, capabilitiesFrom, instructionOrder: order, turnedOff, warnings, declRevision, payloadRevision, revision });
 }
 
 /** Where a composed capability came from, as the Desktop names it (`layers.<layer>.from`): the soul's own
@@ -862,6 +898,10 @@ export function fromOfVia(via) {
 
 function layerOf(manifest) {
   return SLOTS.includes(manifest?.layer) ? manifest.layer : null;
+}
+/** The layer slots a manifest needs filled (`requiresLayers`), as the manifest contract admits them. */
+export function requiredLayersOf(manifest) {
+  return Array.isArray(manifest?.requiresLayers) ? manifest.requiresLayers.filter((l) => SLOTS.includes(l)) : [];
 }
 
 /**

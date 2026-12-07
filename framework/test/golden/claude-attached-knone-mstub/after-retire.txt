@@ -31,6 +31,15 @@ instances/dev-owner/.oats/modules/golden.messaging/oats.json
 instances/dev-owner/.oats/modules/golden.messaging/skills/
 instances/dev-owner/.oats/modules/golden.messaging/skills/golden-messaging/
 instances/dev-owner/.oats/modules/golden.messaging/skills/golden-messaging/SKILL.md
+instances/dev-owner/.oats/modules/oats.core/
+instances/dev-owner/.oats/modules/oats.core/injects/
+instances/dev-owner/.oats/modules/oats.core/injects/instance-boundary.md
+instances/dev-owner/.oats/modules/oats.core/injects/work-attached.md
+instances/dev-owner/.oats/modules/oats.core/injects/work-checkout.md
+instances/dev-owner/.oats/modules/oats.core/injects/work-directory.md
+instances/dev-owner/.oats/modules/oats.core/injects/work-workspace.md
+instances/dev-owner/.oats/modules/oats.core/injects/work-worktree.md
+instances/dev-owner/.oats/modules/oats.core/oats.json
 instances/dev-owner/.oats-events.jsonl
 instances/dev-owner/AGENTS.md
 instances/dev-owner/CLAUDE.md -> AGENTS.md
@@ -48,6 +57,15 @@ instances/dev-owner/work/capabilities/golden-messaging/oats.json
 instances/dev-owner/work/capabilities/golden-messaging/skills/
 instances/dev-owner/work/capabilities/golden-messaging/skills/golden-messaging/
 instances/dev-owner/work/capabilities/golden-messaging/skills/golden-messaging/SKILL.md
+instances/dev-owner/work/capabilities/oats-core/
+instances/dev-owner/work/capabilities/oats-core/injects/
+instances/dev-owner/work/capabilities/oats-core/injects/instance-boundary.md
+instances/dev-owner/work/capabilities/oats-core/injects/work-attached.md
+instances/dev-owner/work/capabilities/oats-core/injects/work-checkout.md
+instances/dev-owner/work/capabilities/oats-core/injects/work-directory.md
+instances/dev-owner/work/capabilities/oats-core/injects/work-workspace.md
+instances/dev-owner/work/capabilities/oats-core/injects/work-worktree.md
+instances/dev-owner/work/capabilities/oats-core/oats.json
 instances/dev-owner/work/oats-membership.yaml
 instances/dev-owner/work/oats-workspace.yaml
 instances/dev-owner/work/souls/

@@ -195,7 +195,9 @@ test("ordinary native launch retains complete OATS homes for pi, Claude and Code
       assert.equal(existsSync(join(home, "soul")), false);
       assert.equal(readFileSync(join(meta.soulDir, "AGENTS.md"), "utf8"), canonical, "soulDir is the recorded soul copy");
       const instructions = readFileSync(join(home, "AGENTS.md"), "utf8");
-      assert.ok(instructions.includes(canonical.trim())); assert.match(instructions, /Resolved native capability instructions/); assert.match(instructions, /Work mode: directory/);
+      assert.ok(instructions.includes(canonical.trim())); assert.match(instructions, /Resolved native capability instructions/);
+      // This soul names no oats.core, which carries the work briefing: no boundary or work-mode block.
+      assert.doesNotMatch(instructions, /Work mode: directory|<!-- oats:(kernel:instance-boundary|work-mode:)/);
       const names = readdirSync(join(home, ".agents", "skills")).sort();
       // Every composed skill — the soul's and each module's — flat at .agents/skills/<skill>.
       assert.deepEqual(names, ["native-cap", "native-private"], "module and soul skills, flat; no kernel-shipped legacy skills");

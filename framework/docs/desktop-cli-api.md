@@ -719,7 +719,8 @@ capabilities}`, each the soul.yaml section as written or `null`.
 with `--instructions`, which takes a soul subject (`--home` is `E_BAD_ARGS`);
 without the flag the key is absent and nothing extra is composed. It is the
 AGENTS.md a spawn of this soul here with no flags would write, produced by
-spawn's own composition — each capability's inject, then the kernel blocks,
+spawn's own composition — each capability's inject, then the work briefing
+(the boundary and work-mode blocks of the capability that carries it),
 materialized into a scratch home outside the deployment and removed. It is
 `{file: null, text, truncated, resolution, body, sources}`. `text` and
 `truncated` follow the 200,000-character cap of `instructions`; `resolution` is
@@ -728,9 +729,13 @@ the resolution revision it was composed at. `body` is the soul's own AGENTS.md,
 block in text order like `instance.instructions.sources`, as `{source, file,
 start, end, truncated}`: `source` is the marker's (`kernel:instance-boundary`,
 `work-mode:<mode>`, `capability:<id>`). `file` is home-relative by design here
-— `.oats/modules/<id>/<inject>` for a capability, `null` for a kernel block —
-while `instance.instructions.sources[].file` is a host path: same key,
-different base. Ranges are `[start, end)` into `text` in JavaScript string
+— `.oats/modules/<id>/<inject>` for a capability's inject, and since OATS
+0.71.0 `.oats/modules/<id>/<file>` for a work-briefing block too (a kernel
+before it answered `null` for those) — while
+`instance.instructions.sources[].file` is a host path: same key, different
+base. A work-briefing block (`kernel:instance-boundary`, `work-mode:<mode>`)
+also carries `capability`, the id of the capability whose briefing it is
+([Work-briefing provenance](#work-briefing-provenance)). Ranges are `[start, end)` into `text` in JavaScript string
 units; `sources` is contiguous with `body` and with each other, with no
 overlaps (each part ends after the blank line that separates it from the
 next). A block's range includes its opening and closing marker lines. Ranges
@@ -1882,6 +1887,31 @@ it cannot answer is one `information[]` line `hook-events-unchecked: <member
 capabilities | package <id>'s capabilities> were not checked …`, never an
 empty list read as "no warning". Older kernels answer no such `warnings` key
 (inspect, readiness, show, doctor) and refuse the capability instead.
+
+<a id="work-briefing-provenance"></a>
+### Composition warnings and work-briefing provenance (OATS 0.71.0)
+
+Two warnings come from a soul's resolution itself, wherever it resolves:
+
+| Code | Further keys | Message |
+|---|---|---|
+| `no-work-briefing` | | `<soul> composes no instance-boundary or work-mode briefing`: no resolved capability declares `workBriefing` (the soul turned `oats.core` off and names none of its own); the spawn goes ahead without the two blocks |
+| `threads-default-omitted` | `capability`, `layer` | `<soul> has no <layer> capability, so the workspace default <capability> is left out`: a workspace default declares `requiresLayers` and the soul's slot is empty, so it is not composed |
+
+`oats spawn --preview` and `oats spawn` answer each as one string in
+`warnings[]`, `<code>: <message>`. `oats doctor --soul --json` answers each as
+an object, `{code, message}` with the further keys, in its `warnings[]` beside
+the capability warnings above, and its text output prints them as it prints
+those. `oats inspect` does not report them.
+
+A home spawned by OATS 0.71.0 or later records, on each work-briefing block of
+`instance.json` `instructions` and `composition.materialized.instructions`
+(and so `instance.instructions.sources[]` of `inspect --home`), the capability
+that carried it: `{"source": "kernel:instance-boundary", "file": "…", "capability":
+"oats.core"}`. The sources keep their names; `file` keeps its meaning and is
+now the path of the file in the home's module copy, under `.oats/modules/<id>/`.
+A home spawned before has no `capability` key, and reads as it did; treat a
+block without it as before.
 
 `oats doctor --json` reports the Git version and whether it supports partial
 caches in an existing `information[]` line starting `git-version:` (text:
@@ -3754,6 +3784,9 @@ kernel stage raised as well.
 | `E_PACKAGE_MISSING`, `E_PACKAGE_INTEGRITY`, `E_LOCK_SCHEMA` | | the lock does not provide it (standalone: `{…, standalone: true, reason: "no-catalog", catalog}`) |
 | `E_PACKAGE_INTEGRITY` | `{package, version, commit, expected, actual}` | a composed package's tree at the locked commit does not digest to the lock's `integrity` (`expected`); `actual` is the digest read. Preview and apply, before anything is written ([The integrity check at spawn](packages.md#the-integrity-check-at-spawn)) |
 | `E_SLOT_CONFLICT`, `E_SKILL_DUPLICATE` | | the composition conflicts |
+| `E_WORK_BRIEFING_CONFLICT` | `{capabilities, soul}` | two resolved capabilities declare `workBriefing` (OATS 0.71.0, [capabilities.md](capabilities.md#what-an-instance-receives)) |
+| `E_CORE_BRIEFING_MISSING` | `{capability, version, from, kernel, soul, since}` | `oats.core` resolves at a version that declares no `workBriefing`; `since` is the first `oats.framework` release whose core does. Also `oats instance upgrade --plan` (OATS 0.71.0) |
+| `E_CAPABILITY_LAYER_MISSING` | `{capability, layer, soul}` | a capability the soul names declares `requiresLayers`, and the soul's slot for `layer` is empty (OATS 0.71.0, [capabilities.md](capabilities.md#manifest)) |
 | `E_WORKSPACE_SCHEMA` | `{path, key, reason}` | a removed key or invalid payload |
 | `E_CLONE_MISSING`, `E_CLONE_MISMATCH` | | the member's clone is missing or wrong |
 | `E_CHILD_SPAWNS_DISABLED` | `{parent, policy}` | the parent's policy is off |

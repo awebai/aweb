@@ -15,7 +15,7 @@
 //   remotes/knowledge.git    a store (not a member): README only
 //   remotes/experts.git      external (pinned by full OID in `external:`): security-reviewer
 //   remotes/pkg-okf.git      package oats.okf v2.1.3 → capability oats.okf (layer knowledge, commands, binding)
-//   remotes/pkg-framework.git package oats.framework v1.1.3 → capability oats.core (skill + inject)
+//   remotes/pkg-framework.git package oats.framework v1.1.3 → capability oats.core (skill + inject + work briefing)
 //
 // Deliberate divergences from the worked example (contract §7 mandates exactly two
 // catalog package repos): `defaults.messaging`/`defaults.tasks` are `none` and
@@ -38,9 +38,15 @@ import { promisify } from "node:util";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import YAML from "yaml";
 import { oatsError } from "../../../lib/errors.mjs";
+import { readFileSync } from "node:fs";
+
+// This checkout's oats.core: its work briefing (the manifest's paths and the files' bytes) is what the
+// fixture framework's oats.core carries, so a Northwind instance closes its AGENTS.md as a real one does.
+const REAL_CORE_DIR = fileURLToPath(new URL("../../../oats-package/capabilities/oats-core/", import.meta.url));
+const CORE_WORK_BRIEFING = JSON.parse(readFileSync(path.join(REAL_CORE_DIR, "oats.json"), "utf8")).workBriefing;
 
 const execFile = promisify(execFileCb);
 
@@ -514,10 +520,13 @@ function pkgFrameworkRepo() {
         skills: ["skills/oats-operate"],
         inject: "injects/oats.md",
         helperInjection: { version: 1, mode: "inherit" },
+        // The work briefing every instance closes its AGENTS.md with: the real oats.core's files.
+        workBriefing: CORE_WORK_BRIEFING,
       },
     },
     "oats-package/capabilities/oats-core/skills/oats-operate/SKILL.md": skill("oats-operate", "Use when operating OATS instances: spawn, status, retire, doctor.", "Load the oats skill before the first `oats` command of a session."),
     "oats-package/capabilities/oats-core/injects/oats.md": "## You run on OATS\n\nYou are an agent instance in the OATS framework (fixture inject).\n",
+    ...Object.fromEntries([CORE_WORK_BRIEFING.boundary, ...Object.values(CORE_WORK_BRIEFING.modes)].map((rel) => [`oats-package/capabilities/oats-core/${rel}`, readFileSync(path.join(REAL_CORE_DIR, rel), "utf8")])),
   };
 }
 

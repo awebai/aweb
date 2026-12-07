@@ -59,6 +59,9 @@
 //     (lib/core.mjs:5017, in spawnInstance, rejects attached without workDir);
 //   - `workspace` works in the deployment directory itself (the directory holding
 //     oats-local.yaml is its boundary).
+// Every case's soul also names oats.core, as a fixture that carries only the work briefing (this
+// checkout's own files: test/helpers/briefing-core.mjs), so the briefing is composed as an instance
+// with the core composes it (see fixture()).
 // The knowledge and messaging slots are STUBS DEFINED IN THIS FILE as member
 // capabilities of the fixture workspace repo, bound by the soul (`capabilities:
 // {<id>: {from: here}}`; each declares its layer, so it fills that slot). Nothing
@@ -173,6 +176,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { inertHarnessPath } from "./helpers/runtime-stub.mjs";
 import { inheritedEnv } from "./helpers/host-fixture.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
+import { briefingCore } from "./helpers/briefing-core.mjs";
 
 const KERNEL_ROOT = resolve(new URL("..", import.meta.url).pathname);
 const CLI = join(KERNEL_ROOT, "bin", "oats.mjs");
@@ -316,6 +320,9 @@ console.log(JSON.stringify({
   },
 };
 
+/** The fixture oats.core (test/helpers/briefing-core.mjs), at capabilities/oats-core/ as in the framework package. */
+const BRIEFING_CORE = { manifest: { capability: "oats.core", description: "The work briefing alone, from this checkout's oats.core.", compatibility: { oats: ">=0.49.0" }, ...briefingCore()["oats.core"].manifest }, files: briefingCore()["oats.core"].files };
+
 /** A complete hermetic workspace-model deployment for one case
  *  (test/helpers/v2-deployment.mjs):
  *
@@ -331,15 +338,20 @@ console.log(JSON.stringify({
  *  messaging) provider looks like. The stubs are member capabilities the soul
  *  binds from its own member. */
 function fixture(kase) {
-  const capabilities = {};
-  const bound = {};
+  // Every case's soul names oats.core: the work briefing (the instance-boundary block, then the work
+  // mode's) is the core's since it carries it, and a soul without it composes none. The fixture core
+  // carries ONLY that briefing, this checkout's own files byte for byte: no inject, no skill, no hook,
+  // so the composed AGENTS.md is the one the kernel composed itself before, its two markers naming the
+  // core's copy in the home instead of the kernel's file.
+  const capabilities = { "oats-core": BRIEFING_CORE };
+  const bound = { "oats.core": { from: "here" } };
   if (kase.knowledge === "stub") { capabilities["golden-knowledge"] = KNOWLEDGE_CAPABILITY; bound["golden.knowledge"] = { from: "here" }; }
   if (kase.messaging === "stub") { capabilities["golden-messaging"] = MESSAGING_CAPABILITY; bound["golden.messaging"] = { from: "here" }; }
   // The soul binds the stubs from its own member (`from: here`); each declares
   // its layer, so it fills that slot of the resolution.
   const fx = v2Deployment({
     name: "golden",
-    souls: { dev: { soul: { description: "Golden fixture developer soul.", work: "checkout", ...(Object.keys(bound).length ? { capabilities: bound } : {}) },
+    souls: { dev: { soul: { description: "Golden fixture developer soul.", work: "checkout", capabilities: bound },
       agents: "# dev\n\nYou are the golden-fixture developer soul.\n\n## Operating notes\n\n- Do repository work in `./work`.\n" } },
     capabilities,
   });
