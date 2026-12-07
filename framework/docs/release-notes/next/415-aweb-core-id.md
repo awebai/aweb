@@ -8,8 +8,9 @@
   `capability-renamed: <file> names oats.core, which is now aweb.core; rename
   it there`. Rename it in `oats-workspace.yaml`, the souls' `soul.yaml`,
   `oats-local.yaml`'s `settings` and any `--provider oats.core` you script.
-  `oats.core` stays valid through this release and one complete release after
-  it; its removal is announced one release before. A file that names both ids
+  How long `oats.core` stays valid is not decided yet: the design record
+  proposes this release and one complete release after it, with its removal
+  announced one release before. A file that names both ids
   is refused (below), so rename, never add. An existing home is unchanged: it
   keeps its `oats.core` module, its copy and hooks under
   `.oats/modules/oats.core`, and its record; `oats instance upgrade` moves it
