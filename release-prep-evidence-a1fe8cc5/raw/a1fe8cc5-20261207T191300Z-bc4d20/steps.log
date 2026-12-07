@@ -1,0 +1,44 @@
+run a1fe8cc5-20261207T191300Z-bc4d20 2026-12-07T19:13:00Z; CAND @awebai/oats 0.71.0 (desktop API v1); OLD @awebai/oats 0.70.8 (desktop API v1); B31 @awebai/oats 0.70.8 (desktop API v1); remote tag framework/v1.33.0 -> a1fe8cc5ad2b53e1f0e6f89c75466b0446684521, package tree 6eefbc867cdc47895b3b7fdfd448b5d410f19631
+######## 0. the package-resolution receipt (workspace pins the bare version; the catalog override is the shipped catalog with the disposable remote)
+sync against the remote WITHOUT framework/v1.33.0: exit=1 ok=false E_REMOTE_UNREADABLE remote <evidence>/remotes/aweb-untagged.git has no ref matching framework/v1.33.0 []
+  verbatim: E_REMOTE_UNREADABLE: remote <evidence>/remotes/aweb-untagged.git has no ref matching framework/v1.33.0
+  lock after the refusal: none
+sync against the remote WITH framework/v1.33.0: exit=0 ok=true   []
+  lock oats.framework: {"source":"catalog:oats.framework","url":"<evidence>/remotes/aweb.git","path":"framework/oats-package","version":"1.33.0","commit":"a1fe8cc5ad2b53e1f0e6f89c75466b0446684521","integrity":"sha256-3294c42d5d14ae6e4d8b0da6423c5cab2086f478b1552efe8a910211630f3f64","capabilities":["aweb.core","oats.coordination-setup","oats.core","oats.knowledge-theory","oats.onboarding","oats.setup","oats.support"],"souls":[{"name":"knowledge-theory-expert","path":"souls/knowledge-theory-expert","digest":"sha256-474eea6d0de2849de60c19bffe9f0fbe22ca60f82e1ab6f00cd48c98614bf9ed"},{"name":"oats-setup-expert","path":"souls/oats-setup-expert","digest":"sha256-6b32c4004c14c9ceaee31d96f316057764aa1648de8ebe7e62c5dc90d1edf066"}]}
+  the remote: framework/v1.33.0 peels to a1fe8cc5ad2b53e1f0e6f89c75466b0446684521; its framework/oats-package tree 6eefbc867cdc47895b3b7fdfd448b5d410f19631
+######## 1. a spawn for each spelling (workspace default aweb.core from the package)
+sync: ok=true   []
+lock: oats.framework 1.33.0 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+spawn names-aweb exit=0 ok=true   []
+  modules: aweb.core(package 1.33.0)
+spawn names-oats exit=0 ok=true   ["capability-renamed: souls/names-oats/soul.yaml names oats.core, which is now aweb.core; rename it there"]
+  modules: aweb.core(package 1.33.0)
+######## 2. the standalone default (standalone: the member; the catalog override is the shipped catalog with the disposable remote)
+sync: ok=true   []
+lock: oats.framework 1.33.0 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+spawn dev (standalone) exit=0 ok=true   []
+  modules: aweb.core(package 1.33.0)
+######## 3. a filled messaging slot and a capability with requiresLayers: [messaging]
+spawn layered exit=0 ok=true   []
+  acme.threads declares compatibility.oats >=0.71.0
+  modules: acme.msg(member) acme.threads(member) aweb.core(package 1.33.0)
+  AGENTS.md carries the threads inject: 1
+######## 4. an existing sandboxed provider home (soul names oats.core), spawned by OLD 0.70.8 with the prior package (framework/v1.32.0, 4ec836e5); restarted
+sync (OLD, v1.32.0): ok=true   []
+spawn prov (OLD) exit=0 ok=true   []
+  modules: acme.fake(member) acme.msg(member) oats.core(package 1.32.0)
+  spawn's launch sandbox: {"domains":[{"host":"app.example.org","capability":"acme.msg","setting":"server"}],"write":[{"path":"<dep>/.agents/events","reason":"oats events"}],"missing":[]}
+restart (OLD, prior-package): ok=true   []
+  its launch's sandbox: {"domains":[{"host":"app.example.org","capability":"acme.msg","setting":"server"}],"write":[{"path":"<dep>/.agents/events","reason":"oats events"}],"missing":[]}
+sync (CAND, v1.33.0): ok=true   []
+restart (B31, own-package-31100c63): ok=true   []
+  its launch's sandbox: {"unavailable":"E_CAPABILITY_INCOMPATIBLE: aweb.core requires oats >=0.71.0-0; this kernel is 0.70.8 — pin a release of oats.framework whose range admits 0.70.8 in the workspace's packages:, or run a kernel the range admits"}
+restart (CAND, own-package-candidate): ok=true   []
+  its launch's sandbox: {"domains":[{"host":"app.example.org","capability":"acme.msg","setting":"server"}],"write":[{"path":"<dep>/.agents/events","reason":"oats events"}],"missing":[]}
+######## cleanup
+retire names-aweb-bc4d20 exit=0
+retire names-oats-bc4d20 exit=0
+retire layered-bc4d20 exit=0
+retire prov-bc4d20 exit=0
+retire sa-bc4d20 exit=0
+run a1fe8cc5-20261207T191300Z-bc4d20 ended 2026-12-07T19:13:15Z

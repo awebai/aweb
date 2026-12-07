@@ -1,0 +1,61 @@
+{
+  "retired": "prov-bc4d20",
+  "agent": "prov",
+  "workRecovery": {
+    "path": "<dep>/agents/prov/instances/.oats-retirement/recovery/prov-bc4d20-JwoY9s",
+    "classes": [
+      "changed instance-home bytes"
+    ],
+    "bytes": 199475,
+    "home": {
+      "paths": [
+        {
+          "path": ".oats/",
+          "bytes": 120970
+        },
+        {
+          "path": ".agents/",
+          "bytes": 42254
+        },
+        {
+          "path": "instance.json",
+          "bytes": 16778
+        },
+        {
+          "path": ".claude/",
+          "bytes": 8792
+        },
+        {
+          "path": "AGENTS.md",
+          "bytes": 5880
+        },
+        {
+          "path": ".oats-events.jsonl",
+          "bytes": 3007
+        },
+        {
+          "path": "TASK.md",
+          "bytes": 560
+        },
+        {
+          "path": ".oats-stop.json",
+          "bytes": 213
+        },
+        {
+          "path": "CLAUDE.md",
+          "bytes": 9
+        }
+      ],
+      "bytes": 198463
+    },
+    "outputs": {
+      "paths": [],
+      "bytes": 0
+    }
+  },
+  "retention": null,
+  "worktreeRemoved": false,
+  "branchDeleted": false,
+  "removedDir": true,
+  "capabilityMeta": {}
+}

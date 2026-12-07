@@ -1,0 +1,34 @@
+{
+  "lockfileVersion": 3,
+  "packages": {
+    "oats.framework": {
+      "source": "catalog:oats.framework",
+      "url": "<evidence>/remotes/aweb.git",
+      "path": "framework/oats-package",
+      "version": "1.33.0",
+      "commit": "a1fe8cc5ad2b53e1f0e6f89c75466b0446684521",
+      "integrity": "sha256-3294c42d5d14ae6e4d8b0da6423c5cab2086f478b1552efe8a910211630f3f64",
+      "capabilities": [
+        "aweb.core",
+        "oats.coordination-setup",
+        "oats.core",
+        "oats.knowledge-theory",
+        "oats.onboarding",
+        "oats.setup",
+        "oats.support"
+      ],
+      "souls": [
+        {
+          "name": "knowledge-theory-expert",
+          "path": "souls/knowledge-theory-expert",
+          "digest": "sha256-474eea6d0de2849de60c19bffe9f0fbe22ca60f82e1ab6f00cd48c98614bf9ed"
+        },
+        {
+          "name": "oats-setup-expert",
+          "path": "souls/oats-setup-expert",
+          "digest": "sha256-6b32c4004c14c9ceaee31d96f316057764aa1648de8ebe7e62c5dc90d1edf066"
+        }
+      ]
+    }
+  }
+}
