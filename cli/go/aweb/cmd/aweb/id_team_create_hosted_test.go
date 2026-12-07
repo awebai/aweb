@@ -1,24 +1,38 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 )
 
-// confirmationClass is the classification a hosted create's confirmation
-// refused with, "" when it confirmed.
+// confirmationClass is the code a hosted create refused with, "" when it
+// succeeded.
 func confirmationClass(err error) string {
 	if err == nil {
 		return ""
 	}
-	if classified, ok := err.(*classifiedError); ok {
+	var classified *classifiedError
+	if errors.As(err, &classified) {
 		return classified.classification
+	}
+	var refused *refusal
+	if errors.As(err, &refused) {
+		return refused.code
 	}
 	return "unclassified: " + err.Error()
 }
@@ -125,6 +139,287 @@ func TestCreatedTeamActIsTheControllersCreateForTheTeam(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got := confirmationClass(createdTeamAct(tc.act, "acme.example", "builders", teamDID, tc.controller)); got != "team_create_contradicted" {
 				t.Fatalf("got %q", got)
+			}
+		})
+	}
+}
+
+// hostedService stands in for the hosted service's team create, answering
+// each POST with the next of its answers, in Pilot's closed table
+// (aweb-cloud 568e766a, POST /api/v1/organisations/teams). It records what
+// it was sent. It does not model the organisation: what it answers is the
+// test's, and the registry the client confirms against is the real one.
+type hostedService struct {
+	base    string
+	mu      sync.Mutex
+	bodies  [][]byte
+	headers []http.Header
+	answers []hostedAnswer
+}
+
+type hostedAnswer struct {
+	status int
+	body   map[string]any
+}
+
+func (s *hostedService) answer(status int, body map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answers = append(s.answers, hostedAnswer{status, body})
+}
+
+func (s *hostedService) sent() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.bodies)
+}
+
+// hostedWorld is the person's world with their membership of crew installed,
+// and crew's server record naming the stand-in service.
+func hostedWorld(t *testing.T, ctx context.Context) (personTeamWorld, *hostedService) {
+	t.Helper()
+	w := newPersonTeamWorld(t, ctx).installed(t, ctx)
+	service := &hostedService{}
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/organisations/teams" {
+			http.NotFound(rw, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		service.mu.Lock()
+		defer service.mu.Unlock()
+		service.bodies = append(service.bodies, body)
+		service.headers = append(service.headers, r.Header.Clone())
+		if len(service.answers) == 0 {
+			t.Errorf("the service was sent a request it has no answer for")
+			rw.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		next := service.answers[0]
+		service.answers = service.answers[1:]
+		rw.Header().Set("Cache-Control", "no-store")
+		rw.Header().Set("Content-Type", "application/json")
+		rw.WriteHeader(next.status)
+		_ = json.NewEncoder(rw).Encode(next.body)
+	}))
+	t.Cleanup(server.Close)
+	service.base = strings.Replace(server.URL, "127.0.0.1", "localhost", 1) + "/api"
+	// The registry keeps a server record only for a later issued_at, to the
+	// second, than the one the world published.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+	w.op.setServer(t, service.base).answer(t, serverKeys...)
+	return w, service
+}
+
+func (w personTeamWorld) builders(service *hostedService) hostedTeamCreateRequest {
+	return hostedTeamCreateRequest{Name: "builders", DisplayName: "Builders", Visibility: "private", Service: service.base, Team: w.op.teamID}
+}
+
+func (w personTeamWorld) hostedCreate(ctx context.Context, req hostedTeamCreateRequest, prompts *int) (hostedTeamCreateOutput, error) {
+	return executeHostedTeamCreate(ctx, w.atTerminal(prompts, &bytes.Buffer{}), req, w.op.stack.TXTResolver())
+}
+
+// Nothing is sent and the person's record is unchanged when the request is
+// not one the service's table admits, names the acting team itself, or names
+// a service the acting team's verified server record does not name.
+func TestHostedTeamCreateRefusesBeforeSending(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, service := hostedWorld(t, ctx)
+	dir := w.recordDir(t)
+	before := treeOf(t, dir)
+	for name, change := range map[string]func(*hostedTeamCreateRequest){
+		"no name":                      func(r *hostedTeamCreateRequest) { r.Name = "" },
+		"a name outside the rule":      func(r *hostedTeamCreateRequest) { r.Name = "Builders" },
+		"a name ending in a hyphen":    func(r *hostedTeamCreateRequest) { r.Name = "builders-" },
+		"a name over 128 characters":   func(r *hostedTeamCreateRequest) { r.Name = strings.Repeat("b", 129) },
+		"no display name":              func(r *hostedTeamCreateRequest) { r.DisplayName = "" },
+		"a display name over 256":      func(r *hostedTeamCreateRequest) { r.DisplayName = strings.Repeat("B", 257) },
+		"another visibility":           func(r *hostedTeamCreateRequest) { r.Visibility = "secret" },
+		"no acting team":               func(r *hostedTeamCreateRequest) { r.Team = "" },
+		"the acting team's own name":   func(r *hostedTeamCreateRequest) { r.Name = "crew" },
+		"a service crew does not name": func(r *hostedTeamCreateRequest) { r.Service = w.op.base },
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := w.builders(service)
+			change(&req)
+			prompts := 0
+			if _, err := w.hostedCreate(ctx, req, &prompts); err == nil {
+				t.Fatal("refused nothing")
+			}
+			if service.sent() != 0 || !reflect.DeepEqual(treeOf(t, dir), before) {
+				t.Fatalf("sent %d; the person's record changed", service.sent())
+			}
+		})
+	}
+}
+
+// The first answer is pending: the person's original request is kept with
+// the instruction and team the service named, and only the identical request
+// follows it up. A changed request is refused before anything is sent, and
+// an answer naming another instruction or team is a contradiction that keeps
+// the original.
+func TestHostedTeamCreatePendingIsRetainedAndFollowedUp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, service := hostedWorld(t, ctx)
+	teamID := awid.BuildTeamID(w.op.domain, "builders")
+	pending := map[string]any{"status": "unsettled", "instruction_id": "instruction-1", "team_id": teamID}
+	service.answer(http.StatusAccepted, pending)
+	prompts := 0
+	out, err := w.hostedCreate(ctx, w.builders(service), &prompts)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if out.Status != "pending" || out.InstructionID != "instruction-1" || out.TeamID != teamID || out.TeamDIDKey != "" || prompts != 1 {
+		t.Fatalf("answered %+v (prompts %d)", out, prompts)
+	}
+	if string(service.bodies[0]) != `{"display_name":"Builders","name":"builders","visibility":"private"}` {
+		t.Fatalf("sent %s", service.bodies[0])
+	}
+	sent := service.headers[0]
+	if auth := strings.Fields(sent.Get("Authorization")); len(auth) != 3 || auth[1] != w.person.Person.DIDKey {
+		t.Fatalf("not signed by the person: %q", sent.Get("Authorization"))
+	}
+	if cert, err := awid.DecodeTeamCertificateHeader(sent.Get(awid.HeaderTeamCertificate)); err != nil || cert.Team != w.op.teamID {
+		t.Fatalf("not the person's certificate in the acting team: %+v, %v", cert, err)
+	}
+	retained := treeOf(t, w.recordDir(t))
+
+	t.Run("the identical request follows the original up", func(t *testing.T) {
+		service.answer(http.StatusAccepted, pending)
+		out, err := w.hostedCreate(ctx, w.builders(service), &prompts)
+		if err != nil || out.Status != "pending" || out.InstructionID != "instruction-1" {
+			t.Fatalf("follow-up: %+v, %v", out, err)
+		}
+		if !bytes.Equal(service.bodies[1], service.bodies[0]) {
+			t.Fatalf("the follow-up sent %s, not the original %s", service.bodies[1], service.bodies[0])
+		}
+	})
+	t.Run("a changed request is refused before it is sent", func(t *testing.T) {
+		req := w.builders(service)
+		req.DisplayName = "The Builders"
+		sent := service.sent()
+		if _, err := w.hostedCreate(ctx, req, &prompts); confirmationClass(err) != "team_create_changed" || service.sent() != sent {
+			t.Fatalf("changed request: %v (sent %d more)", err, service.sent()-sent)
+		}
+	})
+	for name, answer := range map[string]map[string]any{
+		"another instruction": {"status": "unsettled", "instruction_id": "instruction-2", "team_id": teamID},
+		"another team":        {"status": "unsettled", "instruction_id": "instruction-1", "team_id": awid.BuildTeamID(w.op.domain, "other")},
+	} {
+		t.Run("an answer naming "+name+" contradicts the original", func(t *testing.T) {
+			service.answer(http.StatusAccepted, answer)
+			if _, err := w.hostedCreate(ctx, w.builders(service), &prompts); confirmationClass(err) != "team_create_contradicted" {
+				t.Fatalf("got %v", err)
+			}
+			if !reflect.DeepEqual(treeOf(t, w.recordDir(t)), retained) {
+				t.Fatal("the original attempt was changed")
+			}
+		})
+	}
+}
+
+// A registered answer is success only once the registry confirms the team,
+// its key and its service; until then the instruction and team stay with the
+// original request, and a registered answer naming another service is a
+// contradiction.
+func TestHostedTeamCreateRegisteredIsConfirmedAtTheRegistry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, service := hostedWorld(t, ctx)
+	resolver := w.op.stack.TXTResolver()
+	teamID := awid.BuildTeamID(w.op.domain, "builders")
+	// The team the service would create: at the registry under its key, its
+	// server record not yet published.
+	created, err := w.op.teamCreate(t, ctx, "builders", resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := func(serverURL string) map[string]any {
+		return map[string]any{"status": "registered", "instruction_id": "instruction-1", "team_id": teamID, "team_did_key": created.TeamDIDKey, "server_url": serverURL}
+	}
+	prompts := 0
+
+	kept := hostedTeamCreateRecord(w.recordDir(t), w.op.domain, "builders")
+	service.answer(http.StatusOK, registered(service.base))
+	if _, err := w.hostedCreate(ctx, w.builders(service), &prompts); confirmationClass(err) != "team_create_unconfirmed" {
+		t.Fatalf("a team with no server record: %v", err)
+	}
+	if attempt, err := readHostedTeamCreate(kept); err != nil || attempt == nil || attempt.InstructionID != "instruction-1" {
+		t.Fatalf("an unconfirmed team's instruction was not kept: %+v, %v", attempt, err)
+	}
+	service.answer(http.StatusOK, registered(w.op.base))
+	if _, err := w.hostedCreate(ctx, w.builders(service), &prompts); confirmationClass(err) != "team_create_contradicted" {
+		t.Fatalf("a registered answer naming another service: %v", err)
+	}
+
+	w.op.run(t, w.op.home, "id", "team", "set-server", "--team", "builders", "--namespace", w.op.domain, "--url", service.base).answer(t, serverKeys...)
+	service.answer(http.StatusOK, registered(service.base))
+	out, err := w.hostedCreate(ctx, w.builders(service), &prompts)
+	if err != nil {
+		t.Fatalf("confirmed create: %v", err)
+	}
+	if out.Status != "registered" || out.TeamID != teamID || out.InstructionID != "instruction-1" || out.TeamDIDKey != created.TeamDIDKey || out.ServerURL != service.base || out.RegistryURL != w.op.pin(t) {
+		t.Fatalf("answered %+v", out)
+	}
+	if attempt, err := readHostedTeamCreate(kept); err != nil || attempt != nil {
+		t.Fatalf("the confirmed create was not released: %+v, %v", attempt, err)
+	}
+}
+
+// Each refusal in the service's table is the person's to act on, under its
+// own code. A refusal that recorded nothing for a request never acknowledged
+// releases it, so a corrected request can be made; an unknown state keeps it.
+func TestHostedTeamCreateServiceRefusals(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, service := hostedWorld(t, ctx)
+	kept, err := hostedTeamCreateRecord(w.recordDir(t), w.op.domain, "builders").Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		status   int
+		code     string
+		released bool
+	}{
+		{http.StatusBadRequest, "malformed", true},
+		{http.StatusUnauthorized, "request_unauthenticated", true},
+		{http.StatusForbidden, "not_a_current_holder", true},
+		{http.StatusConflict, "team_exists", true},
+		{http.StatusConflict, "organisation_not_active", true},
+		{http.StatusServiceUnavailable, "evidence_unavailable", false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			service.answer(tc.status, map[string]any{"code": tc.code})
+			prompts := 0
+			if _, err := w.hostedCreate(ctx, w.builders(service), &prompts); confirmationClass(err) != tc.code {
+				t.Fatalf("got %v", err)
+			}
+			_, statErr := os.Stat(kept)
+			if released := errors.Is(statErr, os.ErrNotExist); released != tc.released {
+				t.Fatalf("released %v (%v), want %v", released, statErr, tc.released)
+			}
+		})
+	}
+	teamID := awid.BuildTeamID(w.op.domain, "builders")
+	for name, answer := range map[string]hostedAnswer{
+		"a status outside the table":            {http.StatusBadGateway, map[string]any{"detail": "proxy"}},
+		"a refusal's code under another status": {http.StatusForbidden, map[string]any{"code": "team_exists"}},
+		"a refusal with another member":         {http.StatusForbidden, map[string]any{"code": "not_a_current_holder", "detail": "x"}},
+		"a pending answer with another member":  {http.StatusAccepted, map[string]any{"status": "unsettled", "instruction_id": "instruction-1", "team_id": teamID, "extra": true}},
+		"a pending answer of another type":      {http.StatusAccepted, map[string]any{"status": "unsettled", "instruction_id": 1, "team_id": teamID}},
+		"a pending answer of another status":    {http.StatusAccepted, map[string]any{"status": "registered", "instruction_id": "instruction-1", "team_id": teamID}},
+	} {
+		t.Run(name+" leaves the state unknown and the request kept", func(t *testing.T) {
+			service.answer(answer.status, answer.body)
+			prompts := 0
+			if _, err := w.hostedCreate(ctx, w.builders(service), &prompts); confirmationClass(err) != "team_create_unknown" {
+				t.Fatalf("got %v", err)
+			}
+			if _, err := os.Stat(kept); err != nil {
+				t.Fatalf("the request was not kept: %v", err)
 			}
 		})
 	}
