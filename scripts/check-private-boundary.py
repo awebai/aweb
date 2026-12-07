@@ -81,6 +81,12 @@ HOSTED_ENDPOINT_BASELINE = {
     "/api/v1/spawn/agent-invitations",
     "/api/v1/spawn/agent-invitations/inspect",
     "/api/v1/spawn/agent-invitations/accept",
+    # Hosted team creation by a member of the acting team (aweb O8 .33;
+    # docs/design/aweb-cli.md section 3.7). Deliberate new public operator
+    # interface: the service keeps the new team's key, and the client confirms
+    # the result through the registry's anonymous reads. The transport carries
+    # public identity/team proofs, never hosted account schemas.
+    "/api/v1/organisations/teams",
     "/api/v1/teams/byoidt/projection-delete",
     # Public sibling-team creation (aweb-abkh.2): selected member certificate
     # authorizes a hosted service request; response is an ordinary invite plus
