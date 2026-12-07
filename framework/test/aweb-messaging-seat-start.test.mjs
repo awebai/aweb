@@ -786,6 +786,16 @@ test("a server record for another team refuses before the binding is written", (
   assert.deepEqual(w.frames, []);
 });
 
+test("a server record the reader home cannot verify stops the start with the client's code: one call, no frame, no seat", (t) => {
+  const w = world(t);
+  w.answers["show-server"] = { status: 2, json: { error: { code: "team_server_unverified", message: "the record is not signed by the team's current key" } } };
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
+  assert.equal(answer.code, "team_server_unverified");
+  assert.match(answer.message, /not signed by the team's current key/);
+  assert.equal(w.calls.length, 1);
+  assert.deepEqual(w.frames, []);
+});
+
 test("a native refusal is reported with its own code, and no frame follows a refused resolve", (t) => {
   const w = world(t);
   w.answers.resolve = () => ({ status: 2, json: { error: { code: "seat_binding_mismatch", message: "machine parent is not the person" } } });
