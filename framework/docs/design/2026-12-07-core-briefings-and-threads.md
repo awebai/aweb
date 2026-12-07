@@ -317,34 +317,38 @@ owner and an authorized route are known.
 - **Long form: HTML now (Pepe's side, 7 December).** The skill teaches minimal HTML within
   the elements the app's renderer keeps: no attributes, no CSS, no script, links as absolute
   `http(s)` addresses, images only as their alt text.
-  **How it is carried (aweb's side's direction, Egress and Bundle Entry, agreed for this
-  revision):** one signed mail body. The plain text comes first, in the existing body string,
-  and is the message (at most 20,000 UTF-16 units). A versioned trailer after it carries the
-  optional title and the HTML under the same author signature. The app's fields are views of
-  that verified message: `bytes` is computed from the verified HTML in UTF-8, and the
-  on-demand HTML read returns exactly that part. No separate HTML store, no length declared
-  by the sender, no detached digest. In encrypted mail the view needs a reader that can
-  decrypt and verify it; native mail a person holds today is plaintext.
+  **How it is carried: long-form v1 framing, agreed by aweb's side's owners** (Egress r3
+  `050e3561`, Protocol's design fit `82f19005`). The plain text, the optional per-message
+  title and the counted HTML bytes all come from one verified, signed mail body: the plain
+  text first, in the existing body string, then the framing with the title and the HTML,
+  under the same author signature. The app's fields are views of that verified message:
+  `bytes` is counted from the verified HTML in UTF-8, and the on-demand HTML read returns
+  exactly that part. No separate HTML store, no length declared by the sender, no detached
+  digest. In encrypted mail the view needs a reader that can decrypt and verify it; native
+  mail a person holds today is plaintext. The first occurrence of the reserved marker family
+  decides recognition; a reader never searches past a malformed or unknown first occurrence.
+  The wire allows up to 60,000 UTF-8 bytes of plain text; the sender cuts it, on a grapheme
+  boundary, within 20,000 UTF-16 units before signing, so a valid plain part of 20,001 units
+  takes the reader's fallback.
   **Three reader outcomes:** a message that can't be verified or decrypted is unreadable; a
-  verified message that doesn't parse as the profile stays ordinary text, with no HTML
-  "Open"; a valid profile whose HTML is over the reader's ceiling shows its plain text.
+  verified body whose framing is malformed or unknown is ordinary text, with no "Open"; a
+  recognized profile over the reader's rendering limit shows a labelled, bounded plain-text
+  fallback.
   **The cost on released readers:** a released app, and an agent that receives the mail,
-  show the whole body: the plain text, then the trailer's marker and the raw HTML. So the
-  skill makes the plain text stand alone. A profile-aware reader shows the plain text by
-  default, with a sign that HTML is there and explicit access to the original; the whole
-  original is kept for verification and export. **FOR PEPE:** if he needs released clients
-  to show plain text only, this design does not give it, and the carriage must be decided
-  again.
-  **Still outstanding:** the trailer's exact grammar, its fit with Protocol, the rendering
-  page updated to this carriage, and end-to-end size evidence. The proposed HTML ceiling is
-  524,288 UTF-8 bytes, not yet qualified for transport at that size; the qualification counts
-  the complete signed request and multibyte plain text (20,000 UTF-16 units can take up to
-  60,000 UTF-8 bytes before the title, the HTML and the framing).
+  show the whole string: the plain text, then the framing and the raw HTML. So the skill
+  makes the plain text stand alone. A profile-aware reader shows the plain text by default,
+  with a sign that HTML is there and explicit access to the original; the whole original is
+  kept for verification and export. **FOR PEPE:** if he needs released clients to show plain
+  text only, this design does not give it, and the carriage must be decided again.
+  **Live HTML stays pending.** The 524,288-byte HTML target still has a release blocker. A
+  released reader gets its complete requested window when it fits and an explicit error
+  otherwise; a reader that opts in continues through byte-budgeted pages, and a row it can't
+  read needs an explicit skip and leaves the count incomplete. The read contract and the
+  transport evidence are pending.
   **The rendering contract** is still for both sides to agree. The proposal is the app's
   page `docs/long-form-rendering.md` at `8b012f1ace8611f6d3a4b60d5e2c49e3e3ae8014` (the
   renderer as built at `24cf48d8`); its sections 2, 3 and 6 are what the skill teaches a
-  sender, and aweb's side's review of it stands, except on carriage and size, which this
-  point replaces. Until both sides agree it, the `aweb.threads` change stays a draft.
+  sender. Bundle Entry keeps its own review of that page; carriage and size are as above. Until both sides agree it, the `aweb.threads` change stays a draft.
 - **Resolve.** An explicit, authorized action on the thread, with its own state. It records
   who and when, and a repeat returns the current state. It is neither chat close (which stops
   further mail) nor mail `ack` (which marks one received message read); both keep their
@@ -365,8 +369,8 @@ owner and an authorized route are known.
   counts and detail reads.
 
 **Open, FOR PEPE AND JUAN, before a serving contract can ship:**
-- aweb's side's agreement to the runtime-to-mail join, and the binding's details (section 7);
-- the inert rendering contract for long-form HTML, the trailer's grammar and the size
+- who may assign or transfer an instance's owner (section 7);
+- the inert rendering contract for long-form HTML, the HTML read contract and the transport
   evidence (above);
 - for Pepe: whether released clients must show plain text only (above);
 - who may answer a question, and who may resolve and reopen a thread;
@@ -377,8 +381,7 @@ owner and an authorized route are known.
 The app's contract (r5, section 3.8) gives the person-agent thread to the runtime, as an
 organization / agent / person / thread binding. This record teaches aweb mail conversations.
 
-**The join. Confirmed by Pepe's side (7 December); open for aweb's side's agreement and the
-binding's details (section 6).** A thread is aweb mail in an aweb thread, from the agent to
+**The join. Confirmed by Pepe's side (7 December); it stands for aweb's side (below).** A thread is aweb mail in an aweb thread, from the agent to
 its person; any person can use aweb, so every agent can have threads. Messages travel in the
 existing signed mail conversation, and the runtime binds the chosen conversation to that person and that instance.
 This keeps existing mail and the app's scoped read. A mail conversation by itself opens no
@@ -389,6 +392,11 @@ conversation to the organization, the instance revision, the agent and the curre
 person. Resolution may then be runtime state scoped to that binding. A portable claim that a
 participant resolved a thread would need that participant's own signed event.
 
-If aweb's side does not agree, the alternative is r5 section 3.8 read on its own: a thread
-the runtime keeps apart from mail. That choice is then for Juan and Pepe to decide, and
-sections 4 and 6 change with it.
+**The join stands** (Protocol's conditional fit, returned to Pilot): signed mail, bound by the
+runtime. **Open, FOR PEPE AND JUAN:** who may assign or transfer a particular instance's
+owner. The agent's and the person's signatures show who offered and who accepted; the right to
+make that assignment, how expiring grants are treated, and how long the proof of ownership is
+kept are still to choose.
+
+The rejected alternative, r5 section 3.8 read on its own: a thread the runtime keeps apart
+from mail.
