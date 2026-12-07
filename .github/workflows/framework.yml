@@ -94,17 +94,18 @@ jobs:
       - name: Unit and integration tests
         run: npm test -- --test-shard=${{ matrix.shard }}/6
 
-  # DIAGNOSTIC (aweb-aeeh, never to land): the read after killServer fails only inside a whole shard
-  # (450 isolated loops passed), so each leg runs shard 2 eight times. Every failure prints the tmux
-  # state the test recorded (AEEH-DIAG ... AEEH-DIAG-END).
+  # DIAGNOSTIC (aweb-aeeh, never to land): the read after killServer has failed only in an ordinary
+  # shard-2 job on a fresh runner (32 looped runs on four runners passed), so each leg runs shard 2
+  # once, as that job does. Every failure prints the tmux state the test recorded, with the unix
+  # sockets at the path and their holders (AEEH-DIAG ... AEEH-DIAG-END).
   aeeh:
     name: aeeh diagnostic (leg ${{ matrix.leg }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4]
+        leg: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -117,11 +118,9 @@ jobs:
         working-directory: framework/packages/desktop
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-      - name: The whole shard 2, eight times
+      - name: The whole shard 2, once
         run: |
-          for i in 1 2 3 4 5 6 7 8; do
-            npm test -- --test-shard=2/6 > /tmp/s.txt 2>&1 && echo "shard run $i ok" || { echo "shard run $i FAILED"; sed -n '/AEEH-DIAG/,/AEEH-DIAG-END/p' /tmp/s.txt; grep -E "^not ok" /tmp/s.txt | head; }
-          done
+          npm test -- --test-shard=2/6 > /tmp/s.txt 2>&1 && echo "shard run ok" || { echo "shard run FAILED"; sed -n '/AEEH-DIAG/,/AEEH-DIAG-END/p' /tmp/s.txt; grep -E "^not ok" /tmp/s.txt | head; }
 
   verify:
     name: Node 22 / check, validate, pack, smoke

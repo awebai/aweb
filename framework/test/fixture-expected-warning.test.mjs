@@ -279,25 +279,53 @@ const snapshot = (label) => {
   try { return execFileSync("bash", [${JSON.stringify(SNAPSHOT)}, label], { encoding: "utf8", env: { ...process.env, PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", SOCK: H.oatsSocket(), PIDS: killed.map((k) => k.pid).join(" ") } }); }
   catch (e) { return "snapshot failed: " + e.message + "\\n" + (e.stdout ?? ""); }
 };
+// DIAGNOSTIC (aweb-aeeh, never to land): the unix sockets bound at the fixture's path, in process.
+// /proc/net/unix gives each socket's inode, flags (00010000 = listening) and state; with holders, every
+// /proc/<pid>/fd link to that inode names the process that holds it. Reading the table alone is cheap,
+// so it is taken between the kill and the next read; the fd scan is taken only once a read has failed.
+const fs = await import("node:fs");
+const unixAt = (label, holders = false) => {
+  const path = H.oatsSocket(), at = Date.now();
+  let file; try { const s = fs.statSync(path); file = { ino: s.ino, mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs }; } catch (e) { file = e.code; }
+  let rows; try { rows = fs.readFileSync("/proc/net/unix", "utf8").split("\\n").map((l) => l.trim().split(" ").filter(Boolean)).filter((c) => c[7] === path); }
+  catch (e) { return { label, at, file, error: e.code }; }
+  const inodes = new Map(rows.map((c) => [c[6], { flags: c[3], type: c[4], st: c[5], holders: [] }]));
+  if (holders && inodes.size) for (const pid of fs.readdirSync("/proc").filter((d) => /^\\d+$/.test(d))) {
+    let fds; try { fds = fs.readdirSync("/proc/" + pid + "/fd"); } catch { continue; }
+    for (const fd of fds) {
+      let to; try { to = fs.readlinkSync("/proc/" + pid + "/fd/" + fd); } catch { continue; }
+      const m = /^socket:\\[(\\d+)\\]$/.exec(to);
+      if (!m || !inodes.has(m[1])) continue;
+      const read = (f) => { try { return fs.readFileSync("/proc/" + pid + "/" + f, "utf8").replaceAll("\\0", " ").trim(); } catch (e) { return e.code; } };
+      inodes.get(m[1]).holders.push({ pid: Number(pid), fd: Number(fd), stat: read("stat"), cmdline: read("cmdline"), cgroup: read("cgroup") });
+    }
+  }
+  return { label, at, file, sockets: [...inodes].map(([inode, v]) => ({ inode, ...v })) };
+};
+const seen = [];
 /** Kill the fixture's server and wait until it has exited: the next call plans a start again. */
 const killServer = () => {
   const on = (...args) => execFileSync("tmux", ["-S", H.oatsSocket(), ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   const pid = Number(on("display-message", "-p", "#{pid}"));
+  seen.push(unixAt("before kill of " + pid, true));
   const t0 = Date.now();
   on("kill-server");
   const gone = () => { try { process.kill(pid, 0); return false; } catch { return true; } };
   let i = 0;
   for (; !gone() && i < 400; i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
   killed.push({ pid, waits: i, gone: gone(), ms: Date.now() - t0, at: Date.now() });
+  seen.push(unixAt("after " + pid + " is gone"));
 };
 /** What the kernel writes on stderr while it makes sure of the session, held as a test holds it. */
 const heard = (session) => {
   const earlier = process.stderr.write, said = [];
   process.stderr.write = (chunk) => { said.push(String(chunk)); return true; };
+  seen.push(unixAt("before " + session));
   try { core.ensureOatsTmuxSession(session, base); }
   catch (e) {
     const now = Date.now();
-    pristine.call(process.stderr, "\\nAEEH-DIAG failed " + session + " " + now + ": " + e.message + "\\nkilled: " + JSON.stringify(killed.map((k) => ({ ...k, since: now - k.at }))) + "\\n" + snapshot("after failure") + "\\nAEEH-DIAG-END\\n");
+    seen.push(unixAt("failed " + session, true));
+    pristine.call(process.stderr, "\\nAEEH-DIAG failed " + session + " " + now + ": " + e.message + "\\nkilled: " + JSON.stringify(killed.map((k) => ({ ...k, since: now - k.at }))) + "\\nunix: " + JSON.stringify(seen) + "\\n" + snapshot("after failure") + "\\nAEEH-DIAG-END\\n");
     throw e;
   }
   finally { process.stderr.write = earlier; }
