@@ -693,7 +693,7 @@ async function aliasCoreDeclarations({ discovery, soulEntry, soul, workspace, de
   // The soul's core. A standalone soul's capabilities are its kept entries plus the kernel's default; its file
   // is the definition.
   let soulCaps = isObject(definition?.capabilities) ? definition.capabilities : null;
-  const fileCaps = isObject(soulEntry.definition?.capabilities) ? soulEntry.definition.capabilities : soulCaps;
+  const fileCaps = isObject(soulEntry.definition?.capabilities) ? soulEntry.definition.capabilities : null;
   if (both(soulFile, fileCaps)) soulCaps = without(soulCaps, OLD);
   else if (coreOf(soulCaps) === OLD) {
     const choice = soulCaps[OLD];

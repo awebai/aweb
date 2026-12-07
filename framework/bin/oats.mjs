@@ -3039,7 +3039,7 @@ async function spawnCmd() {
       // (there is no workspace file to add it to).
       if (e?.code === "E_PACKAGE_MISSING" && discovery?.standalone === true) {
         const file = officialCatalogFile();
-        bail(e.code, `${e.details?.capability ?? "oats.core"}: the catalog has no package providing oats.core (OATS_PACKAGE_CATALOG=${file}) — standalone spawns resolve only the kernel's default package from the catalog`, { ...(e.details ?? {}), standalone: true, reason: "no-catalog", catalog: file });
+        bail(e.code, `${e.details?.capability ?? "aweb.core"}: the catalog has no package providing ${e.details?.capability ?? "aweb.core"} (OATS_PACKAGE_CATALOG=${file}) — standalone spawns resolve only the kernel's default package from the catalog`, { ...(e.details ?? {}), standalone: true, reason: "no-catalog", catalog: file });
       }
       if (e?.code?.startsWith?.("E_")) bail(e.code, e.message, e.details);
       else throw e;
