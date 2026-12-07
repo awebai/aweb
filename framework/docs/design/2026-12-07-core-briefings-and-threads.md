@@ -314,17 +314,37 @@ owner and an authorized route are known.
   the question.** So in the app a visible reply alone cannot clear an open question. With
   encrypted mail the service sees routing and parent metadata but not the choice: recording
   "answered" there needs an explicitly authorized action by a party that can read the answer.
-- **Long form: HTML now (Pepe's side, 7 December).** A long-form message carries an HTML
-  document with its plain text. The plain text is the message and travels with it (the app
-  keeps up to 20,000 UTF-16 units); it is what a reader without the HTML reads. The HTML is
-  shown apart, up to 524,288 UTF-8 bytes; over that the person sees only the plain text. The
-  skill teaches minimal HTML within the elements the app's renderer keeps: no attributes, no
-  CSS, no script, links as absolute `http(s)` addresses, images only as their alt text. How
-  native and OSS mail carry the HTML beside the text is Egress's.
-  **Still for both sides to agree:** the inert rendering contract. The proposal is the app's
+- **Long form: HTML now (Pepe's side, 7 December).** The skill teaches minimal HTML within
+  the elements the app's renderer keeps: no attributes, no CSS, no script, links as absolute
+  `http(s)` addresses, images only as their alt text.
+  **How it is carried (aweb's side's direction, Egress and Bundle Entry, agreed for this
+  revision):** one signed mail body. The plain text comes first, in the existing body string,
+  and is the message (at most 20,000 UTF-16 units). A versioned trailer after it carries the
+  optional title and the HTML under the same author signature. The app's fields are views of
+  that verified message: `bytes` is computed from the verified HTML in UTF-8, and the
+  on-demand HTML read returns exactly that part. No separate HTML store, no length declared
+  by the sender, no detached digest. In encrypted mail the view needs a reader that can
+  decrypt and verify it; native mail a person holds today is plaintext.
+  **Three reader outcomes:** a message that can't be verified or decrypted is unreadable; a
+  verified message that doesn't parse as the profile stays ordinary text, with no HTML
+  "Open"; a valid profile whose HTML is over the reader's ceiling shows its plain text.
+  **The cost on released readers:** a released app, and an agent that receives the mail,
+  show the whole body: the plain text, then the trailer's marker and the raw HTML. So the
+  skill makes the plain text stand alone. A profile-aware reader shows the plain text by
+  default, with a sign that HTML is there and explicit access to the original; the whole
+  original is kept for verification and export. **FOR PEPE:** if he needs released clients
+  to show plain text only, this design does not give it, and the carriage must be decided
+  again.
+  **Still outstanding:** the trailer's exact grammar, its fit with Protocol, the rendering
+  page updated to this carriage, and end-to-end size evidence. The proposed HTML ceiling is
+  524,288 UTF-8 bytes, not yet qualified for transport at that size; the qualification counts
+  the complete signed request and multibyte plain text (20,000 UTF-16 units can take up to
+  60,000 UTF-8 bytes before the title, the HTML and the framing).
+  **The rendering contract** is still for both sides to agree. The proposal is the app's
   page `docs/long-form-rendering.md` at `8b012f1ace8611f6d3a4b60d5e2c49e3e3ae8014` (the
   renderer as built at `24cf48d8`); its sections 2, 3 and 6 are what the skill teaches a
-  sender. Until both sides agree it, the `aweb.threads` change stays a draft.
+  sender, and aweb's side's review of it stands, except on carriage and size, which this
+  point replaces. Until both sides agree it, the `aweb.threads` change stays a draft.
 - **Resolve.** An explicit, authorized action on the thread, with its own state. It records
   who and when, and a repeat returns the current state. It is neither chat close (which stops
   further mail) nor mail `ack` (which marks one received message read); both keep their
@@ -346,7 +366,9 @@ owner and an authorized route are known.
 
 **Open, FOR PEPE AND JUAN, before a serving contract can ship:**
 - aweb's side's agreement to the runtime-to-mail join, and the binding's details (section 7);
-- the inert rendering contract for long-form HTML (above);
+- the inert rendering contract for long-form HTML, the trailer's grammar and the size
+  evidence (above);
+- for Pepe: whether released clients must show plain text only (above);
 - who may answer a question, and who may resolve and reopen a thread;
 - what happens when resolution meets an unanswered question, and when answers compete.
 
