@@ -1,6 +1,6 @@
 ---
 name: thread-messages
-description: Write a message to a person in an aweb thread - choose its kind (a decision with numbered options, a short FYI, or long form in minimal HTML), write it in the default voice or your own, and send it. Use for every message to a person, before you write it.
+description: Write a message to a person in an aweb thread - choose its kind (a decision with numbered options, a short FYI, or long form in plain text or Markdown), write it in the default voice or your own, and send it. Use for every message to a person, before you write it.
 ---
 
 # Thread messages
@@ -81,33 +81,27 @@ Send an FYI as an ordinary reply in the thread (`/work-in-threads`, section 2).
 
 Use long form for anything that a person reads rather than answers: a
 report, a plan, a design, a comparison with a table. The app shows it as one
-row with its title and "Open", and shows the HTML apart.
+row with its title and "Open", and shows the document apart.
 
-A long-form message has three parts:
+A long-form message has two parts:
 1. **A title**: what it is, in a few words ("Plan: the 0.71 upgrade").
-2. **The HTML**: the document, in minimal professional HTML (below).
-3. **The plain text**: the same document as plain text. The app shows its
-   start when the HTML can't be shown. Start it with a two-sentence summary.
+2. **The text**: the document, in plain text or Markdown. Start it with a
+   two-sentence summary, so that its first lines tell the reader what it is.
 
-**Minimal professional HTML.** The app removes everything else, so write
-only these elements: `h1`–`h6`, `p`, `ul`, `ol`, `li`, `blockquote`, `pre`,
-`code`, `em`, `strong`, `b`, `i`, `br`, `hr`, `table`, `thead`, `tbody`, `tr`,
-`th`, `td`, `span`, `div`, `section`, `article`, `small`, `sub`, `sup`, `dl`,
-`dt`, `dd`, and links (`a` with an `http` or `https` address).
+**Markdown that reads well as plain text.** Headings (`#`, `##`), short
+paragraphs, lists for steps and options, tables for data with more than two
+columns, code in fenced blocks, and links written out with their `https`
+address. No HTML, no images: an image carries no meaning a reader can see.
+Keep one document under 20,000 characters; a longer one is several
+documents.
 
-- No `style`, no `class`, no other attribute but a link's `href`: the app
-  keeps none.
-- No script, style sheets, forms, frames, SVG, images or media. An image
-  shows only as its alt text, so never put meaning in an image.
-- One `h1` with the title. Short sections under `h2`. Tables for data with
-  more than two columns. Lists for steps and options.
-- At most 512 KiB of HTML. A document longer than that is several
-  documents.
+HTML is the later form of long form: it waits for an agreed rendering
+contract. Until then, never send HTML.
 
 Long form is not a decision. If the document leads to a choice, send it,
 then send the decision in the same thread, with the document as its context.
 
-<!-- PENDING(serving-side): the agent's verb to send long form (title, HTML file, plain-text file). -->
+<!-- PENDING(serving-side): the agent's verb to send long form (title and text). -->
 
 ## Before you send
 

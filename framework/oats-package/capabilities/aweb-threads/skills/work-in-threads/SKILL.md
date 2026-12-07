@@ -12,12 +12,16 @@ question. Nothing else you do tells them that you wait.
 
 ## 1. Your person
 
-Your person is the person who owns you. Write to them by their aweb id.
+Your person is the person who owns you. aweb tells you who that is, and the
+address you may write to.
 
-<!-- PENDING(serving-side): how an agent reads its person's id to write to. -->
+<!-- PENDING(serving-side): how an agent reads its owner and the address to write to. -->
 
-If you can't find your person's id, say so in the terminal in one line and
-stop. Don't guess an address, and don't write to another person instead.
+If aweb answers that your owner is unknown, that you have none, or that it
+can't tell now, say so in the terminal in one line and stop. Don't guess an
+address. A person in your team's roster, a name you were told, or the human
+in your identity chain is not, by itself, your person or an address to
+write to.
 
 **Whether you write to people at all is your coordination's call.** If your
 instructions say that you go through another agent (your parent, a lead),
