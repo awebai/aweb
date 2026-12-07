@@ -175,6 +175,35 @@ export function soulTeams(model, key) {
   return { key, match, defaultMatch, defaultTeam, teams };
 }
 
+/** One start's chosen team (aweb product spec §14: a person in several teams chooses one at each start,
+ *  and the agent joins only that one): soulTeams' answer `t` under `model`, narrowed to the row of `label`,
+ *  as the default (from "spawn") and the only team, so no other is eligible to join. Throws E_TEAM_UNKNOWN
+ *  for a label not declared here, E_TEAM_NOT_ELIGIBLE (details.offered) for one the soul is not offered. */
+export function chosenTeam(model, t, label) {
+  if (!model.labels.has(label)) throw unknown(label, "--team");
+  const row = t.teams.find((r) => r.label === label);
+  const offered = t.teams.map((r) => r.label);
+  if (!row) throw fail("E_TEAM_NOT_ELIGIBLE", `team ${JSON.stringify(label)} is not one this soul may start in here: ${offered.length ? offered.join(", ") : "none"}`, { label, offered });
+  return { ...t, defaultTeam: { label, team: row.team, from: "spawn" }, teams: [{ ...row, default: true }] };
+}
+
+/** A home's teams here, as a live read gives them: soulTeams' answer for its soul key, narrowed to the
+ *  team its start chose (instance.json teamChoice), when it chose one. A choice no longer offered here
+ *  answers no teams and no default, never the soul's default instead, and names the lost choice
+ *  (`teamChoiceLost: { label, code }`, the refusal's code). → { teams: [TeamRow], defaultTeam,
+ *  teamChoiceLost? } (report rows); throws soulTeams' refusals. */
+export function homeTeams(model, key, meta) {
+  const t = soulTeams(model, key);
+  if (typeof meta?.teamChoice !== "string") return { teams: reportRows(t.teams), defaultTeam: t.defaultTeam };
+  try {
+    const c = chosenTeam(model, t, meta.teamChoice);
+    return { teams: reportRows(c.teams), defaultTeam: c.defaultTeam };
+  } catch (e) {
+    if (e?.code !== "E_TEAM_NOT_ELIGIBLE" && e?.code !== "E_TEAM_UNKNOWN") throw e;
+    return { teams: [], defaultTeam: null, teamChoiceLost: { label: meta.teamChoice, code: e.code } };
+  }
+}
+
 /** TeamRows as the reports carry them (unmapped included). A row a home recorded before team model 3 has
  *  no `via`, and is reported as recorded (its eligibility is not guessed). */
 export const reportRows = (teams) => (teams || []).map(({ label, team, default: d, from, via }) => ({ label, team, default: d, from, ...(Array.isArray(via) ? { via: [...via] } : {}) }));

@@ -198,15 +198,68 @@ func TestTheRootTeamFlagKeepsItsMeaningBesideSpawn(t *testing.T) {
 	}
 }
 
-// aweb's own flags before spawn are aweb's: --json shapes aweb's answer and
-// is not handed on; the framework receives what follows spawn.
-func TestAwebFlagsBeforeSpawnAreNotHandedOn(t *testing.T) {
-	oats, record := recordingOats(t)
+// aweb's --json before spawn asks for a machine answer from the whole
+// command: it shapes aweb's own refusal and is handed on as the framework's
+// --json, where the framework's spawn takes it: after the soul, which it
+// reads first. Before a first argument that is a flag, the framework refuses
+// whatever follows, so --json goes right after the verb to make that
+// refusal JSON too.
+func TestAwebJSONBeforeSpawnIsTheFrameworksToo(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"--json", "spawn", "oats-kernel-expert", "--team", "product", "--task"}, []string{"spawn", "oats-kernel-expert", "--json", "--team", "product", "--task"}},
+		{[]string{"--json=true", "spawn", "oats-kernel-expert"}, []string{"spawn", "oats-kernel-expert", "--json"}},
+		{[]string{"--json", "spawn", "--preview", "oats-kernel-expert"}, []string{"spawn", "--json", "--preview", "oats-kernel-expert"}},
+		{[]string{"--json", "spawn"}, []string{"spawn", "--json"}},
+		{[]string{"--json=false", "spawn", "oats-kernel-expert"}, []string{"spawn", "oats-kernel-expert"}},
+	} {
+		oats, record := recordingOats(t)
 
-	handedOff(t, oats, t.TempDir(), "", nil, "--json", "spawn", "oats-kernel-expert")
+		handedOff(t, oats, t.TempDir(), "", nil, tc.args...)
 
-	if got, want := recordedArgs(t, record), []string{"spawn", "oats-kernel-expert"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("framework argv = %q, want %q", got, want)
+		if got := recordedArgs(t, record); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("%q: framework argv = %q, want %q", tc.args, got, tc.want)
+		}
+	}
+}
+
+// The argv aweb hands on is one this repository's framework kernel accepts:
+// `aweb --json spawn <soul>` run through the bound launcher, outside any
+// deployment, is the kernel's own JSON refusal that it has no deployment,
+// not a usage refusal and not text.
+func TestAwebJSONBeforeSpawnReachesTheKernelsSpawn(t *testing.T) {
+	kernel, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "..", "framework", "bin", "oats.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	aweb, _ := releaseLayout(t, t.Context(), kernel)
+	s := installedSpawn{dir: frameworktest.Dir(t), hostNode: testHostNode(t)}
+	node, _ := s.node(t, "bin", "", 0o755)
+
+	run := exec.CommandContext(t.Context(), aweb, "--json", "spawn", "probe", "--preview")
+	run.Env = []string{"PATH=" + filepath.Dir(node) + ":/usr/bin:/bin", "HOME=" + t.TempDir()}
+	run.Dir = t.TempDir()
+	var stdout, stderr bytes.Buffer
+	run.Stdout, run.Stderr = &stdout, &stderr
+	err = run.Run()
+
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Fatalf("run = %v, want the kernel's refusal, exit 1; stdout %q stderr %q", err, stdout.String(), stderr.String())
+	}
+	var answer struct {
+		OK    bool `json:"ok"`
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil {
+		t.Fatalf("stdout is not the kernel's JSON answer: %v; stdout %q stderr %q", err, stdout.String(), stderr.String())
+	}
+	if answer.OK || answer.Error.Code != "E_LOCAL_MISSING" {
+		t.Fatalf("answer = %+v, want the kernel's E_LOCAL_MISSING; stdout %q", answer, stdout.String())
 	}
 }
 

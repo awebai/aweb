@@ -1,5 +1,5 @@
-// `oats spawn` reads one soul and the flags it knows; anything else is
-// E_BAD_ARGS, before any side effect. A bare `key=value` after the soul
+// `oats spawn` reads one soul, an optional task and the flags it knows;
+// anything else is E_BAD_ARGS, before any side effect. A bare `key=value` after the soul
 // (`oats spawn dev join=oats`) was once accepted and ignored, so the spawn
 // joined nothing: the refusal names the form that was meant.
 import test from "node:test";
@@ -13,15 +13,15 @@ const fail = (r) => { const j = r.json(); assert.equal(j.ok, false, r.stdout + r
 
 test("a bare key=value, an unknown flag and an extra positional are each refused with a message naming the argument", (t) => {
   const fx = v2Deployment(); t.after(fx.cleanup);
-  assert.deepEqual(fail(fx.cli(["spawn", "dev", "join=oats", "--json"])), { code: "E_BAD_ARGS", message: `oats spawn: unexpected argument "join=oats" after the soul "dev": a capability setting is given as --provider <capability> key=value (here: --provider <capability> join=oats)` });
+  assert.deepEqual(fail(fx.cli(["spawn", "dev", "join=oats", "--json"])), { code: "E_BAD_ARGS", message: `oats spawn: unexpected argument "join=oats" after the soul "dev": a capability setting is given as --provider <capability> key=value (here: --provider <capability> join=oats), and a task of that one word as --task "join=oats"` });
   assert.deepEqual(fail(fx.cli(["spawn", "dev", "--frobnicate", "--json"])), { code: "E_BAD_ARGS", message: "oats spawn: unknown flag --frobnicate" });
-  assert.deepEqual(fail(fx.cli(["spawn", "dev", "other", "--json"])), { code: "E_BAD_ARGS", message: `oats spawn: unexpected argument "other" after the soul "dev": spawn takes one soul` });
+  assert.deepEqual(fail(fx.cli(["spawn", "dev", "a task", "other", "--json"])), { code: "E_BAD_ARGS", message: `oats spawn: unexpected argument "other" after the task "a task": spawn takes one soul and one task` });
   // The inline form is the spaced one: an unknown --x=v is the unknown flag --x.
   assert.equal(fail(fx.cli(["spawn", "dev", "--frobnicate=1", "--json"])).message, "oats spawn: unknown flag --frobnicate");
-  // A value flag consumes its value; a positional after it is still extra.
+  // A value flag consumes its value; a bare key=value after it is still a capability setting, never a task.
   assert.equal(fail(fx.cli(["spawn", "dev", "--purpose", "p", "join=oats", "--json"])).code, "E_BAD_ARGS");
   // --provider consumes its capability and its key=value.
-  assert.equal(fail(fx.cli(["spawn", "dev", "--provider", "oats.aweb", "join=oats", "extra", "--json"])).message, `oats spawn: unexpected argument "extra" after the soul "dev": spawn takes one soul`);
+  assert.equal(fail(fx.cli(["spawn", "dev", "--provider", "oats.aweb", "join=oats", "a task", "extra", "--json"])).message, `oats spawn: unexpected argument "extra" after the task "a task": spawn takes one soul and one task`);
   // Nothing was created: the refusal comes before the soul is resolved.
   assert.deepEqual(readdirSync(join(fx.dep, "agents")), []);
 });

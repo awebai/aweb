@@ -78,6 +78,8 @@ const workspaceRecordOf = (prepared) => (prepared ? {
   workspace: { key: prepared.discovery?.key ?? null, name: prepared.discovery?.workspace?.name ?? null, deployment: prepared.deployment ?? null, commit: prepared.discovery?.commit ?? null, resolution: prepared.resolution.revision, standalone: prepared.discovery?.standalone === true, soul: { id: preparedSoulIdOf(prepared.soulEntry), repoKey: prepared.soulEntry.repoKey, commit: prepared.soulEntry.commit, ...(typeof prepared.soulEntry.package === "string" ? { name: prepared.soulEntry.name, qualifiedName: prepared.soulEntry.qualifiedName, package: { id: prepared.soulEntry.package, version: prepared.soulEntry.version, commit: prepared.soulEntry.commit, digest: prepared.soulEntry.digest, path: prepared.soulEntry.path } } : {}) }, layers: layerRows(prepared.resolution) },
   teams: envRows(prepared.resolution.teams ?? []),
   defaultTeam: structuredClone(prepared.resolution.defaultTeam ?? null),
+  // The start's chosen team (`oats spawn --team`), which the home's live team reads keep to.
+  ...(typeof prepared.resolution.teamChoice === "string" ? { teamChoice: prepared.resolution.teamChoice } : {}),
 } : {});
 /** The soul directory a home records and its hooks and provider calls are handed (OATS_SOUL): for
  *  a workspace soul its commit's directory in the per-commit cache, by real path, never the
@@ -4151,6 +4153,10 @@ function* spawnBody(root, agent, o = {}) {
       .find((m) => m && m.spawnIdempotencyKey === o.idempotencyKey);
     if (prior) {
       if (prior.decision?.revision !== o.expectDecision) throw Object.assign(oatsError("E_IDEMPOTENCY_CONFLICT", `idempotency key ${o.idempotencyKey} was used for a different decision (${prior.decision?.revision ?? "unrecorded"}); a key binds one confirmed decision`), { instance: prior.instance, home: prior.home });
+      // The chosen team is part of what the key confirmed (the decision binds it): a replay with another, or
+      // without the one it chose, is refused, never answered as the home it made.
+      const choice = typeof o.prepared?.resolution?.teamChoice === "string" ? o.prepared.resolution.teamChoice : null;
+      if ((prior.teamChoice ?? null) !== choice) throw Object.assign(oatsError("E_IDEMPOTENCY_CONFLICT", `idempotency key ${o.idempotencyKey} confirmed ${prior.instance} in ${prior.teamChoice ? `team ${prior.teamChoice}` : "no chosen team"}, not ${choice ? `team ${choice}` : "no chosen team"}; a key binds one confirmed decision`), { instance: prior.instance, home: prior.home });
       // The launch choices are part of what the key confirmed: the decision's revision binds them
       // (decisionRevision), and the home keeps the whole decision. So a replay is held to that
       // revision, made again from the recorded decision with the choices THIS spawn gives: never
@@ -4653,7 +4659,9 @@ function* spawnBody(root, agent, o = {}) {
       effective: { repo: repoAbs, work, harness, model: model || null, launchConfig: launchConfig?.name ?? null, yolo: yolo ?? null, backend, // backend regardless of --no-launch: the decision is what WOULD launch
         childSpawns: ownChildPolicy.allowed, relation: relation ? { kind: relation, anchor: { instance: relativeTo ?? null, agentsRoot: anchorHome ? dirname(dirname(dirname(anchorHome))) : null } } : null,
         // Feature instance-background: bound only when true, so a decision without it keeps its revision.
-        ...(background ? { background: true } : {}) } };
+        ...(background ? { background: true } : {}),
+        // The start's chosen team (--team): bound only when one was given, so a decision without it keeps its revision.
+        ...(typeof o.prepared?.resolution?.teamChoice === "string" ? { team: o.prepared.resolution.teamChoice } : {}) } };
     // Workspace model: the decision binds WHAT WILL BE MATERIALIZED — the
     // resolution revision (member commits, package commits, payloads). A member
     // that moved between preview and apply changes it → E_DECISION_STALE.

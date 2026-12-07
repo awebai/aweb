@@ -26,8 +26,10 @@ export function sameWorkDeprecation(argv) {
   if (argv[0] === "spawn" && argv.some((a) => a === "--same-work" || a.startsWith("--same-work="))) return SAME_WORK_ALIASES.flag;
   return undefined;
 }
+/** A bare capability setting, `key=value`: one word, never a task. */
+const SETTING_RE = /^[A-Za-z0-9_.-]+=\S*$/;
 export const RETIRE_USAGE = "usage: oats retire <instance> [--plan] [--plan-revision <rev> --idempotency-key <key>] [--home <path>] [--dir <d>] [--server <id>] [--self] [--discard-worktree] [--keep-dir] [--force] [--json]";
-export const SPAWN_USAGE = "usage: oats spawn <agent> [--task <text>|--task-file <f>] [--purpose <slug>|--name <slug>|--suggest-name] [--preview] [--base <ref>] [--model <id>|@native-default] [--allow-child-spawns|--no-child-spawns] [--relation child|sibling|parent|unrelated --relative-to <instance> [--relative-root <agents-root>]] [--parent <instance>] [--related-work|--same-work] [--repo <r>] [--work worktree|checkout|attached|workspace|directory] [--work-dir <owner-work>] [--harness pi|claude|codex] [--backend tmux|<session provider>] [--launch-choice <name>=<value>]… [--yolo|--no-yolo] [--background|--no-background] [--model <m>] [--branch <b>] [--no-launch] [--json]";
+export const SPAWN_USAGE = "usage: oats spawn <agent> [<task>|--task <text>|--task-file <f>] [--team <label>] [--purpose <slug>|--name <slug>|--suggest-name] [--preview] [--base <ref>] [--model <id>|@native-default] [--allow-child-spawns|--no-child-spawns] [--relation child|sibling|parent|unrelated --relative-to <instance> [--relative-root <agents-root>]] [--parent <instance>] [--related-work|--same-work] [--repo <r>] [--work worktree|checkout|attached|workspace|directory] [--work-dir <owner-work>] [--harness pi|claude|codex] [--backend tmux|<session provider>] [--launch-choice <name>=<value>]… [--yolo|--no-yolo] [--background|--no-background] [--model <m>] [--branch <b>] [--no-launch] [--json]";
 export const SYNC_USAGE = "usage: oats sync [--dir <deployment>] [--plan] [--json]";
 export const APPROVAL_REMOVED = "package approval was removed; declaring a package in packages: is the trust decision";
 export const TEAMS_USAGE = "usage: oats teams [--json] | oats teams add <label> --team <id> [--description <d>] [--no-default] | oats teams remove <label> | oats teams default <label> [--if-absent | --expect <label>]  [--dir <deployment>] [--json]";
@@ -103,7 +105,8 @@ const soulLaunch = (verb, values) => ({ command: `soul launch ${verb}`, operands
  *  `switches` the flags that take none; `refused` the flags it refuses with their own message; `usage`
  *  the line every shared refusal ends with. A row answers in its own words with `unknown(flag)` for a flag
  *  it does not define and `extra(args)` for an argument after its last (`args`: every argument it was
- *  given), each → { code, message, details? }. `--json` is a switch of every one. A value flag given no
+ *  given), each → { code, message, details? }; `operandsProblem(args)` refuses arguments it can tell are not
+ *  what their place takes. `--json` is a switch of every one. A value flag given no
  *  value is that flag's own refusal, by the command. */
 export const COMMAND_FLAGS = Object.freeze([
   { command: "retire", operands: ["instance"], values: ["--plan-revision", "--idempotency-key", "--home", "--dir", "--server"], switches: ["--plan", "--self", "--discard-worktree", "--keep-dir", "--force", "--json"],
@@ -112,8 +115,9 @@ export const COMMAND_FLAGS = Object.freeze([
   // through `--server`, whose route reads it. `--max-age` reaches here only on a preview or an apply bound
   // by --expect-decision: the dispatch allow-list (maxAgeRefusal) refuses it otherwise. `--herdr-socket`
   // and `--backend herdr` are read to be refused (E_HERDR_REMOVED), here and on the route.
-  { command: "spawn", operands: ["soul"],
-    values: ["--agents-root", "--backend", "--base", "--branch", "--dir", "--expect-decision", "--harness", "--herdr-socket", "--idempotency-key", "--instance", "--launch-choice", "--launch-config", "--made-by-automation", "--max-age", "--model", "--name", "--parent", "--provider", "--purpose", "--relation", "--relative-root", "--relative-to", "--repo", "--runtime", "--server", "--task", "--task-file", "--trigger-event", "--wake-cron", "--wake-every", "--wake-file", "--wake-json", "--wake-message", "--wake-message-file", "--wake-tz", "--work", "--work-dir"],
+  // The task is given as an argument after the soul, or with --task / --task-file (aweb product spec §9).
+  { command: "spawn", operands: ["soul", "task"], required: 1,
+    values: ["--agents-root", "--backend", "--base", "--branch", "--dir", "--expect-decision", "--harness", "--herdr-socket", "--idempotency-key", "--instance", "--launch-choice", "--launch-config", "--made-by-automation", "--max-age", "--model", "--name", "--parent", "--provider", "--purpose", "--relation", "--relative-root", "--relative-to", "--repo", "--runtime", "--server", "--task", "--task-file", "--team", "--trigger-event", "--wake-cron", "--wake-every", "--wake-file", "--wake-json", "--wake-message", "--wake-message-file", "--wake-tz", "--work", "--work-dir"],
     arity: { "--provider": 2 },
     switches: ["--allow-child-spawns", "--background", "--json", "--no-background", "--no-child-spawns", "--no-launch", "--no-yolo", "--preview", "--related-work", "--same-work", "--suggest-name", "--yolo"],
     // Local souls (local-agents/) are gone with the workspace model: a soul is a member
@@ -121,9 +125,11 @@ export const COMMAND_FLAGS = Object.freeze([
     refused: { "--instructions-file": SPAWN_REMOVED_SOUL("--instructions-file"), "--def-file": SPAWN_REMOVED_SOUL("--def-file"),
       "--ephemeral": "--ephemeral was removed by the runtime-boundary ruling — declare the agent in a capability manifest (agents:) for automatic ephemeral semantics" },
     unknown: (flag) => ({ code: "E_BAD_ARGS", message: `oats spawn: unknown flag ${flag}` }),
-    extra: ([soul, a]) => ({ code: "E_BAD_ARGS", message: /^[A-Za-z0-9_.-]+=/.test(a)
-      ? `oats spawn: unexpected argument ${JSON.stringify(a)} after the soul ${JSON.stringify(soul)}: a capability setting is given as --provider <capability> key=value (here: --provider <capability> ${a})`
-      : `oats spawn: unexpected argument ${JSON.stringify(a)} after the soul ${JSON.stringify(soul)}: spawn takes one soul` }),
+    // A bare key=value after the soul was once read as nothing and the spawn joined nothing: it is a
+    // capability setting meant as --provider, never a task.
+    operandsProblem: ([soul, task]) => (task !== undefined && SETTING_RE.test(task) ? { code: "E_BAD_ARGS",
+      message: `oats spawn: unexpected argument ${JSON.stringify(task)} after the soul ${JSON.stringify(soul)}: a capability setting is given as --provider <capability> key=value (here: --provider <capability> ${task}), and a task of that one word as --task ${JSON.stringify(task)}` } : undefined),
+    extra: ([, task, a]) => ({ code: "E_BAD_ARGS", message: `oats spawn: unexpected argument ${JSON.stringify(a)} after the task ${JSON.stringify(task)}: spawn takes one soul and one task` }),
     usage: SPAWN_USAGE },
   // An unknown flag or an argument of sync is refused before anything is read or written (#731).
   { command: "sync", operands: [], values: ["--dir"], switches: ["--plan", "--json"], refused: { "--approve": `--approve: ${APPROVAL_REMOVED}` }, usage: SYNC_USAGE },
@@ -242,25 +248,52 @@ export function commandFlags(argv) {
 export function commandArgvProblem(argv) {
   const c = commandFlags(argv);
   if (!c) return undefined;
-  const given = [];
+  const { problem, given, extra, routed } = walkArgv(c, argv);
+  if (problem !== undefined || given === undefined) return problem;
+  if (extra !== null) return c.extra ? c.extra(given) : { code: "E_BAD_ARGS", message: extraArgument(c, extra, given), details: { argument: extra } };
+  const operands = c.operandsProblem?.(given);
+  if (operands) return operands;
+  if (routed && given.length < c.required) return { code: "E_USAGE", message: c.usage };
+  return undefined;
+}
+
+/** `oats spawn <soul> "<task>"` (aweb product spec §9): the task given after the soul is --task's, so the
+ *  spawn and a routed spawn (which moves --task to the host's stdin) read it one way. → { argv } with that
+ *  argument as `--task <task>` (argv unchanged without one), or { problem } when --task or --task-file is
+ *  given too. `argv` is the CLI's, with its inline values expanded, and has passed commandArgvProblem. */
+export function spawnTaskAsFlag(argv) {
+  const c = commandFlags(argv);
+  if (c?.command !== "spawn") return { argv };
+  const { given, at } = walkArgv(c, argv);
+  if (!given || given.length < 2) return { argv };
+  const other = argv.find((a) => a === "--task" || a === "--task-file");
+  if (other) return { problem: { code: "E_BAD_ARGS", message: `oats spawn: a positional task and ${other} were both given: give the task one way` } };
+  return { argv: [...argv.slice(0, at[1]), "--task", given[1], ...argv.slice(at[1] + 1)] };
+}
+
+/** One left-to-right read of `argv` for the row `c`: → { problem } for the first flag problem, { given:
+ *  undefined } when a value flag has no value (the command's own refusal), else { given, at, extra, routed }
+ *  (`at`: each given argument's index in argv). */
+function walkArgv(c, argv) {
+  const given = [], at = [];
   let extra = null, routed = false;
   for (let i = c.command.split(" ").length; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("-")) {
       if (given.length === c.operands.length && extra === null) extra = a;
-      given.push(a);
+      given.push(a); at.push(i);
       continue;
     }
     const eq = a.startsWith("--") ? a.indexOf("=") : -1;
     const flag = eq > 2 ? a.slice(0, eq) : a;
     // After an argument too many, the rest is read only for the arguments it holds.
     if (extra === null) {
-      if (c.refused && Object.hasOwn(c.refused, flag)) return { code: "E_BAD_ARGS", message: c.refused[flag], details: { flag } };
+      if (c.refused && Object.hasOwn(c.refused, flag)) return { problem: { code: "E_BAD_ARGS", message: c.refused[flag], details: { flag } } };
       if (c.switches.includes(flag)) {
-        if (flag !== a) return { code: "E_BAD_ARGS", message: `oats ${c.command}: ${flag} takes no value (got ${a})\n${c.usage}`, details: { flag } };
+        if (flag !== a) return { problem: { code: "E_BAD_ARGS", message: `oats ${c.command}: ${flag} takes no value (got ${a})\n${c.usage}`, details: { flag } } };
         continue;
       }
-      if (!c.values.includes(flag)) return c.unknown ? c.unknown(flag) : { code: "E_BAD_ARGS", message: `oats ${c.command}: unknown flag ${flag}\n${c.usage}`, details: { flag } };
+      if (!c.values.includes(flag)) return { problem: c.unknown ? c.unknown(flag) : { code: "E_BAD_ARGS", message: `oats ${c.command}: unknown flag ${flag}\n${c.usage}`, details: { flag } } };
       if (flag === "--server") routed = true;
     } else if (!c.values.includes(flag)) continue;
     for (let words = (c.arity[flag] ?? 1) - (flag === a ? 0 : 1); words > 0; words--) {
@@ -268,13 +301,11 @@ export function commandArgvProblem(argv) {
       // command answers it ("--dir needs a value"), never a flag further on.
       // Its limit: a command that reads such a flag as absent on some path (instance stop --plan and
       // --grace-ms) lets a later unknown flag pass on that path unrefused.
-      if (argv[i + 1] === undefined || argv[i + 1].startsWith("--")) { if (extra === null) return undefined; break; }
+      if (argv[i + 1] === undefined || argv[i + 1].startsWith("--")) { if (extra === null) return { given: undefined }; break; }
       i++;
     }
   }
-  if (extra !== null) return c.extra ? c.extra(given) : { code: "E_BAD_ARGS", message: extraArgument(c, extra, given), details: { argument: extra } };
-  if (routed && given.length < c.required) return { code: "E_USAGE", message: c.usage };
-  return undefined;
+  return { given, at, extra, routed };
 }
 
 function extraArgument(c, a, given) {
