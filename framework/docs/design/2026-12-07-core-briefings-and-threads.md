@@ -317,13 +317,14 @@ owner and an authorized route are known.
 - **Long form: HTML now (Pepe's side, 7 December).** A long-form message carries an HTML
   document with its plain text. The plain text is the message and travels with it (the app
   keeps up to 20,000 UTF-16 units); it is what a reader without the HTML reads. The HTML is
-  shown apart (the app keeps up to 524,288 characters). The skill teaches minimal HTML within
-  the elements the app's renderer keeps: no attributes, no CSS, no script, no images. How
+  shown apart, up to 524,288 UTF-8 bytes; over that the person sees only the plain text. The
+  skill teaches minimal HTML within the elements the app's renderer keeps: no attributes, no
+  CSS, no script, links as absolute `http(s)` addresses, images only as their alt text. How
   native and OSS mail carry the HTML beside the text is Egress's.
-  **Still for both sides to agree:** the inert rendering contract (the kept elements, how
-  attributes and links are handled, the limits, what a client without it shows). The app's
-  renderer is the proposal; its page will be cited here at its exact version. Until both
-  sides agree it, the `aweb.threads` change stays a draft.
+  **Still for both sides to agree:** the inert rendering contract. The proposal is the app's
+  page `docs/long-form-rendering.md` at `8b012f1ace8611f6d3a4b60d5e2c49e3e3ae8014` (the
+  renderer as built at `24cf48d8`); its sections 2, 3 and 6 are what the skill teaches a
+  sender. Until both sides agree it, the `aweb.threads` change stays a draft.
 - **Resolve.** An explicit, authorized action on the thread, with its own state. It records
   who and when, and a repeat returns the current state. It is neither chat close (which stops
   further mail) nor mail `ack` (which marks one received message read); both keep their
