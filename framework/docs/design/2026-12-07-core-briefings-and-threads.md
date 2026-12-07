@@ -347,8 +347,8 @@ owner and an authorized route are known.
   show the whole string: the plain text, then the framing and the raw HTML. So the skill
   makes the plain text stand alone. A profile-aware reader shows the plain text by default,
   with a sign that HTML is there and explicit access to the original; the whole original is
-  kept for verification and export. **FOR PEPE:** if he needs released clients to show plain
-  text only, this design does not give it, and the carriage must be decided again.
+  kept for verification and export. **Decided by Pepe's side (7 December):**
+  released readers show the message whole, text then marker and raw HTML; accepted.
   **Live HTML stays pending.** The 524,288-byte HTML target still has a release blocker. A
   released reader gets its complete requested window when it fits and an explicit error
   otherwise; a reader that opts in continues through byte-budgeted pages, and a row it can't
@@ -381,7 +381,6 @@ owner and an authorized route are known.
 - who may assign or transfer an instance's owner (section 7);
 - the inert rendering contract for long-form HTML, the HTML read contract and the transport
   evidence (above);
-- for Pepe: whether released clients must show plain text only (above);
 - who may answer a question, and who may resolve and reopen a thread;
 - what happens when resolution meets an unanswered question, and when answers compete.
 
