@@ -1,6 +1,6 @@
 # The core capability's id becomes `aweb.core`
 
-**Status:** proposal r5, 2026-12-07 (r5: the shape-II probe's findings and aweb's review of it: the core is one entry across both ids, the higher level wins and `off` under either id removes either, the `off` warning, the release constant, the post-window upgrade; r4: section 1b's nine cases, alias selection by the declaration's selected source, the upgrade path; r3: no supported journey pairs the old clients with a new-line host; r2 takes aweb's side's frame: both options compared, one effective core shown before a shape is chosen, the alias's cost; the migration pairings out of scope). A contract change: nothing here is built until both
+**Status:** proposal r6, 2026-12-07 (r6: the probe's result and the implementation's requirements; r5: the shape-II probe's findings and aweb's review of it: the core is one entry across both ids, the higher level wins and `off` under either id removes either, the `off` warning, the release constant, the post-window upgrade; r4: section 1b's nine cases, alias selection by the declaration's selected source, the upgrade path; r3: no supported journey pairs the old clients with a new-line host; r2 takes aweb's side's frame: both options compared, one effective core shown before a shape is chosen, the alias's cost; the migration pairings out of scope). A contract change: nothing here is built until both
 sides agree on this text. It builds on sections 1 and 2 of
 `2026-12-07-core-briefings-and-threads.md` (built in #414) and takes up the rename that
 record's section 5 deferred. Items marked **FOR PEPE AND JUAN** are not decided.
@@ -141,6 +141,19 @@ probe; aweb's side added 6 to 9; the probe's findings added 10.
    `aweb.core: off` over an unmapped default `oats.core`: no core. Each source alone resolves
    as it supplies, with no alias and no warning when it provides only `oats.core`. And an
    existing sandboxed home of such a soul restarts with its allowances.
+
+**The probe's result.** Shape II, at scratch `375ded6e` over #414 (`4ec836e5`): aweb's
+side's framework owner acknowledged the source and its compatibility owner passed the
+installed review, both against r5. A new `aweb.core` home writes 12 Claude hook entries, the
+same set as an `oats.core` home, after spawn and after a start.
+
+**For the implementation** (aweb's side's framework review of the probe):
+- A same-level conflict survives copying and a JSON round trip of the resolution, without
+  changing its revision fingerprints. A regression test round-trips a resolution and shows it
+  still refuses the conflict.
+- Composition from declarations requires the resolution; it never rebuilds one without the
+  conflict.
+- `instance upgrade` selects composition from the home's recorded modules explicitly.
 
 The declaration and upgrade refusals after the window (`E_CAPABILITY_RENAMED`) are tests of
 the release that enforces removal; that release is for Juan and Pepe to choose.
