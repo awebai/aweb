@@ -568,6 +568,71 @@ func TestHostedTeamCreateAnUncertainOriginalOutlivesALaterRefusal(t *testing.T) 
 	}
 }
 
+// A kept original whose send history is not a positive count names no
+// history the release can rely on: it is refused before anything is sent and
+// kept as it is, never released by a refusal that recorded nothing.
+func TestHostedTeamCreateRefusesAKeptOriginalWithoutItsSendHistory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, service := hostedWorld(t, ctx)
+	kept := hostedTeamCreateRecord(w.recordDir(t), w.op.domain, "builders")
+	service.answer(lostAnswer, nil)
+	prompts := 0
+	if _, err := w.hostedCreate(ctx, w.builders(service), &prompts); confirmationClass(err) != "team_create_unknown" {
+		t.Fatalf("first send: %v", err)
+	}
+	original, err := readHostedTeamCreate(kept)
+	if err != nil || original == nil {
+		t.Fatalf("no kept original: %+v, %v", original, err)
+	}
+	var fields map[string]any
+	raw, _ := json.Marshal(original)
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for name, history := range map[string]func(map[string]any){
+		"no sends member":  func(f map[string]any) { delete(f, "sends") },
+		"no sends counted": func(f map[string]any) { f["sends"] = 0 },
+		"a negative count": func(f map[string]any) { f["sends"] = -1 },
+		"a fractional one": func(f map[string]any) { f["sends"] = 1.5 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := map[string]any{}
+			for k, v := range fields {
+				changed[k] = v
+			}
+			history(changed)
+			body, err := json.Marshal(changed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := kept.Write(body); err != nil {
+				t.Fatal(err)
+			}
+			service.answer(http.StatusForbidden, map[string]any{"code": "not_a_current_holder"})
+			sent := service.sent()
+			if _, err := w.hostedCreate(ctx, w.builders(service), &prompts); err == nil || service.sent() != sent {
+				t.Fatalf("a kept original without its send history was used: %v (sent %d more)", err, service.sent()-sent)
+			}
+			if path, _ := kept.Path(); !bytes.Equal(mustRead(t, path), body) {
+				t.Fatal("the kept original was changed or released")
+			}
+			service.mu.Lock()
+			service.answers = nil
+			service.mu.Unlock()
+		})
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 // actingResolver answers as the stack does, and runs act once, at its first
 // lookup after the service has received the request numbered after: inside the
 // registry confirmation, before the confirmed create is released.

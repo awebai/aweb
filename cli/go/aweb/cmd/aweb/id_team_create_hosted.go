@@ -123,6 +123,12 @@ func readHostedTeamCreate(record awconfig.RecoveryFile) (*hostedTeamCreateAttemp
 	if err := json.Unmarshal(raw, &kept); err != nil {
 		return nil, fmt.Errorf("read the kept team create: %w", err)
 	}
+	// Every kept original counts at least the send it was kept for; one that
+	// does not names no send history a release could rely on.
+	if kept.Sends < 1 {
+		path, _ := record.Path()
+		return nil, fmt.Errorf("the kept team create at %s records no send history; it is kept as it is, and nothing was sent", path)
+	}
 	return &kept, nil
 }
 
