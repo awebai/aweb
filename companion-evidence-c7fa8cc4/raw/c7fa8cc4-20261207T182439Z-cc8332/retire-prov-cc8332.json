@@ -1,0 +1,61 @@
+{
+  "retired": "prov-cc8332",
+  "agent": "prov",
+  "workRecovery": {
+    "path": "<dep>/agents/prov/instances/.oats-retirement/recovery/prov-cc8332-845McM",
+    "classes": [
+      "changed instance-home bytes"
+    ],
+    "bytes": 199574,
+    "home": {
+      "paths": [
+        {
+          "path": ".oats/",
+          "bytes": 120971
+        },
+        {
+          "path": ".agents/",
+          "bytes": 42254
+        },
+        {
+          "path": "instance.json",
+          "bytes": 16828
+        },
+        {
+          "path": ".claude/",
+          "bytes": 8828
+        },
+        {
+          "path": "AGENTS.md",
+          "bytes": 5881
+        },
+        {
+          "path": ".oats-events.jsonl",
+          "bytes": 3015
+        },
+        {
+          "path": "TASK.md",
+          "bytes": 562
+        },
+        {
+          "path": ".oats-stop.json",
+          "bytes": 213
+        },
+        {
+          "path": "CLAUDE.md",
+          "bytes": 9
+        }
+      ],
+      "bytes": 198561
+    },
+    "outputs": {
+      "paths": [],
+      "bytes": 0
+    }
+  },
+  "retention": null,
+  "worktreeRemoved": false,
+  "branchDeleted": false,
+  "removedDir": true,
+  "capabilityMeta": {}
+}
