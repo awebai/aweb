@@ -158,9 +158,11 @@ ROWS = [
         ],
     ),
     (
-        "the counterpart's own verify of the first mail's envelope names the"
-        " run's person as the sender's nearest responsible human",
+        "the counterpart's own verify of the first mail's envelope authenticates"
+        " the seat as its sender and names the run's person as the sender's"
+        " nearest responsible human",
         [
+            ("first_mail_person", "id", "seat_did"),
             ("first_mail_person", "outcome", "=nearest_human"),
             ("first_mail_person", "human_id", "person"),
             ("first_mail_person", "identity_valid", "=true"),
@@ -543,6 +545,7 @@ def seat_readback(stages, keeps):
         )
         verified = answer["verified"]
         readback["first_mail_person"] = dict(
+            id=verified.get("id"),
             outcome=verified.get("outcome"),
             human_id=verified.get("human_id"),
             identity_valid=str(verified.get("identity_valid")).lower(),

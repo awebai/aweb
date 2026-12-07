@@ -127,6 +127,7 @@ def own_run():
                     sender_membership=dict(team_id="crew:run.test", state="active"),
                 ),
                 verified=dict(
+                    id="did:key:seat",
                     outcome="nearest_human",
                     human_id="did:aw:run",
                     identity_valid=True,
@@ -251,6 +252,9 @@ class AttendedStageVerdict(AttendedStage):
                 "person: invalid identity": lambda a: verified(a).update(
                     identity_valid=False
                 ),
+                "person: another sender": lambda a: verified(a).update(
+                    id="did:key:other"
+                ),
                 "reply": lambda a: a["exchange"]["answer"]["reply"].update(
                     conversation_id="c-other"
                 ),
@@ -275,7 +279,11 @@ class AttendedStageVerdict(AttendedStage):
                 for label in ("signature", "membership", "person: unknown")
             }
             self.assertEqual(len(set(rows.values())), 3, rows)
-            for label in ("person: another human", "person: invalid identity"):
+            for label in (
+                "person: another human",
+                "person: invalid identity",
+                "person: another sender",
+            ):
                 self.assertEqual(refused[label][0], rows["person: unknown"])
 
     def test_a_stage_that_failed_is_the_first_failure_and_fails_the_run(self):

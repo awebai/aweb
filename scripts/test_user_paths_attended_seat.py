@@ -87,7 +87,10 @@ class SeatStages(unittest.TestCase):
         )
         homes = []
         verified = dict(
-            outcome="nearest_human", human_id="did:aw:run", identity_valid=True
+            id="did:key:seat",
+            outcome="nearest_human",
+            human_id="did:aw:run",
+            identity_valid=True,
         )
 
         def aweb(*args, env=None, **_kwargs):

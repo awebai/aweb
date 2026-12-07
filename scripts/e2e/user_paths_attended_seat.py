@@ -430,7 +430,7 @@ def exchange():
             from_alias=received.get("from_alias"),
             verification_status=received.get("verification_status"),
             sender_membership=received.get("sender_membership"),
-            # As carried by the message; no native read verifies it.
+            # As carried by the message; the counterpart's verify of the envelope verifies it.
             id_chain=received.get("id_chain"),
         ),
         verified=verified,
