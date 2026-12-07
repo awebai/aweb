@@ -48,7 +48,7 @@
     },
     "oats.framework": {
       "url": "https://github.com/awebai/aweb.git",
-      "ref": "framework/v1.32.0",
+      "ref": "framework/v1.33.0",
       "path": "framework/oats-package"
     }
   },

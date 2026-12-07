@@ -709,10 +709,12 @@ copy keeps `>=0.49.0`. One core resolves on every kernel.
   `oats.core`, so a kernel before 0.71.0 composes the same `AGENTS.md` from this
   package as from the one before it, for any soul.
 
-**The window.** `oats.core` stays valid, with the `capability-renamed` warning
-and its remedy, through the release that introduces `aweb.core` and one
-complete release after it. Its removal comes no earlier than the release after
-those two, announced one release before; until then nothing refuses it.
+**The window (proposed, not yet decided).** The design record proposes that
+`oats.core` stay valid, with the `capability-renamed` warning and its remedy,
+through the release that introduces `aweb.core` and one complete release after
+it. One of its two owners has accepted that proposal; the other's decision is
+pending. No removal date and no notice period are set, and nothing refuses
+`oats.core` until a release removes it.
 
 ## Distribution packages
 
