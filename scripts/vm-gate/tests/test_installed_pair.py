@@ -491,6 +491,44 @@ class PrivateChannelRemoval(unittest.TestCase):
         self.assertIn("PermissionError", result["error"])
 
 
+class PrivateChannelClose(unittest.TestCase):
+    """close's own decision: with a producer possibly left, the directory is neither removed nor proven gone.
+    The producer and container steps answer as the guest's would; the directory is real."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.private = Path(self.tmp.name) / "private"
+        self.private.mkdir(mode=0o700)
+
+    def close(self, left, removed, errors):
+        with (
+            patch.object(private_channel, "stop_owner", return_value=left),
+            patch.object(
+                private_channel,
+                "remove_mounting_containers",
+                return_value=(removed, errors),
+            ),
+        ):
+            return private_channel.close(str(self.private), "gateuser")
+
+    def test_an_empty_directory_with_no_producer_left_is_removed_and_proven(self):
+        record = self.close(0, ["c1"], [])
+        self.assertTrue(record["proven_absent"])
+        self.assertFalse(self.private.exists())
+        self.assertEqual(record["containers_removed"], ["c1"])
+
+    def test_a_process_left_keeps_the_directory_unproven(self):
+        record = self.close(1, [], [])
+        self.assertFalse(record["proven_absent"])
+        self.assertTrue(self.private.exists())
+
+    def test_a_container_that_could_not_be_checked_keeps_the_directory_unproven(self):
+        record = self.close(0, [], ["c2 could not be inspected"])
+        self.assertFalse(record["proven_absent"])
+        self.assertTrue(self.private.exists())
+
+
 class PairTransport:
     """Every command the release executor sends; CLOSURE_EXIT answers the private channel's closure."""
 
