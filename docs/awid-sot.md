@@ -369,6 +369,16 @@ under the applicable membership contract.
 
 #### Organisation record wire
 
+Fresh founding uses the additive `organisation_record_create_only: true` field
+beside `organisation_record` in the covering controller-signed namespace PATCH.
+The registry checks and writes under the same namespace row lock, refusing any
+already-published record with HTTP 409 `organisation_already_founded`, including
+an identical replay. A caller reconciles a lost answer by verifying the current
+original record; it never retries through a replacing PATCH. The flag without a
+record is invalid. Registries predating this closed-field extension refuse the
+unknown field; there is no replacing fallback. Ordinary authorised apply omits
+the flag and retains its existing update behavior.
+
 The existing public `GET /v1/namespaces/{domain}` includes
 `organisation_record` when a record is published. Its value is exactly
 `{"record": {...}, "signature": "..."}`. Absence of the member means no

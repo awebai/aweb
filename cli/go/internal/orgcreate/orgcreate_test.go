@@ -1,0 +1,248 @@
+package orgcreate
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+)
+
+type dns struct {
+	records map[string][]string
+	calls   int
+}
+
+func (d *dns) LookupTXT(_ context.Context, name string) ([]string, error) {
+	d.calls++
+	if v, ok := d.records[name]; ok {
+		return v, nil
+	}
+	return nil, &net.DNSError{IsNotFound: true}
+}
+
+type noNetwork struct{}
+
+func (noNetwork) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, fmt.Errorf("unexpected registry request in a local refusal control")
+}
+func options(t *testing.T) Options {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Options{Domain: "acme.example", Directory: dir, Home: filepath.Join(dir, "founder"), Resolver: &dns{}, Client: awid.NewAWIDRegistryClient(&http.Client{Transport: noNetwork{}}, nil)}
+}
+func code(t *testing.T, err error, want string) {
+	t.Helper()
+	var e *Error
+	if !errors.As(err, &e) || e.Code != want {
+		t.Fatalf("wanted %s, got %v", want, err)
+	}
+}
+func setup(t *testing.T, o Options) *state {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(o.Home, "founder.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s state
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	return &s
+}
+func publish(o Options, s *state) {
+	o.Resolver.(*dns).records = map[string][]string{awid.AWIDTXTName(o.Domain): {"awid=v1; controller=" + s.ControllerDID + "; registry=" + s.Registry + ";"}}
+}
+
+func TestPrepareOriginalCustodyAndOffline(t *testing.T) {
+	o := options(t)
+	o.Name = "must-not-bind"
+	first, err := Prepare(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Resolver.(*dns).calls != 0 || first.Name != "" || first.Registry != "https://api.awdid.org" || first.CreationGrade != "unproved" {
+		t.Fatalf("prepare: %+v", first)
+	}
+	s := setup(t, o)
+	if s.Name != "" || s.Chain != nil || s.WritesStarted {
+		t.Fatalf("prepare bound public state: %+v", s)
+	}
+	for _, p := range []string{o.Home, filepath.Join(o.Home, "founder.json"), s.ControllerKey, s.FounderKey, s.AdminKey} {
+		i, e := os.Stat(p)
+		if e != nil || i.Mode().Perm()&0077 != 0 {
+			t.Fatalf("unprotected custody %s: %v", p, e)
+		}
+	}
+	before, _ := json.Marshal(s)
+	again, err := Prepare(o)
+	after, _ := json.Marshal(setup(t, o))
+	if err != nil || string(before) != string(after) || again.FounderID != first.FounderID {
+		t.Fatal("retry replaced original")
+	}
+	if !strings.Contains(first.FinishCommand, "--root-domain acme.example NAME") {
+		t.Fatalf("finish: %s", first.FinishCommand)
+	}
+	o.Name = "acme"
+	pending, err := Create(t.Context(), o)
+	if err != nil || pending.Status != "pending" || pending.FounderID != first.FounderID {
+		t.Fatalf("DNS pending: %+v %v", pending, err)
+	}
+	if setup(t, o).WritesStarted {
+		t.Fatal("missing DNS initiated public effects")
+	}
+}
+func TestDirectCreateWithoutPrepareAndProofRetention(t *testing.T) {
+	original := options(t)
+	if _, err := Prepare(original); err != nil {
+		t.Fatal(err)
+	}
+	s := setup(t, original)
+	o := options(t)
+	o.Name = "acme"
+	o.ControllerKey = s.ControllerKey
+	o.FounderKey = s.FounderKey
+	o.AdminKey = s.AdminKey
+	o.FounderID = s.FounderID
+	o.Registry = s.Registry
+	o.ProveHuman = true
+	publish(o, s)
+	result, err := Create(t.Context(), o)
+	code(t, err, "proof_unavailable")
+	if result.Status != "pending" || !result.ProofRequested || result.CreationGrade != "unproved" || setup(t, o).WritesStarted {
+		t.Fatalf("requested proof: %+v", result)
+	}
+	o.ProveHuman = false
+	_, err = Create(t.Context(), o)
+	code(t, err, "proof_unavailable")
+	if !setup(t, o).ProofRequested {
+		t.Fatal("unavailable proof was silently downgraded")
+	}
+}
+func TestFounderRefusalsBeforeEffects(t *testing.T) {
+	t.Run("name", func(t *testing.T) {
+		o := options(t)
+		_, err := Create(t.Context(), o)
+		code(t, err, "organisation_name_required")
+		if _, e := os.Stat(o.Home); !os.IsNotExist(e) {
+			t.Fatal("missing NAME had effects")
+		}
+	})
+	t.Run("missing_signer", func(t *testing.T) {
+		o := options(t)
+		o.Name = "acme"
+		_, err := Create(t.Context(), o)
+		code(t, err, "founder_signer_missing")
+	})
+	t.Run("foreign_dns", func(t *testing.T) {
+		o := options(t)
+		Prepare(o)
+		s := setup(t, o)
+		_, key, _ := awid.GenerateKeypair()
+		s.ControllerDID = did(key)
+		clear(key)
+		publish(o, s)
+		o.Name = "acme"
+		_, err := Create(t.Context(), o)
+		code(t, err, "dns_authority_conflict")
+		if setup(t, o).WritesStarted {
+			t.Fatal("foreign DNS wrote")
+		}
+	})
+	t.Run("busy", func(t *testing.T) {
+		o := options(t)
+		Prepare(o)
+		lock, e := awconfig.TryLockExclusive(filepath.Join(o.Home, "founder.lock"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer lock.Close()
+		_, err := Prepare(o)
+		code(t, err, "founding_in_progress")
+	})
+	t.Run("changed_key", func(t *testing.T) {
+		o := options(t)
+		Prepare(o)
+		s := setup(t, o)
+		_, key, _ := awid.GenerateKeypair()
+		if err := awid.SaveSigningKey(s.FounderKey, key); err != nil {
+			t.Fatal(err)
+		}
+		clear(key)
+		_, err := Prepare(o)
+		code(t, err, "founder_key_changed")
+	})
+	t.Run("shared_roles", func(t *testing.T) {
+		o := options(t)
+		Prepare(o)
+		s := setup(t, o)
+		direct := options(t)
+		direct.ControllerKey = s.ControllerKey
+		direct.FounderKey = s.ControllerKey
+		direct.AdminKey = s.AdminKey
+		direct.Name = "acme"
+		direct.Registry = s.Registry
+		_, err := Create(t.Context(), direct)
+		code(t, err, "signer_roles_conflict")
+	})
+	t.Run("symlink", func(t *testing.T) {
+		o := options(t)
+		target := t.TempDir()
+		os.Symlink(target, o.Home)
+		_, err := Prepare(o)
+		if err == nil {
+			t.Fatal("symlink custody accepted")
+		}
+	})
+	t.Run("public_key", func(t *testing.T) {
+		o := options(t)
+		Prepare(o)
+		s := setup(t, o)
+		os.Chmod(s.FounderKey, 0644)
+		_, err := Prepare(o)
+		code(t, err, "custody_not_private")
+	})
+}
+func TestFounderArtifactsUseSeparateAuthorities(t *testing.T) {
+	o := options(t)
+	Prepare(o)
+	op, done, err := begin(o, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	keys, err := op.keys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		for _, k := range keys {
+			clear(k)
+		}
+	}()
+	if err := op.checkArtifacts(keys); err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.VerifyTeamCertificate(op.state.AdminCertificate, keys[0].Public().(ed25519.PublicKey)); err == nil {
+		t.Fatal("controller substituted for admin key")
+	}
+	if err := awid.VerifyOrganisationRecord(op.state.Organisation, o.Domain, op.state.Registry, op.state.FounderDID); err == nil {
+		t.Fatal("subject substituted for namespace issuer")
+	}
+	op.state.AdminCertificate.MemberDIDAW = "did:aw:foreign"
+	if err := op.checkArtifacts(keys); err == nil {
+		t.Fatal("changed subject admitted")
+	}
+}

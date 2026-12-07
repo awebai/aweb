@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/awebai/aw/awid"
+	"github.com/awebai/aw/internal/orgcreate"
 	"net/url"
 	"regexp"
 	"strings"
@@ -18,8 +19,9 @@ const cliOrganizationsPath = "/api/v1/cli/organizations"
 var orgDisplayName string
 
 var orgCmd = &cobra.Command{
-	Use: "org", Short: "Manage organizations using this host's human login",
-	Long: "Manage organizations using host CLI authorization, not an agent or team key.\n\n" +
+	Use: "org", Short: "Create and manage hosted or own-domain organisations",
+	Long: "Own-domain: prepare --root-domain DOMAIN offline, then create --root-domain DOMAIN NAME after DNS publication.\n" +
+		"Hosted: create NAME uses host CLI authorization, not an agent or team key.\n\n" +
 		"For an existing account, propose <username>-<hostname>; for a new account,\n" +
 		"propose the hostname. Distro defaults such as omarchy, archlinux and localhost\n" +
 		"should go straight to an available suggestion. Confirm the proposed name before\n" +
@@ -29,9 +31,14 @@ var orgCmd = &cobra.Command{
 }
 
 var orgCreateCmd = &cobra.Command{
-	Use: "create <slug>", Short: "Create or recover an organization you own",
+	Use: "create [--root-domain DOMAIN] NAME", Short: "Create or recover an organization you own",
 	Long: orgCmd.Long,
-	Args: cobra.ExactArgs(1), RunE: runOrgCreate,
+	Args: func(cmd *cobra.Command, args []string) error {
+		if len(args) != 1 {
+			return usageError("Usage: %s\nSupply NAME, the organisation name, exactly once.", cmd.UseLine())
+		}
+		return nil
+	}, RunE: runOrgCreate,
 }
 
 var orgListCmd = &cobra.Command{
@@ -53,9 +60,11 @@ type cliOrganization struct {
 
 func init() {
 	orgCreateCmd.Flags().StringVar(&orgDisplayName, "name", "", "Optional organization display name")
-	orgCmd.AddCommand(orgCreateCmd, orgListCmd, orgAvailabilityCmd)
+	orgCmd.AddCommand(orgCreateCmd, orgPrepareCmd, orgListCmd, orgAvailabilityCmd)
+	addFounderFlags(orgCreateCmd, true)
+	addFounderFlags(orgPrepareCmd, false)
 	rootCmd.AddCommand(orgCmd)
-	for _, cmd := range []*cobra.Command{orgCreateCmd, orgListCmd, orgAvailabilityCmd} {
+	for _, cmd := range []*cobra.Command{orgCreateCmd, orgPrepareCmd, orgListCmd, orgAvailabilityCmd} {
 		identityHomeNeutralCommandExemptions[cmd] = struct{}{}
 	}
 }
@@ -111,6 +120,14 @@ func orgCommandError(cmd *cobra.Command, err error) error {
 }
 
 func runOrgCreate(cmd *cobra.Command, args []string) error {
+	if cmd.Flags().Changed("root-domain") {
+		return runFounderCreate(cmd, args[0])
+	}
+	for _, flag := range []string{"registry", "home", "controller-key", "founder-key", "admin-key", "founder-id", "prove-human"} {
+		if cmd.Flags().Changed(flag) {
+			return usageError("--%s requires --root-domain DOMAIN; hosted creation uses your account login", flag)
+		}
+	}
 	ctx, cancel := commandAPIContext(cmd)
 	cfg, _, err := requireOrgCLIAuth(ctx)
 	cancel()
@@ -295,5 +312,86 @@ func runOrgTeamCreate(cmd *cobra.Command, name string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), "Invite token hidden; use --json or --show-token to print it.")
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "Caller is not enrolled. Accept the invite into a fresh identity home.")
+	return nil
+}
+
+var orgPrepareCmd = &cobra.Command{
+	Use: "prepare --root-domain DOMAIN", Short: "Prepare protected founder keys offline and print the DNS record",
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		o, err := founderOptions(cmd, "")
+		if err != nil {
+			return err
+		}
+		out, err := orgcreate.Prepare(o)
+		return founderAnswer(cmd, out, err)
+	},
+}
+
+func addFounderFlags(cmd *cobra.Command, create bool) {
+	cmd.Flags().String("root-domain", "", "Exact own-domain namespace; no hosted login is required")
+	cmd.Flags().String("registry", "", "Registry origin (prepare defaults to https://api.awdid.org; create checks saved/DNS selection)")
+	cmd.Flags().String("home", "", "Protected founder setup directory (default .aweb-founder/DOMAIN)")
+	if create {
+		cmd.Flags().String("controller-key", "", "Protected Ed25519 PEM namespace-controller key file (direct create)")
+		cmd.Flags().String("founder-key", "", "Protected Ed25519 PEM founder-subject key file (direct create)")
+		cmd.Flags().String("admin-key", "", "Protected Ed25519 PEM initial admin-team key file (direct create)")
+		cmd.Flags().String("founder-id", "", "Fresh founder did:aw matching --founder-key (otherwise derived)")
+		cmd.Flags().Bool("prove-human", false, "Require creation-time authenticator evidence; refuse explicitly when unavailable")
+	}
+}
+func founderOptions(cmd *cobra.Command, name string) (orgcreate.Options, error) {
+	get := func(flag string) string { s, _ := cmd.Flags().GetString(flag); return s }
+	o := orgcreate.Options{Domain: get("root-domain"), Name: name, Registry: get("registry"), Home: get("home"), ControllerKey: get("controller-key"), FounderKey: get("founder-key"), AdminKey: get("admin-key"), FounderID: get("founder-id")}
+	o.ProveHuman, _ = cmd.Flags().GetBool("prove-human")
+	if strings.TrimSpace(o.Domain) == "" {
+		return o, usageError("--root-domain DOMAIN is required for own-domain founding")
+	}
+	if identityHomeFlag != "" {
+		return o, usageError("--identity-home selects an acting identity; use --home for the fresh founder setup")
+	}
+	if cmd.Flags().Changed("name") {
+		return o, usageError("Supply the organisation name as NAME, without --name, on the own-domain path")
+	}
+	return o, nil
+}
+func runFounderCreate(cmd *cobra.Command, name string) error {
+	o, err := founderOptions(cmd, name)
+	if err != nil {
+		return err
+	}
+	out, err := orgcreate.Create(cmd.Context(), o)
+	return founderAnswer(cmd, out, err)
+}
+func founderAnswer(cmd *cobra.Command, out orgcreate.Result, err error) error {
+	if err != nil {
+		var refusal *orgcreate.Error
+		out.Status = "failed"
+		out.Code = "founding_unavailable"
+		out.Message = err.Error()
+		if errors.As(err, &refusal) {
+			out.Code = refusal.Code
+			out.Message = refusal.Message
+		}
+		if strings.Contains(out.Code, "conflict") || out.Code == "organisation_already_founded" {
+			out.Status = "conflict"
+		}
+		if out.Code == "proof_unavailable" || out.Code == "founding_in_progress" {
+			out.Status = "pending"
+		}
+	}
+	if jsonFlag {
+		if e := json.NewEncoder(cmd.OutOrStdout()).Encode(out); e != nil {
+			return e
+		}
+	} else {
+		fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", out.Status, out.Message)
+		if out.DNS.Name != "" {
+			fmt.Fprintf(cmd.OutOrStdout(), "DNS TXT %s\n%s\nFinish: %s\n", out.DNS.Name, out.DNS.Value, out.FinishCommand)
+		}
+	}
+	if err != nil {
+		return usageError("%s: %s", out.Code, out.Message)
+	}
 	return nil
 }

@@ -1381,6 +1381,50 @@ binding:
 beside version 1's, and its digest form
 [`framework-bundle-digest-v1.json`](../vectors/framework-bundle-digest-v1.json).
 
+## Founding an organisation
+
+The public command is `aw org create [--root-domain DOMAIN] NAME`. The name is required at creation. These examples specify the customer interface for the new line.
+
+- Hosted. For a person who needs to sign in, `aw auth login ADDRESS` sends a single-use code. Enter it in the initiating CLI to obtain the scoped login. Preserve attempt binding, expiry and limits on guesses. No dashboard visit is required. A person who already has the required login skips this step. `aw org create acme` creates the hosted child `acme.aweb.ai` and admits the signed-in person's registered ID as the first member of its admin team.
+- Own domain. `aw org prepare --root-domain acme.com` works offline with no organisation name or controlling terminal. It saves domain-scoped setup and prints the exact public DNS TXT owner and value to publish. Its output shows the subsequent create command with a placeholder for the name. Preparation grants no public authority. On aweb-hosted infrastructure use the hosted registry. For self-hosting, `aw org prepare --root-domain acme.com --registry https://registry.acme.com` includes that registry in the printed DNS record. Create discovers and checks that registry and refuses a conflicting selection.
+- After DNS publication, `aw org create --root-domain acme.com acme` completes the organisation named acme at exactly acme.com. This also works without a prior prepare when matching DNS and the required protected signer material already exist and the caller supplies their references. The CLI must document those inputs and their exact option names in its help. A previous CLI invocation is never a credential.
+- Default own-domain creation can run on the founder’s behalf without a TTY or approval service. It uses the namespace controller to authorise the founder identity, the founder's own key to prove possession and the team key to admit the founder. It reports completion only after verifying the organisation record, the registered identity and active membership of its initial admin team. The starter definition is `aweb-org.yaml`; membership lives in the registry.
+- Missing DNS leaves setup pending. Conflicting authority or another existing founder stops creation. Retry after a partial write reconciles the same keys and state. A completed retry returns the same organisation and founder.
+- Optional `--prove-human` on create requests authenticator evidence bound to this founder's original creation. Report the verified grade or an explicit failure if the requested proof cannot be obtained. Default creation carries no independent human-presence evidence. The CLI may run without a TTY even when the optional authenticator requires the person to act.
+
+
+Own-domain signer and result details:
+
+- `--home DIRECTORY` selects the protected local founder setup (default:
+  `.aweb-founder/DOMAIN` in the current directory). It is separate from an acting
+  agent's identity home. Preparation creates three distinct Ed25519 signing keys
+  in owner-only files under an owner-only directory; no passphrase or private
+  key bytes are passed in arguments. These files are the founder's custody, so
+  backup and filesystem access remain the founder's responsibility.
+- Direct create accepts `--controller-key FILE --founder-key FILE --admin-key FILE`:
+  protected Ed25519 PEM files for the namespace, fresh personal subject and initial
+  admin team respectively. `--founder-id DID` optionally pins the fresh did:aw
+  derived from the subject's original key. Supply `--registry ORIGIN` to pin an
+  origin explicitly; otherwise a direct create discovers the DNS-named registry.
+  All keys remain distinct. The command refuses a crossed pin, key, subject or
+  existing founding original. No prior preparation marker is required.
+- `--json` reports `status`, `code`, `message`, `domain`, `registry_url`, original
+  `founder_id`, `founder_key`, `admin_team_id`, exact `dns` and `finish_command`,
+  `proof_requested` and `creation_grade`. The signed public `organisation`,
+  `founder_chain` (once issued) and `admin_certificate` support independent
+  readback; no private key is returned. DNS pending is exit zero with
+  `status: pending`, `code: dns_pending`. Successful current verification is exit
+  zero with `status: created`, `code: organisation_ready`. Conflicting authority
+  is nonzero with `status: conflict` and a specific code; an unreadable authority
+  is nonzero with `status: failed`. Neither falls back to hosted creation.
+- This implementation has no supported independent founder authenticator-evidence
+  producer. `--prove-human` therefore retains the requested intent and refuses
+  with nonzero exit, `status: pending`, `code: proof_unavailable`; it makes no
+  registration writes and never silently downgrades a retry to unproved. Requesting
+  creation evidence after writes started refuses `creation_proof_too_late`.
+  Default completion reports `creation_grade: unproved`; human-kind is the
+  namespace issuer's domain-vouched claim.
+
 ## 3. Identity commands for B10
 
 B9 owns the command surface. The B10 implementer builds it for the machine
