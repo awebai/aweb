@@ -70,14 +70,19 @@ def remove_empty(path) -> dict:
     }
 
 
-def stop_owner(owner: str) -> int:
-    """KILL every process of OWNER and wait for them to go; the number still running."""
+def stop_owner(owner: str):
+    """KILL every process of OWNER and wait for them to go: the number still running, or None when the process
+    table could not be read. Only pgrep's own "no process matched" (exit 1) reads as none left."""
     subprocess.run(["pkill", "-KILL", "-u", owner], capture_output=True)
     deadline = time.monotonic() + GRACE_SECONDS
     while True:
         left = subprocess.run(["pgrep", "-u", owner], capture_output=True, text=True)
-        count = len(left.stdout.split()) if left.returncode == 0 else 0
-        if count == 0 or time.monotonic() >= deadline:
+        if left.returncode == 1:
+            return 0
+        if left.returncode != 0:
+            return None
+        count = len(left.stdout.split())
+        if time.monotonic() >= deadline:
             return count
         time.sleep(0.2)
 
@@ -100,13 +105,18 @@ def remove_mounting_containers(path: str):
             errors.append(f"{container} could not be inspected")
             continue
         try:
-            mounts = json.loads(inspected.stdout) or []
+            mounts = json.loads(inspected.stdout)
         except ValueError:
             errors.append(f"{container} has unreadable mounts")
             continue
-        sources = [
-            str(mount.get("Source", "")) for mount in mounts if isinstance(mount, dict)
-        ]
+        # The answer must be docker's list of mounts, each with its source path: anything else proves nothing.
+        if not isinstance(mounts, list) or not all(
+            isinstance(mount, dict) and isinstance(mount.get("Source"), str)
+            for mount in mounts
+        ):
+            errors.append(f"{container} has mounts of an unexpected shape")
+            continue
+        sources = [mount["Source"] for mount in mounts]
         if any(
             source == path or source.startswith(path.rstrip("/") + "/")
             for source in sources
@@ -131,14 +141,22 @@ def close(path: str, owner: str) -> dict:
         "containers_removed": removed,
         "container_errors": errors,
     }
-    if left or errors:
+    if left is None:
+        # The process table could not be read: a writer may remain, so nothing is removed and nothing is proven.
+        record.update(
+            absent=False,
+            entries=None,
+            removed=False,
+            error="the process table could not be read",
+        )
+    elif left or errors:
         # A writer may remain: nothing is removed and nothing is proven.
         record.update(
             absent=False, entries=None, removed=False, error="a producer may remain"
         )
     else:
         record.update(remove_empty(path))
-    record["proven_absent"] = record["absent"] is True and not left and not errors
+    record["proven_absent"] = record["absent"] is True and left == 0 and not errors
     return record
 
 

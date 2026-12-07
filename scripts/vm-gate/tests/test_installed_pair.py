@@ -664,6 +664,101 @@ class PrivateChannelClose(unittest.TestCase):
         self.assertTrue(self.private.exists())
 
 
+class PrivateChannelProbes(unittest.TestCase):
+    """The producer and container probes: only a positively read answer proves anything. The guest's pkill, pgrep
+    and docker answer from a script here; the private directory is real."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.private = Path(self.tmp.name) / "private"
+        self.private.mkdir(mode=0o700)
+
+    def close(self, answers):
+        """ANSWERS maps a command's first two words to (returncode, stdout)."""
+
+        def run(argv, capture_output=True, text=False):
+            key = " ".join(argv[:2])
+            code, out = answers.get(key, (0, ""))
+            return SimpleNamespace(
+                returncode=code,
+                stdout=out if text else out.encode(),
+                stderr="" if text else b"",
+            )
+
+        with (
+            patch.object(private_channel.subprocess, "run", run),
+            patch.object(private_channel, "GRACE_SECONDS", 0),
+        ):
+            return private_channel.close(str(self.private), "gateuser")
+
+    def test_no_producer_and_no_container_is_proven(self):
+        record = self.close({"pgrep -u": (1, ""), "docker ps": (0, "")})
+        self.assertTrue(record["proven_absent"], record)
+        self.assertFalse(self.private.exists())
+
+    def test_an_unreadable_process_table_is_no_proof(self):
+        record = self.close({"pgrep -u": (2, ""), "docker ps": (0, "")})
+        self.assertFalse(record["proven_absent"], record)
+        self.assertEqual(record["error"], "the process table could not be read")
+        self.assertEqual(record["container_errors"], [])
+        self.assertTrue(self.private.exists())
+
+    def test_a_live_producer_is_no_proof(self):
+        record = self.close({"pgrep -u": (0, "123\n"), "docker ps": (0, "")})
+        self.assertFalse(record["proven_absent"], record)
+        self.assertTrue(self.private.exists())
+
+    def test_malformed_mounts_are_no_proof(self):
+        for mounts in (
+            '{"Source": "%s"}' % self.private,
+            "[null]",
+            '[{"Destination": "/x"}]',
+            '[{"Source": 3}]',
+            "null",
+            "not json",
+        ):
+            with self.subTest(mounts=mounts):
+                self.private.mkdir(mode=0o700, exist_ok=True)
+                record = self.close(
+                    {
+                        "pgrep -u": (1, ""),
+                        "docker ps": (0, "c1\n"),
+                        "docker inspect": (0, mounts),
+                    }
+                )
+                self.assertFalse(record["proven_absent"], record)
+                self.assertTrue(self.private.exists())
+
+    def test_a_container_mounting_elsewhere_is_left_and_proof_holds(self):
+        record = self.close(
+            {
+                "pgrep -u": (1, ""),
+                "docker ps": (0, "c1\n"),
+                "docker inspect": (
+                    0,
+                    '[{"Source": "/elsewhere", "Destination": "/x"}]',
+                ),
+            }
+        )
+        self.assertTrue(record["proven_absent"], record)
+        self.assertEqual(record["containers_removed"], [])
+
+    def test_a_container_mounting_the_directory_is_removed(self):
+        record = self.close(
+            {
+                "pgrep -u": (1, ""),
+                "docker ps": (0, "c1\n"),
+                "docker inspect": (
+                    0,
+                    '[{"Source": "%s/run", "Destination": "/r"}]' % self.private,
+                ),
+            }
+        )
+        self.assertTrue(record["proven_absent"], record)
+        self.assertEqual(record["containers_removed"], ["c1"])
+
+
 class PairTransport:
     """Every command the release executor sends; CLOSURE_EXIT answers the private channel's closure."""
 
