@@ -118,7 +118,7 @@ import { GIT_FETCH_TIMEOUT_MS, GIT_TIMEOUT_MS, gitEnv } from "./remote.mjs";
 import { loadLocal, loadMachineLaunchConfigs } from "./workspace.mjs";
 import { renderInstructionText } from "./instruction-composition.mjs";
 import { assertComposable, KERNEL_VERSION } from "./resolve.mjs";
-import { isWorkBriefingSource, noWorkBriefingWarning, workBriefingFiles } from "./work-briefing.mjs";
+import { isCoreCapability, isWorkBriefingSource, noWorkBriefingWarning, workBriefingFiles } from "./work-briefing.mjs";
 import { APPROVED_HOOKS, PORTABLE_ENV_NAME_RE, CORE_LAUNCH_ENV, PROCESS_BOOTSTRAP_ENV, PROCESS_BOOTSTRAP_PREFIXES, manifestContractProblems, disposableHomeRootProblem, disposableHomeRootMatches, contractWarningMessages, locatedContractWarnings } from "./capability-contract.mjs";
 import { validateBindingInterface } from "./provider-binding.mjs";
 /** Retirement/rollback tree fingerprint (exported for scope tests: kernel-field neutrality is opt-in per instance home),
@@ -937,7 +937,7 @@ export function composeInstanceAgentsMd(soulDir, contextDir, soulName, workMode,
   const wanted = [];
   // Operational knowledge is a capability (oats.core / oats.setup) the resolution
   // carries like any other; the kernel composes no operational block of its own.
-  const oatsCoreDeclared = (prepared.resolution?.modules || []).some((m) => m.name === "oats.core" || m.name === "oats.setup");
+  const oatsCoreDeclared = (prepared.resolution?.modules || []).some((m) => isCoreCapability(m.name) || m.name === "oats.setup");
   // Capability injects first, in the resolution's instruction order (the soul's
   // listing, then the workspace defaults'), as materialize writes them.
   const order = Array.isArray(prepared.resolution?.instructionOrder) ? prepared.resolution.instructionOrder : [];

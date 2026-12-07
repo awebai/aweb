@@ -59,7 +59,7 @@ import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { oatsError as baseOatsError } from "./errors.mjs";
 import { compareVersions, parseVersion, satisfiesRange } from "./version-range.mjs";
-import { composesNoBriefing, noWorkBriefingWarning, workBriefingOf } from "./work-briefing.mjs";
+import { CORE_CAPABILITY, OLD_CORE_CAPABILITY, WORK_BRIEFING_FRAMEWORK_SINCE, composesNoBriefing, noWorkBriefingWarning, workBriefingOf } from "./work-briefing.mjs";
 import * as defaultRemote from "./remote.mjs";
 import { BY_TEAM_REMOVED, chosenTeam, reportRows, soulTeams, teamKeyOf, teamModel } from "./teams.mjs";
 import { bindRemote, packageProviding, readPackageManifests, validateLock } from "./packages.mjs";
@@ -426,6 +426,10 @@ function lookupPackage(lock, name, via, soul, declared) {
   const where = { capability: name, from: "package", soul: soul.name, via };
   if (!isObject(lock) || !isObject(lock.packages)) throw fail("E_PACKAGE_MISSING", `${name}: from: package needs the workspace lock (oats-lock.json v3) — run \`oats sync\``, { ...where, reason: "no-lock" });
   const providing = packageProviding(lock, name);
+  if (!providing && name === CORE_CAPABILITY) {
+    // The core under its new id: the framework package provides it from the release that ships it (probe).
+    throw fail("E_PACKAGE_MISSING", `${name}: no locked package provides it — oats.framework provides it from ${WORK_BRIEFING_FRAMEWORK_SINCE}: pin oats.framework ${WORK_BRIEFING_FRAMEWORK_SINCE} or later in the workspace's packages: and run \`oats sync\``, { ...where, locked: Object.keys(lock.packages).sort(), package: "oats.framework", since: WORK_BRIEFING_FRAMEWORK_SINCE });
+  }
   if (!providing) throw fail("E_PACKAGE_MISSING", `${name}: no locked package provides it — add the package to packages: and run \`oats sync\``, { ...where, locked: Object.keys(lock.packages).sort() });
   if (declared && !Object.hasOwn(declared, providing.id)) throw fail("E_PACKAGE_MISSING", `${name}: the lock's package ${providing.id} is no longer declared in the workspace's packages: — run \`oats sync\` (or declare it again)`, { ...where, id: providing.id, reason: "undeclared" });
   return providing;
@@ -633,6 +637,82 @@ async function lookupChoice(discovery, soulEntry, soul, { name, from, via }, { l
   return { kind: "member", row, cap };
 }
 
+
+/** The first kernel that reads `oats.core` as `aweb.core` (design record 2026-12-07-aweb-core-id, shape II):
+ *  `aweb.core`'s own `compatibility.oats` floor, so an older kernel never resolves it. */
+export const CORE_ALIAS_SINCE = "0.71.0";
+
+/**
+ * The core's alias, at declaration (design record 2026-12-07-aweb-core-id r4, sections 1 and 2): before
+ * anything is composed, each declaration that names `oats.core` is read as `aweb.core` when the source it
+ * selects (its locked package, or its member) provides `aweb.core`; another source that advertises
+ * `aweb.core` never redirects it. A soul's `oats.core: off` follows what it turns off. A file that names both
+ * ids at one level is refused (E_CAPABILITY_ALIAS_CONFLICT); one alias warns `capability-renamed`, once per
+ * file. Settings keyed `oats.core` (oats-local.yaml, --provider) follow the core they configure.
+ * Standalone, the kernel's own default `aweb.core` reads as `oats.core` when its package provides only that.
+ * → { workspace, definition, local, spawn, warnings }: copies, never the caller's objects.
+ */
+async function aliasCoreDeclarations({ discovery, soulEntry, soul, workspace, definition, local, spawn, lock, catalog, remote }) {
+  const warnings = [];
+  const OLD = OLD_CORE_CAPABILITY, NEW = CORE_CAPABILITY;
+  const soulFile = `${soulEntry.path ?? `souls/${soulEntry.name}`}/soul.yaml`;
+  const warn = (file) => { if (!warnings.some((w) => w.file === file)) warnings.push({ code: "capability-renamed", file, message: `${file} names ${OLD}, which is now ${NEW}; rename it there` }); };
+  const conflict = (file, map) => { if (isObject(map) && Object.hasOwn(map, OLD) && Object.hasOwn(map, NEW)) throw fail("E_CAPABILITY_ALIAS_CONFLICT", `${file} names both ${OLD} and ${NEW}; keep ${NEW}.`, { file, capabilities: [OLD, NEW], soul: soul.name }); };
+  const renamed = (map, from, to) => Object.fromEntries(Object.entries(map).map(([k, v]) => [k === from ? to : k, v]));
+  // Does the source this declaration selects provide `aweb.core`? Looked up as resolution looks it up; a
+  // declaration whose source does not resolve keeps its name, and resolution refuses it as it would have.
+  const selectsNew = async (choice, via) => {
+    if (!isObject(choice) || typeof choice.from !== "string") return false;
+    let found;
+    try { found = await lookupChoice(discovery, soulEntry, soul, { name: OLD, from: choice.from, via }, { lock, catalog, remote }); }
+    catch (e) { if (typeof e?.code === "string" && e.code.startsWith("E_")) return false; throw e; }
+    if (found.kind === "package") return Array.isArray(found.entry?.capabilities) && found.entry.capabilities.includes(NEW);
+    return (found.row?.capabilities || []).some((c) => c?.name === NEW && sameRepo(c.repoKey, found.cap.repoKey));
+  };
+
+  let ws = workspace;
+  const wsDefaults = isObject(workspace?.defaults?.capabilities) ? workspace.defaults.capabilities : null;
+  conflict("oats-workspace.yaml", wsDefaults);
+  let wsCore = wsDefaults && Object.hasOwn(wsDefaults, NEW) ? NEW : wsDefaults && Object.hasOwn(wsDefaults, OLD) ? OLD : null;
+  if (wsCore === OLD && await selectsNew(wsDefaults[OLD], "defaults.capabilities")) {
+    ws = { ...workspace, defaults: { ...workspace.defaults, capabilities: renamed(wsDefaults, OLD, NEW) } };
+    wsCore = NEW; warn("oats-workspace.yaml");
+  }
+
+  let def = definition;
+  const soulCaps = isObject(definition?.capabilities) ? definition.capabilities : null;
+  // A standalone soul's capabilities are its kept entries plus the kernel's default; the file is the definition.
+  const fileCaps = isObject(soulEntry.definition?.capabilities) ? soulEntry.definition.capabilities : soulCaps;
+  conflict(soulFile, fileCaps);
+  if (soulCaps && Object.hasOwn(soulCaps, OLD)) {
+    const choice = soulCaps[OLD];
+    const toNew = choice === "off" ? wsCore === NEW : await selectsNew(choice, "soul");
+    if (toNew) {
+      def = { ...definition, capabilities: renamed(soulCaps, OLD, NEW) };
+      if (fileCaps && Object.hasOwn(fileCaps, OLD)) warn(soulFile);
+    }
+  } else if (discovery?.standalone === true && soulCaps && Object.hasOwn(soulCaps, NEW) && !(fileCaps && Object.hasOwn(fileCaps, NEW))) {
+    // The kernel's standalone default (STANDALONE_DEFAULT_CAPABILITY): its package may provide only oats.core.
+    let found = null;
+    try { found = await lookupChoice(discovery, soulEntry, soul, { name: NEW, from: "package", via: "soul" }, { lock, catalog, remote }); }
+    catch (e) { if (!(typeof e?.code === "string" && e.code.startsWith("E_"))) throw e; }
+    if (!found && isObject(lock?.packages) && packageProviding(lock, OLD)) def = { ...definition, capabilities: renamed(soulCaps, NEW, OLD) };
+  }
+
+  // The effective core id this soul composes (after the mapping): settings keyed by the other id follow it.
+  const core = (isObject(def?.capabilities) && Object.hasOwn(def.capabilities, NEW)) || (wsCore === NEW && !(isObject(def?.capabilities) && Object.hasOwn(def.capabilities, OLD))) ? NEW : null;
+  let loc = local, sp = spawn;
+  if (core === NEW) {
+    const localSettings = isObject(local?.settings) ? local.settings : null;
+    conflict("oats-local.yaml", localSettings);
+    if (localSettings && Object.hasOwn(localSettings, OLD)) { loc = { ...local, settings: renamed(localSettings, OLD, NEW) }; warn("oats-local.yaml"); }
+    const providers = isObject(spawn?.providers) ? spawn.providers : null;
+    conflict(`--provider ${OLD}`, providers);
+    if (providers && Object.hasOwn(providers, OLD)) { sp = { ...spawn, providers: renamed(providers, OLD, NEW) }; warn(`--provider ${OLD}`); }
+  }
+  return { workspace: ws, definition: def, local: loc, spawn: sp, warnings };
+}
+
 export async function resolveSoul(discovery, soulEntry, { local = null, lock = null, spawn = {}, catalog = null, remote: injected, remoteOptions, kernel = KERNEL_VERSION } = {}) {
   if (!isObject(soulEntry) || typeof soulEntry.name !== "string" || typeof soulEntry.repoKey !== "string") {
     throw new TypeError("resolveSoul: soulEntry must be a discovery SoulEntry { name, path, repoKey, commit, team, private, definition }");
@@ -657,8 +737,13 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   // What the soul turned off (feature desktop-facts): its own `off` over a lower layer, and a `<slot>: none`
   // that dropped a workspace default below. Provenance, like slotsFrom.
   const offs = [];
-  const composedWorkspace = discovery?.standalone === true ? null : workspace;
-  const composedSoul = discovery?.standalone === true ? { ...definition, capabilities: soulEntry.capabilities ?? definition.capabilities } : definition;
+  // The core's alias at declaration (aliasCoreDeclarations): what the soul and the workspace name, as read.
+  const aliased = await aliasCoreDeclarations({ discovery, soulEntry, soul, lock, catalog, remote, local, spawn,
+    workspace: discovery?.standalone === true ? null : workspace,
+    definition: discovery?.standalone === true ? { ...definition, capabilities: soulEntry.capabilities ?? definition.capabilities } : definition });
+  const composedWorkspace = aliased.workspace;
+  const composedSoul = aliased.definition;
+  local = aliased.local; spawn = aliased.spawn;
   const declared = composeCapabilities(composedWorkspace, composedSoul, { offs });
   const turnedOff = offs;
 
@@ -720,7 +805,7 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   // refuses it (assertComposable: E_CAPABILITY_LAYER_MISSING), so an existing home of the soul still
   // resolves, and starts, with what it has. (A soul's `none` has already dropped every default of that
   // layer, above; one of the soul's own that remains is the contradiction the slots below refuse.)
-  const warnings = [];
+  const warnings = [...aliased.warnings];
   const viaOf = new Map(declared.map((d) => [d.name, d.via]));
   const filled = (layer) => modules.some((m) => m.layer === layer);
   const lacksLayer = (m) => requiredLayersOf(m.manifest).find((l) => !filled(l));

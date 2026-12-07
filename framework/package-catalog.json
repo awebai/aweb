@@ -70,6 +70,7 @@
       "capability": "oats.authoring"
     },
     "oats.knowledge-theory": "oats.framework",
+    "aweb.core": "oats.framework",
     "oats.core": "oats.framework",
     "oats.setup": "oats.framework",
     "oats.onboarding": "oats.framework",

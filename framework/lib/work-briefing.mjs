@@ -21,8 +21,14 @@ export const BOUNDARY_SOURCE = "kernel:instance-boundary";
 export const workModeSource = (mode) => `work-mode:${mode}`;
 /** Whether `source` names one of the two briefing blocks. */
 export const isWorkBriefingSource = (source) => source === BOUNDARY_SOURCE || (typeof source === "string" && source.startsWith("work-mode:"));
-/** The capability that carries the briefing by default. */
-export const CORE_CAPABILITY = "oats.core";
+/** The capability that carries the briefing by default: the core, `aweb.core` (design record
+ *  2026-12-07-aweb-core-id), and its former id, which a window copy of the package and every home spawned
+ *  before still carry. The core is judged by either id, wherever modules are read for composition (a
+ *  resolution's, or a home's recorded ones at an upgrade). */
+export const CORE_CAPABILITY = "aweb.core";
+export const OLD_CORE_CAPABILITY = "oats.core";
+/** Is `name` the core, by either id? */
+export const isCoreCapability = (name) => name === CORE_CAPABILITY || name === OLD_CORE_CAPABILITY;
 /** The first oats.framework release whose oats.core declares `workBriefing`: what E_CORE_BRIEFING_MISSING
  *  tells an operator to pin. The release lane sets release versions and confirms this one at release. */
 export const WORK_BRIEFING_FRAMEWORK_SINCE = "1.33.0";
@@ -54,11 +60,11 @@ export function workBriefingOf(modules, { soul, kernel }) {
     const names = carriers.length === 2 ? `${carriers[0]} and ${carriers[1]} both` : `${carriers.slice(0, -1).join(", ")} and ${carriers.at(-1)} all`;
     throw fail("E_WORK_BRIEFING_CONFLICT", `${names} carry the work briefing; a soul composes one. Turn one off in ${soul}'s soul.yaml.`, { capabilities: carriers, soul });
   }
-  const core = list.find((m) => m?.name === CORE_CAPABILITY);
+  const core = list.find((m) => isCoreCapability(m?.name));
   if (core && !declaresBriefing(core.manifest)) {
     const version = typeof core.manifest?.version === "string" ? core.manifest.version : "(unversioned)";
-    throw fail("E_CORE_BRIEFING_MISSING", `${CORE_CAPABILITY} ${version} (${sourceOf(core)}) carries no work briefing, and OATS ${kernel} no longer composes one itself. Pin oats.framework ${WORK_BRIEFING_FRAMEWORK_SINCE} or later in oats-workspace.yaml and run oats sync; or turn ${CORE_CAPABILITY} off for the souls that should run without one.`,
-      { capability: CORE_CAPABILITY, version, from: core.from ?? null, kernel, soul, since: WORK_BRIEFING_FRAMEWORK_SINCE });
+    throw fail("E_CORE_BRIEFING_MISSING", `${core.name} ${version} (${sourceOf(core)}) carries no work briefing, and OATS ${kernel} no longer composes one itself. Pin oats.framework ${WORK_BRIEFING_FRAMEWORK_SINCE} or later in oats-workspace.yaml and run oats sync; or turn ${core.name} off for the souls that should run without one.`,
+      { capability: core.name, version, from: core.from ?? null, kernel, soul, since: WORK_BRIEFING_FRAMEWORK_SINCE });
   }
   if (!carriers.length) return null;
   const carrier = list.find((m) => m.name === carriers[0]);
@@ -71,7 +77,7 @@ export function workBriefingOf(modules, { soul, kernel }) {
  *  computes its no-work-briefing warning with it; the refusals are the composition check's. */
 export function composesNoBriefing(modules) {
   const list = Array.isArray(modules) ? modules : [];
-  return !list.some((m) => declaresBriefing(m?.manifest) || m?.name === CORE_CAPABILITY);
+  return !list.some((m) => declaresBriefing(m?.manifest) || isCoreCapability(m?.name));
 }
 
 /** The warning a soul that composes no briefing gets (preview, spawn, `doctor --soul`). */

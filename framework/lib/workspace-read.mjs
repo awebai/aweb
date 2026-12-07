@@ -128,7 +128,7 @@ async function desktopFacts(result, discovery, lock, ctx) {
 export function standalonePackages(catalog) {
   let id = "oats.framework";
   const file = officialCatalogFile();
-  try { const alias = officialCapabilityAliases()["oats.core"]; id = (typeof alias === "string" ? alias : alias?.package) ?? id; } catch { /* the catalog is diagnosed below */ }
+  try { const aliases = officialCapabilityAliases(); const alias = aliases["aweb.core"] ?? aliases["oats.core"]; id = (typeof alias === "string" ? alias : alias?.package) ?? id; } catch { /* the catalog is diagnosed below */ }
   const version = standaloneCatalogVersion(catalog?.[id]?.ref);
   if (version) return { packages: { [id]: version }, problems: [] };
   const why = catalog?.[id] ? `its ref ${JSON.stringify(catalog[id].ref)} carries no version` : `it has no entry ${JSON.stringify(id)}`;

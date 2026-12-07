@@ -959,7 +959,9 @@ function privateSoulWarnings(souls) {
  * before ever building this view.
  */
 /** The capability every standalone spawn gets by default (decision 25). */
-export const STANDALONE_DEFAULT_CAPABILITY = "oats.core";
+export const STANDALONE_DEFAULT_CAPABILITY = "aweb.core";
+/** The core's former id (design record 2026-12-07-aweb-core-id): a soul naming either id makes its own choice. */
+const STANDALONE_CORE_IDS = Object.freeze([STANDALONE_DEFAULT_CAPABILITY, "oats.core"]);
 export function standaloneRepo(ref, commit, discovery, { remote: injected } = {}) {
   const remote = remoteOf({ remote: injected });
   const key = refKey(remote, ref);
@@ -988,13 +990,13 @@ export function standaloneRepo(ref, commit, discovery, { remote: injected } = {}
       } else if (from === "package") {
         // The operator's lock (oats sync against a catalog) is where package
         // capabilities resolve; standalone, only the kernel default is honoured.
-        if (name === STANDALONE_DEFAULT_CAPABILITY) { kept[name] = { from: "package" }; continue; }
+        if (STANDALONE_CORE_IDS.includes(name)) { kept[name] = { from: "package" }; continue; }
         problems.push({ code: "E_PACKAGE_MISSING", repoKey: key, path: `${soul.path}/soul.yaml#/capabilities/${pointerKey(name)}`, message: `${show(name)} comes from a package, but the workspace's packages cannot be read standalone` });
       } else {
         problems.push({ code: "E_NOT_A_MEMBER", repoKey: key, path: `${soul.path}/soul.yaml#/capabilities/${pointerKey(name)}`, message: `${show(name)} comes from ${show(from)}, which cannot be confirmed as a member without the workspace` });
       }
     }
-    if (!Object.hasOwn(declaredCaps, STANDALONE_DEFAULT_CAPABILITY)) kept[STANDALONE_DEFAULT_CAPABILITY] = { from: "package" };
+    if (!STANDALONE_CORE_IDS.some((id) => Object.hasOwn(declaredCaps, id))) kept[STANDALONE_DEFAULT_CAPABILITY] = { from: "package" };
     return { ...soul, capabilities: kept };
   });
   return {
