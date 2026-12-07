@@ -1,7 +1,9 @@
 # The core carries the work briefings; threads are a capability
 
-**Status:** proposal r3, 2026-12-07. Nothing here is built until both sides agree on this text.
-aweb's side answered r2 (`0b0be350`): yes to the shapes, with the conditions that r3 folds in.
+**Status:** proposal r4, 2026-12-07. Nothing here is built until both sides agree on this text.
+aweb's side answered r2 (`0b0be350`): yes to the shapes, with the conditions that r3 folded in.
+r4 takes their two source findings on r3: the block sources keep their names, with the
+capability as optional provenance; and the wire facts of section 6.
 Items marked **FOR PEPE AND JUAN** or **TO CONFIRM WITH PEPE** are not decided and must not be
 built on.
 
@@ -55,13 +57,16 @@ capability's inject: `kernel:instance-boundary` (`injects/instance-boundary.md`)
   `workBriefing`, after every capability's inject, as today: the boundary block, then the
   block for the instance's mode. A home upgraded normally gets the same boundary and mode
   text, in the same order, as before.
-- Block sources become `capability:<id>:instance-boundary` and
-  `capability:<id>:work-mode:<mode>` (today `kernel:instance-boundary` and
-  `work-mode:<mode>`), in the composed text's markers and in the `blocks` of
-  `inspect --soul`'s `composedInstructions`.
-- **A home composed before keeps its recorded composition.** `inspect --home` shows
-  `kernel:instance-boundary` and `work-mode:<mode>` for it until it is respawned or upgraded.
-  So a reader (the Desktop, the app) accepts both forms.
+- **The block sources keep their names**, `kernel:instance-boundary` and `work-mode:<mode>`,
+  as compatibility identifiers, in the composed text's markers and in the `blocks` of
+  `inspect --soul` and `inspect --home`. A new home adds the contributing capability's id as
+  optional provenance on those two blocks (`"capability": "oats.core"`). Renaming the sources
+  (r2's `capability:<id>:…`) is rejected: the released Desktop reads every
+  `capability:<suffix>` source as a capability id it can open, so it would offer a module
+  that does not exist, and the kernel's upgrade filter would drop the closing blocks
+  (verified by aweb's side at `1fcc3d2f`).
+- **A home composed before keeps its recorded composition**, with its provenance absent. A
+  reader treats a block without provenance as it does today.
 
 **Who may change them.** Any capability may declare `workBriefing`. A soul that wants other
 briefings turns the core off and names its own capability.
@@ -82,7 +87,7 @@ release that carries it.
 | old | old | As today: the kernel composes its own briefings. |
 | old | new | Refused with `E_CAPABILITY_INCOMPATIBLE`, naming the core's range: the new core's `compatibility.oats` starts at the new kernel. Without that floor an older runtime would ignore the field and compose its own copy, but the combination would rest on that leniency, so it is refused instead. |
 | new | old | Refused with `E_CORE_BRIEFING_MISSING` (above), naming the pin to set. |
-| new | new | Composed from the core: the same text and order as before; only the markers' source names change. |
+| new | new | Composed from the core: the same text, order and source names as before; the two blocks carry the core's id as provenance. |
 | new | either, core off | Spawns with no briefing; warning `no-work-briefing`. |
 
 A running or stopped home is unchanged in every row: its `AGENTS.md` was composed at spawn.
@@ -157,8 +162,13 @@ person seeing and answering a real question on each supported route (below).
   (oats.core's hooks, the pi bridge), with the permission, question and failed-turn claims and
   the `attention` reason a failed turn uses. `--producer agent` is refused, as it already is
   from outside the session.
-- A claim an agent set before the upgrade stays until its session's next start, restart or
-  stop clears it, as today. The board file is no longer read.
+- **Withdrawal.** The `instance-board` feature and the board row the kernel emits (in
+  status, inspect and events) go in the same release, never one without the other. A reader
+  keeps reading the board from older hosts that still emit it, so a mixed deployment stays
+  readable.
+- **Cutover.** An outstanding agent claim or board question is answered, or explicitly
+  retired, before the cutover; it is never dropped unseen. A claim an agent set stays until
+  its session's next start, restart or stop clears it, as today.
 - Text: the core's inject and `oats-operate` lose "set needs-input". They say: ask your person
   where your instructions say (a thread, with `aweb.threads`); otherwise ask through your
   harness's question dialog, never as plain text at the end of a turn, which gives no signal.
@@ -180,6 +190,9 @@ person seeing and answering a real question on each supported route (below).
 - **(b)** A migration check finds the gap before the upgrade (a soul with no `aweb.threads`
   on a harness with no question dialog the kernel sees) and refuses or warns, naming the soul
   and its two ways out: resolve `aweb.threads`, or stay on the earlier version.
+- **aweb's side's view:** a diagnostic alone is not enough, because it leaves a person in that
+  configuration with no way to answer. Under (b), the check would have to refuse, not only
+  warn.
 
 **Audit of the readers and writers to change with the removal.**
 
@@ -238,38 +251,53 @@ Capability ids that a soul names are contracts; package ids are not.
 
 These are aweb's shapes, as their owners gave them for this draft. The `aweb.threads` skill
 teaches them by name and cannot ship before they exist; aw 1.36.58 has none of them. Egress
-owns how native and OSS mail carry them, Wake the runtime binding, Pilot the hosted read.
+owns how native and OSS mail carry them, Wake the runtime binding, Pilot the hosted read, and
+Protocol checks wire compatibility.
+
+**What exists today** (aweb's side's source reading). A person's native identity can already
+send a signed plaintext reply in a conversation. The reply command reads the selected source
+message, but the plaintext envelope signs the conversation id, not the parent message id, and
+carries no structured choice. A stable-DID selector already exists for delivery, once the
+owner and an authorized route are known.
 
 - **Decision.** One open question on an explicitly bound thread, with a question id, its
   context, one to five stable choices and the person meant to answer. The person's choice
   comes back as an authenticated reply to that exact question and conversation. A duplicate
-  answer keeps its first result. An FYI leaves no question open.
+  answer keeps its first result. An FYI leaves no question open. **Answering one particular
+  question is a new wire requirement**: today's reply signs the conversation, not the
+  question, and has no structured choice.
 - **Long form.** The plain text is the message: it travels with it. An HTML representation is
   optional and waits for an agreed inert rendering contract. The app's renderer is the
   proposal for that contract: the elements it keeps, no attributes or styles, its limits.
   Until it is agreed, the skill teaches plain text or Markdown and names HTML as the later
   form.
-- **Resolve.** An explicit, authorized action on the thread. It records who and when, and a
-  repeat returns the current state. Still to define: what happens to a question that is open
-  when the thread is resolved, and how the app's reopen works. Native mail `ack` keeps its
-  meaning: one received message was read.
+- **Resolve.** An explicit, authorized action on the thread, with its own state. It records
+  who and when, and a repeat returns the current state. It is neither chat close (which stops
+  further mail) nor mail `ack` (which marks one received message read); both keep their
+  meaning.
 - **The person to address.** Resolve the current owner for the organization and the runtime
   instance, then a verified, permitted delivery address for that person in the selected
-  context. Unknown, absent and unavailable stay three results. `aw who`'s chain is evidence
-  about responsibility; a verified ancestor, a team roster or a display name alone does not
-  establish the owner or the route.
+  context. Unknown, absent and unavailable stay three results. Three facts stay separate: the
+  verified nearest human of the identity chain (`aw who`), the runtime owner, and whether that
+  person is reachable in the selected team. A verified ancestor, a team roster or a display
+  name alone does not establish the owner or the route.
 - **Capability discovery.** From the effective installed instance's resolved capability ids,
   scoped to that instance and its revision. An unknown or stale resolution stays observable.
   `resolvesThreads` answers whether the instance resolves `aweb.threads`; `boundToThreads`
   answers whether this viewer has the thread binding. The two stay separate facts, in lists,
   counts and detail reads.
 
+**Open, for both sides, before a serving contract can ship:**
+- the runtime-to-mail binding (section 7);
+- the product rules for reopening a resolved thread, and for a question still open when its
+  thread is resolved.
+
 ## 7. Where the thread lives
 
 The app's contract (r5, section 3.8) gives the person-agent thread to the runtime, as an
 organization / agent / person / thread binding. This record teaches aweb mail conversations.
 
-**Proposed join. TO CONFIRM WITH PEPE.** Messages travel in the existing signed mail
+**Proposed join. TO CONFIRM WITH PEPE, and open for both sides (section 6).** Messages travel in the existing signed mail
 conversation, and the runtime binds the chosen conversation to that person and that instance.
 This keeps existing mail and the app's scoped read. A mail conversation by itself opens no
 other participant's history and gives no right to resolve it: the binding does.
