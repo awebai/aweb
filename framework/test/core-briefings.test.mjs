@@ -20,6 +20,9 @@ import { briefingCore, briefingText, withBriefingCore, WORK_BRIEFING } from "./h
 import { manifestContract, REQUIRES_LAYERS_SINCE } from "../lib/capability-contract.mjs";
 import { KERNEL_VERSION } from "../lib/resolve.mjs";
 import { WORK_BRIEFING_FRAMEWORK_SINCE } from "../lib/work-briefing.mjs";
+import { resolutionWarningMessages } from "../lib/instance-resolution.mjs";
+import { previewData } from "../packages/client/spawn-preview-contract.mjs";
+import { spawnCreationReceipt } from "../packages/client/spawn-apply-contract.mjs";
 
 const ops = { "acme.ops": { manifest: { inject: "inject.md" }, files: { "inject.md": "## Ops instructions\n\nRun the ops.\n" } } };
 const json = (p) => JSON.parse(readFileSync(p, "utf8"));
@@ -188,6 +191,33 @@ test("acceptance F: a workspace default that needs an empty slot is left out, an
   const doctor = JSON.parse(fx.cli(["doctor", "--soul", "dev", "--json"]).stdout);
   assert.deepEqual(doctor.warnings.filter((w) => w.code === "threads-default-omitted"), [{ code: "threads-default-omitted", capability: "aweb.threads", layer: "messaging", message: "dev has no messaging capability, so the workspace default aweb.threads is left out" }]);
   assert.match(fx.cli(["doctor", "--soul", "dev"]).stdout, /warning {2}threads-default-omitted {2}dev has no messaging capability, so the workspace default aweb\.threads is left out/);
+});
+
+test("a spawn's composition warnings stay inside the bounds the clients read: at most 32 lines of at most 1000 characters, the last naming the rest; doctor --soul lists every one", (t) => {
+  // The projection alone: one line past the cap, and one message past the length.
+  const many = { warnings: Array.from({ length: 40 }, (_, i) => ({ code: "threads-default-omitted", message: `m${i}` })) };
+  const lines = resolutionWarningMessages(many);
+  assert.equal(lines.length, 32);
+  assert.deepEqual(lines.slice(0, 2), ["threads-default-omitted: m0", "threads-default-omitted: m1"]);
+  assert.equal(lines[31], "9 more composition warnings are not shown (oats doctor --soul lists every one)");
+  const [long] = resolutionWarningMessages({ warnings: [{ code: "no-work-briefing", message: "x".repeat(5000) }] });
+  assert.equal(long.length, 1000); assert.ok(long.endsWith("…"));
+  // In a deployment: 40 workspace defaults that need messaging, all left out of a soul that has none. The
+  // spawn's answer is one the Desktop's reader of a creation receipt takes.
+  const ids = Array.from({ length: 40 }, (_, i) => `needs-${String(i).padStart(2, "0")}`);
+  const caps = Object.fromEntries(ids.map((id) => [id, { manifest: { compatibility: { oats: `>=${REQUIRES_LAYERS_SINCE}` }, requiresLayers: ["messaging"] } }]));
+  const fx = withDefaults(v2Deployment({ t, souls: { dev: { soul: withBriefingCore() } }, capabilities: { ...briefingCore(), ...caps } }), ids);
+  const target = { workspace: fx.key, context: fx.dep, selector: { soul: "dev", agentsRoot: fx.root } };
+  const args = ["spawn", "dev", "--dir", fx.dep, "--agents-root", fx.root, "--purpose", "bounds", "--json"];
+  const previewed = ok(fx.cli([...args, "--preview"]), "preview");
+  assert.ok(previewData(previewed, target), "the Desktop reads the preview");
+  const omitted = (warnings) => warnings.filter((w) => w.startsWith("threads-default-omitted: ") || / more composition warnings /.test(w));
+  assert.equal(omitted(previewed.warnings).length, 32);
+  const created = ok(fx.cli([...args, "--no-launch", "--expect-decision", previewed.decision.revision, "--idempotency-key", "k-bounds"]), "spawn");
+  assert.equal(omitted(created.warnings).length, 32);
+  assert.ok(spawnCreationReceipt(created, { target, preview: previewed }), "the Desktop reads the creation receipt");
+  const doctor = JSON.parse(fx.cli(["doctor", "--soul", "dev", "--json"]).stdout);
+  assert.equal(doctor.warnings.filter((w) => w.code === "threads-default-omitted").length, 40, "doctor --soul lists every one");
 });
 
 test("acceptance G: a manifest that declares requiresLayers and whose compatibility.oats admits an older kernel is a manifest error, with its pointer", () => {

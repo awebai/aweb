@@ -22,7 +22,7 @@ import { loadLocal, observeWorkspace } from "./workspace.mjs";
 import { resolveSoul, kernelCompatibility, packageRef } from "./resolve.mjs";
 import { BY_TEAM_REMOVED, homeTeams, isRemovedTeamKeys, isTeamRefusal, memberNameOf, recordedTeams, reportRows, soulKeyOf, soulTeams, teamKeyOf, teamModel } from "./teams.mjs";
 import { LOCAL_FILE, launchLayers, nearestSoulKeys } from "./launch-preference.mjs";
-import { APPROVED_HOOKS, declaredSettings, locatedContractWarnings } from "./capability-contract.mjs";
+import { APPROVED_HOOKS, CONTRACT_WARNING_LINES, CONTRACT_WARNING_TEXT, declaredSettings, locatedContractWarnings } from "./capability-contract.mjs";
 import { materialize, moduleSkills, MODULES_DIR, plannedModuleSkills, SKILLS_DIR } from "./materialize.mjs";
 import { contentDigest, createReadSession, fetchRemoteTree } from "./remote.mjs";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
@@ -716,9 +716,18 @@ export function resolutionContractWarnings(resolution) {
 export function resolutionWarnings(resolution) {
   return Array.isArray(resolution?.warnings) ? resolution.warnings.map((w) => ({ ...w })) : [];
 }
-/** The same as a spawn and its preview carry them, among their other warning strings: `<code>: <message>`. */
+/** The same as a spawn and its preview carry them, among their other warning strings: `<code>: <message>`,
+ *  within the bounds the capability warnings keep (lib/capability-contract.mjs contractWarningMessages):
+ *  each clipped to CONTRACT_WARNING_TEXT characters, and at most CONTRACT_WARNING_LINES lines, the last
+ *  then naming how many more. So with the others a receipt stays inside what the clients read (at most 512
+ *  strings of at most 4096 characters, packages/client/spawn-apply-contract.mjs) however many defaults a
+ *  workspace leaves out; `oats doctor --soul` lists every one, whole. */
 export function resolutionWarningMessages(resolution) {
-  return resolutionWarnings(resolution).map((w) => `${w.code}: ${w.message}`);
+  const lines = resolutionWarnings(resolution).map((w) => `${w.code}: ${w.message}`);
+  const clip = (text) => (text.length > CONTRACT_WARNING_TEXT ? `${text.slice(0, CONTRACT_WARNING_TEXT - 1)}…` : text);
+  const shown = lines.length > CONTRACT_WARNING_LINES ? lines.slice(0, CONTRACT_WARNING_LINES - 1) : lines;
+  const more = lines.length - shown.length;
+  return [...shown.map(clip), ...(more ? [`${more} more composition warnings are not shown (oats doctor --soul lists every one)`] : [])];
 }
 
 /** The hooks a row carries: the events this kernel runs. An unknown event (a newer
