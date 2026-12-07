@@ -303,18 +303,29 @@ const unixAt = (label, holders = false) => {
   return { label, at, file, sockets: [...inodes].map(([inode, v]) => ({ inode, ...v })) };
 };
 const seen = [];
-/** Kill the fixture's server and wait until it has exited: the next call plans a start again. */
+/** Kill the fixture's server and wait until it and its panes have exited (the fix on
+ *  agents/aweb-expert-wake-fixes-aeeh-fix). DIAGNOSTIC (never to land): each kill records, in
+ *  /tmp/aeeh-kills.jsonl, whether the listener was still in /proc/net/unix once the server's pid was gone,
+ *  and how long the panes outlived the server. */
 const killServer = () => {
   const on = (...args) => execFileSync("tmux", ["-S", H.oatsSocket(), ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   const pid = Number(on("display-message", "-p", "#{pid}"));
-  seen.push(unixAt("before kill of " + pid, true));
+  const panes = on("list-panes", "-a", "-F", "#{pane_pid}").split("\\n").filter(Boolean).map(Number);
   const t0 = Date.now();
   on("kill-server");
-  const gone = () => { try { process.kill(pid, 0); return false; } catch { return true; } };
+  const alive = (p) => { try { process.kill(p, 0); return true; } catch { return false; } };
+  const nap = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
   let i = 0;
-  for (; !gone() && i < 400; i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-  killed.push({ pid, waits: i, gone: gone(), ms: Date.now() - t0, at: Date.now() });
-  seen.push(unixAt("after " + pid + " is gone"));
+  for (; alive(pid) && i < 400; i += 1) nap();
+  const serverGoneMs = Date.now() - t0;
+  const atServerGone = unixAt("server gone");
+  const panesAliveAtServerGone = panes.filter(alive);
+  let j = 0;
+  for (; panes.some(alive) && j < 400; j += 1) nap();
+  const record = { pid, panes, serverGoneMs, panesAliveAtServerGone, panesGoneMs: Date.now() - t0, listenerAtServerGone: (atServerGone.sockets ?? []).some((k) => k.flags === "00010000"), panesStillAlive: panes.filter(alive) };
+  killed.push({ ...record, at: Date.now() });
+  try { fs.appendFileSync("/tmp/aeeh-kills.jsonl", JSON.stringify(record) + "\\n"); } catch {}
+  seen.push(atServerGone, unixAt("after panes gone"));
 };
 /** What the kernel writes on stderr while it makes sure of the session, held as a test holds it. */
 const heard = (session) => {
