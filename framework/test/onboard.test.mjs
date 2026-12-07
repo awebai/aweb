@@ -442,13 +442,13 @@ test("0.25.2 R10: onboard next-steps treat the host as a member like the others 
     writeFileSync(join(sa, "oats-local.yaml"), `schemaVersion: 2\nworkspace: ${fx.refs.marketing}\nstandalone: ${fx.refs.marketing}\n`);
     r = oats(["sync", "--dir", sa], { cwd: sa, env, base });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, /^workspace {2}\(standalone view of marketing \(explicit in oats-local\.yaml\): its own souls \+ oats\.core\)/m, r.stdout);
+    assert.match(r.stdout, /^workspace {2}\(standalone view of marketing \(explicit in oats-local\.yaml\): its own souls \+ aweb\.core\)/m, r.stdout);
     assert.doesNotMatch(r.stdout, /cannot be read/, "nothing was refused: the header must not claim the workspace cannot be read");
     r = oats(["souls", "--dir", sa], { cwd: sa, env, base });
     assert.match(r.stdout, /— standalone view of marketing \(explicit in oats-local\.yaml\)/);
     assert.doesNotMatch(r.stdout, /cannot be read/);
     r = oats(["workspace", "status", "--dir", sa], { cwd: sa, env, base });
-    assert.match(r.stdout, /^ {2}\(standalone view of marketing \(explicit in oats-local\.yaml\): its own souls \+ oats\.core\)$/m);
+    assert.match(r.stdout, /^ {2}\(standalone view of marketing \(explicit in oats-local\.yaml\): its own souls \+ aweb\.core\)$/m);
 
     // (2b) unreadable host (workspace: names a member whose host cannot be read): the header names the failure.
     unreadable = await makeUnreadable(fx, "agents");
@@ -457,10 +457,10 @@ test("0.25.2 R10: onboard next-steps treat the host as a member like the others 
     writeFileSync(join(un, "oats-local.yaml"), `schemaVersion: 2\nworkspace: ${fx.refs.data}\n`);
     r = oats(["sync", "--dir", un], { cwd: un, env, base });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, /^workspace {2}\(standalone — the workspace of data cannot be read \(E_REMOTE_UNREADABLE: (?:not-found|auth) — \S+agents\.git\); its own souls \+ oats\.core\)/m, r.stdout);
+    assert.match(r.stdout, /^workspace {2}\(standalone — the workspace of data cannot be read \(E_REMOTE_UNREADABLE: (?:not-found|auth) — \S+agents\.git\); its own souls \+ aweb\.core\)/m, r.stdout);
     r = oats(["onboard", join(base, "un2"), "--workspace", fx.refs.data], { cwd: base, env, base });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, /^ {2}\(standalone — the workspace of data cannot be read from here \(E_REMOTE_UNREADABLE: (?:not-found|auth) — \S+agents\.git\); its own souls \+ oats\.core\)$/m, r.stdout);
+    assert.match(r.stdout, /^ {2}\(standalone — the workspace of data cannot be read from here \(E_REMOTE_UNREADABLE: (?:not-found|auth) — \S+agents\.git\); its own souls \+ aweb\.core\)$/m, r.stdout);
     assert.match(r.stdout, /\(the host \S+agents\.git is not a member: nothing to clone|git clone \S+data\.git/, "standalone next steps still list the member");
   } finally {
     if (unreadable) await unreadable.restore();
