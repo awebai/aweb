@@ -704,9 +704,10 @@ copy keeps `>=0.49.0`. One core resolves on every kernel.
   id wherever it reads a home's recorded modules.
 - **What does not change:** a waiting claim's producer stays `oats.core`
   (`oats instance waiting clear --producer oats.core`), and while the copy
-  ships the core's hook messages still begin `oats.core:` and its "You run on
-  OATS" inject keeps naming `oats.core`, so a kernel before 0.71.0 composes the
-  same `AGENTS.md` from this package as from the one before it.
+  ships the core's hook messages still begin `oats.core:`, and the package's
+  injects (the core's "You run on OATS", `oats.setup`'s) keep naming
+  `oats.core`, so a kernel before 0.71.0 composes the same `AGENTS.md` from this
+  package as from the one before it, for any soul.
 
 **The window.** `oats.core` stays valid, with the `capability-renamed` warning
 and its remedy, through the release that introduces `aweb.core` and one
