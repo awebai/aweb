@@ -422,14 +422,11 @@ test("case 9: a home that keeps oats.core reads current in status while its modu
 });
 
 test("case 8: a new aweb.core home (the real core's files): one core; its Claude hooks write one set of entries under .oats/modules/aweb.core/; the recorded Notification and Stop commands set and clear a claim under the producer oats.core", async (t) => {
-  // The real aweb.core and its window copy; their floors relaxed for this source kernel (it reports
-  // KERNEL_VERSION, below aweb.core's real floor, which the release sets).
-  const real = (dir) => json(join(ROOT, "oats-package/capabilities", dir, "oats.json"));
+  // The real aweb.core and its window copy, as the package ships them (this kernel meets aweb.core's floor).
   const fx = v2Deployment({ t,
     souls: { named: { soul: { capabilities: { "aweb.core": { from: "here" } } } }, former: { soul: { capabilities: { "oats.core": { from: "here" } } } } },
     capabilityDirs: { "aweb-core": join(ROOT, "oats-package/capabilities/aweb-core"), "oats-core": join(ROOT, "oats-package/capabilities/oats-core") },
     local: { "launch-configs": { claude: { harness: "claude" } } } });
-  fx.commit({ "capabilities/aweb-core/oats.json": { json: { ...real("aweb-core"), compatibility: { oats: ">=0.49.0" } } } }, "the floor this source kernel can spawn");
   const a = await fx.spawn("named", { name: "a", noLaunch: true, launchConfig: "claude" });
   const o = await fx.spawn("former", { name: "o", noLaunch: true, launchConfig: "claude" });
   const ia = fx.cli(["inspect", "--home", a.home, "--json"]).json();

@@ -4,9 +4,9 @@
 // a receipt in the home, so a test counts how many cores a spawn composed and ran. A package's lock entry is
 // written as `oats sync` writes it: its capabilities as the package lists them.
 //
-// The fixture cores carry no `compatibility`: the source kernel reports 0.70.8, below aweb.core's real floor
-// (lib/work-briefing.mjs CORE_ALIAS_SINCE), which the release sets; `npm run validate` holds the real
-// package's floor (scripts/check-knowledge-theory-package.mjs checkCoreWindowCopy).
+// The fixture cores carry no `compatibility`, so their tests hold whatever the kernel's version against
+// aweb.core's real floor (lib/work-briefing.mjs CORE_ALIAS_SINCE); `npm run validate` holds the real package's
+// floor (scripts/check-knowledge-theory-package.mjs checkCoreWindowCopy).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { briefingCore } from "./briefing-core.mjs";
