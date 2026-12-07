@@ -1,8 +1,9 @@
 # The core carries the work briefings; threads are a capability
 
-**Status:** proposal r6, 2026-12-07. Sections 1 and 2 are agreed by both sides (option A) and
-being built; r6 changes only sections 6 and 7, with aweb's side's protocol review of r5.
-Earlier: r5, Nothing here is built until both sides agree on this text.
+**Status:** proposal r7, 2026-12-07. Sections 1 and 2 are agreed by both sides (option A) and
+being built. r7 records Pepe's side's three decisions of 7 December (sections 3, 6 and 7);
+aweb's side's answer to each is owed. r6 added aweb's side's protocol review (sections 6 and
+7). Nothing else here is built until both sides agree on its text.
 aweb's side answered r2 (`0b0be350`): yes to the shapes, with conditions (r3), two source
 findings (r4: the block sources keep their names; the wire facts of section 6), and their
 framework review (r5: whether a home has a signal is a fact of its launch; the default seam;
@@ -209,7 +210,8 @@ existing home may lose its board is decided by that fact.
 | No threads; Codex | No tool the kernel sees | Nothing | **No** |
 | No threads; other Claude launch modes, provider-backed homes | Unknown | Unknown | **Needs evidence** before such a home loses its board |
 
-**The no-threads, no-signal case. FOR PEPE AND JUAN; neither way is chosen here.** It is
+**The no-threads, no-signal case. Pepe's side has answered (below); Juan's side's answer is
+owed.** It is
 larger than Codex alone: it includes the default pi launch, and possibly other Claude launch
 modes and provider-backed homes until evidence says otherwise.
 
@@ -222,6 +224,12 @@ modes and provider-backed homes until evidence says otherwise.
 - **aweb's side's view:** a diagnostic alone is not enough, because it leaves a person in that
   configuration with no way to answer. Under (b), the check would have to refuse, not only
   warn.
+- **Pepe's side's position (7 December):** every agent can use aweb, so every agent can have
+  threads. The way out for a launch with no signal is `aweb.threads`, not keeping
+  `attention`. That is (b) in its refusing form: before the removal applies, a soul with no
+  `aweb.threads` on a launch with no signal is refused, naming the soul and its way out
+  (resolve `aweb.threads`, which needs the messaging slot). It meets aweb's side's condition
+  above.
 
 **Audit of the readers and writers to change with the removal.**
 
@@ -306,12 +314,16 @@ owner and an authorized route are known.
   the question.** So in the app a visible reply alone cannot clear an open question. With
   encrypted mail the service sees routing and parent metadata but not the choice: recording
   "answered" there needs an explicitly authorized action by a party that can read the answer.
-- **Long form.** The plain text is the message: it travels with it; plain text and Markdown
-  already work. An HTML representation is optional and waits for an agreed inert rendering
-  contract. The app's renderer is the
-  proposal for that contract: the elements it keeps, no attributes or styles, its limits.
-  Until it is agreed, the skill teaches plain text or Markdown and names HTML as the later
-  form.
+- **Long form: HTML now (Pepe's side, 7 December).** A long-form message carries an HTML
+  document with its plain text. The plain text is the message and travels with it (the app
+  keeps up to 20,000 UTF-16 units); it is what a reader without the HTML reads. The HTML is
+  shown apart (the app keeps up to 524,288 characters). The skill teaches minimal HTML within
+  the elements the app's renderer keeps: no attributes, no CSS, no script, no images. How
+  native and OSS mail carry the HTML beside the text is Egress's.
+  **Still for both sides to agree:** the inert rendering contract (the kept elements, how
+  attributes and links are handled, the limits, what a client without it shows). The app's
+  renderer is the proposal; its page will be cited here at its exact version. Until both
+  sides agree it, the `aweb.threads` change stays a draft.
 - **Resolve.** An explicit, authorized action on the thread, with its own state. It records
   who and when, and a repeat returns the current state. It is neither chat close (which stops
   further mail) nor mail `ack` (which marks one received message read); both keep their
@@ -332,7 +344,8 @@ owner and an authorized route are known.
   counts and detail reads.
 
 **Open, FOR PEPE AND JUAN, before a serving contract can ship:**
-- the runtime-to-mail join itself (section 7);
+- aweb's side's agreement to the runtime-to-mail join, and the binding's details (section 7);
+- the inert rendering contract for long-form HTML (above);
 - who may answer a question, and who may resolve and reopen a thread;
 - what happens when resolution meets an unanswered question, and when answers compete.
 
@@ -341,8 +354,10 @@ owner and an authorized route are known.
 The app's contract (r5, section 3.8) gives the person-agent thread to the runtime, as an
 organization / agent / person / thread binding. This record teaches aweb mail conversations.
 
-**Proposed join. TO CONFIRM WITH PEPE, and open for both sides (section 6).** Messages travel in the existing signed mail
-conversation, and the runtime binds the chosen conversation to that person and that instance.
+**The join. Confirmed by Pepe's side (7 December); open for aweb's side's agreement and the
+binding's details (section 6).** A thread is aweb mail in an aweb thread, from the agent to
+its person; any person can use aweb, so every agent can have threads. Messages travel in the
+existing signed mail conversation, and the runtime binds the chosen conversation to that person and that instance.
 This keeps existing mail and the app's scoped read. A mail conversation by itself opens no
 other participant's history and gives no right to resolve it: the binding does.
 
@@ -351,6 +366,6 @@ conversation to the organization, the instance revision, the agent and the curre
 person. Resolution may then be runtime state scoped to that binding. A portable claim that a
 participant resolved a thread would need that participant's own signed event.
 
-If Pepe does not confirm it, the alternative is r5 section 3.8 read on its own: a thread the
-runtime keeps apart from mail. That choice is then for Juan and Pepe to decide, and sections
-4 and 6 change with it.
+If aweb's side does not agree, the alternative is r5 section 3.8 read on its own: a thread
+the runtime keeps apart from mail. That choice is then for Juan and Pepe to decide, and
+sections 4 and 6 change with it.
