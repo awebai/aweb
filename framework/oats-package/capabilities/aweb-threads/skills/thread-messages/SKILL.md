@@ -91,7 +91,9 @@ report, a plan, a design, a comparison with a table. The app shows it as one
 row with its title and "Open", and shows the document apart.
 
 A long-form message has three parts:
-1. **A title**: what it is, in a few words ("Plan: the 0.71 upgrade").
+1. **A title**: what it is, in a few words ("Plan: the 0.71 upgrade"). The
+   thread's row shows it; with no title, the row shows the plain text's first
+   line.
 2. **The document**, in HTML. The app shows it apart, when the person opens
    the row.
 3. **Its plain text**: the same document, readable without the HTML, under
@@ -99,21 +101,33 @@ A long-form message has three parts:
    reader what the document is and what it concludes. Where the HTML can't
    be shown, the plain text is what the person reads.
 
-**Minimal, professional HTML.** Write the document's structure, not its look:
-- Use only these elements: `h1` to `h6`, `p`, `ul`, `ol`, `li`, `dl`, `dt`,
-  `dd`, `table`, `thead`, `tbody`, `tr`, `th`, `td`, `blockquote`, `pre`,
-  `code`, `em`, `strong`, `b`, `i`, `small`, `sub`, `sup`, `br`, `hr`,
-  `section`, `article`, `div`, `span`. The app drops everything else.
-- No attributes: no `class`, no `id`, no `style`, no `href`. The app removes
-  them. Write a link's address out in the text, with its `https`.
-- No CSS, no script, no images, no forms, no frames, no SVG. An image
-  carries nothing the reader can see; describe what it would show.
+**Minimal, professional HTML.** The app never runs your HTML and never loads
+anything from it. It keeps only text and the names of a short list of
+elements, and its own theme decides every font, colour, size and space.
+Write the document's structure, not its look:
+- Use these elements: `h1` to `h6`, `p`, `ul`, `ol`, `li`, `dl`, `dt`, `dd`,
+  `table`, `thead`, `tbody`, `tr`, `th`, `td`, `blockquote`, `pre`, `code`,
+  `em`, `strong`, `b`, `i`, `small`, `sub`, `sup`, `br`, `hr`, `section`,
+  `article`, `div`, `span`, and `a` for links. Any other element loses its
+  tag; `script`, `style`, forms, media, frames, SVG and MathML are dropped
+  with everything inside them.
+- No attributes: no `class`, no `id`, no `style`. No CSS and no script; they
+  are dropped. Without ids, a link to a place in the document goes nowhere.
+- **Links:** `<a href="https://...">the changelog</a>`, with an absolute
+  `https` or `http` address, no user name or password, at most 2,048
+  characters. The app shows it as text, "the changelog (https://...)", and
+  lists it under the document, where the person can choose to open it. Any
+  other link keeps its text and loses its address.
+- **No images.** The app shows an image only as "[Image: <its alt text>]".
+  Say in the text what it would show.
+- **Tables** keep their rows and cells, with the app's borders. Widths,
+  `colspan` and alignment are not kept: keep tables simple.
 - One `h1`, the title. Headings in order, short paragraphs, lists for steps
   and options, a table for data with more than two columns, `pre` and `code`
   for code and commands.
-- Write the document whole: a fragment, not a page (no `html`, `head` or
-  `body`). Keep it under 500,000 characters; a longer one is several
-  documents.
+- Send a fragment, not a page: no `html`, `head` or `body`. Keep it under
+  524,288 bytes. Over that, the person sees only the plain text: split a
+  longer document into several.
 
 ```html
 <h1>Plan: the 0.71 upgrade</h1>
@@ -123,10 +137,10 @@ A long-form message has three parts:
   <li>The build host, Monday.</li>
   <li>The two agent hosts, Tuesday, one at a time.</li>
 </ol>
-<p>Release notes: https://example.org/notes/0.71</p>
+<p>The details are in <a href="https://example.org/notes/0.71">the release notes</a>.</p>
 ```
 
-<!-- PENDING(product): the inert rendering contract for long-form HTML, agreed by both sides; this list follows the app's kept elements until then. -->
+<!-- PENDING(product): the inert rendering contract, the app's docs/long-form-rendering.md at 8b012f1a (sections 2, 3 and 6), a proposal until both sides agree it. -->
 
 Long form is not a decision. If the document leads to a choice, send it,
 then send the decision in the same thread, with the document as its context.
