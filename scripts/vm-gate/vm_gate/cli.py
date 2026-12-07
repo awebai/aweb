@@ -46,6 +46,9 @@ def parser():
     run.add_argument("--steps")
     # aweb-cloud's journeys stage: a clone holding the mail sink its gate pins.
     run.add_argument("--sink-repo")
+    # aweb-cloud's installed client pair: its directory and its receipt's pinned sha256.
+    run.add_argument("--pair")
+    run.add_argument("--pair-receipt-sha256")
     harness.add_cli(sub)
     snap = sub.add_parser("snapshot")
     snap.add_argument("--sha", required=True)
@@ -81,9 +84,11 @@ def main(argv=None, *, factory=None, out=None):
             or args.aweb_source
             or args.steps
             or args.sink_repo
+            or args.pair
+            or args.pair_receipt_sha256
         ):
             raise Refused(
-                "--machine, --files, --image, --aweb-source, --steps and --sink-repo need --project"
+                "--machine, --files, --image, --aweb-source, --steps, --sink-repo and --pair need --project"
             )
         if not args.config:
             raise Refused("external --config or VM_GATE_CONFIG is required")

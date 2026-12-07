@@ -71,13 +71,20 @@ def admit(args):
         raise Refused("--sha must be a full lowercase commit SHA")
     if args.project != "servers" and args.steps:
         raise Refused("--steps is the servers project's input")
-    if args.sink_repo and not (
+    journeys_project = (
         args.project in release.CLOUD_PROJECTS
         and release.CLOUD_PROJECTS[args.project].journeys
-    ):
+    )
+    if args.sink_repo and not journeys_project:
         raise Refused(
             "--sink-repo is the mail sink of aweb-cloud's journeys stage, not this project's input"
         )
+    if (args.pair or args.pair_receipt_sha256) and not journeys_project:
+        raise Refused(
+            "--pair is the installed client of aweb-cloud's journeys stage, not this project's input"
+        )
+    if bool(args.pair) != bool(args.pair_receipt_sha256):
+        raise Refused("--pair and --pair-receipt-sha256 go together")
     if args.project == "servers":
         if args.files or args.image or args.aweb_source:
             raise Refused(
@@ -327,8 +334,13 @@ def project_job(args, *, factory=None, out=None):
                     "commit": sink["commit"],
                     "file_sha256": "sha256:" + sink["sha256"],
                 }
+                record["installed_pair"] = installed_pair(args, repo, record, platform)
         run_id = "vm-" + uuid.uuid4().hex
         record["run_id"] = run_id
+        if record.get("installed_pair"):
+            record["installed_pair"]["private_directory"] = (
+                release.PRIVATE_PREFIX + run_id
+            )
         directory = Path(config["state_root"]) / "runs" / run_id
         directory.mkdir(parents=True, mode=0o700)
         if args.project == "servers":
@@ -464,7 +476,11 @@ def project_job(args, *, factory=None, out=None):
             # Both Cloud gates are green only when their own summary shows every
             # stage PASSED; a missing row reads MISSING and is red.
             record["stages"] = release.cloud_stage_verdicts(
-                evidence, args.sha, cloud, journeys=bool(record.get("journeys"))
+                evidence,
+                args.sha,
+                cloud,
+                journeys=bool(record.get("journeys")),
+                pair_row=(record.get("installed_pair") or {}).get("row"),
             )
     except (Refused, Infrastructure) as exc:
         record["vm_gate"].update(
@@ -528,6 +544,31 @@ def journeys_sink(args, repo):
             f"{sink['file']} at {sink['commit']}"
         )
     return sink
+
+
+def installed_pair(args, repo, record, platform):
+    """The admitted head's installed client pair, or None.
+
+    A head whose scripts/gate.py names an INSTALLED_PAIR_ROW needs --pair and its
+    receipt pin, admitted here against the machine's platform; a head that names
+    none takes no --pair. The row joins the stages the run must show PASSED."""
+    row = release.installed_pair_row(repo, args.sha)
+    if row is None:
+        if args.pair:
+            raise Refused(
+                f"{args.sha}'s gate names no INSTALLED_PAIR_ROW: it takes no --pair"
+            )
+        return None
+    if not record.get("journeys"):
+        raise Refused(
+            f"{args.sha}'s gate names INSTALLED_PAIR_ROW without a journeys stage"
+        )
+    if not args.pair:
+        raise Refused(
+            f"{args.sha}'s gate names INSTALLED_PAIR_ROW {row}: pass --pair and --pair-receipt-sha256"
+        )
+    admitted = release.admit_pair(Path(args.pair), args.pair_receipt_sha256, platform)
+    return {"row": row, **admitted}
 
 
 def cloud_runtime(
@@ -603,12 +644,16 @@ def cloud_runtime(
         cloud_target="gate" if gate_only else "release-gate",
         cloud=release.CLOUD_PROJECTS[args.project],
         sink=sink,
+        pair=record.get("installed_pair"),
+        private=(record.get("installed_pair") or {}).get("private_directory"),
     )
     inputs = {
         "bundle": bundle,
         "archive": archive,
         "hermes_key": key,
         "sink": sink_path,
+        "pair": record.get("installed_pair"),
+        "private": (record.get("installed_pair") or {}).get("private_directory"),
     }
     if backend == "native":
         from .native import NativeRuntime

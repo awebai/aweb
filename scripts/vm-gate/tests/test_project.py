@@ -12,7 +12,7 @@ from vm_gate import project
 from vm_gate.cli import main
 from vm_gate.errors import Infrastructure
 from test_config import hashes
-from test_release import CloudFixture, commit, journey_gate
+from test_release import PRE_JOURNEY_GATE, CloudFixture, commit, journey_gate
 from test_source import git
 from test_images import QualifyingRun
 
@@ -1595,6 +1595,136 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         code, receipt = self.invoke("aweb", "--sink-repo", str(sink))
         self.assertEqual(code, 2, receipt)
         self.assertIn("--sink-repo", receipt["vm_gate"]["error"])
+        self.assertEqual(self.calls, [])
+
+    # aweb-cloud with an installed client pair: the head names the row it writes for
+    # it, the operator pins the pair's receipt, and the guest gets the pair read-only
+    # beside a private directory the run's evidence never holds.
+
+    def pair_head(self, sink_commit, sink_sha256, row="hosted_accept"):
+        line = f'INSTALLED_PAIR_ROW = "{row}"\n' if row else ""
+        return self.journeys_head(journey_gate(sink_commit, sink_sha256) + line)
+
+    def pair_evidence(self, head, row="PASSED"):
+        stages = {stage: "PASSED" for stage in (*PILOT_STAGES, "journeys")}
+        if row is not None:
+            stages["hosted_accept"] = row
+        self.pilot_evidence(stages=stages, sha=head)
+
+    def test_a_pair_head_ships_the_admitted_pair_and_needs_its_row_passed(self):
+        from test_installed_pair import write_pair
+
+        self.without_hermes_key()
+        sink, sink_commit, sink_sha256 = self.sink_repository()
+        head = self.pair_head(sink_commit, sink_sha256)
+        pair = self.root / "pair"
+        pinned = write_pair(pair)
+        extra = (
+            "--sink-repo",
+            str(sink),
+            "--pair",
+            str(pair),
+            "--pair-receipt-sha256",
+            pinned,
+        )
+        for row, expected in (("PASSED", 0), ("FAILED", 1), (None, 1)):
+            with self.subTest(row=row):
+                self.calls.clear()
+                self.pair_evidence(head, row)
+                code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+                self.assertEqual(code, expected, receipt)
+                self.assertEqual(receipt["stages"]["hosted_accept"], row or "MISSING")
+        installed = receipt["installed_pair"]
+        self.assertEqual(installed["row"], "hosted_accept")
+        self.assertEqual(
+            installed["receipt"], {"name": "build-receipt.json", "sha256": pinned}
+        )
+        self.assertEqual(installed["target"], "linux/amd64")
+        [call] = self.calls
+        inputs = call["executor_factory"].keywords["release"]
+        self.assertEqual(inputs["pair"]["receipt"]["sha256"], pinned)
+        self.assertEqual(inputs["private"], "/run/vm-gate-private-" + receipt["run_id"])
+        self.assertEqual(installed["private_directory"], inputs["private"])
+        command = call["command"]
+        self.assertIn("AWEB_GATE_PAIR_DIR=/opt/vm-gate/release-files/pair", command)
+        self.assertIn(
+            "AWEB_GATE_PRIVATE_DIR=/run/vm-gate-private-" + receipt["run_id"], command
+        )
+
+    def test_a_pair_that_does_not_fit_starts_no_machine(self):
+        from test_installed_pair import write_pair
+
+        self.without_hermes_key()
+        sink, sink_commit, sink_sha256 = self.sink_repository()
+        pair = self.root / "pair"
+        pinned = write_pair(pair)
+        arm = self.root / "arm-pair"
+        arm_pinned = write_pair(arm, target="linux/arm64")
+        with_row = self.pair_head(sink_commit, sink_sha256)
+        without_row = self.pair_head(sink_commit, sink_sha256, row=None)
+        sinks = ("--sink-repo", str(sink))
+        for name, head, extra, says in (
+            ("a pair head without --pair", with_row, sinks, "--pair"),
+            (
+                "--pair for a head that names no row",
+                without_row,
+                (*sinks, "--pair", str(pair), "--pair-receipt-sha256", pinned),
+                "INSTALLED_PAIR_ROW",
+            ),
+            (
+                "--pair without its receipt pin",
+                with_row,
+                (*sinks, "--pair", str(pair)),
+                "--pair-receipt-sha256",
+            ),
+            (
+                "a receipt pin without --pair",
+                with_row,
+                (*sinks, "--pair-receipt-sha256", pinned),
+                "--pair",
+            ),
+            (
+                "a receipt that is not the pinned one",
+                with_row,
+                (*sinks, "--pair", str(pair), "--pair-receipt-sha256", "0" * 64),
+                "pinned receipt",
+            ),
+            (
+                "a pair for another platform",
+                with_row,
+                (*sinks, "--pair", str(arm), "--pair-receipt-sha256", arm_pinned),
+                "linux/arm64",
+            ),
+        ):
+            with self.subTest(name=name):
+                self.calls.clear()
+                code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+                self.assertEqual(code, 2, receipt)
+                self.assertIn(says, receipt["vm_gate"]["error"])
+                self.assertEqual(self.calls, [])
+
+    def test_a_pair_row_on_a_head_without_journeys_is_refused(self):
+        self.without_hermes_key()
+        head = self.journeys_head(
+            PRE_JOURNEY_GATE + 'INSTALLED_PAIR_ROW = "hosted_accept"\n'
+        )
+        code, receipt = self.invoke("aweb-cloud", sha=head)
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("journeys", receipt["vm_gate"]["error"])
+        self.assertEqual(self.calls, [])
+
+    def test_only_aweb_cloud_takes_a_pair(self):
+        from test_installed_pair import write_pair
+
+        pair = self.root / "pair"
+        pinned = write_pair(pair)
+        for project_name in ("ac", "aweb"):
+            with self.subTest(project=project_name):
+                code, receipt = self.invoke(
+                    project_name, "--pair", str(pair), "--pair-receipt-sha256", pinned
+                )
+                self.assertEqual(code, 2, receipt)
+                self.assertIn("--pair", receipt["vm_gate"]["error"])
         self.assertEqual(self.calls, [])
 
 

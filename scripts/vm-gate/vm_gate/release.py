@@ -32,6 +32,12 @@ BACKENDS = ("merak", "hetzner", "native")
 IMAGE = re.compile(r"(?P<repository>[a-z0-9./-]+)@(?P<index>sha256:[0-9a-f]{64})")
 SHA = re.compile(r"[0-9a-f]{40}")
 GUEST_FILES = REMOTE + "/release-files"
+# An installed client pair (--pair), read-only to the gate, and the run's private channel beside it.
+GUEST_PAIR = GUEST_FILES + "/pair"
+PRIVATE_PREFIX = "/run/vm-gate-private-"
+PAIR_RECEIPT = "build-receipt.json"
+PAIR_INSTALLER_MODE = "0555"
+PAIR_FILE_MODE = "0444"
 GUEST_KEY_DIRECTORY = "/run/vm-gate-release"
 GUEST_KEY = GUEST_KEY_DIRECTORY + "/hermes-key"
 # aweb file name prefix -> the aweb project that builds it.
@@ -178,16 +184,13 @@ def cloud_bundle(repo, cloud_sha, out, main=None):
 # assignment of a literal (a tuple of strings for STAGES, a string for each pin).
 SINK_FILE = re.compile(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")
 HEX256 = re.compile(r"[0-9a-f]{64}")
+PAIR_ROW = re.compile(r"[a-z][a-z0-9_-]*")
+PAIR_FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+PAIR_BUNDLE = re.compile(r"sha256-[0-9a-f]{64}")
 
 
-def gate_constant(tree, name, cloud_sha):
-    """The literal ``name`` is assigned once at module level in ``tree``.
-
-    Every binding of ``name`` anywhere in the source counts: a write through any
-    target (a tuple, list or starred one, a loop, a with, an augmented or
-    annotated assignment, :=), a deletion, an import, a def or class, an except
-    or match capture. The one supported binding is a single module-level
-    ``NAME = <literal>``; anything else is refused, never ignored."""
+def bindings(tree, name):
+    """Every binding of ``name`` anywhere in ``tree``: (writes through a Name, every other kind)."""
     writes = [
         node
         for node in ast.walk(tree)
@@ -213,6 +216,18 @@ def gate_constant(tree, name, cloud_sha):
         or (isinstance(node, ast.MatchMapping) and node.rest == name)
         or (isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names)
     ]
+    return writes, others
+
+
+def gate_constant(tree, name, cloud_sha):
+    """The literal ``name`` is assigned once at module level in ``tree``.
+
+    Every binding of ``name`` anywhere in the source counts: a write through any
+    target (a tuple, list or starred one, a loop, a with, an augmented or
+    annotated assignment, :=), a deletion, an import, a def or class, an except
+    or match capture. The one supported binding is a single module-level
+    ``NAME = <literal>``; anything else is refused, never ignored."""
+    writes, others = bindings(tree, name)
     where = f"scripts/gate.py at {cloud_sha}"
     if not writes and not others:
         raise Refused(f"{where} assigns no {name}")
@@ -240,10 +255,9 @@ def cloud_journeys(repo, cloud_sha):
     four-stage contract of the pilot's commits before that stage, which ship
     nothing more. Otherwise the mail sink the gate pins, {file, commit, sha256}.
     Anything the launcher cannot decode is refused, never read as no journeys."""
-    text = git(repo, "show", f"{cloud_sha}:scripts/gate.py")
     try:
-        tree = ast.parse(text)
-    except SyntaxError:
+        tree = gate_tree(repo, cloud_sha)
+    except Refused:
         raise Refused(
             f"scripts/gate.py at {cloud_sha} does not parse, so its STAGES cannot be read"
         ) from None
@@ -274,6 +288,128 @@ def cloud_journeys(repo, cloud_sha):
             "SINK_FILE, SINK_COMMIT and SINK_SHA256 pins"
         )
     return {"file": file, "commit": commit, "sha256": digest}
+
+
+def gate_tree(repo, cloud_sha):
+    text = git(repo, "show", f"{cloud_sha}:scripts/gate.py")
+    try:
+        return ast.parse(text)
+    except SyntaxError:
+        raise Refused(f"scripts/gate.py at {cloud_sha} does not parse") from None
+
+
+def installed_pair_row(repo, cloud_sha):
+    """The summary row the admitted head writes for an installed client pair, or None.
+
+    A head takes a pair only when its scripts/gate.py binds INSTALLED_PAIR_ROW to
+    one literal stage name of its own; a head that never binds it takes none. Any
+    other binding, or a name the launcher already requires, is refused."""
+    tree = gate_tree(repo, cloud_sha)
+    writes, others = bindings(tree, "INSTALLED_PAIR_ROW")
+    if not writes and not others:
+        return None
+    row = gate_constant(tree, "INSTALLED_PAIR_ROW", cloud_sha)
+    known = {*CLOUD_PROJECTS["aweb-cloud"].stages, "journeys"}
+    if not (isinstance(row, str) and PAIR_ROW.fullmatch(row)) or row in known:
+        raise Refused(
+            f"scripts/gate.py at {cloud_sha}: INSTALLED_PAIR_ROW is not a new stage name"
+        )
+    return row
+
+
+def admit_pair(directory, receipt_sha256, platform):
+    """An installed client pair, admitted before any machine exists.
+
+    DIRECTORY (not a symlink) holds exactly three regular files: the pair's
+    build-receipt.json, whose sha256 is the operator's pin RECEIPT_SHA256, and the
+    archive and installer it names, each with the sha256 it records. The receipt
+    must target PLATFORM, the guest's own, and name a framework source commit, a
+    bundle digest and the installed executable's sha256. Returns the public facts
+    the receipt carries; the guest checks the same bytes again before the gate."""
+    if not (isinstance(receipt_sha256, str) and HEX256.fullmatch(receipt_sha256)):
+        raise Refused("--pair-receipt-sha256 must be 64 lowercase hex")
+    directory = Path(directory)
+    if directory.is_symlink() or not directory.is_dir():
+        raise Refused(f"--pair {directory} is not a directory")
+    receipt_path = directory / PAIR_RECEIPT
+    if receipt_path.is_symlink() or not receipt_path.is_file():
+        raise Refused(f"--pair {directory} holds no regular {PAIR_RECEIPT}")
+    data = receipt_path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != receipt_sha256:
+        raise Refused(f"{receipt_path} is not the pinned receipt {receipt_sha256}")
+    try:
+        receipt = json.loads(data)
+    except ValueError:
+        raise Refused(f"{receipt_path} is not a JSON receipt") from None
+    framework = receipt.get("framework") if isinstance(receipt, dict) else None
+    if not isinstance(framework, dict):
+        raise Refused(f"{receipt_path} names no framework")
+    if receipt.get("target") != platform:
+        raise Refused(
+            f"the pair targets {receipt.get('target')}, not the guest's {platform}"
+        )
+    for field in ("archive_sha256", "installer_sha256", "executable_sha256"):
+        if not (
+            isinstance(receipt.get(field), str) and HEX256.fullmatch(receipt[field])
+        ):
+            raise Refused(f"the pair receipt's {field} is not a sha256")
+    if not (
+        isinstance(framework.get("source_revision"), str)
+        and SHA.fullmatch(framework["source_revision"])
+    ):
+        raise Refused("the pair receipt's source_revision is not a full commit")
+    if not (
+        isinstance(framework.get("bundle_sha256"), str)
+        and PAIR_BUNDLE.fullmatch(framework["bundle_sha256"])
+    ):
+        raise Refused("the pair receipt's bundle_sha256 is not sha256-<hex>")
+    files = {}
+    for role in ("archive", "installer"):
+        name = receipt.get(role)
+        if (
+            not (isinstance(name, str) and PAIR_FILE_NAME.fullmatch(name))
+            or name == PAIR_RECEIPT
+        ):
+            raise Refused(f"the pair receipt's {role} is not a plain file name")
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            raise Refused(
+                f"the pair's {role} {name} is not a regular file in {directory}"
+            )
+        found = sha256(path)
+        if found != receipt[role + "_sha256"]:
+            raise Refused(
+                f"the pair's {role} {name} has sha256 {found}, not its receipt's"
+            )
+        files[role] = {"name": name, "sha256": found}
+    if files["archive"]["name"] == files["installer"]["name"]:
+        raise Refused("the pair receipt names one file as both archive and installer")
+    held = sorted(entry.name for entry in directory.iterdir())
+    if held != sorted(
+        [PAIR_RECEIPT, files["archive"]["name"], files["installer"]["name"]]
+    ):
+        raise Refused(
+            f"--pair {directory} holds {held}, not exactly the receipt's three files"
+        )
+    return {
+        "directory": str(directory.resolve()),
+        "receipt": {"name": PAIR_RECEIPT, "sha256": receipt_sha256},
+        **files,
+        "executable_sha256": receipt["executable_sha256"],
+        "target": receipt["target"],
+        "version": receipt.get("version"),
+        "source_revision": framework["source_revision"],
+        "bundle": framework["bundle_sha256"],
+    }
+
+
+def pair_files(pair):
+    """The admitted pair's files: (name, sha256, guest mode)."""
+    return [
+        (pair["receipt"]["name"], pair["receipt"]["sha256"], PAIR_FILE_MODE),
+        (pair["archive"]["name"], pair["archive"]["sha256"], PAIR_FILE_MODE),
+        (pair["installer"]["name"], pair["installer"]["sha256"], PAIR_INSTALLER_MODE),
+    ]
 
 
 def sink_bundle(sink_repo, sink, out):
@@ -537,13 +673,22 @@ def guest_script(
     cloud_target="release-gate",
     cloud=CLOUD_PROJECTS["ac"],
     sink=None,
+    pair=None,
+    private=None,
+    private_owner="gateuser",
 ):
     """Cloud's gate alone; its exit and output go under release/cloud/.
 
     It passes no budget: Cloud's gate sizes itself from the machine it runs on.
     A journeys head's mail sink (cloud_journeys, with its bundle's sha256) is
     checked out at its pinned commit and file bytes before the gate starts.
+    An admitted installed pair (admit_pair) is checked again, byte for byte, in
+    the guest's read-only pair directory, and the run's private directory must
+    exist as PRIVATE_OWNER's alone (0700) before the gate starts; the gate gets
+    both paths, the receipt's pin and the executable's sha256 in its environment.
     """
+    if pair is not None and private is None:
+        raise ValueError("an installed pair needs the run's private directory")
     release = logs + "/release"
     if cloud_target not in ("release-gate", "gate"):
         raise ValueError(f"unknown Cloud target {cloud_target!r}")
@@ -582,6 +727,28 @@ def guest_script(
         if cloud_target == "release-gate"
         else ""
     )
+    pair_check = ""
+    if pair is not None:
+        pair_dir = remote + "/release-files/pair"
+        cloud_env += [
+            f"AWEB_GATE_PAIR_DIR={pair_dir}",
+            f"AWEB_GATE_PAIR_RECEIPT_SHA256={pair['receipt']['sha256']}",
+            f"AWEB_GATE_PAIR_EXECUTABLE_SHA256={pair['executable_sha256']}",
+            f"AWEB_GATE_PRIVATE_DIR={private}",
+        ]
+        listing = "\n".join(sorted(name for name, _, _ in pair_files(pair)))
+        checks = "".join(
+            f"echo {Q(digest + '  ' + pair_dir + '/' + name)} | sha256sum -c - || exit 70\n"
+            for name, digest, _ in pair_files(pair)
+        )
+        private_ok = (
+            "import os, pwd, stat, sys; s = os.lstat(sys.argv[1]); "
+            "sys.exit(0 if stat.S_ISDIR(s.st_mode) and stat.S_IMODE(s.st_mode) == 0o700 "
+            "and pwd.getpwuid(s.st_uid).pw_name == sys.argv[2] else 1)"
+        )
+        pair_check = f"""test "$(ls -A {Q(pair_dir)})" = {Q(listing)} || exit 70
+{checks}python3 -c {Q(private_ok)} {Q(private)} {Q(private_owner)} || exit 70
+"""
     sink_checkout = ""
     if sink is not None:
         source = home + "/sink-source"
@@ -609,7 +776,7 @@ git --git-dir=cloud-origin symbolic-ref HEAD refs/heads/main || exit 70
 git clone --quiet cloud-origin cloud-source || exit 70
 {checkout}
 test "$(git -C cloud-source rev-parse HEAD)" = {Q(cloud_sha)} || exit 70
-{sink_checkout}cd {Q(home + "/cloud-source")}
+{sink_checkout}{pair_check}cd {Q(home + "/cloud-source")}
 git config user.name 'aweb release gate'
 git config user.email 'release-gate@localhost'
 {exports}
@@ -636,6 +803,22 @@ class ReleaseExecutor(Executor):
             self.upload(
                 self.release["archive"], REMOTE + "/cloud-image.tar", mode="0444"
             )
+        pair = self.release.get("pair")
+        if pair:
+            self.run(
+                f"install -d -m 0755 -o root -g root {GUEST_FILES} {GUEST_PAIR}",
+                "pair-directory",
+            )
+            for name, _, mode in pair_files(pair):
+                self.upload(
+                    Path(pair["directory"]) / name, GUEST_PAIR + "/" + name, mode=mode
+                )
+            # Read-only once every admitted file is in it.
+            self.run(f"chmod 0555 {GUEST_PAIR}", "pair-directory-closed")
+            self.run(
+                f"install -d -m 0700 -o gateuser -g gateuser {Q(self.release['private'])}",
+                "private-directory",
+            )
         if self.release["hermes_key"] is None:
             return
         self.run(
@@ -652,7 +835,50 @@ class ReleaseExecutor(Executor):
     def collect(self, server, timeout):
         self.deadline = time.monotonic() + timeout
         self.run(f"rm -f {GUEST_KEY}", "hermes-key-removed")
+        if self.release.get("private"):
+            self.close_private()
         return super().collect(server, timeout)
+
+    def close_private(self):
+        """Stop what could write the private directory and prove it absent, or refuse collection.
+
+        The stage removes its private directory itself; nothing here reads or
+        removes it. Bulk evidence is collected only after a definite absence: a
+        present directory, an unreadable one, or a closure that did not report is
+        a refusal, and the guest's deletion goes on without that archive."""
+        private = self.release["private"]
+        result = self.run(
+            self.env(root=True)
+            + f"timeout --signal=KILL 60 python3 {REMOTE}/operator/vm_gate/private_channel.py close "
+            + f"{Q(private)} gateuser",
+            "private-closure",
+            check=False,
+        )
+        try:
+            closure = json.loads(result.stdout)
+        except ValueError:
+            closure = None
+        proven = (
+            result.returncode == 0
+            and isinstance(closure, dict)
+            and closure.get("proven_absent") is True
+        )
+        (self.directory / "private-closure.json").write_text(
+            json.dumps(
+                {
+                    "path": private,
+                    "exit": result.returncode,
+                    "closure": closure,
+                    "proven_absent": proven,
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        if not proven:
+            raise Infrastructure(
+                f"the run's private directory {private} is not proven absent: bulk evidence refused"
+            )
 
 
 def well_formed(fields):
@@ -691,14 +917,17 @@ def exact_stage_verdicts(summary, stages):
 
 
 def cloud_stage_verdicts(
-    evidence, cloud_sha, cloud=CLOUD_PROJECTS["ac"], journeys=False
+    evidence, cloud_sha, cloud=CLOUD_PROJECTS["ac"], journeys=False, pair_row=None
 ):
     """Each stage's verdict, from the gate's own summary in the evidence.
 
     The required stages read MISSING when absent; a journeys head requires its
-    journeys stage too. A project whose every row counts also reports each
-    further row it wrote, so a new stage is judged without a launcher change."""
+    journeys stage too, and a run with an installed pair the head's pair row. A
+    project whose every row counts also reports each further row it wrote, so a
+    new stage is judged without a launcher change."""
     stages = (*cloud.stages, "journeys") if journeys else cloud.stages
+    if pair_row is not None:
+        stages = (*stages, pair_row)
     if cloud.exact_summary:
         return exact_stage_verdicts(
             Path(evidence)
