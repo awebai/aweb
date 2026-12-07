@@ -3,7 +3,7 @@
   "version": "3.1.0",
   "description": "The core capability (formerly oats.core). Day-to-day OATS operation from inside an instance: home and work, modules, status and drift, spawn preview and apply (harness, relations, teams to join), soul discovery, being spawned by a trigger, retiring instances you spawned, asking for a human's attention, and saving tokens when instances message each other (who a message is for, whether to send it, how long it is); for Claude Code instances, reports when the session waits on a permission prompt or a question, or a turn ended in an API error, and records each turn's start and end for the status row. It carries the work briefing every instance closes its AGENTS.md with: which directory is its home and which its work, and the rules of its work mode. No layer. Workspace setup and config is oats.setup.",
   "compatibility": {
-    "oats": ">=0.71.0"
+    "oats": ">=0.71.0-0"
   },
   "requires": [],
   "skills": [

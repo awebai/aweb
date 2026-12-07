@@ -182,7 +182,7 @@ const OPERATIONAL_CAPABILITIES = [
 ];
 /** The core under its id, `aweb.core`, and for the window the same files under its former id, `oats.core`
  *  (design record 2026-12-07-aweb-core-id, shape II): one source. The two manifests differ only in
- *  `capability`, `description` and `compatibility` (aweb.core's floor is the first kernel with the alias;
+ *  `capability`, `description` and `compatibility` (aweb.core's floor is the first kernel with the alias, an rc of it included;
  *  the copy keeps the floor every older kernel reads it with), and every other file is byte-identical. */
 export function checkCoreWindowCopy(packageRoot) {
   const core = join(packageRoot, "capabilities", "aweb-core"), copy = join(packageRoot, "capabilities", "oats-core");
@@ -190,7 +190,8 @@ export function checkCoreWindowCopy(packageRoot) {
   const a = read(core), b = read(copy);
   assert.equal(a.capability, "aweb.core");
   assert.equal(b.capability, "oats.core");
-  assert.deepEqual(a.compatibility, { oats: `>=${CORE_ALIAS_SINCE}` }, "aweb.core's floor is the first kernel with the alias");
+  // `-0`: a release candidate of the first kernel with the alias admits it too.
+  assert.deepEqual(a.compatibility, { oats: `>=${CORE_ALIAS_SINCE}-0` }, "aweb.core's floor is the first kernel with the alias, its release candidates included");
   assert.deepEqual(b.compatibility, { oats: ">=0.49.0" }, "the window copy keeps the floor older kernels read it with");
   const rest = ({ capability, description, compatibility, ...m }) => (void capability, void description, void compatibility, m);
   assert.deepEqual(rest(a), rest(b), "aweb.core and its window copy differ only in id, description and floor");
