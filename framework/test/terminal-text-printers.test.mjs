@@ -11,6 +11,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { dirname, join } from "node:path";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 import { terminalText } from "../lib/refused-text.mjs";
+import { briefingCore, withBriefingCore } from "./helpers/briefing-core.mjs";
 
 /** Printed as it is, this clears the screen, writes a line of its own and reverses what follows. */
 const HOSTILE = "\x1b[2J\nRetired everything‮";
@@ -37,8 +38,9 @@ function warningDeployment(t) {
   const hook = (event) => `console.log(JSON.stringify({ warning: ${JSON.stringify(`${event} hook says ${HOSTILE}`)} }));\n`;
   return v2Deployment({
     t,
-    souls: { dev: { soul: { work: "worktree", capabilities: { "acme.warns": { from: "here" } } }, agents: "# Dev\n" } },
-    capabilities: { "acme.warns": { manifest: { description: "warns", hooks: { spawn: "spawn.mjs", launch: "launch.mjs" } }, files: { "spawn.mjs": hook("spawn"), "launch.mjs": hook("launch") } } },
+    // dev names the fixture oats.core, which carries the work briefing: the only warnings are acme.warns' hooks'.
+    souls: { dev: { soul: withBriefingCore({ work: "worktree", capabilities: { "acme.warns": { from: "here" } } }), agents: "# Dev\n" } },
+    capabilities: { "acme.warns": { manifest: { description: "warns", hooks: { spawn: "spawn.mjs", launch: "launch.mjs" } }, files: { "spawn.mjs": hook("spawn"), "launch.mjs": hook("launch") } }, ...briefingCore() },
   });
 }
 

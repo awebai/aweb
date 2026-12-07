@@ -1011,7 +1011,12 @@ test("L6: declRevision and payloadRevision are fingerprinted apart; revision = h
 // decl/revision: re-pinned for 0.30 — resolution.soul lost `team` (and the fixture manifest its ignored `team`);
 // the test proves those are the ONLY moves (re-inserting them gives the pre-0.30 decl ce27f0e0fa837d02d037d752).
 // payload: unchanged since amendment K.
-const PIN_TEAMS = { decl: "36e5f09b512a15d6400d8062", payload: "a1b3a13c66f57295da2e910f", revision: "b65e3332f322c8eece145568" };
+// decl/revision: re-pinned again for 0.71 (the core carries the work briefing): the ONLY move is the fixture
+// oats.core's manifest gaining `workBriefing` (M.core), which every resolution now needs; with that key
+// removed and the briefing check skipped, this test and the compat one below give their previous pins
+// (decl 36e5f09b512a15d6400d8062 here, which the test below re-derives; 49eda34b0f18f97f06b40ffc and
+// 36e5f09b… below).
+const PIN_TEAMS = { decl: "e58e55729af23c712398c401", payload: "a1b3a13c66f57295da2e910f", revision: "6b659d7f5a968f3f7c4d25ca" };
 const teamsWorkspace = () => {
   const ws = workspaceFile();
   ws.teams = { ...ws.teams, engineering: { description: "Platform + data", team: "aweb:example.oss" }, cloud: { description: "hosted", team: "aweb:example.cloud" } };
@@ -1029,7 +1034,10 @@ test("composition, declRevision and the payload do not move with a soul's teams 
   // Re-inserting what 0.30 dropped — the soul's `team`, and the fixture manifest's `team` (a key the kernel
   // now ignores) — gives back the pre-0.30 pin: nothing else moved.
   const { name, repoKey, commit, path } = r.soul;
-  const modules = r.modules.map((m) => (m.name === "nw-release-tooling" ? { ...m, manifest: { capability: m.manifest.capability, version: m.manifest.version, description: m.manifest.description, team: "engineering", ...m.manifest } } : m));
+  // Taking away what 0.71 added — the fixture oats.core's `workBriefing` — gives back the 0.30 pin.
+  const before071 = r.modules.map((m) => { if (m.name !== "oats.core") return m; const { workBriefing, ...manifest } = m.manifest; void workBriefing; return { ...m, manifest }; });
+  assert.equal(revisionOf({ resolutionApi: 1, soul: { name, repoKey, commit, path }, modules: before071, slots: r.slots, skills: r.skills, injects: r.injects }), "36e5f09b512a15d6400d8062");
+  const modules = before071.map((m) => (m.name === "nw-release-tooling" ? { ...m, manifest: { capability: m.manifest.capability, version: m.manifest.version, description: m.manifest.description, team: "engineering", ...m.manifest } } : m));
   assert.equal(revisionOf({ resolutionApi: 1, soul: { name, repoKey, commit, team: "engineering", path }, modules, slots: r.slots, skills: r.skills, injects: r.injects }), "ce27f0e0fa837d02d037d752");
   const local = { schemaVersion: 2, workspace: R.agents, teams: { mine: { team: "aweb:me.x" } }, defaultTeam: "mine" };
   const dt = discovery({ workspace: { ...teamsWorkspace(), defaultTeam: "cloud", localTeams: true, souls: { "agents/release-manager": { default: "engineering", teams: ["engineering", "cloud"] } } } });
@@ -1117,8 +1125,11 @@ const compatSpawn = { providers: { "nw-tasks": { mode: "solo" } } };
 test("compat (#1719): with no tasks: payload and no committedOnly setting, a tasks-slot soul and a messaging soul resolve byte-identically to main", async () => {
   // Pinned FROM MAIN: computed on origin/main 232467e0f80b (before the tasks: payload and committedOnly existed)
   // with exactly this fixture, and compared as JSON text so key order counts too. Do not re-pin to make a change pass.
-  const PLANNER = '{"payloads":{"nw-chat":{"private":"per-host","channels":["northwind-eng"]},"nw-house-style":{},"nw-tasks":{"list":"planning","mode":"solo","nested":{"a":1,"b":2}},"oats.core":{},"oats.okf":{}},"payloadOrigins":{"nw-chat":{"/channels":{"kind":"soul","at":"soul.yaml#/messaging"},"/private":{"kind":"host","at":"oats-local.yaml#/settings/nw-chat"}},"nw-house-style":{},"nw-tasks":{"/list":{"kind":"soul","at":"soul.yaml#/tasks"},"/nested/a":{"kind":"soul","at":"soul.yaml#/tasks"},"/nested/b":{"kind":"host","at":"oats-local.yaml#/settings/nw-tasks"},"/mode":{"kind":"spawn","at":"--provider nw-tasks"}},"oats.core":{},"oats.okf":{}},"declRevision":"49eda34b0f18f97f06b40ffc","payloadRevision":"c530becaa19a8a810b7388ec","revision":"66324da0ac12e886de9739d4"}';
-  const RELEASE_MANAGER = '{"payloads":{"nw-chat":{"private":"per-human","channels":["northwind-eng"]},"nw-deploy":{},"nw-house-style":{},"nw-release-tooling":{},"oats.core":{},"oats.okf":{"owns":"release-manager","reads":["platform-engineer"]}},"payloadOrigins":{"nw-chat":{"/private":{"kind":"workspace","at":"oats-workspace.yaml#/messaging"},"/channels":{"kind":"soul","at":"soul.yaml#/messaging"}},"nw-deploy":{},"nw-house-style":{},"nw-release-tooling":{},"oats.core":{},"oats.okf":{"/owns":{"kind":"soul","at":"soul.yaml#/knowledge"},"/reads":{"kind":"soul","at":"soul.yaml#/knowledge"}}},"declRevision":"36e5f09b512a15d6400d8062","payloadRevision":"a1b3a13c66f57295da2e910f","revision":"b65e3332f322c8eece145568"}';
+  // The one re-pin since (0.71, the work briefing): only the declRevision and revision moved, because the fixture
+  // oats.core now declares `workBriefing`; without that key (and the check that needs it) they are main's
+  // 49eda34b0f18f97f06b40ffc / 66324da0ac12e886de9739d4 and 36e5f09b512a15d6400d8062 / b65e3332f322c8eece145568.
+  const PLANNER = '{"payloads":{"nw-chat":{"private":"per-host","channels":["northwind-eng"]},"nw-house-style":{},"nw-tasks":{"list":"planning","mode":"solo","nested":{"a":1,"b":2}},"oats.core":{},"oats.okf":{}},"payloadOrigins":{"nw-chat":{"/channels":{"kind":"soul","at":"soul.yaml#/messaging"},"/private":{"kind":"host","at":"oats-local.yaml#/settings/nw-chat"}},"nw-house-style":{},"nw-tasks":{"/list":{"kind":"soul","at":"soul.yaml#/tasks"},"/nested/a":{"kind":"soul","at":"soul.yaml#/tasks"},"/nested/b":{"kind":"host","at":"oats-local.yaml#/settings/nw-tasks"},"/mode":{"kind":"spawn","at":"--provider nw-tasks"}},"oats.core":{},"oats.okf":{}},"declRevision":"2cb672bf6207d38acb733e96","payloadRevision":"c530becaa19a8a810b7388ec","revision":"9ce03c2e094f758e64256fea"}';
+  const RELEASE_MANAGER = '{"payloads":{"nw-chat":{"private":"per-human","channels":["northwind-eng"]},"nw-deploy":{},"nw-house-style":{},"nw-release-tooling":{},"oats.core":{},"oats.okf":{"owns":"release-manager","reads":["platform-engineer"]}},"payloadOrigins":{"nw-chat":{"/private":{"kind":"workspace","at":"oats-workspace.yaml#/messaging"},"/channels":{"kind":"soul","at":"soul.yaml#/messaging"}},"nw-deploy":{},"nw-house-style":{},"nw-release-tooling":{},"oats.core":{},"oats.okf":{"/owns":{"kind":"soul","at":"soul.yaml#/knowledge"},"/reads":{"kind":"soul","at":"soul.yaml#/knowledge"}}},"declRevision":"e58e55729af23c712398c401","payloadRevision":"a1b3a13c66f57295da2e910f","revision":"6b659d7f5a968f3f7c4d25ca"}';
   const d = tasksDiscovery();
   assert.equal(JSON.stringify(pick(await resolveSoul(d, findSoul(d, "planner"), opts({ local: compatLocal, spawn: compatSpawn })))), PLANNER);
   assert.equal(JSON.stringify(pick(await resolveSoul(d, findSoul(d, "release-manager"), opts()))), RELEASE_MANAGER);

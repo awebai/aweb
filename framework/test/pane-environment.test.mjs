@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { isolateSessionEnvironment, oatsSocket, systemExecutable, waitUntil } from "./helpers/host-fixture.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 import { launchEffectiveEnv, launchEnvironment } from "../lib/core.mjs";
+import { briefingCore, withBriefingCore } from "./helpers/briefing-core.mjs";
 
 // Found on the caller's PATH: the isolated PATH links only the fixture's own tools.
 const MV = systemExecutable("mv"), LS = systemExecutable("ls");
@@ -100,13 +101,16 @@ const ACCOUNTS = join(base, "accounts");
 const spawnerAccount = account(join(ACCOUNTS, "spawner")), serverAccount = account(join(ACCOUNTS, "server")), sessionAccount = account(join(ACCOUNTS, "session")),
   configAccount = account(join(ACCOUNTS, "config")), loginAccount = account(join(ACCOUNTS, "login")), winnerAccount = account(join(ACCOUNTS, "winner"));
 
+// Every soul names the fixture oats.core, which carries the work briefing: the warnings these tests pin are
+// the pane-environment reads' alone ("nothing when they pass").
 const fx = v2Deployment({
   souls: {
-    dev: {},
-    gated: { soul: { capabilities: { "test.chan": { from: "here" } } } },
-    racer: { soul: { capabilities: { "test.chan": { from: "here" }, "test.racer": { from: "here" } } } },
+    dev: { soul: withBriefingCore() },
+    gated: { soul: withBriefingCore({ capabilities: { "test.chan": { from: "here" } } }) },
+    racer: { soul: withBriefingCore({ capabilities: { "test.chan": { from: "here" }, "test.racer": { from: "here" } } }) },
   },
   capabilities: {
+    ...briefingCore(),
     // A capability that needs a Claude plugin: the package gate probes for it.
     "test.chan": { manifest: { layer: "tasks", requires: [{ harness: "claude", package: PLUGIN }] } },
     // A spawn hook that creates the spawn's session first, with its own account: another creator

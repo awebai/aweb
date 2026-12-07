@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
+import { briefingCore, withBriefingCore } from "./helpers/briefing-core.mjs";
 
 const T = await import("../lib/triggers.mjs");
 const S = await import("../lib/schedule.mjs");
@@ -48,8 +49,10 @@ echo "unexpected gh $*" >&2; exit 2
 function fixture({ soul = {}, local = {}, capabilities = {} } = {}) {
   const fx = v2Deployment({
     name: "acme",
-    souls: { reviewer: { soul: { capabilities: { "acme-msg": { from: "here" }, ...Object.fromEntries(Object.keys(capabilities).map((id) => [id, { from: "here" }])) }, ...soul } } },
-    capabilities: { "acme-msg": { manifest: { layer: "messaging", settings: { join: { description: "team labels to join" } } } }, ...capabilities },
+    // reviewer names the fixture oats.core, which carries the work briefing: a fire whose spawn says nothing
+    // records no warnings.
+    souls: { reviewer: { soul: withBriefingCore({ capabilities: { "acme-msg": { from: "here" }, ...Object.fromEntries(Object.keys(capabilities).map((id) => [id, { from: "here" }])) }, ...soul }) } },
+    capabilities: { "acme-msg": { manifest: { layer: "messaging", settings: { join: { description: "team labels to join" } } } }, ...briefingCore(), ...capabilities },
     workspace: { teams: { global: { description: "Fixture" }, okf: { description: "Knowledge operations" } } },
     local,
   });
