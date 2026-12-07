@@ -28,8 +28,13 @@ packages:
   oats.framework: <version>        # a bare version resolves through package-catalog.json
 defaults:
   capabilities:
-    oats.core: { from: package }   # every soul gets the operating guidance
+    aweb.core: { from: package }   # every soul gets the operating guidance
 ```
+
+`aweb.core` is the core's id from OATS 0.71.0; a kernel before it reads the
+same files under the former id, `oats.core`, which this package keeps for the
+window. A workspace that still names `oats.core` is read as `aweb.core` by a
+kernel that has the alias, with a `capability-renamed` warning.
 
 ```yaml
 # souls/<operator soul>/soul.yaml
@@ -38,7 +43,7 @@ capabilities:
 ```
 
 In the standalone view (a member whose workspace host the operator cannot
-read) `oats.core` is the kernel's default, resolved from the catalog through
+read) `aweb.core` is the kernel's default, resolved from the catalog through
 the operator's own lock. Either way the package is locked like any other, and
 declaring it is the trust decision; its capabilities add no commands or hooks.
 
