@@ -22,8 +22,13 @@ const complete = {
 };
 const hostOrigins = (settings) => Object.fromEntries(Object.keys(settings).map((k) => [`/${k}`, { kind: "host", at: "oats-local.yaml" }]));
 
-test("the host settings are exactly the binding's machine facts", () => {
-  assert.deepEqual([...HOST_SETTINGS].sort(), Object.keys(complete).sort());
+// A hosted team admits through the service: the invitation file names the route in place of the
+// team key owner's home.
+const { team_admission_home: _owner, ...hosted0 } = complete;
+const hosted = { ...hosted0, hosted_invitation_file: "/srv/machine/invitation" };
+
+test("the host settings are exactly the binding's machine facts, with either admission route", () => {
+  assert.deepEqual([...HOST_SETTINGS].sort(), [...Object.keys(complete), "hosted_invitation_file"].sort());
 });
 
 test("a complete set from the host is read as it is", () => {
@@ -75,4 +80,34 @@ test("a setting that is not a key of the binding refuses", () => {
   const answer = readHostSettings(settings, hostOrigins(settings));
   assert.equal(answer.code, "seat_settings_invalid");
   assert.match(answer.message, /seat_home/);
+});
+
+test("a hosted set, with the invitation file and no admission home, is read as it is", () => {
+  assert.deepEqual(readHostSettings(hosted, hostOrigins(hosted)), { ok: true, settings: hosted });
+});
+
+test("a set that names both admission routes refuses", () => {
+  const both = { ...complete, hosted_invitation_file: hosted.hosted_invitation_file };
+  const answer = readHostSettings(both, hostOrigins(both));
+  assert.equal(answer.code, "seat_settings_invalid");
+  assert.match(answer.message, /team_admission_home/);
+  assert.match(answer.message, /hosted_invitation_file/);
+});
+
+test("a set that names neither admission route refuses and names both", () => {
+  const answer = readHostSettings(hosted0, hostOrigins(hosted0));
+  assert.equal(answer.code, "seat_settings_incomplete");
+  assert.match(answer.message, /team_admission_home/);
+  assert.match(answer.message, /hosted_invitation_file/);
+});
+
+test("the invitation file must be an absolute, clean path from the host", () => {
+  for (const bad of ["invitation", "/srv/../invitation", "/srv/invitation/"]) {
+    const settings = { ...hosted, hosted_invitation_file: bad };
+    const answer = readHostSettings(settings, hostOrigins(settings));
+    assert.equal(answer.code, "seat_settings_invalid", bad);
+    assert.match(answer.message, /hosted_invitation_file/);
+  }
+  const origins = { ...hostOrigins(hosted), "/hosted_invitation_file": { kind: "workspace", at: "x" } };
+  assert.equal(readHostSettings(hosted, origins).code, "seat_settings_not_host");
 });

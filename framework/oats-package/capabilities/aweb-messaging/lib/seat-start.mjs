@@ -7,9 +7,12 @@
 // certificate; connect, the seat's connect to the bound service; and wake, the seat's
 // registration with the standing wake broker for the bound delivery. Each effect is published
 // intended with its attempt and intent before it runs, and done with its answer after; a start
-// that runs them all is complete.
+// that runs them all is complete. A hosted team, whose key stays with the service, admits the seat
+// by the seat's own accept of the invitation the service minted for its key (coordinator dc08bf04,
+// 25d6d123): the start waits within the hook for that invitation, and runs the same accept again
+// while the service answers it pending.
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { basename, join } from "node:path";
 import { UnsafeArtifacts, ensureArtifactDir, writeDurable } from "./artifacts.mjs";
@@ -32,6 +35,13 @@ export const INVITE_EXPIRES_SECONDS = 3600;
 export const HOOK_BUDGET_MS = 120_000;
 /** The time a run leaves after its limit for the receipt frame that follows it and the hook's exit. */
 export const AFTER_RUN_MS = 5_000;
+/** The limit of one hosted accept run: short enough that a pending accept can run again inside the
+ *  hook. A run it ends keeps native's retained original request for the same intent. */
+export const ACCEPT_TIMEOUT_MS = 30_000;
+/** How often the start looks for the hosted invitation while it waits. */
+export const INVITATION_POLL_MS = 1_000;
+/** The wait before a pending accept runs again, when the service names none, and the least wait. */
+export const PENDING_RETRY_MS = 2_000;
 const CREATED = new Set(["created", "resumed", "already_exists"]);
 const ISSUED = new Set(["done", "replayed"]);
 const ADMITTED = new Set(["admitted", "recovered", "already_admitted"]);
@@ -112,24 +122,71 @@ function issuedAnswer(answer, { bindingId, attemptKey, intentSha256 }, statuses 
   return { kept: JSON.stringify(json, null, 2) + "\n", json };
 }
 
+/** Why an effect's answer is not of this attempt's stamp, or null when it is. */
+function stampDiffers(json, fields) {
+  if (canonical(json?.surface) !== canonical(SURFACE)) return "for another surface";
+  for (const [k, v] of Object.entries(fields)) if (json[k] !== v) return `with ${k} ${JSON.stringify(json[k])}, not ${JSON.stringify(v)}`;
+  return null;
+}
+
+const admissionPending = (binding, seat) => refuse("seat_admission_pending", `the admission of ${seat.did_key} to ${binding.team.id} is pending: its registration is not known yet, and the same intent continues it`);
+const admissionNotCurrent = (binding, seat, registration) => refuse("seat_admission_not_current", `the admission of ${seat.did_key} to ${binding.team.id} is not current (${registration}): the operator decides, and no new attempt is made`);
+
 /** The guarded admission's answer when it is this attempt's (docs/design/aweb-cli.md, the guarded
  *  O4 row): of the seat, to the bound team at its registry. Admitted, recovered or already admitted
  *  with a current registration is done, and its exact stdout is the owner's receipt. Pending is not
  *  done yet, and the same intent continues it; not current is the operator's. Each of those leaves
  *  the step intended. */
-function admittedSeat(binding, seat) {
+function admittedSeat(binding, seat, operation = "admit") {
   return (answer, { bindingId, attemptKey, intentSha256 }) => {
     const json = answer.json;
-    const fields = { mode: "effect", operation: "admit", binding_id: bindingId, attempt_key: attemptKey, intent_sha256: intentSha256 };
-    if (canonical(json?.surface) !== canonical(SURFACE)) return { why: "for another surface" };
-    for (const [k, v] of Object.entries(fields)) if (json[k] !== v) return { why: `with ${k} ${JSON.stringify(json[k])}, not ${JSON.stringify(v)}` };
+    const differs = stampDiffers(json, { mode: "effect", operation, binding_id: bindingId, attempt_key: attemptKey, intent_sha256: intentSha256 });
+    if (differs) return { why: differs };
     const admission = { team_id: binding.team.id, registry_url: binding.team.registry_url, member_did_key: seat.did_key };
     for (const [k, v] of Object.entries(admission)) if (json.admission?.[k] !== v) return { why: `with admission.${k} ${JSON.stringify(json.admission?.[k])}, not ${JSON.stringify(v)}` };
-    if (json.status === "pending") return { refusal: refuse("seat_admission_pending", `the admission of ${seat.did_key} to ${binding.team.id} is pending: its registration is not known yet, and the same intent continues it`) };
-    if (json.status === "not_current") return { refusal: refuse("seat_admission_not_current", `the admission of ${seat.did_key} to ${binding.team.id} is not current (${json.registration}): the operator decides, and no new attempt is made`) };
+    if (json.status === "pending") return { refusal: admissionPending(binding, seat) };
+    if (json.status === "not_current") return { refusal: admissionNotCurrent(binding, seat, json.registration) };
     if (!ADMITTED.has(json.status) || json.registration !== "current") return { why: `with the status ${JSON.stringify(json.status)} and registration ${JSON.stringify(json.registration)}` };
     if (typeof answer.stdout !== "string" || answer.stdout === "") return { why: "with no stdout to keep as the owner's receipt" };
     return { kept: answer.stdout, json };
+  };
+}
+
+const PENDING_REASONS = new Set(["unsettled", "unavailable", "transport_uncertain"]);
+const SLOT_IDS = ["invite_id", "admission_id", "certificate_id"];
+
+/** The hosted accept's answer when it is this attempt's (the guarded accept): its pending and not
+ *  current variants are read first, and have no admission. Not current is the operator's. Pending
+ *  is closed: registration unknown, one of its reasons, the slot's ids or none yet, and the
+ *  service's wait in whole seconds or none. It is not done, and the same intent runs again after
+ *  that wait, never shorter than PENDING_RETRY_MS. Once an answer names its slot's ids, every later
+ *  answer is of that slot, and the admitted one is of its certificate. Otherwise the answer is read
+ *  as the controller's admission is. */
+function acceptedSeat(binding, seat) {
+  const settled = admittedSeat(binding, seat, "accept");
+  let slot = null;
+  return (answer, attempt) => {
+    const json = answer.json;
+    if (json?.status !== "pending" && json?.status !== "not_current") {
+      const done = settled(answer, attempt);
+      if (done.kept !== undefined && slot && json.admission.certificate_id !== slot.certificate_id) return { why: `with admission.certificate_id ${JSON.stringify(json.admission.certificate_id)}, not the ${JSON.stringify(slot.certificate_id)} its pending answer gave` };
+      return done;
+    }
+    const differs = stampDiffers(json, { mode: "effect", operation: "accept", binding_id: attempt.bindingId, attempt_key: attempt.attemptKey, intent_sha256: attempt.intentSha256 });
+    if (differs) return { why: differs };
+    if (json.status === "not_current") return { refusal: admissionNotCurrent(binding, seat, json.registration) };
+    if ("admission" in json) return { why: "pending, with an admission" };
+    if (json.registration !== "unknown") return { why: `pending, with registration ${JSON.stringify(json.registration)}` };
+    if (!PENDING_REASONS.has(json.reason)) return { why: `pending, with the reason ${JSON.stringify(json.reason)}` };
+    const result = json.result ?? null;
+    if (result !== null && !(typeof result === "object" && SLOT_IDS.every((k) => typeof result[k] === "string" && result[k] !== ""))) return { why: `pending, with the result ${JSON.stringify(result)}` };
+    if (result !== null && slot && SLOT_IDS.some((k) => result[k] !== slot[k])) return { why: `pending, with the result ${JSON.stringify(result)}, not the ${JSON.stringify(slot)} an earlier answer gave` };
+    slot ??= result && Object.fromEntries(SLOT_IDS.map((k) => [k, result[k]]));
+    const after = json.retry_after_seconds ?? null;
+    if (after !== null && !(Number.isInteger(after) && after >= 0)) return { why: `pending, with the wait ${JSON.stringify(after)}` };
+    // A wait past any exact number of milliseconds is past the hook's window.
+    const waitMs = after === null ? PENDING_RETRY_MS : Number.isSafeInteger(after * 1000) ? Math.max(after * 1000, PENDING_RETRY_MS) : Infinity;
+    return { pending: { waitMs, refusal: admissionPending(binding, seat) } };
   };
 }
 
@@ -164,15 +221,30 @@ function approvedResponse(answer) {
   return { kept: out.slice(0, -1) };
 }
 
+/** Whether the hosted invitation has arrived: a regular file, not a link, at 0600. Its bytes are
+ *  a bearer token: only the client reads them, and makes the owner and no-follow checks of its own
+ *  read. */
+function invitationArrived(path) {
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  return Boolean(st?.isFile() && (st.mode & 0o777) === 0o600);
+}
+
+/** Block this thread for `ms` milliseconds. */
+function sleepFor(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 /**
  * Run the start. `run(argv, {timeoutMs})` runs one command and answers `{status, json}`;
  * `publish(receipt)` sends one receipt frame and returns once the kernel acknowledged it; `now()`
- * reads a monotonic clock in milliseconds.
+ * reads a monotonic clock in milliseconds, and `sleep(ms)` waits.
  */
-export function startSeat({ env, run, publish, now = () => performance.now() }) {
+export function startSeat({ env, run, publish, now = () => performance.now(), sleep = sleepFor }) {
   const started = now();
+  // Whether `ms`, and the time after a run, are still left of the hook's budget.
+  const leaves = (ms) => HOOK_BUDGET_MS - (now() - started) >= ms + AFTER_RUN_MS;
   // A run starts only when its whole limit, and the time after it, is left of the hook's budget.
-  const outOfTime = (before, limitMs, after) => (HOOK_BUDGET_MS - (now() - started) >= limitMs + AFTER_RUN_MS ? null : refuse(
+  const outOfTime = (before, limitMs, after) => (leaves(limitMs) ? null : refuse(
     "seat_start_out_of_time",
     `the seat stops ${before}: less than its ${limitMs / 1000} s limit and ${AFTER_RUN_MS / 1000} s after it are left of the spawn hook's ${HOOK_BUDGET_MS / 1000} s, and the kernel would end the hook inside it. ${after}`,
   ));
@@ -198,6 +270,7 @@ export function startSeat({ env, run, publish, now = () => performance.now() }) 
   try { origin = new URL(shown.json.server_url).origin; } catch { return refuse("seat_team_mismatch", `the team's server record names no valid service (${shown.json.server_url})`); }
 
   const seatHome = join(home, SEAT_HOME);
+  const hosted = s.hosted_invitation_file !== undefined;
   const candidate = {
     binding_id: randomUUID(),
     client: { path: s.client_path, sha256: s.client_sha256, edition: "standing", integration_contract: 1 },
@@ -208,7 +281,8 @@ export function startSeat({ env, run, publish, now = () => performance.now() }) 
     enrollment: { path: s.enrollment_result, sha256: s.enrollment_result_sha256 },
     team: {
       id: team.id, namespace: team.namespace, name: team.name, registry_url: shown.json.registry_url,
-      reader_home: s.team_reader_home, admission_home: s.team_admission_home,
+      reader_home: s.team_reader_home,
+      ...(hosted ? { admission: "hosted", admission_home: null } : { admission_home: s.team_admission_home }),
       service_origin: origin, api_base: shown.json.server_url,
       delivery: { mode: "session", runtime_owner: "external-session", primary_identity_home: seatHome },
     },
@@ -245,9 +319,11 @@ export function startSeat({ env, run, publish, now = () => performance.now() }) 
     // the step is published intended with its attempt before it runs. From then on only this
     // attempt's done answer moves it: a refusal or an unknown outcome leaves it intended, for its
     // native owner's record. `argv(intentPath)` is the run; `read(answer, attempt)` takes a done
-    // answer to the bytes kept as the step's result, or says why it is not one.
-    const effect = (step, { operation = step, seat, args, prior = null, withMembership = false, argv, read }) => {
-      const early = outOfTime(`before ${step}`, EFFECT_TIMEOUT_MS, step === "create" ? "Create was not run, and no seat exists." : `${step} was not run.`);
+    // answer to the bytes kept as the step's result, or says why it is not one, or that it is
+    // pending. An effect that `replays` runs the same intent again after a pending answer's wait,
+    // while a whole run still fits; any other pending answer stops it.
+    const effect = (step, { operation = step, seat, args, prior = null, withMembership = false, limitMs = EFFECT_TIMEOUT_MS, replays = false, argv, read }) => {
+      const early = outOfTime(`before ${step}`, limitMs, step === "create" ? "Create was not run, and no seat exists." : `${step} was not run.`);
       if (early) return early;
       const attemptKey = randomUUID();
       const input = JSON.stringify({ surface: SURFACE, mode: "effect", binding, seat, call: { operation, attempt_key: attemptKey, arguments: args }, prior, membership: withMembership ? membership : null }, null, 2) + "\n";
@@ -256,12 +332,20 @@ export function startSeat({ env, run, publish, now = () => performance.now() }) 
       receipt = withStep(receipt, step, { state: "intended", attempt_key: attemptKey, intent });
       publish(receipt);
       // The kernel's acknowledgement of the intent may itself take time: the budget is read again.
-      const late = outOfTime(`before ${step}`, EFFECT_TIMEOUT_MS, `${step} was not run; its intent stays published, intended, and nothing of it was dispatched.`);
+      const late = outOfTime(`before ${step}`, limitMs, `${step} was not run; its intent stays published, intended, and nothing of it was dispatched.`);
       if (late) return late;
       const stays = (r) => ({ ...r, message: `${r.message}; ${step} stays intended, for its native owner's record of this attempt` });
-      const answer = native(`seat ${step}`, argv(intentPath), EFFECT_TIMEOUT_MS);
-      if (!answer.ok) return stays(answer);
-      const done = read(answer, { bindingId: binding.binding_id, attemptKey, intentSha256: intent.sha256 });
+      let done;
+      for (;;) {
+        // A wait may overrun: the budget is read again before each run after one.
+        if (done?.pending && !leaves(limitMs)) return stays(done.pending.refusal);
+        const answer = native(`seat ${step}`, argv(intentPath), limitMs);
+        if (!answer.ok) return stays(answer);
+        done = read(answer, { bindingId: binding.binding_id, attemptKey, intentSha256: intent.sha256 });
+        if (!done.pending) break;
+        if (!replays || !leaves(done.pending.waitMs + limitMs)) return stays(done.pending.refusal);
+        sleep(done.pending.waitMs);
+      }
       if (done.refusal) return stays(done.refusal);
       if (done.kept === undefined) return stays(refuse("seat_native_unreadable", `seat ${step} answered ${done.why}`));
       const resultPath = writeDurable(refs.dir, basename(refs.result(step)), done.kept);
@@ -332,13 +416,34 @@ export function startSeat({ env, run, publish, now = () => performance.now() }) 
     const admissible = before("admission", `The seat was issued to the seat and installed, and nothing was admitted. ${ISSUED_PARTIAL}`);
     if (!admissible.ok) return admissible;
 
-    // admit, in the team key's home: the seat's key, to the bound team, under the instance's name.
-    const T = binding.team.admission_home;
-    const admitArgs = { team: binding.team.name, namespace: binding.team.namespace, did: seat.did_key, name: alias, registry_url: binding.team.registry_url };
-    const admitted = effect("admit", {
-      seat, args: admitArgs, withMembership: true, read: admittedSeat(binding, seat),
-      argv: (f) => ["--identity-home", T, "id", "team", "add-member", "--team", admitArgs.team, "--namespace", admitArgs.namespace, "--did", admitArgs.did, "--name", admitArgs.name, "--local", "--registry", admitArgs.registry_url, "--expected-binding-file", f, "--json"],
-    });
+    let admitted;
+    if (hosted) {
+      // The service mints the seat's invitation for the key create answered, and the starter
+      // delivers it to the invitation file within the hook. The start waits for it while an accept
+      // still fits; until then admit is not started and nothing is dispatched.
+      const invitation = s.hosted_invitation_file;
+      while (!invitationArrived(invitation)) {
+        if (!leaves(INVITATION_POLL_MS + ACCEPT_TIMEOUT_MS)) {
+          return refuse("seat_admission_invitation_required", `no invitation for ${seat.did_key} arrived at ${invitation} while an accept still fit in the spawn hook: admit was not started, and nothing was dispatched. ${ISSUED_PARTIAL}`);
+        }
+        sleep(INVITATION_POLL_MS);
+      }
+      // admit, as the seat's accept of that invitation from its own home, to the bound team at the
+      // bound service, under the instance's name. A pending accept runs again with the same intent.
+      const acceptArgs = { team: binding.team.name, namespace: binding.team.namespace, name: alias, api_base: binding.team.api_base, invitation_file: invitation };
+      admitted = effect("admit", {
+        operation: "accept", seat, args: acceptArgs, withMembership: true, limitMs: ACCEPT_TIMEOUT_MS, replays: true, read: acceptedSeat(binding, seat),
+        argv: (f) => ["--identity-home", seatHome, "id", "team", "accept-invitation", "--team", acceptArgs.team, "--namespace", acceptArgs.namespace, "--name", acceptArgs.name, "--service", acceptArgs.api_base, "--invitation-file", invitation, "--expected-binding-file", f, "--json"],
+      });
+    } else {
+      // admit, in the team key's home: the seat's key, to the bound team, under the instance's name.
+      const T = binding.team.admission_home;
+      const admitArgs = { team: binding.team.name, namespace: binding.team.namespace, did: seat.did_key, name: alias, registry_url: binding.team.registry_url };
+      admitted = effect("admit", {
+        seat, args: admitArgs, withMembership: true, read: admittedSeat(binding, seat, "admit"),
+        argv: (f) => ["--identity-home", T, "id", "team", "add-member", "--team", admitArgs.team, "--namespace", admitArgs.namespace, "--did", admitArgs.did, "--name", admitArgs.name, "--local", "--registry", admitArgs.registry_url, "--expected-binding-file", f, "--json"],
+      });
+    }
     if (!admitted.ok) return admitted;
 
     // The Admission: admit's commitment, with its kept stdout as the owner's receipt.
