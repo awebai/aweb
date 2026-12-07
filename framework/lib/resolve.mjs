@@ -610,7 +610,11 @@ export function lockedCapability(name, id, entry, capabilities, details = { capa
 export async function resolveCapabilityChoice(discovery, soulEntry, { name, from, via }, { lock = null, catalog = null, remote: injected, remoteOptions } = {}) {
   const soul = { name: soulEntry.name, repoKey: soulEntry.repoKey, commit: soulEntry.commit ?? null, path: soulEntry.path ?? null };
   const remote = remoteOf({ remote: injected, remoteOptions });
-  const found = await lookupChoice(discovery, soulEntry, soul, { name, from, via }, { lock, catalog, remote });
+  // The core's former id is looked up as startup reads it: aweb.core where the source it selects provides it.
+  const standalone = discovery?.standalone === true, workspace = isObject(discovery?.workspace) ? discovery.workspace : null;
+  const declaredPackages = standalone ? null : (isObject(workspace?.packages) ? workspace.packages : {});
+  const looked = name === OLD_CORE_CAPABILITY && coreChoiceSelectsNew({ discovery, soulEntry, soul, lock, declaredPackages }, { from }, via) ? CORE_CAPABILITY : name;
+  const found = await lookupChoice(discovery, soulEntry, soul, { name: looked, from, via }, { lock, catalog, remote });
   if (found.kind === "member") return { kind: "member", repoKey: found.cap.repoKey, commit: found.cap.commit ?? found.row.commit };
   const { id, entry, ref } = found;
   return { kind: "package", package: id, version: entry.version, commit: entry.commit, integrity: entry.integrity, repoKey: remote.parseRepoRef(ref).key };
@@ -714,7 +718,8 @@ function aliasCoreDeclarations({ discovery, soulEntry, soul, workspace, definiti
   const follow = (map, file, layer) => {
     if (!isObject(map)) return map;
     // Both ids in one file are the conflict whether or not the soul composes the core.
-    if (both(map, file)) return effective ? without(map, effective === NEW ? OLD : NEW) : map;
+    // With the core off, neither key names a module: both go, and composing refuses the conflict.
+    if (both(map, file)) return effective ? without(map, effective === NEW ? OLD : NEW) : without(without(map, OLD), NEW);
     if (!effective) return map;
     const other = effective === NEW ? OLD : NEW;
     if (!has(map, other)) return map;

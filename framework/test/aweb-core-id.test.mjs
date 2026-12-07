@@ -14,7 +14,7 @@ import { v2Deployment } from "./helpers/v2-deployment.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
 import { WORK_BRIEFING } from "./helpers/briefing-core.mjs";
 import { FRAMEWORK, coreReceipts, fixtureCore, frameworkPackage, lockPackages, packageEntry, workspaceWith } from "./helpers/core-id.mjs";
-import { KERNEL_VERSION, assertComposable, resolveSoul, revisionOf } from "../lib/resolve.mjs";
+import { KERNEL_VERSION, assertComposable, resolveCapabilityChoice, resolveSoul, revisionOf } from "../lib/resolve.mjs";
 import { CORE_ALIAS_FRAMEWORK_SINCE, WORK_BRIEFING_FRAMEWORK_SINCE } from "../lib/work-briefing.mjs";
 import { contentDigest } from "../lib/remote.mjs";
 import { readLock } from "../lib/packages.mjs";
@@ -55,6 +55,19 @@ async function refusedAt(promise, code) {
   assert.equal(caught.code, code, caught.message);
   return caught;
 }
+/** What startup resolves for `soul`, and what the source reader (`resolveCapabilityChoice`, behind `aw org check`)
+ *  answers for its one choice of `name`: the two must agree on the source. */
+const startupAndReader = (fx, soul, name) => fx.inEnv(async () => {
+  const { loadLocal } = await import("../lib/workspace.mjs");
+  const { discoverOrStandalone, soulCandidates } = await import("../lib/instance-resolution.mjs");
+  const local = loadLocal(fx.dep).local, lock = readLock(fx.dep);
+  const discovery = await discoverOrStandalone(local, { deployment: fx.dep, lock, remoteOptions: fx.remoteOptions });
+  const { entry } = soulCandidates(discovery).find((c) => c.entry.name === soul);
+  const startup = await resolveSoul(discovery, entry, { local, lock, remoteOptions: fx.remoteOptions });
+  const { integrity, ...reader } = await resolveCapabilityChoice(discovery, entry, { name, from: entry.definition.capabilities[name].from, via: "soul" }, { lock, remoteOptions: fx.remoteOptions });
+  void integrity;
+  return { startup, reader };
+});
 /** No home of `soul` was made. */
 const noHome = (fx, soul) => assert.deepEqual(existsSync(join(fx.root, soul, "instances")) ? readdirSync(join(fx.root, soul, "instances")).filter((n) => !n.startsWith(".")) : [], [], `no home of ${soul}`);
 const briefingMarkers = (home) => markers(readFileSync(join(home, "AGENTS.md"), "utf8")).filter(([source]) => !source.startsWith("capability:"));
@@ -247,6 +260,12 @@ test("a soul's floor on oats.core holds for the one core it composes, under eith
     const e = await refusedAt(settings.prepare(soul), "E_CAPABILITY_ALIAS_CONFLICT");
     assert.equal(e.message, conflictMessage("oats-local.yaml"), soul);
   }
+  // --provider naming both ids: the conflict too, the core off or not.
+  const flags = deployment(t, { "new-off": { soul: { capabilities: { "aweb.core": "off" } } }, dev: {} }).use({ "aweb.core": PKG() });
+  for (const soul of ["new-off", "dev"]) {
+    const e = await refusedAt(flags.prepare(soul, { providers: { "oats.core": {}, "aweb.core": {} } }), "E_CAPABILITY_ALIAS_CONFLICT");
+    assert.equal(e.message, conflictMessage("--provider oats.core"), soul);
+  }
 });
 
 test("a package soul's oats.core from here, over its own package that provides aweb.core alone, resolves aweb.core from that package, with the warning", async (t) => {
@@ -265,6 +284,10 @@ test("a package soul's oats.core from here, over its own package that provides a
   assert.deepEqual(Object.entries(meta.modules).map(([name, m]) => [name, m.from.kind, m.from.package]).sort(), [["acme-tool", "package", "acme.pkg"], ["aweb.core", "package", "acme.pkg"]]);
   assert.ok(spawned.result.warnings.some((w) => /^capability-renamed: \S*souls\/keeper\/soul\.yaml names oats\.core, which is now aweb\.core; rename it there$/.test(w)), JSON.stringify(spawned.result.warnings));
   assert.deepEqual(coreReceipts(spawned.result.home), ["aweb.core spawn"]);
+  // The source reader resolves the same choice to the same package.
+  const { startup, reader } = await startupAndReader(fx, "keeper", "oats.core");
+  const resolved = startup.modules.find((m) => m.name === "aweb.core");
+  assert.deepEqual([reader.kind, reader.package, reader.version, reader.commit], ["package", "acme.pkg", resolved.from.version, resolved.from.commit]);
 });
 
 test("a core setting written under oats.core, in oats-local.yaml or --provider, reaches aweb.core, its provenance naming the key as written", async (t) => {
@@ -275,6 +298,14 @@ test("a core setting written under oats.core, in oats-local.yaml or --provider, 
   r = (await fx.prepare("dev", { providers: { "oats.core": { mode: "spawn" } } })).prepared.resolution;
   assert.deepEqual([r.payloads["aweb.core"].mode, r.payloadOrigins["aweb.core"]["/mode"].at], ["spawn", "--provider oats.core"]);
   assert.deepEqual(warningsOf(r, "capability-renamed"), [renamed("oats-local.yaml"), renamed("--provider oats.core")]);
+});
+
+test("the source reader reads a soul's oats.core as startup does: from a member that provides aweb.core alone, both answer that member's aweb.core", async (t) => {
+  const fx = deployment(t, { mine: { soul: { capabilities: { "oats.core": { from: "here" } } } } }, { member: "aweb.core" }).use({});
+  const { startup, reader } = await startupAndReader(fx, "mine", "oats.core");
+  assert.deepEqual(coresOf(startup), [["aweb.core", "member"]]);
+  const core = startup.modules.find((m) => m.name === "aweb.core");
+  assert.deepEqual(reader, { kind: "member", repoKey: core.from.repoKey, commit: core.from.commit });
 });
 
 test("a same-level conflict survives a copy and a JSON round trip of the resolution, which still refuses it; its fingerprints are unchanged", async (t) => {
