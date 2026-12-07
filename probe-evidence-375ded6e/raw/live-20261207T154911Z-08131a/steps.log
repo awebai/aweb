@@ -1,0 +1,7 @@
+run live-20261207T154911Z-08131a started 2026-12-07T15:49:12Z kernel 375ded6e5a95266d311211fe2632bd7fe5dd94a5
+spawn exit=0
+2026-12-07T15:49:16.377Z notification command 1 exit=0 signal=none
+2026-12-07T15:49:16.698Z stop command 1 exit=0 signal=none
+2026-12-07T15:49:16.744Z stop command 2 exit=0 signal=none
+retire exit=0 home left: none
+run live-20261207T154911Z-08131a ended 2026-12-07T15:49:17Z

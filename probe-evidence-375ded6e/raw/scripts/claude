@@ -1,0 +1,5 @@
+#!/bin/sh
+# probe stub harness: records the environment the pane gave it (what Claude Code would pass its hooks), then stays
+# in the foreground until stopped.
+node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.env, null, 1))' "$HOME/harness-env.${OATS_INSTANCE:-unknown}.json" 2>/dev/null
+exec sleep 3600

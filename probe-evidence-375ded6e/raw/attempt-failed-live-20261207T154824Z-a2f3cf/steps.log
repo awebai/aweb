@@ -1,0 +1,7 @@
+run live-20261207T154824Z-a2f3cf started 2026-12-07T15:48:25Z kernel 375ded6e5a95266d311211fe2632bd7fe5dd94a5
+spawn exit=0
+2026-12-07T15:48:29Z notification command 1 exit=0
+2026-12-07T15:48:29Z stop command 1 exit=0
+2026-12-07T15:48:29Z stop command 2 exit=0
+retire exit=0 home left: none
+run live-20261207T154824Z-a2f3cf ended 2026-12-07T15:48:30Z

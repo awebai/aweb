@@ -1,0 +1,2 @@
+(workspace soul: "dev" from local/<probe>/remotes/ws.git @ ec862bc4c7bb; soul source fetched)
+oats: warning: could not read your login environment (your login shell could not be started (ENOENT)); the OATS tmux server is started with this process's own environment instead: a fallback, neither a login environment nor a working agent socket is assured

@@ -1,0 +1,126 @@
+{
+  "hooks": {
+    "Notification": [
+      {
+        "matcher": "permission_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:d9-b3d6f5>/.oats/modules/aweb.core/bin/claude-waiting.sh' set permission '<node>' '<kernel:NEW>' '<waiting-dir>/ff74ef7505a44f9e.claude' '<home:d9-b3d6f5>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "elicitation_dialog",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:d9-b3d6f5>/.oats/modules/aweb.core/bin/claude-waiting.sh' set question '<node>' '<kernel:NEW>' '<waiting-dir>/ff74ef7505a44f9e.claude' '<home:d9-b3d6f5>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "idle_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:d9-b3d6f5>/.oats/modules/aweb.core/bin/claude-waiting.sh' turn turn-end-idle '<node>' '<kernel:NEW>' '<waiting-dir>/ff74ef7505a44f9e.claude' '<home:d9-b3d6f5>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:d9-b3d6f5>/.oats/modules/aweb.core/bin/claude-waiting.sh' set question '<node>' '<kernel:NEW>' '<waiting-dir>/ff74ef7505a44f9e.claude' '<home:d9-b3d6f5>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^(?!AskUserQuestion$).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:d9-b3d6f5>/.oats/modules/aweb.core/bin/claude-waiting.sh' clear-tool '<node>' '<kernel:NEW>' '<waiting-dir>/ff74ef7505a44f9e.claude' '<home:d9-b3d6f5>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:d9-b3d6f5>/.oats/modules/aweb.core/bin/claude-waiting.sh' clear-tool '<node>' '<kernel:NEW>' '<waiting-dir>/ff74ef7505a44f9e.claude' '<home:d9-b3d6f5>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:d9-b3d6f5>/.oats/modules/aweb.core/bin/claude-waiting.sh' clear-tool '<node>' '<kernel:NEW>' '<waiting-dir>/ff74ef7505a44f9e.claude' '<home:d9-b3d6f5>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:d9-b3d6f5>/.oats/modules/aweb.core/bin/claude-waiting.sh' clear '<node>' '<kernel:NEW>' '<waiting-dir>/ff74ef7505a44f9e.claude' '<home:d9-b3d6f5>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:d9-b3d6f5>/.oats/modules/aweb.core/bin/claude-waiting.sh' turn turn-start '<node>' '<kernel:NEW>' '<waiting-dir>/ff74ef7505a44f9e.claude' '<home:d9-b3d6f5>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:d9-b3d6f5>/.oats/modules/aweb.core/bin/claude-waiting.sh' clear '<node>' '<kernel:NEW>' '<waiting-dir>/ff74ef7505a44f9e.claude' '<home:d9-b3d6f5>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:d9-b3d6f5>/.oats/modules/aweb.core/bin/claude-waiting.sh' turn turn-end '<node>' '<kernel:NEW>' '<waiting-dir>/ff74ef7505a44f9e.claude' '<home:d9-b3d6f5>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:d9-b3d6f5>/.oats/modules/aweb.core/bin/claude-waiting.sh' clear '<node>' '<kernel:NEW>' '<waiting-dir>/ff74ef7505a44f9e.claude' '<home:d9-b3d6f5>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "tui": "default"
+}

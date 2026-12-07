@@ -1,0 +1,2 @@
+/bin/sh '<home:live-08131a>/.oats/modules/aweb.core/bin/claude-waiting.sh' clear '<node>' '<kernel:NEW>' '<waiting-dir>/6bd5ff5fd624d31c.claude' '<home:live-08131a>' >/dev/null 2>&1; exit 0
+/bin/sh '<home:live-08131a>/.oats/modules/aweb.core/bin/claude-waiting.sh' turn turn-end '<node>' '<kernel:NEW>' '<waiting-dir>/6bd5ff5fd624d31c.claude' '<home:live-08131a>' >/dev/null 2>&1; exit 0

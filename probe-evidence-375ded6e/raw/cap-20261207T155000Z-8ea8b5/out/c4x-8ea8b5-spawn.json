@@ -1,0 +1,1 @@
+{"schemaVersion":1,"ok":false,"error":{"code":"E_CAPABILITY_ALIAS_CONFLICT","message":"oats-workspace.yaml names both oats.core and aweb.core; keep aweb.core.","details":{"file":"oats-workspace.yaml","capabilities":["oats.core","aweb.core"],"soul":"prov-dev"}}}

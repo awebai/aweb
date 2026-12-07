@@ -1,0 +1,278 @@
+kernels: OLD @awebai/oats 0.70.8 (desktop API v1) | K414 @awebai/oats 0.70.8 (desktop API v1) | NEW @awebai/oats 0.71.0 (desktop API v1) at 375ded6e5a95266d311211fe2632bd7fe5dd94a5
+######## C1: mixed sources. A: default aweb.core from the package (P1), soul member-oats names oats.core from the member's own (oats.core only)
+  lock: oats.framework 1.33.0 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+  resolved: oats.core member
+  warnings: []
+== c1a-spawn [NEW] oats spawn member-oats --name c1a --work directory --harness claude --json -> exit 0
+  modules: oats.core@?
+  blocks: capability:oats.core, kernel:instance-boundary<oats.core, work-mode:directory<oats.core
+  .oats/modules: oats.core
+  AGENTS.md markers: capability:oats.core=.oats/modules/oats.core/injects/oats.md | kernel:instance-boundary=.oats/modules/oats.core/injects/instance-boundary.md | work-mode:directory=.oats/modules/oats.core/injects/work-directory.md
+  claude settings: 24 command entries, module dirs: oats.core
+  hook runs:    1 spawn
+  hook script: modules/oats.core/bin/oats-core.mjs
+  recorded: oats.core member
+# C1 B: default oats.core from the member's own, soul member-aweb names aweb.core from the package
+  lock: oats.framework 1.33.0 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+  resolved: aweb.core package oats.framework 1.33.0
+  warnings: []
+== c1b-spawn [NEW] oats spawn member-aweb --name c1b --work directory --harness claude --json -> exit 0
+  modules: aweb.core@?
+  blocks: capability:aweb.core, kernel:instance-boundary<aweb.core, work-mode:directory<aweb.core
+  .oats/modules: aweb.core
+  AGENTS.md markers: capability:aweb.core=.oats/modules/aweb.core/injects/oats.md | kernel:instance-boundary=.oats/modules/aweb.core/injects/instance-boundary.md | work-mode:directory=.oats/modules/aweb.core/injects/work-directory.md
+  claude settings: 24 command entries, module dirs: aweb.core
+  hook runs:    1 spawn
+  hook script: modules/aweb.core/bin/oats-core.mjs
+  recorded: aweb.core package oats.framework 1.33.0
+# C1 C: a catalog override's older package (old.framework, P0's tree) beside oats.framework 1.33.0; default aweb.core; package soul old.framework/oats-setup-expert names oats.core from here
+  lock: oats.framework 1.33.0 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+  lock: old.framework 1.0.0 oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+  resolved: oats.coordination-setup package old.framework 1.0.0
+  resolved: oats.core package old.framework 1.0.0
+  resolved: oats.onboarding package old.framework 1.0.0
+  resolved: oats.setup package old.framework 1.0.0
+  warnings: []
+  REFUSED E_PACKAGE_MISSING: capability "oats.core" is provided by 2 locked packages (oats.framework, old.framework) — a soul cannot say which; keep one of them in packages:
+######## C2: opt-outs. A: default aweb.core (P1), soul off-oats: oats.core: off
+  lock: oats.framework 1.33.0 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+  resolved: no module
+  warnings: ["capability-renamed: souls/off-oats/soul.yaml names oats.core, which is now aweb.core; rename it there","no-work-briefing: off-oats composes no instance-boundary or work-mode briefing"]
+  modules: 
+  blocks: 
+  .oats/modules: 
+# C2 B: default oats.core, unmapped (oats.framework v1.32.10 provides only oats.core); soul aweb-off: aweb.core: off
+  lock: oats.framework 1.32.10 oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+  resolved: no module
+  warnings: ["no-work-briefing: aweb-off composes no instance-boundary or work-mode briefing"]
+  modules: 
+  blocks: 
+  .oats/modules: 
+# C2 B: default oats.core, unmapped (oats.framework v1.32.0 provides only oats.core); soul aweb-off: aweb.core: off
+  lock: oats.framework 1.32.0 oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+  resolved: no module
+  warnings: ["no-work-briefing: aweb-off composes no instance-boundary or work-mode briefing"]
+  modules: 
+  blocks: 
+  .oats/modules: 
+######## C3: the same-level refusal
+  lock: oats.framework 1.33.0 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+  REFUSED E_CAPABILITY_ALIAS_CONFLICT: souls/both-ids/soul.yaml names both oats.core and aweb.core; keep aweb.core.
+  REFUSED E_CAPABILITY_ALIAS_CONFLICT: souls/both-ids/soul.yaml names both oats.core and aweb.core; keep aweb.core.
+  home c3s: none
+  lock: oats.framework 1.33.0 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+  REFUSED E_CAPABILITY_ALIAS_CONFLICT: oats-workspace.yaml names both oats.core and aweb.core; keep aweb.core.
+  REFUSED E_CAPABILITY_ALIAS_CONFLICT: oats-workspace.yaml names both oats.core and aweb.core; keep aweb.core.
+  home c3w: none
+######## C4: existing sandboxed homes (session provider acme.fake, backend fake): an ordinary restart with its allowances
+  lock: oats.framework 1.33.0 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+== c4-spawn [NEW] oats spawn prov-dev --name c4 --work directory --backend fake --launch-config claude --json -> exit 0
+  modules: acme.fake@?, aweb.core@?
+  blocks: capability:aweb.core, kernel:instance-boundary<aweb.core, work-mode:directory<aweb.core
+  .oats/modules: acme.fake, aweb.core
+  AGENTS.md markers: capability:aweb.core=.oats/modules/aweb.core/injects/oats.md | kernel:instance-boundary=.oats/modules/aweb.core/injects/instance-boundary.md | work-mode:directory=.oats/modules/aweb.core/injects/work-directory.md
+== c4m-spawn [NEW] oats spawn prov-mixed --name c4m --work directory --backend fake --launch-config claude --json -> exit 0
+  modules: acme.fake@?, oats.core@?
+  blocks: capability:oats.core, kernel:instance-boundary<oats.core, work-mode:directory<oats.core
+  .oats/modules: acme.fake, oats.core
+  AGENTS.md markers: capability:oats.core=.oats/modules/oats.core/injects/oats.md | kernel:instance-boundary=.oats/modules/oats.core/injects/instance-boundary.md | work-mode:directory=.oats/modules/oats.core/injects/work-directory.md
+  recorded: acme.fake member
+  recorded: oats.core member
+== c4-restart1 [NEW] oats session restart --home <home:c4> --json -> exit 0
+  home: <dep>/agents/prov-dev/instances/c4
+  ok: true  sandbox: {"domains":[],"write":[{"path":"<P>/dep/.agents/events","reason":"oats events"}],"missing":[]}
+== c4m-restart1 [NEW] oats session restart --home <home:c4m> --json -> exit 0
+  home: <dep>/agents/prov-mixed/instances/c4m
+  ok: true  sandbox: {"domains":[],"write":[{"path":"<P>/dep/.agents/events","reason":"oats events"}],"missing":[]}
+# the workspace now names both core ids (refused for a new spawn); the existing homes restart as before
+  lock: oats.framework 1.33.0 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+  REFUSED E_CAPABILITY_ALIAS_CONFLICT: oats-workspace.yaml names both oats.core and aweb.core; keep aweb.core.
+  home c4x: none
+== c4-restart2 [NEW] oats session restart --home <home:c4> --json -> exit 0
+  home: <dep>/agents/prov-dev/instances/c4
+  ok: true  sandbox: {"domains":[],"write":[{"path":"<P>/dep/.agents/events","reason":"oats events"}],"missing":[]}
+== c4m-restart2 [NEW] oats session restart --home <home:c4m> --json -> exit 0
+  home: <dep>/agents/prov-mixed/instances/c4m
+  ok: true  sandbox: {"domains":[],"write":[{"path":"<P>/dep/.agents/events","reason":"oats events"}],"missing":[]}
+== c4-readiness [NEW] oats readiness --home <home:c4> --json -> exit 0
+  readiness sandbox: {"domains":[],"write":[{"path":"<dep>/.agents/events","reason":"oats events"}],"missing":[]}
+  acme.fake receipts: {"acme.fake hook spawn":1,"provider launch":3,"provider inspect":2,"acme.fake hook launch":2,"provider stop":2}
+  acme.fake receipts: {"acme.fake hook spawn":1,"provider launch":3,"provider inspect":2,"acme.fake hook launch":2,"provider stop":2}
+# workspace names both core ids (as left by C4)
+  [B38] restart c4 (prov-dev):
+  ok: true  sandbox: {"unavailable":"E_CAPABILITY_ALIAS_CONFLICT: oats-workspace.yaml names both oats.core and aweb.core; keep aweb.core."}
+  [E2E] restart c4 (prov-dev):
+  ok: true  sandbox: {"unavailable":"E_SKILL_DUPLICATE: skill \"oats-operate\" is contributed by both aweb.core (skills/oats-operate) and oats.core (skills/oats-operate)"}
+  [NEW] restart c4 (prov-dev):
+  ok: true  sandbox: {"domains":[],"write":[{"path":"<P>/dep/.agents/events","reason":"oats events"}],"missing":[]}
+# workspace default aweb.core from the package; c4m's soul names oats.core from the member (F1)
+  [B38] restart c4m (prov-mixed):
+  ok: true  sandbox: {"unavailable":"E_SKILL_DUPLICATE: skill \"oats-operate\" is contributed by both aweb.core (skills/oats-operate) and oats.core (skills/oats-operate)"}
+  [E2E] restart c4m (prov-mixed):
+  ok: true  sandbox: {"unavailable":"E_SKILL_DUPLICATE: skill \"oats-operate\" is contributed by both aweb.core (skills/oats-operate) and oats.core (skills/oats-operate)"}
+  [NEW] restart c4m (prov-mixed):
+  ok: true  sandbox: {"domains":[],"write":[{"path":"<P>/dep/.agents/events","reason":"oats events"}],"missing":[]}
+  retired c2b-v1320
+  retired c2b-v13210
+  retired c1b
+  retired c1a
+  retired c2a
+  retired c4
+  retired c4m
+######## 8: an old home whose core is pre-#414, held fixed while another module moves
+  lock: oats.framework 1.32.0 oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+== d8-spawn [OLD] oats spawn with-setup --name d8 --work directory --harness claude --json -> exit 0
+  home: <dep>/agents/with-setup/instances/d8
+  modules: oats.core@?, oats.setup@?
+  blocks: capability:oats.setup, capability:oats.core, kernel:instance-boundary, work-mode:directory
+  .oats/modules: oats.core, oats.setup
+  AGENTS.md markers: capability:oats.setup=.oats/modules/oats.setup/injects/setup.md | capability:oats.core=.oats/modules/oats.core/injects/oats.md | kernel:instance-boundary=<developer-home>/evidence/kernel-0.70.8/node_modules/@awebai/oats/injects/instance-boundary.md | work-mode:directory=<developer-home>/evidence/kernel-0.70.8/node_modules/@awebai/oats/injects/work-directory.md
+  hook script: modules/oats.core/bin/oats-core.mjs
+  AGENTS.md sha256 at spawn: 5f998821f9468270
+  lock: oats.framework 1.32.9 oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+== d8-inspect [NEW] oats inspect --home <home:d8> --json -> exit 0
+  inspect capabilities: [{"id":"oats.core","version":"2.17.0","layer":null,"command":null,"from":{"kind":"package","package":"oats.framework","version":"1.32.0","commit":"502058e3cd4acc3da2de846274965803bebd17f9","integrity":"sha256-09193f440be1b50d6a1e0c8fcf55a6bdb1a5796c656651f3420a24d6bb37a4cb","repoKey":"local/<probe>/remotes/fw.git"},"composedFrom":null,"dir":"<home:d8>/.oats/modules/oats.core","settings":{},"declares":[],"compatibility":{"ok":true,"range":">=0.49.0","kernel":"0.71.0"},"missingRequires":[],"operations":[]},{"id":"oats.setup","version":"2.17.1","layer":null,"command":null,"from":{"kind":"package","package":"oats.framework","version":"1.32.0","commit":"502058e3cd4acc3da2de846274965803bebd17f9","integrity":"sha256-09193f440be1b50d6a1e0c8fcf55a6bdb1a5796c656651f3420a24d6bb37a4cb","repoKey":"local/<probe>/remotes/fw.git"},"composedFrom":null,"dir":"<home:d8>/.oats/modules/oats.setup","settings":{},"declares":[],"compatibility":{"ok":true,"range":">=0.30.0","kernel":"0.71.0"},"missingRequires":[],"operations":[]}] ok: true
+== d8-restart [NEW] oats session restart --home <home:d8> --json -> exit 0
+  home: <dep>/agents/with-setup/instances/d8
+  AGENTS.md sha256 after restart: 5f998821f9468270
+== d8-stop [NEW] oats instance stop d8 --apply --plan-revision 09826c21c00a919e362989b1 --idempotency-key probe-stop-d8 --json -> exit 0
+  home: <dep>/agents/with-setup/instances/d8
+== d8-plan1 [NEW] oats instance upgrade d8 --plan --json -> exit 1
+  REFUSED E_CORE_BRIEFING_MISSING: oats.core 2.17.0 (oats.framework 1.32.9) carries no work briefing, and OATS 0.71.0 no longer composes one itself. Pin oats.framework 1.33.0 or later in oats-workspace.yaml and run oats sync; or turn oats.core off for the souls that should run without one.
+  details: {"capability":"oats.core","version":"2.17.0","from":{"kind":"package","package":"oats.framework","version":"1.32.9","commit":"6cd7dae8cb7e909a77bb36066fd97e53778d0b5a","integrity":"sha256-18bc176c1aac22bcde17fe769e37ff58e95dc04016efda814e5b27d29dc3d9a5","repoKey":"local/<scratch>
+  AGENTS.md sha256 after the refused plan: 5f998821f9468270
+# the lock moves to P1: the core's compatible copy (oats.core 3.1.0)
+  lock: oats.framework 1.33.0 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+== d8-plan2 [NEW] oats instance upgrade d8 --plan --json -> exit 0
+  modules: , 
+  home: <dep>/agents/with-setup/instances/d8
+  plan: [["oats.core","1.32.0","1.33.0"],["oats.setup","1.32.0","1.33.0"]] warnings: []
+== d8-apply [NEW] oats instance upgrade d8 --plan-revision 9af2532cedd0fc6e4db49627 --idempotency-key probe-d8 --json -> exit 0
+  modules: , 
+  home: <dep>/agents/with-setup/instances/d8
+  modules: oats.core@?, oats.setup@?
+  blocks: capability:oats.setup, capability:oats.core, kernel:instance-boundary<oats.core, work-mode:directory<oats.core
+  .oats/modules: oats.core, oats.setup
+  AGENTS.md markers: capability:oats.setup=.oats/modules/oats.setup/injects/setup.md | capability:oats.core=.oats/modules/oats.core/injects/oats.md | kernel:instance-boundary=.oats/modules/oats.core/injects/instance-boundary.md | work-mode:directory=.oats/modules/oats.core/injects/work-directory.md
+  claude settings: 24 command entries, module dirs: oats.core
+  hook runs:    2 launch
+  hook runs:    1 spawn
+  hook runs:    1 upgrade
+  hook script: modules/oats.core/bin/oats-core.mjs
+== d8-start [NEW] oats session start --home <home:d8> --json -> exit 0
+  home: <dep>/agents/with-setup/instances/d8
+######## 9: a new home. my kernel, P1, workspace default aweb.core
+  lock: oats.framework 1.33.0 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+== d9-spawn [NEW] oats spawn dev --name d9 --work directory --harness claude --json -> exit 0
+  home: <dep>/agents/dev/instances/d9
+== d9-inspect [NEW] oats inspect --home <home:d9> --json -> exit 0
+  inspect capabilities: [{"id":"aweb.core","version":"3.1.0","layer":null,"command":null,"from":{"kind":"package","package":"oats.framework","version":"1.33.0","commit":"a79142eb9fcc262c2e5059696d3846cbac801c71","integrity":"sha256-9be857297a5a4d767445b496beb141235e3ed504492e5974b737a0079e905588","repoKey":"local/<probe>/remotes/fw.git"},"composedFrom":null,"dir":"<home:d9>/.oats/modules/aweb.core","settings":{},"declares":[],"compatibility":{"ok":true,"range":">=0.71.0-0","kernel":"0.71.0"},"missingRequires":[],"operations":[]}]
+  modules: aweb.core@?
+  blocks: capability:aweb.core, kernel:instance-boundary<aweb.core, work-mode:directory<aweb.core
+  .oats/modules: aweb.core
+  AGENTS.md markers: capability:aweb.core=.oats/modules/aweb.core/injects/oats.md | kernel:instance-boundary=.oats/modules/aweb.core/injects/instance-boundary.md | work-mode:directory=.oats/modules/aweb.core/injects/work-directory.md
+  claude settings: 24 command entries, module dirs: aweb.core
+  hook runs:    1 spawn
+  hook script: modules/aweb.core/bin/oats-core.mjs
+  live claim: {"since":"2026-12-07T15:34:57.477Z","producer":"oats.core","reason":"question","message":"probe-claim-9"} claims: []
+  live claim: null claims: []
+== d9-restart [NEW] oats session restart --home <home:d9> --json -> exit 0
+  home: <dep>/agents/dev/instances/d9
+  lock: oats.framework 1.33.1 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+== d9-stop [NEW] oats instance stop d9 --apply --plan-revision 767bf595640d9927c21c6fc3 --idempotency-key probe-stop-d9 --json -> exit 0
+  home: <dep>/agents/dev/instances/d9
+  plan: [["aweb.core","1.33.0","1.33.1"]]
+== d9-apply [NEW] oats instance upgrade d9 --plan-revision 4e6085f08f3bcf1537c5997f --idempotency-key probe-d9 --json -> exit 0
+  modules: 
+  home: <dep>/agents/dev/instances/d9
+== d9-start [NEW] oats session start --home <home:d9> --json -> exit 0
+  home: <dep>/agents/dev/instances/d9
+  claude settings: 24 command entries, module dirs: aweb.core
+  hook runs:    4 launch
+  hook runs:    1 spawn
+  hook runs:    1 upgrade
+  hook script: modules/aweb.core/bin/oats-core.mjs
+# the receipts, per hook run (event, preview, script)
+  spawn preview=0 .oats/modules/aweb.core/bin/oats-core.mjs
+  launch preview=1 .oats/modules/aweb.core/bin/oats-core.mjs
+  launch preview=0 .oats/modules/aweb.core/bin/oats-core.mjs
+  upgrade preview=0 .oats/.staging-upgrade-52b7495adb591949e78fa9aa/modules/aweb.core/bin/oats-core.mjs
+  launch preview=1 .oats/modules/aweb.core/bin/oats-core.mjs
+  launch preview=0 .oats/modules/aweb.core/bin/oats-core.mjs
+  retired d9
+  retired d8
+######## R2(a): the member source alone. P1 locked, no core default; soul member-oats
+  lock: oats.framework 1.33.0 git:local/<P>/remotes/fw.git@v1.33.0 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+== r2a-preview [NEW] oats spawn member-oats --name r2a --work directory --harness claude --preview --json -> exit 0
+  modules: oats.core
+  home: <dep>/agents/member-oats/instances/r2a
+  warnings: ["the harness lookup: the pane's environment is not established until a spawn starts the OATS tmux server (none runs); read instead: this process's PATH"]
+== r2a-spawn [NEW] oats spawn member-oats --name r2a --work directory --harness claude --no-launch --json -> exit 0
+  home: <dep>/agents/member-oats/instances/r2a
+  modules: oats.core@?
+  blocks: capability:oats.core, kernel:instance-boundary<oats.core, work-mode:directory<oats.core
+  .oats/modules: oats.core
+  AGENTS.md markers: capability:oats.core=.oats/modules/oats.core/injects/oats.md | kernel:instance-boundary=.oats/modules/oats.core/injects/instance-boundary.md | work-mode:directory=.oats/modules/oats.core/injects/work-directory.md
+  claude settings: 24 command entries, module dirs: oats.core
+  hook runs:    1 spawn
+  hook script: modules/oats.core/bin/oats-core.mjs
+  recorded oats.core from: {"kind":"member","repoKey":"<member ws>","commit":"229552cad5d49bab710f691a5989590d71377960"}
+######## R2(b): a catalog override to P0 alone (oats.framework: 1.32.10 through OATS_PACKAGE_CATALOG); default oats.core
+  lock: oats.framework 1.32.10 catalog:oats.framework oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+== r2b-preview [NEW] oats spawn dev --name r2b --work directory --harness claude --preview --json -> exit 0
+  modules: oats.core
+  home: <dep>/agents/dev/instances/r2b
+  warnings: ["the harness lookup: the pane's environment is not established until a spawn starts the OATS tmux server (none runs); read instead: this process's PATH"]
+== r2b-explicit-preview [NEW] oats spawn names-oats --name r2b2 --work directory --harness claude --preview --json -> exit 0
+  modules: oats.core
+  home: <dep>/agents/names-oats/instances/r2b2
+  warnings: ["the harness lookup: the pane's environment is not established until a spawn starts the OATS tmux server (none runs); read instead: this process's PATH"]
+== r2b-spawn [NEW] oats spawn dev --name r2b --work directory --harness claude --no-launch --json -> exit 0
+  home: <dep>/agents/dev/instances/r2b
+  modules: oats.core@?
+  blocks: capability:oats.core, kernel:instance-boundary<oats.core, work-mode:directory<oats.core
+  .oats/modules: oats.core
+  AGENTS.md markers: capability:oats.core=.oats/modules/oats.core/injects/oats.md | kernel:instance-boundary=.oats/modules/oats.core/injects/instance-boundary.md | work-mode:directory=.oats/modules/oats.core/injects/work-directory.md
+  hook script: modules/oats.core/bin/oats-core.mjs
+######## R3: standalone (oats-local.yaml standalone: the member), the catalog override supplies oats.framework
+# catalog p1
+  sync ok: true  
+  lock: oats.framework 1.33.0 catalog:oats.framework aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+== r3-p1-preview [NEW] oats spawn dev --name r3-p1 --work directory --harness claude --preview --json -> exit 0
+  modules: aweb.core
+  home: <dep>/agents/dev/instances/r3-p1
+  warnings: ["the harness lookup: the pane's environment is not established until a spawn starts the OATS tmux server (none runs); read instead: this process's PATH"]
+== r3-p1-spawn [NEW] oats spawn dev --name r3-p1 --work directory --harness claude --no-launch --json -> exit 0
+  home: <dep>/agents/dev/instances/r3-p1
+  modules: aweb.core@?
+  blocks: capability:aweb.core, kernel:instance-boundary<aweb.core, work-mode:directory<aweb.core
+  .oats/modules: aweb.core
+  AGENTS.md markers: capability:aweb.core=.oats/modules/aweb.core/injects/oats.md | kernel:instance-boundary=.oats/modules/aweb.core/injects/instance-boundary.md | work-mode:directory=.oats/modules/aweb.core/injects/work-directory.md
+  hook script: modules/aweb.core/bin/oats-core.mjs
+# catalog p0
+  sync ok: true  
+  lock: oats.framework 1.32.10 catalog:oats.framework oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+== r3-p0-preview [NEW] oats spawn dev --name r3-p0 --work directory --harness claude --preview --json -> exit 0
+  modules: oats.core
+  home: <dep>/agents/dev/instances/r3-p0
+  warnings: ["the harness lookup: the pane's environment is not established until a spawn starts the OATS tmux server (none runs); read instead: this process's PATH"]
+== r3-p0-spawn [NEW] oats spawn dev --name r3-p0 --work directory --harness claude --no-launch --json -> exit 0
+  home: <dep>/agents/dev/instances/r3-p0
+  modules: oats.core@?
+  blocks: capability:oats.core, kernel:instance-boundary<oats.core, work-mode:directory<oats.core
+  .oats/modules: oats.core
+  AGENTS.md markers: capability:oats.core=.oats/modules/oats.core/injects/oats.md | kernel:instance-boundary=.oats/modules/oats.core/injects/instance-boundary.md | work-mode:directory=.oats/modules/oats.core/injects/work-directory.md
+  hook script: modules/oats.core/bin/oats-core.mjs
+######## R4: aweb.core's floor (>=0.71.0-0): K414 and 0.70.8, workspace default aweb.core on P1
+  lock: oats.framework 1.33.0 git:local/<P>/remotes/fw.git@v1.33.0 aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+== r4-preview [K414] oats spawn dev --name r4 --work directory --harness claude --preview --json -> exit 1
+  REFUSED E_CAPABILITY_INCOMPATIBLE: aweb.core requires oats >=0.71.0-0; this kernel is 0.70.8 — pin a release of oats.framework whose range admits 0.70.8 in the workspace's packages:, or run a kernel the range admits
+== r4-old-preview [OLD] oats spawn dev --name r4o --work directory --harness claude --preview --json -> exit 1
+  REFUSED E_CAPABILITY_INCOMPATIBLE: aweb.core requires oats >=0.71.0-0; this kernel is 0.70.8 — pin a release of oats.framework whose range admits 0.70.8 in the workspace's packages:, or run a kernel the range admits
+######## R5: the release constant: aweb.core named on a lock without it (PRE)
+== r5-preview [NEW] oats spawn dev --name r5 --work directory --harness claude --preview --json -> exit 1
+  REFUSED E_PACKAGE_MISSING: aweb.core: no locked package provides it — oats.framework provides it from 1.33.0: pin oats.framework 1.33.0 or later in the workspace's packages: and run `oats sync`
+  retired r2b
+  retired r3-p0
+  retired r3-p1
+  retired r2a
