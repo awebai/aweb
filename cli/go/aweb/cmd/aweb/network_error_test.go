@@ -49,9 +49,10 @@ func TestNetworkErrorPreservesSpecificRecipientRefusalMetadata(t *testing.T) {
 }
 
 // Under --json a mapped 404 keeps the server's refusal: the envelope carries
-// its status, detail and reason, and for the generic text, whose terminal form
-// names the target, the server's own sentence as the message, as aw's
-// plainRefusal does (cli/go/cmd/aw/errors.go:97-109,186-190).
+// its status, detail and reason. The message is the text stderr prints
+// (docs/cli-command-reference.md): the server's sentence for a reasoned
+// refusal, and for the generic one the sentence naming the target, since the
+// service's mail refusal does not name it.
 func TestNetworkErrorEnvelopeKeepsTheServerRefusal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -61,7 +62,7 @@ func TestNetworkErrorEnvelopeKeepsTheServerRefusal(t *testing.T) {
 			`{"detail":"Check messaging setup.","reason":"recipient_identity_not_found","retryable":false}`,
 			"Check messaging setup.", "Check messaging setup.", "recipient_identity_not_found"},
 		{"other 404", "aweb/merlin", `{"detail":"Target not found"}`,
-			"Target not found", "Target not found", ""},
+			"agent not found: aweb/merlin", "Target not found", ""},
 	} {
 		mapped := networkError(&awid.APIError{StatusCode: http.StatusNotFound, Body: tc.body}, tc.target)
 		got := errorEnvelope(mapped, codedRefusalText(mapped, mapped.Error())).Error
