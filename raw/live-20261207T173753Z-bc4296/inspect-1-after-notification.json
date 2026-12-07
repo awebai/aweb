@@ -1,0 +1,1 @@
+{"schemaVersion":1,"ok":true,"result":{"home":"<home:live-bc4296>","backend":"tmux","present":true,"state":"unknown","paneId":"%1","size":{"cols":80,"rows":24},"running":true,"waitingOnYou":{"since":"2026-12-07T17:37:58.775Z","producer":"oats.core","reason":"permission","message":"Claude needs your permission to use Bash"},"wakeHold":"unknown"}}

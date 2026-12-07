@@ -1,0 +1,30 @@
+run case3-20261207T173739Z-b5fc88 started 2026-12-07T17:37:39Z; OLD @awebai/oats 0.70.8 (desktop API v1); package tags: v1.32.10=6bacac6 v1.33.0=ca886ae 
+2026-12-07T17:37:40Z sync-v1.32.10 exit=0 :: oats sync --json
+2026-12-07T17:37:40.842Z lock oats.framework 1.32.10 6bacac67 capabilities oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+2026-12-07T17:37:41Z c3-dev-b5fc88-v1.32.10-spawn exit=0 :: oats spawn dev --name c3-dev-b5fc88 --work directory --harness claude --no-launch --json
+2026-12-07T17:37:41Z c3-dev-b5fc88 on v1.32.10 modules: oats.core 1.32.10; AGENTS.md sha256 c94016e612878fa8f22ed3cfda6e5f2cbe6df20bd7fca3f4133e248b03fef0d0
+2026-12-07T17:37:41Z c3-dev-b5fc88-v1.32.10-retire exit=0 :: oats retire c3-dev-b5fc88 --json
+2026-12-07T17:37:42Z sync-v1.33.0 exit=0 :: oats sync --json
+2026-12-07T17:37:42.681Z lock oats.framework 1.33.0 ca886ae6 capabilities aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+2026-12-07T17:37:43Z c3-dev-b5fc88-v1.33.0-spawn exit=0 :: oats spawn dev --name c3-dev-b5fc88 --work directory --harness claude --no-launch --json
+2026-12-07T17:37:43Z c3-dev-b5fc88 on v1.33.0 modules: oats.core 1.33.0; AGENTS.md sha256 c94016e612878fa8f22ed3cfda6e5f2cbe6df20bd7fca3f4133e248b03fef0d0
+2026-12-07T17:37:43Z c3-dev-b5fc88-v1.33.0-retire exit=0 :: oats retire c3-dev-b5fc88 --json
+dev: AGENTS.md v1.32.10 vs v1.33.0 under OLD: IDENTICAL, byte for byte (5881 bytes)
+2026-12-07T17:37:44Z sync-v1.32.10 exit=0 :: oats sync --json
+2026-12-07T17:37:44.565Z lock oats.framework 1.32.10 6bacac67 capabilities oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+2026-12-07T17:37:45Z c3-with-setup-b5fc88-v1.32.10-spawn exit=0 :: oats spawn with-setup --name c3-with-setup-b5fc88 --work directory --harness claude --no-launch --json
+2026-12-07T17:37:45Z c3-with-setup-b5fc88 on v1.32.10 modules: oats.core 1.32.10, oats.setup 1.32.10; AGENTS.md sha256 ffc61af5be2a76f576c87e63ffa9da492afdbc9f7f840d72eaec1eafa2497851
+2026-12-07T17:37:45Z c3-with-setup-b5fc88-v1.32.10-retire exit=0 :: oats retire c3-with-setup-b5fc88 --json
+2026-12-07T17:37:46Z sync-v1.33.0 exit=0 :: oats sync --json
+2026-12-07T17:37:46.638Z lock oats.framework 1.33.0 ca886ae6 capabilities aweb.core,oats.coordination-setup,oats.core,oats.knowledge-theory,oats.onboarding,oats.setup,oats.support
+2026-12-07T17:37:47Z c3-with-setup-b5fc88-v1.33.0-spawn exit=0 :: oats spawn with-setup --name c3-with-setup-b5fc88 --work directory --harness claude --no-launch --json
+2026-12-07T17:37:47Z c3-with-setup-b5fc88 on v1.33.0 modules: oats.core 1.33.0, oats.setup 1.33.0; AGENTS.md sha256 ffc61af5be2a76f576c87e63ffa9da492afdbc9f7f840d72eaec1eafa2497851
+2026-12-07T17:37:47Z c3-with-setup-b5fc88-v1.33.0-retire exit=0 :: oats retire c3-with-setup-b5fc88 --json
+with-setup: AGENTS.md v1.32.10 vs v1.33.0 under OLD: IDENTICAL, byte for byte (15397 bytes)
+2026-12-07T17:37:48Z sync-aweb exit=0 :: oats sync --json
+2026-12-07T17:37:48Z c3-aweb-b5fc88-preview exit=1 :: oats spawn dev --name c3-aweb-b5fc88 --work directory --harness claude --preview --json
+2026-12-07T17:37:48Z c3-aweb-b5fc88-spawn exit=1 :: oats spawn dev --name c3-aweb-b5fc88 --work directory --harness claude --no-launch --json
+2026-12-07T17:37:48Z c3-aweb-b5fc88 home after the refused spawn: none
+2026-12-07T17:37:48.898Z c3-aweb-b5fc88-preview ok=false E_CAPABILITY_INCOMPATIBLE aweb.core requires oats >=0.71.0-0; this kernel is 0.70.8 — pin a release of oats.framework whose range admits 0.70.8 in the workspace's packages:, or run a kernel the range admits
+2026-12-07T17:37:48.932Z c3-aweb-b5fc88-spawn ok=false E_CAPABILITY_INCOMPATIBLE aweb.core requires oats >=0.71.0-0; this kernel is 0.70.8 — pin a release of oats.framework whose range admits 0.70.8 in the workspace's packages:, or run a kernel the range admits
+run case3-20261207T173739Z-b5fc88 ended 2026-12-07T17:37:48Z

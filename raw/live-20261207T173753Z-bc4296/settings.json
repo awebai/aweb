@@ -1,0 +1,126 @@
+{
+  "hooks": {
+    "Notification": [
+      {
+        "matcher": "permission_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:live-bc4296>/.oats/modules/aweb.core/bin/claude-waiting.sh' set permission '<node>' '/private<kernel:IMPL>' '<waiting-dir>/8535acf1c343d90b.claude' '<home:live-bc4296>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "elicitation_dialog",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:live-bc4296>/.oats/modules/aweb.core/bin/claude-waiting.sh' set question '<node>' '/private<kernel:IMPL>' '<waiting-dir>/8535acf1c343d90b.claude' '<home:live-bc4296>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "idle_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:live-bc4296>/.oats/modules/aweb.core/bin/claude-waiting.sh' turn turn-end-idle '<node>' '/private<kernel:IMPL>' '<waiting-dir>/8535acf1c343d90b.claude' '<home:live-bc4296>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:live-bc4296>/.oats/modules/aweb.core/bin/claude-waiting.sh' set question '<node>' '/private<kernel:IMPL>' '<waiting-dir>/8535acf1c343d90b.claude' '<home:live-bc4296>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^(?!AskUserQuestion$).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:live-bc4296>/.oats/modules/aweb.core/bin/claude-waiting.sh' clear-tool '<node>' '/private<kernel:IMPL>' '<waiting-dir>/8535acf1c343d90b.claude' '<home:live-bc4296>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:live-bc4296>/.oats/modules/aweb.core/bin/claude-waiting.sh' clear-tool '<node>' '/private<kernel:IMPL>' '<waiting-dir>/8535acf1c343d90b.claude' '<home:live-bc4296>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:live-bc4296>/.oats/modules/aweb.core/bin/claude-waiting.sh' clear-tool '<node>' '/private<kernel:IMPL>' '<waiting-dir>/8535acf1c343d90b.claude' '<home:live-bc4296>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:live-bc4296>/.oats/modules/aweb.core/bin/claude-waiting.sh' clear '<node>' '/private<kernel:IMPL>' '<waiting-dir>/8535acf1c343d90b.claude' '<home:live-bc4296>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:live-bc4296>/.oats/modules/aweb.core/bin/claude-waiting.sh' turn turn-start '<node>' '/private<kernel:IMPL>' '<waiting-dir>/8535acf1c343d90b.claude' '<home:live-bc4296>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:live-bc4296>/.oats/modules/aweb.core/bin/claude-waiting.sh' clear '<node>' '/private<kernel:IMPL>' '<waiting-dir>/8535acf1c343d90b.claude' '<home:live-bc4296>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:live-bc4296>/.oats/modules/aweb.core/bin/claude-waiting.sh' turn turn-end '<node>' '/private<kernel:IMPL>' '<waiting-dir>/8535acf1c343d90b.claude' '<home:live-bc4296>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh '<home:live-bc4296>/.oats/modules/aweb.core/bin/claude-waiting.sh' clear '<node>' '/private<kernel:IMPL>' '<waiting-dir>/8535acf1c343d90b.claude' '<home:live-bc4296>' >/dev/null 2>&1; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "tui": "default"
+}

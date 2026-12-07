@@ -1,0 +1,2 @@
+/bin/sh '<home:live-bc4296>/.oats/modules/aweb.core/bin/claude-waiting.sh' clear '<node>' '/private<kernel:IMPL>' '<waiting-dir>/8535acf1c343d90b.claude' '<home:live-bc4296>' >/dev/null 2>&1; exit 0
+/bin/sh '<home:live-bc4296>/.oats/modules/aweb.core/bin/claude-waiting.sh' turn turn-end '<node>' '/private<kernel:IMPL>' '<waiting-dir>/8535acf1c343d90b.claude' '<home:live-bc4296>' >/dev/null 2>&1; exit 0

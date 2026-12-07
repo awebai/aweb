@@ -1,0 +1,7 @@
+run live-20261207T173753Z-bc4296 started 2026-12-07T17:37:54Z kernel @awebai/oats 0.71.0-0 (desktop API v1), package ca886ae64166fb3a70210637e37e666e45731750
+spawn exit=0
+2026-12-07T17:37:58.809Z notification command 1 exit=0 signal=none
+2026-12-07T17:37:59.141Z stop command 1 exit=0 signal=none
+2026-12-07T17:37:59.189Z stop command 2 exit=0 signal=none
+retire exit=0 home left: none
+run live-20261207T173753Z-bc4296 ended 2026-12-07T17:37:59Z

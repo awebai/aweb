@@ -1,0 +1,3 @@
+{"at":"2026-12-07T17:37:58.462Z","running":true,"waitingOnYou":null}
+{"at":"2026-12-07T17:37:58.983Z","running":true,"waitingOnYou":{"since":"2026-12-07T17:37:58.775Z","producer":"oats.core","reason":"permission","message":"Claude needs your permission to use Bash"}}
+{"at":"2026-12-07T17:37:59.350Z","running":true,"waitingOnYou":null}

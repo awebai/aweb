@@ -1,0 +1,281 @@
+{
+  "agent": "dev",
+  "kind": "persistent",
+  "instance": "live-bc4296",
+  "home": "<home:live-bc4296>",
+  "soulDir": "<dep>/agents/dev/souls/3962c5706067",
+  "repo": "<dep>",
+  "work": "directory",
+  "harness": "claude",
+  "modelFrom": "harness-default",
+  "launchFrom": "flag",
+  "launchAt": null,
+  "launchDeclared": null,
+  "spawnOrigin": "operator",
+  "spawnedBy": null,
+  "automation": null,
+  "policy": {
+    "childSpawns": {
+      "allowed": true,
+      "origin": {
+        "kind": "default",
+        "detail": "no spawn option: children allowed"
+      }
+    }
+  },
+  "capabilities": [
+    {
+      "id": "aweb.core",
+      "origin": "package:oats.framework@1.33.0",
+      "level": "<home:live-bc4296>",
+      "settings": {},
+      "settingsOrigins": {},
+      "provenance": [
+        "package oats.framework v1.33.0"
+      ],
+      "skills": [
+        "<home:live-bc4296>/.agents/skills/oats-operate",
+        "<home:live-bc4296>/.agents/skills/oats-souls",
+        "<home:live-bc4296>/.agents/skills/oats-token-saving"
+      ],
+      "hooks": [
+        "spawn",
+        "launch",
+        "upgrade"
+      ],
+      "trusted": true
+    }
+  ],
+  "skills": [
+    {
+      "name": "oats-operate",
+      "source": "module:aweb.core"
+    },
+    {
+      "name": "oats-souls",
+      "source": "module:aweb.core"
+    },
+    {
+      "name": "oats-token-saving",
+      "source": "module:aweb.core"
+    }
+  ],
+  "instructions": [
+    {
+      "source": "capability:aweb.core",
+      "file": "<home:live-bc4296>/.oats/modules/aweb.core/injects/oats.md"
+    },
+    {
+      "source": "kernel:instance-boundary",
+      "file": "<home:live-bc4296>/.oats/modules/aweb.core/injects/instance-boundary.md",
+      "capability": "aweb.core"
+    },
+    {
+      "source": "work-mode:directory",
+      "file": "<home:live-bc4296>/.oats/modules/aweb.core/injects/work-directory.md",
+      "capability": "aweb.core"
+    }
+  ],
+  "composition": {
+    "expected": [
+      {
+        "type": "skill-tree",
+        "source": "aweb.core",
+        "declared": "skills/oats-operate",
+        "resolved": "<home:live-bc4296>/.agents/skills",
+        "origin": "package:oats.framework@1.33.0",
+        "deferred": "materialize"
+      },
+      {
+        "type": "skill-tree",
+        "source": "aweb.core",
+        "declared": "skills/oats-souls",
+        "resolved": "<home:live-bc4296>/.agents/skills",
+        "origin": "package:oats.framework@1.33.0",
+        "deferred": "materialize"
+      },
+      {
+        "type": "skill-tree",
+        "source": "aweb.core",
+        "declared": "skills/oats-token-saving",
+        "resolved": "<home:live-bc4296>/.agents/skills",
+        "origin": "package:oats.framework@1.33.0",
+        "deferred": "materialize"
+      },
+      {
+        "type": "injection",
+        "source": "aweb.core",
+        "declared": "injects/oats.md",
+        "resolved": "<home:live-bc4296>/.oats/modules/aweb.core/injects/oats.md",
+        "origin": "package:oats.framework@1.33.0",
+        "deferred": "materialize"
+      },
+      {
+        "type": "instruction-block",
+        "source": "capability:aweb.core",
+        "declared": "<home:live-bc4296>/.oats/modules/aweb.core/injects/oats.md",
+        "resolved": "<home:live-bc4296>/.oats/modules/aweb.core/injects/oats.md"
+      },
+      {
+        "type": "instruction-block",
+        "source": "kernel:instance-boundary",
+        "declared": "<home:live-bc4296>/.oats/modules/aweb.core/injects/instance-boundary.md",
+        "resolved": "<home:live-bc4296>/.oats/modules/aweb.core/injects/instance-boundary.md"
+      },
+      {
+        "type": "instruction-block",
+        "source": "work-mode:directory",
+        "declared": "<home:live-bc4296>/.oats/modules/aweb.core/injects/work-directory.md",
+        "resolved": "<home:live-bc4296>/.oats/modules/aweb.core/injects/work-directory.md"
+      }
+    ],
+    "materialized": {
+      "skills": [
+        {
+          "name": "oats-operate",
+          "source": "module:aweb.core",
+          "from": "<home:live-bc4296>/.oats/modules/aweb.core/skills/oats-operate"
+        },
+        {
+          "name": "oats-souls",
+          "source": "module:aweb.core",
+          "from": "<home:live-bc4296>/.oats/modules/aweb.core/skills/oats-souls"
+        },
+        {
+          "name": "oats-token-saving",
+          "source": "module:aweb.core",
+          "from": "<home:live-bc4296>/.oats/modules/aweb.core/skills/oats-token-saving"
+        }
+      ],
+      "instructions": [
+        {
+          "source": "capability:aweb.core",
+          "file": "<home:live-bc4296>/.oats/modules/aweb.core/injects/oats.md"
+        },
+        {
+          "source": "kernel:instance-boundary",
+          "file": "<home:live-bc4296>/.oats/modules/aweb.core/injects/instance-boundary.md",
+          "capability": "aweb.core"
+        },
+        {
+          "source": "work-mode:directory",
+          "file": "<home:live-bc4296>/.oats/modules/aweb.core/injects/work-directory.md",
+          "capability": "aweb.core"
+        }
+      ],
+      "harnessPackages": [],
+      "harnessPosture": {
+        "oatsComposed": "skills via .claude/skills -> ../.agents/skills; instructions via CLAUDE.md -> AGENTS.md",
+        "ambient": [
+          "user skills",
+          "project and ancestor skills to the repository root",
+          "user and project plugins",
+          "user and project settings",
+          "user and ancestor CLAUDE.md"
+        ],
+        "why": "founder ruling: Claude Code's own global and per-repo configuration stays enabled — it is powerful, and the operator decides. An all-OATS setup is the way to opt out."
+      },
+      "canonicalSkillTree": "<home:live-bc4296>/.agents/skills",
+      "skillAlias": {
+        "path": "<home:live-bc4296>/.claude/skills",
+        "target": "../.agents/skills"
+      }
+    }
+  },
+  "capabilityRuntime": [
+    {
+      "id": "aweb.core",
+      "level": "<home:live-bc4296>",
+      "settings": {},
+      "settingsOrigins": {},
+      "hooks": {
+        "spawn": "node '<home:live-bc4296>/.oats/modules/aweb.core/bin/oats-core.mjs' spawn",
+        "launch": "node '<home:live-bc4296>/.oats/modules/aweb.core/bin/oats-core.mjs' launch",
+        "upgrade": "node '<home:live-bc4296>/.oats/modules/aweb.core/bin/oats-core.mjs' upgrade"
+      },
+      "requiredHooks": [],
+      "environment": [],
+      "environmentNamespaces": [],
+      "missingRequires": [],
+      "trust": {
+        "trusted": true,
+        "reason": "declared workspace package"
+      },
+      "executable": false
+    }
+  ],
+  "tmux": {
+    "session": "none-impl",
+    "window": "live-bc4296",
+    "socket": "<tmux>/tmux-<uid>/oats"
+  },
+  "launch": {
+    "version": 2,
+    "harness": "claude",
+    "launchConfig": null,
+    "launchConfigSource": null,
+    "executable": "<evidence>/bin/claude",
+    "executableDeclared": null,
+    "executableResolvedFrom": "PATH",
+    "args": [],
+    "env": {},
+    "model": null,
+    "hooks": {
+      "launch": {},
+      "env": {},
+      "contributions": []
+    },
+    "prompt": {
+      "kind": "task-file",
+      "file": "TASK.md"
+    },
+    "kernelBin": "/private<kernel:IMPL>"
+  },
+  "command": "OATS_INSTANCE='live-bc4296' OATS_INSTANCE_HOME='<home:live-bc4296>' '<evidence>/bin/claude' -- '@TASK.md'",
+  "createdAt": "2026-12-07T17:37:58.141Z",
+  "modules": {
+    "aweb.core": {
+      "from": {
+        "kind": "package",
+        "package": "oats.framework",
+        "version": "1.33.0",
+        "commit": "ca886ae64166fb3a70210637e37e666e45731750",
+        "integrity": "sha256-35f1c748585306fdfe19bce5f108d623bfc7ef60a931c1c21a5bd28e666406d7",
+        "repoKey": "local/<evidence>/remotes/fw.git"
+      },
+      "commit": "ca886ae64166fb3a70210637e37e666e45731750",
+      "digest": "sha256-c57f7206f5cf294ab154ace90eb901795ceacaf345754f189178f8ecc19faa59",
+      "materializedAt": "2026-12-07T17:37:55.055Z"
+    }
+  },
+  "providers": {
+    "aweb.core": {}
+  },
+  "workspace": {
+    "key": "local/<evidence>/remotes/ws.git",
+    "name": "evidence",
+    "deployment": "<dep>",
+    "commit": "3962c5706067bcd10e7ef9de1ac8613209a4bcb7",
+    "resolution": "774d51576763d2f72e8cc424",
+    "standalone": false,
+    "soul": {
+      "id": "local/<evidence>/remotes/ws.git#dev",
+      "repoKey": "local/<evidence>/remotes/ws.git",
+      "commit": "3962c5706067bcd10e7ef9de1ac8613209a4bcb7"
+    },
+    "layers": {
+      "knowledge": null,
+      "messaging": null,
+      "tasks": null
+    }
+  },
+  "teams": [],
+  "defaultTeam": null,
+  "launched": true,
+  "startId": "520dd90a-4b8c-4215-a42f-da0b90a5de9c",
+  "launchPrompts": {
+    "status": "not-engaged",
+    "startId": "520dd90a-4b8c-4215-a42f-da0b90a5de9c",
+    "at": "2026-12-07T17:37:58.207Z"
+  }
+}
