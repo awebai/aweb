@@ -671,25 +671,8 @@ function aliasCoreDeclarations({ discovery, soulEntry, soul, workspace, definiti
   const coreOf = (map) => (has(map, NEW) ? NEW : has(map, OLD) ? OLD : null);
   const renamed = (map, from, to) => Object.fromEntries(Object.entries(map).map(([k, v]) => [k === from ? to : k, v]));
   const without = (map, name) => Object.fromEntries(Object.entries(map).filter(([k]) => k !== name));
-  // Does the source an `oats.core` declaration selects provide `aweb.core`? A declaration whose source does not
-  // resolve keeps its name, and resolution refuses it exactly as it would have.
   const declaredPackages = standalone ? null : (isObject(workspace?.packages) ? workspace.packages : {});
-  const selectsNew = (choice, via) => {
-    if (!isObject(choice) || typeof choice.from !== "string") return false;
-    try {
-      // A package soul's `from: here` selects its own package, whichever ids it provides.
-      if (choice.from === "here" && typeof soulEntry.package === "string") { ownPackageEntry(lock, NEW, via, soul, soulEntry.package); return true; }
-      if (choice.from === "package") {
-        const { entry } = lookupPackage(lock, OLD, via, soul, declaredPackages);
-        return Array.isArray(entry?.capabilities) && entry.capabilities.includes(NEW);
-      }
-      lookupMember(discovery, soul, NEW, choice.from, via, lock);
-      return true;
-    } catch (e) {
-      if (typeof e?.code === "string" && e.code.startsWith("E_")) return false;
-      throw e;
-    }
-  };
+  const selectsNew = (choice, via) => coreChoiceSelectsNew({ discovery, soulEntry, soul, lock, declaredPackages }, choice, via);
 
   // The workspace defaults' core.
   const wsIn = isObject(workspace?.defaults?.capabilities) ? workspace.defaults.capabilities : null;
@@ -750,6 +733,27 @@ function aliasCoreDeclarations({ discovery, soulEntry, soul, workspace, definiti
     spawn: providers === providersIn ? spawn : { ...spawn, providers },
     warnings, conflict, spelling,
   };
+}
+
+/** Does the source an `oats.core` declaration selects provide `aweb.core`? (the alias, per selected source: the
+ *  locked package its `from: package` names, by that lock entry's capabilities; a package soul's own package for its
+ *  `from: here`; the member any other `from` names). Read from the lock and discovery alone. A declaration whose
+ *  source does not resolve keeps its name, and resolution refuses it exactly as it would have. */
+function coreChoiceSelectsNew({ discovery, soulEntry, soul, lock, declaredPackages }, choice, via) {
+  if (!isObject(choice) || typeof choice.from !== "string") return false;
+  try {
+    // A package soul's `from: here` selects its own package, whichever ids it provides.
+    if (choice.from === "here" && typeof soulEntry.package === "string") { ownPackageEntry(lock, CORE_CAPABILITY, via, soul, soulEntry.package); return true; }
+    if (choice.from === "package") {
+      const { entry } = lookupPackage(lock, OLD_CORE_CAPABILITY, via, soul, declaredPackages);
+      return Array.isArray(entry?.capabilities) && entry.capabilities.includes(CORE_CAPABILITY);
+    }
+    lookupMember(discovery, soul, CORE_CAPABILITY, choice.from, via, lock);
+    return true;
+  } catch (e) {
+    if (typeof e?.code === "string" && e.code.startsWith("E_")) return false;
+    throw e;
+  }
 }
 
 /** The `capability-renamed` warnings a soul's declarations give (aliasCoreDeclarations), read without resolving
