@@ -1,6 +1,6 @@
 # The core capability's id becomes `aweb.core`
 
-**Status:** proposal r3, 2026-12-07 (r3: no supported journey pairs the old clients with a new-line host; r2 takes aweb's side's frame: both options compared, one effective core shown before a shape is chosen, the alias's cost; the migration pairings out of scope). A contract change: nothing here is built until both
+**Status:** proposal r4, 2026-12-07 (r4: section 1b's nine cases, alias selection by the declaration's selected source, the upgrade path; r3: no supported journey pairs the old clients with a new-line host; r2 takes aweb's side's frame: both options compared, one effective core shown before a shape is chosen, the alias's cost; the migration pairings out of scope). A contract change: nothing here is built until both
 sides agree on this text. It builds on sections 1 and 2 of
 `2026-12-07-core-briefings-and-threads.md` (built in #414) and takes up the rename that
 record's section 5 deferred. Items marked **FOR PEPE AND JUAN** are not decided.
@@ -55,8 +55,16 @@ both sides agreed in #414.
 `oats.core` wherever a soul, a team default or a workspace default names it, `off`
 included, as `aweb.core`, and preview, spawn, `doctor --soul` and `oats doctor` warn:
 `capability-renamed: <file> names oats.core, which is now aweb.core; rename it there`. The
-alias maps only when the locked package provides `aweb.core` (the lock's `capabilities`
-list); with an older package the soul resolves `oats.core` as named (section 4).
+alias is chosen per declaration, by the source actually selected for that declaration: the
+locked package its `from: package` names (the lock's `capabilities` list), a member, or a
+catalog override. It maps only when that source provides `aweb.core`; another source that
+advertises `aweb.core` never redirects the declaration. With a source that provides only
+`oats.core`, the soul resolves `oats.core` as named (section 4).
+
+**The upgrade path too.** `instance upgrade` composes from the home's recorded modules, not
+from new declarations, so mapping declarations alone misses it. The kernel recognizes both
+core ids wherever it reads recorded modules for composition and its checks (section 1b,
+case 7), and moves a recorded `oats.core` within `oats.core`.
 
 **At the window's end** (a release the release lane names, announced one release before):
 the copy leaves the package, and a file that still names `oats.core` is refused:
@@ -83,21 +91,50 @@ its record. After the window an upgrade plan of such a home is refused with
 | Waiting claims (`--producer`) | `oats.core` (unchanged, section 3) | `oats.core` | status, events, wake holds, the clients: unchanged |
 | The workspace default written at onboarding | `aweb.core` | `oats.core` | the resolver, through the alias |
 
-## 1b. What must be demonstrated (tests, and real `--no-launch` spawns in a scratch deployment)
+## 1b. What must be demonstrated (a scratch probe first; then the implementation's tests)
 
-1. **One briefing and one run of each hook.** New kernel, workspace default `oats.core`, a
-   soul that names `aweb.core`: one module, one boundary and one mode block, and the core's
-   spawn, launch and upgrade hooks each run once. The same with the ids swapped.
+Real runs in a scratch deployment, disposable homes and local package pins. Composition may
+be shown by a `--no-launch` spawn; hook counts need an actual disposable launch and an
+applied upgrade, with each hook's receipt kept. Both sides agreed cases 1 to 5 and the scratch
+probe; aweb's side added 6 to 9.
+
+1. **Mixed names, both directions.** New kernel, workspace default `oats.core` and a soul
+   that names `aweb.core`, and the reverse: one core module, one boundary and one mode block,
+   and the core's spawn, launch and upgrade hooks each run once.
 2. **Opt-out by the existing id.** A soul's `oats.core: off` under a default `aweb.core`:
    no core, `no-work-briefing`.
 3. **Option A.** The last released kernel with the new package and an existing `oats.core`
-   pin: `AGENTS.md` identical to the same kernel with the old package. The same kernel with
-   a workspace that names `aweb.core`: refused by the floor, naming the range.
-4. **An old home on the new kernel.** A home spawned with `oats.core`: `inspect --home`,
-   restart and `instance upgrade --plan` and apply read and keep `oats.core`; its waiting
-   claims still show and clear.
+   pin: `AGENTS.md` identical to the same kernel's output with its prior package. The same
+   kernel with a workspace that names `aweb.core`: refused by the floor, naming the range.
+4. **An old home on the new kernel.** A real old-format home: `inspect --home`, an actual
+   restart, `instance upgrade --plan` and apply read and keep `oats.core`; its old module
+   path and metadata work; its existing waiting claim clears.
 5. **Mixed references in one workspace.** Defaults and souls naming both ids at different
-   levels: one core each, precedence as stated; both at one level: `E_CAPABILITY_ALIAS_CONFLICT`.
+   levels: one core each, precedence as stated; both at one level:
+   `E_CAPABILITY_ALIAS_CONFLICT`, refused before any home is created. An old locked package
+   that provides only `oats.core` is told apart from the dual-manifest package: the first
+   resolves `oats.core` with no alias and no warning.
+6. **New kernel, old package.** A pin from before #414 that provides only `oats.core`,
+   without `workBriefing`: selecting `oats.core` (by default and explicitly) gives
+   `E_CORE_BRIEFING_MISSING` with the pin remedy; selecting `aweb.core` from that package gives
+   the existing `E_PACKAGE_MISSING`, saying which package pin supplies the id and how to sync
+   it. Neither creates a home. A package that provides only `oats.core` but already carries
+   #414's briefing composes normally: the new id's absence alone is no reason to refuse.
+7. **An old home, an upgrade of another module.** With a pre-#414 core held fixed: the
+   recorded modules are inspected for composition and its warning with both core ids
+   recognized; the upgrade plan gives `E_CORE_BRIEFING_MISSING` and keeps the existing
+   instructions. With the compatible `oats.core` copy: the upgrade moves the core to it,
+   applies, and both briefing blocks come from that copy. Inspecting and restarting the home
+   keep #414's behaviour.
+8. **A new home.** `inspect` lists exactly one core. The Claude settings the hooks write
+   carry one set of entries, with paths in `.oats/modules/aweb.core/`. A waiting claim sets
+   and clears under the kept producer `oats.core`. The per-hook receipts of the real spawn,
+   launch and applied upgrade are kept.
+9. **An old home's status.** While its `oats.core` module matches the lock, status shows it
+   current, with no missing-capability or package-drift report caused by the rename.
+
+The declaration and upgrade refusals after the window (`E_CAPABILITY_RENAMED`) are tests of
+the release that enforces removal; that release is for Juan and Pepe to choose.
 
 ## 2. Both ids at once
 
@@ -160,9 +197,11 @@ answers, existing home records, and whatever the new `aw` entry runs.
   one already renamed) is refused by `aweb.core`'s floor, naming the kernel to install: that
   workspace has moved to the new line.
 - **A new kernel with an old package** (no `aweb.core` in it): the alias maps only when the
-  package provides `aweb.core`; otherwise the soul resolves `oats.core` as named, and
-  #414's `E_CORE_BRIEFING_MISSING` names the pin to set. So kernel-first meets the one error
-  it already meets.
+  selected source provides `aweb.core`; otherwise the soul resolves `oats.core` as named.
+  If that core lacks the briefing (a package from before #414), #414's
+  `E_CORE_BRIEFING_MISSING` names the pin to set; if it carries it, it composes normally.
+  A soul that selects `aweb.core` from such a package meets the existing `E_PACKAGE_MISSING`,
+  naming the package pin that supplies it and how to sync (section 1b, case 6).
 - **Recommended sequencing:** the rename ships in the same release as #414, so
   oats.framework 1.33.0 (#414's `WORK_BRIEFING_FRAMEWORK_SINCE`) is the first framework with
   both the briefing and `aweb.core`, and an operator has one pin to set. The release lane
