@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,7 +82,9 @@ func hostedTeamCreateBody(req hostedTeamCreateRequest) ([]byte, error) {
 // hostedTeamCreateAttempt is the person's original request, kept in their
 // record before it is first sent, with the instruction the service names for
 // it and the number of sends started for it. Every later run of the same
-// create is compared with it.
+// create is compared with it. Original identifies this kept original, minted
+// when it is first kept: an identical request kept again after it was
+// released is another original.
 type hostedTeamCreateAttempt struct {
 	Person        string `json:"person"`
 	PersonDIDKey  string `json:"person_did_key"`
@@ -91,14 +95,16 @@ type hostedTeamCreateAttempt struct {
 	Request       string `json:"request"`
 	InstructionID string `json:"instruction_id,omitempty"`
 	Sends         int    `json:"sends"`
+	Original      string `json:"original"`
 }
 
 // sameRequest reports whether a and b are the same person's same request to
-// the same service, registry and acting team, whatever the service answered
-// and however often it was sent.
+// the same service, registry and acting team, whatever the service answered,
+// however often it was sent and whichever kept original it is.
 func (a hostedTeamCreateAttempt) sameRequest(b hostedTeamCreateAttempt) bool {
 	a.InstructionID, b.InstructionID = "", ""
 	a.Sends, b.Sends = 0, 0
+	a.Original, b.Original = "", ""
 	return a == b
 }
 
@@ -117,7 +123,7 @@ func readHostedTeamCreate(record awconfig.RecoveryFile) (*hostedTeamCreateAttemp
 		return nil, err
 	}
 	var kept hostedTeamCreateAttempt
-	if err := checkExactKeys("the kept team create", raw, map[string]bool{"person": true, "person_did_key": true, "acting_team": true, "service": true, "registry": true, "team_id": true, "request": true, "instruction_id": true, "sends": true}); err != nil {
+	if err := checkExactKeys("the kept team create", raw, map[string]bool{"person": true, "person_did_key": true, "acting_team": true, "service": true, "registry": true, "team_id": true, "request": true, "instruction_id": true, "sends": true, "original": true}); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(raw, &kept); err != nil {
@@ -125,11 +131,20 @@ func readHostedTeamCreate(record awconfig.RecoveryFile) (*hostedTeamCreateAttemp
 	}
 	// Every kept original counts at least the send it was kept for; one that
 	// does not names no send history a release could rely on.
-	if kept.Sends < 1 {
+	if kept.Sends < 1 || kept.Original == "" {
 		path, _ := record.Path()
 		return nil, fmt.Errorf("the kept team create at %s records no send history; it is kept as it is, and nothing was sent", path)
 	}
 	return &kept, nil
+}
+
+// newKeptOriginal is a fresh identity for an original being kept.
+func newKeptOriginal() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 func writeHostedTeamCreate(record awconfig.RecoveryFile, attempt hostedTeamCreateAttempt) error {
@@ -250,12 +265,15 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 			return err
 		}
 		if earlier == nil {
+			if attempt.Original, err = newKeptOriginal(); err != nil {
+				return err
+			}
 			earlier = &attempt
 		} else if !earlier.sameRequest(attempt) {
 			path, _ := kept.Path()
 			return refuse("team_create_changed", "an earlier create of team %s with other operands is kept at %s, and nothing was sent: run it again exactly as it was to learn its result", teamID, path)
 		}
-		attempt.InstructionID = earlier.InstructionID
+		attempt.InstructionID, attempt.Original = earlier.InstructionID, earlier.Original
 		counted := *earlier
 		counted.Sends++
 		return writeHostedTeamCreate(kept, counted)
@@ -337,12 +355,13 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 		if err := confirmHostedTeam(ctx, resolver, membership.pin, membership.domain, req.Name, teamDIDKey, base); err != nil {
 			return hostedTeamCreateOutput{}, err
 		}
-		// Only this create's own original is released: the same request,
-		// answered under this instruction. Another completion may have
-		// released it, and a later run kept its own original since.
+		// Only this create's own original is released: the one it kept,
+		// still the same request answered under this instruction. Another
+		// completion may have released it, and a later run kept its own
+		// original since.
 		if err := locked(func() error {
 			earlier, err := readHostedTeamCreate(kept)
-			if err != nil || earlier == nil || !earlier.sameRequest(attempt) || earlier.InstructionID != out.InstructionID {
+			if err != nil || earlier == nil || earlier.Original != attempt.Original || !earlier.sameRequest(attempt) || earlier.InstructionID != out.InstructionID {
 				return err
 			}
 			return kept.Remove()
@@ -364,11 +383,12 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 	}
 	// A refusal that recorded nothing proves nothing about any earlier send.
 	// The original is released, so a corrected request can be made, only when
-	// this refusal answers its only send and nothing acknowledged it.
+	// it is the one this run kept and this refusal answers its only send, and
+	// nothing acknowledged it.
 	if known.noInstruct {
 		if err := locked(func() error {
 			earlier, err := readHostedTeamCreate(kept)
-			if err != nil || earlier == nil || !earlier.sameRequest(attempt) || earlier.InstructionID != "" || earlier.Sends != 1 {
+			if err != nil || earlier == nil || earlier.Original != attempt.Original || !earlier.sameRequest(attempt) || earlier.InstructionID != "" || earlier.Sends != 1 {
 				return err
 			}
 			return kept.Remove()

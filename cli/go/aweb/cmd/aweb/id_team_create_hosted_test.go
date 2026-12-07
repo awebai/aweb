@@ -231,6 +231,9 @@ type hostedService struct {
 	bodies  [][]byte
 	headers []http.Header
 	answers []hostedAnswer
+	// meanwhile, when set, runs once after the next request is received and
+	// before it is answered: what happens elsewhere in the meantime.
+	meanwhile func()
 }
 
 type hostedAnswer struct {
@@ -277,6 +280,11 @@ func hostedWorld(t *testing.T, ctx context.Context) (personTeamWorld, *hostedSer
 		}
 		next := service.answers[0]
 		service.answers = service.answers[1:]
+		if service.meanwhile != nil {
+			meanwhile := service.meanwhile
+			service.meanwhile = nil
+			meanwhile()
+		}
 		if next.status == lostAnswer {
 			if conn, _, err := rw.(http.Hijacker).Hijack(); err == nil {
 				_ = conn.Close()
@@ -596,6 +604,7 @@ func TestHostedTeamCreateRefusesAKeptOriginalWithoutItsSendHistory(t *testing.T)
 		"no sends counted": func(f map[string]any) { f["sends"] = 0 },
 		"a negative count": func(f map[string]any) { f["sends"] = -1 },
 		"a fractional one": func(f map[string]any) { f["sends"] = 1.5 },
+		"no original":      func(f map[string]any) { delete(f, "original") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			changed := map[string]any{}
@@ -632,6 +641,49 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return raw
+}
+
+// A refusal that recorded nothing releases only the original its own run
+// kept. While an earlier run's refusal is delayed, another run may confirm
+// the team and release that original, and a later run keep the identical
+// request again, unanswered: that original is the later run's, and stays.
+func TestHostedTeamCreateANoEffectRefusalReleasesOnlyItsOwnOriginal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, service := hostedWorld(t, ctx)
+	kept := hostedTeamCreateRecord(w.recordDir(t), w.op.domain, "builders")
+	var later []byte
+	service.answer(http.StatusForbidden, map[string]any{"code": "not_a_current_holder"})
+	service.mu.Lock()
+	service.meanwhile = func() {
+		earlier, err := readHostedTeamCreate(kept)
+		if err != nil || earlier == nil {
+			t.Errorf("no kept original while the request was answered: %+v, %v", earlier, err)
+			return
+		}
+		successor := *earlier
+		successor.Original, successor.Sends, successor.InstructionID = "a later run's original", 1, ""
+		if err := kept.Remove(); err != nil {
+			t.Error(err)
+		}
+		if err := writeHostedTeamCreate(kept, successor); err != nil {
+			t.Error(err)
+		}
+		path, _ := kept.Path()
+		later = mustRead(t, path)
+	}
+	service.mu.Unlock()
+	prompts := 0
+	if _, err := w.hostedCreate(ctx, w.builders(service), &prompts); confirmationClass(err) != "not_a_current_holder" {
+		t.Fatalf("delayed refusal: %v", err)
+	}
+	path, err := kept.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, later) {
+		t.Fatalf("the later run's original was released or changed: %s (%v)", got, err)
+	}
 }
 
 // actingResolver answers as the stack does, and runs act once, at its first
@@ -684,6 +736,10 @@ func TestHostedTeamCreateReleasesOnlyItsOwnOriginal(t *testing.T) {
 		"a changed request the service answered under the same instruction": func(a hostedTeamCreateAttempt) *hostedTeamCreateAttempt {
 			a.Request = `{"display_name":"The Builders","name":"builders","visibility":"private"}`
 			a.Sends = 1
+			return &a
+		},
+		"the identical request kept again and answered under the same instruction": func(a hostedTeamCreateAttempt) *hostedTeamCreateAttempt {
+			a.Original, a.Sends = "a later run's original", 1
 			return &a
 		},
 		"the identical request, not yet answered": func(a hostedTeamCreateAttempt) *hostedTeamCreateAttempt {
