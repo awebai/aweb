@@ -424,7 +424,7 @@ beyond steps 2 and 3. Never install the frozen OATS line in its place.
 node -e 'const c=require(process.argv[1]);console.log(c.packages["oats.framework"].ref)' "$(oats root)/package-catalog.json"
 ```
 
-It prints the framework's ref, for example `framework/v1.32.0`. If its
+It prints the framework's ref, for example `framework/v1.33.0`. If its
 version (after the last `/`) is below `1.19.0`, this OATS release is older
 than this skill: stop, and tell the person to wait for the next OATS
 release. Never write a setup soul into the workspace in its place.
@@ -479,7 +479,7 @@ name: acme
 members:
   - git:github.com/acme/acme-oats     # the host; the setup expert adds the others
 packages:
-  oats.framework: v1.32.0             # the installed CLI's catalog version (below)
+  oats.framework: v1.33.0             # the installed CLI's catalog version (below)
 defaults:
   capabilities:
     aweb.core: { from: package }
