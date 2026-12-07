@@ -1428,6 +1428,77 @@ rather than treating it as naming no registry.
 | `aweb mail send\|inbox\|show\|reply ... --human DID --human-domain D` | The person's mail through their connected membership, as `aw`'s mail under human participation: one signing session per command, every signature described with `aw`'s text, no home selected or written, no key exported, and the session wiped when the command ends. Mail is plaintext: an explicit `--e2ee` is refused `e2ee_unavailable` before the key is asked for, since none of the person's encryption keys is on this machine. Mail before the membership is connected is refused with the connect command. Every ordinary team request carries the person's member standing: the statement is read from the person's registry through the same session, verified as a standing home's is, kept for the command only and renewed through the session after the service refuses one. Received mail is verified as for an agent: a local teammate through the live team roster, read through the person's session. A paged inbox continues with the person's selectors. The chat commands take no person selectors; the service refuses an agent's chat to the person with `recipient_human_mail_only`. |
 | `aweb who --json [--registry R]` | Verify the selected identity's own chain. Keep `id`, `domain`, `outcome`, `human_id`, `identity_valid`, `kind`, `reason` and the optional verified `chain` of `{id, kind}` links. |
 
+#### Guarded hosted invitation acceptance
+
+The additive hosted route is selected by `binding.team.admission: "hosted"`,
+with `admission_home: null`: the team signing key stays with the service.
+Omitting `admission` retains the controller route; an explicit `"controller"`
+still requires the original team-key home. The route is part of the immutable
+binding and effect intent. It cannot change to recover an uncertain effect.
+
+The installed seat's entry is:
+
+```
+aweb --identity-home H id team accept-invitation --team N --namespace D --name A --service B --invitation-file W --expected-binding-file F --json
+```
+
+F has operation `accept`, arguments `{team, namespace, name, api_base,
+invitation_file}`, the same person-membership reference as `admit`, and null
+`prior`. The invitation path is absolute and clean. Native opens a bounded
+regular file, without following its final link, owned by the invoking user at
+mode 0600. The framework may check the file's publication but never reads or
+retains its bearer. `name` is the explicit final local alias, never the hint.
+The framework receipt keeps step **admit**, with call operation **accept**.
+
+Before first acceptance, native checks the selected team's signed service
+record under current team/registry authority, the person's G5 membership and
+the original guarded seat exchange. It prepares the subject from that
+exchange's exact request and approved response through the existing checked
+owner. Anonymous inspection must name that seat key, creator, issuing domain,
+agent/local kind, human condition and selected team/service. Another team at
+the same service is a mismatch before acceptance. A first native attempt
+requires an open, unexpired invitation; a retained original attempt does not
+repeat that first-slot test when recovering after expiry or revocation.
+
+Under H's existing marker lock, native durably retains the complete original
+accept body privately in `admissions/hosted/<binding_id>.json` before a possible
+POST. This auxiliary record contains the original binding/attempt/intent,
+selection, invitation correlation and checked preparation fingerprints. Its
+token, body and native-only fingerprints never enter framework results or
+diagnostics. A changed invitation, path or operand refuses without replacing
+the original. The full index must be readable and unambiguous; a second binding
+cannot allocate another original admission for the same seat and team.
+
+Each invocation makes at most one accept POST, with no transparent retry or
+fallback. Explicit invocation with the same F sends the retained original
+bytes to select/read the same service slot. It never rebuilds or mints. Once
+learned, invite/admission/certificate IDs cannot change or disappear. A lawful
+403 has no certificate coordinate; it retains its used slot without inventing
+one or erasing a previously observed ID.
+
+A pending answer exits 0 and has exactly the standard `surface`, `mode:
+"effect"`, `operation: "accept"`, `binding_id`, `attempt_key`, `intent_sha256`
+stamp plus `status: "pending"`, `registration: "unknown"`, `reason` (one of
+`unsettled`, `unavailable`, `transport_uncertain`), `result` (null, or the
+original `{invite_id, admission_id, certificate_id}`), and
+`retry_after_seconds` (null or uint64). It has **no admission**. A pending or
+unknown result leaves the same effect intended; neither a hint nor a deadline
+authorizes a new attempt. A definitive not-current observation answers
+`status: "not_current"`, its registration/reason and original result IDs,
+without a fabricated Admission.
+
+Only a closed 200 for the original slot, exact team/member/local alias and
+certificate can become a full Admission. Native independently reads current
+registered certificate authority, then fetches the exact original certificate
+under H's own possession signer. ID, team, member and canonical file digest
+must agree. Confirmation rechecks H and the original observation's freshness
+after taking its lock. Success has the existing admit answer's shape with
+operation `accept`, current registration and status `admitted`, `recovered`
+or `already_admitted`. It installs nothing. Fetch, connect and wake retain
+their current checks; their shared local activation reader joins this hosted
+receipt to H's original confirmed request and exact admission. The controller
+route still joins T's original record.
+
 The self-held person selects their own standing person record with the
 persistent flags `--human DID --human-domain D` before the subcommand. Signing
 uses that person's keychain and an interactive terminal. The person issuer

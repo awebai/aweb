@@ -32,7 +32,7 @@ func TestSeatBindingTeamFacts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := seatBindingTeamFacts{ID: op.teamID, RegistryURL: op.pin(t), APIBase: op.base, Verified: true}
+		want := seatBindingTeamFacts{ID: op.teamID, RegistryURL: op.pin(t), APIBase: op.base, Verified: true, TeamDIDKey: didOf(op.teamKey(t))}
 		if facts != want {
 			t.Fatalf("facts %+v, want %+v", facts, want)
 		}

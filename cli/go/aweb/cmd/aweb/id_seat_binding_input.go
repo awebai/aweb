@@ -92,7 +92,9 @@ type seatBindingDelivery struct{ Mode, RuntimeOwner, PrimaryIdentityHome string 
 
 type seatBindingTeam struct {
 	ID, Namespace, Name, RegistryURL, ReaderHome, AdmissionHome, ServiceOrigin, APIBase string
-	Delivery                                                                            seatBindingDelivery
+	// Admission is controller for released bindings; hosted has no local T.
+	Admission string
+	Delivery  seatBindingDelivery
 }
 
 type seatBinding struct {
@@ -546,11 +548,27 @@ func seatBindingFrom(value any, where string, candidate bool) (seatBinding, erro
 	}
 	b.Enrollment = enrollment
 
-	team := newSeatBindingFields(f.object["team"], where+".team", "id", "namespace", "name", "registry_url", "reader_home", "admission_home", "service_origin", "api_base", "delivery")
+	teamMembers := []string{"id", "namespace", "name", "registry_url", "reader_home", "admission_home", "service_origin", "api_base", "delivery"}
+	teamObject, _ := f.object["team"].(map[string]any)
+	_, selectedAdmission := teamObject["admission"]
+	if selectedAdmission {
+		teamMembers = append(teamMembers, "admission")
+	}
+	team := newSeatBindingFields(f.object["team"], where+".team", teamMembers...)
 	b.Team = seatBindingTeam{
 		ID: team.text("id", seatBindingMaxIDBytes), Namespace: team.domain("namespace"), Name: team.text("name", seatBindingMaxNameBytes),
-		RegistryURL: team.registryURL("registry_url"), ReaderHome: team.path("reader_home"), AdmissionHome: team.path("admission_home"),
+		RegistryURL: team.registryURL("registry_url"), ReaderHome: team.path("reader_home"), Admission: "controller",
 		ServiceOrigin: team.text("service_origin", seatBindingMaxURLBytes), APIBase: team.text("api_base", seatBindingMaxURLBytes),
+	}
+	if selectedAdmission {
+		b.Team.Admission = team.oneOf("admission", "controller", "hosted")
+	}
+	if b.Team.Admission == "hosted" {
+		if teamObject["admission_home"] != nil {
+			team.refuse("admission_home", "must be null for hosted admission: the team key stays with its service")
+		}
+	} else {
+		b.Team.AdmissionHome = team.path("admission_home")
 	}
 	if team.err == nil {
 		if name, err := teamName(b.Team.Name); err != nil || name != b.Team.Name {

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -15,6 +16,7 @@ type seatBindingTeamFacts struct {
 	RegistryURL string `json:"registry_url"`
 	APIBase     string `json:"api_base"`
 	Verified    bool   `json:"verified"`
+	TeamDIDKey  string `json:"-"`
 }
 
 // checkSeatBindingTeam reads the bound team's signed server record from the
@@ -31,10 +33,31 @@ func checkSeatBindingTeam(ctx context.Context, team seatBindingTeam, resolver aw
 	if err != nil {
 		return seatBindingTeamFacts{}, seatBindingMismatch("team reader home %s: %v", team.ReaderHome, err)
 	}
-	shown, err := executeTeamShowServer(ctx, home, team.Name, team.Namespace, resolver)
+	var shown teamServerOutput
+	if team.Admission == "hosted" {
+		if _, err := registrysel.CheckPin(ctx, resolver, team.Namespace, team.RegistryURL); err != nil {
+			return seatBindingTeamFacts{}, seatBindingUnavailable("verify the hosted team's registry against its namespace: %v", err)
+		}
+		pin, readErr := recordedTeamPin(home, team.ID, team.Namespace)
+		if readErr != nil {
+			return seatBindingTeamFacts{}, seatBindingUnavailable("read the hosted team's recorded registry")
+		}
+		if pin != "" && !awid.SameRegistryOrigin(pin, team.RegistryURL) {
+			return seatBindingTeamFacts{}, seatBindingMismatch("the hosted team's recorded registry differs from the binding")
+		}
+		verified, readErr := readTeamServerWith(ctx, resolver, team.RegistryURL, team.Namespace, team.Name, team.ID,
+			homeTeamReadWithController(home, team.Namespace, team.Name, team.ID, false))
+		err = readErr
+		if err == nil {
+			shown = teamServerResult("verified", team.ID, team.RegistryURL, verified)
+		}
+	} else {
+		shown, err = executeTeamShowServer(ctx, home, team.Name, team.Namespace, resolver)
+	}
 	if err != nil {
 		var classified *classifiedError
-		if errors.As(err, &classified) && classified.classification == "team_server_record_missing" {
+		var missing *teamServerRecordMissing
+		if errors.As(err, &missing) || (errors.As(err, &classified) && classified.classification == "team_server_record_missing") {
 			return seatBindingTeamFacts{}, seatBindingMismatch("team %s's server record from %s: %v", team.ID, team.ReaderHome, err)
 		}
 		return seatBindingTeamFacts{}, seatBindingUnavailable("read team %s's server record from %s: %v", team.ID, team.ReaderHome, err)
@@ -45,5 +68,5 @@ func checkSeatBindingTeam(ctx context.Context, team seatBindingTeam, resolver aw
 	if shown.ServerURL != team.APIBase {
 		return seatBindingTeamFacts{}, seatBindingMismatch("team %s's signed service base is %s, not the bound %s", team.ID, shown.ServerURL, team.APIBase)
 	}
-	return seatBindingTeamFacts{ID: team.ID, RegistryURL: team.RegistryURL, APIBase: team.APIBase, Verified: true}, nil
+	return seatBindingTeamFacts{ID: team.ID, RegistryURL: team.RegistryURL, APIBase: team.APIBase, Verified: true, TeamDIDKey: shown.TeamDIDKey}, nil
 }
