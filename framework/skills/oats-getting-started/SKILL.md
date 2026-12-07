@@ -482,7 +482,7 @@ packages:
   oats.framework: v1.32.0             # the installed CLI's catalog version (below)
 defaults:
   capabilities:
-    oats.core: { from: package }
+    aweb.core: { from: package }
 ```
 
 - **The version** is the one step 4 printed: the framework's (after the

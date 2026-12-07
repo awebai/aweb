@@ -90,7 +90,7 @@
     },
     "workBriefing": {
       "type": "object",
-      "description": "The work briefing this capability carries: the instance-boundary block and one block per work mode, which close every composed AGENTS.md (oats.core carries them by default). Each path is relative and inside the capability, and its file must be in the capability's copy. A soul composes the briefing of the one resolved capability that declares it (two refuse the soul: E_WORK_BRIEFING_CONFLICT); with none it composes no briefing (warning no-work-briefing). The blocks keep their sources kernel:instance-boundary and work-mode:<mode>. Kernels before it ignore this key at run time and compose their own copy.",
+      "description": "The work briefing this capability carries: the instance-boundary block and one block per work mode, which close every composed AGENTS.md (the core, aweb.core, carries them by default). Each path is relative and inside the capability, and its file must be in the capability's copy. A soul composes the briefing of the one resolved capability that declares it (two refuse the soul: E_WORK_BRIEFING_CONFLICT); with none it composes no briefing (warning no-work-briefing). The blocks keep their sources kernel:instance-boundary and work-mode:<mode>. Kernels before it ignore this key at run time and compose their own copy.",
       "required": ["boundary", "modes"],
       "properties": {
         "boundary": { "$ref": "#/$defs/CapabilityFile" },

@@ -127,7 +127,7 @@ A self-contained package has an `oats.json`:
   file must be in the capability's copy; a missing mode, an unknown key or
   mode, or a path outside the capability is a manifest error, with its JSON
   pointer (`/workBriefing/modes`, `/workBriefing/modes/<mode>`, …).
-  `oats.core` declares it. A soul composes the briefing of the one resolved
+  The core, `aweb.core` ([The core's id](#the-cores-id)), declares it. A soul composes the briefing of the one resolved
   capability that declares it ([What an instance receives](#what-an-instance-receives)).
 - `requiresLayers` is optional: the core layers (`knowledge`, `messaging`,
   `tasks`) the capability is useless without, as in `"requiresLayers":
@@ -510,7 +510,7 @@ of its own repo). The machine-readable contract is
 # oats-workspace.yaml — shared defaults
 defaults:
   capabilities:
-    oats.core: { from: package }
+    aweb.core: { from: package }
     acme-house-style: { from: github.com/acme/agents }
   knowledge: { oats.okf: { from: package } }        # slot default: a layer capability
   messaging: none
@@ -592,14 +592,15 @@ injects, skills), and those skills flat under `<home>/.agents/skills/<skill>/`
 beside the soul's own, one level deep where harnesses discover them. Its generated `AGENTS.md` is the
 soul's `AGENTS.md`, then each module's inject, then the **work briefing**, last:
 the instance-boundary block, then the block of the instance's work mode, from the
-copy of the one resolved capability that declares `workBriefing` (`oats.core`,
-unless the soul turns it off and names its own). The kernel keeps no briefing
+copy of the one resolved capability that declares `workBriefing` (the core,
+`aweb.core`, unless the soul turns it off and names its own). The kernel keeps no briefing
 text of its own. The two blocks keep their sources, `kernel:instance-boundary`
 and `work-mode:<mode>`, and a home spawned since 0.71.0 records the capability
-that carried them beside each block's `file` (`"capability": "oats.core"`).
+that carried them beside each block's `file` (`"capability": "aweb.core"`,
+or `"oats.core"` in a home whose core keeps its former id).
 Two resolved capabilities that declare it are refused with
 `E_WORK_BRIEFING_CONFLICT` (`<a> and <b> both carry the work briefing; a soul
-composes one. Turn one off in <soul>'s soul.yaml.`). An `oats.core` that resolves
+composes one. Turn one off in <soul>'s soul.yaml.`). A core, by either id, that resolves
 at a version without it (a kernel upgraded before its `oats.framework` pin) is
 refused with `E_CORE_BRIEFING_MISSING`, which names the version to pin. Both
 refusals, as `E_CAPABILITY_LAYER_MISSING`, are a new home's: they hold at
@@ -615,7 +616,7 @@ soul entry that re-lists a workspace default sits at the soul's place), then the
 workspace defaults the soul does not list, in the order the workspace's
 `defaults:` lists them (slot defaults and `defaults.capabilities` entries as they
 appear in the file). A standalone soul has no workspace defaults; the kernel's
-own `oats.core` default, which it gets unless it names `oats.core`, comes after
+own `aweb.core` default, which it gets unless it names the core by either id, comes after
 the capabilities it lists, as any default does. A capability name made only of
 digits (`"123"`) is the one exception to the listing order: it comes first in its
 list, ahead of the names written before it, because the parsed list puts
@@ -653,6 +654,62 @@ Inspect a composition before it exists:
 oats spawn release-manager --preview          # modules (from / commit / changedSince), teams + default, resolution revision
 oats spawn release-manager --preview --json
 ```
+
+### The core's id
+
+The core capability (operating guidance, the waiting hooks and the work
+briefing) is `aweb.core`, from OATS 0.71.0 and the `oats.framework` release
+that first provides it. Its id before was `oats.core`, and for a window the
+package ships the same files under that id too: `capabilities/aweb-core` and
+`capabilities/oats-core` hold the same files, and their manifests differ only in
+the id, the description and the floor. `aweb.core`'s `compatibility.oats` is
+`>=0.71.0-0`, so a kernel before 0.71.0 refuses it (`E_CAPABILITY_INCOMPATIBLE`)
+and resolves the copy for a workspace that names `oats.core`, as before; the
+copy keeps `>=0.49.0`. One core resolves on every kernel.
+
+- **The alias.** Where a soul, a workspace default, `oats-local.yaml`'s
+  `settings` or `--provider` names `oats.core`, `off` included, the kernel
+  reads it as `aweb.core` when the source that declaration selects provides
+  `aweb.core`: the locked package its `from: package` names (by that lock
+  entry's `capabilities`), or the member it names. Another source that
+  advertises `aweb.core` never redirects it, and a source that provides only
+  `oats.core` (an older framework package, or a member's own copy) resolves
+  `oats.core` as named, with no warning. Each file so read warns, in preview,
+  spawn, `doctor --soul` and `oats doctor`: `capability-renamed: <file> names
+  oats.core, which is now aweb.core; rename it there`.
+- **One core across both ids.** A declaration of either id at a level replaces
+  the core of either id from the levels below, as precedence does for one name,
+  and keeps its own source and id: a workspace default `aweb.core` from the
+  package and a soul's `oats.core` from a member that provides only `oats.core`
+  give one core, the soul's `oats.core`. `off` under either id removes the
+  inherited core under either id. Settings keyed by the other id follow the
+  effective core.
+- **Both ids in one file** (a soul file, the workspace's defaults,
+  `oats-local.yaml`'s settings, `--provider`) are refused where a soul is
+  composed or validated (spawn, `spawn --preview`, `inspect --soul`, `doctor
+  --soul`, `readiness --soul`, `oats souls`): `E_CAPABILITY_ALIAS_CONFLICT:
+  <file> names both oats.core and aweb.core; keep aweb.core.` Starting,
+  restarting or reading an existing home never meets it.
+- **A package without `aweb.core`.** A soul that selects `aweb.core` from a
+  lock whose packages provide only `oats.core` gets `E_PACKAGE_MISSING`, naming
+  the `oats.framework` release that first provides it. A core of either id
+  without the work briefing is `E_CORE_BRIEFING_MISSING`, as above.
+- **Defaults.** Onboarding and these docs write `aweb.core` as the workspace
+  default, and the standalone default is `aweb.core`, read as `oats.core` when
+  the lock's package provides only that.
+- **An existing home keeps what it has:** its recorded `oats.core` module, its
+  copy under `.oats/modules/oats.core`, its hooks' paths, its metadata and
+  its record. `oats instance upgrade` moves such a module within `oats.core`
+  (the copy), never to `aweb.core`; the kernel recognizes the core by either
+  id wherever it reads a home's recorded modules.
+- **What does not change:** a waiting claim's producer stays `oats.core`
+  (`oats instance waiting clear --producer oats.core`), and the core's hook
+  messages still begin `oats.core:` while the copy ships.
+
+**The window.** `oats.core` stays valid, with the `capability-renamed` warning
+and its remedy, through the release that introduces `aweb.core` and one
+complete release after it. Its removal comes no earlier than the release after
+those two, announced one release before; until then nothing refuses it.
 
 ## Distribution packages
 
@@ -1501,6 +1558,10 @@ latest-state capability.
 
 ### oats.core: needs input
 
+The core is `aweb.core` from 0.71.0 ([The core's id](#the-cores-id)); this
+section names it `oats.core`, its id when each version below shipped. Its
+claims keep the producer `oats.core`.
+
 oats.core (since 2.4.0, which needs kernel 0.40.0; 2.8.0 needs 0.49.0, as
 "Across `oats instance upgrade`" below says) tells the deployment
 when an instance is waiting on a human, in two independent ways. Each shows
@@ -1787,8 +1848,9 @@ waiting clear --producer oats.core --home <home>` from anywhere.
   next `brew upgrade node`. With mise the variable is the version's own
   path, as the hook's own node was (other version managers were not
   measured), and a start rewrites the hooks after the version changes. The
-  hook a start runs is the copy of oats.core
-  in the home (`.oats/modules/oats.core`), which a start does not refresh. A
+  hook a start runs is the copy of the core
+  in the home (`.oats/modules/aweb.core`, or `.oats/modules/oats.core` in a
+  home spawned before 0.71.0), which a start does not refresh. A
   home spawned with an oats.core that does not read the variable therefore
   writes its hook's own node path at every start: a restart repairs its
   hooks after each Node upgrade, and a respawn, or an upgrade of its
@@ -2962,7 +3024,7 @@ Your own part, if you sandbox: **keep `<instances>/.oats-retirement/`
 unwritable from the session**, by the harness's shell and by its file tools
 alike, and **keep it readable, and its `modules/` executable**, from the
 session, at the same path: a hook records paths of its own files there for
-the harness to run (as `oats.core`'s launch hook hands Claude Code the
+the harness to run (as the core's launch hook hands Claude Code the
 script its hooks run), and the harness runs them inside the sandbox. The
 launch input names the directory in `protected` ([launch](#launch)). The
 directory holds the kernel's copies of the modules, the receipts (the
@@ -2984,7 +3046,7 @@ run from the kernel's copy of your capability, not from
 `OATS_INSTANCE_HOME`, never by your own location, and never write beside
 your own code: what your code writes belongs in the home. A file of your
 own that you find by your own location is the kernel's copy of it. When a
-hook hands such a path to the harness (as `oats.core`'s launch hook hands
+hook hands such a path to the harness (as the core's launch hook hands
 Claude Code the script its hooks run), the harness runs what the kernel
 keeps, which the agent cannot rewrite where the provider keeps that
 directory unwritable. The path changes at an upgrade (the copies move to a

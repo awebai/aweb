@@ -24,7 +24,7 @@
   `AGENTS.md`, with the same text, order and block sources
   (`kernel:instance-boundary`, `work-mode:<mode>`) as before. A new home
   records the carrying capability beside each of the two blocks
-  (`"capability": "oats.core"`); a home spawned before reads as it did. Two
+  (`"capability": "aweb.core"`); a home spawned before reads as it did. Two
   carriers are refused with `E_WORK_BRIEFING_CONFLICT`; a soul with none (the
   core off) spawns, with the warning `no-work-briefing` in preview, spawn and
   `doctor --soul`. See

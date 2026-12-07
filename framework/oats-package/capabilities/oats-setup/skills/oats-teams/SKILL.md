@@ -14,7 +14,7 @@ description: >-
   `team:`, and when someone expects a team to restrict or grant access (it
   never does). Provider messaging acts are not available at this review
   checkpoint. Part of the setup and config of an OATS workspace (oats.setup);
-  day-to-day operation inside an instance is oats.core.
+  day-to-day operation inside an instance is aweb.core (formerly oats.core).
 ---
 
 # Teams: configuration and eligibility

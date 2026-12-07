@@ -1,8 +1,8 @@
 /**
  * failed-turn.mjs — a turn that ends in a provider error stops the instance with
  * nothing left to run an instruction, so the bridge says so itself
- * (awebai/oats#1667): a waiting claim through the kernel's verb, as oats.core
- * does for Claude Code.
+ * (awebai/oats#1667): a waiting claim through the kernel's verb, as the core
+ * (aweb.core, formerly oats.core) does for Claude Code.
  *
  * agent_end is too early: pi retries a transient error and recovers an overflow
  * after it, and each attempt has its own agent_end. Only agent_settled (pi 0.80.4

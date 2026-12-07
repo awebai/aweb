@@ -6,7 +6,7 @@ description: >-
   drift), spawning with preview then apply, relations, upgrading stopped homes' package modules, stopping or retiring
   instances you spawned, setting needs-input whenever you need anything
   from a human (`oats instance attention`), asking a decision with options and keeping facts in view on your board (`oats instance board`), being spawned by a trigger, lifecycle events
-  and doctor. oats.core is day-to-day OATS operation, working with OATS from
+  and doctor. aweb.core (formerly oats.core) is day-to-day OATS operation, working with OATS from
   inside an instance; which souls exist is `/oats-souls`, and the setup and
   config of an OATS workspace is oats.setup.
 ---
@@ -35,7 +35,7 @@ the reader and capabilities. Older Node may fail to parse the entry first.
 ├── CLAUDE.md → AGENTS.md
 ├── .agents/skills/<skill>/                          every skill you were given, copied, flat
 ├── .claude/skills → ../.agents/skills
-├── .claude/settings.json                            Claude only: oats.core's waiting hooks (managed; leave its entries alone)
+├── .claude/settings.json                            Claude only: the core's waiting hooks (managed; leave its entries alone)
 ├── .oats/modules/<capability>/                      each capability, copied whole
 ├── instance.json        what you were given and from where
 ├── TASK.md              this task
@@ -449,7 +449,7 @@ Update a fact by setting its key again (the board keeps its last values). Never
 put a secret in a fact, a question or a context.
 
 The Claude Code emitter is separate and automatic. In a Claude instance,
-oats.core's hooks report a pending permission prompt or question themselves
+the core's hooks report a pending permission prompt or question themselves
 (producer `oats.core`) and clear it when the session moves on. From oats.core
 2.8.0 its claim carries the prompt's text: the question's own words, or Claude's
 "needs your permission to use <tool>". So a question you ask through Claude's

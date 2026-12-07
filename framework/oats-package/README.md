@@ -1,7 +1,7 @@
 # Framework capability payload
 
 The **oats.framework** package: the Git-distributed payload that ships six
-independently selected capabilities, all resource-only but `oats.core`, and
+independently selected capabilities, all resource-only but the core, `aweb.core`, and
 two package souls, `knowledge-theory-expert` and `oats-setup-expert`. Package
 identity and
 version live in `oats-package.json`; each capability's identity, version and
@@ -10,7 +10,7 @@ npm root; the kernel npm tarball does not contain it.
 
 | Capability | Resources | Authority |
 | --- | --- | --- |
-| `oats.core` | `oats-operate`, `oats-souls`, `oats-token-saving`, the "You run on OATS" inject, and the work briefing (`workBriefing`: the instance-boundary block and one block per work mode, which close every composed `AGENTS.md`) | How an agent works inside an instance, which directory is its home and which its work, and how it keeps messages to other instances few and short; its hooks write a Claude instance's waiting hooks and adopt a home that `oats instance upgrade` moves; no commands, and not a core capability. Since 3.0.0 it carries the work briefing the kernel composed itself before OATS 0.71.0; a soul that turns it off composes none unless it names a capability of its own that carries one |
+| `aweb.core`, and for a window its copy `oats.core` | `oats-operate`, `oats-souls`, `oats-token-saving`, the "You run on OATS" inject, and the work briefing (`workBriefing`: the instance-boundary block and one block per work mode, which close every composed `AGENTS.md`) | How an agent works inside an instance, which directory is its home and which its work, and how it keeps messages to other instances few and short; its hooks write a Claude instance's waiting hooks and adopt a home that `oats instance upgrade` moves; no commands, and not a core capability. Since 3.0.0 it carries the work briefing the kernel composed itself before OATS 0.71.0; a soul that turns it off composes none unless it names a capability of its own that carries one. Its id is `aweb.core` from 3.1.0; `capabilities/oats-core` holds the same files under its former id, `oats.core`, for kernels before 0.71.0, and `npm run validate` refuses any difference between the two but the id, the description and the floor (`aweb.core`'s is `>=0.71.0-0`). A kernel from 0.71.0 reads `oats.core` as `aweb.core` where this package provides both (`docs/capabilities.md`, "The core's id") |
 | `oats.setup` | `oats-setup-model`, `oats-onboarding`, `oats-setup-expert`, `oats-host-delivery`, `oats-agent-permissions`, `oats-git-setup`, `oats-workspace-config`, `oats-teams`, `oats-package-pins`, `oats-automations`, `oats-upgrade`, and the setup inject | How an operator understands, realizes, configures and upgrades a workspace and a deployment; no automatic provisioning |
 | `oats.onboarding` | `oats-tailor-workspace` (the package soul `oats-setup-expert` uses it) | How the setup expert turns OATS's defaults into a new workspace's own coordination, knowledge and tasks capabilities; procedure only, no inject |
 | `oats.coordination-setup` | `coordination-best-practices`, `adapt-to-the-organisation`, `design-the-roster`, `set-landing-rules`, `review-the-setup`, and the coordination-setup inject (the package soul `oats-setup-expert` uses it) | How the setup expert shapes OATS's coordination practices to an organisation: its roster of souls, its landing rules and its ownership record across people; resource-only, proposes for the people's yes |
@@ -28,7 +28,7 @@ packages:
   oats.framework: <version>        # a bare version resolves through package-catalog.json
 defaults:
   capabilities:
-    oats.core: { from: package }   # every soul gets the operating guidance
+    aweb.core: { from: package }   # every soul gets the operating guidance
 ```
 
 ```yaml
@@ -38,13 +38,13 @@ capabilities:
 ```
 
 In the standalone view (a member whose workspace host the operator cannot
-read) `oats.core` is the kernel's default, resolved from the catalog through
+read) `aweb.core` is the kernel's default, resolved from the catalog through
 the operator's own lock. Either way the package is locked like any other, and
 declaring it is the trust decision; its capabilities add no commands or hooks.
 
 ## What the skills teach, and from where
 
-- `oats.core` teaches the instance's two directories, work modes, what was
+- `aweb.core` teaches the instance's two directories, work modes, what was
   materialized into the home, drift, the read-only views, spawning with a
   declared relation, and acting on other instances (such as retiring
   instances it spawned) only when told to.

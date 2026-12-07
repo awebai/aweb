@@ -1,5 +1,5 @@
 /** The work briefing: the instance-boundary block and the instance's work-mode block, which close
- *  every composed AGENTS.md. A capability carries them (manifest `workBriefing`), oats.core by
+ *  every composed AGENTS.md. A capability carries them (manifest `workBriefing`), the core by
  *  default; the kernel composes the one resolved capability's that declares it, after every
  *  capability's inject, and keeps no instruction text of its own
  *  (docs/design/2026-12-07-core-briefings-and-threads.md, section 1).
@@ -21,9 +21,24 @@ export const BOUNDARY_SOURCE = "kernel:instance-boundary";
 export const workModeSource = (mode) => `work-mode:${mode}`;
 /** Whether `source` names one of the two briefing blocks. */
 export const isWorkBriefingSource = (source) => source === BOUNDARY_SOURCE || (typeof source === "string" && source.startsWith("work-mode:"));
-/** The capability that carries the briefing by default. */
-export const CORE_CAPABILITY = "oats.core";
-/** The first oats.framework release whose oats.core declares `workBriefing`: what E_CORE_BRIEFING_MISSING
+/** The core, the capability that carries the briefing by default: `aweb.core`
+ *  (docs/design/2026-12-07-aweb-core-id.md). Its former id, `oats.core`, is the same core: the framework
+ *  package ships a copy of its files under that id for a window, for kernels that do not read `aweb.core`,
+ *  and every home spawned before keeps it. The kernel recognizes the core by either id wherever it reads
+ *  modules for composition, a resolution's or a home's recorded ones. */
+export const CORE_CAPABILITY = "aweb.core";
+export const OLD_CORE_CAPABILITY = "oats.core";
+/** Whether `name` is the core, by either id. */
+export const isCoreCapability = (name) => name === CORE_CAPABILITY || name === OLD_CORE_CAPABILITY;
+/** The first kernel that reads `oats.core` as `aweb.core`. `aweb.core`'s own `compatibility.oats` is
+ *  `>=${CORE_ALIAS_SINCE}-0` (its release candidates admit it), so an older kernel never resolves it, and
+ *  `npm run validate` holds the manifest to it (scripts/check-knowledge-theory-package.mjs). */
+export const CORE_ALIAS_SINCE = "0.71.0";
+/** The first oats.framework release that provides `aweb.core`: what E_PACKAGE_MISSING tells an operator to
+ *  pin when the locked package has no `aweb.core`. The release lane sets it when it plans that release; it
+ *  equals WORK_BRIEFING_FRAMEWORK_SINCE only if the two ship together. */
+export const CORE_ALIAS_FRAMEWORK_SINCE = "1.33.0";
+/** The first oats.framework release whose core declares `workBriefing`: what E_CORE_BRIEFING_MISSING
  *  tells an operator to pin. The release lane sets release versions and confirms this one at release. */
 export const WORK_BRIEFING_FRAMEWORK_SINCE = "1.33.0";
 
@@ -46,7 +61,7 @@ function sourceOf(module) {
  *  → { capability, boundary, modes } (paths relative to that capability), or null when no module
  *  declares one (the soul turned the core off: noWorkBriefingWarning).
  *  Throws E_WORK_BRIEFING_CONFLICT when two modules declare it, and E_CORE_BRIEFING_MISSING when
- *  oats.core resolves at a version without it (a kernel upgraded before its framework pin). */
+ *  the core (by either id) resolves at a version without it (a kernel upgraded before its framework pin). */
 export function workBriefingOf(modules, { soul, kernel }) {
   const list = Array.isArray(modules) ? modules : [];
   const carriers = list.filter((m) => declaresBriefing(m?.manifest)).map((m) => m.name).sort();
@@ -54,11 +69,11 @@ export function workBriefingOf(modules, { soul, kernel }) {
     const names = carriers.length === 2 ? `${carriers[0]} and ${carriers[1]} both` : `${carriers.slice(0, -1).join(", ")} and ${carriers.at(-1)} all`;
     throw fail("E_WORK_BRIEFING_CONFLICT", `${names} carry the work briefing; a soul composes one. Turn one off in ${soul}'s soul.yaml.`, { capabilities: carriers, soul });
   }
-  const core = list.find((m) => m?.name === CORE_CAPABILITY);
+  const core = list.find((m) => isCoreCapability(m?.name));
   if (core && !declaresBriefing(core.manifest)) {
     const version = typeof core.manifest?.version === "string" ? core.manifest.version : "(unversioned)";
-    throw fail("E_CORE_BRIEFING_MISSING", `${CORE_CAPABILITY} ${version} (${sourceOf(core)}) carries no work briefing, and OATS ${kernel} no longer composes one itself. Pin oats.framework ${WORK_BRIEFING_FRAMEWORK_SINCE} or later in oats-workspace.yaml and run oats sync; or turn ${CORE_CAPABILITY} off for the souls that should run without one.`,
-      { capability: CORE_CAPABILITY, version, from: core.from ?? null, kernel, soul, since: WORK_BRIEFING_FRAMEWORK_SINCE });
+    throw fail("E_CORE_BRIEFING_MISSING", `${core.name} ${version} (${sourceOf(core)}) carries no work briefing, and OATS ${kernel} no longer composes one itself. Pin oats.framework ${WORK_BRIEFING_FRAMEWORK_SINCE} or later in oats-workspace.yaml and run oats sync; or turn ${core.name} off for the souls that should run without one.`,
+      { capability: core.name, version, from: core.from ?? null, kernel, soul, since: WORK_BRIEFING_FRAMEWORK_SINCE });
   }
   if (!carriers.length) return null;
   const carrier = list.find((m) => m.name === carriers[0]);
@@ -67,11 +82,11 @@ export function workBriefingOf(modules, { soul, kernel }) {
 }
 
 /** Whether a soul's resolved modules compose no briefing and are not refused for it: no module declares
- *  one, and oats.core is not among them (workBriefingOf would return null). Never throws: a resolution
+ *  one, and the core (by either id) is not among them (workBriefingOf would return null). Never throws: a resolution
  *  computes its no-work-briefing warning with it; the refusals are the composition check's. */
 export function composesNoBriefing(modules) {
   const list = Array.isArray(modules) ? modules : [];
-  return !list.some((m) => declaresBriefing(m?.manifest) || m?.name === CORE_CAPABILITY);
+  return !list.some((m) => declaresBriefing(m?.manifest) || isCoreCapability(m?.name));
 }
 
 /** The warning a soul that composes no briefing gets (preview, spawn, `doctor --soul`). */

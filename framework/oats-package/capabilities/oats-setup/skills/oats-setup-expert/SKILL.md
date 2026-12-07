@@ -8,7 +8,7 @@ description: >-
   /oats-onboarding's cards and /oats-teams, and what you hand back to the
   person. At this review checkpoint, messaging is not available. Part of the setup and config of an
   OATS workspace (oats.setup); day-to-day operation inside an instance is
-  oats.core.
+  aweb.core (formerly oats.core).
 ---
 
 # Your first session as the workspace's setup expert
@@ -97,7 +97,7 @@ only the secrets, the logins and the installs that capture their shell.
 
 1. **Read the deployment** (`/oats-onboarding` card 2). The entry skill's gh
    login over https is enough for these reads. A new workspace has the host
-   as its only member repository, `oats.framework` pinned, `oats.core` as a
+   as its only member repository, `oats.framework` pinned, `aweb.core` as a
    default and you as its setup soul; an older entry skill may also have
    added a first developer soul:
 

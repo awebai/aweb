@@ -14,7 +14,7 @@ description: >-
   The agent runs the steps; the person approves logins in the browser and
   chooses their identity. Optional: onboarding needs only GitHub over https.
   Part of the setup and config of an OATS workspace (oats.setup); day-to-day
-  operation inside an instance is oats.core.
+  operation inside an instance is aweb.core (formerly oats.core).
 ---
 
 # Git and GitHub setup

@@ -36,7 +36,7 @@ async function workspaceStatusFacts(call, { dir }) {
   // `remotes`: each member clone's remotes, asked of git once for the whole read (lib/member-clone.mjs).
   const ctx = { dir, localPath: found.path, local: found.local, deploymentDir: dirname(found.path), remoteOptions: call.remoteOptions(), remotes: new Map() };
   // The standalone case (decisions 10/25) is a discovery too: the repo's own view
-  // plus the kernel's oats.core default — discoverOrStandalone decides.
+  // plus the kernel's core default (aweb.core) — discoverOrStandalone decides.
   let discovery;
   try { const { discoverOrStandalone } = await import("./member-clone.mjs"); discovery = await discoverOrStandalone(ctx.local, { deployment: ctx.deploymentDir, remoteOptions: ctx.remoteOptions }); }
   catch (e) { if (typeof e?.code === "string" && e.code.startsWith("E_")) refuse(e.code, e.message, e.details ?? e.provenance); throw e; }
@@ -119,7 +119,7 @@ async function desktopFacts(result, discovery, lock, ctx) {
 }
 
 /** The package requests of a standalone view: the catalog's own pin of the package
- *  providing oats.core (decision 25) — nothing else, since the version list lives in
+ *  providing the core, aweb.core or its former id oats.core (decision 25) — nothing else, since the version list lives in
  *  the workspace file we cannot read. The request is written as resolvePackages
  *  expects a CATALOG entry: the bare version (`v1.1.3`), never the catalog's raw ref
  *  (`oats-framework/v1.1.3` is a tag PATH the one grammar refuses); parsePackageRequest
@@ -128,11 +128,12 @@ async function desktopFacts(result, discovery, lock, ctx) {
 export function standalonePackages(catalog) {
   let id = "oats.framework";
   const file = officialCatalogFile();
-  try { const alias = officialCapabilityAliases()["oats.core"]; id = (typeof alias === "string" ? alias : alias?.package) ?? id; } catch { /* the catalog is diagnosed below */ }
+  // The package that provides the core: by its id, aweb.core, then its former id (a catalog from before it).
+  try { const aliases = officialCapabilityAliases(); const alias = aliases["aweb.core"] ?? aliases["oats.core"]; id = (typeof alias === "string" ? alias : alias?.package) ?? id; } catch { /* the catalog is diagnosed below */ }
   const version = standaloneCatalogVersion(catalog?.[id]?.ref);
   if (version) return { packages: { [id]: version }, problems: [] };
   const why = catalog?.[id] ? `its ref ${JSON.stringify(catalog[id].ref)} carries no version` : `it has no entry ${JSON.stringify(id)}`;
-  return { packages: {}, problems: [{ code: "E_PACKAGE_MISSING", id, reason: "no-catalog", catalog: file, path: `/packages/${id}`, message: `the catalog has no package providing oats.core (OATS_PACKAGE_CATALOG=${file}): ${why}; standalone spawns will be refused until it does` }] };
+  return { packages: {}, problems: [{ code: "E_PACKAGE_MISSING", id, reason: "no-catalog", catalog: file, path: `/packages/${id}`, message: `the catalog has no package providing aweb.core (OATS_PACKAGE_CATALOG=${file}): ${why}; standalone spawns will be refused until it does` }] };
 }
 /** The bare version of a catalog ref: its LAST path segment when that is a version
  *  (`v1.1.3` → `v1.1.3`; `oats-framework/v1.1.3` → `v1.1.3`; `main` → null). */

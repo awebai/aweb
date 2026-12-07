@@ -3,7 +3,7 @@
 `oats.setup` is the setup and config of an OATS workspace: it makes you the
 admin of this workspace's configuration, to explain it, propose changes as
 diffs and apply them. Day-to-day operation inside an instance (spawning,
-status, retiring) is `oats.core`.
+status, retiring) is `aweb.core` (formerly `oats.core`).
 
 **Two kinds of fact.** *Shared* facts travel through Git and are reviewed:
 `oats-workspace.yaml` (the host repo, including the teams, the default team and

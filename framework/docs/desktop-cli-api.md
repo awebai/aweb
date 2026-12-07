@@ -822,8 +822,8 @@ absent and nothing extra is composed. It lists every skill an instance of this
 soul gets: the soul's own and each capability's.
 
 ```json
-"composedSkills":[{"name":"oats-operate","source":"module:oats.core","path":".oats/modules/oats.core/skills/oats-operate",
-                   "description":"…","files":[{"path":".oats/modules/oats.core/skills/oats-operate/SKILL.md","bytes":1234,"text":"…","binary":false,"truncated":false}],
+"composedSkills":[{"name":"oats-operate","source":"module:aweb.core","path":".oats/modules/aweb.core/skills/oats-operate",
+                   "description":"…","files":[{"path":".oats/modules/aweb.core/skills/oats-operate/SKILL.md","bytes":1234,"text":"…","binary":false,"truncated":false}],
                    "filesTruncated":false},
                   {"name":"release-checklist","source":"soul","path":"skills/release-checklist","description":"Cutting a release.",
                    "files":[…],"filesTruncated":false}]
@@ -1238,7 +1238,8 @@ Feature `workspace-v2`, `workspaceApi: 2`. Model: [workspaces.md](workspaces.md)
   No payload carries `approvalNeeded`, `approval` or `approved`.
 - A **standalone view** is a member repository whose workspace is not read
   (`standalone:` in `oats-local.yaml`, or an unreadable host): its own souls
-  plus `oats.core`. Documents then carry `standalone: true`; otherwise the key
+  plus the core, `aweb.core` (`oats.core` when the lock's package provides only
+  that). Documents then carry `standalone: true`; otherwise the key
   is absent.
 
 ### Removed verbs and flags
@@ -1546,7 +1547,7 @@ Read-only (it writes no lock):
                 "rows":[{"kind":"schedule","id":"agents/nightly","runsOn":"ana-laptop","owner":"github.com/ana","runsHere":true,"reason":null,"enabledHere":true,
                          "origin":{"kind":"workspace","repoKey":"github.com/nw/agents","path":"oats-schedules/nightly.yaml","commit":"66566512…","url":null,"localPath":null}}]},
  "defaults":{"slots":{"knowledge":{"name":"oats.okf","from":"package"},"messaging":"none","tasks":null},
-             "capabilities":[{"name":"oats.core","from":"package","off":false}]},
+             "capabilities":[{"name":"aweb.core","from":"package","off":false}]},
  "clones":[{"key":"github.com/nw/agents","name":"agents","path":"/w/agents-repo","rule":"convention"}],
  "disabledSouls":[],"lock":{"path":"/w/oats-lock.json","lockfileVersion":3}}
 ```
@@ -1891,9 +1892,10 @@ empty list read as "no warning". Older kernels answer no such `warnings` key
 <a id="work-briefing-provenance"></a>
 ### Composition warnings and work-briefing provenance (OATS 0.71.0)
 
-Two warnings come from a soul's resolution itself, wherever it resolves. The
-three refusals beside them (`E_WORK_BRIEFING_CONFLICT`,
-`E_CORE_BRIEFING_MISSING`, `E_CAPABILITY_LAYER_MISSING`) are composing's: a
+Three warnings come from a soul's resolution itself, wherever it resolves. The
+four refusals beside them (`E_WORK_BRIEFING_CONFLICT`,
+`E_CORE_BRIEFING_MISSING`, `E_CAPABILITY_LAYER_MISSING` and, from the core's
+new id, `E_CAPABILITY_ALIAS_CONFLICT`) are composing's: a
 spawn, its preview, `inspect --soul`, `doctor --soul`, `readiness --soul` and
 `instance upgrade` meet them, and `oats souls` answers such a soul with
 `spawnable: false` and the refusal as its `problem`; a start or a restart of an
@@ -1901,7 +1903,8 @@ existing home, and `inspect --home`, never do (its sandbox allowances included).
 
 | Code | Further keys | Message |
 |---|---|---|
-| `no-work-briefing` | | `<soul> composes no instance-boundary or work-mode briefing`: no resolved capability declares `workBriefing` (the soul turned `oats.core` off and names none of its own); the spawn goes ahead without the two blocks |
+| `no-work-briefing` | | `<soul> composes no instance-boundary or work-mode briefing`: no resolved capability declares `workBriefing` (the soul turned the core off and names none of its own); the spawn goes ahead without the two blocks |
+| `capability-renamed` | `file` | `<file> names oats.core, which is now aweb.core; rename it there`: `<file>` (`oats-workspace.yaml`, `souls/<soul>/soul.yaml`, `oats-local.yaml` or `--provider oats.core`) names the core by its former id where the source it selects provides `aweb.core`, which the kernel reads it as ([capabilities.md](capabilities.md#the-cores-id)). `oats doctor` without `--soul` answers it too, once per file, for every soul this machine's cache can read (`capability-renamed-unchecked` in `information[]` when it cannot) |
 | `threads-default-omitted` | `capability`, `layer` | `<soul> has no <layer> capability, so the workspace default <capability> is left out`: a workspace default declares `requiresLayers` and the soul's slot is empty, so it is not composed |
 
 `oats spawn --preview` and `oats spawn` answer each as one string in
@@ -1920,7 +1923,7 @@ A home spawned by OATS 0.71.0 or later records, on each work-briefing block of
 `instance.json` `instructions` and `composition.materialized.instructions`
 (and so `instance.instructions.sources[]` of `inspect --home`), the capability
 that carried it: `{"source": "kernel:instance-boundary", "file": "…", "capability":
-"oats.core"}`. The sources keep their names; `file` keeps its meaning and is
+"aweb.core"}` (`"oats.core"` for a core under its former id). The sources keep their names; `file` keeps its meaning and is
 now the path of the file in the home's module copy, under `.oats/modules/<id>/`.
 A home spawned before has no `capability` key, and reads as it did; treat a
 block without it as before.
@@ -3793,11 +3796,12 @@ kernel stage raised as well.
 | `E_TEAM_UNKNOWN`, `E_WORKSPACE_SCHEMA` (local-teams-closed) | `{label, at}`, `{reason, path, keys}` | the soul's teams do not resolve |
 | `E_NOT_A_MEMBER`, `E_MEMBERSHIP_UNCONFIRMED` | | the soul's repository is not a confirmed member |
 | `E_CAPABILITY_MISSING`, `E_CAPABILITY_PRIVATE`, `E_CAPABILITY_INCOMPATIBLE`, `E_COMPATIBILITY` | | a capability cannot be resolved |
-| `E_PACKAGE_MISSING`, `E_PACKAGE_INTEGRITY`, `E_LOCK_SCHEMA` | | the lock does not provide it (standalone: `{…, standalone: true, reason: "no-catalog", catalog}`) |
+| `E_PACKAGE_MISSING`, `E_PACKAGE_INTEGRITY`, `E_LOCK_SCHEMA` | | the lock does not provide it (standalone: `{…, standalone: true, reason: "no-catalog", catalog}`; for `aweb.core` from a lock whose packages provide only `oats.core`, `{…, package: "oats.framework", since}`, `since` the first release that provides it) |
 | `E_PACKAGE_INTEGRITY` | `{package, version, commit, expected, actual}` | a composed package's tree at the locked commit does not digest to the lock's `integrity` (`expected`); `actual` is the digest read. Preview and apply, before anything is written ([The integrity check at spawn](packages.md#the-integrity-check-at-spawn)) |
 | `E_SLOT_CONFLICT`, `E_SKILL_DUPLICATE` | | the composition conflicts |
 | `E_WORK_BRIEFING_CONFLICT` | `{capabilities, soul}` | two resolved capabilities declare `workBriefing` (OATS 0.71.0, [capabilities.md](capabilities.md#what-an-instance-receives)) |
-| `E_CORE_BRIEFING_MISSING` | `{capability, version, from, kernel, soul, since}` | `oats.core` resolves at a version that declares no `workBriefing`; `since` is the first `oats.framework` release whose core does. Also `oats instance upgrade --plan` (OATS 0.71.0) |
+| `E_CAPABILITY_ALIAS_CONFLICT` | `{file, capabilities, soul}` | `<file> names both oats.core and aweb.core; keep aweb.core.`: one file names the core by both ids (OATS 0.71.0, [capabilities.md](capabilities.md#the-cores-id)) |
+| `E_CORE_BRIEFING_MISSING` | `{capability, version, from, kernel, soul, since}` | the core (`capability`: `aweb.core`, or `oats.core`) resolves at a version that declares no `workBriefing`; `since` is the first `oats.framework` release whose core does. Also `oats instance upgrade --plan` (OATS 0.71.0) |
 | `E_CAPABILITY_LAYER_MISSING` | `{capability, layer, soul}` | a capability the soul names declares `requiresLayers`, and the soul's slot for `layer` is empty (OATS 0.71.0, [capabilities.md](capabilities.md#manifest)) |
 | `E_WORKSPACE_SCHEMA` | `{path, key, reason}` | a removed key or invalid payload |
 | `E_CLONE_MISSING`, `E_CLONE_MISMATCH` | | the member's clone is missing or wrong |
@@ -4208,7 +4212,7 @@ its absence.
 
     | harness | turn start | turn end | reads `null` |
     |---|---|---|---|
-    | Claude Code (oats.core's hooks) | `UserPromptSubmit`, a launch prompt's included | `Stop`; `StopFailure`; the `idle_prompt` notification, for a turn whose end no hook reported | with an oats.core from before the record; from 30 minutes after a turn start with no end |
+    | Claude Code (the core's hooks) | `UserPromptSubmit`, a launch prompt's included | `Stop`; `StopFailure`; the `idle_prompt` notification, for a turn whose end no hook reported | with an oats.core from before the record; from 30 minutes after a turn start with no end |
     | pi (`@awebai/oats-pi`) | the agent's start, a launch prompt's included | the agent's end, an abort included | with a bridge from before the record |
     | Codex | never | never | always, whatever stands in the file: its notify hook reports turn ends only, which would read `"idle"` while it works |
 
@@ -5561,7 +5565,8 @@ oats instance attention [--message=<text>] [--clear] --json
   while waiting reads `null` on the roster (not running), and the next start
   writes `launched`, which voids the claim.
 - **Producers.**
-  - `oats.core`: the Claude Code emitter oats.core installs in a Claude
+  - `oats.core`: the Claude Code emitter the core installs in a Claude
+    (the core is `aweb.core` from 0.71.0; its claims keep this producer)
     instance's `<home>/.claude/settings.json` (`permission` on a permission
     prompt, `question` on AskUserQuestion or an MCP elicitation, `attention`
     on a turn an API error ended, or `question` for an error class that can

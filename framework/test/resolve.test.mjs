@@ -244,7 +244,7 @@ const rejectsCode = async (promise, code, check) => {
 
 const opts = (extra = {}) => ({ lock: lockV3(), catalog, remote: fakeRemote(remoteRepos()), ...extra });
 /** A soul resolved, then held to the composition check (assertComposable) as composing it is: what a spawn meets. */
-const composes = async (d, name, o) => { const r = await resolveSoul(d, findSoul(d, name), o); return resolveLib.assertComposable(r.modules, { soul: name, kernel: o.kernel }); };
+const composes = async (d, name, o) => { const r = await resolveSoul(d, findSoul(d, name), o); return resolveLib.assertComposable({ resolution: r }, { soul: name, kernel: o.kernel }); };
 
 /* ───────────────────────────── happy path ─────────────────────────────── */
 

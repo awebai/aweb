@@ -501,7 +501,8 @@ always records `release.status: pending`.
 
 ## Releasing `oats.framework`
 
-The distribution package in `oats-package/` (`oats.core`, `oats.setup`,
+The distribution package in `oats-package/` (`aweb.core` and its window copy
+`oats.core`, `oats.setup`,
 `oats.onboarding`, `oats.coordination-setup`, `oats.support`,
 `oats.knowledge-theory`) is not published
 by `release.yml` or by this lane. A deployment takes it from the aweb repository at the

@@ -10,7 +10,7 @@ description: >-
   `/oats-workspace-config`, `/oats-teams`,
   `/oats-package-pins` or `/oats-automations`.
   Part of the setup and config of an OATS workspace (oats.setup); day-to-day
-  operation inside an instance is oats.core.
+  operation inside an instance is aweb.core (formerly oats.core).
 ---
 
 # The OATS setup model
@@ -104,7 +104,7 @@ follows. Do not use these diagnostics as prerequisites on 0.61.0 or older binari
 reads Git with the operator's own credentials, so **what an account can read
 is its view of the workspace**: a member it cannot read contributes nothing
 for it (`cannot-read`), and a user who can read a member but not the host sees
-the **standalone** view (that member's souls only, with `oats.core`). A host
+the **standalone** view (that member's souls only, with `aweb.core`). A host
 runs a workspace automation only while its `gh` is logged in as the
 automation's `owner`. A messaging identity is separate: each instance gets its
 own, in its soul's **default team**.
@@ -132,7 +132,7 @@ package; the two never merge (`from: <repo>` reads its latest `capabilities/`,
 hooks. Three are **core capabilities** with exactly one slot each per soul:
 knowledge (`oats.okf`), messaging (not available at this review checkpoint) and tasks (`oats.jira`,
 `oats.linear`, or a workspace's own), because an agent needs one memory, one address and one task
-list. Everything else is additive; `oats.core` (operating inside OATS) is a
+list. Everything else is additive; `aweb.core` (operating inside OATS; formerly `oats.core`) is a
 default almost every soul has. A capability comes `from: package`, `from:
 <member repo key>` or, in a soul, `from: here` (its own repo or package). A
 member capability marked `private: true` is **repo-owned**: listed, but usable

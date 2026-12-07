@@ -10,7 +10,7 @@ description: >-
   knowledge operations (the knowledge maintainer, the proposal review
   trigger, a soul's opt-out). For package pins see
   `/oats-package-pins`. Part of the setup and config of an OATS workspace
-  (oats.setup); day-to-day operation inside an instance is oats.core.
+  (oats.setup); day-to-day operation inside an instance is aweb.core (formerly oats.core).
 ---
 
 # Onboarding a deployment

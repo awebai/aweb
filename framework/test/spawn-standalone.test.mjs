@@ -179,7 +179,7 @@ test("onboard states the hosting rule (decision 26): hostIsMember + the rule in 
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
-test("standalone packages (H3/M10): a catalog ref with a tag PATH (oats-framework/v1.1.3) is requested by version, so the lock resolves it; a catalog without the oats.core package is a reported sync problem and a precise spawn refusal", { timeout: 240_000 }, async (t) => {
+test("standalone packages (H3/M10): a catalog ref with a tag PATH (oats-framework/v1.1.3) is requested by version, so the lock resolves it; a catalog without the core's package is a reported sync problem and a precise spawn refusal", { timeout: 240_000 }, async (t) => {
   const base = mkdtempSync(join(tmpdir(), "oats-standalone-cat-"));
   t.after(() => rmSync(base, { recursive: true, force: true })); // and in the finally below, after restoring what it made unreadable
   if (/[\s@]/.test(base)) { rmSync(base, { recursive: true, force: true }); throw new Error(`tmpdir ${base} contains whitespace or @`); }
@@ -189,7 +189,7 @@ test("standalone packages (H3/M10): a catalog ref with a tag PATH (oats-framewor
   execFileSync("git", ["-C", fx.refs["pkg-framework"], "tag", "oats-framework/v1.1.3", "v1.1.3"]);
   const pathStyle = join(base, "catalog-path.json");
   writeFileSync(pathStyle, JSON.stringify({ packages: { ...fx.catalog, "oats.framework": { ...fx.catalog["oats.framework"], ref: "oats-framework/v1.1.3" } }, capabilities: { "oats.core": "oats.framework" } }));
-  // A catalog with no package providing oats.core at all.
+  // A catalog with no package providing the core (aweb.core, or its former id oats.core) at all.
   const noAlias = join(base, "catalog-none.json");
   writeFileSync(noAlias, JSON.stringify({ packages: { "oats.okf": fx.catalog["oats.okf"] } }));
   const mkdep = (name) => { const d = join(base, name); mkdirSync(join(d, "agents"), { recursive: true }); writeFileSync(join(d, "oats-local.yaml"), `schemaVersion: 2\nworkspace: ${fx.refs.data}\n`); return d; };
@@ -206,7 +206,7 @@ test("standalone packages (H3/M10): a catalog ref with a tag PATH (oats-framewor
     assert.deepEqual(doc.result.problems, []);
     const lock = JSON.parse(readFileSync(join(dep, "oats-lock.json"), "utf8"));
     assert.deepEqual(Object.keys(lock.packages), ["oats.framework"]);
-    // M10: no package provides oats.core → a problem row in the sync report (exit unchanged: 0), printed in text mode…
+    // M10: no package provides the core → a problem row in the sync report (exit unchanged: 0), printed in text mode…
     const dep2 = mkdep("dep-none");
     r = oats(["sync", "--dir", dep2, "--json"], { base, env: { OATS_PACKAGE_CATALOG: noAlias } });
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -215,16 +215,16 @@ test("standalone packages (H3/M10): a catalog ref with a tag PATH (oats-framewor
     const problem = doc.result.problems.find((p) => p.code === "E_PACKAGE_MISSING");
     assert.ok(problem, JSON.stringify(doc.result.problems));
     assert.equal(problem.id, "oats.framework"); assert.equal(problem.reason, "no-catalog"); assert.equal(problem.catalog, noAlias);
-    assert.match(problem.message, /the catalog has no package providing oats\.core \(OATS_PACKAGE_CATALOG=/);
+    assert.match(problem.message, /the catalog has no package providing aweb\.core \(OATS_PACKAGE_CATALOG=/);
     r = oats(["sync", "--dir", dep2], { base, env: { OATS_PACKAGE_CATALOG: noAlias } });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /^problem\s+E_PACKAGE_MISSING\s+\/packages\/oats\.framework\s+the catalog has no package providing oats\.core/m);
+    assert.match(r.stdout, /^problem\s+E_PACKAGE_MISSING\s+\/packages\/oats\.framework\s+the catalog has no package providing aweb\.core/m);
     // …and the spawn refusal names the catalog, not "add the package to packages:" (there is no workspace file).
     r = oats(["spawn", "data-analyst", "--dir", dep2, "--agents-root", join(dep2, "agents"), "--purpose", "x", "--work", "directory", "--no-launch", "--json"], { base, env: { OATS_PACKAGE_CATALOG: noAlias } });
     assert.equal(r.status, 1, r.stdout + r.stderr);
     const err = envelope(r).error;
     assert.equal(err.code, "E_PACKAGE_MISSING");
-    assert.match(err.message, new RegExp(`the catalog has no package providing oats\\.core \\(OATS_PACKAGE_CATALOG=${noAlias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`));
+    assert.match(err.message, new RegExp(`aweb\\.core: the catalog has no package providing aweb\\.core \\(OATS_PACKAGE_CATALOG=${noAlias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`));
     assert.doesNotMatch(err.message, /add the package to packages:/);
     assert.equal(err.details.standalone, true); assert.equal(err.details.reason, "no-catalog"); assert.equal(err.details.catalog, noAlias);
     assert.ok(!existsSync(join(dep2, "agents", "data-analyst", "instances")), "nothing is created");

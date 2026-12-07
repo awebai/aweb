@@ -4,7 +4,7 @@ description: >-
   Use when finding which souls the workspace offers and where they come from,
   telling a soul from an instance, reading a soul's definition, choosing how a
   new instance relates to you (child, parent, sibling), naming an instance, or
-  proposing a new soul. Part of oats.core, day-to-day operation from inside an
+  proposing a new soul. Part of aweb.core (formerly oats.core), day-to-day operation from inside an
   instance; running and inspecting instances is `/oats-operate`, and the setup
   and config of an OATS workspace is oats.setup.
 ---
@@ -45,7 +45,7 @@ What discovery does not show, on purpose:
   `oats-membership.yaml` names the workspace back. A soul left outside
   `souls/<name>/` is invisible.
 - In the **standalone view** (the operator can read a member but not the
-  workspace host) only that member's souls appear, with `oats.core` as their
+  workspace host) only that member's souls appear, with `aweb.core` as their
   only package.
 
 ## Read a soul's definition

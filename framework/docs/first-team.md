@@ -60,8 +60,8 @@ Three files, all committed ([workspaces.md](workspaces.md) shows each field):
 
 The smallest real setup is one repository that is host **and** member: it
 carries the workspace file, its own `oats-membership.yaml` pointing at itself,
-one soul and, optionally, one capability. Give every soul `oats.core` with
-`defaults: { capabilities: { oats.core: { from: package } } }` and an
+one soul and, optionally, one capability. Give every soul the core, `aweb.core`, with
+`defaults: { capabilities: { aweb.core: { from: package } } }` and an
 `oats.framework` pin.
 
 ## 2. Realize it on this machine — `oats onboard`
@@ -208,7 +208,7 @@ soul's `capabilities:`.
 If you can read a member repository but not its workspace host (a public member
 of a privately hosted workspace), point `oats-local.yaml` at the
 member: `oats sync` and `oats spawn` then give the **standalone view** — the
-repo's own souls with their `from: here` capabilities plus `oats.core`, marked
+repo's own souls with their `from: here` capabilities plus `aweb.core`, marked
 `standalone: true` in `sync --json` and `instance.json.workspace.standalone`.
 A repository with no `oats-membership.yaml` is not a member and gets no such
 view (`E_WORKSPACE_SCHEMA`); a network failure reading the host is

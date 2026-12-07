@@ -7,7 +7,7 @@ description: >-
   machine or declared in the workspace (oats-triggers/, oats-schedules/,
   runsOn, owner); installing the host timer; testing a trigger; or explaining
   why an automation did not run here. Part of the setup and config of an OATS
-  workspace (oats.setup); day-to-day operation inside an instance is oats.core.
+  workspace (oats.setup); day-to-day operation inside an instance is aweb.core (formerly oats.core).
 ---
 
 # Automations: triggers and schedules

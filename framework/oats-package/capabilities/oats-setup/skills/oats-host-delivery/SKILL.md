@@ -8,7 +8,7 @@ description: >-
   development-channel prompt. At this review checkpoint, host message
   delivery is not available for this release: the skill says so. Part of
   the setup and config of an OATS workspace (oats.setup); day-to-day
-  operation inside an instance is oats.core.
+  operation inside an instance is aweb.core (formerly oats.core).
 ---
 
 # Host message delivery: Claude channels and the wake broker
