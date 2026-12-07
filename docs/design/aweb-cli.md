@@ -1117,6 +1117,17 @@ It is outside the private bundle and outside `framework.bundle_sha256`.
   has no recheck receipt, and a later invocation may select another
   admissible interpreter. The managed `wake run` keeps its pinned
   `--framework-node` and its rechecks.
+- Once selection and the proof succeed, the foreground command hands its
+  process to the framework: on Unix, aweb is replaced by the proved Node
+  running the proved launcher, which imports the kernel in that process,
+  with the arguments after the verb, aweb's environment, working directory
+  and terminal streams. Every signal then reaches the framework once,
+  whoever sends it: an interrupt or quit from the terminal, or a termination
+  sent to the command's pid or to its process group. The caller observes the
+  framework's own ending: its exit status, or its end by a signal, which a
+  shell reports as 128 plus the signal; a SIGKILL sent to the pid ends the
+  command. A selection or proof refusal (`framework_refused`), or a handoff
+  that fails to start, is reported by aweb before anything runs.
 - The selected absolute path is pinned in the program as `--framework-node
   ABS_NODE`, beside `--framework-bin ABS_FRAMEWORK`. The argument binds the
   managed `wake run`. `install` takes no override for it, and no environment
