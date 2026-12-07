@@ -788,10 +788,10 @@ test("a server record for another team refuses before the binding is written", (
 
 test("a server record the reader home cannot verify stops the start with the client's code: one call, no frame, no seat", (t) => {
   const w = world(t);
-  w.answers["show-server"] = { status: 2, json: { error: { code: "team_server_unverified", message: "the record is not signed by the team's current key" } } };
+  w.answers["show-server"] = { status: 1, json: { error: { code: "team_routing_mismatch", message: "public routing for team crew:acme.com does not verify: the key act signer is not the namespace's independently established controller; ask the namespace controller to correct its key act or the team operator to republish its signed server record" } } };
   const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
-  assert.equal(answer.code, "team_server_unverified");
-  assert.match(answer.message, /not signed by the team's current key/);
+  assert.equal(answer.code, "team_routing_mismatch");
+  assert.match(answer.message, /public routing for team crew:acme.com does not verify/);
   assert.equal(w.calls.length, 1);
   assert.deepEqual(w.frames, []);
 });
