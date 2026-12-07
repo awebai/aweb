@@ -676,6 +676,8 @@ function aliasCoreDeclarations({ discovery, soulEntry, soul, workspace, definiti
   const renamed = (map, from, to) => Object.fromEntries(Object.entries(map).map(([k, v]) => [k === from ? to : k, v]));
   const without = (map, name) => Object.fromEntries(Object.entries(map).filter(([k]) => k !== name));
   const declaredPackages = standalone ? null : (isObject(workspace?.packages) ? workspace.packages : {});
+  /** How many locked packages list `name` among their capabilities (0 with no lock). */
+  const locks = (name) => (isObject(lock?.packages) ? Object.values(lock.packages).filter((e) => isObject(e) && Array.isArray(e.capabilities) && e.capabilities.includes(name)).length : 0);
   const selectsNew = (choice, via) => coreChoiceSelectsNew({ discovery, soulEntry, soul, lock, declaredPackages }, choice, via);
 
   // The workspace defaults' core.
@@ -698,9 +700,10 @@ function aliasCoreDeclarations({ discovery, soulEntry, soul, workspace, definiti
       soulCaps = renamed(soulCaps, OLD, NEW);
       if (has(fileCaps, OLD)) warn(soulFile);
     }
-  } else if (standalone && has(soulCaps, NEW) && !has(fileCaps, NEW) && isObject(lock?.packages) && !safePackageProviding(lock, NEW) && safePackageProviding(lock, OLD)) {
+  } else if (standalone && has(soulCaps, NEW) && !has(fileCaps, NEW) && locks(NEW) === 0 && safePackageProviding(lock, OLD)) {
+    // Only where no locked package lists aweb.core at all: two that do are the lookup's own ambiguity, refused.
     soulCaps = renamed(soulCaps, NEW, OLD);
-  } else if (standalone && fileCaps?.[OLD] === "off" && isObject(lock?.packages) && safePackageProviding(lock, NEW)) {
+  } else if (standalone && fileCaps?.[OLD] === "off" && locks(NEW) > 0) {
     // Standalone, the inherited core is the kernel's default, aweb.core where the lock provides it, and the
     // projection keeps no `off` (lib/workspace.mjs standaloneRepo): the file's `oats.core: off` turns that off.
     warn(soulFile);

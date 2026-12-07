@@ -244,6 +244,13 @@ test("standalone, the soul file's oats.core is read as the core its source selec
   fx.use({}, "fw-briefed");
   r = await resolutionOf(fx, "former-off");
   assert.deepEqual([coresOf(r), warningsOf(r, "capability-renamed")], [[], []]);
+  // Two locked packages that list aweb.core: the default's lookup is ambiguous and refused, never read as oats.core.
+  const other = frameworkPackage("acme-core", { ids: ["aweb.core"] });
+  other["acme-core/oats-package.json"] = { json: { ...other["acme-core/oats-package.json"].json, package: "acme.core" } };
+  fx.commit(other);
+  lockPackages(fx, { [FRAMEWORK]: packageEntry(fx, "fw"), "acme.core": packageEntry(fx, "acme-core") });
+  const e = await refusedAt(fx.prepare("dev"), "E_PACKAGE_MISSING");
+  assert.match(e.message, /"aweb\.core" is provided by 2 locked packages \(acme\.core, oats\.framework\)/);
 });
 
 test("a soul's floor on oats.core holds for the one core it composes, under either id; oats-local.yaml naming both ids is refused even where the soul turns the core off", async (t) => {
