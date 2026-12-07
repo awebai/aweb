@@ -66,6 +66,14 @@ export function workBriefingOf(modules, { soul, kernel }) {
   return { capability: carrier.name, boundary, modes: { ...modes } };
 }
 
+/** Whether a soul's resolved modules compose no briefing and are not refused for it: no module declares
+ *  one, and oats.core is not among them (workBriefingOf would return null). Never throws: a resolution
+ *  computes its no-work-briefing warning with it; the refusals are the composition check's. */
+export function composesNoBriefing(modules) {
+  const list = Array.isArray(modules) ? modules : [];
+  return !list.some((m) => declaresBriefing(m?.manifest) || m?.name === CORE_CAPABILITY);
+}
+
 /** The warning a soul that composes no briefing gets (preview, spawn, `doctor --soul`). */
 export function noWorkBriefingWarning(soul) {
   return { code: "no-work-briefing", message: `${soul} composes no instance-boundary or work-mode briefing` };

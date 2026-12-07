@@ -242,6 +242,45 @@ test("acceptance G, in a deployment: a member capability whose range admits an o
   assert.match(r.stdout + r.stderr, /capabilities\/aweb\.threads\/oats\.json#\/compatibility\/oats/);
 });
 
+test("what composing refuses, soul facts and operator coverage ask explicitly: oats souls says not spawnable with the spawn's code, and such a soul covers nothing", (t) => {
+  const fx = v2Deployment({ t, souls: {
+    dev: { soul: withBriefingCore() },
+    ops: { soul: withBriefingCore({ capabilities: { "oats.setup": { from: "here" }, "aweb.threads": { from: "here" } } }) },
+    twice: { soul: withBriefingCore({ capabilities: { "acme.briefing": { from: "here" } } }) },
+  }, capabilities: { ...THREADS, ...briefingCore(), ...briefingCore({ id: "acme.briefing" }), "oats.setup": { manifest: {} } } });
+  const rows = Object.fromEntries(ok(fx.cli(["souls", "--json"]), "souls").souls.map((s) => [s.name, s]));
+  assert.deepEqual([rows.dev.spawnable, rows.dev.problem], [true, null]);
+  assert.deepEqual([rows.ops.spawnable, rows.ops.problem?.code, rows.ops.capabilities], [false, "E_CAPABILITY_LAYER_MISSING", null]);
+  assert.equal(rows.ops.problem.message, "aweb.threads needs a messaging capability, and ops has messaging: none. Fill the messaging slot, or turn aweb.threads off for ops.");
+  assert.deepEqual([rows.twice.spawnable, rows.twice.problem?.code], [false, "E_WORK_BRIEFING_CONFLICT"]);
+  // ops composes oats.setup, and a spawn of it is refused: it covers nothing, and readiness names why.
+  ok(fx.cli(["sync", "--json"]), "sync");
+  const items = ok(fx.cli(["readiness", "--soul", "dev", "--json"]), "readiness").checks.configured.items.filter((i) => i.producer === "operator coverage");
+  assert.deepEqual(items.map((i) => i.code), ["operator-soul-missing"]);
+  assert.deepEqual(items[0].evidence.excluded.map((x) => x.code), ["E_CAPABILITY_LAYER_MISSING"]);
+  assert.match(items[0].evidence.excluded[0].soul, /\/ops$/);
+});
+
+test("requiresLayers' floor admits a prerelease of the enforcing kernel, which enforces it, and nothing older", () => {
+  const problem = (range) => manifestContract({ capability: "aweb.threads", version: "1.0.0", requiresLayers: ["messaging"], compatibility: { oats: range } }).problems.map((p) => p.pointer);
+  for (const range of [`>=${REQUIRES_LAYERS_SINCE}-rc.1`, `>=${REQUIRES_LAYERS_SINCE}-0`]) assert.deepEqual(problem(range), [], range);
+  for (const range of [">=0.70.9-rc.1", `>=0.70.99 <${REQUIRES_LAYERS_SINCE}-rc.2 || >=${REQUIRES_LAYERS_SINCE}`]) assert.deepEqual(problem(range), ["/compatibility/oats"], range);
+});
+
+test("the manifest schema holds workBriefing's paths and requiresLayers' range as the kernel does", async () => {
+  const { default: Ajv2020 } = await import("ajv/dist/2020.js");
+  const schema = JSON.parse(readFileSync(new URL("../docs/capability-manifest.schema.json", import.meta.url), "utf8"));
+  const validate = new Ajv2020({ strict: false, allowUnionTypes: true }).compile(schema);
+  const base = { capability: "acme.briefing", version: "1.0.0", description: "A briefing." };
+  const briefing = (boundary) => ({ ...base, workBriefing: { boundary, modes: WORK_BRIEFING.modes } });
+  for (const path of [WORK_BRIEFING.boundary, `./${WORK_BRIEFING.boundary}`]) assert.equal(validate(briefing(path)), true, `${path}: ${JSON.stringify(validate.errors)}`);
+  for (const path of [".", "./", "./.", "injects/a\u0000.md", "../x.md", "/x.md"]) assert.equal(validate(briefing(path)), false, JSON.stringify(path));
+  const layers = { ...base, requiresLayers: ["messaging"] };
+  assert.equal(validate(layers), false, "requiresLayers with no compatibility");
+  assert.equal(validate({ ...layers, compatibility: {} }), false, "requiresLayers with no compatibility.oats");
+  assert.equal(validate({ ...layers, compatibility: { oats: `>=${REQUIRES_LAYERS_SINCE}` } }), true, JSON.stringify(validate.errors));
+});
+
 test("the workBriefing manifest field: every work mode required, unknown keys and modes refused, each path inside the capability", () => {
   const modes = { ...WORK_BRIEFING.modes };
   const problems = (workBriefing) => manifestContract({ capability: "acme.b", workBriefing }).problems.map((p) => p.pointer);

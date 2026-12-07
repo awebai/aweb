@@ -131,11 +131,15 @@ A self-contained package has an `oats.json`:
   capability that declares it ([What an instance receives](#what-an-instance-receives)).
 - `requiresLayers` is optional: the core layers (`knowledge`, `messaging`,
   `tasks`) the capability is useless without, as in `"requiresLayers":
-  ["messaging"]`. Wherever a soul resolves, a capability the **soul** names
-  whose required slot is empty is refused with `E_CAPABILITY_LAYER_MISSING`
+  ["messaging"]`. A capability the **soul** names whose required slot is
+  empty is refused with `E_CAPABILITY_LAYER_MISSING`
   (`<capability> needs a messaging capability, and <soul> has messaging:
-  none. Fill the messaging slot, or turn <capability> off for <soul>.`). A
-  **workspace default** whose required slot is empty is left out of that
+  none. Fill the messaging slot, or turn <capability> off for <soul>.`)
+  wherever the soul is composed or checked as a spawn would be (spawn,
+  `spawn --preview`, `inspect --soul`, `doctor --soul`, `readiness --soul`,
+  `instance upgrade`; `oats souls` shows it not spawnable, with that code); an
+  existing home of the soul still starts and restarts with the modules it
+  has. A **workspace default** whose required slot is empty is left out of that
   soul instead, and preview, spawn and `doctor --soul` say so with the
   warning `threads-default-omitted: <soul> has no messaging capability, so
   the workspace default <capability> is left out`. The resolved slot counts:
@@ -143,7 +147,8 @@ A self-contained package has an `oats.json`:
   capability fills satisfies the requirement. A soul that turns the
   capability `off` has nothing to check. A kernel before 0.71.0 does not
   enforce the field, so a manifest that declares it must also declare
-  `compatibility.oats` that admits no earlier kernel (`">=0.71.0"`):
+  `compatibility.oats` that admits no earlier kernel (`">=0.71.0"`, or a
+  prerelease of 0.71.0 such as `">=0.71.0-rc.1"`, which enforces it too):
   otherwise its manifest is refused at `/compatibility/oats` (or
   `/compatibility` when it has none), and an older kernel refuses the
   capability with `E_CAPABILITY_INCOMPATIBLE` instead of composing it
@@ -596,9 +601,12 @@ Two resolved capabilities that declare it are refused with
 `E_WORK_BRIEFING_CONFLICT` (`<a> and <b> both carry the work briefing; a soul
 composes one. Turn one off in <soul>'s soul.yaml.`). An `oats.core` that resolves
 at a version without it (a kernel upgraded before its `oats.framework` pin) is
-refused with `E_CORE_BRIEFING_MISSING`, which names the version to pin; this
-holds at spawn, `spawn --preview`, `inspect --soul`, `doctor --soul` and
-`instance upgrade --plan`. A soul that composes no briefing at all (the core off,
+refused with `E_CORE_BRIEFING_MISSING`, which names the version to pin. Both
+refusals, as `E_CAPABILITY_LAYER_MISSING`, are a new home's: they hold at
+spawn, `spawn --preview`, `inspect --soul`, `doctor --soul`, `readiness --soul`
+and `instance upgrade` (`--plan` too), and `oats souls` shows such a soul not
+spawnable with the code; starting, restarting or reading an existing home never
+meets them, since it keeps the modules and the `AGENTS.md` it was composed with. A soul that composes no briefing at all (the core off,
 and no capability of its own carrying one) spawns, and preview, spawn and
 `doctor --soul` warn `no-work-briefing: <soul> composes no instance-boundary or
 work-mode briefing`. The injects take the order the soul and the workspace

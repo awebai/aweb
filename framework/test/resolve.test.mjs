@@ -243,6 +243,8 @@ const rejectsCode = async (promise, code, check) => {
 };
 
 const opts = (extra = {}) => ({ lock: lockV3(), catalog, remote: fakeRemote(remoteRepos()), ...extra });
+/** A soul resolved, then held to the composition check (assertComposable) as composing it is: what a spawn meets. */
+const composes = async (d, name, o) => { const r = await resolveSoul(d, findSoul(d, name), o); return resolveLib.assertComposable(r.modules, { soul: name, kernel: o.kernel }); };
 
 /* ───────────────────────────── happy path ─────────────────────────────── */
 
@@ -1330,7 +1332,7 @@ test("resolveSoul takes a kept package module's repo key only after a slot none 
 
 /* ───────────────────────── requiresLayers (design record 2026-12-07, section 2) ───────────── */
 
-test("requiresLayers: a workspace default whose layer is empty is left out with threads-default-omitted (and what it filled empties too); a filled slot composes it; a soul that names it with the slot empty is refused", async () => {
+test("requiresLayers: a workspace default whose layer is empty is left out with threads-default-omitted (and what it filled empties too); a filled slot composes it; a soul that names it with the slot empty resolves with it, and composing it refuses", async () => {
   const floor = REQUIRES_LAYERS_SINCE;
   const needs = (capability, layers, extra = {}) => manifest(capability, { compatibility: { oats: `>=${floor}` }, requiresLayers: layers, ...extra });
   const threads = needs("nw-threads", ["messaging"], { inject: "injects/threads.md" });
@@ -1375,21 +1377,26 @@ test("requiresLayers: a workspace default whose layer is empty is left out with 
   assert.deepEqual(talkative.modules.map((m) => m.name), ["nw-chat", "nw-planner", "nw-tasker", "nw-threads", "oats.core"]);
   assert.deepEqual(talkative.slots, { knowledge: null, messaging: "nw-chat", tasks: "nw-tasker" });
   assert.deepEqual(talkative.warnings, []);
-  // An explicit choice is diagnosed, never dropped.
-  await rejectsCode(resolveSoul(d, findSoul(d, "named"), o()), "E_CAPABILITY_LAYER_MISSING", (e) => {
+  // An explicit choice is diagnosed, never dropped: resolving the soul keeps it (an existing home of the soul
+  // resolves, and starts, with it), and composing the soul refuses it.
+  const named = await resolveSoul(d, findSoul(d, "named"), o());
+  assert.ok(named.modules.some((m) => m.name === "nw-threads"), "kept");
+  assert.deepEqual(named.warnings.filter((w) => w.capability === "nw-threads"), [], "not left out");
+  await rejectsCode(composes(d, "named", o()), "E_CAPABILITY_LAYER_MISSING", (e) => {
     assert.equal(e.message, "nw-threads needs a messaging capability, and named has messaging: none. Fill the messaging slot, or turn nw-threads off for named.");
     assert.deepEqual(e.details, { capability: "nw-threads", layer: "messaging", soul: "named" });
   });
   // A soul that turns them off has nothing to check.
   assert.deepEqual((await resolveSoul(d, findSoul(d, "declines"), o())).warnings, []);
-  // The layer rule comes before each capability's own range: a default left out is never judged by it, and a
-  // composed one still is (a kernel older than the floor refuses it).
+  // The layer rule comes before each capability's own range: a default left out is never judged by it, nor is
+  // one the soul names with its layer empty (composing refuses that one, naming the layer); a composed one
+  // still is (a kernel older than the floor refuses it).
   assert.deepEqual((await resolveSoul(d, findSoul(d, "plain"), o({ kernel: "0.70.8" }))).modules.map((m) => m.name), ["oats.core"]);
-  await rejectsCode(resolveSoul(d, findSoul(d, "named"), o({ kernel: "0.70.8" })), "E_CAPABILITY_LAYER_MISSING");
+  await rejectsCode(composes(d, "named", o({ kernel: "0.70.8" })), "E_CAPABILITY_LAYER_MISSING");
   await rejectsCode(resolveSoul(d, findSoul(d, "talkative"), o({ kernel: "0.70.8" })), "E_CAPABILITY_INCOMPATIBLE");
 });
 
-test("the work briefing: one carrier resolves (no warning); none warns no-work-briefing; two refuse E_WORK_BRIEFING_CONFLICT; oats.core without one refuses E_CORE_BRIEFING_MISSING", async () => {
+test("the work briefing: one carrier resolves (no warning); none warns no-work-briefing; two, or oats.core without one, resolve and are refused by composing the soul (E_WORK_BRIEFING_CONFLICT, E_CORE_BRIEFING_MISSING)", async () => {
   const d0 = discovery();
   assert.deepEqual((await resolveSoul(d0, findSoul(d0, "release-manager"), opts())).warnings, [], "the framework's oats.core carries it");
   const d = discovery({ souls: { bare: soulDef("bare", { capabilities: { "oats.core": "off" } }) } });
@@ -1401,14 +1408,16 @@ test("the work briefing: one carrier resolves (no warning); none warns no-work-b
     both: soulDef("both", { capabilities: { "nw-briefing": { from: K.agents } } }),
     own: soulDef("own", { capabilities: { "oats.core": "off", "nw-briefing": { from: K.agents } } }),
   } });
-  await rejectsCode(resolveSoul(d2, findSoul(d2, "both"), opts({ remote: fakeRemote(repos) })), "E_WORK_BRIEFING_CONFLICT", (e) => {
+  assert.deepEqual((await resolveSoul(d2, findSoul(d2, "both"), opts({ remote: fakeRemote(repos) }))).warnings, [], "resolves, with no warning");
+  await rejectsCode(composes(d2, "both", opts({ remote: fakeRemote(repos) })), "E_WORK_BRIEFING_CONFLICT", (e) => {
     assert.equal(e.message, "nw-briefing and oats.core both carry the work briefing; a soul composes one. Turn one off in both's soul.yaml.");
   });
   assert.deepEqual((await resolveSoul(d2, findSoul(d2, "own"), opts({ remote: fakeRemote(repos) }))).warnings, []);
   // The framework pinned at a release whose oats.core carries none (a kernel upgraded before its framework pin).
   const old = remoteRepos(); const { workBriefing, ...oldCore } = M.core; void workBriefing;
   old[K.framework][C.framework]["oats-package/capabilities/oats-core/oats.json"] = oldCore;
-  await rejectsCode(resolveSoul(d0, findSoul(d0, "release-manager"), opts({ remote: fakeRemote(old), kernel: "9.9.9" })), "E_CORE_BRIEFING_MISSING", (e) => {
+  assert.deepEqual((await resolveSoul(d0, findSoul(d0, "release-manager"), opts({ remote: fakeRemote(old), kernel: "9.9.9" }))).warnings, [], "resolves, with no warning: composing it refuses");
+  await rejectsCode(composes(d0, "release-manager", opts({ remote: fakeRemote(old), kernel: "9.9.9" })), "E_CORE_BRIEFING_MISSING", (e) => {
     assert.match(e.message, /^oats\.core 1\.1\.3 \(oats\.framework 1\.1\.3\) carries no work briefing, and OATS 9\.9\.9 no longer composes one itself\. Pin oats\.framework \d+\.\d+\.\d+ or later in oats-workspace\.yaml and run oats sync; or turn oats\.core off for the souls that should run without one\.$/);
   });
 });

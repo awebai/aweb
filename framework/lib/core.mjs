@@ -117,8 +117,8 @@ import { cloneRemoteFor, deploymentLock, resolutionContractWarnings, resolutionW
 import { GIT_FETCH_TIMEOUT_MS, GIT_TIMEOUT_MS, gitEnv } from "./remote.mjs";
 import { loadLocal, loadMachineLaunchConfigs } from "./workspace.mjs";
 import { renderInstructionText } from "./instruction-composition.mjs";
-import { KERNEL_VERSION, requiredLayersOf } from "./resolve.mjs";
-import { isWorkBriefingSource, noWorkBriefingWarning, workBriefingFiles, workBriefingOf } from "./work-briefing.mjs";
+import { assertComposable, KERNEL_VERSION } from "./resolve.mjs";
+import { isWorkBriefingSource, noWorkBriefingWarning, workBriefingFiles } from "./work-briefing.mjs";
 import { APPROVED_HOOKS, PORTABLE_ENV_NAME_RE, CORE_LAUNCH_ENV, PROCESS_BOOTSTRAP_ENV, PROCESS_BOOTSTRAP_PREFIXES, manifestContractProblems, disposableHomeRootProblem, disposableHomeRootMatches, contractWarningMessages, locatedContractWarnings } from "./capability-contract.mjs";
 import { validateBindingInterface } from "./provider-binding.mjs";
 /** Retirement/rollback tree fingerprint (exported for scope tests: kernel-field neutrality is opt-in per instance home),
@@ -922,9 +922,10 @@ export function materializedHookCommands(row, home) {
  * resolution's instructionOrder. The kernel composes no block of its own: `workBriefing` names the
  * instance-boundary and work-mode blocks of the one capability that carries them
  * (lib/work-briefing.mjs workBriefingFiles), which materialize reads from that module's copy and
- * places after every inject; [] when no capability carries one. Refuses E_WORK_BRIEFING_CONFLICT,
- * E_CORE_BRIEFING_MISSING and E_CAPABILITY_LAYER_MISSING over the resolution it is given, so a
- * resolution the resolver did not make (an upgrade's, from the home's record) is held to them too. */
+ * places after every inject; [] when no capability carries one. Asks the composition check
+ * (lib/resolve.mjs assertComposable: E_CAPABILITY_LAYER_MISSING, E_WORK_BRIEFING_CONFLICT,
+ * E_CORE_BRIEFING_MISSING) of the resolution it is given, the resolver's or an upgrade's from the
+ * home's record: resolving a soul refuses none of them, so a home's start is never refused by them. */
 export function composeInstanceAgentsMd(soulDir, contextDir, soulName, workMode, kind, prepared = undefined, { launchConfigs = true } = {}) {
   const agentsMd = join(soulDir, "AGENTS.md");
   if (!existsSync(agentsMd)) throw new Error(`canonical soul instructions missing: ${agentsMd}`);
@@ -951,8 +952,7 @@ export function composeInstanceAgentsMd(soulDir, contextDir, soulName, workMode,
   // default); a soul that turns that off composes none.
   const modules = prepared.resolution?.modules || [];
   const soul = soulName ?? basename(dirname(soulDir));
-  assertLayersFilled(modules, soul);
-  const workBriefing = workBriefingFiles(workBriefingOf(modules, { soul, kernel: KERNEL_VERSION }), workMode);
+  const workBriefing = workBriefingFiles(assertComposable(modules, { soul, kernel: KERNEL_VERSION }), workMode);
   const blocks = wanted.map(([source, file]) => ({ source, file, content: readFileSync(file, "utf8").trim() }));
   const body = readFileSync(agentsMd, "utf8");
   return { text: renderInstructionText(body, blocks), body, blocks, resolved, oatsCoreDeclared, workBriefing };
@@ -963,17 +963,6 @@ export function composeInstanceAgentsMd(soulDir, contextDir, soulName, workMode,
  *  carried it (optional provenance: a home composed before has none, and keeps its record). */
 export function instructionRecord(b) {
   return { source: b.source, file: b.file, ...(typeof b.capability === "string" ? { capability: b.capability } : {}) };
-}
-
-/** E_CAPABILITY_LAYER_MISSING over resolved modules alone: a module whose required layer no module
- *  fills. The resolver already applied the rule with the soul's own choices (a default left out, a
- *  named capability refused); this holds a resolution it did not make (an upgrade's) to it too. */
-function assertLayersFilled(modules, soul) {
-  const filled = new Set(modules.map((m) => m?.manifest?.layer).filter(Boolean));
-  for (const m of modules) {
-    const layer = requiredLayersOf(m?.manifest).find((l) => !filled.has(l));
-    if (layer) throw Object.assign(oatsError("E_CAPABILITY_LAYER_MISSING", `${m.name} needs a ${layer} capability, and ${soul} has ${layer}: none. Fill the ${layer} slot, or turn ${m.name} off for ${soul}.`, { capability: m.name, layer, soul }), { details: { capability: m.name, layer, soul } });
-  }
 }
 
 /** Per slot `{ capability, from }` (from: "soul" | "workspace" | "team:<label>", the Desktop's

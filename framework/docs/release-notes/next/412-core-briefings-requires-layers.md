@@ -5,11 +5,14 @@
   blocks itself: `oats.core` 3.0.0 carries them. A soul whose `oats.core`
   resolves at an earlier version is refused with `E_CORE_BRIEFING_MISSING`,
   which names the version to pin, at spawn, `spawn --preview`,
-  `inspect --soul`, `doctor --soul` and `instance upgrade --plan`; set the pin
-  in `oats-workspace.yaml` and run `oats sync`. The new `oats.core` keeps its
+  `inspect --soul`, `doctor --soul`, `readiness --soul` and
+  `instance upgrade` (and `--plan`); set the pin in `oats-workspace.yaml` and
+  run `oats sync`. The new `oats.core` keeps its
   `compatibility.oats` range, so the package can move before the kernel: an
   older kernel composes its own copy of the same text. A running or stopped
-  home is unchanged: its `AGENTS.md` was composed at spawn.
+  home is unchanged: its `AGENTS.md` was composed at spawn, and its start and
+  restart (its sandbox allowances included) never meet this refusal, nor the
+  two below.
 
 ## Added
 
@@ -29,11 +32,12 @@
 - **A capability can require a core layer.** The manifest field
   `requiresLayers` (`knowledge`, `messaging`, `tasks`) names the slots a
   capability is useless without. A capability the soul names, with that slot
-  empty, is refused with `E_CAPABILITY_LAYER_MISSING`; a workspace default is
+  empty, is refused with `E_CAPABILITY_LAYER_MISSING` wherever the soul is
+  composed or checked (an existing home of it still starts); a workspace default is
   left out of that soul instead, with the warning `threads-default-omitted`
   in preview, spawn and `doctor --soul`. A manifest that declares it must
-  admit no kernel before 0.71.0 in `compatibility.oats`, or it is refused as
-  a manifest error. Both fields are in the
+  admit no kernel before 0.71.0 in `compatibility.oats` (a 0.71.0 prerelease
+  may be its floor), or it is refused as a manifest error. Both fields are in the
   [manifest schema](../capability-manifest.schema.json); see
   [Manifest](../capabilities.md#manifest).
 

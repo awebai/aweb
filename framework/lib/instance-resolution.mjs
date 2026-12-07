@@ -19,7 +19,7 @@
 import { existsSync, readFileSync, readdirSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, join, resolve as resolvePath, dirname, relative, isAbsolute, sep } from "node:path";
 import { loadLocal, observeWorkspace } from "./workspace.mjs";
-import { resolveSoul, kernelCompatibility, packageRef } from "./resolve.mjs";
+import { assertComposable, resolveSoul, kernelCompatibility, packageRef } from "./resolve.mjs";
 import { BY_TEAM_REMOVED, homeTeams, isRemovedTeamKeys, isTeamRefusal, memberNameOf, recordedTeams, reportRows, soulKeyOf, soulTeams, teamKeyOf, teamModel } from "./teams.mjs";
 import { LOCAL_FILE, launchLayers, nearestSoulKeys } from "./launch-preference.mjs";
 import { APPROVED_HOOKS, CONTRACT_WARNING_LINES, CONTRACT_WARNING_TEXT, declaredSettings, locatedContractWarnings } from "./capability-contract.mjs";
@@ -582,8 +582,12 @@ export async function soulSpawnability(local, discovery, lock, soulEntry, { remo
   const disabled = disabledEntry(local, soulEntry);
   if (disabled !== null) return { spawnable: false, problem: { code: "E_SOUL_DISABLED", message: `disabled on this machine (oats-local.yaml souls.disabled: ${disabled})` }, capabilities: null };
   let resolution;
-  try { resolution = await resolveSoul(discovery, soulEntry, { local, lock, spawn: {}, remoteOptions, remote }); }
-  catch (e) { if (typeof e?.code === "string" && e.code.startsWith("E_")) return { spawnable: false, problem: { code: e.code, message: e.message }, capabilities: null }; throw e; }
+  // The composition check too (assertComposable): a spawn of the soul would meet its refusals, which
+  // resolving the soul no longer raises (a home's start resolves it as well).
+  try {
+    resolution = await resolveSoul(discovery, soulEntry, { local, lock, spawn: {}, remoteOptions, remote });
+    assertComposable(resolution.modules, { soul: soulEntry.name });
+  } catch (e) { if (typeof e?.code === "string" && e.code.startsWith("E_")) return { spawnable: false, problem: { code: e.code, message: e.message }, capabilities: null }; throw e; }
   return { spawnable: true, problem: null, capabilities: composedCapabilities(resolution) };
 }
 
@@ -607,6 +611,11 @@ export async function prepareInstance(contextDir, soulName, { spawn = {}, remote
   const disabled = disabledEntry(local, soulEntry);
   if (disabled !== null) throw err("E_SOUL_DISABLED", `soul ${qualifiedSoulName(soulEntry)} is disabled on this machine (oats-local.yaml souls.disabled: ${disabled}) — remove it from that list to spawn it here`, { name: soulEntry.name, qualifiedName: qualifiedSoulName(soulEntry), entry: disabled });
   const resolution = await resolveSoul(discovery, soulEntry, { local, lock, spawn, remoteOptions, remote });
+  // A soul prepared as a spawn prepares it is held to what composing it refuses (assertComposable:
+  // E_CAPABILITY_LAYER_MISSING, E_WORK_BRIEFING_CONFLICT, E_CORE_BRIEFING_MISSING), so preview, inspect --soul,
+  // doctor --soul and readiness --soul say what the spawn would. A home's start reads its soul through
+  // resolveSoul alone (homeSandboxSource), and is never refused by them.
+  assertComposable(resolution.modules, { soul: soulEntry.name });
   // The launch layers a new selection reads (feature launch-preference): souls.launch, the soul's own launch,
   // and, from this read of the workspace, the keys of souls.launch that name no soul it offers.
   const launch = launchLayers({ definition: soulEntry.definition, entry: soulEntry, key: soulKeyOf(soulEntry), local, offered: soulsOffered(discovery) });

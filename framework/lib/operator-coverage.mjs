@@ -4,7 +4,7 @@
 // doctor report it; nothing refuses, spawns or writes. An eligible soul is not a launched seat.
 import * as remoteModule from "./remote.mjs";
 import { disabledEntry, qualifiedSoulName, soulCandidates } from "./instance-resolution.mjs";
-import { resolveSoul } from "./resolve.mjs";
+import { assertComposable, resolveSoul } from "./resolve.mjs";
 
 export const OPERATOR_CAPABILITY = "oats.setup";
 const SEAT = "an eligible soul is not a launched seat";
@@ -29,7 +29,8 @@ const declaresOperator = (entry) => obj(entry?.definition?.capabilities) && Obje
 
 /**
  * The coverage of the workspace and of `teams` (labels), from one discovery. A soul covers when it is
- * offered (soulCandidates), not disabled here (souls.disabled), resolves as a spawn would (resolveSoul),
+ * offered (soulCandidates), not disabled here (souls.disabled), resolves and composes as a spawn would
+ * (resolveSoul, then assertComposable: the composition check a spawn meets),
  * composes oats.setup, and does not empty the messaging slot the workspace fills (no `slot-none` on
  * messaging in turnedOff: it stays reachable; `knowledge: none` and `tasks: none` are its own choice).
  * It covers a team when the team is among its resolved teams. Souls are resolved in turn until every question is answered.
@@ -64,7 +65,9 @@ export async function operatorCoverage({ discovery, local = null, lock = null, t
       if (disabledEntry(local, entry) !== null) { refuse("E_SOUL_DISABLED"); continue; }
       if (Array.isArray(entry.collides)) { refuse("E_SOUL_AMBIGUOUS"); continue; }
       let res;
-      try { res = await resolveSoul(discovery, entry, { local, lock, spawn: {}, remoteOptions, remote }); }
+      // The composition check too (assertComposable): a soul a spawn would refuse covers nothing, whether
+      // its resolution or its composition refuses it.
+      try { res = await resolveSoul(discovery, entry, { local, lock, spawn: {}, remoteOptions, remote }); assertComposable(res.modules, { soul: entry.name }); }
       catch (e) {
         if (unreadable(e)) { missed.push(clip(`${soul}: ${e.message}`)); continue; }
         if (typeof e?.code === "string" && e.code.startsWith("E_")) { refuse(e.code); continue; }

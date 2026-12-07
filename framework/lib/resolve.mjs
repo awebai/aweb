@@ -59,7 +59,7 @@ import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { oatsError as baseOatsError } from "./errors.mjs";
 import { compareVersions, parseVersion, satisfiesRange } from "./version-range.mjs";
-import { noWorkBriefingWarning, workBriefingOf } from "./work-briefing.mjs";
+import { composesNoBriefing, noWorkBriefingWarning, workBriefingOf } from "./work-briefing.mjs";
 import * as defaultRemote from "./remote.mjs";
 import { BY_TEAM_REMOVED, chosenTeam, reportRows, soulTeams, teamKeyOf, teamModel } from "./teams.mjs";
 import { bindRemote, packageProviding, readPackageManifests, validateLock } from "./packages.mjs";
@@ -711,32 +711,32 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
 
   // Layers a capability needs (manifest `requiresLayers`; design record 2026-12-07, section 2), judged on
   // what the soul resolves (a soul's `none`, a team's or the workspace's default: whatever fills a slot). A
-  // capability the soul names itself with a required slot empty is refused; a workspace default is left
-  // out, with a warning (the default seam). It runs before the slots are settled, so a default that is left
-  // out never fills a slot or meets another capability of its layer (E_SLOT_CONFLICT is judged on what is
-  // kept); a slot counts as filled while any kept capability declares its layer. (A soul's `none` has
-  // already dropped every default of that layer, above; one of the soul's own that remains is the
-  // contradiction the slots below refuse, so it is not reported here as a missing layer.) A default left
-  // out may have filled a slot another needs, so the rule runs until nothing changes. Before the
-  // kernel-range check: a default left out is never composed.
+  // workspace default whose required slot is empty is left out, with a warning (the default seam). It runs
+  // before the slots are settled, so a default that is left out never fills a slot or meets another
+  // capability of its layer (E_SLOT_CONFLICT is judged on what is kept); a slot counts as filled while any
+  // kept capability declares its layer. A default left out may have filled a slot another needs, so the
+  // rule runs until nothing changes. Before the kernel-range check: a default left out is never composed.
+  // A capability the soul names itself is never left out: it stays in the resolution, and composing the soul
+  // refuses it (assertComposable: E_CAPABILITY_LAYER_MISSING), so an existing home of the soul still
+  // resolves, and starts, with what it has. (A soul's `none` has already dropped every default of that
+  // layer, above; one of the soul's own that remains is the contradiction the slots below refuse.)
   const warnings = [];
   const viaOf = new Map(declared.map((d) => [d.name, d.via]));
   const filled = (layer) => modules.some((m) => m.layer === layer);
+  const lacksLayer = (m) => requiredLayersOf(m.manifest).find((l) => !filled(l));
   for (;;) {
-    const lacking = modules.map((m) => ({ m, layer: requiredLayersOf(m.manifest).find((l) => !filled(l)) })).filter((x) => x.layer);
-    if (!lacking.length) break;
-    const named = lacking.find(({ m }) => viaOf.get(m.name) === "soul");
-    if (named) {
-      const { m, layer } = named;
-      throw fail("E_CAPABILITY_LAYER_MISSING", `${m.name} needs a ${layer} capability, and ${soul.name} has ${layer}: none. Fill the ${layer} slot, or turn ${m.name} off for ${soul.name}.`, { capability: m.name, layer, soul: soul.name });
-    }
-    for (const { m, layer } of lacking) {
+    const omitted = modules.map((m) => ({ m, layer: lacksLayer(m) })).filter((x) => x.layer && viaOf.get(x.m.name) !== "soul");
+    if (!omitted.length) break;
+    for (const { m, layer } of omitted) {
       modules.splice(modules.indexOf(m), 1);
       for (let i = skills.length - 1; i >= 0; i--) if (skills[i].module === m.name) skills.splice(i, 1);
       for (let i = injects.length - 1; i >= 0; i--) if (injects[i].module === m.name) injects.splice(i, 1);
       warnings.push({ code: "threads-default-omitted", capability: m.name, layer, message: `${soul.name} has no ${layer} capability, so the workspace default ${m.name} is left out` });
     }
   }
+  // What the soul names and lacks a layer for: composing refuses it first, with the layer to fill, so its
+  // own kernel range (below) is not what a person is told, and a home's start is not refused by it.
+  const layerless = new Set(modules.filter((m) => lacksLayer(m)).map((m) => m.name));
 
   // Slots: a resolved capability whose manifest has layer X fills slot X; two → conflict. A soul `none` has
   // already emptied the slot of every workspace-default contribution (above); what remains under `none` is
@@ -828,6 +828,7 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   // kernel: a package or member capability written for another kernel is refused before anything
   // is composed from it, never discovered at its first hook.
   for (const m of modules) {
+    if (layerless.has(m.name)) continue;
     const c = kernelCompatibility({ ...m.manifest, capability: m.name }, kernel);
     if (c.ok) continue;
     const remedy = m.from.kind === "package"
@@ -846,9 +847,10 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
     throw fail("E_CAPABILITY_AGENTS_REMOVED", `${m.name} declares \`agents:\` (${agents.join(", ") || "…"}); capability-defined agents were removed in OATS 0.29.0 — ${remedy}`, { capability: m.name, agents, from: m.from });
   }
 
-  // The work briefing (design record 2026-12-07, section 1): the one capability that carries it, or a
-  // warning when none does. Two carriers, or oats.core at a version without one, refuse the soul.
-  if (workBriefingOf(modules, { soul: soul.name, kernel }) === null) warnings.push(noWorkBriefingWarning(soul.name));
+  // The work briefing (design record 2026-12-07, section 1): a warning when no capability carries it. Two
+  // carriers, or oats.core at a version without one, are refused by composing the soul
+  // (assertComposable), never by resolving it: a home's start resolves its soul too.
+  if (composesNoBriefing(modules)) warnings.push(noWorkBriefingWarning(soul.name));
 
   // Compatibility floors (soul.compatibility) are constraints on PACKAGE versions.
   for (const [cap, range] of Object.entries(isObject(definition.compatibility) ? definition.compatibility : {})) {
@@ -907,6 +909,28 @@ function layerOf(manifest) {
 /** The layer slots a manifest needs filled (`requiresLayers`), as the manifest contract admits them. */
 export function requiredLayersOf(manifest) {
   return Array.isArray(manifest?.requiresLayers) ? manifest.requiresLayers.filter((l) => SLOTS.includes(l)) : [];
+}
+
+/**
+ * The composition check (design record 2026-12-07, sections 1 and 2): what composing a soul refuses and
+ * resolving it does not, over its resolved modules ([{ name, manifest, from }]). A module whose required
+ * layer no module fills → E_CAPABILITY_LAYER_MISSING (resolveSoul has already left out such a default, so
+ * what remains is one the soul names); two carriers of the work briefing → E_WORK_BRIEFING_CONFLICT; oats.core
+ * without one → E_CORE_BRIEFING_MISSING. → the work briefing (lib/work-briefing.mjs workBriefingOf), or null.
+ * Every operation that composes or validates a soul asks it: composing (lib/core.mjs
+ * composeInstanceAgentsMd: spawn, inspect and doctor's composed instructions, instance upgrade), preparing a
+ * soul as a spawn does (lib/instance-resolution.mjs prepareInstance: preview, inspect --soul, doctor --soul,
+ * readiness --soul), soulSpawnability and operator coverage. Starting, restarting or reading an existing
+ * home never does: a home keeps the modules it was composed with.
+ */
+export function assertComposable(modules, { soul, kernel = KERNEL_VERSION }) {
+  const list = Array.isArray(modules) ? modules : [];
+  const filled = new Set(list.map((m) => layerOf(m?.manifest)).filter(Boolean));
+  for (const m of list) {
+    const layer = requiredLayersOf(m?.manifest).find((l) => !filled.has(l));
+    if (layer) throw fail("E_CAPABILITY_LAYER_MISSING", `${m.name} needs a ${layer} capability, and ${soul} has ${layer}: none. Fill the ${layer} slot, or turn ${m.name} off for ${soul}.`, { capability: m.name, layer, soul });
+  }
+  return workBriefingOf(list, { soul, kernel });
 }
 
 /**

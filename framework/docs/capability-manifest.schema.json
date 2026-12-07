@@ -12,8 +12,8 @@
     "CapabilityFile": {
       "type": "string",
       "minLength": 1,
-      "description": "A file of the capability: a relative path that stays inside it (no leading / or ~, no drive letter, no .. segment).",
-      "pattern": "^(?![/\\\\~])(?![A-Za-z]:[/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$)).+$"
+      "description": "A file of the capability: a relative path that stays inside it (no leading / or ~, no drive letter, no .. segment, not the capability's own directory such as . or ./, no NUL).",
+      "pattern": "^(?![/\\\\~])(?![A-Za-z]:[/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))(?!(?:\\.[/\\\\]*)+$)[^\\u0000]+$"
     },
     "HelperInjection": {
       "deprecated": true,
@@ -515,5 +515,12 @@
     }
   },
   "dependentRequired": { "sandboxDomains": ["layer"] },
+  "dependentSchemas": {
+    "requiresLayers": {
+      "description": "Only kernels from 0.71.0 enforce requiresLayers: a manifest that declares it declares compatibility.oats (which the kernel holds to admit no older kernel).",
+      "required": ["compatibility"],
+      "properties": { "compatibility": { "required": ["oats"] } }
+    }
+  },
   "additionalProperties": false
 }

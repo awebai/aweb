@@ -1891,7 +1891,13 @@ empty list read as "no warning". Older kernels answer no such `warnings` key
 <a id="work-briefing-provenance"></a>
 ### Composition warnings and work-briefing provenance (OATS 0.71.0)
 
-Two warnings come from a soul's resolution itself, wherever it resolves:
+Two warnings come from a soul's resolution itself, wherever it resolves. The
+three refusals beside them (`E_WORK_BRIEFING_CONFLICT`,
+`E_CORE_BRIEFING_MISSING`, `E_CAPABILITY_LAYER_MISSING`) are composing's: a
+spawn, its preview, `inspect --soul`, `doctor --soul`, `readiness --soul` and
+`instance upgrade` meet them, and `oats souls` answers such a soul with
+`spawnable: false` and the refusal as its `problem`; a start or a restart of an
+existing home, and `inspect --home`, never do (its sandbox allowances included).
 
 | Code | Further keys | Message |
 |---|---|---|

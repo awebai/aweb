@@ -166,7 +166,8 @@ export function manifestContract(m) {
       if (range === undefined) bad("/compatibility", `declares requiresLayers but no compatibility.oats: ${older}; declare compatibility.oats ">=${REQUIRES_LAYERS_SINCE}" or later`);
       else {
         let admits;
-        try { admits = rangeAdmitsBelow(range, REQUIRES_LAYERS_SINCE); }
+        // Below the floor's first prerelease: a prerelease of the enforcing kernel (0.71.0-rc.1) enforces it too.
+        try { admits = rangeAdmitsBelow(range, `${REQUIRES_LAYERS_SINCE}-0`); }
         catch (e) { if (e?.code !== "E_COMPATIBILITY") throw e; admits = null; }
         if (admits === null) bad("/compatibility/oats", `compatibility.oats ${JSON.stringify(range)} is not a version range`);
         else if (admits) bad("/compatibility/oats", `declares requiresLayers, but its compatibility.oats ${JSON.stringify(range)} admits a kernel older than ${REQUIRES_LAYERS_SINCE}: ${older}; raise it to ">=${REQUIRES_LAYERS_SINCE}" or later`);

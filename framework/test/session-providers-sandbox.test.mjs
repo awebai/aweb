@@ -6,6 +6,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { join } from "node:path";
 import { homeSandboxSource } from "../lib/instance-resolution.mjs";
 import { FAKE_CAPABILITY, fakeManifest, fakeProvider, providerDeployment } from "./helpers/session-provider-fixture.mjs";
+import { briefingCore } from "./helpers/briefing-core.mjs";
+import { capabilityFiles } from "./helpers/v2-deployment.mjs";
+import { REQUIRES_LAYERS_SINCE } from "../lib/capability-contract.mjs";
 
 const MSG = "acme.msg";
 /** A deployment whose soul `dev` runs on the fake provider and whose messaging provider is acme.msg. */
@@ -361,6 +364,42 @@ test("a soul disabled for spawning on this machine still has its homes' allowanc
   fx.clearCalls();
   assert.equal(startCli(fx, home, "restart").ok, true);
   assert.deepEqual(fx.verbs("launch")[0].request.input.sandbox.domains.map((d) => d.host), ["app.example.org"]);
+});
+
+// What composing a soul refuses (design record 2026-12-07, sections 1 and 2: E_CORE_BRIEFING_MISSING,
+// E_WORK_BRIEFING_CONFLICT, E_CAPABILITY_LAYER_MISSING) is a new home's refusal, never a start's: a home
+// keeps the modules it was composed with, and its start resolves its soul only for its allowances.
+const MSG_LINE = { manifest: { layer: "messaging", settings: { server: { default: "" } }, sandboxDomains: [{ setting: "server" }] }, files: {} };
+const coreSoul = (extra = {}) => ({ schemaVersion: 2, name: "dev", description: "dev fixture soul.", work: "directory",
+  capabilities: { "oats.core": { from: "here" }, [FAKE_CAPABILITY]: { from: "here" }, [MSG]: { from: "here" }, ...extra }, messaging: { server: "https://app.example.org/x" } });
+const allowed = (fx) => ({ domains: [{ host: "app.example.org", capability: MSG, setting: "server" }], write: [{ path: eventsOf(fx), reason: "oats events" }], missing: [] });
+
+test("a home whose workspace's oats.core moved to a release without the work briefing keeps its allowances at a start; a new home of its soul is refused", async (t) => {
+  const fx = providerDeployment(t, { capabilities: { [MSG]: MSG_LINE, ...briefingCore() }, souls: { dev: { soul: coreSoul() } } });
+  const { home } = await fx.launch("one");
+  // The core the workspace offers now carries no briefing (a kernel upgraded before its framework pin, as a
+  // home spawned by the earlier kernel meets it).
+  const { workBriefing, ...core } = briefingCore()["oats.core"].manifest; void workBriefing;
+  fx.commit(capabilityFiles("oats.core", { ...core, version: "2.17.0" }), "oats.core without the work briefing");
+  assert.equal(readWorkspace(fx).json().error.code, "E_CORE_BRIEFING_MISSING", "a new home of the soul is refused");
+  fx.clearCalls();
+  const restarted = startCli(fx, home, "restart");
+  assert.equal(restarted.ok, true, JSON.stringify(restarted));
+  assert.deepEqual(fx.verbs("launch")[0].request.input.sandbox, allowed(fx));
+});
+
+test("a home whose soul.yaml later names a capability needing an empty layer keeps its allowances at a start; a new home of its soul is refused", async (t) => {
+  const PLANNER = { manifest: { compatibility: { oats: `>=${REQUIRES_LAYERS_SINCE}` }, requiresLayers: ["tasks"] }, files: {} };
+  const fx = providerDeployment(t, { capabilities: { [MSG]: MSG_LINE, "acme.planner": PLANNER, ...briefingCore() }, souls: { dev: { soul: coreSoul() } } });
+  const { home } = await fx.launch("one");
+  fx.commit({ "souls/dev/soul.yaml": { yaml: coreSoul({ "acme.planner": { from: "here" } }) } }, "dev names a capability that needs a tasks layer");
+  const refused = readWorkspace(fx).json();
+  assert.equal(refused.error.code, "E_CAPABILITY_LAYER_MISSING", "a new home of the soul is refused");
+  assert.equal(refused.error.message, "acme.planner needs a tasks capability, and dev has tasks: none. Fill the tasks slot, or turn acme.planner off for dev.");
+  fx.clearCalls();
+  const restarted = startCli(fx, home, "restart");
+  assert.equal(restarted.ok, true, JSON.stringify(restarted));
+  assert.deepEqual(fx.verbs("launch")[0].request.input.sandbox, allowed(fx));
 });
 
 test("the teams whose hosts a map gives are the offline resolution's, never the start's live read of the workspace's teams", async (t) => {
