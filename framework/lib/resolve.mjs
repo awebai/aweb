@@ -709,13 +709,41 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
     modules.push(module);
   }
 
+  // Layers a capability needs (manifest `requiresLayers`; design record 2026-12-07, section 2), judged on
+  // what the soul resolves (a soul's `none`, a team's or the workspace's default: whatever fills a slot). A
+  // capability the soul names itself with a required slot empty is refused; a workspace default is left
+  // out, with a warning (the default seam). It runs before the slots are settled, so a default that is left
+  // out never fills a slot or meets another capability of its layer (E_SLOT_CONFLICT is judged on what is
+  // kept); a slot counts as filled while any kept capability declares its layer. (A soul's `none` has
+  // already dropped every default of that layer, above; one of the soul's own that remains is the
+  // contradiction the slots below refuse, so it is not reported here as a missing layer.) A default left
+  // out may have filled a slot another needs, so the rule runs until nothing changes. Before the
+  // kernel-range check: a default left out is never composed.
+  const warnings = [];
+  const viaOf = new Map(declared.map((d) => [d.name, d.via]));
+  const filled = (layer) => modules.some((m) => m.layer === layer);
+  for (;;) {
+    const lacking = modules.map((m) => ({ m, layer: requiredLayersOf(m.manifest).find((l) => !filled(l)) })).filter((x) => x.layer);
+    if (!lacking.length) break;
+    const named = lacking.find(({ m }) => viaOf.get(m.name) === "soul");
+    if (named) {
+      const { m, layer } = named;
+      throw fail("E_CAPABILITY_LAYER_MISSING", `${m.name} needs a ${layer} capability, and ${soul.name} has ${layer}: none. Fill the ${layer} slot, or turn ${m.name} off for ${soul.name}.`, { capability: m.name, layer, soul: soul.name });
+    }
+    for (const { m, layer } of lacking) {
+      modules.splice(modules.indexOf(m), 1);
+      for (let i = skills.length - 1; i >= 0; i--) if (skills[i].module === m.name) skills.splice(i, 1);
+      for (let i = injects.length - 1; i >= 0; i--) if (injects[i].module === m.name) injects.splice(i, 1);
+      warnings.push({ code: "threads-default-omitted", capability: m.name, layer, message: `${soul.name} has no ${layer} capability, so the workspace default ${m.name} is left out` });
+    }
+  }
+
   // Slots: a resolved capability whose manifest has layer X fills slot X; two → conflict. A soul `none` has
   // already emptied the slot of every workspace-default contribution (above); what remains under `none` is
   // the soul's own contradiction → E_SLOT_CONFLICT { reason: "none" } — judged FIRST, so it is never reported
   // as a two-module clash.
   const slots = { knowledge: null, messaging: null, tasks: null };
   const slotsFrom = { knowledge: null, messaging: null, tasks: null };
-  const viaOf = new Map(declared.map((d) => [d.name, d.via]));
   for (const m of modules) {
     const via = viaOf.get(m.name);
     const slotDefault = typeof via === "string" && via.startsWith("defaults.") && SLOTS.includes(via.slice("defaults.".length)) ? via.slice("defaults.".length) : null;
@@ -728,29 +756,6 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
     if (slots[m.layer]) throw fail("E_SLOT_CONFLICT", `slot ${m.layer}: both ${slots[m.layer]} and ${m.name} declare layer ${m.layer}; a soul fills each slot with at most one capability`, { slot: m.layer, modules: [slots[m.layer], m.name], soul: soul.name });
     slots[m.layer] = m.name;
     slotsFrom[m.layer] = fromOfVia(via);
-  }
-
-  // Layers a capability needs (manifest `requiresLayers`; design record 2026-12-07, section 2), judged on
-  // the slots as resolved (a soul's `none`, a team's or the workspace's default: whatever fills them). A
-  // capability the soul names itself with a required slot empty is refused; a workspace default is left
-  // out, with a warning (the default seam), and when it filled a slot itself that slot empties too, so the
-  // rule runs until nothing changes. Before the kernel-range check: a default left out is never composed.
-  const warnings = [];
-  for (;;) {
-    const lacking = modules.map((m) => ({ m, layer: requiredLayersOf(m.manifest).find((l) => !slots[l]) })).filter((x) => x.layer);
-    if (!lacking.length) break;
-    const named = lacking.find(({ m }) => viaOf.get(m.name) === "soul");
-    if (named) {
-      const { m, layer } = named;
-      throw fail("E_CAPABILITY_LAYER_MISSING", `${m.name} needs a ${layer} capability, and ${soul.name} has ${layer}: none. Fill the ${layer} slot, or turn ${m.name} off for ${soul.name}.`, { capability: m.name, layer, soul: soul.name });
-    }
-    for (const { m, layer } of lacking) {
-      modules.splice(modules.indexOf(m), 1);
-      for (let i = skills.length - 1; i >= 0; i--) if (skills[i].module === m.name) skills.splice(i, 1);
-      for (let i = injects.length - 1; i >= 0; i--) if (injects[i].module === m.name) injects.splice(i, 1);
-      if (m.layer && slots[m.layer] === m.name) { slots[m.layer] = null; slotsFrom[m.layer] = null; }
-      warnings.push({ code: "threads-default-omitted", capability: m.name, layer, message: `${soul.name} has no ${layer} capability, so the workspace default ${m.name} is left out` });
-    }
   }
 
   // Duplicate skill names within the composed set (decision 16).

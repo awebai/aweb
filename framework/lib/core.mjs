@@ -118,7 +118,7 @@ import { GIT_FETCH_TIMEOUT_MS, GIT_TIMEOUT_MS, gitEnv } from "./remote.mjs";
 import { loadLocal, loadMachineLaunchConfigs } from "./workspace.mjs";
 import { renderInstructionText } from "./instruction-composition.mjs";
 import { KERNEL_VERSION, requiredLayersOf } from "./resolve.mjs";
-import { isWorkBriefingSource, workBriefingFiles, workBriefingOf } from "./work-briefing.mjs";
+import { isWorkBriefingSource, noWorkBriefingWarning, workBriefingFiles, workBriefingOf } from "./work-briefing.mjs";
 import { APPROVED_HOOKS, PORTABLE_ENV_NAME_RE, CORE_LAUNCH_ENV, PROCESS_BOOTSTRAP_ENV, PROCESS_BOOTSTRAP_PREFIXES, manifestContractProblems, disposableHomeRootProblem, disposableHomeRootMatches, contractWarningMessages, locatedContractWarnings } from "./capability-contract.mjs";
 import { validateBindingInterface } from "./provider-binding.mjs";
 /** Retirement/rollback tree fingerprint (exported for scope tests: kernel-field neutrality is opt-in per instance home),
@@ -614,6 +614,18 @@ function manifestHookCommands(manifest) {
 
 /** A replayed spawn's contract warnings (contractWarningMessages), from the home's module copies in
  *  module-name order; none when they cannot be read (the replay answers what it can, as before). */
+/** A replay's warning that its home composes no work briefing: a fact of the composition it recorded
+ *  (`instructions` holds neither briefing block), so a retry that lost the first answer still hears it.
+ *  A default left out of the resolution (threads-default-omitted) left nothing in the home to read it from. */
+function replayedBriefingWarnings(meta) {
+  // The soul's name as the resolution gave it: recorded for a package soul, else the end of its id (`<repoKey>#<name>`).
+  const id = meta?.workspace?.soul?.id;
+  const soul = meta?.workspace?.soul?.name ?? (typeof id === "string" && id.includes("#") ? id.slice(id.lastIndexOf("#") + 1) : undefined);
+  if (typeof soul !== "string" || !soul || !Array.isArray(meta.instructions) || meta.instructions.some((b) => isWorkBriefingSource(b?.source))) return [];
+  const w = noWorkBriefingWarning(soul);
+  return [`${w.code}: ${w.message}`];
+}
+
 function replayedContractWarnings(home) {
   let manifests;
   try { manifests = typeof home === "string" ? capabilityManifests(home) : {}; } catch { return []; }
@@ -4185,9 +4197,10 @@ function* spawnBody(root, agent, o = {}) {
       // happened (crash in the interval). Say which, never replay a half-spawn.
       if (["blocked", "incomplete"].includes(prior.launchPrompts?.status)) throw retainedPromptError(prior.home, prior.instance, prior.launchPromptTarget ?? prior.tmux, prior.parentLineageCommitted === true, prior.launchPrompts);
       if (prior.spawnCompleted !== true) throw unconfirmedSpawn(Object.assign(oatsError("E_SPAWN_INCOMPLETE", `${prior.instance} was created for this key but its spawn did not complete (launch or lineage unfinished); inspect it with oats session inspect --home ${prior.home} — do not spawn again`), { instance: prior.instance, home: prior.home, launched: prior.launched === true ? "unknown" : false }));
-      // The receipt's warnings that are facts of the composition (a hook event this kernel ignores),
-      // from the home's module copies: nothing runs again, and the captured composition is unchanged.
-      return { ...prior, background: readInstanceBackground(prior.home), replayed: true, launch: undefined, command: undefined, attach: spawnAttach(prior, prior.launched === true && !!prior.tmux?.socket), wake: prior.wake ?? { requested: null, saved: null, error: null }, warnings: replayedContractWarnings(prior.home) };
+      // The receipt's warnings that are facts of the composition (a hook event this kernel ignores, from the
+      // home's module copies; no work briefing, from its recorded instructions): nothing runs again, and the
+      // captured composition is unchanged.
+      return { ...prior, background: readInstanceBackground(prior.home), replayed: true, launch: undefined, command: undefined, attach: spawnAttach(prior, prior.launched === true && !!prior.tmux?.socket), wake: prior.wake ?? { requested: null, saved: null, error: null }, warnings: [...replayedContractWarnings(prior.home), ...replayedBriefingWarnings(prior)] };
     }
   }
   // The launch's choices (feature launch-choices, lib/launch-choices.mjs): each is one this backend's

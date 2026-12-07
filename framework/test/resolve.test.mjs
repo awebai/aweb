@@ -1342,8 +1342,11 @@ test("requiresLayers: a workspace default whose layer is empty is left out with 
     "capabilities/nw-tasker/oats.json": tasker, "capabilities/nw-planner/oats.json": planner,
   });
   const ws = workspaceFile({ defaults: { capabilities: { "oats.core": { from: "package" }, "nw-threads": { from: K.agents }, "nw-tasker": { from: K.agents }, "nw-planner": { from: K.agents } }, knowledge: "none", messaging: "none", tasks: "none" } });
-  const d = discovery({ workspace: ws, agentsCaps: [threads, tasker, planner, M.chat].map((m) => capEntry(K.agents, C.agents, m)), souls: {
+  const mytasks = manifest("nw-mytasks", { layer: "tasks" });                // the soul's own tasks provider
+  repos[K.agents][C.agents]["capabilities/nw-mytasks/oats.json"] = mytasks;
+  const d = discovery({ workspace: ws, agentsCaps: [threads, tasker, planner, mytasks, M.chat].map((m) => capEntry(K.agents, C.agents, m)), souls: {
     plain: soulDef("plain"),
+    ownTasks: soulDef("own-tasks", { capabilities: { "nw-mytasks": { from: K.agents } } }),
     talkative: soulDef("talkative", { capabilities: { "nw-chat": { from: K.agents } } }),
     named: soulDef("named", { capabilities: { "nw-threads": { from: K.agents } } }),
     declines: soulDef("declines", { capabilities: { "nw-threads": "off", "nw-tasker": "off", "nw-planner": "off" } }),
@@ -1361,6 +1364,12 @@ test("requiresLayers: a workspace default whose layer is empty is left out with 
     ["threads-default-omitted", "nw-threads", "messaging", "plain has no messaging capability, so the workspace default nw-threads is left out"],
     ["threads-default-omitted", "nw-planner", "tasks", "plain has no tasks capability, so the workspace default nw-planner is left out"],
   ]);
+  // A default left out never meets the soul's own capability of its layer: own-tasks keeps its tasks provider
+  // (no E_SLOT_CONFLICT with nw-tasker, which is left out), and that tasks slot keeps nw-planner.
+  const ownTasks = await resolveSoul(d, findSoul(d, "own-tasks"), o());
+  assert.deepEqual(ownTasks.modules.map((m) => m.name), ["nw-mytasks", "nw-planner", "oats.core"]);
+  assert.deepEqual(ownTasks.slots, { knowledge: null, messaging: null, tasks: "nw-mytasks" });
+  assert.deepEqual(ownTasks.warnings.map((w) => [w.code, w.capability]), [["threads-default-omitted", "nw-tasker"], ["threads-default-omitted", "nw-threads"]]);
   // A filled slot satisfies it, whoever filled it (here the soul's own messaging).
   const talkative = await resolveSoul(d, findSoul(d, "talkative"), o());
   assert.deepEqual(talkative.modules.map((m) => m.name), ["nw-chat", "nw-planner", "nw-tasker", "nw-threads", "oats.core"]);

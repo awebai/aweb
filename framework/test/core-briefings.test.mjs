@@ -112,6 +112,14 @@ test("acceptance B: a soul with oats.core off composes no boundary or mode block
   assert.deepEqual(doctor.warnings.filter((w) => w.code === "no-work-briefing"), [{ code: "no-work-briefing", message: "dev composes no instance-boundary or work-mode briefing" }]);
   assert.deepEqual(doctor.instructionBlocks.map((b) => b.source), ["capability:acme.ops"]);
   assert.match(fx.cli(["doctor", "--soul", "dev"]).stdout, /warning {2}no-work-briefing {2}dev composes no instance-boundary or work-mode briefing/);
+  // A keyed spawn's replay (a retry that lost the first answer) still says it, from the home's record.
+  const keyed = ["spawn", "dev", "--purpose", "keyed", "--no-launch", "--json"];
+  const decision = ok(fx.cli([...keyed, "--preview"]), "keyed preview").decision.revision;
+  const apply = [...keyed, "--expect-decision", decision, "--idempotency-key", "k-briefing"];
+  assert.ok(ok(fx.cli(apply), "keyed spawn").warnings.includes(warning));
+  const replayed = ok(fx.cli(apply), "replay");
+  assert.equal(replayed.replayed, true);
+  assert.deepEqual(replayed.warnings.filter((w) => w.startsWith("no-work-briefing")), [warning]);
 });
 
 test("a soul with oats.core off and its own capability declaring workBriefing composes its own, with no warning", (t) => {
@@ -216,12 +224,16 @@ test("the workBriefing manifest field: every work mode required, unknown keys an
   assert.deepEqual(problems({ boundary: "../outside.md", modes: { ...modes, worktree: "/abs.md" } }), ["/workBriefing/boundary", "/workBriefing/modes/worktree"]);
 });
 
-test("a workBriefing file absent from the capability's copy refuses the spawn, as a missing inject does, and leaves no home", (t) => {
-  const broken = briefingCore();
-  delete broken["oats.core"].files[WORK_BRIEFING.modes.directory];
-  const fx = v2Deployment({ t, souls: { dev: { soul: withBriefingCore() } }, capabilities: broken });
-  const e = refused(fx.cli(["spawn", "dev", "--purpose", "x", "--no-launch", "--json"]), "spawn");
-  assert.equal(e.code, "E_MATERIALIZE_RESOLUTION");
-  assert.match(e.message, new RegExp(`module oats\\.core: workBriefing file ${WORK_BRIEFING.modes.directory.replace(".", "\\.")} is missing from the fetched capability`));
-  assert.deepEqual(readdirSync(join(fx.root, "dev", "instances")).filter((n) => !n.startsWith(".")), [], "no home is left");
-});
+// The copy must hold every file the briefing declares: the one this directory-mode spawn composes, and
+// one it does not (worktree's), which a spawn in that mode, or a home's later upgrade, would need.
+for (const [what, rel] of [["the file this spawn composes", WORK_BRIEFING.modes.directory], ["a mode's file this spawn does not compose", WORK_BRIEFING.modes.worktree]]) {
+  test(`a workBriefing file absent from the capability's copy (${what}) refuses the spawn, as a missing inject does, and leaves no home`, (t) => {
+    const broken = briefingCore();
+    delete broken["oats.core"].files[rel];
+    const fx = v2Deployment({ t, souls: { dev: { soul: withBriefingCore() } }, capabilities: broken });
+    const e = refused(fx.cli(["spawn", "dev", "--purpose", "x", "--no-launch", "--json"]), "spawn");
+    assert.equal(e.code, "E_MATERIALIZE_RESOLUTION");
+    assert.match(e.message, new RegExp(`module oats\\.core: workBriefing file ${rel.replace(".", "\\.")} is missing from the fetched capability`));
+    assert.deepEqual(readdirSync(join(fx.root, "dev", "instances")).filter((n) => !n.startsWith(".")), [], "no home is left");
+  });
+}

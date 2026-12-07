@@ -568,12 +568,21 @@ export async function stageMaterialize(resolution, home, options = {}) {
         const content = readFileSync(join(stagedModule, ...rel.split("/")), "utf8").trim();
         capabilityBlocks.push({ source: `capability:${module.name}`, file: join(finalModule, ...rel.split("/")), content });
       }
-      for (const b of briefing.filter((x) => x.capability === module.name)) {
-        const rel = modulePath(b.rel, module.name, "workBriefing");
+      const carried = briefing.filter((x) => x.capability === module.name);
+      const briefingFile = (declared) => {
+        const rel = modulePath(declared, module.name, "workBriefing");
         const abs = join(stagedModule, ...rel.split("/"));
         let st = null;
         try { st = lstatSync(abs); } catch {}
         if (!st || !st.isFile()) throw fail("E_MATERIALIZE_RESOLUTION", `module ${module.name}: workBriefing file ${rel} is missing from the fetched capability`, { module: module.name, path: rel });
+        return { rel, abs };
+      };
+      // The carrying module's copy holds every file its `workBriefing` declares (the boundary and each
+      // mode's), not only the two this home composes: a briefing is checked whole, whichever mode spawns it.
+      const declared = carried.length && plainObject(module.manifest?.workBriefing) ? module.manifest.workBriefing : null;
+      if (declared) for (const rel of [declared.boundary, ...Object.values(plainObject(declared.modes) ? declared.modes : {})]) briefingFile(rel);
+      for (const b of carried) {
+        const { rel, abs } = briefingFile(b.rel);
         briefingBlocks.push({ source: b.source, file: join(finalModule, ...rel.split("/")), content: readFileSync(abs, "utf8").trim(), capability: module.name });
       }
 

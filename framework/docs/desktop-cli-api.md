@@ -1899,7 +1899,10 @@ Two warnings come from a soul's resolution itself, wherever it resolves:
 | `threads-default-omitted` | `capability`, `layer` | `<soul> has no <layer> capability, so the workspace default <capability> is left out`: a workspace default declares `requiresLayers` and the soul's slot is empty, so it is not composed |
 
 `oats spawn --preview` and `oats spawn` answer each as one string in
-`warnings[]`, `<code>: <message>`. `oats doctor --soul --json` answers each as
+`warnings[]`, `<code>: <message>`. A same-key replay of a spawn answers
+`no-work-briefing` again, from the instructions the home recorded; it cannot
+answer `threads-default-omitted`, because a default left out leaves nothing in
+the home to read it from. `oats doctor --soul --json` answers each as
 an object, `{code, message}` with the further keys, in its `warnings[]` beside
 the capability warnings above, and its text output prints them as it prints
 those. `oats inspect` does not report them.
