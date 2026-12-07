@@ -33,7 +33,7 @@ this skill is how that agent writes.
 | The message | Where it goes |
 | --- | --- |
 | An answer to your person's message | A reply in that thread |
-| News on a matter that has a thread | A reply in that thread, even if it is resolved: your reply opens it again |
+| News on a matter that has a thread | A reply in that thread |
 | A new matter, not related to an open thread | A new thread, titled by the matter |
 | A question about a matter that has a thread | A decision in that thread |
 
@@ -90,6 +90,8 @@ or the work is delivered. Say in your last message what was done, then
 resolve it.
 
 <!-- PENDING(serving-side): the agent's verb to resolve a thread. -->
+
+<!-- PENDING(product): whether and how a resolved thread opens again, decided by both sides. -->
 
 Don't resolve a thread with an open question. If the matter is dropped, say
 so in the thread, then resolve it.

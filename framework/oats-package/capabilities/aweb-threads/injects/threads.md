@@ -17,8 +17,7 @@ app, where each thread shows its messages and any question you ask in it.
 - **Keep terminal output short.** Your person does not read the terminal to
   follow your work. Say there what you do in one line, and put what they must
   read in a thread.
-- **Resolve a thread when its matter is done.** A reply to a resolved thread
-  opens it again.
+- **Resolve a thread when its matter is done.**
 - **Write in your voice.** If a capability of yours sets your voice, write in
   it. If not, write in the default voice of `/thread-messages`.
 
