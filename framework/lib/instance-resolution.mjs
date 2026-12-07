@@ -586,7 +586,7 @@ export async function soulSpawnability(local, discovery, lock, soulEntry, { remo
   // resolving the soul no longer raises (a home's start resolves it as well).
   try {
     resolution = await resolveSoul(discovery, soulEntry, { local, lock, spawn: {}, remoteOptions, remote });
-    assertComposable(resolution.modules, { soul: soulEntry.name });
+    assertComposable(resolution.modules, { soul: soulEntry.name, resolution });
   } catch (e) { if (typeof e?.code === "string" && e.code.startsWith("E_")) return { spawnable: false, problem: { code: e.code, message: e.message }, capabilities: null }; throw e; }
   return { spawnable: true, problem: null, capabilities: composedCapabilities(resolution) };
 }
@@ -615,7 +615,7 @@ export async function prepareInstance(contextDir, soulName, { spawn = {}, remote
   // E_CAPABILITY_LAYER_MISSING, E_WORK_BRIEFING_CONFLICT, E_CORE_BRIEFING_MISSING), so preview, inspect --soul,
   // doctor --soul and readiness --soul say what the spawn would. A home's start reads its soul through
   // resolveSoul alone (homeSandboxSource), and is never refused by them.
-  assertComposable(resolution.modules, { soul: soulEntry.name });
+  assertComposable(resolution.modules, { soul: soulEntry.name, resolution });
   // The launch layers a new selection reads (feature launch-preference): souls.launch, the soul's own launch,
   // and, from this read of the workspace, the keys of souls.launch that name no soul it offers.
   const launch = launchLayers({ definition: soulEntry.definition, entry: soulEntry, key: soulKeyOf(soulEntry), local, offered: soulsOffered(discovery) });

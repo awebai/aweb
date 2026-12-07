@@ -952,7 +952,7 @@ export function composeInstanceAgentsMd(soulDir, contextDir, soulName, workMode,
   // default); a soul that turns that off composes none.
   const modules = prepared.resolution?.modules || [];
   const soul = soulName ?? basename(dirname(soulDir));
-  const workBriefing = workBriefingFiles(assertComposable(modules, { soul, kernel: KERNEL_VERSION }), workMode);
+  const workBriefing = workBriefingFiles(assertComposable(modules, { soul, kernel: KERNEL_VERSION, resolution: prepared.resolution ?? null }), workMode);
   const blocks = wanted.map(([source, file]) => ({ source, file, content: readFileSync(file, "utf8").trim() }));
   const body = readFileSync(agentsMd, "utf8");
   return { text: renderInstructionText(body, blocks), body, blocks, resolved, oatsCoreDeclared, workBriefing };

@@ -67,7 +67,7 @@ export async function operatorCoverage({ discovery, local = null, lock = null, t
       let res;
       // The composition check too (assertComposable): a soul a spawn would refuse covers nothing, whether
       // its resolution or its composition refuses it.
-      try { res = await resolveSoul(discovery, entry, { local, lock, spawn: {}, remoteOptions, remote }); assertComposable(res.modules, { soul: entry.name }); }
+      try { res = await resolveSoul(discovery, entry, { local, lock, spawn: {}, remoteOptions, remote }); assertComposable(res.modules, { soul: entry.name, resolution: res }); }
       catch (e) {
         if (unreadable(e)) { missed.push(clip(`${soul}: ${e.message}`)); continue; }
         if (typeof e?.code === "string" && e.code.startsWith("E_")) { refuse(e.code); continue; }
