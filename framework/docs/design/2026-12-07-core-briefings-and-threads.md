@@ -330,6 +330,15 @@ owner and an authorized route are known.
   The wire allows up to 60,000 UTF-8 bytes of plain text; the sender cuts it, on a grapheme
   boundary, within 20,000 UTF-16 units before signing, so a valid plain part of 20,001 units
   takes the reader's fallback.
+  **The v1 grammar** (Egress, with Protocol's fit): `body = PLAIN LF LF MARKER LF HEADER LF
+  HTML`. `MARKER` is one fixed line beginning `--- aweb long-form v1:`; `HEADER` is one line
+  of canonical JSON with exactly `html_bytes` (the HTML's actual UTF-8 length, at most
+  524,288), `title` (null, or 1 to 256 UTF-8 bytes on one line, with no control or
+  bidirectional override characters), `type` (`"aweb.long-form"`) and `v` (1). `PLAIN` is
+  non-empty, at most 60,000 UTF-8 bytes, and never holds the marker family's text (`--- aweb
+  long-form v`); the first occurrence of that text decides recognition, and the HTML after
+  the header is opaque to the end. An agent never writes the framing itself: a sending verb
+  does (pending, with the other thread verbs); the skill teaches what the agent gives it.
   **Three reader outcomes:** a message that can't be verified or decrypted is unreadable; a
   verified body whose framing is malformed or unknown is ordinary text, with no "Open"; a
   recognized profile over the reader's rendering limit shows a labelled, bounded plain-text
