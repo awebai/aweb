@@ -1,6 +1,6 @@
 # The core capability's id becomes `aweb.core`
 
-**Status:** proposal r5, 2026-12-07 (r5: the shape-II probe's findings: one core per soul across sources, the `off` warning, the release constant, the post-window upgrade; r4: section 1b's nine cases, alias selection by the declaration's selected source, the upgrade path; r3: no supported journey pairs the old clients with a new-line host; r2 takes aweb's side's frame: both options compared, one effective core shown before a shape is chosen, the alias's cost; the migration pairings out of scope). A contract change: nothing here is built until both
+**Status:** proposal r5, 2026-12-07 (r5: the shape-II probe's findings and aweb's review of it: the core is one entry across both ids, the higher level wins and `off` under either id removes either, the `off` warning, the release constant, the post-window upgrade; r4: section 1b's nine cases, alias selection by the declaration's selected source, the upgrade path; r3: no supported journey pairs the old clients with a new-line host; r2 takes aweb's side's frame: both options compared, one effective core shown before a shape is chosen, the alias's cost; the migration pairings out of scope). A contract change: nothing here is built until both
 sides agree on this text. It builds on sections 1 and 2 of
 `2026-12-07-core-briefings-and-threads.md` (built in #414) and takes up the rename that
 record's section 5 deferred. Items marked **FOR PEPE AND JUAN** are not decided.
@@ -27,7 +27,7 @@ source of the core's files; they differ in how many manifests the package ships.
 | | **I. One manifest, `aweb.core`; the kernel aliases `oats.core`** | **II. Two manifests over one source; one effective core on every kernel** (recommended) |
 |---|---|---|
 | What the package ships | `capabilities/aweb-core` only | `capabilities/aweb-core`, and for the window `capabilities/oats-core` with the same files under the old id; `npm run validate` refuses any difference but the id, the description and the floor |
-| `aweb.core`'s `compatibility.oats` | the first kernel with the alias | the first kernel with the alias (an older kernel refuses `aweb.core` with `E_CAPABILITY_INCOMPATIBLE`, naming the range) |
+| `aweb.core`'s `compatibility.oats` | the first kernel with the alias | the first kernel with the alias, as `>=0.71.0-0` so its release candidates accept it (an older kernel refuses `aweb.core` with `E_CAPABILITY_INCOMPATIBLE`, naming the range) |
 | The `oats.core` copy's floor | (none) | `>=0.49.0`, as today |
 | Old kernel + new package, existing `oats.core` pin (option A) | **Broken:** the package no longer provides `oats.core` (`E_PACKAGE_MISSING`); the kernel must move first | Works: the copy resolves, exactly as before |
 | Old kernel, a workspace that names `aweb.core` | Refused (the floor) | Refused (the floor): an old kernel never resolves `aweb.core`, so it never resolves both |
@@ -134,10 +134,13 @@ probe; aweb's side added 6 to 9; the probe's findings added 10.
 9. **An old home's status.** While its `oats.core` module matches the lock, status shows it
    current, with no missing-capability or package-drift report caused by the rename.
 
-10. **One core across sources.** A workspace default `aweb.core` from the package and a
-   soul's `oats.core` from a member's own copy, and from a catalog override to an older
-   package: `E_CAPABILITY_ALIAS_CONFLICT`, no home. Each of those sources alone resolves
-   `oats.core`, with no alias and no warning.
+10. **One core across sources.** Both directions: a workspace default of one id from one
+   source and a soul's other id from a different source (a member's own copy, or a catalog
+   override to an older package): the soul's declaration wins, one core, from its own source
+   under its own id. Both opt-outs: `oats.core: off` over a default `aweb.core`, and
+   `aweb.core: off` over an unmapped default `oats.core`: no core. Each source alone resolves
+   as it supplies, with no alias and no warning when it provides only `oats.core`. And an
+   existing sandboxed home of such a soul restarts with its allowances.
 
 The declaration and upgrade refusals after the window (`E_CAPABILITY_RENAMED`) are tests of
 the release that enforces removal; that release is for Juan and Pepe to choose.
@@ -149,16 +152,18 @@ the release that enforces removal; that release is for Juan and Pepe to choose.
 - **Both named at one level** (a soul file with both keys, or a workspace with both
   defaults): refused, `E_CAPABILITY_ALIAS_CONFLICT: <file> names both oats.core and
   aweb.core; keep aweb.core.` A silent winner would hide which settings apply.
-- **At different levels**, ordinary precedence after the mapping: a soul's `oats.core: off`
-  turns off a workspace default `aweb.core`. An `oats.core: off` is a reference to the old id
-  too, so it gets the `capability-renamed` warning.
-- **One core per soul, whatever the sources.** The alias maps a declaration only when its
-  selected source provides `aweb.core`, so two declarations with different sources (a
-  workspace default `aweb.core` from the package, a soul's `oats.core` from a member's own
-  copy or a catalog override to an older package) could both resolve. That is refused
-  before any home is created: `E_CAPABILITY_ALIAS_CONFLICT`, naming both declarations, their
-  levels and the source each resolved from, and "keep aweb.core". Like #414's refusals, it
-  is a check of composing a soul, never of starting an existing home.
+- **At different levels, the core is one entry across both ids.** A declaration of either id
+  at a level replaces the core of either id from the levels below, as ordinary precedence
+  would if the names were equal; the winning declaration keeps its chosen source and the id
+  that source supplies. So a workspace default `aweb.core` from the package and a soul's
+  `oats.core` from a member that provides only `oats.core` give one core, the soul's
+  `oats.core`, and the reverse gives the soul's `aweb.core`. `off` under either id removes
+  the inherited core under either id. An `oats.core` reference, `off` included, gets the
+  `capability-renamed` warning when its source provides `aweb.core`.
+- **Where these live.** Nothing this adds may be thrown from soul resolution in a way that
+  stops an existing home's start (the rule of #414's successor): a refusal lives where a
+  soul is composed or validated, and every caller of the function that holds it is checked
+  before it is placed.
 - **The workspace default is `aweb.core`.** Onboarding and the docs write it
   (`docs/workspaces.md`, `oats-package/README.md`, the onboarding skill), and the standalone
   default (`STANDALONE_DEFAULT_CAPABILITY`) is `aweb.core`. Nothing writes both.
@@ -183,6 +188,9 @@ clients' readers ship in the same release as the package that first exports `awe
 | `lib/turn-activity.mjs`, `packages/pi/extension` (`failed-turn`, `ui-prompt`) | comments only | the wording |
 | Docs and skills (`docs/`, `oats-package/`) | teach the id | name `aweb.core`; one release-notes entry |
 | aweb's own souls (`souls/*/soul.yaml`) | comments only | the wording, by aweb's side |
+
+**The hook messages keep the old id during the window.** The files are byte-identical, so a
+hook's warnings in an `aweb.core` home still begin `oats.core:` until the copy goes.
 
 **The waiting producer stays `oats.core`.** The core's Claude hooks write
 `oats instance waiting set|clear --producer oats.core`. That is an event field, not a
