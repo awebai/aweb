@@ -973,6 +973,88 @@ test("an accept still pending when no run fits halts with admit intended and not
   assert.equal(w.calls.at(-1), accepts(w).at(-1), "nothing runs after it");
 });
 
+// aweb-aefk: an accept admits the seat at the service, and the spawn's rollback cannot undo that.
+// So the first accept is dispatched only while the accept and every step after it (the check before
+// activation, the certificate, connect and wake, and the final receipt) still fit in the hook, on the
+// kernel's clock; otherwise nothing is accepted. A start never admits a seat it cannot finish.
+
+// The invitation arrives `at` ms into the start, at the start's first look after it.
+const arrivingAt = (w, at) => clocked((c) => { if (c.at - 1_000 >= at && !existsSync(w.settings.hosted_invitation_file)) invite(w); });
+// What a start left: completed, or nothing accepted and admit unstarted. Never an accepted seat that
+// the start then stopped short of finishing.
+const neverAdmittedPartial = (w, answer, what) => {
+  if (answer.ok) return completed(answer, what);
+  assert.equal(accepts(w).length, 0, `${what}: ${answer.code} after ${accepts(w).length} accept(s)`);
+  assert.equal(w.frames.at(-1).steps.admit.state, "unstarted", what);
+};
+
+test("an invitation 50 s into the start is accepted only if the start can then finish: never an admitted, partial seat", (t) => {
+  const w = world(t, { hosted: true });
+  const c = arrivingAt(w, 50_000);
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep, hookStartedAt: 1_000 });
+  neverAdmittedPartial(w, answer, "invitation at 50 s");
+});
+
+test("whenever the invitation arrives, the start completes or accepts nothing", (t) => {
+  for (let at = 0; at < HOOK_BUDGET_MS; at += INVITATION_POLL_MS) {
+    const w = world(t, { hosted: true });
+    const c = arrivingAt(w, at);
+    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep, hookStartedAt: 1_000 });
+    neverAdmittedPartial(w, answer, `invitation at ${at / 1000} s`);
+    if (!answer.ok) assert.equal(answer.code, "seat_admission_invitation_required", `invitation at ${at / 1000} s`);
+  }
+});
+
+test("an acknowledgement of admit's intent that leaves one accept's time but not the steps after it dispatches nothing", (t) => {
+  const w = world(t, { hosted: true });
+  invite(w);
+  const c = clocked();
+  // The kernel acknowledges admit's intended frame with exactly an accept's own limit, and the time
+  // after it, left: the accept alone would fit, the certificate, connect and wake after it would not.
+  const publish = (receipt) => {
+    w.publish(receipt);
+    if (receipt.steps.admit.state === "intended") c.at = 1_000 + HOOK_BUDGET_MS - (ACCEPT_TIMEOUT_MS + AFTER_RUN_MS);
+  };
+  const answer = startSeat({ env: w.env, run: w.run, publish, now: c.now, sleep: c.sleep, hookStartedAt: 1_000 });
+  assert.equal(answer.code, "seat_start_out_of_time");
+  assert.match(answer.message, /nothing of it was dispatched/);
+  assert.equal(accepts(w).length, 0);
+  assert.equal(w.frames.at(-1).steps.admit.state, "intended");
+});
+
+test("a pending wait that spends the time the steps after admission need runs the accept no more: it reports pending", (t) => {
+  const w = world(t, { hosted: true });
+  invite(w);
+  const c = clocked();
+  // The first accept answers pending, naming a wait that leaves exactly one more accept's time.
+  let runs = 0;
+  w.answers.accept = (f, bytes) => {
+    runs += 1;
+    if (runs > 1) return w.printed({ ...w.answers.admit(f, bytes).json, operation: "accept" });
+    const left = HOOK_BUDGET_MS - (c.at - 1_000);
+    return pendingOf(w, f, bytes, { retry_after_seconds: (left - ACCEPT_TIMEOUT_MS - AFTER_RUN_MS) / 1000 });
+  };
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep, hookStartedAt: 1_000 });
+  assert.equal(answer.code, "seat_admission_pending");
+  assert.match(answer.message, /admit stays intended/);
+  assert.equal(accepts(w).length, 1, "no second run of the accept");
+  assert.equal(w.frames.at(-1).steps.admit.state, "intended");
+  assert.equal(w.calls.at(-1), accepts(w).at(-1), "nothing runs after it");
+});
+
+test("the budget is the kernel's: a hook whose timer started earlier than the start has that much less", (t) => {
+  const w = world(t, { hosted: true });
+  invite(w);
+  const c = clocked();
+  // The kernel started the hook's timer 90 s before the start read its clock: 30 s are left, less than
+  // create's limit and the time after it.
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep, hookStartedAt: 1_000 - 90_000 });
+  assert.equal(answer.code, "seat_start_out_of_time");
+  assert.match(answer.message, /before create/);
+  assert.ok(!w.calls.some((argv) => argv.includes("--local") && argv.includes("create")), "create was not run");
+  assert.equal(accepts(w).length, 0);
+});
+
 test("a pending accept is read before its admission: a pending answer has none", (t) => {
   const w = world(t, { hosted: true });
   invite(w);
