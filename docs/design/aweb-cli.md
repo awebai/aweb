@@ -1121,7 +1121,9 @@ It is outside the private bundle and outside `framework.bundle_sha256`.
   process to the framework: on Unix, aweb is replaced by the proved Node
   running the proved launcher, which imports the kernel in that process,
   with the arguments after the verb, aweb's environment, working directory
-  and terminal streams. Every signal then reaches the framework once,
+  and terminal streams. aweb's `--json` before the verb is handed on as the
+  framework's `--json`, after the soul, or right after the verb when the
+  first argument is a flag. Every signal then reaches the framework once,
   whoever sends it: an interrupt or quit from the terminal, or a termination
   sent to the command's pid or to its process group. The caller observes the
   framework's own ending: its exit status, or its end by a signal, which a
