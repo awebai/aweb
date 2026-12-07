@@ -327,9 +327,9 @@ func friendlyTeamReadError(err error, teamID string, signed bool) error {
 	}
 	teamID = strings.TrimSpace(teamID)
 	if signed {
-		return fmt.Errorf("team %s is private, and no signing key in this home is authorized to read it: none is the team controller key and none holds an unrevoked membership certificate in the team", teamID)
+		return &plainRefusal{text: fmt.Sprintf("team %s is private, and no signing key in this home is authorized to read it: none is the team controller key and none holds an unrevoked membership certificate in the team", teamID), err: err}
 	}
-	return fmt.Errorf("team %s is private, and this home has no signing credentials for it, so the registry refused the unsigned read", teamID)
+	return &plainRefusal{text: fmt.Sprintf("team %s is private, and this home has no signing credentials for it, so the registry refused the unsigned read", teamID), err: err}
 }
 
 func printOutput(cmd *cobra.Command, v any, format func(any) string) error {

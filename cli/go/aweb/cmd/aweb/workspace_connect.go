@@ -450,11 +450,21 @@ func readTeamServerWith(ctx context.Context, resolver awid.TXTResolver, pin, dom
 		return nil, fmt.Errorf("read team server for %s: %w", teamID, err)
 	}
 	current, err := readTeam(ctx, client, pin)
+	public := privateTeamMetadataRefusal(err)
+	var teamKey string
+	if public {
+		teamKey, err = readPublicTeamRoutingKey(ctx, client, resolver, pin, domain, team, teamID)
+	} else if err == nil {
+		teamKey = strings.TrimSpace(current.TeamDIDKey)
+	}
 	if err != nil {
 		return nil, err
 	}
-	verified, err := awid.VerifyTeamServerRecord(stored.Record, stored.Signature, teamID, strings.TrimSpace(current.TeamDIDKey), time.Now())
+	verified, err := awid.VerifyTeamServerRecord(stored.Record, stored.Signature, teamID, teamKey, time.Now())
 	if err != nil {
+		if public {
+			return nil, teamRoutingMismatch(teamID, err)
+		}
 		return nil, fmt.Errorf("team server record for %s does not verify: %w", teamID, err)
 	}
 	return verified, nil
