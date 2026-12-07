@@ -439,6 +439,14 @@ class PairGuestScript(CloudFixture, unittest.TestCase):
         self.assertEqual(env["AWEB_GATE_PAIR_SOURCE_GIT"], str(self.source_git))
         self.assertEqual(env["AWEB_GATE_PAIR_SOURCE_COMMIT"], self.commit)
 
+    def test_a_moved_source_ref_stops_the_gate_even_with_head_at_the_commit(self):
+        other = git(self.repo, "rev-parse", "HEAD~1")
+        (self.source_git / "HEAD").write_text(self.commit + "\n")
+        git(self.source_git, "update-ref", "refs/heads/pair-source", other)
+        _, result = self.run_script()
+        self.assertEqual(result.returncode, 70, result.stderr)
+        self.assertFalse(self.gate_ran())
+
     def test_a_source_repository_at_another_commit_stops_before_the_gate(self):
         other = git(self.repo, "rev-parse", "HEAD~1")
         git(self.source_git, "update-ref", "refs/heads/pair-source", other)
