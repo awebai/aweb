@@ -313,7 +313,10 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 			if err != nil {
 				return err
 			}
-			if earlier == nil || !earlier.sameRequest(attempt) {
+			// The answer is kept only with the original this run kept: a
+			// released or replaced original, even an identical request, is
+			// another run's, and its bytes stay as they are.
+			if earlier == nil || earlier.Original != attempt.Original || !earlier.sameRequest(attempt) {
 				return teamCreateContradicted(teamID, fmt.Errorf("the kept request changed while it was sent"))
 			}
 			if earlier.InstructionID != "" && earlier.InstructionID != instruction {

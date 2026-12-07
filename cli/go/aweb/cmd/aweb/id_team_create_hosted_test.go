@@ -686,6 +686,66 @@ func TestHostedTeamCreateANoEffectRefusalReleasesOnlyItsOwnOriginal(t *testing.T
 	}
 }
 
+// An answer is kept only with the original its own run kept. While an earlier
+// run's pending answer is delayed, another run may confirm the team and
+// release that original, and a later run keep the identical request again,
+// unanswered: the delayed answer contradicts and leaves the later original
+// as it is.
+func TestHostedTeamCreateALateAnswerIsKeptOnlyWithItsOwnOriginal(t *testing.T) {
+	teamID := func(domain string) string { return awid.BuildTeamID(domain, "builders") }
+	cases := map[string]struct {
+		status int
+		answer func(domain, base string) map[string]any
+	}{
+		"pending": {http.StatusAccepted, func(domain, _ string) map[string]any {
+			return map[string]any{"status": "unsettled", "instruction_id": "instruction-1", "team_id": teamID(domain)}
+		}},
+		"registered": {http.StatusOK, func(domain, base string) map[string]any {
+			return map[string]any{"status": "registered", "instruction_id": "instruction-1", "team_id": teamID(domain), "team_did_key": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK", "server_url": base}
+		}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+			defer cancel()
+			w, service := hostedWorld(t, ctx)
+			kept := hostedTeamCreateRecord(w.recordDir(t), w.op.domain, "builders")
+			var later []byte
+			service.answer(tc.status, tc.answer(w.op.domain, service.base))
+			service.mu.Lock()
+			service.meanwhile = func() {
+				earlier, err := readHostedTeamCreate(kept)
+				if err != nil || earlier == nil {
+					t.Errorf("no kept original while the request was answered: %+v, %v", earlier, err)
+					return
+				}
+				successor := *earlier
+				successor.Original, successor.Sends, successor.InstructionID = "a later run's original", 1, ""
+				if err := kept.Remove(); err != nil {
+					t.Error(err)
+				}
+				if err := writeHostedTeamCreate(kept, successor); err != nil {
+					t.Error(err)
+				}
+				path, _ := kept.Path()
+				later = mustRead(t, path)
+			}
+			service.mu.Unlock()
+			prompts := 0
+			if _, err := w.hostedCreate(ctx, w.builders(service), &prompts); confirmationClass(err) != "team_create_contradicted" {
+				t.Fatalf("a late answer for a replaced original: %v", err)
+			}
+			path, err := kept.Path()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, later) {
+				t.Fatalf("the late answer was written into the later run's original: %s (%v)", got, err)
+			}
+		})
+	}
+}
+
 // actingResolver answers as the stack does, and runs act once, at its first
 // lookup after the service has received the request numbered after: inside the
 // registry confirmation, before the confirmed create is released.
