@@ -15,6 +15,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/spf13/cobra"
 )
 
 // The hosted lane of `aweb id team create` (O8, aweb-adyx.33): a person who
@@ -354,6 +355,41 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 		}
 	}
 	return hostedTeamCreateOutput{}, refuse(code, "team %s: %s", teamID, known.says)
+}
+
+// runHostedTeamCreate is the command line's hosted lane: a nonempty
+// --service, as the person --human and --human-domain select, never a home,
+// in the acting team's namespace and at its registry.
+func runHostedTeamCreate(cmd *cobra.Command, req hostedTeamCreateRequest, human, humanDomain string) error {
+	if strings.TrimSpace(req.Service) == "" {
+		return usage("--service must name the acting team's service")
+	}
+	for _, name := range []string{"namespace", "registry"} {
+		if cmd.Flags().Changed(name) {
+			return usage("--%s is the local create's; the hosted create uses the acting team's namespace and registry", name)
+		}
+	}
+	if !personRequested(cmd) {
+		return usage("--service creates the team as a person: give --human and --human-domain")
+	}
+	p, err := selectPerson(cmd, human, humanDomain)
+	if err != nil {
+		return err
+	}
+	req.Team = selectedTeam(cmd)
+	out, err := executeHostedTeamCreate(cmd.Context(), p, req, teamServiceResolver)
+	if err != nil {
+		return err
+	}
+	return printOutput(cmd, out, formatHostedTeamCreate)
+}
+
+func formatHostedTeamCreate(v any) string {
+	out := v.(hostedTeamCreateOutput)
+	if out.Status == "registered" {
+		return fmt.Sprintf("Created team %s (instruction %s)\nTeam key: %s\nService: %s\nConfirmed at registry: %s\n", out.TeamID, out.InstructionID, out.TeamDIDKey, out.ServerURL, out.RegistryURL)
+	}
+	return fmt.Sprintf("The service is creating team %s (instruction %s); it is not registered yet.\nRun the same command again to learn its result.\n", out.TeamID, out.InstructionID)
 }
 
 // personTeamRead reads the person's team at its pin as the team's member,

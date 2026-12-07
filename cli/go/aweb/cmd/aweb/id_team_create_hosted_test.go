@@ -424,3 +424,54 @@ func TestHostedTeamCreateServiceRefusals(t *testing.T) {
 		})
 	}
 }
+
+// hostedRun runs the command line as the world's person, its DNS reads
+// answered by the stack.
+func (w personTeamWorld) hostedRun(t *testing.T, args ...string) commandRun {
+	t.Helper()
+	previous := teamServiceResolver
+	teamServiceResolver = w.op.stack.TXTResolver()
+	defer func() { teamServiceResolver = previous }()
+	var stdout, stderr bytes.Buffer
+	exit := runCLI(append(args, "--json"), &stdout, &stderr)
+	return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}
+}
+
+// `aweb id team create` takes the hosted lane only with a nonempty --service,
+// and then only as a person: the local create's namespace and registry, a
+// standing home, and the hosted lane's operands without --service are each
+// refused before anything is sent.
+func TestHostedTeamCreateOnTheCommandLine(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, service := hostedWorld(t, ctx)
+	prompts := 0
+	w.asPerson(t, &prompts)
+	person := []string{"--human", w.person.Person.StableID, "--human-domain", w.person.Domain}
+	create := append([]string{"id", "team", "create", "--name", "builders", "--display-name", "Builders", "--visibility", "private", "--team", w.op.teamID}, person...)
+
+	for name, args := range map[string][]string{
+		"an empty --service":                    append(append([]string{}, create...), "--service", ""),
+		"--namespace beside --service":          append(append([]string{}, create...), "--service", service.base, "--namespace", w.op.domain),
+		"--registry beside --service":           append(append([]string{}, create...), "--service", service.base, "--registry", w.op.pin(t)),
+		"--service without a person":            {"id", "team", "create", "--name", "builders", "--display-name", "Builders", "--visibility", "private", "--team", w.op.teamID, "--service", service.base},
+		"a standing home beside the person":     append(append([]string{}, create...), "--service", service.base, "--identity-home", w.agent),
+		"the hosted operands without --service": append([]string{}, create...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if run := w.hostedRun(t, args...); run.exit == 0 || service.sent() != 0 || strings.Contains(string(run.stderr), "unknown flag") {
+				t.Fatalf("exit %d, sent %d: %s %s", run.exit, service.sent(), run.stdout, run.stderr)
+			}
+		})
+	}
+
+	service.answer(http.StatusAccepted, map[string]any{"status": "unsettled", "instruction_id": "instruction-1", "team_id": awid.BuildTeamID(w.op.domain, "builders")})
+	run := w.hostedRun(t, append(create, "--service", service.base)...)
+	if run.exit != 0 {
+		t.Fatalf("exit %d: %s %s", run.exit, run.stdout, run.stderr)
+	}
+	answer := run.answer(t, "status", "team_id", "instruction_id", "registry_url")
+	if answer["status"] != "pending" || answer["instruction_id"] != "instruction-1" || prompts != 1 {
+		t.Fatalf("answered %v (prompts %d)", answer, prompts)
+	}
+}
