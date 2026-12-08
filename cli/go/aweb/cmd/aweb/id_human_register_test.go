@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"os"
@@ -171,5 +172,83 @@ func TestHumanRegisterFinishesAfterAStopPastTheRegistry(t *testing.T) {
 	}
 	if _, err := loadHumanParent(w.Domain, alice.Prepared.ID); err != nil {
 		t.Fatalf("Alice is not a registered person with an installed chain: %v", err)
+	}
+}
+
+// revokeOwnID revokes the person's current ID certificate with the person's
+// own key, as a subject may, at the world's registry.
+func revokeOwnID(t *testing.T, ctx context.Context, w *holderWorld, id string, keychain *memoryKeychain) {
+	t.Helper()
+	dir, err := awconfig.HumanRecordDir(w.Domain, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := awconfig.LoadInstalledIDChain(dir)
+	if err != nil || installed == nil {
+		t.Fatalf("the person's chain: %v", err)
+	}
+	head := leafIDOfChain(t, installed.Bundle)
+	blob, err := keychain.LoadHumanKey(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := awid.ImportHumanKeyBackup(blob, []byte(personPassphrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := registrysel.Client(w.Stack.TXTResolver(), w.Stack.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.RevokeIDCertificateAt(ctx, w.Stack.RegistryURL, w.Domain, id, awid.KeySigner(key), &head, nil); err != nil {
+		t.Fatalf("revoke the person: %v", err)
+	}
+}
+
+// Running register again for the installed certificate answers registered
+// only after a current read at the person's pinned registry finds the exact
+// ID, key and certificate current: not from the local record alone.
+func TestHumanRegisterAgainReportsRegisteredOnlyWhileTheIDIsCurrent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	w := newHolderWorld(t, ctx)
+	alice := prepareHeldPerson(t, ctx, w)
+	issued := w.Holder.issuePerson(t, alice.Prepared.ID, alice.Prepared.DIDKey)
+	first, err := alice.register(ctx, issued)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	recordBytes := func() []byte {
+		dir, err := awconfig.HumanRecordDir(w.Domain, alice.Prepared.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "identity.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	kept := recordBytes()
+	again := func(registry string, resolver awid.TXTResolver) (idHumanInitOutput, error) {
+		return executeIDHumanRegister(ctx, issued, idHumanRegisterInput{Person: alice.selection(), Registry: registry, Resolver: resolver})
+	}
+
+	out, err := again(w.Stack.RegistryURL, w.Stack.TXTResolver())
+	if err != nil || out.Status != "registered" || out.RegisteredAt != first.RegisteredAt {
+		t.Fatalf("an unchanged completed retry: %+v, %v", out, err)
+	}
+	if _, err := again(w.Stack.RegistryURL, failingTXTResolver{}); err == nil {
+		t.Fatal("answered registered without current evidence")
+	}
+	if _, err := again("https://registry.other.example", w.Stack.TXTResolver()); err == nil || !strings.Contains(err.Error(), "is not") {
+		t.Fatalf("answered for another registry than the pin: %v", err)
+	}
+	revokeOwnID(t, ctx, w, alice.Prepared.ID, alice.Keychain)
+	if out, err := again(w.Stack.RegistryURL, w.Stack.TXTResolver()); err == nil {
+		t.Fatalf("answered %+v for a revoked ID", out)
+	}
+	if !bytes.Equal(recordBytes(), kept) {
+		t.Fatal("a refused retry changed the person's record")
 	}
 }

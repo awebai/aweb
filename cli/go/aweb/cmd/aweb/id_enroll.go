@@ -29,6 +29,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -252,8 +253,31 @@ func registerIssued(ctx context.Context, in idEnrollInput, p *personSelection, i
 		out.Status, out.WaitingFor, out.Registration = "pending", "registration", imported.Registration
 		return out, nil
 	}
+	// Import reports the registration it recorded. Bob's pinned registry
+	// must still find his exact ID, key and issued certificate current.
+	if err := checkEnrolledCurrent(ctx, in.Resolver, inv.Domain, out, response); err != nil {
+		return idEnrollOutput{}, err
+	}
 	out.Status, out.Registration, out.RegisteredAt = "registered", imported.Registration, imported.RegisteredAt
 	return out, nil
+}
+
+// checkEnrolledCurrent reads, outside the person's lock, the registered
+// person this enrolment made: the same key, the exact issued chain
+// installed, and that chain current at the person's pinned registry.
+func checkEnrolledCurrent(ctx context.Context, resolver awid.TXTResolver, domain string, out idEnrollOutput, response []byte) error {
+	parent, err := loadHumanParent(domain, out.ID)
+	if err != nil {
+		return err
+	}
+	issued, err := awid.DecodeIDCertificateResponse(response)
+	if err != nil {
+		return err
+	}
+	if parent.record.DIDKey != out.DIDKey || !reflect.DeepEqual(parent.chain, issued.Chain().Bundle()) {
+		return &awid.IDCertificateError{Code: "request_binding_mismatch"}
+	}
+	return checkPersonCurrent(ctx, resolver, domain, parent.record.RegistryURL, parent)
 }
 
 // obtainStatement asks the invitation's verifier for a statement about the

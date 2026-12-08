@@ -96,6 +96,15 @@ func executeIDHumanRegister(ctx context.Context, raw []byte, in idHumanRegisterI
 		if !bytes.Equal(installed, incoming) {
 			return idHumanInitOutput{}, usage("your human ID already has another certificate; register does not replace it")
 		}
+		// The local record says registered; the person's pinned registry
+		// must still find this exact ID, key and certificate current.
+		registryURL, err := personImportRegistry(ctx, r, in.Registry)
+		if err != nil {
+			return idHumanInitOutput{}, err
+		}
+		if err := checkPersonCurrent(ctx, r.resolver, r.domain, registryURL, &humanParent{record: record, dir: r.dir, chain: r.prepared.chain}); err != nil {
+			return idHumanInitOutput{}, err
+		}
 		return registeredHuman(record), nil
 	}
 	registryURL, err := personImportRegistry(ctx, r, in.Registry)

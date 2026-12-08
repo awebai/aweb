@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
 )
 
 const testVerifierOrigin = "https://verifier.example.test/api"
@@ -130,6 +131,12 @@ func (w *issuanceWorld) invite(t *testing.T, ctx context.Context, policy string)
 
 func (w *issuanceWorld) enroll(t *testing.T, ctx context.Context, invitation, human string) (idEnrollOutput, error) {
 	t.Helper()
+	return w.enrollAt(t, ctx, invitation, human, w.Stack.RegistryURL, w.Stack.TXTResolver())
+}
+
+// enrollAt is enroll naming the registry and reading DNS through resolver.
+func (w *issuanceWorld) enrollAt(t *testing.T, ctx context.Context, invitation, human, registry string, resolver awid.TXTResolver) (idEnrollOutput, error) {
+	t.Helper()
 	w.at(t, w.BobHome)
 	bob := w.Bob
 	return executeIDEnroll(ctx, idEnrollInput{
@@ -138,8 +145,8 @@ func (w *issuanceWorld) enroll(t *testing.T, ctx context.Context, invitation, hu
 		Person: &personSelection{Keychain: bob.Keychain,
 			Prompt:   func(string) ([]byte, error) { bob.Prompts++; return []byte(personPassphrase), nil },
 			Terminal: func() error { return nil }, Show: bob.Shown},
-		Registry: w.Stack.RegistryURL,
-		Resolver: w.Stack.TXTResolver(),
+		Registry: registry,
+		Resolver: resolver,
 		Verifier: w.Verifier,
 	})
 }
@@ -383,5 +390,34 @@ func TestEnrollFinishesAnInterruptedRegistration(t *testing.T) {
 	}
 	if record.State != awconfig.HumanRegistered {
 		t.Fatalf("enroll answered registered with Bob's record %q", record.State)
+	}
+}
+
+// Enrolling again after registration answers registered only after a
+// current read at Bob's pinned registry finds his exact ID, key and issued
+// certificate current, not from the recorded registration alone.
+func TestEnrollAgainReportsRegisteredOnlyWhileBobsIDIsCurrent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newIssuanceWorld(t, ctx)
+	invited := w.invite(t, ctx, "verified-email")
+	out, err := w.enroll(t, ctx, invited.Invitation, "")
+	if err != nil || out.Status != "registered" {
+		t.Fatalf("Bob enrolls: %+v, %v", out, err)
+	}
+
+	again, err := w.enroll(t, ctx, invited.Invitation, out.ID)
+	if err != nil || again.Status != "registered" || again.RegisteredAt != out.RegisteredAt {
+		t.Fatalf("an unchanged completed retry: %+v, %v", again, err)
+	}
+	if again, err := w.enrollAt(t, ctx, invited.Invitation, out.ID, w.Stack.RegistryURL, failingTXTResolver{}); err == nil {
+		t.Fatalf("answered %+v without current evidence", again)
+	}
+	if again, err := w.enrollAt(t, ctx, invited.Invitation, out.ID, "https://registry.other.example", w.Stack.TXTResolver()); err == nil {
+		t.Fatalf("answered %+v for another registry than the pin", again)
+	}
+	revokeOwnID(t, ctx, w.holderWorld, out.ID, w.Bob.Keychain)
+	if again, err := w.enroll(t, ctx, invited.Invitation, out.ID); err == nil {
+		t.Fatalf("answered %+v for a revoked ID", again)
 	}
 }
