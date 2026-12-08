@@ -708,10 +708,8 @@ _candidate-channel-version:
 	@test "$(CHANNEL_VERSION)" = "$(CHANNEL_PLUGIN_VERSION)" || \
 		(echo "channel package.json != plugin.json"; exit 1)
 
-_candidate-node-deps:
-	cd packages/channel-core && npm ci --no-audit --no-fund
-	cd packages/channel && npm ci --no-audit --no-fund
-	cd packages/pi-extension && npm ci --no-audit --no-fund
+# Use the shared locked workspace setup, including every channel-core adapter.
+_candidate-node-deps: test-node-deps
 
 _candidate-unit-channel:
 	cd packages/channel && $(TEST_EGRESS_RUNNER) npm test

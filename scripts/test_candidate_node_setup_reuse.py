@@ -1,5 +1,6 @@
 """Node dependencies are prepared once per gate run."""
 
+import json
 import os
 import subprocess
 import tempfile
@@ -40,6 +41,80 @@ class NodeSetupReuseTests(unittest.TestCase):
                 (root / "calls").read_text().splitlines(),
                 (root / "summary.tsv").read_text(),
                 (root / "unit.log").read_text(),
+            )
+
+    def test_candidate_preparation_installs_every_core_bundle(self):
+        # Exercise the actual Make owner and npm, offline, with locked local
+        # packages. The real provenance checker must resolve the new adapter
+        # as well as the released channel and Pi bundles.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "Makefile").write_bytes((ROOT / "Makefile").read_bytes())
+            (root / "mk").mkdir()
+            (root / "mk/node.mk").write_bytes((ROOT / "mk/node.mk").read_bytes())
+            (root / "scripts").mkdir()
+            checker = root / "scripts/check-node-build-provenance.mjs"
+            checker.write_bytes(
+                (ROOT / "scripts/check-node-build-provenance.mjs").read_bytes()
+            )
+            for project in ("server", "awid"):
+                (root / project).mkdir()
+                (root / project / "pyproject.toml").write_text('version = "0.0.0"\n')
+            for name in ("channel-core", "channel", "channel-standing", "pi-extension"):
+                package = root / "packages" / name
+                package.mkdir(parents=True)
+                manifest = {"name": "@awebai/" + name, "version": "1.0.0"}
+                packages = {"": dict(manifest)}
+                if name != "channel-core":
+                    dependency = {"@awebai/channel-core": "file:../channel-core"}
+                    manifest["devDependencies"] = dependency
+                    packages[""]["devDependencies"] = dependency
+                    packages["../channel-core"] = {
+                        "name": "@awebai/channel-core",
+                        "version": "1.0.0",
+                    }
+                    packages["node_modules/@awebai/channel-core"] = {
+                        "resolved": "../channel-core",
+                        "link": True,
+                    }
+                (package / "package.json").write_text(json.dumps(manifest))
+                (package / "package-lock.json").write_text(
+                    json.dumps(
+                        {
+                            "name": manifest["name"],
+                            "version": "1.0.0",
+                            "lockfileVersion": 3,
+                            "packages": packages,
+                        }
+                    )
+                )
+            environment = dict(
+                os.environ,
+                npm_config_offline="true",
+                npm_config_cache=str(root / "cache"),
+            )
+            installed = subprocess.run(
+                ["make", "--no-print-directory", "_candidate-node-deps"],
+                cwd=root,
+                env=environment,
+                text=True,
+                capture_output=True,
+                timeout=30,
+            )
+            self.assertEqual(
+                installed.returncode, 0, installed.stdout + installed.stderr
+            )
+            checked = subprocess.run(
+                ["node", str(checker)],
+                cwd=root,
+                env=environment,
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertIn(
+                "packages/channel-standing: @awebai/channel-core ->", checked.stdout
             )
 
     def test_later_artifact_stage_reuses_the_successful_unit_node_setup(self):
