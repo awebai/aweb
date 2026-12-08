@@ -2053,6 +2053,19 @@ other than active is refused as `membership_not_active`. A hosted `aw_inv_`
 token is refused as `invitation_unsupported` until the hosted person lane is
 carried.
 
+A person whose own registry is not the team's uses the team they joined as
+the cross-issuer member does (`docs/team-auth-envelope-v2.md`, "Ordinary
+member standing"). Connect carries the person's ID statement alone. That
+statement is read through the person's signing session from the
+holder-authenticated `GET /v1/did/{did_aw}/full` at their own registry,
+which their domain's `_awid` record must allow. Each ordinary request
+carries the team statement first and that ID statement second. The person's
+currency is checked at their own registry. The team's server record and
+certificate are read at the membership's team registry. Recipient
+verification of such a sender's key, at a registry other than the
+recipient's team registry, is not decided: an addressless sender is
+verified only at the recipient's team registry (`awid/received_identity.go`).
+
 `fetch-cert --human` reads a person's certificate at the team's registry: the
 one the team namespace's `_awid` record names, else the registry given with
 `--registry` (only with `--human`), else the person's pin. A given registry

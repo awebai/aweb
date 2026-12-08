@@ -90,7 +90,8 @@ func personPlaintextOnly() error {
 // (cmd/aw/human_participation.go:261-284): their installed and connected
 // membership, signed through the command's one signing session with their
 // chain, at the service recorded for the membership, with the standing
-// client's trust pins and resolvers at the person's pin. It has no home and
+// client's trust pins and resolvers at the membership's team registry and the
+// person's own registry. It has no home and
 // no encryption keys: an encrypted send (use keysForSending) is refused
 // before anything is read. The caller closes it.
 func newPersonMessaging(ctx context.Context, cmd *cobra.Command, use keyUse) (messaging, error) {
@@ -141,7 +142,7 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 	c := &aweb.Client{Client: raw}
 	signed := standinghome.SignedService{
 		Service: standinghome.Service{
-			Base: membership.awebURL, Registry: membership.pin, IdentityRegistry: membership.pin,
+			Base: membership.awebURL, Registry: membership.pin, IdentityRegistry: membership.identityRegistry,
 			Team: membership.teamID, Alias: membership.cert.Alias,
 		},
 		Certificate: membership.cert,
@@ -155,17 +156,19 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 		session.close()
 		return messaging{}, err
 	}
-	// The team's registry is the person's own (readPersonMembership), so the
-	// team statement alone carries standing: no ID statement is needed.
-	standing := &teamStandingSource{signed: signed, sign: sign}
+	// The team statement carries standing, and, when the person's own
+	// registry is not the team's, their ID statement second, read through the
+	// same session (docs/team-auth-envelope-v2.md, "Ordinary member standing").
+	identity := newPersonIDStatementSource(signed.Identity, selected.chain, record.DIDKey, sign, membership.identityRegistry, identityPinResolver)
+	standing := &teamStandingSource{signed: signed, sign: sign, identity: identity}
 	c.SetMemberStandingSource(standing)
 	return messaging{Client: c, Service: signed.Service, person: session, standing: standing}, nil
 }
 
 // executePersonInstallCert is fetch-cert's person form: the person's member
 // read of their own certificate (fetchPersonCertificate), installed into
-// their record on this machine with the pin it was read at as the
-// membership's registry, as aw's runHumanFetchCert installs it
+// their record on this machine with the team's registry it was read at as
+// the membership's registry, as aw's runHumanFetchCert installs it
 // (cmd/aw/human_participation.go:338-405).
 //
 // The install is written under the person's lock, after their record and
@@ -257,20 +260,23 @@ func personMembershipCertificate(dir string, membership *awconfig.TeamMembership
 
 // personMembership is the person's installed membership in one team, as
 // their record holds it: the certificate read once, bound to the person at
-// their record's key, globally, in the team, and installed from the record's
-// own pin.
+// their record's key, globally, in the team, and installed from the team's
+// registry, which may be another than the person's own.
 type personMembership struct {
 	teamID, domain, team string
 	certPath             string
 	certBytes            []byte
 	cert                 *awid.TeamCertificate
-	pin                  string
-	awebURL              string
+	// pin is the team's registry, where the certificate was installed from;
+	// identityRegistry is the person's own, their record's pin.
+	pin              string
+	identityRegistry string
+	awebURL          string
 }
 
 func (m personMembership) same(other personMembership) bool {
 	return m.teamID == other.teamID && m.certPath == other.certPath && bytes.Equal(m.certBytes, other.certBytes) &&
-		m.pin == other.pin && m.awebURL == other.awebURL
+		m.pin == other.pin && m.identityRegistry == other.identityRegistry && m.awebURL == other.awebURL
 }
 
 // readPersonMembership reads selected's membership in teamID, the record's
@@ -313,14 +319,17 @@ func readPersonMembership(selected *humanParent, teamID string) (personMembershi
 	if err := checkPersonCertificate(&cert, teamID, record); err != nil {
 		return personMembership{}, err
 	}
-	pin := strings.TrimSpace(record.RegistryURL)
-	if pin == "" || strings.TrimSpace(membership.RegistryURL) != pin {
-		return personMembership{}, fmt.Errorf("human %s's membership of %s was installed from %q, not the person's registry %q; %s", record.StableID, teamID, membership.RegistryURL, pin, install)
+	pin, identityRegistry := strings.TrimSpace(membership.RegistryURL), strings.TrimSpace(record.RegistryURL)
+	if pin == "" {
+		return personMembership{}, fmt.Errorf("human %s's membership of %s records no registry; %s", record.StableID, teamID, install)
+	}
+	if identityRegistry == "" {
+		return personMembership{}, usage("human %s records no registry, so its membership cannot be used", record.StableID)
 	}
 	return personMembership{
 		teamID: teamID, domain: domain, team: team,
 		certPath: membership.CertPath, certBytes: certBytes, cert: &cert,
-		pin: pin, awebURL: strings.TrimSpace(membership.AwebURL),
+		pin: pin, identityRegistry: identityRegistry, awebURL: strings.TrimSpace(membership.AwebURL),
 	}, nil
 }
 
@@ -330,11 +339,14 @@ func readPersonMembership(selected *humanParent, teamID string) (personMembershi
 // the person is at a terminal, their record and chain are current as a
 // human's at the record's pin, and their installed membership (the record's
 // active team when teamID is empty) binds them and records no other service;
-// the team namespace's _awid record allows the pin; and the team's server
-// record there, read as the team's member through the person's session,
-// verifies under the team's current key and names exactly the base. The
-// connect request is signed through the same session, with their chain, and the service must answer that it verified a human, in
-// the team, under the certificate's name. Under the person's lock, the record,
+// the team namespace's _awid record allows the membership's team registry;
+// and the team's server record there, read as the team's member through the
+// person's session, verifies under the team's current key and names exactly
+// the base. The connect request is signed through the same session, with
+// their chain. When the person's own registry is not the team's, it carries
+// their ID statement alone, read at their own registry through the same
+// session (attachConnectIDStanding). The service must answer that it
+// verified a human, in the team, under the certificate's name. Under the person's lock, the record,
 // chain and membership must still be the ones selected before the service is
 // recorded for the membership.
 func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, teamID string, resolver awid.TXTResolver) (connectOutput, error) {
@@ -365,7 +377,7 @@ func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, t
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
 		return connectOutput{}, err
 	}
-	if err := checkPersonCurrent(ctx, resolver, personDomain, membership.pin, selected); err != nil {
+	if err := checkPersonCurrent(ctx, resolver, personDomain, membership.identityRegistry, selected); err != nil {
 		return connectOutput{}, err
 	}
 	session := newHumanSigningSession(record, p.Keychain, p.Prompt, personOutput(p))
@@ -386,6 +398,11 @@ func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, t
 		return connectOutput{}, err
 	}
 	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})
+	identity := newPersonIDStatementSource(&awconfig.WorktreeIdentity{DID: record.DIDKey, StableID: record.StableID, IdentityScope: awid.IdentityModeGlobal, Custody: awid.CustodySelf},
+		selected.chain, record.DIDKey, sign, membership.identityRegistry, resolver)
+	if err := attachConnectIDStanding(ctx, client, identity, membership.pin); err != nil {
+		return connectOutput{}, err
+	}
 	hostname, _ := os.Hostname()
 	resp, err := sendConnect(ctx, client, connectRequest{Hostname: hostname, WorkspacePath: selected.dir})
 	if err != nil {

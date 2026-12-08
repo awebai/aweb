@@ -33,14 +33,44 @@ type personTeamWorld struct {
 
 func newPersonTeamWorld(t *testing.T, ctx context.Context) personTeamWorld {
 	t.Helper()
+	return newPersonTeamWorldWith(t, ctx, false)
+}
+
+// newOutsidePersonTeamWorld is newPersonTeamWorld with a person whose ID
+// another namespace issued, at a second registry: their issuer and registry
+// are not the team's.
+func newOutsidePersonTeamWorld(t *testing.T, ctx context.Context) personTeamWorld {
+	t.Helper()
+	return newPersonTeamWorldWith(t, ctx, true)
+}
+
+func newPersonTeamWorldWith(t *testing.T, ctx context.Context, outside bool) personTeamWorld {
+	t.Helper()
 	t.Setenv("HOME", canonicalDir(t))
 	// The registry signs member standing (AW_COMMAND_STANDING), and the
 	// service requires it on every ordinary team request
 	// (AWEB_MEMBER_STANDING).
-	op := newServiceOperatorWith(t, ctx, "/api", "AW_COMMAND_STANDING=true", "AWEB_MEMBER_STANDING=true")
+	env := []string{"AW_COMMAND_STANDING=true", "AWEB_MEMBER_STANDING=true"}
+	idDomain, idKey := freshDomain(t), newKey(t)
+	if outside {
+		env = append(env, "AW_COMMAND_TEAM_REGISTRY_DOMAIN="+idDomain, "AW_COMMAND_TEAM_REGISTRY_CONTROLLER="+didOf(idKey))
+	}
+	op := newServiceOperatorWith(t, ctx, "/api", env...)
 	op.register(t, op.base).answer(t, registerKeys...)
 	op.setServer(t, op.base).answer(t, serverKeys...)
-	person := registeredPerson(t, ctx, op.stack, op.stack.RegistryURL, op.domain, op.controller)
+	var person personWorld
+	if outside {
+		registry := awid.NewAWIDRegistryClient(op.stack.RegistryHTTPClient(t), op.stack.TXTResolver())
+		if err := registry.Resolver.TrustRegistryOrigin(op.stack.TeamRegistryURL); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := registry.RegisterNamespaceAt(ctx, op.stack.TeamRegistryURL, idDomain, didOf(idKey), idKey); err != nil {
+			t.Fatalf("register the person's namespace: %v", err)
+		}
+		person = registeredPerson(t, ctx, op.stack, op.stack.TeamRegistryURL, idDomain, idKey)
+	} else {
+		person = registeredPerson(t, ctx, op.stack, op.stack.RegistryURL, op.domain, op.controller)
+	}
 	added, err := executeTeamAddMember(ctx, resolvedHome(t, op.home), teamAddMemberRequest{
 		Team: "crew", Namespace: op.domain, DID: person.Person.DIDKey, DIDAW: person.Person.StableID, Name: "person", Global: true, Registry: op.pin(t),
 	}, op.stack.TXTResolver())
@@ -343,7 +373,8 @@ func TestPersonConnectsAsAHuman(t *testing.T) {
 
 // A membership the person cannot use is refused before their key is asked
 // for: none installed, a certificate that does not name the person at their
-// key, and one installed from another registry than the person's.
+// key, and one whose recorded team registry does not hold the team, whose
+// server record is read there before any signature.
 func TestPersonConnectRefusesAMembershipItCannotUse(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -382,7 +413,7 @@ func TestPersonConnectRefusesAMembershipItCannotUse(t *testing.T) {
 		connect(t, "not human "+w.person.Person.StableID)
 	})
 
-	t.Run("a membership installed from another registry", func(t *testing.T) {
+	t.Run("a membership recorded at a registry that does not hold the team", func(t *testing.T) {
 		moved := *state
 		moved.Memberships = append([]awconfig.TeamMembership(nil), state.Memberships...)
 		moved.Memberships[0].RegistryURL = "https://registry.elsewhere.example"
@@ -394,7 +425,7 @@ func TestPersonConnectRefusesAMembershipItCannotUse(t *testing.T) {
 				t.Fatal(err)
 			}
 		}()
-		connect(t, "not the person's registry")
+		connect(t, "read team server for "+w.op.teamID)
 	})
 }
 

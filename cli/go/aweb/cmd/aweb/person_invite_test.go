@@ -360,3 +360,33 @@ func TestTeamInviteCommandLine(t *testing.T) {
 		t.Fatalf("an email: exit %d, stdout %s, stderr %s", refused.exit, refused.stdout, refused.stderr)
 	}
 }
+
+// A person whose ID another namespace issued, at another registry, uses the
+// team they joined: connect carries their ID statement, which their own
+// registry signs for their key, and their mail carries the team statement
+// first and that ID statement second. The service delivers the mail as the
+// person's, under the person's own ID and key, with their active membership
+// of the team. (How the recipient verifies such a sender's key, at a
+// registry that is not its team's, is aweb-adyx.11.6.2's open question.)
+func TestOutsidePersonConnectsAndMailsTheirTeam(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newOutsidePersonTeamWorld(t, ctx).connected(t, ctx)
+	previous := identityPinResolver
+	identityPinResolver = w.op.stack.TXTResolver()
+	t.Cleanup(func() { identityPinResolver = previous })
+	prompts := 0
+	w.asPerson(t, &prompts)
+	t.Chdir(canonicalDir(t))
+
+	run := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "Hello", "--body", "From another issuer")
+	sent := run.answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "status")
+	received := message(t, w.agentRun(t, "mail", "inbox").inbox(t), sent["message_id"].(string))
+	if received.FromAlias != "person" || received.FromStableID != w.person.Person.StableID || received.FromDID != w.person.Person.DIDKey ||
+		received.Body != "From another issuer" || received.SenderMembership == nil {
+		t.Fatalf("the agent received %+v, want the outside person's mail", received)
+	}
+	if m := *received.SenderMembership; m.TeamID != w.op.teamID || m.MemberDIDAW != w.person.Person.StableID || m.State != "active" {
+		t.Fatalf("the service attests the sender as %+v", m)
+	}
+}
