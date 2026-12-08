@@ -554,3 +554,18 @@ func TestTeamJoinRefusesAPersonChangedBeforeItsFinalRead(t *testing.T) {
 		t.Fatalf("join with a changed person: %+v, %v; want the changed selection refused", out, err)
 	}
 }
+
+// An email recipient is refused before any home is selected or read: with no
+// standing home at all, the command line answers email_invitation_unavailable,
+// exit 2, as its JSON error.
+func TestTeamInviteRefusesAnEmailBeforeSelectingAHome(t *testing.T) {
+	home := filepath.Join(canonicalDir(t), "absent")
+	var stdout, stderr bytes.Buffer
+	exit := runCLI([]string{"--identity-home", home, "team", "invite", "bob@example.com", "--team", "crew:example.com", "--json"}, &stdout, &stderr)
+	if exit != 2 || !strings.Contains(stdout.String(), `"code":"email_invitation_unavailable"`) {
+		t.Fatalf("exit %d, stdout %s, stderr %s", exit, stdout.String(), stderr.String())
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatalf("the refused invite made the home: %v", err)
+	}
+}

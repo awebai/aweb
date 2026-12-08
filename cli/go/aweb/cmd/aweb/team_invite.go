@@ -117,6 +117,10 @@ func newTeamInviteCmd() *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			request.Recipient = args[0]
+			// An email recipient is refused before any home is selected.
+			if err := checkInviteRecipient(request.Recipient); err != nil {
+				return err
+			}
 			if cmd.Flags().Changed("founder-home") {
 				if err := founderHomeSelection(cmd); err != nil {
 					return err
@@ -255,8 +259,8 @@ func founderTeamController(home string, resolver awid.TXTResolver) teamControlle
 // controller source selects for the team.
 func inviteToTeam(ctx context.Context, request teamInviteRequest, resolver awid.TXTResolver, source teamControllerSource) (teamInviteOutput, error) {
 	recipient := strings.TrimSpace(request.Recipient)
-	if strings.Contains(recipient, "@") && !strings.HasPrefix(recipient, "did:") {
-		return teamInviteOutput{}, refuse("email_invitation_unavailable", "inviting %s by email needs the verified-email binding that is not available yet (aweb-adyx.11.1.4); invite the person by their did:aw with --human-domain, or by their address", recipient)
+	if err := checkInviteRecipient(recipient); err != nil {
+		return teamInviteOutput{}, err
 	}
 	domain, team, err := awid.ParseTeamID(request.Team)
 	if err != nil {
@@ -319,6 +323,17 @@ func inviteToTeam(ctx context.Context, request teamInviteRequest, resolver awid.
 		Status: "invited", TeamID: teamID, Alias: alias, MemberDIDAW: person.id, MemberDIDKey: person.didKey,
 		MemberDomain: person.domain, CertificateID: added.CertificateID, Invitation: invitation,
 	}, nil
+}
+
+// checkInviteRecipient refuses an email-addressed recipient: an
+// invitation a person without an ID returns to needs the verified-email
+// binding of aweb-adyx.11.1.4, so nothing is read or signed for it.
+func checkInviteRecipient(recipient string) error {
+	recipient = strings.TrimSpace(recipient)
+	if strings.Contains(recipient, "@") && !strings.HasPrefix(recipient, "did:") {
+		return refuse("email_invitation_unavailable", "inviting %s by email needs the verified-email binding that is not available yet (aweb-adyx.11.1.4); invite the person by their did:aw with --human-domain, or by their address", recipient)
+	}
+	return nil
 }
 
 // invitedPerson is a registered person as their own issuer's registry
