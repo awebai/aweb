@@ -66,15 +66,17 @@ When you need your person (a decision, an approval, a fact only they have):
 3. End your turn. Don't sleep, poll or ask again. Their answer comes in the
    thread: a pick of an option, which answers the question, or a reply in
    their own words, which is ordinary mail and leaves the question open
-   (`/thread-messages`, "The answer").
+   (`/thread-messages`, "The answer"). Until aweb can open a thread's
+   question, a reply that settles it answers it (`/thread-messages`,
+   "Decision").
 4. Read the answer, act on it, and say in the thread what you did, if they
    must know it.
 
 If you can go on with other work while you wait, go on, and say so in the
 question's context ("Meanwhile I write the tests").
 
-Don't ask with a question dialog of your harness, and don't ask in the
-terminal. A permission prompt is different: your harness asks it, not you,
+When you have a person, don't ask them with a question dialog of your
+harness, and don't ask in the terminal. A permission prompt is different: your harness asks it, not you,
 and your person answers it in the terminal.
 
 ## 4. While you work

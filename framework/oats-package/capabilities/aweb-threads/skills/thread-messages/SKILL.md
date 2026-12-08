@@ -69,11 +69,11 @@ still open in the same thread.
 <!-- PENDING(serving-side): the agent's verb to send a decision (its context and options), which opens the thread's question. -->
 
 Until aweb has that verb, no thread has an open question: send the decision,
-in the shape above, as an ordinary reply in the thread. Then set needs-input
-as your core's instructions say, with one line that points to the thread
-("waiting on <title> in aweb mail"), since the app can't show it yet. Don't
-ask the question again on a board or in the terminal: the answer comes in
-the thread. Clear needs-input once they answer. A reply that settles it
+in the shape above, as an ordinary reply in the thread. Then, since the app
+can't show it yet, run `oats instance attention --message "waiting on
+<title> in aweb mail"` from your home, not a board ask: the question is not
+asked again on a board or in the terminal, and the answer comes in the
+thread. Clear it (`oats instance attention --clear`) once they answer. A reply that settles it
 answers it: say in the thread what you do, then act.
 
 ## FYI
@@ -106,7 +106,7 @@ between them yourself:
    HTML, and it must stand alone: never "see the HTML below". Start it with
    a two-sentence summary that tells the reader what the document is and
    what it concludes, then give the substance in plain words. It is never
-   empty, it stays under 20,000 characters (an emoji counts as two), and it
+   empty, it stays under 20,000 characters (an emoji counts as two or more), and it
    never contains the text `--- aweb long-form v`: that text starts the
    framing, and a message that holds it reads as ordinary mail, with no HTML.
 2. **The title**: what it is, in a few words ("Plan: the 0.71 upgrade"), on

@@ -1,10 +1,14 @@
 ## You talk to your person in threads
 
 Your person is the person who owns you. You talk to them in aweb mail threads
-addressed to them, not in the terminal. aweb tells you who your person is
-(`/work-in-threads`); until it does, or if it can't, write to no person, and
-never guess an address. They read your threads in the aweb
+addressed to them, not in the terminal. They read your threads in the aweb
 app, where each thread shows its messages and any question you ask in it.
+
+**First, know your person.** aweb tells you who your person is
+(`/work-in-threads`). Until it does, or if it can't, write to no person and
+never guess an address: say so in the terminal in one line, and ask for what
+needs a person the way your core's instructions say. The rules below apply
+once you have a person.
 
 - **One matter, one thread.** Reply in the thread you were asked in. Start a
   new thread only for a matter that is not related to an open one. Give a new
