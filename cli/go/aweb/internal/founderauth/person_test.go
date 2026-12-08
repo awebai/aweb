@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -405,12 +406,12 @@ func TestExpiredFirstPresentationResumesTheSameLocalCSR(t *testing.T) {
 			var origin string
 			var invitation Invitation
 			var original []byte
-			gets, posts, prepares := 0, 0, 0
+			var gets, posts, prepares atomic.Int32
 			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				raw := checkSigned(t, r, origin)
 				switch {
 				case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/person/issue"):
-					gets++
+					gets.Add(1)
 					if mode == "pending_original" {
 						w.WriteHeader(202)
 						w.Write([]byte(`{"state":"pending"}`))
@@ -419,7 +420,7 @@ func TestExpiredFirstPresentationResumesTheSameLocalCSR(t *testing.T) {
 					w.WriteHeader(404)
 					w.Write([]byte(`{"code":"not_issued"}`))
 				case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/person/prepare"):
-					prepares++
+					prepares.Add(1)
 					if string(raw) != "{}" {
 						t.Error("refresh changed the preparation shape")
 					}
@@ -435,7 +436,7 @@ func TestExpiredFirstPresentationResumesTheSameLocalCSR(t *testing.T) {
 					}
 					json.NewEncoder(w).Encode(map[string]any{"invitation": fresh, "registry_origin": "https://registry.example.test"})
 				case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/person/issue"):
-					posts++
+					posts.Add(1)
 					var body struct {
 						Request string `json:"request_b64url"`
 					}
@@ -460,7 +461,7 @@ func TestExpiredFirstPresentationResumesTheSameLocalCSR(t *testing.T) {
 						w.Write([]byte(`{"code":"request_conflict"}`))
 						return
 					}
-					if posts == 1 || mode == "still_expired" {
+					if posts.Load() == 1 || mode == "still_expired" {
 						status := 409
 						if mode == "wrong_status" {
 							status = 400
@@ -505,9 +506,10 @@ func TestExpiredFirstPresentationResumesTheSameLocalCSR(t *testing.T) {
 			}
 			defer p.Close()
 			err = p.collectResponse(t.Context())
+			getCount, postCount, prepareCount := int(gets.Load()), int(posts.Load()), int(prepares.Load())
 			if mode == "expired" {
-				if !isCode(err, "issuance_pending") || prepares != 1 || posts != 2 {
-					t.Fatalf("saved-unsent CSR did not recover: prepares=%d posts=%d err=%v", prepares, posts, err)
+				if !isCode(err, "issuance_pending") || prepareCount != 1 || postCount != 2 {
+					t.Fatalf("saved-unsent CSR did not recover: prepares=%d posts=%d err=%v", prepareCount, postCount, err)
 				}
 			} else {
 				wantPrepares, wantPosts := 1, 1
@@ -517,11 +519,11 @@ func TestExpiredFirstPresentationResumesTheSameLocalCSR(t *testing.T) {
 				case "still_expired":
 					wantPosts = 2
 				}
-				if err == nil || isCode(err, "issuance_pending") || prepares != wantPrepares || posts != wantPosts {
-					t.Fatalf("%s recovery boundary: prepares%d posts%d err%v", mode, prepares, posts, err)
+				if err == nil || isCode(err, "issuance_pending") || prepareCount != wantPrepares || postCount != wantPosts {
+					t.Fatalf("%s recovery boundary: prepares%d posts%d err%v", mode, prepareCount, postCount, err)
 				}
 			}
-			if gets != 1 || string(p.state.Request) != string(original) || p.state.Invitation.ID != invitation.ID || len(p.state.Response) != 0 || p.state.Registered {
+			if getCount != 1 || string(p.state.Request) != string(original) || p.state.Invitation.ID != invitation.ID || len(p.state.Response) != 0 || p.state.Registered {
 				t.Fatal("recovery replaced an original or claimed issuance/registration")
 			}
 		})
