@@ -709,6 +709,63 @@ class MailboxServices(unittest.TestCase):
                 )
 
 
+class CleanupOutcome(unittest.TestCase):
+    """held reports its own teardown to the caller that asks: completed with no error, or not, whatever the case
+    did and whether or not the receipt could be written."""
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp()) / "world"
+
+    def held(self, docker, outcome):
+        return world.held(
+            self.work,
+            AWID,
+            CLI,
+            ORIGIN,
+            NAMESPACES,
+            run=docker,
+            clock=Clock(),
+            outcome=outcome,
+        )
+
+    def test_a_clean_teardown_is_reported_clean(self):
+        outcome = {}
+        with self.held(Docker(), outcome):
+            pass
+        self.assertEqual(outcome["teardown"], [])
+
+    def test_a_failed_down_with_an_unwritable_receipt_is_reported_failed_for_passed_and_failed_bodies(
+        self,
+    ):
+        for fails in (False, True):
+            work = Path(tempfile.mkdtemp()) / "world"
+            outcome = {}
+            with self.assertRaises((world.WorldFailed, KeyError)):
+                with world.held(
+                    work,
+                    AWID,
+                    CLI,
+                    ORIGIN,
+                    NAMESPACES,
+                    run=Docker(fail={"down": 1}),
+                    clock=Clock(),
+                    outcome=outcome,
+                ):
+                    (work / "teardown.json").mkdir()
+                    if fails:
+                        raise KeyError("the case's own failure")
+            self.assertTrue(outcome["teardown"])
+            self.assertTrue(any("receipt" in error for error in outcome["teardown"]))
+
+    def test_a_world_that_never_claimed_reports_nothing(self):
+        self.work.mkdir(parents=True)
+        outcome = {}
+        with self.assertRaises(FileExistsError):
+            with self.held(Docker(), outcome):
+                pass
+        self.assertNotIn("teardown", outcome)
+
+
 class Owned(unittest.TestCase):
     def setUp(self):
         self.work = Path(tempfile.mkdtemp()) / "world"

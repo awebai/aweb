@@ -879,10 +879,12 @@ def held(
     loss: tuple[str, str] | None = None,
     server_image: str | None = None,
     services: str | None = None,
+    outcome: dict | None = None,
 ):
     """The world for one case. Teardown is armed only once this call has claimed WORK; the case's own failure
     stays the raised one, with teardown's errors attached as a note; a case that passed fails if its world could
-    not be taken down cleanly."""
+    not be taken down cleanly. OUTCOME, when given, receives "teardown": the list of teardown's errors (empty only
+    when it completed cleanly), set once teardown has run; a world that never claimed WORK sets nothing."""
     state, first = (
         claim(
             work,
@@ -907,6 +909,8 @@ def held(
             errors = down(work, state, run=run)
         except Exception as error:
             errors = [f"teardown did not complete: {type(error).__name__}"]
+        if outcome is not None:
+            outcome["teardown"] = list(errors)
         if errors and first is not None:
             first.add_note("world teardown: " + "; ".join(errors))
         elif errors:
