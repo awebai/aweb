@@ -91,6 +91,40 @@ func BuildMint(prepared idexchange.AdmissionSubject, options MintOptions) (Reque
 	return snapshot(awid.AgentInvitationMint, fields)
 }
 
+// BuildMemberInvitation is a hosted team's address invitation: team is the
+// canonical ID of an ordinary (not admin) team, sent as its bare name in
+// the inviter's organisation; address is normalised as the hosted service
+// normalises it (trimmed, lowercased); aliasHint, when given, fixes the
+// person's name in the team; expiresInSeconds is 60 through 2592000, or
+// the service default when nil.
+func BuildMemberInvitation(team, address, aliasHint string, expiresInSeconds *uint64) (Request, error) {
+	_, name, err := awid.ParseTeamID(strings.TrimSpace(team))
+	if err != nil {
+		return Request{}, errors.New("--team must be a canonical team ID, name:domain")
+	}
+	if name == "admin" {
+		return Request{}, errors.New("an address invitation is for an ordinary team, not the admin team")
+	}
+	address = strings.ToLower(strings.TrimSpace(address))
+	if at := strings.LastIndex(address, "@"); at < 1 || at == len(address)-1 || strings.ContainsAny(address, " \t\r\n") {
+		return Request{}, errors.New("supply the person's email address")
+	}
+	fields := map[string]any{"team": name, "address": address}
+	if hint := strings.TrimSpace(aliasHint); hint != "" {
+		if !memberLabel.MatchString(hint) {
+			return Request{}, errors.New("--name must start with an ASCII letter or digit and contain at most 64 letters, digits, underscores or hyphens")
+		}
+		fields["alias_hint"] = hint
+	}
+	if expiresInSeconds != nil {
+		if *expiresInSeconds < 60 || *expiresInSeconds > 2592000 {
+			return Request{}, errors.New("invite lifetime must be from 60 through 2592000 seconds; omit it for the service default")
+		}
+		fields["expires_in_seconds"] = *expiresInSeconds
+	}
+	return snapshot(awid.MemberInvitationMint, fields)
+}
+
 func tokenFields(token awid.HostedInvitationToken) (map[string]any, error) {
 	encoded := token.Encoded()
 	// The released serving encoder/request DTO bounds the WHOLE encoded token,
