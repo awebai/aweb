@@ -396,18 +396,25 @@ FIXTURE_MAILPIT_OPERATIONS = frozenset(
 )
 
 
+# The one source profile in which an operation is recognised: a line that is only
+# the literal, as a set member, a dict value or an assignment, in either quote.
+FIXTURE_MAILPIT_DECLARATION = re.compile(
+    r"(?:\"\w+\": |\w+ = )?(?P<quote>[\"'])(?P<url>[^\"'\\]+)(?P=quote),?"
+)
+
+
 def is_fixture_mailpit(text: str, match: re.Match[str], endpoint: str) -> bool:
-    """Whether the endpoint is one of the fixture's operations written as a whole
-    quoted literal: the quote, the fixture's origin, the route and the same quote,
-    so no other URL can contain or extend it."""
-    start = match.start() - len(FIXTURE_MAILPIT_ORIGIN)
-    if start < 1 or match.end() >= len(text):
-        return False
-    quote = text[start - 1]
+    """Whether the endpoint sits in one of the fixture's operations declared alone on
+    its line, so the literal is the whole value: no other string, concatenation or
+    text on the line can contain, prefix or extend it."""
+    start = text.rfind("\n", 0, match.start()) + 1
+    end = text.find("\n", match.end())
+    line = text[start : len(text) if end < 0 else end].strip()
+    declared = FIXTURE_MAILPIT_DECLARATION.fullmatch(line)
     return (
-        quote in "\"'"
-        and text[match.end()] == quote
-        and text[start : match.start()] + endpoint in FIXTURE_MAILPIT_OPERATIONS
+        declared is not None
+        and declared.group("url") in FIXTURE_MAILPIT_OPERATIONS
+        and declared.group("url").endswith(endpoint)
     )
 
 
@@ -664,12 +671,28 @@ def self_test(root: Path) -> int:
             return 1
         for url in sorted(FIXTURE_MAILPIT_OPERATIONS):
             operation = url.removeprefix(FIXTURE_MAILPIT_ORIGIN)
-            write("scripts/mailpit.py", f'url = "{url}"\n')
-            if failures := check(tmp):
-                print(
-                    f"self-test failed: the fixture's Mailpit {operation} was rejected"
-                )
-                return 1
+            for declared in (
+                f'url = "{url}"',
+                f"url = '{url}'",
+                f'    "{url}",',
+                f'    "name": "{url}",',
+            ):
+                write("scripts/mailpit.py", declared + "\n")
+                if failures := check(tmp):
+                    print(
+                        f"self-test failed: the fixture's Mailpit {declared} was rejected"
+                    )
+                    return 1
+            # Quotes that are data inside another string do not bound a literal.
+            for enclosing in (
+                f"url = 'https://app.example.test/\"{url}\"'",
+                f"url = \"https://app.example.test/'{url}'\"",
+                f'url = f"{{base}}/" + "{url}"',
+            ):
+                write("scripts/mailpit.py", enclosing + "\n")
+                if not any(operation in f for f in check(tmp)):
+                    print(f"self-test failed: {enclosing} was not rejected")
+                    return 1
             for literal in (
                 f"https://app.example.test{operation}",
                 f"{{origin}}{operation}",
