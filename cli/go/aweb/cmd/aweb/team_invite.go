@@ -332,6 +332,11 @@ func executeTeamJoin(ctx context.Context, p *personSelection, encoded string, re
 	if err := checkMembershipActive(ctx, resolver, invitation, domain, team); err != nil {
 		return teamJoinOutput{}, err
 	}
+	// The person as join selects them; its success names this selection only.
+	selected, err := loadHumanParent(personDomain, invitation.MemberDIDAW)
+	if err != nil {
+		return teamJoinOutput{}, err
+	}
 	installed, err := executePersonInstallCert(ctx, p, domain, team, invitation.CertificateID, invitation.RegistryURL, false, resolver)
 	if err != nil {
 		return teamJoinOutput{}, err
@@ -339,13 +344,10 @@ func executeTeamJoin(ctx context.Context, p *personSelection, encoded string, re
 	if afterTeamJoinInstall != nil {
 		afterTeamJoinInstall()
 	}
-	record, err := awconfig.LoadHumanRecord(personDomain, invitation.MemberDIDAW)
-	if err != nil {
+	if err := checkJoinedCertificateCurrent(ctx, resolver, invitation, domain, personDomain, selected); err != nil {
 		return teamJoinOutput{}, err
 	}
-	if err := checkJoinedCertificateCurrent(ctx, resolver, invitation, domain, record); err != nil {
-		return teamJoinOutput{}, err
-	}
+	record := selected.record
 	status := "joined"
 	if installed.Status == string(certificateAlreadyInstalled) {
 		status = "already_joined"
@@ -356,23 +358,37 @@ func executeTeamJoin(ctx context.Context, p *personSelection, encoded string, re
 	}, nil
 }
 
-// checkJoinedCertificateCurrent is join's final success decision: the exact
-// certificate installed in the person's record must be current at the
-// team's registry, which the team namespace's record must allow, under the
-// team's current key and unrevoked (RegistryClient.CheckCurrentTeamCertificate,
-// as install-cert decides). A status of active alone means only not revoked:
-// a certificate under a rotated-out team key still answers it.
-func checkJoinedCertificateCurrent(ctx context.Context, resolver awid.TXTResolver, invitation teamInvitation, domain string, record *awconfig.HumanRecord) error {
-	dir, err := awconfig.HumanRecordDir(record.Domain, record.StableID)
+// checkJoinedCertificateCurrent is join's final success decision, for the
+// person join selected. Under the person's lock, the person must still be
+// that selection (personUnchanged), and the certificate installed in their
+// record must be the invited one, naming that person at their key, globally,
+// in the team (checkPersonCertificate). That exact certificate must then be
+// current at the team's registry, which the team namespace's record must
+// allow, under the team's current key and unrevoked
+// (RegistryClient.CheckCurrentTeamCertificate, as install-cert decides). A
+// status of active alone means only not revoked: a certificate under a
+// rotated-out team key still answers it.
+func checkJoinedCertificateCurrent(ctx context.Context, resolver awid.TXTResolver, invitation teamInvitation, domain, personDomain string, selected *humanParent) error {
+	var cert *awid.TeamCertificate
+	err := humanRecordLock(selected.dir)(func() error {
+		if err := personUnchanged(personDomain, selected); err != nil {
+			return err
+		}
+		installed, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(selected.dir, invitation.TeamID)
+		if err != nil {
+			return fmt.Errorf("read the installed certificate of %s: %w", invitation.TeamID, err)
+		}
+		if installed.CertificateID != invitation.CertificateID {
+			return refuse("certificate_conflict", "the person's record holds certificate %s of %s, not the invited %s", installed.CertificateID, invitation.TeamID, invitation.CertificateID)
+		}
+		if err := checkPersonCertificate(installed, invitation.TeamID, selected.record); err != nil {
+			return err
+		}
+		cert = installed
+		return nil
+	})
 	if err != nil {
 		return err
-	}
-	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(dir, invitation.TeamID)
-	if err != nil {
-		return fmt.Errorf("read the installed certificate of %s: %w", invitation.TeamID, err)
-	}
-	if cert.CertificateID != invitation.CertificateID {
-		return refuse("certificate_conflict", "the person's record holds certificate %s of %s, not the invited %s", cert.CertificateID, invitation.TeamID, invitation.CertificateID)
 	}
 	if _, err := registrysel.CheckPin(ctx, resolver, domain, invitation.RegistryURL); err != nil {
 		return err

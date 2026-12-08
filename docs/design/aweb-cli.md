@@ -2047,7 +2047,9 @@ refused as `member_mismatch` before any signature. The certificate is read at
 the invitation's registry, which the team namespace's record must allow. Its
 status must read active at that registry before it is installed into the
 person's record, as `fetch-cert --human` installs it. Join succeeds only
-when the exact installed certificate is current at that registry under the
+for the person it selected, unchanged, and their record's installed
+certificate, which must be the invited one and name that person at their
+key. That exact certificate must also be current at that registry under the
 team's current key and unrevoked, as `install-cert` decides
 (`RegistryClient.CheckCurrentTeamCertificate`). A status of active alone
 means only not revoked, so a certificate under a rotated-out team key is

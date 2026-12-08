@@ -531,3 +531,26 @@ asyncio.run(main())
 		t.Fatalf("rotate %s/%s's key: %v: %s", domain, name, err, out)
 	}
 }
+
+// Join's success names the person it checked: when the person's record
+// changes to another key after the certificate is installed, with the
+// team's certificate still current, join refuses the changed selection
+// rather than report the new key as joined.
+func TestTeamJoinRefusesAPersonChangedBeforeItsFinalRead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, invited := invitedOutsidePerson(t, ctx)
+	afterTeamJoinInstall = func() {
+		changed := *w.person.Person
+		changed.DIDKey = didOf(newKey(t))
+		if err := awconfig.SaveHumanRecord(&changed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterTeamJoinInstall = nil })
+
+	out, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, w.op.stack.TXTResolver())
+	if err == nil || !strings.Contains(err.Error(), "changed after it was selected") {
+		t.Fatalf("join with a changed person: %+v, %v; want the changed selection refused", out, err)
+	}
+}
