@@ -562,6 +562,26 @@ def channel_command():
 STANDING_MARKER = {"type": "aweb-standing-home", "version": 1}
 
 
+class StandingGrantSeatUnavailable(Exception):
+    """The seat is a grant seat, and aweb has no standing grant seat to run it.
+
+    A standing grant seat is minted by `aweb id grant mint --out`, and the
+    seat's own client (mail, chat and events accepting it) is aweb-adyx.11.5
+    B2. A frozen client's grant seat has no workspace to turn into a standing
+    home.
+    """
+
+
+STANDING_GRANT_SEAT_PENDING = pytest.mark.xfail(
+    strict=True,
+    raises=StandingGrantSeatUnavailable,
+    reason=(
+        "aweb-aeda: the standing Pi grant seat needs aweb-adyx.11.5 B2, "
+        "the grant seat's own aweb client"
+    ),
+)
+
+
 def _key_file_base(key_id):
     """aweb's file name for an encryption key ID (awconfig.encryptionKeyFileBase)."""
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", key_id.strip().removeprefix("sha256:"))
@@ -577,6 +597,8 @@ def standing_seat(identity_home, seat, registry_url):
     pinned in identity.yaml and the membership. aweb reads no AWEB_URL or
     AWID_REGISTRY_URL, so a registry condition is the pinned registry.
     """
+    if (identity_home / "grant.yaml").exists():
+        raise StandingGrantSeatUnavailable(str(identity_home))
     seat.mkdir(mode=0o700)
     (seat / "standing-home.json").write_text(json.dumps(STANDING_MARKER) + "\n")
     (seat / "standing-home.json").chmod(0o600)
@@ -901,10 +923,27 @@ def _unreachable_url():
     ],
 )
 @pytest.mark.parametrize(
-    "global_resident,grant",
-    [(False, False), (False, True), (True, False), (True, True)],
+    "runtime,global_resident,grant",
+    [
+        pytest.param(
+            runtime,
+            global_resident,
+            grant,
+            marks=(
+                STANDING_GRANT_SEAT_PENDING
+                if runtime == "pi-standing" and grant
+                else ()
+            ),
+        )
+        for runtime in sorted(PRESENTERS)
+        for global_resident, grant in [
+            (False, False),
+            (False, True),
+            (True, False),
+            (True, True),
+        ]
+    ],
 )
-@pytest.mark.parametrize("runtime", sorted(PRESENTERS))
 async def test_channel_core_runtimes_present_local_sender_e2ee_mail_trust(
     privacy_app,
     runtime_packages,
