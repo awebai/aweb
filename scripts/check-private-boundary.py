@@ -397,8 +397,18 @@ FIXTURE_MAILPIT_OPERATIONS = frozenset(
 
 
 def is_fixture_mailpit(text: str, match: re.Match[str], endpoint: str) -> bool:
-    origin = text[max(0, match.start() - len(FIXTURE_MAILPIT_ORIGIN)) : match.start()]
-    return origin + endpoint in FIXTURE_MAILPIT_OPERATIONS
+    """Whether the endpoint is one of the fixture's operations written as a whole
+    quoted literal: the quote, the fixture's origin, the route and the same quote,
+    so no other URL can contain or extend it."""
+    start = match.start() - len(FIXTURE_MAILPIT_ORIGIN)
+    if start < 1 or match.end() >= len(text):
+        return False
+    quote = text[start - 1]
+    return (
+        quote in "\"'"
+        and text[match.end()] == quote
+        and text[start : match.start()] + endpoint in FIXTURE_MAILPIT_OPERATIONS
+    )
 
 
 def find_hosted_endpoints(root: Path, files: list[str]) -> dict[str, set[str]]:
@@ -664,6 +674,10 @@ def self_test(root: Path) -> int:
                 f"https://app.example.test{operation}",
                 f"{{origin}}{operation}",
                 operation,
+                f"https://app.example.test/{url}",
+                f"{{origin}}{url}",
+                f"{url}?redirect=https://app.example.test",
+                f"see {url} there",
             ):
                 write("scripts/mailpit.py", f'url = "{literal}"\n')
                 if not any(operation in f for f in check(tmp)):
