@@ -13,7 +13,13 @@ from test_server_local import Suite
 ROOT = Path(__file__).resolve().parents[1]
 # Every Node package test-node-deps installs, and the ones the local server
 # fixtures consume, built in this order by prepare-server-node.
-PACKAGES = ("channel-core", "channel", "pi-extension", "pi-standing")
+PACKAGES = (
+    "channel-core",
+    "channel",
+    "channel-standing",
+    "pi-extension",
+    "pi-standing",
+)
 BUILT = ("channel-core", "channel", "pi-standing")
 
 
