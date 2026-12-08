@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -21,11 +22,13 @@ import (
 // served routes at a loopback origin. Its registry is the test's real AWID
 // stack, pinned with --registry-origin.
 type keyHolder struct {
-	State     string
-	Registry  string
-	Origin    string
-	DIDKey    string
-	Domain    string
+	State    string
+	Registry string
+	Origin   string
+	DIDKey   string
+	Domain   string
+	// DNSPort is the stack's zone, which the holder resolves from.
+	DNSPort   int
 	verifiers []string
 	served    *exec.Cmd
 }
@@ -39,11 +42,28 @@ func keyHolderProject(t *testing.T) string {
 	return project
 }
 
-// keyHolderCommand runs one aweb-key-holder command with the global
-// arguments, its standard input in, and returns its standard output.
+// command is one aweb-key-holder command on the holder's state, through
+// scripts/test-egress/key_holder_fixture.py, which resolves DNS from the
+// stack's zone once DNSPort is known.
+func (h *keyHolder) command(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	script, err := filepath.Abs("../../../../../scripts/test-egress/key_holder_fixture.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("uv", append([]string{"run", "--offline", "--frozen", "--project", keyHolderProject(t), "python", script, "--state", h.State}, args...)...)
+	command.Env = os.Environ()
+	if h.DNSPort != 0 {
+		command.Env = append(command.Env, "AW_COMMAND_DNS_PORT="+strconv.Itoa(h.DNSPort))
+	}
+	return command
+}
+
+// run runs one operator command with in as its standard input, and returns
+// its standard output.
 func (h *keyHolder) run(t *testing.T, in []byte, args ...string) ([]byte, error) {
 	t.Helper()
-	command := exec.Command("uv", append([]string{"run", "--offline", "--frozen", "--project", keyHolderProject(t), "aweb-key-holder", "--state", h.State}, args...)...)
+	command := h.command(t, args...)
 	command.Stdin = bytes.NewReader(in)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
@@ -129,7 +149,7 @@ func (h *keyHolder) serve(t *testing.T) {
 	if _, err := strconv.Atoi(port); err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command("uv", append([]string{"run", "--offline", "--frozen", "--project", keyHolderProject(t), "aweb-key-holder", "--state", h.State}, h.runtime("serve", "--bind", "127.0.0.1", "--port", port)...)...)
+	command := h.command(t, h.runtime("serve", "--bind", "127.0.0.1", "--port", port)...)
 	command.Stderr = os.Stderr
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
@@ -158,7 +178,7 @@ func (h *keyHolder) stop(t *testing.T) {
 	}
 	command := h.served
 	h.served = nil
-	if err := command.Process.Signal(os.Interrupt); err != nil {
+	if err := command.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Errorf("stop the key holder: %v", err)
 	}
 	done := make(chan error, 1)
@@ -168,7 +188,7 @@ func (h *keyHolder) stop(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		_ = command.Process.Kill()
 		<-done
-		t.Errorf("the key holder did not stop on interrupt")
+		t.Errorf("the key holder did not stop on SIGTERM")
 	}
 }
 
@@ -185,6 +205,7 @@ func newHolderWorld(t *testing.T, ctx context.Context) *holderWorld {
 	domain := freshDomain(t)
 	holder := newKeyHolder(t, domain)
 	stack := startRealStack(t, ctx, domain, holder.DIDKey, "")
+	holder.DNSPort = stack.DNSPort
 	holder.registerNamespace(t, stack.RegistryURL)
 	return &holderWorld{Stack: stack, Holder: holder, Domain: domain}
 }
