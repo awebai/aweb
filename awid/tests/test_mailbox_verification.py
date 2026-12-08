@@ -219,7 +219,11 @@ async def test_only_a_valid_human_issue_request_gets_a_statement(verifier, bob):
         await statement(verifier, agent)
     assert caught.value.code == "invalid_shape"
     request = json.loads(await person_request(*bob))
-    request["signature"] = request["signature"][:-2] + "AA"
+    signature = bytearray(base64.urlsafe_b64decode(request["signature"] + "=="))
+    signature[0] ^= 0x01
+    request["signature"] = (
+        base64.urlsafe_b64encode(bytes(signature)).rstrip(b"=").decode()
+    )
     with pytest.raises(IDCertificateError) as caught:
         await statement(
             verifier,
