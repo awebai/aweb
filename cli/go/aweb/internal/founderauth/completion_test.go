@@ -16,7 +16,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -462,6 +465,86 @@ func TestSelectedPersonUsesTheCommandResolverForOpenAndEverySignature(t *testing
 			person.Close()
 			if _, _, err := person.Sign(payload, "after close"); err == nil {
 				t.Fatal("signed after command close")
+			}
+		})
+	}
+}
+
+// Closing a command while its provider waits for public evidence must not
+// let that pending callback resume with a cleared key. This uses the actual
+// providers and signed corpus; only the public DNS read is paused.
+type closingDNS struct {
+	base    awid.TXTResolver
+	wait    atomic.Bool
+	once    sync.Once
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (d *closingDNS) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	if d.wait.Load() {
+		d.once.Do(func() { close(d.entered) })
+		select {
+		case <-d.resume:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return d.base.LookupTXT(ctx, name)
+}
+func TestSelectedPersonClosedDuringCurrentEvidenceDoesNotSign(t *testing.T) {
+	for _, hosted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hosted_%v", hosted), func(t *testing.T) {
+			f := newCompletionPeerAt(t, false, true)
+			if hosted {
+				if _, err := f.p.Enroll(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := orgcreate.Create(t.Context(), f.options); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id, domain := f.p.ID(), f.p.state.IssuerDomain
+			resolver := &closingDNS{base: f.p.options.Resolver, entered: make(chan struct{}), resume: make(chan struct{})}
+			f.p.Close()
+			person, err := OpenSelectedPerson(t.Context(), id, domain, resolver)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer person.Close()
+			resolver.wait.Store(true)
+			type signed struct {
+				did       string
+				signature []byte
+				err       error
+			}
+			done := make(chan signed, 1)
+			go func() {
+				did, signature, err := person.Sign([]byte("act"), "wait for current evidence")
+				done <- signed{did, signature, err}
+			}()
+			select {
+			case <-resolver.entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("signature did not reach the public evidence wait")
+			}
+			closed := make(chan struct{})
+			go func() { person.Close(); close(closed) }()
+			select {
+			case <-closed:
+			case <-time.After(5 * time.Second):
+				close(resolver.resume)
+				t.Fatal("Close waited for public evidence")
+			}
+			close(resolver.resume)
+			select {
+			case result := <-done:
+				if result.err == nil || !strings.Contains(result.err.Error(), "command has ended") || result.did != "" || len(result.signature) != 0 {
+					t.Fatalf("closed command returned a signature: did=%s bytes=%d err=%v", result.did, len(result.signature), result.err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("closing a pending signer did not finish")
 			}
 		})
 	}

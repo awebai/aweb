@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"fmt"
 	"path/filepath"
+	"sync"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/personlocal"
@@ -32,8 +33,11 @@ func OpenFounderPerson(ctx context.Context, home, domain string, resolver awid.T
 		done()
 		return none, err
 	}
+	var keyMu sync.Mutex
 	closed := false
 	close := func() {
+		keyMu.Lock()
+		defer keyMu.Unlock()
 		if !closed {
 			closed = true
 			clear(key)
@@ -87,11 +91,21 @@ func OpenFounderPerson(ctx context.Context, home, domain string, resolver awid.T
 	}
 	out := personlocal.PersonSigner{ID: s.FounderID, DIDKey: s.FounderDID, Domain: s.Domain, Registry: s.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: close}
 	out.Sign = func(raw []byte, description string) (string, []byte, error) {
-		if closed || ctx.Err() != nil {
+		keyMu.Lock()
+		ended := closed || ctx.Err() != nil
+		keyMu.Unlock()
+		if ended {
 			return "", nil, fmt.Errorf("the selected-person command has ended")
 		}
 		if err := current(); err != nil {
 			return "", nil, err
+		}
+		// Public waits never hold the key lock, so Close can finish promptly.
+		// Rejoin lifetime after them and keep the key owned through signing.
+		keyMu.Lock()
+		defer keyMu.Unlock()
+		if closed || ctx.Err() != nil {
+			return "", nil, fmt.Errorf("the selected-person command has ended")
 		}
 		return awid.KeySigner(key)(raw)
 	}

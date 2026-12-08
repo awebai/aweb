@@ -3,6 +3,7 @@ package founderauth
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
@@ -58,16 +59,41 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string, 
 	if err != nil {
 		return fail(err)
 	}
-	signer := PersonSigner{ID: p.ID(), DIDKey: p.Key(), Domain: p.state.IssuerDomain, Registry: p.state.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: p.Close}
+	var keyMu sync.Mutex
+	closed := false
+	close := func() {
+		keyMu.Lock()
+		defer keyMu.Unlock()
+		if !closed {
+			closed = true
+			p.Close()
+		}
+	}
+	signer := PersonSigner{ID: p.ID(), DIDKey: p.Key(), Domain: p.state.IssuerDomain, Registry: p.state.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: close}
 	signer.Sign = func(raw []byte, description string) (string, []byte, error) {
-		if p.unlock == nil || ctx.Err() != nil {
+		keyMu.Lock()
+		ended := closed || ctx.Err() != nil
+		keyMu.Unlock()
+		if ended {
 			return "", nil, fmt.Errorf("the selected-person command has ended")
 		}
-		if err := p.CurrentIdentity(ctx); err != nil {
+		// Open validated and retained this immutable original. Recheck its
+		// public current evidence without rewriting profile state: Close may
+		// release its home while this read is waiting.
+		c, status, err := p.registry(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+		if err := p.current(ctx, c, status); err != nil {
 			return "", nil, err
 		}
 		if _, err := personlocal.MatchRecord(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, p.state.Chain); err != nil {
 			return "", nil, err
+		}
+		keyMu.Lock()
+		defer keyMu.Unlock()
+		if closed || ctx.Err() != nil {
+			return "", nil, fmt.Errorf("the selected-person command has ended")
 		}
 		return awid.KeySigner(p.key)(raw)
 	}
