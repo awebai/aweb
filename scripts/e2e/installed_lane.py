@@ -57,6 +57,7 @@ REQUIRED_CASES = [
     "m",
     "k",
     "a",
+    "c",
 ]
 JOURNEY_TIMEOUT = 3600
 # The whole lane, its images and every case, ends within LANE_DEADLINE seconds, inside the gate run's own limit;

@@ -847,6 +847,15 @@ CASES = {
         "loss": None,
         "namespaces": [DOMAIN, PERSON_DOMAIN, SECOND_DOMAIN],
     },
+    # AW Tests' case (c) (7cdffb73, revised d631757b) at 6817858d: Bob's ID issued by alice-org.test's key holder
+    # from the code mailed to him (case m's issuance, Registry Proof 28e78681), his join refused with an invitation
+    # that is not his, then the same ID invited into and joining admin:awebai.org.
+    "c": {
+        "origin": DEFAULT_ORIGIN,
+        "loss": None,
+        "namespaces": ["awebai.org", "alice-org.test"],
+        "services": "alice-org.test",
+    },
 }
 
 
@@ -2563,8 +2572,120 @@ class Journey:
         except mailbox_case.Refused as refused:
             raise Unexpected(str(refused)) from refused
 
+    def person_files(self, name: str, home: str) -> list[str]:
+        """Every file under the person's HOME, by path: what a refused admission must leave unchanged."""
+        listed = self.call(
+            name,
+            [
+                "docker",
+                "exec",
+                self.person,
+                "find",
+                home,
+                "-xdev",
+                "-type",
+                "f",
+                "-printf",
+                "%P\\n",
+            ],
+        )
+        if listed.returncode:
+            raise Unexpected(
+                f"{name}: listing {home} exited {listed.returncode}: {listed.stderr.strip()}"
+            )
+        return sorted(listed.stdout.splitlines())
+
+    def c(self) -> None:
+        import mailbox_case
+
+        image = os.environ.get("FOUNDER_OPERATOR_IMAGE", "")
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+            raise Unexpected(f"FOUNDER_OPERATOR_IMAGE {image!r} is not one image id")
+        domain = CASES["c"]["services"]
+        # awebai.org founded and J1, as j and k do them.
+        prepared = self.prepare("main")
+        self.publish(prepared)
+        first = self.created("create", finish_argv(prepared, NAME), prepared)
+        self.roster(first)
+        self.founder_join("founder-join", first)
+        self.roster(first)
+        # C1/C2: Bob's ID issued from the mailed code, as case m issues it; his key current; no admin:awebai.org row.
+        issuer = mailbox_case.Case(self, image, check_human_prepared)
+        try:
+            issuer.operator_up()
+            bob, answer, *_ = issuer.bob_registered()
+            bob_key = answer["did_key"]
+            self.roster(first)
+            self.passphrases[bob], self.homes[bob] = (
+                issuer.passphrases[bob],
+                issuer.homes[bob],
+            )
+            before = self.person_files("c3-bob-files-before", self.homes[bob])
+            # C3: an invitation that is not his is refused before any custody or signature.
+            refused, terminal = self.person_join(
+                "c3-bob-join-not-his",
+                bob,
+                founder_invitation(first),
+                refusal="member_mismatch",
+            )
+            check_coded_refusal(
+                refused, terminal["exit"], terminal["stdout"], "member_mismatch"
+            )
+            mailbox_case.check_current_key(issuer.key_read("c3-bob-key", bob), bob_key)
+            self.roster(first)
+            if self.person_files("c3-bob-files-after", self.homes[bob]) != before:
+                raise Unexpected("the refused join changed the files under Bob's HOME")
+            # C4: the founder home invites the same issued ID into admin:awebai.org.
+            invited = self.native_raw(
+                "c4-invite-bob",
+                [
+                    CLI,
+                    "team",
+                    "invite",
+                    bob,
+                    "--human-domain",
+                    domain,
+                    "--name",
+                    "bob",
+                    "--team",
+                    f"admin:{DOMAIN}",
+                    "--founder-home",
+                    "/w/homes/main",
+                    "--json",
+                ],
+            )
+            invite = self.answer_of("c4-invite-bob", invited)
+            certificate = check_invited(
+                invite, invited.returncode, bob, bob_key, domain
+            )
+            # C5: Bob joins at his terminal with one unlock; the same join again is already_joined.
+            for name, status in (
+                ("c5-bob-join", "joined"),
+                ("c5-bob-join-again", "already_joined"),
+            ):
+                joined, terminal = self.person_join(name, bob, invite["invitation"])
+                if status == "joined":
+                    check_unlocks(terminal["stdout"], bob, 1)
+                check_person_joined(
+                    self.answer_of(
+                        name, subprocess.CompletedProcess([], terminal["exit"], joined)
+                    ),
+                    terminal["exit"],
+                    terminal["stdout"],
+                    status,
+                    bob,
+                    bob_key,
+                    domain,
+                    certificate,
+                )
+            # C6: the founder and Bob; his key unchanged, no second ID.
+            self.roster(first, [person_row(first, certificate, bob, bob_key)])
+            mailbox_case.check_current_key(issuer.key_read("c6-bob-key", bob), bob_key)
+        except mailbox_case.Refused as failed:
+            raise Unexpected(str(failed)) from failed
+
     def run(self) -> None:
-        if self.case in ("j", "m", "k", "a"):
+        if self.case in ("j", "m", "k", "a", "c"):
             self.e5 = self.adapter()
             self.person = f"{self.state['project']}-person"
             self.exchange = self.fs / "exchange"

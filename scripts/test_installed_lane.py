@@ -198,6 +198,11 @@ class Lane(Base):
         )
         self.assertIsNone(world.shapes["j"]["server_image"])
         self.assertEqual(world.shapes["m"]["services"], "alice-org.test")
+        self.assertEqual(world.shapes["c"]["services"], "alice-org.test")
+        self.assertEqual(
+            world.shapes["c"]["namespaces"], ["awebai.org", "alice-org.test"]
+        )
+        self.assertIsNone(world.shapes["c"]["server_image"])
         self.assertEqual(
             world.shapes["l4"]["loss"], ("POST", "/v1/namespaces/awebai.org/teams")
         )
