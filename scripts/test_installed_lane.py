@@ -20,7 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import installed_lane as lane  # noqa: E402
-import stage_installed_pair as staging  # noqa: E402
 import installed_world  # noqa: E402
 from test_installed_world import Clock as WorldClock, Docker  # noqa: E402
 
@@ -341,6 +340,40 @@ class BuildRecord(Base):
         self.assertIn(
             "server image build",
             json.loads((self.evidence / "lane.json").read_text())["reason"],
+        )
+
+    def test_the_person_package_table_and_its_reader_logs_reach_the_evidence_when_a_later_build_fails(
+        self,
+    ):
+        reader = (
+            "person-packages.owner.json",
+            "person-packages.tsv",
+            "person-packages.create.log",
+            "person-packages.cp.log",
+            "person-packages.rm.log",
+            "person-packages.absence.log",
+        )
+
+        def failing(repo, out, run, deadline=None, clock=None):
+            out.mkdir(parents=True)
+            for name in reader:
+                (out / name).write_text(name, encoding="utf-8")
+            (out / "operator.build.log").write_text("exit: 1\n", encoding="utf-8")
+            raise lane.installed_images.BuildFailed("the operator image build exited 1")
+
+        with redirect_stdout(io.StringIO()):
+            code = lane.main(
+                [str(self.pair_dir), str(self.out), str(self.evidence)],
+                environ=self.environ,
+                run=Journeys(),
+                held=World(),
+                build=failing,
+                clock=Clock(),
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            sorted(p.name for p in (self.evidence / "images").iterdir()),
+            sorted([*reader, "operator.build.log"]),
         )
 
 

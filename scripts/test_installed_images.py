@@ -3,6 +3,7 @@ candidate's committed tree, each image named by the id its own build wrote and r
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -21,11 +22,32 @@ RECIPES = (
     "scripts/e2e/installed/operator.Dockerfile",
 )
 
+# The person image's whole installed-package table, as its recipe writes it with dpkg-query.
+PACKAGES = (
+    "ca-certificates\t20261130ubuntu0.24.04.1\tall\n"
+    "dbus\t1.14.10-4ubuntu4.2\tamd64\n"
+    "dbus-bin\t1.14.10-4ubuntu4.2\tamd64\n"
+    "dbus-daemon\t1.14.10-4ubuntu4.2\tamd64\n"
+    "dbus-user-session\t1.14.10-4ubuntu4.2\tamd64\n"
+    "gnome-keyring\t46.1-2ubuntu0.2\tamd64\n"
+    "libdbus-1-3\t1.14.10-4ubuntu4.2\tamd64\n"
+    "libsecret-1-0\t0.21.4-1build3\tamd64\n"
+    "libsecret-tools\t0.21.4-1build3\tamd64\n"
+)
+
 
 class Docker:
     """A scripted builder: each build writes its --iidfile; inspect answers ARCH for that id."""
 
-    def __init__(self, arch="linux/amd64", fail=None, wrong_id=False):
+    def __init__(
+        self,
+        arch="linux/amd64",
+        fail=None,
+        wrong_id=False,
+        packages=PACKAGES,
+        hang=(),
+        remains=False,
+    ):
         self.calls, self.arch, self.fail, self.wrong_id, self.built = (
             [],
             arch,
@@ -33,6 +55,8 @@ class Docker:
             wrong_id,
             0,
         )
+        self.packages, self.hang, self.remains = packages, hang, remains
+        self.created, self.owner, self.owned_at_create = None, None, None
 
     def __call__(self, argv, **kwargs):
         self.calls.append(list(argv))
@@ -61,6 +85,18 @@ class Docker:
             iid = argv[-1]
             shown = "sha256:" + "f" * 64 if self.wrong_id else iid
             return subprocess.CompletedProcess(argv, 0, f"{shown} {self.arch}\n", "")
+        if any(argv[:2] == ["docker", verb] for verb in self.hang):
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"), b"part", b"")
+        if argv[:2] == ["docker", "create"]:
+            self.created = argv[argv.index("--name") + 1]
+            self.owned_at_create = self.owner is not None and self.owner.exists()
+            return subprocess.CompletedProcess(argv, 0, "c0ffee\n", "")
+        if argv[:2] == ["docker", "cp"]:
+            Path(argv[-1]).write_text(self.packages, encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[:3] == ["docker", "ps", "-a"]:
+            shown = f"{self.created}\n" if self.remains and self.created else ""
+            return subprocess.CompletedProcess(argv, 0, shown, "")
         if argv[0] == "go":
             self.go_kwargs = kwargs
             Path(argv[argv.index("-o") + 1]).write_bytes(b"\x7fELF reader")
@@ -130,6 +166,120 @@ class Build(unittest.TestCase):
                 Path("/repo"), self.out, run=Docker(fail=("server/Dockerfile",))
             )
         self.assertIn("server", str(raised.exception))
+
+    def test_the_person_image_s_whole_package_table_is_read_from_that_image_and_kept(
+        self,
+    ):
+        docker = Docker()
+        docker.owner = self.out / "person-packages.owner.json"
+        record = images.build_all(Path("/repo"), self.out, run=docker)
+        self.assertTrue(docker.owned_at_create)
+        person = record["images"]["person"]
+        kept = self.out / "person-packages.tsv"
+        self.assertEqual(kept.read_text(encoding="utf-8"), PACKAGES)
+        self.assertEqual(
+            person["packages"]["sha256"], hashlib.sha256(PACKAGES.encode()).hexdigest()
+        )
+        self.assertIn(
+            ["libdbus-1-3", "1.14.10-4ubuntu4.2", "amd64"], person["packages"]["table"]
+        )
+        self.assertEqual(len(person["packages"]["table"]), 9)
+        create = next(c for c in docker.calls if c[:2] == ["docker", "create"])
+        self.assertEqual(create[-1], person["image_id"])
+        self.assertEqual(create[create.index("--platform") + 1], "linux/amd64")
+        self.assertEqual(create[create.index("--network") + 1], "none")
+        name, label = (
+            create[create.index("--name") + 1],
+            create[create.index("--label") + 1],
+        )
+        owner = json.loads((self.out / "person-packages.owner.json").read_text())
+        self.assertEqual(owner, {"name": name, "label": label})
+        verbs = [
+            c[1]
+            for c in docker.calls
+            if c[0] == "docker" and c[1] in ("create", "cp", "rm", "ps", "start", "run")
+        ]
+        self.assertEqual(verbs, ["create", "cp", "rm", "ps"])
+        cp = next(c for c in docker.calls if c[:2] == ["docker", "cp"])
+        self.assertEqual(cp[2], f"{name}:/etc/person-packages.tsv")
+        absence = next(c for c in docker.calls if c[:3] == ["docker", "ps", "-a"])
+        self.assertIn(f"label={label}", absence)
+        operator = next(
+            i
+            for i, c in enumerate(docker.calls)
+            if str(self.out / "operator" / "Dockerfile") in c
+        )
+        self.assertLess(docker.calls.index(cp), operator)
+        self.assertEqual(json.loads((self.out / "images.json").read_text()), record)
+
+    def test_a_missing_or_unreadable_package_table_fails_and_still_removes_the_reader(
+        self,
+    ):
+        cases = {
+            "empty": Docker(packages=""),
+            "no gnome-keyring": Docker(
+                packages=PACKAGES.replace("gnome-keyring\t", "gnome-keyrinx\t")
+            ),
+            "a short row": Docker(packages=PACKAGES.replace("\tamd64\n", "\n", 1)),
+            "a failed copy": Docker(fail=("docker cp",)),
+            "a timed-out create": Docker(hang=("create",)),
+            "a timed-out copy": Docker(hang=("cp",)),
+        }
+        for case, docker in cases.items():
+            with self.subTest(case=case):
+                out = Path(tempfile.mkdtemp()) / "images"
+                with self.assertRaises(images.BuildFailed) as raised:
+                    images.build_all(Path("/repo"), out, run=docker)
+                self.assertIn("person", str(raised.exception))
+                verbs = [
+                    c[1]
+                    for c in docker.calls
+                    if c[:2] in (["docker", "rm"], ["docker", "ps"])
+                ]
+                self.assertEqual(verbs, ["rm", "ps"])
+                self.assertFalse(
+                    any(c[:2] == ["docker", "start"] for c in docker.calls)
+                )
+                self.assertFalse((out / "images.json").exists())
+                self.assertTrue((out / "person-packages.owner.json").exists())
+
+    def test_a_reader_still_present_after_removal_fails_the_lane(self):
+        with self.assertRaises(images.BuildFailed) as raised:
+            images.build_all(Path("/repo"), self.out, run=Docker(remains=True))
+        self.assertIn("remains", str(raised.exception))
+
+    def test_a_later_build_failure_keeps_the_person_package_table(self):
+        with self.assertRaises(images.BuildFailed):
+            images.build_all(
+                Path("/repo"),
+                self.out,
+                run=Docker(fail=(str(self.out / "operator" / "Dockerfile"),)),
+            )
+        self.assertEqual(
+            (self.out / "person-packages.tsv").read_text(encoding="utf-8"), PACKAGES
+        )
+
+    def test_the_committed_person_recipe_pins_no_package_version_and_records_every_package(
+        self,
+    ):
+        recipe = (
+            Path(__file__).resolve().parent / "e2e" / "installed" / "person.Dockerfile"
+        ).read_text(encoding="utf-8")
+        install = recipe[recipe.index("apt-get install") : recipe.index("rm -rf")]
+        self.assertNotRegex(install, r"[a-z0-9.+-]+=[0-9]")
+        for package in (
+            "gnome-keyring",
+            "libsecret-tools",
+            "dbus-user-session",
+            "dbus",
+            "ca-certificates",
+        ):
+            self.assertRegex(install, rf"\s{re.escape(package)}\s")
+        self.assertIn(
+            "dpkg-query -W -f='${Package}\\t${Version}\\t${Architecture}\\n' > /etc/person-packages.tsv",
+            recipe,
+        )
+        self.assertIn("FROM docker.io/library/ubuntu@sha256:", recipe)
 
     def test_the_output_directory_is_made_once(self):
         images.build_all(Path("/repo"), self.out, run=Docker())

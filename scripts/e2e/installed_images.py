@@ -12,8 +12,9 @@ working tree. Built for linux/amd64, each by its source-owned recipe:
 and founder-read (cli/go/aweb/cmd/founder-read), the independent reader, with Go.
 
 Each image is named by the id its own build wrote (--iidfile), read back from the engine as that id and
-linux/amd64; anything else stops the lane. OUT/images.json records the commit, each image's id, recipe and
-platform, and the reader's sha256. OUT must not exist.
+linux/amd64; anything else stops the lane. The person image's whole installed-package table is copied out of
+that image as soon as it is built (OUT/person-packages.tsv). OUT/images.json records the commit, each image's id,
+recipe and platform, that table, and the reader's sha256. OUT must not exist.
 """
 
 import hashlib
@@ -21,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -173,6 +175,121 @@ def bounded(run, deadline, clock):
     return call
 
 
+# The packages the person recipe asks apt for; its whole installed table, with whatever versions apt resolved and
+# their dependencies, is read back from the built image.
+PERSON_PACKAGES = (
+    "gnome-keyring",
+    "libsecret-tools",
+    "dbus-user-session",
+    "dbus",
+    "ca-certificates",
+)
+READER_TIMEOUT = 120
+
+
+def package_table(text: str) -> list[list[str]]:
+    """dpkg-query's package, version and architecture rows; anything else is not a table."""
+    rows = [line.split("\t") for line in text.splitlines()]
+    if not rows or any(len(row) != 3 or not all(row) for row in rows):
+        raise BuildFailed(
+            "the person image's package table is empty or has a malformed row"
+        )
+    missing = sorted(set(PERSON_PACKAGES) - {row[0] for row in rows})
+    if missing:
+        raise BuildFailed(f"the person image's package table lacks {missing}")
+    return rows
+
+
+def person_packages(image_id: str, out: Path, run) -> dict:
+    """The person image's installed-package table, copied from a container of exactly that image that is created
+    and never started. Its name and label are recorded before it exists; whatever happens, it is removed and its
+    absence read back by label, within the lane's same budget, so a failed or timed-out read leaves nothing behind
+    or says that its absence is unknown."""
+    name = "aweb-installed-person-packages-" + secrets.token_hex(6)
+    label = f"aweb.installed.reader={name}"
+    (out / "person-packages.owner.json").write_text(
+        json.dumps({"name": name, "label": label}) + "\n", encoding="utf-8"
+    )
+    kept = out / "person-packages.tsv"
+    failure, record = None, None
+    try:
+        checked(
+            run,
+            [
+                "docker",
+                "create",
+                "--name",
+                name,
+                "--label",
+                label,
+                "--platform",
+                PLATFORM,
+                "--network",
+                "none",
+                image_id,
+            ],
+            "the person package reader's create",
+            timeout=READER_TIMEOUT,
+            log=out / "person-packages.create.log",
+        )
+        checked(
+            run,
+            ["docker", "cp", f"{name}:/etc/person-packages.tsv", str(kept)],
+            "the person package table's copy",
+            timeout=READER_TIMEOUT,
+            log=out / "person-packages.cp.log",
+        )
+        text = kept.read_text(encoding="utf-8") if kept.exists() else ""
+        record = {
+            "file": kept.name,
+            "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "table": package_table(text),
+        }
+    except BuildFailed as failed:
+        failure = failed
+    left = reader_removed(name, label, out, run)
+    if failure is not None:
+        raise BuildFailed(f"{failure}; {left}" if left else str(failure)) from failure
+    if left:
+        raise BuildFailed(left)
+    return record
+
+
+def reader_removed(name: str, label: str, out: Path, run) -> str | None:
+    """None once the reader is gone by its label, else why its absence is not established."""
+    try:
+        checked(
+            run,
+            ["docker", "rm", "-f", name],
+            "the person package reader's removal",
+            timeout=READER_TIMEOUT,
+            log=out / "person-packages.rm.log",
+        )
+    except BuildFailed:
+        pass
+    try:
+        shown = checked(
+            run,
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                f"label={label}",
+                "--format",
+                "{{.Names}}",
+            ],
+            "the person package reader's absence readback",
+            timeout=READER_TIMEOUT,
+            log=out / "person-packages.absence.log",
+        ).stdout.split()
+    except BuildFailed as failed:
+        return f"the person package reader {name}'s absence is unknown: {failed}"
+    return (
+        f"the person package reader {name} remains after its removal" if shown else None
+    )
+
+
 def build_all(
     repo: Path, out: Path, run=subprocess.run, deadline: float | None = None, clock=time
 ) -> dict:
@@ -208,6 +325,9 @@ def build_all(
         "awid": build("awid", source / "awid" / "Dockerfile.release", source, out, run),
         "server": build("server", source / "server" / "Dockerfile", source, out, run),
         "person": build("person", person / "Dockerfile", person, out, run),
+    }
+    built["person"]["packages"] = person_packages(built["person"]["image_id"], out, run)
+    built |= {
         "operator": build(
             "operator",
             operator / "Dockerfile",

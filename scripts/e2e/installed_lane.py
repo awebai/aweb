@@ -111,11 +111,18 @@ def publish_case(work: Path, kept: Path) -> None:
 
 
 def publish_images(images: Path, kept: Path) -> None:
-    """The images record and every build's whole output (installed_images), whatever the builds' outcome."""
+    """The images record, every build's whole output and the person image's package table with its reader's
+    receipts (installed_images), whatever the builds' outcome."""
     if not images.is_dir():
         return
     kept.mkdir(parents=True, exist_ok=True)
-    for path in sorted([*images.glob("*.build.log"), *images.glob("images.json")]):
+    for path in sorted(
+        [
+            *images.glob("*.build.log"),
+            *images.glob("images.json"),
+            *images.glob("person-packages.*"),
+        ]
+    ):
         shutil.copyfile(path, kept / path.name)
 
 
