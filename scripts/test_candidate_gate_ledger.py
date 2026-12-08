@@ -80,6 +80,21 @@ class CompleteGateVerdictTests(unittest.TestCase):
         )
         self.assertEqual([STAGES], declared)
 
+    def test_a_release_reuse_must_record_every_stage(self):
+        tree = "59c85d2fc4bf7bd771edb468afb7e1cb9d3c9487"
+        self.assertTrue(
+            reused_every_stage(f"gate: tree {tree} passed {STAGES}; no stages run\n")
+        )
+        six = STAGES.replace(" installed-journeys", "")
+        for output in (
+            f"gate: tree {tree} passed {six}; no stages run\n",
+            f"gate: tree {tree} passed checks; no stages run\n",
+            f"gate: tree {tree} passed {STAGES}\n",
+            f"candidate: {STAGES} no stages run\n",
+        ):
+            with self.subTest(output=output):
+                self.assertFalse(reused_every_stage(output))
+
     def suite(self, selection: str, *failures: str):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -264,6 +279,13 @@ def checked(root: Path, *args: str):
     result = run(root, *args)
     assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout.strip()
+
+
+def reused_every_stage(output: str) -> bool:
+    """Whether OUTPUT holds the wrapper's cache-hit record for the complete stage list, as a release requests it,
+    and not for a focused selection or a list missing a stage."""
+    record = rf"gate: tree \S+ passed {re.escape(STAGES)}; no stages run"
+    return any(re.fullmatch(record, line) for line in output.splitlines())
 
 
 def stage_rows(rows: list[str]) -> list[list[str]]:
@@ -530,10 +552,7 @@ candidate-gate:
             "aw-v1.2.3",
             stages="checks",
         )
-        assert (
-            "no stages run" in output
-            and "checks user-paths unit artifacts integration" in output
-        )
+        assert reused_every_stage(output), output
         assert checked(repo, "git", "rev-parse", "aw-v1.2.3^{commit}") == checked(
             repo, "git", "rev-parse", "HEAD"
         )
