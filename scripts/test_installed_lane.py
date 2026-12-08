@@ -45,7 +45,12 @@ def pair(directory: Path) -> dict:
         "archive_sha256": digest[archive],
         "installer": installer.name,
         "installer_sha256": digest[installer],
-        "framework": {"source_revision": "r" * 40, "bundle_sha256": "sha256-b"},
+        "target": "linux/amd64",
+        "framework": {
+            "source_revision": "r" * 40,
+            "source_tree": "t" * 40,
+            "bundle_sha256": "sha256-b",
+        },
         "executable_sha256": "e" * 64,
     }
     (directory / "build-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")

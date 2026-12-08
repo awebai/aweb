@@ -131,6 +131,14 @@ if [[ -n "$RELEASE_FILES" ]]; then
     || refuse "AWEB_CANDIDATE_RELEASE_FILES is not one release's built files"
   external_inputs+="RELEASE_FILES=$(printf '%s\n' "$release_listing" | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"$'\n'
 fi
+# A delivered installed pair is a gate input: its identity (stage_installed_pair.py manifest: the four pins and
+# what its receipt names of source, bundle, target and version, never its directory) is in the key, so a
+# changed pair cannot reuse a pass. No pair, no entry: earlier heads keep their keys.
+if [[ -n "${AWEB_GATE_PAIR_DIR:-}" ]]; then
+  installed_pair_identity="$(python3 "$ROOT/scripts/stage_installed_pair.py" identity "$AWEB_GATE_PAIR_DIR")" \
+    || refuse "the delivered installed pair does not match its pins"
+  external_inputs+="INSTALLED_PAIR=$installed_pair_identity"$'\n'
+fi
 gate_setting() {
   local name="$1" default="$2" value
   value="${!name:-$default}"
@@ -458,7 +466,7 @@ fi
 installed_pair=""
 if [[ " $pending " == *" installed-journeys "* && -n "${AWEB_GATE_PAIR_DIR:-}" ]]; then
   installed_pair="$docker_bind_root/installed-pair"
-  python3 "$ROOT/scripts/stage_installed_pair.py" "$AWEB_GATE_PAIR_DIR" "$installed_pair" \
+  python3 "$ROOT/scripts/stage_installed_pair.py" stage "$AWEB_GATE_PAIR_DIR" "$installed_pair" \
     || refuse "the delivered installed pair does not match its pins"
 fi
 socket_gid="$(docker run --rm \

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The installed-journeys lane's admitted release pair: checked against its pins, then staged read-only.
 
-    stage_installed_pair.py SOURCE DEST
+    stage_installed_pair.py identity SOURCE
+    stage_installed_pair.py stage SOURCE DEST
 
 SOURCE is the pair as the gate's pair transport delivered it (AWEB_GATE_PAIR_DIR): the archive, aweb-release-pair
 and build-receipt.json. The receipt must match AWEB_GATE_PAIR_RECEIPT_SHA256; the archive and installer it names
@@ -63,7 +64,36 @@ def admitted_pair(pair_dir: Path, environ=os.environ) -> dict:
         "pins": pins,
         "version": receipt["version"],
         "source_revision": receipt["framework"]["source_revision"],
+        "source_tree": receipt["framework"]["source_tree"],
+        "bundle_sha256": receipt["framework"]["bundle_sha256"],
+        "target": receipt["target"],
     }
+
+
+def manifest(pair: dict) -> dict:
+    """The admitted pair's identity: its four pins and what its pinned receipt names of its source, framework
+    bundle, target and version. Never its directory: where a pair is delivered is transport, not identity."""
+    return {
+        "archive_sha256": pair["pins"]["archive"],
+        "installer_sha256": pair["pins"]["installer"],
+        "receipt_sha256": pair["pins"]["receipt"],
+        "executable_sha256": pair["pins"]["executable"],
+        "bundle_sha256": pair["bundle_sha256"],
+        "source_revision": pair["source_revision"],
+        "source_tree": pair["source_tree"],
+        "target": pair["target"],
+        "version": pair["version"],
+    }
+
+
+def identity(pair_dir: Path, environ=os.environ) -> str:
+    """One sha256 over the canonical manifest, for the gate's ledger key."""
+    canonical = json.dumps(
+        manifest(admitted_pair(pair_dir, environ)),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def stage(source: Path, dest: Path, environ=os.environ) -> dict:
@@ -77,13 +107,22 @@ def stage(source: Path, dest: Path, environ=os.environ) -> dict:
     return admitted_pair(dest, environ)
 
 
+def main(argv: list[str]) -> None:
+    if len(argv) == 2 and argv[0] == "identity":
+        print(identity(Path(argv[1]).resolve()))
+    elif len(argv) == 3 and argv[0] == "stage":
+        staged = stage(Path(argv[1]).resolve(), Path(argv[2]).resolve())
+        print(
+            f"installed pair staged: {staged['version']} from {staged['source_revision']}"
+        )
+    else:
+        raise SystemExit(
+            "usage: stage_installed_pair.py identity SOURCE | stage SOURCE DEST"
+        )
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: stage_installed_pair.py SOURCE DEST")
     try:
-        staged = stage(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+        main(sys.argv[1:])
     except (PairRefused, OSError, ValueError, KeyError) as error:
-        raise SystemExit(f"the installed pair was not staged: {error}") from None
-    print(
-        f"installed pair staged: {staged['version']} from {staged['source_revision']}"
-    )
+        raise SystemExit(f"the installed pair was refused: {error}") from None
