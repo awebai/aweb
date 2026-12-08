@@ -259,3 +259,32 @@ class Deadline(unittest.TestCase):
                 clock=self.Clock(100),
             )
         self.assertEqual(docker.calls, [])
+
+
+class TimedOutBuild(unittest.TestCase):
+    def test_a_build_that_times_out_keeps_its_partial_output_and_says_its_completion_is_unknown(
+        self,
+    ):
+        docker = Docker()
+
+        def run(argv, **kwargs):
+            if argv[:2] == ["docker", "build"] and "server/Dockerfile" in " ".join(
+                argv
+            ):
+                raise subprocess.TimeoutExpired(
+                    argv,
+                    kwargs["timeout"],
+                    output="step 3/9 partial out",
+                    stderr="partial err",
+                )
+            return docker(argv, **kwargs)
+
+        out = Path(tempfile.mkdtemp()) / "images"
+        with self.assertRaises(images.BuildFailed) as raised:
+            images.build_all(Path("/repo"), out, run=run)
+        self.assertIn("server", str(raised.exception))
+        log = (out / "server.build.log").read_text()
+        self.assertIn("step 3/9 partial out", log)
+        self.assertIn("partial err", log)
+        self.assertIn("completion: unknown", log)
+        self.assertNotIn("exit:", log)

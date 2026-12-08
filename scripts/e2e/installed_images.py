@@ -42,9 +42,31 @@ class BuildFailed(RuntimeError):
     """An image or the reader could not be built as recorded."""
 
 
+def text_of(stream) -> str:
+    if stream is None:
+        return ""
+    return (
+        stream.decode("utf-8", errors="replace")
+        if isinstance(stream, bytes)
+        else stream
+    )
+
+
 def checked(run, argv, what, timeout=BUILD_TIMEOUT, log: Path | None = None, **kwargs):
     """ARGV run once, bounded; with LOG, its whole output and exit kept there whatever the outcome."""
-    result = run(argv, capture_output=True, text=True, timeout=timeout, **kwargs)
+    try:
+        result = run(argv, capture_output=True, text=True, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired as expired:
+        if log is not None:
+            log.write_text(
+                f"argv: {json.dumps(argv)}\ncompletion: unknown (no answer within {expired.timeout}s)\n"
+                f"--- stdout\n{text_of(expired.output)}--- stderr\n{text_of(expired.stderr)}",
+                encoding="utf-8",
+            )
+        where = f" (partial output: {log})" if log is not None else ""
+        raise BuildFailed(
+            f"{what} gave no answer within {expired.timeout}s{where}; its completion is unknown"
+        ) from expired
     if log is not None:
         log.write_text(
             f"argv: {json.dumps(argv)}\nexit: {result.returncode}\n--- stdout\n{result.stdout or ''}"

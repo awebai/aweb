@@ -64,6 +64,9 @@ JOURNEY_TIMEOUT = 3600
 # a case starts only with CASE_MINIMUM left. Each world's teardown keeps its own bounds (installed_world).
 LANE_DEADLINE = 10800
 CASE_MINIMUM = 600
+# Held back from LANE_DEADLINE for the last world's teardown and runtime removal (installed_world bounds each
+# of its teardown calls; this covers them), so every journey must complete by LANE_DEADLINE - TEARDOWN_RESERVE.
+TEARDOWN_RESERVE = 1800
 # What of a case is public evidence: its verdict, its world's state (which holds no secret) and teardown, its
 # recorded calls, a lost-answer record, and the person's command answers (EXCHANGE_ANSWERS) for independent
 # judging. Never its world directory (TLS keys), private directory (env-files, the signer), the rest of its CLI file
@@ -82,6 +85,10 @@ def world_shape(case: str, built: dict) -> dict:
         "services": spec.get("services"),
         "server_image": built["images"]["server"]["image_id"] if case == "k" else None,
     }
+
+
+class LaneBound(RuntimeError):
+    """A case's journey could not complete within the lane's completion bound."""
 
 
 def publish_case(work: Path, kept: Path) -> None:
@@ -128,10 +135,14 @@ def run_case(
     run=subprocess.run,
     held=installed_world.held,
     clock=time,
-    timeout: float = JOURNEY_TIMEOUT,
+    finish: float | None = None,
 ) -> tuple[dict, bool]:
     """One case's row, and whether its cleanup is established (its world's teardown reported no error and its
-    runtime is gone). The case's own failure and its cleanup's are kept apart in the row."""
+    runtime is gone). The case's own failure and its cleanup's are kept apart in the row. FINISH is the lane's
+    absolute completion bound on CLOCK: the journey gets only what is left of it once the world is up, none if
+    nothing is, and a journey that completes after it is not a pass."""
+    finish = clock.monotonic() + JOURNEY_TIMEOUT if finish is None else finish
+    timeout = None
     work = out / "cases" / case
     began = clock.monotonic()
     row = {
@@ -151,6 +162,12 @@ def run_case(
     outcome = {}
     try:
         with held(work, awid, awid, outcome=outcome, **world_shape(case, built)):
+            left = finish - clock.monotonic()
+            if left <= 0:
+                raise LaneBound(
+                    "the world was up only after the lane's completion bound; no journey ran"
+                )
+            timeout = min(JOURNEY_TIMEOUT, left)
             journey = run(
                 [
                     sys.executable,
@@ -175,6 +192,10 @@ def run_case(
                 and verdict
                 and verdict.get("result") == "passed"
             ):
+                if clock.monotonic() > finish:
+                    raise LaneBound(
+                        "the journey passed only after the lane's completion bound"
+                    )
                 row["status"] = "PASSED"
             else:
                 row["reason"] = (verdict or {}).get(
@@ -184,6 +205,8 @@ def run_case(
         row["reason"] = (
             f"the journey did not finish within {timeout:.0f}s; its effect is unknown"
         )
+    except LaneBound as late:
+        row["status"], row["reason"] = "FAILED", str(late)
     except (
         Exception
     ) as error:  # the world's teardown already ran in held; its outcome is read below
@@ -233,8 +256,9 @@ def lane(
     finally:
         publish_images(out / "images", evidence / "images")
     rows, stopped = [], None
+    finish = deadline - TEARDOWN_RESERVE
     for case in REQUIRED_CASES:
-        left = deadline - clock.monotonic()
+        left = finish - clock.monotonic()
         if stopped:
             rows.append(
                 {
@@ -265,7 +289,7 @@ def lane(
                 run=run,
                 held=held,
                 clock=clock,
-                timeout=min(JOURNEY_TIMEOUT, left),
+                finish=finish,
             )
             rows.append(row)
             if not clean:

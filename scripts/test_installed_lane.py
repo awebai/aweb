@@ -457,3 +457,125 @@ class Pair(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompletionBound(Base):
+    """One absolute completion bound carries through world startup and the journey: the journey gets only what
+    is left after startup, and a success after the bound is not a pass. Crossed through the world's real held with
+    a scripted Docker, both on one virtual clock."""
+
+    def run_one(self, startup, journey_seconds, deadline=601, reserve=0):
+        clock = WorldClock()
+        docker = Docker(clock=clock, probe_seconds=startup)
+        timeouts = []
+
+        def journey(argv, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            clock.now += journey_seconds
+            (Path(argv[2]) / "journey.json").write_text(
+                json.dumps({"result": "passed"}), encoding="utf-8"
+            )
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        saved = (
+            lane.REQUIRED_CASES,
+            lane.LANE_DEADLINE,
+            lane.CASE_MINIMUM,
+            lane.TEARDOWN_RESERVE,
+        )
+        (
+            lane.REQUIRED_CASES,
+            lane.LANE_DEADLINE,
+            lane.CASE_MINIMUM,
+            lane.TEARDOWN_RESERVE,
+        ) = ["w1"], deadline, 1, reserve
+        try:
+            with redirect_stdout(io.StringIO()):
+                code = lane.lane(
+                    self.pair_dir,
+                    Path("/repo"),
+                    self.out,
+                    self.evidence,
+                    run=journey,
+                    held=functools.partial(
+                        installed_world.held, run=docker, clock=clock
+                    ),
+                    build=build,
+                    clock=clock,
+                    environ=self.environ,
+                )
+        finally:
+            (
+                lane.REQUIRED_CASES,
+                lane.LANE_DEADLINE,
+                lane.CASE_MINIMUM,
+                lane.TEARDOWN_RESERVE,
+            ) = saved
+        return code, timeouts, self.rows()["w1"]
+
+    def test_a_slow_start_leaves_the_journey_only_what_is_left_and_a_late_success_fails(
+        self,
+    ):
+        code, timeouts, row = self.run_one(startup=120, journey_seconds=500)
+        self.assertEqual(timeouts, [481])
+        self.assertEqual(code, 1)
+        self.assertEqual(row["status"], "FAILED")
+        self.assertIn("completion bound", row["reason"])
+
+    def test_the_teardown_reserve_is_held_back_from_the_journey(self):
+        code, timeouts, row = self.run_one(
+            startup=0, journey_seconds=450, deadline=601, reserve=200
+        )
+        self.assertEqual(timeouts, [401])
+        self.assertEqual(row["status"], "FAILED")
+
+    def test_a_timely_journey_passes(self):
+        code, timeouts, row = self.run_one(startup=0, journey_seconds=500)
+        self.assertEqual(timeouts, [601])
+        self.assertEqual((code, row["status"]), (0, "PASSED"))
+
+    def test_a_world_that_starts_after_the_bound_runs_no_journey(self):
+        # startup within the world's own readiness limit, but past the lane's bound
+        code, timeouts, row = self.run_one(startup=110, journey_seconds=1, deadline=100)
+        self.assertEqual(timeouts, [])
+        self.assertEqual(row["status"], "FAILED")
+
+
+class TimedOutBuildEvidence(Base):
+    def test_a_timed_out_build_leaves_a_failed_lane_with_its_partial_output_in_the_evidence(
+        self,
+    ):
+        from test_installed_images import Docker as Builder
+
+        builder = Builder()
+
+        def run(argv, **kwargs):
+            if argv[:2] == ["docker", "build"] and "server/Dockerfile" in " ".join(
+                argv
+            ):
+                raise subprocess.TimeoutExpired(
+                    argv, kwargs["timeout"], output="partial out", stderr="partial err"
+                )
+            return builder(argv, **kwargs)
+
+        printed = io.StringIO()
+        with redirect_stdout(printed):
+            code = lane.main(
+                [str(self.pair_dir), str(self.out), str(self.evidence)],
+                environ=self.environ,
+                run=run,
+                held=World(),
+                clock=Clock(),
+            )
+        self.assertEqual(code, 1)
+        record = json.loads((self.evidence / "lane.json").read_text())
+        self.assertEqual(record["verdict"], "FAILED")
+        self.assertIn("completion is unknown", record["reason"])
+        log = (self.evidence / "images" / "server.build.log").read_text()
+        self.assertIn("partial out", log)
+        self.assertIn("completion: unknown", log)
+        self.assertTrue((self.evidence / "images" / "awid.build.log").exists())
+        self.assertIn(
+            "installed-journeys FAILED: the server image build gave no answer",
+            printed.getvalue(),
+        )
