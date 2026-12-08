@@ -454,6 +454,41 @@ def pair_files(pair):
     ]
 
 
+def place_pair(executor, pair, pair_dir=GUEST_PAIR):
+    """The admitted pair's files uploaded into PAIR_DIR in the guest, root-owned, each at its own mode, and the
+    directory closed read-only once every admitted file is in it."""
+    executor.run(
+        f"install -d -m 0755 -o root -g root {GUEST_FILES} {pair_dir}",
+        "pair-directory",
+    )
+    for name, _, mode in pair_files(pair):
+        executor.upload(
+            Path(pair["directory"]) / name, pair_dir + "/" + name, mode=mode
+        )
+    executor.run(f"chmod 0555 {pair_dir}", "pair-directory-closed")
+
+
+def pair_recheck(pair, pair_dir=GUEST_PAIR):
+    """Guest shell lines that stop before the gate unless PAIR_DIR holds exactly the admitted files, byte for
+    byte."""
+    listing = "\n".join(sorted(name for name, _, _ in pair_files(pair)))
+    checks = "".join(
+        f"echo {Q(digest + '  ' + pair_dir + '/' + name)} | sha256sum -c - || exit 70\n"
+        for name, digest, _ in pair_files(pair)
+    )
+    return f"""test "$(ls -A {Q(pair_dir)})" = {Q(listing)} || exit 70
+{checks}"""
+
+
+def pair_environment(pair, pair_dir=GUEST_PAIR):
+    """What a gate reads of an admitted pair: where it is, the receipt's pin and the executable it names."""
+    return [
+        f"AWEB_GATE_PAIR_DIR={pair_dir}",
+        f"AWEB_GATE_PAIR_RECEIPT_SHA256={pair['receipt']['sha256']}",
+        f"AWEB_GATE_PAIR_EXECUTABLE_SHA256={pair['executable_sha256']}",
+    ]
+
+
 def pair_source_bundle(repo, pair, out):
     """The pair's own source for the guest: its receipt's commit as refs/heads/pair-source, refused before boot
     unless REPO (the operator's aweb repository) holds that commit and its framework/ tree is the receipt's
@@ -846,25 +881,17 @@ def guest_script(
         # The gate user reads a root-owned repository: name it safe for these reads alone.
         source = f"git -c safe.directory={Q(source_git)} --git-dir={Q(source_git)}"
         cloud_env += [
-            f"AWEB_GATE_PAIR_DIR={pair_dir}",
-            f"AWEB_GATE_PAIR_RECEIPT_SHA256={pair['receipt']['sha256']}",
-            f"AWEB_GATE_PAIR_EXECUTABLE_SHA256={pair['executable_sha256']}",
+            *pair_environment(pair, pair_dir),
             f"AWEB_GATE_PRIVATE_DIR={private}",
             f"AWEB_GATE_PAIR_SOURCE_GIT={source_git}",
             f"AWEB_GATE_PAIR_SOURCE_COMMIT={pair['source_revision']}",
         ]
-        listing = "\n".join(sorted(name for name, _, _ in pair_files(pair)))
-        checks = "".join(
-            f"echo {Q(digest + '  ' + pair_dir + '/' + name)} | sha256sum -c - || exit 70\n"
-            for name, digest, _ in pair_files(pair)
-        )
         private_ok = (
             "import os, pwd, stat, sys; s = os.lstat(sys.argv[1]); "
             "sys.exit(0 if stat.S_ISDIR(s.st_mode) and stat.S_IMODE(s.st_mode) == 0o700 "
             "and pwd.getpwuid(s.st_uid).pw_name == sys.argv[2] else 1)"
         )
-        pair_check = f"""test "$(ls -A {Q(pair_dir)})" = {Q(listing)} || exit 70
-{checks}python3 -c {Q(private_ok)} {Q(private)} {Q(private_owner)} || exit 70
+        pair_check = f"""{pair_recheck(pair, pair_dir)}python3 -c {Q(private_ok)} {Q(private)} {Q(private_owner)} || exit 70
 test "$({source} rev-parse --verify HEAD)" = {Q(pair["source_revision"])} || exit 70
 test "$({source} rev-parse --verify refs/heads/pair-source)" = {Q(pair["source_revision"])} || exit 70
 test "$({source} cat-file -t {Q(pair["source_revision"] + ":framework")})" = tree || exit 70
@@ -926,16 +953,7 @@ class ReleaseExecutor(Executor):
             )
         pair = self.release.get("pair")
         if pair:
-            self.run(
-                f"install -d -m 0755 -o root -g root {GUEST_FILES} {GUEST_PAIR}",
-                "pair-directory",
-            )
-            for name, _, mode in pair_files(pair):
-                self.upload(
-                    Path(pair["directory"]) / name, GUEST_PAIR + "/" + name, mode=mode
-                )
-            # Read-only once every admitted file is in it.
-            self.run(f"chmod 0555 {GUEST_PAIR}", "pair-directory-closed")
+            place_pair(self, pair)
             self.run(
                 f"install -d -m 0700 -o gateuser -g gateuser {Q(self.release['private'])}",
                 "private-directory",

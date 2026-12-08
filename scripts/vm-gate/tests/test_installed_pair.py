@@ -960,3 +960,48 @@ class PairExecutor(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedPairLayer(unittest.TestCase):
+    """The pair's guest recheck and environment, shared by every route that carries an admitted pair. The
+    recheck runs in real bash over real files."""
+
+    def setUp(self):
+        self.source = Path(tempfile.mkdtemp()) / "pair"
+        receipt = write_pair(self.source)
+        self.pair = release.admit_pair(self.source, receipt, "linux/amd64")
+        self.guest = Path(tempfile.mkdtemp()) / "guest-pair"
+        shutil.copytree(self.source, self.guest)
+
+    def recheck(self):
+        return subprocess.run(
+            [
+                "bash",
+                "-c",
+                "set -u\n"
+                + release.pair_recheck(self.pair, str(self.guest))
+                + "exit 0\n",
+            ],
+            capture_output=True,
+        ).returncode
+
+    def test_the_admitted_files_pass_the_guest_recheck(self):
+        self.assertEqual(self.recheck(), 0)
+
+    def test_a_changed_byte_or_an_extra_file_stops_before_the_gate(self):
+        installer = self.guest / "aweb-release-pair"
+        installer.write_bytes(INSTALLER + b"x")
+        self.assertEqual(self.recheck(), 70)
+        installer.write_bytes(INSTALLER)
+        (self.guest / "extra").write_text("not admitted")
+        self.assertEqual(self.recheck(), 70)
+
+    def test_the_gate_reads_where_the_pair_is_the_receipt_pin_and_the_executable(self):
+        self.assertEqual(
+            release.pair_environment(self.pair, "/opt/pair"),
+            [
+                "AWEB_GATE_PAIR_DIR=/opt/pair",
+                f"AWEB_GATE_PAIR_RECEIPT_SHA256={self.pair['receipt']['sha256']}",
+                f"AWEB_GATE_PAIR_EXECUTABLE_SHA256={EXECUTABLE}",
+            ],
+        )
