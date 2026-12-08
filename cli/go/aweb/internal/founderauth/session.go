@@ -194,17 +194,17 @@ func Open(o Options) (*Profile, error) {
 	if o.Address == "" || strings.ContainsAny(o.Address, "\r\n\x00") {
 		return nil, fmt.Errorf("supply ADDRESS, the email address receiving the sign-in code")
 	}
-	if len(o.Scopes) == 0 {
-		o.Scopes = append([]string(nil), strings.Fields(DefaultScope)...)
-	} else {
+	// No scope request means the retained selection when one exists, and the
+	// founder default for a new sign-in. Additional session authority is
+	// only ever an explicit request.
+	requested := len(o.Scopes) > 0
+	if requested {
 		o.Scopes = append([]string(nil), o.Scopes...)
+	} else {
+		o.Scopes = append([]string(nil), strings.Fields(DefaultScope)...)
 	}
-	sort.Strings(o.Scopes)
-	allowed := map[string]bool{"cli.org_create": true, "cli.person_bind": true, "cli.person_issue": true}
-	for i, scope := range o.Scopes {
-		if !allowed[scope] || (i > 0 && scope == o.Scopes[i-1]) {
-			return nil, fmt.Errorf("unsupported or repeated hosted CLI scope %q", scope)
-		}
+	if err := checkScopes(o.Scopes); err != nil {
+		return nil, err
 	}
 	if o.Home == "" {
 		o.Home, err = ProfileHome(o.Origin, o.Address)
@@ -288,6 +288,13 @@ func Open(o Options) (*Profile, error) {
 		if awid.ComputeDIDKey(p.key.Public().(ed25519.PublicKey)) != s.Key || awid.ComputeStableID(p.key.Public().(ed25519.PublicKey)) != s.ID {
 			return fail(fmt.Errorf("the retained person key changed; restore its original protected key"))
 		}
+		if !requested {
+			if err := checkScopes(s.Scopes); err != nil {
+				return fail(fmt.Errorf("the retained scope selection is invalid; restore the original state: %w", err))
+			}
+			o.Scopes = append([]string(nil), s.Scopes...)
+			p.options.Scopes = o.Scopes
+		}
 		if !sameScopes(s.Scopes, o.Scopes) {
 			return fail(fmt.Errorf("this pending sign-in retains another scope selection; resume its original scopes"))
 		}
@@ -307,6 +314,19 @@ func Open(o Options) (*Profile, error) {
 		}
 	}
 	return p, nil
+}
+
+// checkScopes sorts scopes in place and refuses an unsupported or repeated
+// one. cli.team_accept is requested only by team join.
+func checkScopes(scopes []string) error {
+	sort.Strings(scopes)
+	allowed := map[string]bool{"cli.org_create": true, "cli.person_bind": true, "cli.person_issue": true, "cli.team_accept": true}
+	for i, scope := range scopes {
+		if !allowed[scope] || (i > 0 && scope == scopes[i-1]) {
+			return fmt.Errorf("unsupported or repeated hosted CLI scope %q", scope)
+		}
+	}
+	return nil
 }
 func sameScopes(a, b []string) bool {
 	x := append([]string(nil), a...)
