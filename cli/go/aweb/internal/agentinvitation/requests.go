@@ -170,6 +170,17 @@ func BuildAccept(prepared idexchange.AdmissionSubject, token awid.HostedInvitati
 	return snapshot(awid.AgentInvitationAccept, fields)
 }
 
+// GlobalName is label as the global member name it becomes: trimmed, in
+// the frozen ASCII member alphabet, then lowercased. ok is false for any
+// other label, including one that folds to a valid name.
+func GlobalName(label string) (name string, ok bool) {
+	label = strings.TrimSpace(label)
+	if !memberLabel.MatchString(label) {
+		return "", false
+	}
+	return strings.ToLower(label), true
+}
+
 // BuildPersonAccept is a person's acceptance of an address invitation, in the
 // fixed-subject accept's closed shape: the person's registered ID, current
 // key and chain, global scope and one final name. chain must certify
@@ -186,13 +197,13 @@ func BuildPersonAccept(subject awid.IDChainSubject, chain awid.IDChain, token aw
 	if err != nil {
 		return Request{}, err
 	}
-	name = strings.TrimSpace(name)
-	if !memberLabel.MatchString(name) {
+	global, ok := GlobalName(name)
+	if !ok {
 		return Request{}, errors.New("select a member name starting with an ASCII letter or digit and containing at most 64 letters, digits, underscores or hyphens")
 	}
 	return snapshot(awid.AgentInvitationAccept, map[string]any{
 		"token": bearer["token"], "subject_id": subject.ID, "subject_did_key": subject.DIDKey,
-		"subject_id_chain": chain.Bundle(), "identity_scope": "global", "name": strings.ToLower(name),
+		"subject_id_chain": chain.Bundle(), "identity_scope": "global", "name": global,
 	})
 }
 

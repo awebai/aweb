@@ -162,6 +162,9 @@ func TestHostedInviteFixedNameIsTheRequestedOne(t *testing.T) {
 		{"bob", nil, false},          // dropped
 		{"", nil, true},              // none fixed, none returned
 		{"", hint("mallory"), false}, // one the inviter did not fix
+		{"S", hint("s"), true},
+		{"s", hint("ſ"), false}, // folds to s, but is not a valid global name
+		{"bob", hint(" bob "), true},
 	} {
 		if got := sameFixedName(c.requested, c.hint); got != c.want {
 			t.Errorf("requested %q, hint %v: %v, want %v", c.requested, c.hint, got, c.want)

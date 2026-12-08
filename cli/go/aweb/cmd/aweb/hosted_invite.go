@@ -113,7 +113,7 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})
 	answer, err := client.PostAgentInvitation(ctx, awid.MemberInvitationMint, mint.Body())
 	if err != nil {
-		return none, fmt.Errorf("the invitation's mint has no confirmed result, and the service cannot give its token again. Before minting another, have an operator of %s check the organisation's member invitations (GET and DELETE %s/v1/organisations/member-invitations, as this same person): an outstanding one for this address must be revoked first: %w", base, base, err)
+		return none, fmt.Errorf("the invitation's mint has no confirmed result, and the service cannot give its token again. Before minting another, have an operator of %s check the organisation's member invitations (GET %s/v1/organisations/member-invitations lists them; DELETE %s/v1/organisations/member-invitations/{invite_id} revokes one; both as this same person): an outstanding one for this address must be revoked first: %w", base, base, base, err)
 	}
 	if answer.StatusCode() != http.StatusOK {
 		var refused struct {
@@ -150,13 +150,19 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 }
 
 // sameFixedName reports whether the service's alias hint is exactly the
-// name the inviter fixed, compared as the lowercase global name both become;
+// name the inviter fixed: both must be valid global member names
+// (agentinvitation.GlobalName) and equal as the lowercase name they become;
 // no requested name requires no hint.
 func sameFixedName(requested string, hint *string) bool {
 	if requested == "" {
 		return hint == nil || strings.TrimSpace(*hint) == ""
 	}
-	return hint != nil && strings.EqualFold(strings.TrimSpace(*hint), requested)
+	if hint == nil {
+		return false
+	}
+	want, ok := agentinvitation.GlobalName(requested)
+	got, valid := agentinvitation.GlobalName(*hint)
+	return ok && valid && got == want
 }
 
 func formatHostedInvite(v any) string {
