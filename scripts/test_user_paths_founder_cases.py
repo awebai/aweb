@@ -10,6 +10,8 @@ import json
 import os
 import subprocess
 import tempfile
+import time
+import types
 import unittest
 from pathlib import Path
 
@@ -83,7 +85,10 @@ class ProofRequestedRefused(unittest.TestCase):
         cases.WORK, cases.aweb = work, scripted
         cases.publish_txt = lambda name, value: None
         cases.registry_get = lambda path: namespace
-        cases.time.sleep = lambda seconds: None
+        # The case's own clock, waiting no real time; the process's time module is left as it is.
+        cases.time = types.SimpleNamespace(
+            monotonic=time.monotonic, sleep=lambda seconds: None
+        )
         return cases.org_proof_requested_refused, scripted
 
     def creates_run(self, scripted):
