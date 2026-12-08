@@ -500,14 +500,21 @@ def test_response_refusals_match_go():
     )
 
 
-def test_key_fingerprint_is_the_clients_printed_form():
-    # The value cli/go/aweb/awid IDKeyFingerprint prints for this key.
+@pytest.mark.parametrize("name", sorted(REQUESTS["requests"]))
+def test_key_fingerprint_is_the_frozen_request_fingerprint(name):
+    # The same frozen values cli/go/aweb/awid IDKeyFingerprint is held to.
     from awid.id_certificate_request import key_fingerprint
 
+    case = REQUESTS["requests"][name]
     assert (
-        key_fingerprint("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK")
-        == "c446d9bc-f84d5e3e-e966bac5-c1f634c1"
+        key_fingerprint(case["signed"]["request"]["subject_key"])
+        == case["key_fingerprint"]
     )
+
+
+def test_key_fingerprint_refuses_anything_but_a_did_key():
+    from awid.id_certificate_request import key_fingerprint
+
     with pytest.raises(IDCertificateError) as caught:
         key_fingerprint("did:aw:2gqsC2gdufGNaZf2undxf4ttncka")
     assert caught.value.code == "invalid_shape"
