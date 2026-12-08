@@ -58,7 +58,7 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string) 
 	}
 	signer := PersonSigner{ID: p.ID(), DIDKey: p.Key(), Domain: p.state.IssuerDomain, Registry: p.state.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: p.Close}
 	signer.Sign = func(raw []byte, description string) (string, []byte, error) {
-		if p.unlock == nil {
+		if p.unlock == nil || ctx.Err() != nil {
 			return "", nil, fmt.Errorf("the selected-person command has ended")
 		}
 		if err := p.CurrentIdentity(ctx); err != nil {

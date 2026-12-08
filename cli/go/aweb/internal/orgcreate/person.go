@@ -85,7 +85,7 @@ func OpenFounderPerson(ctx context.Context, home, domain string) (personlocal.Pe
 	}
 	out := personlocal.PersonSigner{ID: s.FounderID, DIDKey: s.FounderDID, Domain: s.Domain, Registry: s.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: close}
 	out.Sign = func(raw []byte, description string) (string, []byte, error) {
-		if closed {
+		if closed || ctx.Err() != nil {
 			return "", nil, fmt.Errorf("the selected-person command has ended")
 		}
 		if err := current(); err != nil {

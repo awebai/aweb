@@ -264,3 +264,58 @@ func TestSelectionRequiresExplicitMatchingPersonAndAnExplicitSwitch(t *testing.T
 		t.Fatalf("explicit choice did not replace selection: %+v %v", current, err)
 	}
 }
+
+// Only the local commit is under test: the founder caller supplies the
+// independently current certificate before entering this owner.
+func TestFounderMembershipUsesTheCanonicalInstaller(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", root)
+	_, chain, id, key, domain := corpus(t)
+	const pin = "https://registry.example.test"
+	dir, err := Publish(id, domain, key, pin, awconfig.HumanPathRoot, chain, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, admin, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(admin)
+	fields := awid.TeamCertificateFields{Team: "admin:" + domain, MemberDIDAW: id, MemberDIDKey: key, IdentityScope: "global", Alias: "founder"}
+	certificate, err := awid.SignTeamCertificate(admin, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallMembership(id, domain, key, pin, pin, chain, certificate); err != nil {
+		t.Fatal(err)
+	}
+	state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
+	if err != nil || state.Membership(fields.Team) == nil || state.Membership(fields.Team).RegistryURL != pin {
+		t.Fatalf("canonical membership: %+v %v", state, err)
+	}
+	path := filepath.Join(dir, "teams.yaml")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallMembership(id, domain, key, pin, pin, chain, certificate); err != nil {
+		t.Fatal("same original retry:", err)
+	}
+	replacement, err := awid.SignTeamCertificate(admin, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallMembership(id, domain, key, pin, pin, chain, replacement); err == nil {
+		t.Fatal("replaced the original membership without force")
+	}
+	if err := InstallMembership(id, domain, "did:key:other", pin, pin, chain, certificate); err == nil {
+		t.Fatal("changed the selected person")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("retry or conflict rewrote membership")
+	}
+}

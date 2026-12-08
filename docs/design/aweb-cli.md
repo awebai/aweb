@@ -1446,6 +1446,49 @@ Hosted sign-in inputs and custody:
   account session cannot override DNS or a selected registry pin.
 
 
+Hosted organisation creation:
+
+- `aweb org create NAME` uses the selected hosted person's original protected
+  profile and a live `cli.org_create` session. It asks for no new code when that
+  session is valid. `--service`, `--auth-home` and `--registry` are checked
+  against that selection; explicit acting `--identity-home` is refused.
+  Own-domain signer options require explicit `--root-domain` and never select
+  a hosted fallback. `--timeout` bounds the asynchronous creation wait.
+- The bound original ID signs POST
+  `/api/v1/cli/sessions/{session_id}/organizations` with `{slug: NAME}` and
+  reads its own account's child at the same path plus `/{domain}`. The readback
+  contains `domain`, `state` (`creating`, `active` or `frozen`),
+  `registry_origin`, optional `namespace: {controller_did, epoch}`, optional
+  `admin_team_id`, `first_admin: {did_aw}`, and optional `waiting_on`.
+  These are coordinates, not a current-membership verdict. The client expects
+  exactly NAME under its selected managed issuer namespace, and keeps the
+  original creator, key, registry, instruction intent, signed organisation
+  record and first-admin certificate in a protected per-domain journal.
+- Completion requires independent selected-pin DNS/delegation and current
+  namespace epoch checks, the controller-signed initial organisation record,
+  the exact admin team's controller creation act, the unchanged current
+  original person, and their member-authenticated exact current global admin
+  certificate. The initial hosted alias is `creator`; it selects the retained
+  certificate, not authority from the string. Registry records and signatures
+  supply authority. A historical `active` answer cannot replace those checks.
+  Completed reruns retain the same original certificate; ordinary later
+  members do not invalidate it. Revocation, changed keys/authority or another
+  original refuses without reissuing, re-parenting or taking over anything.
+- Pending creation exits nonzero with `status: pending` and
+  `code: organisation_pending` at the wait deadline. An uncertain instruction
+  is recovered by reading this same original before another send. Success is
+  `created` / `organisation_ready`, and writes the same `aweb-org.yaml` format
+  as own-domain creation. Both paths install the exact current admin
+  certificate into the canonical person's existing membership store through
+  the common installer; they create no extra person or membership store.
+- `--prove-human` keeps a sticky request for this original creation. This
+  hosted route currently has no independent creation-time evidence, so it
+  returns `pending` / `proof_unavailable` before any instruction, still
+  `unproved`. A plain retry cannot drop that requirement. Once the original
+  instruction began, a new proof request is `creation_proof_too_late`;
+  registration or later evidence cannot be backdated.
+
+
 Own-domain signer and result details:
 
 - `--home DIRECTORY` selects the protected local founder setup (default:

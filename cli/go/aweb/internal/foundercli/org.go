@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/spf13/cobra"
 	"strings"
 )
@@ -22,7 +25,7 @@ func AddFlags(cmd *cobra.Command, create bool) {
 		cmd.Flags().Bool("prove-human", false, "Require creation-time authenticator evidence; refuse explicitly when unavailable")
 	}
 }
-func Options(cmd *cobra.Command, name, identityHome, commandName string) (orgcreate.Options, error) {
+func Options(cmd *cobra.Command, name, identityHome string) (orgcreate.Options, error) {
 	get := func(flag string) string { s, _ := cmd.Flags().GetString(flag); return s }
 	o := orgcreate.Options{Domain: get("root-domain"), Name: strings.TrimSpace(name), Registry: get("registry"), Home: get("home"), ControllerKey: get("controller-key"), FounderKey: get("founder-key"), AdminKey: get("admin-key"), FounderID: get("founder-id")}
 	o.ProveHuman, _ = cmd.Flags().GetBool("prove-human")
@@ -35,7 +38,6 @@ func Options(cmd *cobra.Command, name, identityHome, commandName string) (orgcre
 	if cmd.Flags().Changed("name") {
 		return o, fmt.Errorf("Supply the organisation name as NAME, without --name, on the own-domain path")
 	}
-	o.CommandName = commandName
 	// Resolve policy options in Prepare/Create, whose typed result goes through
 	// WriteAnswer. Returning a policy refusal here would lose its code in the
 	// root's generic usage/error reporter. Flag/usage checks above stay here.
@@ -57,6 +59,21 @@ func WriteAnswer(cmd *cobra.Command, asJSON bool, out orgcreate.Result, err erro
 		var selection *personlocal.SelectionError
 		if errors.As(err, &selection) {
 			out.Code, out.Message = selection.Code, selection.Message
+		}
+		var hosted *founderauth.Error
+		if errors.As(err, &hosted) {
+			out.Code, out.Message = hosted.Code, hosted.Error()
+			if hosted.Status == 202 {
+				out.Status = "pending"
+			}
+		}
+		var membership *personmembership.Refusal
+		if errors.As(err, &membership) {
+			out.Code, out.Message = membership.Code, membership.Message
+		}
+		var current *awid.CurrentTeamCertificateError
+		if errors.As(err, &current) {
+			out.Code, out.Message = string(current.Code), current.Error()
 		}
 		if strings.Contains(out.Code, "conflict") || (out.Code == "organisation_already_founded" || out.Code == "admin_team_already_in_use") {
 			out.Status = "conflict"

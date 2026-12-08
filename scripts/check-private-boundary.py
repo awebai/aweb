@@ -58,6 +58,7 @@ HOSTED_ENDPOINT_BASELINE = {
     "/api/v1/cli/sign-in/start",
     "/api/v1/cli/sign-in/complete",
     "/api/v1/cli/sessions/{session_id}",
+    "/api/v1/cli/sessions/{session_id}/organizations",
     # aw org/team/id create for signed-in users (aweb-acke, Juan direct 2026-10-22)
     "/api/v1/cli/identities",
     "/api/v1/cli/organizations",

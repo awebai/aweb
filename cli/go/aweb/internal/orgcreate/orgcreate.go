@@ -32,7 +32,6 @@ const DefaultFounderRegistry = "https://api.awdid.org"
 
 // Key inputs are paths to protected signer files, never private bytes in argv.
 type Options struct {
-	CommandName                                    string
 	Domain, Name, Home, Directory, Registry        string
 	ControllerKey, FounderKey, AdminKey, FounderID string
 	ProveHuman                                     bool
@@ -105,12 +104,6 @@ type operation struct {
 
 // ResolveOptions validates and resolves local targets without creating state.
 func ResolveOptions(o Options) (Options, error) {
-	if o.CommandName == "" {
-		o.CommandName = "aw"
-	}
-	if o.CommandName != "aw" && o.CommandName != "aweb" {
-		return o, fmt.Errorf("unsupported founder command spelling")
-	}
 	o.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(o.Domain), "."))
 	label := regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	if len(o.Domain) > 253 || !strings.Contains(o.Domain, ".") {
@@ -266,7 +259,7 @@ func (op *operation) initial(prepare bool) (*state, error) {
 	names := []string{"controller", "founder", "admin"}
 	for i, target := range paths {
 		if inputs[i] == "" && !prepare {
-			return nil, refuse("founder_signer_missing", "Supply --controller-key, --founder-key and --admin-key protected file references, or first run aw org prepare --root-domain "+o.Domain+".")
+			return nil, refuse("founder_signer_missing", "Supply --controller-key, --founder-key and --admin-key protected file references, or first run aweb org prepare --root-domain "+o.Domain+".")
 		}
 		if inputs[i] != "" {
 			p, err := filepath.Abs(inputs[i])
@@ -317,12 +310,22 @@ func (op *operation) initial(prepare bool) (*state, error) {
 	if err != nil {
 		return nil, err
 	}
-	record := map[string]any{"v": 1, "domain": s.Domain, "issuer": s.Registry, "definition_commit": nil, "every_agent_answers_to_a_person": true, "admin_team_id": "admin:" + s.Domain, "teams": []any{map[string]any{"team_id": "admin:" + s.Domain, "machine_ids": []any{}, "permanent_agents": []any{}, "operations": []any{}}}}
+	record := InitialOrganisationRecord(s.Domain, s.Registry)
 	s.Organisation, err = awid.SignOrganisationRecord(record, s.Domain, s.Registry, keys[0])
 	if err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// InitialOrganisationRecord is the public admin-only founding definition,
+// shared by local-controller issuance and the hosted child's public readback.
+func InitialOrganisationRecord(domain, registry string) map[string]any {
+	return map[string]any{"v": 1, "domain": domain, "issuer": registry, "definition_commit": nil, "every_agent_answers_to_a_person": true, "admin_team_id": "admin:" + domain, "teams": []any{map[string]any{"team_id": "admin:" + domain, "machine_ids": []any{}, "permanent_agents": []any{}, "operations": []any{}}}}
+}
+
+func Definition(name, domain string) []byte {
+	return []byte("# " + name + "\norganization: " + domain + "\nrepositories: []\npackages: {}\ndefaults:\n  capabilities: []\nrules:\n  every-agent-answers-to-a-person: true\nteams:\n  admin: {}\n")
 }
 
 func loadKey(path string) (ed25519.PrivateKey, error) {
@@ -369,7 +372,7 @@ func (op *operation) result(code, message string) Result {
 	if name == "" {
 		name = "NAME"
 	}
-	finish := op.options.CommandName + " org create --root-domain " + s.Domain + " " + name + " --home " + shellQuote(op.home)
+	finish := "aweb org create --root-domain " + s.Domain + " " + name + " --home " + shellQuote(op.home)
 	if s.ProofRequested {
 		finish += " --prove-human"
 	}
@@ -398,7 +401,7 @@ func Prepare(o Options) (Result, error) {
 
 func Create(ctx context.Context, o Options) (Result, error) {
 	if strings.TrimSpace(o.Name) == "" {
-		return Result{}, refuse("organisation_name_required", "Supply NAME, the organisation name: aw org create --root-domain DOMAIN NAME.")
+		return Result{}, refuse("organisation_name_required", "Supply NAME, the organisation name: aweb org create --root-domain DOMAIN NAME.")
 	}
 	if o.Registry == "" && o.ControllerKey != "" && o.FounderKey != "" && o.AdminKey != "" {
 		checked, err := ResolveOptions(o)
@@ -493,7 +496,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if err := op.checkArtifacts(keys); err != nil {
 		return result, err
 	}
-	definition := []byte("# " + s.Name + "\norganization: " + s.Domain + "\nrepositories: []\npackages: {}\ndefaults:\n  capabilities: []\nrules:\n  every-agent-answers-to-a-person: true\nteams:\n  admin: {}\n")
+	definition := Definition(s.Name, s.Domain)
 	definitionPath := filepath.Join(op.options.Directory, "aweb-org.yaml")
 	if err := pathpreflight.PreflightFile(definitionPath, "organisation definition", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
 		return result, err
@@ -684,6 +687,15 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 		return result, err
 	}
 	if _, err := personlocal.Publish(s.FounderID, s.Domain, s.FounderDID, s.Registry, awconfig.HumanPathRoot, s.Chain, nil); err != nil {
+		return result, err
+	}
+	if err := personlocal.InstallMembership(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Registry, s.Chain, s.AdminCertificate); err != nil {
+		return result, err
+	}
+	if err := op.currentFounder(ctx, c); err != nil {
+		return result, err
+	}
+	if err := op.currentMembership(ctx, c, keys[1]); err != nil {
 		return result, err
 	}
 	if err := personlocal.Select(personlocal.Selection{Version: 1, Kind: "founder", ID: s.FounderID, Home: op.home, Domain: s.Domain, Registry: s.Registry}); err != nil {

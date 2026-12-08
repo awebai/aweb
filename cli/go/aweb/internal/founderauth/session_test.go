@@ -258,6 +258,16 @@ func TestLogoutSettlesAnAlreadyEndedSession(t *testing.T) {
 			if (reopened.state.Session == nil) != expectedSuccess {
 				t.Fatalf("ended session retained or denied session discarded: %s", code)
 			}
+			if expectedSuccess {
+				switched := answer(origin)
+				switched.Session.AccountID = "10000000-0000-4000-8000-000000000001"
+				if err := reopened.accept(switched); !isCode(err, "account_binding_conflict") {
+					t.Fatalf("logout discarded original account: %v", err)
+				}
+				if err := reopened.accept(answer(origin)); err != nil {
+					t.Fatalf("same-account reauthorisation: %v", err)
+				}
+			}
 		})
 	}
 }

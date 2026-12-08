@@ -239,6 +239,43 @@ func TestPersonOriginalResponseRecoversWithoutResigning(t *testing.T) {
 		t.Fatal("refusal overwrote original")
 	}
 }
+
+func TestReopenedProfilePreservesTheStrictOriginalChain(t *testing.T) {
+	o := testOptions(t, "https://cloud.example.test")
+	p, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retainRequest(t, p)
+	request, err := p.checkRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := responseBytes(t, p, request.RequestID())
+	if err := p.acceptResponse(response); err != nil {
+		t.Fatal(err)
+	}
+	before, err := awid.EncodeIDChainHeader(p.state.Chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+	p, err = OpenExisting(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	// Status, organisation creation and the selected signer read this chain
+	// directly; they must not need another enroll to repair JSON number types.
+	chain, err := awid.IDChainFromBundle(p.state.Chain)
+	if err != nil {
+		t.Fatal("reopening invalidated the retained original:", err)
+	}
+	after, err := awid.EncodeIDChainHeader(chain.Bundle())
+	if err != nil || before != after || string(p.state.Response) != string(response) {
+		t.Fatal("reopening changed the original chain/response")
+	}
+}
 func TestHostedCustodyHomeIsExcludedBeforeKeyCreation(t *testing.T) {
 	repo, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

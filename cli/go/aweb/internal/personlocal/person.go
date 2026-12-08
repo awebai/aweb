@@ -16,6 +16,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/localcustody"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
+	"github.com/awebai/aw/aweb/internal/personmembership"
 )
 
 type PersonSigner struct {
@@ -310,4 +311,26 @@ func MatchRecord(id, domain, key, pin string, chain map[string]any) (string, err
 		return "", fmt.Errorf("the selected person's installed chain changed; no signature was used")
 	}
 	return dir, nil
+}
+
+// InstallMembership commits a certificate the founder caller has already
+// independently verified as current. The shared installer rechecks the exact
+// local original under its canonical record lock and makes no network call.
+func InstallMembership(id, domain, key, identityPin, teamPin string, chain map[string]any, certificate *awid.TeamCertificate) error {
+	dir, err := MatchRecord(id, domain, key, identityPin, chain)
+	if err != nil {
+		return err
+	}
+	if certificate == nil {
+		return fmt.Errorf("the verified admin certificate is absent")
+	}
+	_, _, err = personmembership.Install(personmembership.Request{RecordDir: dir, PersonID: id, PersonDIDKey: key, TeamID: certificate.Team, RegistryURL: teamPin, Certificate: certificate, Unchanged: func() error {
+		_, err := MatchRecord(id, domain, key, identityPin, chain)
+		return err
+	}})
+	var conflict *personmembership.Refusal
+	if errors.As(err, &conflict) && conflict.Code == "certificate_conflict" {
+		return &personmembership.Refusal{Code: conflict.Code, Message: "The canonical person record holds another admin certificate. Keep both originals and inspect that membership; founding never replaces it automatically."}
+	}
+	return err
 }

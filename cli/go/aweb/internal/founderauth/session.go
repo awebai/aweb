@@ -75,6 +75,7 @@ type state struct {
 	AttemptID      string         `json:"attempt_id"`
 	AttemptExpires string         `json:"attempt_expires"`
 	Session        *Session       `json:"session"`
+	AccountID      string         `json:"account_id,omitempty"`
 	Person         *Person        `json:"person"`
 	Request        []byte         `json:"original_request"`
 	Response       []byte         `json:"original_response"`
@@ -270,6 +271,7 @@ func Open(o Options) (*Profile, error) {
 			return fail(fmt.Errorf("retained founder sign-in is malformed: %w", err))
 		}
 		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
 		decoder.DisallowUnknownFields()
 		p.state = &state{}
 		if err := decoder.Decode(p.state); err != nil {
@@ -288,6 +290,20 @@ func Open(o Options) (*Profile, error) {
 		}
 		if !sameScopes(s.Scopes, o.Scopes) {
 			return fail(fmt.Errorf("this pending sign-in retains another scope selection; resume its original scopes"))
+		}
+		if s.AccountID != "" && !uuid.MatchString(s.AccountID) {
+			return fail(fmt.Errorf("the retained account selector is invalid; restore the original state"))
+		}
+		if s.Session != nil {
+			if !uuid.MatchString(s.Session.AccountID) || (s.AccountID != "" && s.AccountID != s.Session.AccountID) {
+				return fail(fmt.Errorf("the retained session and original account differ; restore the original state"))
+			}
+			if s.AccountID == "" {
+				s.AccountID = s.Session.AccountID
+				if err := p.save(); err != nil {
+					return fail(err)
+				}
+			}
 		}
 	}
 	return p, nil
@@ -385,13 +401,18 @@ func (p *Profile) accept(answer sessionAnswer) error {
 	if !sessionToken.MatchString(s.ID) || !uuid.MatchString(s.AccountID) || !awid.SameRegistryOrigin(s.Audience, p.state.Origin) || !sameScopes(s.Scopes, p.state.Scopes) || e != nil || f != nil || !expires.After(time.Now()) || !idle.After(time.Now()) {
 		return refusal("session_binding_invalid", "The hosted session does not match this original origin, scope or live attempt; resume the original sign-in.")
 	}
-	if p.state.Session != nil && p.state.Session.AccountID != s.AccountID {
+	anchor := p.state.AccountID
+	if anchor == "" && p.state.Session != nil {
+		anchor = p.state.Session.AccountID
+	}
+	if anchor != "" && anchor != s.AccountID {
 		return refusal("account_binding_conflict", "The retained account changed; no identity was replaced. Resume the original account.")
 	}
 	if answer.Person != nil && (answer.Person.ID != p.state.ID || answer.Person.Key != p.state.Key) {
 		return refusal("person_binding_conflict", "This session names another identity; email access cannot recover its missing signing key. Restore the original custody.")
 	}
 	p.state.Session = &s
+	p.state.AccountID = s.AccountID
 	p.state.Person = answer.Person
 	return p.save()
 }

@@ -8,13 +8,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Both public entrypoints use the same founder custody, flags, authority,
-// reconciliation and result owners. The release pair builds this entrypoint.
+// The installed new-line entrypoint owns the founder journey. The frozen aw
+// executable retains its released service and commands.
 func newOrgCommand() *cobra.Command {
 	org := &cobra.Command{Use: "org", Short: "Create and manage an organisation"}
 	options := func(cmd *cobra.Command, name string) (orgcreate.Options, error) {
 		identity, _ := cmd.Root().PersistentFlags().GetString("identity-home")
-		return foundercli.Options(cmd, name, identity, "aweb")
+		return foundercli.Options(cmd, name, identity)
 	}
 	answer := func(cmd *cobra.Command, out orgcreate.Result, err error) error {
 		asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
@@ -36,7 +36,12 @@ func newOrgCommand() *cobra.Command {
 		return nil
 	}, RunE: func(cmd *cobra.Command, args []string) error {
 		if !cmd.Flags().Changed("root-domain") {
-			return fmt.Errorf("hosted founder sign-in is not ready in this candidate; own-domain creation requires --root-domain DOMAIN")
+			return foundercli.RunHostedCreate(cmd, args[0])
+		}
+		for _, flag := range []string{"service", "auth-home", "timeout"} {
+			if cmd.Flags().Changed(flag) {
+				return fmt.Errorf("--%s is a hosted account option; own-domain creation uses its retained --home and --registry", flag)
+			}
 		}
 		o, err := options(cmd, args[0])
 		if err != nil {
@@ -46,6 +51,7 @@ func newOrgCommand() *cobra.Command {
 		return answer(cmd, out, err)
 	}}
 	foundercli.AddFlags(create, true)
+	foundercli.AddHostedOrgFlags(create)
 	org.AddCommand(prepare, create)
 	return org
 }
