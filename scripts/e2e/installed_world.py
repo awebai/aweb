@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""The installed journeys' world: the candidate's AWID behind a TLS front at one registry origin, a resolver that
+names that origin and the cases' namespaces and nothing else, and, when a case asks, the captured SMTP server.
+
+Every service is deploy/team/compose.test.yaml's, unchanged; the world adds one overlay, which pins the services
+network to SUBNET (compose.test.yaml gives the resolver, the front and SMTP fixed addresses on it) and gives the
+registry its served namespaces and a standing signer. The registry signs standing with its configured signer, as a
+deployment's does: its origin is HTTPS, so AWID_STANDING_SIGNING_KEY_FILE loads, and no app code is replaced.
+
+The run owns everything it makes:
+- WORK (fresh; on the gate's daemon-visible bind root) holds state.json, written with the Compose project's name
+  before any service starts, so teardown always knows what to remove;
+- WORK/world is TEST_WORLD_DIR: the zones, the Corefile, the run CA's certificate, the front's certificate and key,
+  and the Caddyfile. The CA's key exists only in memory while the leaf is signed;
+- WORK/private (0700) holds the standing signer. Neither directory is evidence.
+
+`held` brings the world up, hands its state to the case, and always takes it down: a failure while it is up stays
+the first failure, and a teardown that leaves any container, volume or network of the project behind fails a world
+that otherwise passed. `publish` adds one TXT record to the namespace zone a name lies in and restarts the resolver.
+"""
+
+from contextlib import contextmanager
+import base64
+import datetime
+import ipaddress
+import json
+import os
+from pathlib import Path
+import secrets
+import string
+import subprocess
+import time
+from urllib.parse import urlsplit
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+REPO = Path(__file__).resolve().parents[2]
+COMPOSE_TEST = REPO / "deploy" / "team" / "compose.test.yaml"
+SUBNET = "10.243.17.0/24"
+DNS_IP, FRONT_IP, SMTP_IP = (str(ipaddress.ip_network(SUBNET)[n]) for n in (2, 3, 4))
+SIGNER_IN_REGISTRY = "/run/aweb-test/standing.pem"
+SERVICES = ["dns", "registry-db", "registry-redis", "registry", "world-front"]
+# The registry is ready once its origin answers through the resolver, the front and the run CA. Each attempt is
+# bounded; the whole wait is bounded by READY_DEADLINE on a monotonic clock.
+READY_DEADLINE, READY_REQUEST = 120, 5
+READY_PROBE = """
+import sys, urllib.request
+with urllib.request.urlopen(sys.argv[1] + "/health", timeout=float(sys.argv[2])) as answer:
+    if answer.status != 200:
+        sys.exit(1)
+print("ready")
+"""
+COMMAND_TIMEOUT = 300
+TXT_CHARACTERS = set(string.printable) - set('"\\\r\n\t\x0b\x0c')
+
+
+class Refused(ValueError):
+    """An input the world will not serve."""
+
+
+class WorldFailed(RuntimeError):
+    """The world could not be brought up, changed or taken down cleanly."""
+
+
+def zones(origin: str, namespaces: list[str], front_ip: str) -> dict:
+    """The resolver's zones: the registry host's own, with its one A record at the front, and one empty zone per
+    namespace, which only `publish` adds records to."""
+    host = registry_host(origin)
+    registry_zone = host.split(".", 1)[1] if host.count(".") >= 1 else ""
+    if not registry_zone:
+        raise Refused(f"{origin} names no host inside a zone")
+    served = {
+        registry_zone: {
+            "name": registry_zone,
+            "serial": 1,
+            "registry": True,
+            "records": [[f"{host}.", "A", front_ip]],
+        }
+    }
+    for namespace in namespaces:
+        for other in served:
+            if (
+                namespace == other
+                or namespace.endswith("." + other)
+                or other.endswith("." + namespace)
+            ):
+                raise Refused(f"the namespace {namespace} overlaps the zone {other}")
+        served[namespace] = {
+            "name": namespace,
+            "serial": 1,
+            "registry": False,
+            "records": [],
+        }
+    return served
+
+
+def registry_host(origin: str) -> str:
+    return urlsplit(origin).hostname or ""
+
+
+def zone_text(zone: dict) -> str:
+    name = zone["name"]
+    lines = [
+        f"$ORIGIN {name}.",
+        "$TTL 1",
+        f"@ IN SOA ns.{name}. hostmaster.{name}. ({zone['serial']} 1 1 1 1)",
+        f"@ IN NS ns.{name}.",
+        "ns IN A 127.0.0.1",
+    ]
+    for owner, kind, value in zone["records"]:
+        lines.append(
+            f'{owner} IN TXT "{value}"'
+            if kind == "TXT"
+            else f"{owner} IN {kind} {value}"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def corefile(served: dict) -> str:
+    """One block per zone; no forwarder, so every other name is refused."""
+    return "".join(
+        f"{name} {{\n    file /zones/{name}.db\n    errors\n}}\n" for name in served
+    )
+
+
+def add_txt(served: dict, name: str, value: str, replace: bool = False) -> dict:
+    """One TXT at NAME in the namespace zone it lies in, with that zone's next serial; with REPLACE, the only one."""
+    zone = next(
+        (
+            z
+            for z in served.values()
+            if not z["registry"]
+            and (name == z["name"] or name.endswith("." + z["name"]))
+        ),
+        None,
+    )
+    if zone is None:
+        raise Refused(f"{name} is in no served namespace")
+    if not value or len(value) > 255 or not set(value) <= TXT_CHARACTERS:
+        raise Refused(
+            "the TXT value must be 1-255 printable characters without quotes or backslashes"
+        )
+    owner = f"{name}."
+    if replace:
+        zone["records"] = [
+            r for r in zone["records"] if not (r[0] == owner and r[1] == "TXT")
+        ]
+    zone["records"].append([owner, "TXT", value])
+    zone["serial"] += 1
+    return zone
+
+
+def caddyfile(origin: str) -> str:
+    return f"{origin} {{\n    tls /tls/server.pem /tls/server.key\n    reverse_proxy registry:8010\n}}\n"
+
+
+def certificates(tls: Path, hosts: list[str], now: datetime.datetime) -> None:
+    """The run CA's certificate and one leaf for exactly HOSTS, both valid for at most twelve hours."""
+
+    def name(text):
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, text)])
+
+    start, end = now - datetime.timedelta(minutes=5), now + datetime.timedelta(hours=12)
+    ca_key, leaf_key = (
+        ec.generate_private_key(ec.SECP256R1()),
+        ec.generate_private_key(ec.SECP256R1()),
+    )
+    ca = (
+        x509.CertificateBuilder()
+        .subject_name(name("installed journeys run CA"))
+        .issuer_name(name("installed journeys run CA"))
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(start)
+        .not_valid_after(end)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .sign(ca_key, hashes.SHA256())
+    )
+    leaf = (
+        x509.CertificateBuilder()
+        .subject_name(name(hosts[0]))
+        .issuer_name(ca.subject)
+        .public_key(leaf_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(start)
+        .not_valid_after(end)
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName(h) for h in hosts]),
+            critical=False,
+        )
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .sign(ca_key, hashes.SHA256())
+    )
+    write(tls / "ca.pem", ca.public_bytes(serialization.Encoding.PEM), 0o644)
+    write(tls / "server.pem", leaf.public_bytes(serialization.Encoding.PEM), 0o644)
+    write(
+        tls / "server.key",
+        leaf_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ),
+        0o600,
+    )
+
+
+def standing_signer(private: Path) -> Path:
+    """A disposable Ed25519 seed in the PEM the registry reads (awid signing.load_signing_key_pem). The registry
+    runs as its own user (awid/Dockerfile.release, 1001), so the one mounted file is world-readable; it stays in the
+    run's private directory."""
+    body = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+    path = private / "standing.pem"
+    write(
+        path,
+        f"-----BEGIN ED25519 PRIVATE KEY-----\n{body}\n-----END ED25519 PRIVATE KEY-----\n".encode(),
+        0o644,
+    )
+    return path
+
+
+def overlay(namespaces: list[str], signer: Path) -> dict:
+    return {
+        "networks": {"services": {"ipam": {"config": [{"subnet": SUBNET}]}}},
+        "services": {
+            "registry": {
+                "environment": {
+                    "AWID_SERVED_NAMESPACES": ",".join(namespaces),
+                    "AWID_STANDING_SIGNING_KEY_FILE": SIGNER_IN_REGISTRY,
+                },
+                "volumes": [f"{signer}:{SIGNER_IN_REGISTRY}:ro"],
+            }
+        },
+    }
+
+
+def write(path: Path, data: bytes, mode: int) -> None:
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    with os.fdopen(descriptor, "wb") as file:
+        file.write(data)
+    os.chmod(path, mode)
+
+
+def save(work: Path, state: dict) -> None:
+    temporary = work / "state.json.tmp"
+    temporary.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(work / "state.json")
+
+
+def compose(work: Path, state: dict, *args: str) -> list[str]:
+    return [
+        "docker",
+        "compose",
+        "-p",
+        state["project"],
+        "-f",
+        str(COMPOSE_TEST),
+        "-f",
+        str(work / "compose-overlay.json"),
+        *args,
+    ]
+
+
+def environment(work: Path, state: dict) -> dict:
+    return {
+        **os.environ,
+        "TEST_WORLD_DIR": str(work / "world"),
+        "TEST_DNS_IP": DNS_IP,
+        "TEST_FRONT_IP": FRONT_IP,
+        "TEST_SMTP_IP": SMTP_IP,
+        "TEST_AWID_IMAGE": state["awid_image"],
+        "TEST_CLI_IMAGE": state["cli_image"],
+        "TEST_REGISTRY_ORIGIN": state["origin"],
+    }
+
+
+def call(run, argv, work, state, timeout=COMMAND_TIMEOUT):
+    return run(
+        argv,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=environment(work, state),
+        cwd=REPO,
+    )
+
+
+def tail(text: str) -> str:
+    return (text or "").strip()[-400:]
+
+
+def up(
+    work: Path,
+    awid_image: str,
+    cli_image: str,
+    origin: str,
+    namespaces: list[str],
+    smtp: bool = False,
+    run=subprocess.run,
+    clock=time,
+) -> dict:
+    served = zones(origin, namespaces, FRONT_IP)
+    work.mkdir(parents=True)
+    state = {
+        "project": "aweb-installed-" + secrets.token_hex(6),
+        "origin": origin,
+        "namespaces": namespaces,
+        "awid_image": awid_image,
+        "cli_image": cli_image,
+        "smtp": smtp,
+        "zones": served,
+        "ready": False,
+    }
+    save(work, state)
+    for directory in ("world", "world/dns", "world/tls", "world/front"):
+        (work / directory).mkdir(mode=0o700)
+    private = work / "private"
+    private.mkdir(mode=0o700)
+    certificates(
+        work / "world" / "tls",
+        [registry_host(origin)],
+        datetime.datetime.now(datetime.timezone.utc),
+    )
+    for zone in served.values():
+        (work / "world" / "dns" / f"{zone['name']}.db").write_text(
+            zone_text(zone), encoding="utf-8"
+        )
+    (work / "world" / "dns" / "Corefile").write_text(corefile(served), encoding="utf-8")
+    (work / "world" / "front" / "Caddyfile").write_text(
+        caddyfile(origin), encoding="utf-8"
+    )
+    (work / "compose-overlay.json").write_text(
+        json.dumps(overlay(namespaces, standing_signer(private)), indent=2) + "\n",
+        encoding="utf-8",
+    )
+    started = call(
+        run,
+        compose(work, state, "up", "-d", *SERVICES, *(["smtp"] if smtp else [])),
+        work,
+        state,
+    )
+    if started.returncode:
+        raise WorldFailed(
+            f"the world's services did not start (exit {started.returncode}): {tail(started.stderr)}"
+        )
+    wait_ready(work, state, run, clock)
+    state["ready"] = True
+    save(work, state)
+    return state
+
+
+def wait_ready(work: Path, state: dict, run, clock) -> None:
+    deadline, last = clock.monotonic() + READY_DEADLINE, "no attempt"
+    probe = [
+        "run",
+        "--rm",
+        "--no-deps",
+        "-T",
+        "--name",
+        f"{state['project']}-ready-probe",
+        "--entrypoint",
+        "python",
+        "registry",
+        "-c",
+        READY_PROBE,
+        state["origin"],
+        str(READY_REQUEST),
+    ]
+    while clock.monotonic() < deadline:
+        try:
+            answer = call(
+                run,
+                compose(work, state, *probe),
+                work,
+                state,
+                timeout=READY_REQUEST + 60,
+            )
+            if answer.returncode == 0 and answer.stdout.strip() == "ready":
+                return
+            last = f"exit {answer.returncode}: {tail(answer.stderr)}"
+        except subprocess.TimeoutExpired:
+            last = "the probe itself timed out"
+        clock.sleep(1)
+    raise WorldFailed(
+        f"{state['origin']} did not answer through the front within {READY_DEADLINE}s ({last})"
+    )
+
+
+def down(work: Path, run=subprocess.run) -> list[str]:
+    """Take the project down and read back that nothing of it remains; every step is attempted, and each failure
+    or leftover is one error. The errors are kept in WORK/teardown.json."""
+    state = json.loads((work / "state.json").read_text(encoding="utf-8"))
+    errors = []
+    label = f"label=com.docker.compose.project={state['project']}"
+    steps = [
+        (
+            "compose down",
+            compose(
+                work, state, "down", "--volumes", "--remove-orphans", "--timeout", "10"
+            ),
+            False,
+        ),
+        (
+            "containers",
+            ["docker", "ps", "-a", "--filter", label, "--format", "{{.Names}}"],
+            True,
+        ),
+        (
+            "volumes",
+            ["docker", "volume", "ls", "--filter", label, "--format", "{{.Name}}"],
+            True,
+        ),
+        (
+            "networks",
+            ["docker", "network", "ls", "--filter", label, "--format", "{{.Name}}"],
+            True,
+        ),
+    ]
+    for what, argv, readback in steps:
+        try:
+            result = call(run, argv, work, state)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            errors.append(f"{what}: {type(error).__name__}, its effect unknown")
+            continue
+        if result.returncode:
+            errors.append(f"{what} exited {result.returncode}: {tail(result.stderr)}")
+        elif readback and result.stdout.split():
+            errors.append(f"{what} left: {' '.join(result.stdout.split())}")
+    (work / "teardown.json").write_text(
+        json.dumps({"project": state["project"], "errors": errors}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return errors
+
+
+@contextmanager
+def held(
+    work: Path,
+    awid_image: str,
+    cli_image: str,
+    origin: str,
+    namespaces: list[str],
+    smtp: bool = False,
+    run=subprocess.run,
+    clock=time,
+):
+    first = None
+    try:
+        yield up(
+            work,
+            awid_image,
+            cli_image,
+            origin,
+            namespaces,
+            smtp=smtp,
+            run=run,
+            clock=clock,
+        )
+    except BaseException as error:
+        first = error
+        raise
+    finally:
+        errors = down(work, run=run) if (work / "state.json").exists() else []
+        if errors and first is None:
+            raise WorldFailed("teardown: " + "; ".join(errors))
+
+
+def publish(
+    work: Path, name: str, value: str, run=subprocess.run, replace: bool = False
+) -> None:
+    state = json.loads((work / "state.json").read_text(encoding="utf-8"))
+    zone = add_txt(state["zones"], name, value, replace=replace)
+    (work / "world" / "dns" / f"{zone['name']}.db").write_text(
+        zone_text(zone), encoding="utf-8"
+    )
+    save(work, state)
+    restarted = call(run, compose(work, state, "restart", "dns"), work, state)
+    if restarted.returncode:
+        raise WorldFailed(
+            f"the resolver did not restart (exit {restarted.returncode}): {tail(restarted.stderr)}"
+        )
