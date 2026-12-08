@@ -1384,6 +1384,23 @@ def source():
     )
 
 
+# The candidate gate's lane HOME, created inside the clone after the gate
+# proved the clone clean (scripts/candidate-docker-gate.sh).
+LANE_HOME_ENTRY = "?? .candidate-home/"
+
+
+def unaccounted_changes(status, home):
+    """The `git status --porcelain` lines that make the build not this
+    checkout's source: every line except the gate's own lane HOME, and that
+    only when it is this process's HOME."""
+    lane_home = Path(home).resolve() == (REPO / ".candidate-home").resolve()
+    return [
+        line
+        for line in status.splitlines()
+        if line and not (lane_home and line == LANE_HOME_ENTRY)
+    ]
+
+
 def exit_status(passed, receipt):
     """0 only for passed cases with a written, clean cleanup receipt."""
     return 0 if passed and receipt["clean"] and receipt["work_removed"] else 1
@@ -1422,9 +1439,13 @@ def main(probe_type=None, steps=None, label="native-federation", needs=None):
     signal.signal(signal.SIGINT, interrupted)
     outcomes, started, receipt = [], None, None
     try:
-        if checkout["status"]:
+        unaccounted = unaccounted_changes(
+            checkout["status"], os.environ.get("HOME", "")
+        )
+        if unaccounted:
             raise RuntimeError(
-                "the checkout is not clean; the build would not be its source"
+                "the checkout is not clean; the build would not be its source: "
+                + "; ".join(unaccounted)
             )
         started = probe.start()
         (evidence / "stack.json").write_text(json.dumps(started, indent=2) + "\n")
