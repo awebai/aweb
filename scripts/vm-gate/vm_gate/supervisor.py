@@ -35,13 +35,20 @@ def group_alive(pid):
         return False
 
 
-def cleanup_receipts(registry, interrupted):
+def cleanup_receipts(registry, interrupted, signal_number=None):
     receipts = []
     for line in registry.read_text().splitlines():
         fields = line.split("\t")
         item = {"status": "absent"}
         try:
-            run_id, directory = fields
+            if len(fields) == 2:
+                run_id, directory = fields
+                kind = "candidate"
+            elif len(fields) == 3 and fields[2] == "server-image-export":
+                run_id, directory, kind = fields
+                item["kind"] = kind
+            else:
+                raise ValueError("unrecognized cleanup registry record")
             root = Path(directory)
             item.update(run_id=run_id, directory=directory)
             if (root / "run-id").read_text().strip() != run_id:
@@ -49,7 +56,31 @@ def cleanup_receipts(registry, interrupted):
             verdict = (root / "wrapper-verdict.log").read_text().splitlines()
             if "candidate gate cleanup PASSED" not in verdict:
                 raise ValueError("cleanup did not pass")
-            if interrupted:
+            if interrupted and kind == "server-image-export":
+                proof = json.loads((root / "export-interruption.json").read_text())
+                signals = {"INT": signal.SIGINT, "TERM": signal.SIGTERM}
+                if not isinstance(proof, dict):
+                    raise ValueError("export interruption proof is not an object")
+                observed_signal = (
+                    signals.get(proof.get("signal"))
+                    if isinstance(proof.get("signal"), str)
+                    else None
+                )
+                if (
+                    proof.get("kind") != kind
+                    or proof.get("run_id") != run_id
+                    or proof.get("child_joined") is not True
+                    or type(proof.get("child_exit")) is not int
+                    or not 0 <= proof["child_exit"] <= 255
+                    or observed_signal is None
+                    or (signal_number is not None and observed_signal != signal_number)
+                    or proof.get("exit") != 128 + observed_signal
+                    or proof.get("cleanup") != "passed"
+                ):
+                    raise ValueError(
+                        "no matching joined export interruption cleanup receipt"
+                    )
+            elif interrupted:
                 proof = (root / "interruption.tsv").read_text().strip().split("\t")
                 if (
                     proof[0] != run_id
@@ -135,7 +166,9 @@ def supervise(directory, grace, command):
             if status >= 0
             else 128 - status
         )
-        cleanups = cleanup_receipts(registry, bool(requested))
+        cleanups = cleanup_receipts(
+            registry, bool(requested), requested[0][0] if requested else None
+        )
         settled = not group_alive(child.pid)
         finalized = (
             settled

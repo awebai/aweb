@@ -80,6 +80,50 @@ class SupervisorTests(unittest.TestCase):
         self.assertTrue(receipt["group_settled"])
         self.assertFalse(receipt["finalized"])
 
+    def test_export_proof_is_joined_and_signal_bound_without_candidate_writer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            registry = root / "registry"
+            registry.write_text("export-run\t" + str(root) + "\tserver-image-export\n")
+            (root / "run-id").write_text("export-run\n")
+            (root / "wrapper-verdict.log").write_text("candidate gate cleanup PASSED\n")
+            good = dict(
+                kind="server-image-export",
+                run_id="export-run",
+                signal="TERM",
+                exit=143,
+                child_exit=143,
+                child_joined=True,
+                cleanup="passed",
+            )
+
+            def status(proof):
+                (root / "export-interruption.json").write_text(json.dumps(proof))
+                return supervisor.cleanup_receipts(registry, True, signal.SIGTERM)[0][
+                    "status"
+                ]
+
+            self.assertEqual(status(good), "passed")
+            for changes in [
+                dict(child_joined=False),
+                dict(child_exit=None),
+                dict(child_exit=True),
+                dict(run_id="another-run"),
+                dict(signal="INT", exit=130),
+                dict(signal=["TERM"]),
+                dict(cleanup="failed"),
+                dict(exit=0),
+                dict(kind="candidate"),
+            ]:
+                with self.subTest(changes=changes):
+                    self.assertEqual(status({**good, **changes}), "absent")
+            self.assertEqual(status([good]), "absent")
+            self.assertEqual(status(dict(writer_exit=0)), "absent")
+            self.assertEqual(status(good), "passed")
+            # A normal candidate still requires its real stage-writer receipt.
+            registry.write_text("export-run\t" + str(root) + "\n")
+            self.assertEqual(status(good), "absent")
+
     def test_gate_cleanup_receipt_is_required_and_bound_to_run(self):
         scripts = Path(__file__).resolve().parents[2]
 

@@ -607,6 +607,14 @@ This calls that product checkout's `publish_release.build_oci_archive` for
 `server.oci.tar`, both platform identities, revision/version, archive hash/size,
 builder ownership and cleanup evidence. The ordinary candidate builder limits
 and cleanup apply. No candidate stage is recorded or reused in the ledger.
+On interruption, the export joins its own child and cleanup, then writes
+`export-interruption.json` with the run identity, signal/exit, observed child
+exit, joined flag and cleanup result. Its three-field supervisor registry row
+names `server-image-export`; it does not claim a candidate stage writer ran.
+The supervisor requires that signal-bound proof plus the matching cleanup
+verdict. Failed cleanup remains unfinalized. The receiver and export tooling
+must be from the reviewed version of this receipt contract.
+
 This export supplies journey input; it does not qualify native server runtime,
 release publication, a journey, or an ordinary full candidate. The separate
 `test-server-image-build` target retains its skopeo/native-runtime qualification.

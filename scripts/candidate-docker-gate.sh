@@ -334,7 +334,7 @@ suite_projects=(
 : > "$LOG_DIR/owned-resources.tsv"
 printf '%s\n' "$run_id" > "$LOG_DIR/run-id"
 if [[ -n "$server_image_out" && -n "${AWEB_GATE_RUN_REGISTRY:-}" ]]; then
-  printf '%s\t%s\n' "$run_id" "$LOG_DIR" >> "$AWEB_GATE_RUN_REGISTRY"
+  printf '%s\t%s\tserver-image-export\n' "$run_id" "$LOG_DIR" >> "$AWEB_GATE_RUN_REGISTRY"
 fi
 printf '%s\n' "$SYNCHRONIZED_MAIN_SHA" > "$LOG_DIR/synchronized-main-sha"
 # The run's plan: every lane after static runs at once, its containers
@@ -757,9 +757,50 @@ printf 'candidate gate PASSED at %s; logs: %s\n' \
 if [[ -n "$server_image_out" ]]; then
   mkdir -- "$LOG_DIR" || refuse 'could not allocate export logs'
   wait_for_disk check
+  server_export_joined=0
+  server_export_child_status=unobserved
+  server_export_join() {
+    if [[ "$server_export_joined" == 0 && -n "${server_export_job:-}" ]]; then
+      server_export_child_status=0
+      wait "$server_export_job" || server_export_child_status=$?
+      [[ "$server_export_child_status" == 127 ]] || server_export_joined=1
+    fi
+  }
+  server_export_interrupted() {
+    local status="$1" stop_signal="$2" cleanup=absent
+    trap '' INT TERM
+    if [[ "$server_export_joined" == 0 && -n "${server_export_job:-}" ]]; then
+      kill -s "$stop_signal" "$server_export_job" 2>/dev/null || true
+      server_export_join
+    fi
+    if grep -qx 'candidate gate cleanup PASSED' "$LOG_DIR/wrapper-verdict.log" 2>/dev/null; then
+      cleanup=passed
+    fi
+    # Export has no asynchronous stage writer. Its own contract attests the joined
+    # export child and the existing worker cleanup, never invented writer credit.
+    python3 - "$LOG_DIR" "$run_id" "$status" "$stop_signal" \
+      "$server_export_child_status" "$server_export_joined" "$cleanup" <<'PYEXPORT'
+import json, pathlib, sys
+root, run, status, signal, child, joined, cleanup = sys.argv[1:]
+proof = dict(kind="server-image-export", run_id=run, exit=int(status), signal=signal,
+             child_exit=int(child) if child.isdecimal() else None,
+             child_joined=joined == "1", cleanup=cleanup)
+path = pathlib.Path(root) / "export-interruption.json"
+temporary = path.with_suffix(".json.tmp")
+temporary.write_text(json.dumps(proof, sort_keys=True) + "\n")
+temporary.replace(path)
+PYEXPORT
+    printf '%s\n' "$status" > "$LOG_DIR/export.exit"
+    exit "$status"
+  }
+  trap 'server_export_interrupted 130 INT' INT
+  trap 'server_export_interrupted 143 TERM' TERM
   set +e
-  ( run_candidate ) > "$LOG_DIR/export.log" 2>&1
-  status=$?
+  run_candidate > "$LOG_DIR/export.log" 2>&1 &
+  server_export_job=$!
+  server_export_join
+  status=$server_export_child_status
+  trap '' INT TERM
   printf '%s\n' "$status" > "$LOG_DIR/export.exit"
   printf 'SERVER IMAGE EXPORT EXIT %s; evidence: %s\n' "$status" "$LOG_DIR"
   exit "$status"

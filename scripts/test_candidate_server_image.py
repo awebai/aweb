@@ -4,6 +4,8 @@ import hashlib
 import importlib.util
 import json
 import os
+import signal
+import time
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,6 +16,9 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/vm-gate/tests"))
+sys.path.insert(0, str(ROOT / "scripts/vm-gate"))
+from vm_gate.executor import Executor
+from vm_gate.errors import Infrastructure
 from oci_fixture import Layout, INDEX, CONFIG, MANIFEST, LAYER
 
 spec = importlib.util.spec_from_file_location(
@@ -183,7 +188,7 @@ shutil.copyfile(os.environ['EXPORT_FIXTURE'],out)
         self.assertEqual((self.out / "server.oci.tar").read_bytes(), b"original")
         self.assertFalse(self.calls.exists())
 
-    def test_full_export_wrapper_owns_and_cleans_worker_without_ledger_credit(self):
+    def wrapper_fixture(self):
         # Execute the real wrapper/cleanup with only host/Docker boundaries scripted.
         for name in ["candidate-cleanup.sh"]:
             shutil.copyfile(ROOT / "scripts" / name, self.repo / "scripts" / name)
@@ -201,19 +206,27 @@ shutil.copyfile(os.environ['EXPORT_FIXTURE'],out)
         self.layout()
         state = self.base / "builder-state"
         (self.bin / "docker").write_text("""#!/usr/bin/env python3
-import json,os,shutil,sys
+import json,os,shutil,sys,time
 from pathlib import Path
 a=sys.argv[1:];state=Path(os.environ['EXPORT_STATE'])
 with open(os.environ['EXPORT_CALLS'],'a') as f:f.write(json.dumps(a)+'\\n')
 if a[:2]==['buildx','create']:state.touch()
-elif a[:2]==['buildx','rm']:state.unlink(missing_ok=True)
+elif a[:2]==['buildx','rm']:
+ if not os.environ.get('EXPORT_CLEANUP_FAIL'):state.unlink(missing_ok=True)
 elif a[:2]==['buildx','build']:
+ if os.environ.get('EXPORT_HOLD'):
+  Path(os.environ['EXPORT_READY']).write_text(str(os.getpid()))
+  while True:time.sleep(1)
  if os.environ.get('EXPORT_FAIL'):print('planned build failure',file=sys.stderr);sys.exit(23)
  out=a[a.index('--output')+1].split('dest=',1)[1];shutil.copyfile(os.environ['EXPORT_FIXTURE'],out)
 elif a[:1]==['info']:
  if '--format' in a:print('/tmp')
 elif a[:1]==['update']:pass
-elif a[:2] in [['container','inspect'],['volume','inspect'],['image','inspect'],['buildx','inspect']]:sys.exit(1)
+elif a[:2]==['container','inspect']:
+ sys.exit(0 if os.environ.get('EXPORT_CLEANUP_FAIL') and a[-1].startswith('buildx_buildkit_') and state.exists() else 1)
+elif a[:2]==['buildx','inspect']:sys.exit(0 if state.exists() else 1)
+elif a[:2] in [['volume','inspect'],['image','inspect']]:sys.exit(1)
+elif a[:1]==['rm']:sys.exit(1 if os.environ.get('EXPORT_CLEANUP_FAIL') else 0)
 elif a[:2] in [['ps','-aq'],['network','ls'],['volume','ls']] or a[:1]==['images']:pass
 else:raise SystemExit('unexpected docker call '+repr(a))
 """)
@@ -223,6 +236,10 @@ else:raise SystemExit('unexpected docker call '+repr(a))
         (self.bin / "df").chmod(0o755)
         (self.bin / "uname").write_text("#!/bin/sh\necho Linux\n")
         (self.bin / "uname").chmod(0o755)
+        return state
+
+    def test_full_export_wrapper_owns_and_cleans_worker_without_ledger_credit(self):
+        state = self.wrapper_fixture()
         out = self.base / "wrapper-out"
         ledger = self.base / "ledger.tsv"
         registry = self.base / "runs.tsv"
@@ -303,9 +320,141 @@ else:raise SystemExit('unexpected docker call '+repr(a))
         self.assertEqual([row[1] for row in rows], [str(out), str(failed)])
         self.assertTrue(
             all(
-                (Path(path) / "run-id").read_text().strip() == run for run, path in rows
+                (Path(row[1]) / "run-id").read_text().strip() == row[0]
+                and row[2] == "server-image-export"
+                for row in rows
             )
         )
+
+    def test_supervisor_joins_interrupted_export_and_requires_real_cleanup(self):
+        state = self.wrapper_fixture()
+        for fail_cleanup, stop_signal in [
+            (False, signal.SIGTERM),
+            (True, signal.SIGTERM),
+            (False, signal.SIGINT),
+        ]:
+            with self.subTest(fail_cleanup=fail_cleanup, signal=stop_signal):
+                control = self.base / (
+                    ("interrupted-bad" if fail_cleanup else "interrupted-good")
+                    + str(stop_signal)
+                )
+                control.mkdir()
+                ready = control / "ready"
+                out = control / "output"
+                ledger = control / "ledger.tsv"
+                env = {
+                    **os.environ,
+                    **self.env,
+                    "PYTHONPATH": str(ROOT / "scripts/vm-gate"),
+                    "EXPORT_STATE": str(state),
+                    "EXPORT_HOLD": "1",
+                    "EXPORT_READY": str(ready),
+                    "AWEB_GATE_LEDGER": str(ledger),
+                }
+                if fail_cleanup:
+                    env["EXPORT_CLEANUP_FAIL"] = "1"
+                command = [
+                    sys.executable,
+                    "-B",
+                    "-m",
+                    "vm_gate.supervisor",
+                    "run",
+                    str(control),
+                    "5",
+                    "bash",
+                    str(ROOT / "scripts/candidate-docker-gate.sh"),
+                    "--export-server-image",
+                    str(out),
+                    "--source-root",
+                    str(self.repo),
+                    "--source-sha",
+                    self.sha,
+                    "--source-tree",
+                    self.tree,
+                ]
+                process = subprocess.Popen(
+                    command,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                try:
+                    deadline = time.monotonic() + 10
+                    while (
+                        not ready.exists()
+                        and process.poll() is None
+                        and time.monotonic() < deadline
+                    ):
+                        time.sleep(0.01)
+                    self.assertTrue(
+                        ready.exists(), "export did not reach its held build"
+                    )
+                    process.send_signal(stop_signal)
+                    stdout, stderr = process.communicate(timeout=12)
+                finally:
+                    if process.poll() is None:
+                        if ready.exists():
+                            try:
+                                group = os.getpgid(int(ready.read_text()))
+                                if group != os.getpgrp():
+                                    os.killpg(group, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                        process.kill()
+                        process.communicate()
+                receipt = json.loads((control / "supervisor-receipt.json").read_text())
+                self.assertEqual(process.returncode, 128 + stop_signal, stdout + stderr)
+                self.assertEqual(receipt["raw_exit"], 128 + stop_signal)
+                self.assertTrue(receipt["group_settled"])
+                self.assertFalse(receipt["grace_expired"])
+                self.assertEqual(receipt["finalized"], not fail_cleanup, receipt)
+                self.assertEqual(
+                    receipt["gate_cleanup"][0]["status"],
+                    "absent" if fail_cleanup else "passed",
+                )
+                self.assertEqual(state.exists(), fail_cleanup)
+
+                class ReceiptTransport:
+                    def run(self, command, **kwargs):
+                        output = (
+                            json.dumps(receipt)
+                            if command.endswith("/supervisor-receipt.json")
+                            else str(128 + stop_signal) + "\n"
+                            if command.endswith("/gate-exit")
+                            else ""
+                        )
+                        return subprocess.CompletedProcess([], 0, output, "")
+
+                observed = control / "executor-observation"
+                observed.mkdir()
+                executor = Executor(
+                    {"ledger": "/ledger/rows", "owner": "fixture"},
+                    observed,
+                    {"sha": self.sha},
+                    "export",
+                    None,
+                )
+                executor.transport = ReceiptTransport()
+                if fail_cleanup:
+                    with self.assertRaisesRegex(
+                        Infrastructure, "interrupted without verified cleanup"
+                    ):
+                        executor.execute(server={}, timeout=30)
+                else:
+                    self.assertEqual(
+                        executor.execute(server={}, timeout=30), 128 + stop_signal
+                    )
+                self.assertFalse(ledger.exists())
+                self.assertFalse((out / "summary.tsv").exists())
+                self.assertFalse((out / "interruption.tsv").exists())
+                if not fail_cleanup:
+                    proof = json.loads((out / "export-interruption.json").read_text())
+                    self.assertEqual(proof["kind"], "server-image-export")
+                    self.assertTrue(proof["child_joined"])
+                    self.assertEqual(proof["exit"], 128 + stop_signal)
+                    self.assertNotIn("writer_exit", proof)
+                state.unlink(missing_ok=True)
 
     def test_shell_source_guard_refuses_before_docker(self):
         env = {**os.environ, **self.env, "EXPORT_FAIL": "1"}
