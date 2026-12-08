@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_SHA = "22b6d2b32c4c894057f7031eba5d4bf3fcedb311"
@@ -819,6 +820,50 @@ class BuildSourceIsClean(unittest.TestCase):
             probe.unaccounted_changes(" M .candidate-home/x", self.LANE_HOME),
             [" M .candidate-home/x"],
         )
+
+
+class DaemonVisibleBindInputs(unittest.TestCase):
+    """Inside the candidate gate the probe talks to the guest's Docker daemon,
+    which sees only AWEB_DOCKER_BIND_ROOT, not the lane's /tmp or its
+    checkout volume (candidate-docker-gate.sh). Every bind source must lie
+    under the probe's work dir, made under that root."""
+
+    def test_every_bind_source_is_under_the_work_dir(self):
+        work = Path("/bind-root/aweb-native-fed-x")
+        services = probe.configuration(work, SOURCE_SHA, None)["services"]
+        for name, service in services.items():
+            for volume in service.get("volumes", []):
+                source = volume.split(":", 1)[0]
+                self.assertTrue(
+                    source == str(work) or source.startswith(str(work) + "/"),
+                    f"{name} binds {source}, not under the work dir",
+                )
+                self.assertFalse(source.startswith(str(probe.REPO)), source)
+
+    def test_the_registry_launcher_is_copied_into_the_work_dir(self):
+        with tempfile.TemporaryDirectory() as root:
+            work = Path(root)
+            probe.stage_launcher(work)
+            copied = work / "launch" / "native_federation_registry.py"
+            self.assertEqual(
+                copied.read_bytes(),
+                (ROOT / "scripts/e2e/native_federation_registry.py").read_bytes(),
+            )
+
+    def test_the_work_dir_is_made_under_the_gate_bind_root(self):
+        with tempfile.TemporaryDirectory() as root:
+            resolved = Path(root).resolve()
+            with unittest.mock.patch.dict(
+                os.environ, {"AWEB_DOCKER_BIND_ROOT": str(resolved)}
+            ):
+                work = probe.work_dir()
+            try:
+                self.assertEqual(work.parent, resolved)
+                self.assertTrue(work.name.startswith("aweb-native-fed-"))
+                # Services that run as another user traverse it by name only.
+                self.assertEqual(work.stat().st_mode & 0o777, 0o711)
+            finally:
+                work.rmdir()
 
 
 if __name__ == "__main__":

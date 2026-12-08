@@ -126,9 +126,7 @@ def configuration(work, source_sha, dns):
                 AWID_PUBLIC_ORIGINS=REGISTRY,
                 APP_ENV="development",
             ),
-            volumes=[
-                f"{REPO}/scripts/e2e/native_federation_registry.py:/launch/native_federation_registry.py:ro"
-            ],
+            volumes=[f"{work}/launch:/launch:ro"],
         ),
         cli=dict(
             build=dict(
@@ -337,6 +335,36 @@ def claim_evidence(path):
     path.mkdir()
 
 
+# The gate's daemon sees only its bind root (candidate-docker-gate.sh:
+# AWEB_DOCKER_BIND_ROOT), not the lane's /tmp or its checkout volume, so
+# every bind source lives in the work dir made under it.
+LAUNCHER = REPO / "scripts/e2e/native_federation_registry.py"
+
+
+def work_dir():
+    """The probe's work dir, under the gate's bind root when it names one.
+    Services that run as another user (CoreDNS, the registry) reach their
+    mounted subdirectories by name; the dir itself is not listable."""
+    work = Path(
+        tempfile.mkdtemp(
+            prefix="aweb-native-fed-",
+            dir=os.environ.get("AWEB_DOCKER_BIND_ROOT") or None,
+        )
+    )
+    work.chmod(0o711)
+    return work
+
+
+def stage_launcher(work):
+    """Copy the registry launcher into the work dir, readable by the image."""
+    launch = Path(work) / "launch"
+    launch.mkdir()
+    launch.chmod(0o755)
+    copied = launch / LAUNCHER.name
+    shutil.copyfile(LAUNCHER, copied)
+    copied.chmod(0o644)
+
+
 class Probe:
     def __init__(self, evidence, work, source_sha, runner=None):
         self.runner = runner or run_command
@@ -410,6 +438,7 @@ class Probe:
         for path in (dns / "Corefile", dns / "test.local.zone"):
             path.chmod(0o644)
         (self.work / "homes/user").mkdir(parents=True)
+        stage_launcher(self.work)
         self.write_configuration(None)
         self.require(self.compose("build"), "compose build")
         self.require(
@@ -1429,7 +1458,7 @@ def main(probe_type=None, steps=None, label="native-federation", needs=None):
         return 2
     checkout = source()
     (evidence / "source.json").write_text(json.dumps(checkout, indent=2) + "\n")
-    work = Path(tempfile.mkdtemp(prefix="aweb-native-fed-"))
+    work = work_dir()
     probe = probe_type(evidence, work, checkout["sha"])
 
     def interrupted(signum, _frame):
