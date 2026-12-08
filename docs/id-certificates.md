@@ -1216,6 +1216,37 @@ local parent's changed domain from its carried copy alone, so request export
 may succeed; the parent detects it on approval. Children spawned after adoption
 use the person's domain and show that person.
 
+#### Mailbox-verification statement
+
+The verifier's evidence that the subject key of one human issue request
+completed an email check of the invited address
+(`awid/src/awid/mailbox_verification.py`). It is one canonical JSON object:
+
+```json
+{"v":1,"type":"aweb.mailbox-verification","verifier":"<origin>","audience":"<issuer origin>",
+ "invitation_id":"<uuid>","request_id":"<uuid>","request_sha256":"<b64url sha256 of the request file>",
+ "subject":{"id":"<did:aw>","key":"<did:key>"},"address":"<normalised address>",
+ "verified_at":"<RFC3339Z>","expires_at":"<RFC3339Z>"}
+```
+
+The wire form is `{"statement", "signature"}`. The signature is the
+verifier's Ed25519 signature over `aweb.mailbox-verification/1\n` followed by
+the statement's canonical bytes. `expires_at` is after `verified_at` and at
+most 24 hours later. The issuer accepts the statement only when all of these
+hold:
+
+- the signature verifies under the key it pinned for the verifier named on
+  the invitation, and the audience is the issuer's own origin;
+- the invitation, the request ID, the request file's SHA-256 and the subject
+  ID and key are exactly those of the submitted request;
+- the address is the invitation's recipient, normalised the same way;
+- `verified_at` is no more than 60 seconds ahead of the issuer's clock, and
+  `expires_at` has not passed.
+
+Before signing, the verifier checks that the subject key is the key that
+completed its email check, for that same address. The statement vouches for
+mailbox control only; it is not a team admission and grants no membership.
+
 ### Self-custodial child requests and re-sign transport
 
 J1's cross-machine admission and J10's local-child re-sign use one explicit
