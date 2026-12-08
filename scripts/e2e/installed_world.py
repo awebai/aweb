@@ -46,6 +46,8 @@ COMPOSE_TEST = REPO / "deploy" / "team" / "compose.test.yaml"
 SUBNET = "10.243.17.0/24"
 DNS_IP, FRONT_IP, SMTP_IP = (str(ipaddress.ip_network(SUBNET)[n]) for n in (2, 3, 4))
 SIGNER_IN_REGISTRY = "/run/aweb-test/standing.pem"
+LOSS_PROXY = Path(__file__).resolve().parent / "installed" / "loss_proxy.py"
+LOSS_PATH = re.compile(r"^/v1(/[A-Za-z0-9._:-]+)+$")
 SERVICES = ["dns", "registry-db", "registry-redis", "registry", "world-front"]
 # The registry is ready once its origin answers through the resolver, the front and the run CA. Each attempt is
 # bounded; the whole wait is bounded by READY_DEADLINE on a monotonic clock.
@@ -159,8 +161,44 @@ def add_txt(served: dict, name: str, value: str, replace: bool = False) -> dict:
     return zone
 
 
-def caddyfile(origin: str) -> str:
-    return f"{origin} {{\n    tls /tls/server.pem /tls/server.key\n    reverse_proxy registry:8010\n}}\n"
+def caddyfile(origin: str, upstream: str = "registry:8010") -> str:
+    return f"{origin} {{\n    tls /tls/server.pem /tls/server.key\n    reverse_proxy {upstream}\n}}\n"
+
+
+def loss_target(method: str, path: str) -> tuple[str, str]:
+    """A registry write whose answer may be lost: POST or PATCH to one exact /v1 path, no query or dot segment."""
+    if (
+        method not in ("POST", "PATCH")
+        or not LOSS_PATH.fullmatch(path)
+        or "/../" in path + "/"
+        or "/./" in path + "/"
+    ):
+        raise Refused(f"{method} {path} is not a registry write to one exact /v1 path")
+    return method, path
+
+
+def loss_service(work: Path, state: dict) -> dict:
+    """loss_proxy.py on the registry's image, between the front and the registry: the first 2xx answer to the one
+    target write is withheld from the client after the registry committed it, and recorded in WORK/loss."""
+    loss = state["loss"]
+    return {
+        "image": state["awid_image"],
+        "user": f"{os.getuid()}:{os.getgid()}",
+        "entrypoint": [
+            "python",
+            "-I",
+            "-B",
+            "/loss/loss_proxy.py",
+            "0.0.0.0:8010",
+            "registry:8010",
+            loss["method"],
+            loss["path"],
+            "/record/loss.jsonl",
+        ],
+        "volumes": [f"{LOSS_PROXY}:/loss/loss_proxy.py:ro", f"{work / 'loss'}:/record"],
+        "networks": ["services"],
+        "depends_on": ["registry"],
+    }
 
 
 def certificates(tls: Path, hosts: list[str], now: datetime.datetime) -> None:
@@ -306,10 +344,13 @@ def claim(
     origin: str,
     namespaces: list[str],
     smtp: bool = False,
+    loss: tuple[str, str] | None = None,
 ) -> dict:
     """WORK, fresh, for this world alone, and its state naming the project: nothing else is touched, so work that
     already exists (another world's or not) is refused before any Docker call."""
     served = zones(origin, namespaces, FRONT_IP)
+    if loss:
+        loss_target(*loss)
     work.mkdir(parents=True)
     project = "aweb-installed-" + secrets.token_hex(6)
     state = {
@@ -325,6 +366,7 @@ def claim(
         "dns_ip": DNS_IP,
         "ca_pem": str(work / "world" / "tls" / "ca.pem"),
         "image": awid_image,
+        "loss": dict(zip(("method", "path"), loss_target(*loss))) if loss else None,
     }
     save(work, state)
     return state
@@ -390,17 +432,26 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
         corefile(state["zones"]), encoding="utf-8"
     )
     (work / "world" / "front" / "Caddyfile").write_text(
-        caddyfile(state["origin"]), encoding="utf-8"
-    )
-    (work / "compose-overlay.json").write_text(
-        json.dumps(overlay(state["namespaces"], standing_signer(private)), indent=2)
-        + "\n",
+        caddyfile(state["origin"], "loss:8010" if state["loss"] else "registry:8010"),
         encoding="utf-8",
+    )
+    services = overlay(state["namespaces"], standing_signer(private))
+    if state["loss"]:
+        (work / "loss").mkdir(mode=0o700)
+        services["services"]["loss"] = loss_service(work, state)
+    (work / "compose-overlay.json").write_text(
+        json.dumps(services, indent=2) + "\n", encoding="utf-8"
     )
     started = call(
         run,
         compose(
-            work, state, "up", "-d", *SERVICES, *(["smtp"] if state["smtp"] else [])
+            work,
+            state,
+            "up",
+            "-d",
+            *SERVICES,
+            *(["smtp"] if state["smtp"] else []),
+            *(["loss"] if state["loss"] else []),
         ),
         work,
         state,
@@ -424,11 +475,12 @@ def up(
     smtp: bool = False,
     run=subprocess.run,
     clock=time,
+    loss: tuple[str, str] | None = None,
 ) -> dict:
     """claim then start, with no teardown of its own: `held` is the world's owner."""
     return start(
         work,
-        claim(work, awid_image, cli_image, origin, namespaces, smtp),
+        claim(work, awid_image, cli_image, origin, namespaces, smtp, loss),
         run=run,
         clock=clock,
     )
@@ -641,11 +693,15 @@ def held(
     smtp: bool = False,
     run=subprocess.run,
     clock=time,
+    loss: tuple[str, str] | None = None,
 ):
     """The world for one case. Teardown is armed only once this call has claimed WORK; the case's own failure
     stays the raised one, with teardown's errors attached as a note; a case that passed fails if its world could
     not be taken down cleanly."""
-    state, first = claim(work, awid_image, cli_image, origin, namespaces, smtp), None
+    state, first = (
+        claim(work, awid_image, cli_image, origin, namespaces, smtp, loss),
+        None,
+    )
     try:
         yield start(work, state, run=run, clock=clock)
     except BaseException as error:

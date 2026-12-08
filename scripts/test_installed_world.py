@@ -448,6 +448,83 @@ class Lifecycle(unittest.TestCase):
         self.assertIn("receipt", str(raised.exception))
 
 
+class Loss(unittest.TestCase):
+    TARGET = ("POST", "/v1/namespaces/awebai.org/teams")
+
+    def test_a_lost_answer_world_routes_the_front_through_the_proxy_on_the_registry_image(
+        self,
+    ):
+        work = Path(tempfile.mkdtemp()) / "world"
+        docker = Docker()
+        state = world.up(
+            work,
+            AWID,
+            CLI,
+            ORIGIN,
+            NAMESPACES,
+            run=docker,
+            clock=Clock(),
+            loss=self.TARGET,
+        )
+        self.assertEqual(
+            state["loss"], {"method": "POST", "path": "/v1/namespaces/awebai.org/teams"}
+        )
+        self.assertIn(
+            "reverse_proxy loss:8010",
+            (work / "world" / "front" / "Caddyfile").read_text(),
+        )
+        self.assertNotIn(
+            "registry:8010", (work / "world" / "front" / "Caddyfile").read_text()
+        )
+        service = json.loads((work / "compose-overlay.json").read_text())["services"][
+            "loss"
+        ]
+        self.assertEqual(service["image"], AWID)
+        self.assertEqual(
+            service["entrypoint"],
+            [
+                "python",
+                "-I",
+                "-B",
+                "/loss/loss_proxy.py",
+                "0.0.0.0:8010",
+                "registry:8010",
+                "POST",
+                "/v1/namespaces/awebai.org/teams",
+                "/record/loss.jsonl",
+            ],
+        )
+        self.assertIn(f"{work / 'loss'}:/record", service["volumes"])
+        self.assertIn(f"{world.LOSS_PROXY}:/loss/loss_proxy.py:ro", service["volumes"])
+        self.assertEqual(docker.compose("up")[0][-1], "loss")
+
+    def test_a_world_without_a_loss_has_no_proxy(self):
+        work = Path(tempfile.mkdtemp()) / "world"
+        world.up(work, AWID, CLI, ORIGIN, NAMESPACES, run=Docker(), clock=Clock())
+        self.assertNotIn(
+            "loss", json.loads((work / "compose-overlay.json").read_text())["services"]
+        )
+        self.assertIn(
+            "reverse_proxy registry:8010",
+            (work / "world" / "front" / "Caddyfile").read_text(),
+        )
+
+    def test_only_a_registry_write_to_one_exact_v1_path_can_be_lost(self):
+        for method, path in (
+            ("GET", "/v1/did"),
+            ("POST", "/v2/did"),
+            ("POST", "/v1/did?x=1"),
+            ("PATCH", "/v1/../admin"),
+            ("POST", "/v1/./did"),
+        ):
+            with self.assertRaises(world.Refused):
+                world.loss_target(method, path)
+        self.assertEqual(
+            world.loss_target("PATCH", "/v1/namespaces/awebai.org"),
+            ("PATCH", "/v1/namespaces/awebai.org"),
+        )
+
+
 class Owned(unittest.TestCase):
     def setUp(self):
         self.work = Path(tempfile.mkdtemp()) / "world"
