@@ -1,87 +1,115 @@
 # Install the native aweb review candidate
 
-The new implementation runs as `aweb`. For this review, its source is
-`6817858dce1a9045ac6b6742e7ab7b47fe805b08` and its version is
-`0.0.0-dev.6817858d`. It is an internal development review build. The npm
-package `@awebai/aw` and `cli/go/install.sh` install the existing `aw` line;
-they do not install this candidate.
+The new implementation runs as `aweb`. This guide installs the development
+review build supplied by the review owner. The npm package `@awebai/aw` and
+`cli/go/install.sh` install the existing `aw` line; they do not install the
+new implementation.
 
 ## Get the review inputs
 
-The review owner supplies an approved recipient with these three files for
-their operating system and architecture, together with trusted SHA-256 pins:
+The review owner supplies these three files for your operating system and
+architecture through a trusted handoff:
 
-- `aweb-0.0.0-dev.6817858d-OS-ARCH.tar.gz`: the application and its private
+- the archive named in `build-receipt.json`: the application and its private
   `framework/` directory;
 - `aweb-release-pair`: the installer for that same platform;
 - `build-receipt.json`: the version, source, framework binding and artifact
   hashes.
 
-The distribution channel and recipients have not been selected. Until the
-review owner announces that approved channel, request the packet from that
-owner; there is no public download URL for this candidate. Do not publish or forward the
-packet. Installing a review build does not qualify it as a release.
+The handoff also supplies trusted SHA-256 pins for all three files, in a
+checksum file with filenames relative to the packet directory. Keep that
+pins file separately from the packet. There is no public download URL for
+this development candidate. Obtain the packet and pins from the review
+owner; installing it does not qualify it as a release.
 
-The approved **linux/amd64** packet has these pins. They do not apply to a
-macOS or other-platform packet.
+## Check the packet
 
-| File | SHA-256 |
-| --- | --- |
-| `aweb-0.0.0-dev.6817858d-linux-amd64.tar.gz` | `b7d78de7cdbcf5e36c6aaee752cf112e6e904d8651232f4f9418700fa1b4aea5` |
-| `aweb-release-pair` | `1e4f9b41ec7c9e4a872dc72e0f24d1d748e8029b2a8916f36ad495b3098647c7` |
-| `build-receipt.json` | `b3089481e16cedc586a168e20f07ded51374139b997a006e0d0b82dbdd715eeb` |
-
-Its framework bundle pin is
-`sha256-53da4492001797f6d5a31428c488645510ac06011e3120d81a8ad8ddc88384f5`.
-These pins identify supplied bytes; obtaining the pins through a trusted
-handoff is separate from checking that a download matches them.
-
-## Install in your own home
-
-Use your own shell and a fresh destination. No administrator access or
-existing aweb identity is needed. Put the received files in a directory you
-own. Replace the path below with its absolute path; choose the archive that
-matches your platform.
+The examples use Python 3 to read JSON, plus `sha256sum` on Linux or
+`shasum` on macOS. No existing aweb identity or administrator access is
+needed. Put the received files in a directory you own. Replace both paths
+below with absolute paths to your packet and its trusted pins file:
 
 ```sh
 REVIEW_DIR="/absolute/path/to/your/review-packet"
-ARCHIVE="$REVIEW_DIR/aweb-0.0.0-dev.6817858d-linux-amd64.tar.gz"
-DEST="$HOME/.local/share/aweb/0.0.0-dev.6817858d"
-BUNDLE_SHA256="sha256-53da4492001797f6d5a31428c488645510ac06011e3120d81a8ad8ddc88384f5"
+PINS_FILE="/absolute/path/to/your/review-pins.sha256"
+(
+    cd "$REVIEW_DIR"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum -c "$PINS_FILE"
+    else
+        shasum -a 256 -c "$PINS_FILE"
+    fi
+)
 ```
 
-Before running the installer, compare all three file hashes with the trusted
-pins. Use `sha256sum` on Linux, or `shasum -a 256` on macOS:
+Stop if any file is missing or mismatched. Continue only after all three
+checks say `OK`. These checks bind the packet to the trusted handoff; the
+receipt inside it is the source of its version, source and bundle values.
+Read that verified receipt and confirm that its `target` matches your
+operating system and architecture:
 
 ```sh
-sha256sum "$REVIEW_DIR/build-receipt.json" "$REVIEW_DIR/aweb-release-pair" "$ARCHIVE"
+python3 -m json.tool "$REVIEW_DIR/build-receipt.json"
+receipt_field() {
+    python3 -c '
+import json, sys
+value = json.load(open(sys.argv[1]))
+for key in sys.argv[2].split("."):
+    value = value[key]
+print(value)
+' "$REVIEW_DIR/build-receipt.json" "$1"
+}
+VERSION="$(receipt_field version)"
+ARCHIVE="$REVIEW_DIR/$(receipt_field archive)"
+BUNDLE_SHA256="$(receipt_field framework.bundle_sha256)"
+DEST="$HOME/.local/share/aweb/$VERSION"
 ```
 
-Stop on a mismatch. Check that the verified receipt names your platform,
-the version and source above, and the same bundle pin. Then install:
+## Install in your own home
+
+Use a fresh destination. This subshell keeps `umask` local to installation:
 
 ```sh
-umask 077
-mkdir -p "$HOME/.local/share/aweb"
-chmod u+x "$REVIEW_DIR/aweb-release-pair"
-"$REVIEW_DIR/aweb-release-pair" install "$ARCHIVE" "$DEST" "$BUNDLE_SHA256"
+(
+    set -e
+    umask 077
+    mkdir -p "$HOME/.local/share/aweb"
+    chmod u+x "$REVIEW_DIR/aweb-release-pair"
+    "$REVIEW_DIR/aweb-release-pair" install "$ARCHIVE" "$DEST" "$BUNDLE_SHA256"
+)
 AWEB="$DEST/aweb"
-"$AWEB" version --json
 ```
 
 `DEST` must not already exist. Its directory chain must be owned by you or
-root and must not be writable by other users. The installer extracts into
-that fresh directory and verifies the framework digest. Keep `aweb` and
-`framework/` together; copying the executable alone loses its paired
-framework. See the [bundle contract](design/aweb-cli.md#281-version-2-of-the-standing-wake-unit-the-framework-launcher-proposed-amendment).
+root and must not be writable by other users. For example, a destination
+under `/tmp` or a group-writable directory is refused. The installer
+extracts into that fresh directory and verifies the framework digest. Keep
+`aweb` and `framework/` together; copying the executable alone loses its
+paired framework. See the [bundle contract](design/aweb-cli.md#281-version-2-of-the-standing-wake-unit-the-framework-launcher-proposed-amendment).
 
-The version answer must say `version: 0.0.0-dev.6817858d`,
-`commit: 6817858dce1a9045ac6b6742e7ab7b47fe805b08` and
-`commit_repo: github.com/awebai/aweb`. The linux/amd64 installed `aweb`
-SHA-256 must be
-`b186f9d3a8aed92f985d5a26965fb1eb523e6d50fd0ec8a1fee3410307e4dc20`.
-Use this absolute `AWEB` path to avoid selecting an older command from
-`PATH`. This procedure changes no existing `aw` installation.
+Check the installed executable's hash and its actual `version --json`
+answer against the verified receipt:
+
+```sh
+python3 - "$REVIEW_DIR/build-receipt.json" "$AWEB" <<'PYTHON'
+import hashlib, json, pathlib, subprocess, sys
+receipt = json.loads(pathlib.Path(sys.argv[1]).read_text())
+executable = pathlib.Path(sys.argv[2])
+if hashlib.sha256(executable.read_bytes()).hexdigest() != receipt["executable_sha256"]:
+    raise SystemExit("installed aweb hash mismatch")
+answer = json.loads(subprocess.check_output([str(executable), "version", "--json"], text=True))
+expected = {"version": receipt["version"], "commit": receipt["framework"]["source_revision"],
+            "commit_repo": "github.com/awebai/aweb"}
+for field, value in expected.items():
+    if answer.get(field) != value:
+        raise SystemExit(f"{field} mismatch")
+print(json.dumps(answer, indent=2))
+PYTHON
+```
+
+Stop on a mismatch. Use this absolute `AWEB` path to avoid selecting an
+older command from `PATH`. This procedure changes no existing `aw`
+installation.
 
 ## Find the founder and Bob commands
 
