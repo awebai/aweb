@@ -89,7 +89,7 @@ LOG_DIR="${log_root%/}/aweb-candidate-gate-$SOURCE_SHA-$run_id"
   || refuse "source checkout HEAD differs from selected SHA"
 # Focused pre-landing proof uses the same stages and ledger. Release candidates
 # always request the complete list and retain the origin/main requirement.
-CANDIDATE_STAGES="static checks user-paths unit artifacts integration"
+CANDIDATE_STAGES="static checks user-paths installed-journeys unit artifacts integration"
 STAGES="${AWEB_CANDIDATE_STAGES:-}"
 REQUESTED="${STAGES:-$CANDIDATE_STAGES}"
 if [[ -z "$STAGES" ]]; then
@@ -447,6 +447,16 @@ if [[ -n "$release_listing" ]]; then
     || refuse "the lanes' copy of the release files differs from the gated files"
   printf '%s\n' "$release_listing" > "$LOG_DIR/release-files.sha256"
 fi
+# The installed-journeys lane's admitted release pair, delivered by the gate's pair transport at
+# AWEB_GATE_PAIR_DIR with its pins: checked, then staged read-only on the bind root, where the lane and its
+# worlds' containers read it at the same path. Without a delivered pair the lane runs and fails on its missing
+# pins.
+installed_pair=""
+if [[ " $pending " == *" installed-journeys "* && -n "${AWEB_GATE_PAIR_DIR:-}" ]]; then
+  installed_pair="$docker_bind_root/installed-pair"
+  python3 "$ROOT/scripts/stage_installed_pair.py" "$AWEB_GATE_PAIR_DIR" "$installed_pair" \
+    || refuse "the delivered installed pair does not match its pins"
+fi
 socket_gid="$(docker run --rm \
   --label "aweb.candidate-gate=$resource_label" \
   --memory "$redis_memory" --pids-limit "$redis_pids" \
@@ -464,6 +474,16 @@ done
 run_lane() {
   local lane="$1" name="$runner_name-$1" builder="$builder_name" lane_status=0
   local pg="$owned_network-$1-postgres" redis="$owned_network-$1-redis"
+  local -a pair_args=()
+  if [[ "$lane" == installed-journeys && -n "$installed_pair" ]]; then
+    pair_args=(
+      -e AWEB_GATE_PAIR_ARCHIVE_SHA256="$AWEB_GATE_PAIR_ARCHIVE_SHA256"
+      -e AWEB_GATE_PAIR_INSTALLER_SHA256="$AWEB_GATE_PAIR_INSTALLER_SHA256"
+      -e AWEB_GATE_PAIR_RECEIPT_SHA256="$AWEB_GATE_PAIR_RECEIPT_SHA256"
+      -e AWEB_GATE_PAIR_EXECUTABLE_SHA256="$AWEB_GATE_PAIR_EXECUTABLE_SHA256"
+      -v "$installed_pair:$installed_pair:ro"
+    )
+  fi
   printf 'runner\t%s\n' "$name" >> "$LOG_DIR/owned-resources.tsv"
   mark_gate lane "$lane" begin
   docker run --rm --init \
@@ -529,6 +549,7 @@ run_lane() {
     -v "$workspace_volume-$lane:$work" \
     -v "$docker_bind_root:$docker_bind_root" \
     -v "$LOG_DIR:$LOG_DIR" \
+    ${pair_args[@]+"${pair_args[@]}"} \
     -w "$checkout" \
     "$IMAGE" \
     bash scripts/candidate-suite.sh --summary "$LOG_DIR/lanes/$lane.tsv" "$lane" > "$LOG_DIR/lanes/$lane.out" 2>&1 || lane_status=$?

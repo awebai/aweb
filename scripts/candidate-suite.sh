@@ -79,11 +79,11 @@ if [[ "${1:-}" == "--isolated-suite" ]]; then
   exit "$stage_status"
 fi
 
-all_stages="static checks user-paths unit artifacts integration"
+all_stages="static checks user-paths installed-journeys unit artifacts integration"
 requested="${1:-$all_stages}"
 selected=" "
 for stage in $requested; do
-  case "$stage" in static|checks|user-paths|unit|artifacts|integration) ;; *) echo "unknown candidate stage: $stage" >&2; exit 2;; esac
+  case "$stage" in static|checks|user-paths|installed-journeys|unit|artifacts|integration) ;; *) echo "unknown candidate stage: $stage" >&2; exit 2;; esac
   selected+="$stage "
 done
 
@@ -126,6 +126,9 @@ checks() {
 }
 user-paths() {
   run e2e-user-paths
+}
+installed-journeys() {
+  run e2e-installed-journeys
 }
 unit() {
   prepare_node
