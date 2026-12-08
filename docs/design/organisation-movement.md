@@ -25,9 +25,9 @@ replacement power. Obtaining the child's current key does not remove that
 power. Member identity custody remains an independent decision in every case.
 
 The hosted implementation owner must review its own storage and custody fit
-against Cloud `docs/design/custody-and-bootstrap.md` sections 1 and 7.4 for
-movement, and section 8 for creation of the two profiles. This public
-design requires no particular hostname, database schema or deployment system.
+for movement and creation against these public authority boundaries and its
+own implementation records. This public design requires no particular
+hostname, database schema or deployment system.
 
 The contracts for [namespace continuity](../id-certificates.md#namespace-continuity-and-replacement),
 [registry facts](../awid-sot.md), [onboarding](../byot-onboarding-contract.md)
