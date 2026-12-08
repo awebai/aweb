@@ -6,11 +6,11 @@ import (
 	"testing"
 
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 )
 
 func TestPublicCLIAnswerKeepsIntegralChainVersions(t *testing.T) {
-	raw, err := os.ReadFile("../../../../docs/vectors/id-certificates-v1.json")
+	raw, err := os.ReadFile("../../../../../docs/vectors/id-certificates-v1.json")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,9 +24,9 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/registryselection"
-	"github.com/awebai/aw/internal/orgcreate"
-	"github.com/awebai/aw/internal/pathpreflight"
 )
 
 const DefaultOrigin = "https://dashboard.aweb.ai"
@@ -34,6 +34,11 @@ const DefaultOrigin = "https://dashboard.aweb.ai"
 const DefaultScope = "cli.org_create cli.person_bind cli.person_issue"
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// Cloud's attempt/session columns accept bounded opaque tokens, not UUIDs.
+var sessionToken = regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
+var signInCode = regexp.MustCompile(`^[0-9]{8}$`)
+var serviceCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,79}$`)
 
 type Options struct {
 	Origin, Address, Home  string
@@ -124,21 +129,28 @@ func (e *Error) Error() string {
 		return e.Code + ": " + e.Message
 	}
 	advice := map[string]string{
-		"code_wrong":           "The code was not accepted. Run auth login ADDRESS again in this CLI and enter the current emailed code.",
-		"expired":              "The sign-in attempt expired. Run auth login ADDRESS again in this CLI for a new bounded attempt.",
-		"consumed":             "That sign-in session has ended. Run auth login ADDRESS again with the original protected home.",
-		"wrong_key":            "This attempt belongs to its initiating key. Resume it from the original protected sign-in home.",
-		"throttled":            "Sign-in is temporarily limited. Wait before retrying the same address.",
-		"session_gone":         "The session is unavailable. Run auth login ADDRESS with the original protected home.",
-		"scope_missing":        "The session lacks this operation. Run auth login ADDRESS again for the founder scopes.",
-		"not_a_person":         "A currently registered human identity is required. Restore current registration before retrying.",
-		"not_registered":       "The original human identity is not registered. Resume its original enrollment.",
-		"already_bound":        "This account already retains an identity or issued slot. Use its original protected sign-in home; mailbox access cannot replace its key.",
-		"slot_taken":           "This account retains a different issuance request. Restore the original request and key before retrying.",
-		"id_bound_other":       "This identity is linked to another account. Sign in to that account or resolve its existing link.",
-		"invitation_expired":   "The original issuance invitation expired. Keep the original key and request and ask the issuer to recover the pending operation.",
-		"evidence_unavailable": "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",
-		"no_bound_person":      "The session has no current person binding. Resume auth login ADDRESS with the original key.",
+		"code_wrong":                "The code was not accepted. Run auth login ADDRESS again in this CLI and enter the current emailed code.",
+		"expired":                   "The sign-in attempt expired. Run auth login ADDRESS again in this CLI for a new bounded attempt.",
+		"consumed":                  "That sign-in session has ended. Run auth login ADDRESS again with the original protected home.",
+		"wrong_key":                 "This attempt belongs to its initiating key. Resume it from the original protected sign-in home.",
+		"throttled":                 "Sign-in is temporarily limited. Wait before retrying the same address.",
+		"session_gone":              "The session is unavailable. Run auth login ADDRESS with the original protected home.",
+		"scope_missing":             "The session lacks this operation. Run auth login ADDRESS again for the founder scopes.",
+		"not_a_person":              "A currently registered human identity is required. Restore current registration before retrying.",
+		"not_registered":            "The original human identity is not registered. Resume its original enrollment.",
+		"already_bound":             "This account already retains an identity or issued slot. Use its original protected sign-in home; mailbox access cannot replace its key.",
+		"slot_taken":                "This account retains a different issuance request. Restore the original request and key before retrying.",
+		"request_conflict":          "This account retains different original request bytes. Restore its original protected sign-in home and request; no replacement was made.",
+		"subject_mismatch":          "This account's pending invitation belongs to another key. Resume with its original protected sign-in home; mailbox access cannot replace that key.",
+		"issued_to_another_key":     "This account already has an issued identity for another key. Restore that original key and protected home; signing in again cannot issue a replacement identity.",
+		"address_issued_by_sign_in": "This address already selected the browser sign-in issuance lane. Use its existing identity and custody; this CLI cannot recover its key or replace it with a new identity.",
+		"id_bound_other":            "This identity is linked to another account. Sign in to that account or resolve its existing link.",
+		"invitation_expired":        "The original issuance invitation expired. Keep the original key and request and ask the issuer to recover the pending operation.",
+		"evidence_unavailable":      "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",
+		"no_bound_person":           "The session has no current person binding. Resume auth login ADDRESS with the original key.",
+		"request_unauthenticated":   "The service could not verify this exact signed request. Check the device clock, service origin and original key before retrying.",
+		"malformed":                 "The service refused the request shape. Keep the original state and use a client version paired with this service.",
+		"scope_unknown":             "The service does not support these founder scopes. Check the selected service and client version before retrying.",
 	}
 	if message := advice[e.Code]; message != "" {
 		return e.Code + ": " + message
@@ -254,7 +266,7 @@ func Open(o Options) (*Profile, error) {
 		if err := orgcreate.CheckProtectedPath(filepath.Join(o.Home, "login.json"), false); err != nil {
 			return fail(err)
 		}
-		if _, err := awid.DecodeOrganisationRecord(raw); err != nil {
+		if _, err := awid.DecodeJSONObject(raw); err != nil {
 			return fail(fmt.Errorf("retained founder sign-in is malformed: %w", err))
 		}
 		decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -353,7 +365,7 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(data, &problem)
-		if !regexp.MustCompile(`^[a-z][a-z0-9_]{0,79}$`).MatchString(problem.Code) {
+		if !serviceCode.MatchString(problem.Code) {
 			problem.Code = "request_refused"
 		}
 		return &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code)}
@@ -361,7 +373,7 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 	if out == nil {
 		return nil
 	}
-	if _, err := awid.DecodeOrganisationRecord(data); err != nil {
+	if _, err := awid.DecodeJSONObject(data); err != nil {
 		return fmt.Errorf("invalid hosted founder answer: %w", err)
 	}
 	return json.Unmarshal(data, out)
@@ -370,7 +382,7 @@ func (p *Profile) accept(answer sessionAnswer) error {
 	s := answer.Session
 	expires, e := time.Parse(time.RFC3339Nano, s.ExpiresAt)
 	idle, f := time.Parse(time.RFC3339Nano, s.IdleExpiresAt)
-	if !uuid.MatchString(s.ID) || !uuid.MatchString(s.AccountID) || s.Audience != p.state.Origin || !sameScopes(s.Scopes, p.state.Scopes) || e != nil || f != nil || !expires.After(time.Now()) || !idle.After(time.Now()) {
+	if !sessionToken.MatchString(s.ID) || !uuid.MatchString(s.AccountID) || !awid.SameRegistryOrigin(s.Audience, p.state.Origin) || !sameScopes(s.Scopes, p.state.Scopes) || e != nil || f != nil || !expires.After(time.Now()) || !idle.After(time.Now()) {
 		return refusal("session_binding_invalid", "The hosted session does not match this original origin, scope or live attempt; resume the original sign-in.")
 	}
 	if p.state.Session != nil && p.state.Session.AccountID != s.AccountID {
@@ -388,7 +400,7 @@ func (p *Profile) accept(answer sessionAnswer) error {
 // subject registration and current verification before reporting login success.
 func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Context) (string, error)) error {
 	if p.state.Session != nil {
-		if !uuid.MatchString(p.state.Session.ID) {
+		if !sessionToken.MatchString(p.state.Session.ID) {
 			return fmt.Errorf("retained session ID is invalid")
 		}
 		var current sessionAnswer
@@ -405,7 +417,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		}
 	}
 	if p.state.AttemptID != "" {
-		if !uuid.MatchString(p.state.AttemptID) {
+		if !sessionToken.MatchString(p.state.AttemptID) {
 			return fmt.Errorf("retained sign-in attempt ID is invalid")
 		}
 		var answer struct {
@@ -442,7 +454,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 			return err
 		}
 		expires, err := time.Parse(time.RFC3339Nano, start.ExpiresAt)
-		if !uuid.MatchString(start.ID) || start.Digits != 8 || err != nil || !expires.After(time.Now()) {
+		if !sessionToken.MatchString(start.ID) || start.Digits != 8 || err != nil || !expires.After(time.Now()) {
 			return fmt.Errorf("the sign-in start answer has invalid attempt bounds")
 		}
 		p.state.AttemptID = start.ID
@@ -454,13 +466,13 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 	if readCode == nil {
 		return fmt.Errorf("sign-in awaits the 8-digit code in this initiating CLI; the original attempt is retained")
 	}
-	for {
+	{
 		code, err := readCode(ctx)
 		if err != nil {
 			return err
 		}
 		code = strings.TrimSpace(code)
-		if !regexp.MustCompile(`^[0-9]{8}$`).MatchString(code) {
+		if !signInCode.MatchString(code) {
 			return fmt.Errorf("enter the eight digits from the email in this initiating CLI; original attempt retained")
 		}
 		var answer sessionAnswer
@@ -476,10 +488,10 @@ func (p *Profile) Logout(ctx context.Context) error {
 	if p.state.Session == nil {
 		return nil
 	}
-	if !uuid.MatchString(p.state.Session.ID) {
+	if !sessionToken.MatchString(p.state.Session.ID) {
 		return fmt.Errorf("retained session ID is invalid")
 	}
-	if err := p.do(ctx, http.MethodDelete, "/api/v1/cli/sessions/"+p.state.Session.ID, nil, false, nil); err != nil {
+	if err := p.do(ctx, http.MethodDelete, "/api/v1/cli/sessions/"+p.state.Session.ID, nil, false, nil); err != nil && !isCode(err, "session_gone") && !isCode(err, "consumed") {
 		return err
 	}
 	p.state.Session = nil

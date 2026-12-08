@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/awebai/aw/internal/foundercli"
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/spf13/cobra"
 )
 

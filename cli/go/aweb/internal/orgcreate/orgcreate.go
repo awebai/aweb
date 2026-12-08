@@ -17,12 +17,12 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/atomicfile"
+	"github.com/awebai/aw/aweb/internal/localcustody"
+	"github.com/awebai/aw/aweb/internal/pathpreflight"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/registryoperations"
 	"github.com/awebai/aw/aweb/registryselection"
-	"github.com/awebai/aw/internal/atomicfile"
-	"github.com/awebai/aw/internal/localcustody"
-	"github.com/awebai/aw/internal/pathpreflight"
-	"github.com/awebai/aw/internal/personlocal"
 )
 
 // DefaultFounderRegistry is the hosted registry selected for own-domain
@@ -200,7 +200,7 @@ func begin(o Options, prepare bool) (*operation, func(), error) {
 		}
 	} else if err == nil {
 		if err = protected(filepath.Join(o.Home, "founder.json"), false); err == nil {
-			_, err = awid.DecodeOrganisationRecord(raw) // duplicate-member rejection, before struct decoding
+			_, err = awid.DecodeJSONObject(raw) // duplicate-member rejection, before struct decoding
 		}
 		if err == nil {
 			d := json.NewDecoder(strings.NewReader(string(raw)))
@@ -686,7 +686,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if _, err := personlocal.Publish(s.FounderID, s.Domain, s.FounderDID, s.Registry, awconfig.HumanPathRoot, s.Chain, nil); err != nil {
 		return result, err
 	}
-	if err := personlocal.Select(personlocal.Selection{Version: 1, Kind: "founder", Home: op.home, Domain: s.Domain, Registry: s.Registry}); err != nil {
+	if err := personlocal.Select(personlocal.Selection{Version: 1, Kind: "founder", ID: s.FounderID, Home: op.home, Domain: s.Domain, Registry: s.Registry}); err != nil {
 		return result, err
 	}
 	result.FounderChain = s.Chain

@@ -22,11 +22,11 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 )
 
-// These execute both real detached public command routes against a signature-
+// This executes the real detached native command route against a signature-
 // checking HTTP component peer. Issuance is unavailable, so no registered-ID
 // or hosted end-to-end success is claimed.
 func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
-	for _, entry := range []struct{ name, pkg string }{{"aweb", "."}, {"aw", "github.com/awebai/aw/cmd/aw"}} {
+	for _, entry := range []struct{ name, pkg string }{{"aweb", "."}} {
 		t.Run(entry.name, func(t *testing.T) {
 			binary := filepath.Join(canonicalDir(t), entry.name)
 			if raw, err := exec.Command("go", "build", "-o", binary, entry.pkg).CombinedOutput(); err != nil {
@@ -34,8 +34,8 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 			}
 			userHome := canonicalDir(t)
 			profile := filepath.Join(userHome, "private-login")
-			const attempt = "3af3dfc3-5793-4681-bcf5-17936d82b490"
-			const session = "0a8bbf96-d760-4291-8f0d-cef06d46e305"
+			const attempt = "AbCdefghijklmnop_QRSTUVWXYZ0123-4"
+			const session = "session_abcdefghijklmnopQRSTUV012"
 			const inputCode = "68195342"
 			starts, completes, prepares := 0, 0, 0
 			var origin, originalKey string

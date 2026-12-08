@@ -29,6 +29,20 @@ func testOptions(t *testing.T, origin string) Options {
 	}
 	return Options{Origin: origin, Address: "alice@example.test", Home: filepath.Join(home, "login")}
 }
+
+func TestIssuanceRefusalsExplainTheCustodyLimit(t *testing.T) {
+	for code, action := range map[string]string{
+		"subject_mismatch":          "original protected sign-in home",
+		"issued_to_another_key":     "cannot issue a replacement identity",
+		"address_issued_by_sign_in": "existing identity and custody",
+		"request_conflict":          "original protected sign-in home and request",
+	} {
+		message := (&Error{Status: 409, Code: code}).Error()
+		if !strings.HasPrefix(message, code+": ") || !strings.Contains(message, action) {
+			t.Errorf("%s lacks its distinct recovery limit/action: %s", code, message)
+		}
+	}
+}
 func checkSigned(t *testing.T, r *http.Request, origin string) []byte {
 	t.Helper()
 	raw, err := io.ReadAll(r.Body)
@@ -65,13 +79,13 @@ func checkSigned(t *testing.T, r *http.Request, origin string) []byte {
 	return raw
 }
 func answer(origin string) sessionAnswer {
-	return sessionAnswer{Session: Session{ID: "0a8bbf96-d760-4291-8f0d-cef06d46e305", AccountID: "c520bcc9-7fdb-4407-ab8e-465cb2b07058", Audience: origin, Scopes: append([]string(nil), strings.Fields(DefaultScope)...), ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), IdleExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}}
+	return sessionAnswer{Session: Session{ID: "session_abcdefghijklmnopQRSTUV012", AccountID: "c520bcc9-7fdb-4407-ab8e-465cb2b07058", Audience: origin, Scopes: append([]string(nil), strings.Fields(DefaultScope)...), ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), IdleExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}}
 }
 
 // These are signed-HTTP component controls. The joined acceptance must run
 // the real Cloud attempt/session/issuer owners, not this response peer.
 func TestEmailSessionRecoversLostAnswerWithoutRetainingCode(t *testing.T) {
-	const attempt = "3af3dfc3-5793-4681-bcf5-17936d82b490"
+	const attempt = "AbCdefghijklmnop_QRSTUVWXYZ0123-4"
 	const code = "68195342"
 	complete, start, recover, deletes := 0, 0, 0, 0
 	completed, revoked := false, false
@@ -113,7 +127,7 @@ func TestEmailSessionRecoversLostAnswerWithoutRetainingCode(t *testing.T) {
 				t.Fatal("unexpected recovery state")
 			}
 			json.NewEncoder(w).Encode(map[string]any{"state": "completed", "session": original.Session, "person": nil})
-		case "DELETE /api/v1/cli/sessions/" + "0a8bbf96-d760-4291-8f0d-cef06d46e305":
+		case "DELETE /api/v1/cli/sessions/" + "session_abcdefghijklmnopQRSTUV012":
 			deletes++
 			revoked = true
 			w.WriteHeader(204)
@@ -175,7 +189,7 @@ func TestEmailSessionRefusesCrossedAudienceAndIdentity(t *testing.T) {
 				checkSigned(t, r, origin)
 				if strings.HasSuffix(r.URL.Path, "/start") {
 					w.WriteHeader(202)
-					json.NewEncoder(w).Encode(map[string]any{"attempt_id": "3af3dfc3-5793-4681-bcf5-17936d82b490", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8})
+					json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8})
 					return
 				}
 				got := answer(origin)
@@ -203,6 +217,46 @@ func TestEmailSessionRefusesCrossedAudienceAndIdentity(t *testing.T) {
 			}
 			if p.SessionID() != "" || p.state.Registered {
 				t.Fatal("refusal retained an authorised replacement")
+			}
+		})
+	}
+}
+
+func TestLogoutSettlesAnAlreadyEndedSession(t *testing.T) {
+	for _, code := range []string{"session_gone", "consumed", "scope_missing"} {
+		t.Run(code, func(t *testing.T) {
+			var origin string
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				checkSigned(t, r, origin)
+				if r.Method != "DELETE" {
+					t.Errorf("logout made %s", r.Method)
+				}
+				w.WriteHeader(404)
+				json.NewEncoder(w).Encode(map[string]string{"code": code})
+			}))
+			defer peer.Close()
+			origin = peer.URL
+			o := testOptions(t, origin)
+			o.Client = peer.Client()
+			p, err := Open(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.accept(answer(origin)); err != nil {
+				t.Fatal(err)
+			}
+			expectedSuccess := code != "scope_missing"
+			if err := p.Logout(t.Context()); (err == nil) != expectedSuccess {
+				t.Fatalf("logout %s: %v", code, err)
+			}
+			p.Close()
+			reopened, err := OpenExisting(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			if (reopened.state.Session == nil) != expectedSuccess {
+				t.Fatalf("ended session retained or denied session discarded: %s", code)
 			}
 		})
 	}

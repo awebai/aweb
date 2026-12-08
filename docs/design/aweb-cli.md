@@ -1383,11 +1383,11 @@ beside version 1's, and its digest form
 
 ## Founding an organisation
 
-The public command is `aw org create [--root-domain DOMAIN] NAME`. The name is required at creation. These examples specify the customer interface for the new line. The installed new-line executable is `aweb`; its `org prepare` and `org create` use the same command contract and retained founder state as the compatible `aw` entrypoint. A printed continuation uses the executing frontend's spelling. The release pair builds `cli/go/aweb/cmd/aweb`, so qualification must exercise that installed binary as well as the compatible `cmd/aw` path.
+The public command is `aweb org create [--root-domain DOMAIN] NAME`. The name is required at creation. These examples specify the customer interface for the new line. The installed new-line executable is `aweb`; at the cut it becomes `aw`. These are new-line commands. The frozen `cmd/aw` executable retains its released service and commands unchanged. The release pair builds `cli/go/aweb/cmd/aweb`, and qualification exercises that installed binary.
 
-- Hosted. For a person who needs to sign in, `aw auth login ADDRESS` sends a single-use code. Enter it in the initiating CLI to obtain the scoped login. Preserve attempt binding, expiry and limits on guesses. No dashboard visit is required. A person who already has the required login skips this step. `aw org create acme` creates the hosted child `acme.aweb.ai` and admits the signed-in person's registered ID as the first member of its admin team.
-- Own domain. `aw org prepare --root-domain acme.com` works offline with no organisation name or controlling terminal. It saves domain-scoped setup and prints the exact public DNS TXT owner and value to publish. Its output shows the subsequent create command with a placeholder for the name. Preparation grants no public authority. On aweb-hosted infrastructure use the hosted registry. For self-hosting, `aw org prepare --root-domain acme.com --registry https://registry.acme.com` includes that registry in the printed DNS record. Create discovers and checks that registry and refuses a conflicting selection.
-- After DNS publication, `aw org create --root-domain acme.com acme` completes the organisation named acme at exactly acme.com. This also works without a prior prepare when matching DNS and the required protected signer material already exist and the caller supplies their references. The CLI must document those inputs and their exact option names in its help. A previous CLI invocation is never a credential.
+- Hosted. For a person who needs to sign in, `aweb auth login ADDRESS` sends a single-use code. Enter it in the initiating CLI to obtain the scoped login. Preserve attempt binding, expiry and limits on guesses. No dashboard visit is required. A person who already has the required login skips this step. `aweb org create acme` creates the hosted child `acme.aweb.ai` and admits the signed-in person's registered ID as the first member of its admin team.
+- Own domain. `aweb org prepare --root-domain acme.com` works offline with no organisation name or controlling terminal. It saves domain-scoped setup and prints the exact public DNS TXT owner and value to publish. Its output shows the subsequent create command with a placeholder for the name. Preparation grants no public authority. On aweb-hosted infrastructure use the hosted registry. For self-hosting, `aweb org prepare --root-domain acme.com --registry https://registry.acme.com` includes that registry in the printed DNS record. Create discovers and checks that registry and refuses a conflicting selection.
+- After DNS publication, `aweb org create --root-domain acme.com acme` completes the organisation named acme at exactly acme.com. This also works without a prior prepare when matching DNS and the required protected signer material already exist and the caller supplies their references. The CLI must document those inputs and their exact option names in its help. A previous CLI invocation is never a credential.
 - Default own-domain creation can run on the founder’s behalf without a TTY or approval service. It uses the namespace controller to authorise the founder identity, the founder's own key to prove possession and the team key to admit the founder. It reports completion only after verifying the organisation record, the registered identity and active membership of its initial admin team. The starter definition is `aweb-org.yaml`; membership lives in the registry.
 - Missing DNS leaves setup pending. Conflicting authority or another existing founder stops creation. Retry after a partial write reconciles the same keys and state. A completed retry returns the same organisation and founder.
 - Optional `--prove-human` on create requests authenticator evidence bound to this founder's original creation. Report the verified grade or an explicit failure if the requested proof cannot be obtained. Default creation carries no independent human-presence evidence. The CLI may run without a TTY even when the optional authenticator requires the person to act.
@@ -1418,9 +1418,32 @@ Hosted sign-in inputs and custody:
 - `aweb auth status` verifies the selected hosted session and current identity.
   `aweb auth logout` revokes that session and retains the person's original
   key and memberships. Either accepts ADDRESS to select a retained sign-in.
-  The compatible `aw auth login ADDRESS` takes this same email-code route.
-  Supported no-ADDRESS `aw` device login and its status/logout remain available;
-  supply ADDRESS to select the new route with the compatible frontend.
+  The frozen `aw` device login and its status/logout remain unchanged.
+- A successful first login or founding selects that exact person only if no
+  different person is already selected. Another valid selection is retained
+  with `selected_person_conflict`; the new identity and original issuance are
+  still retained. `aweb auth select ADDRESS` explicitly selects a current hosted
+  identity from its original protected home. For an existing own-domain person,
+  use `aweb auth select --founder-home DIR --root-domain DOMAIN`. Selection
+  reports the exact did:aw and domain and grants neither registration nor team
+  membership. Person-facing consumers require explicit `--human ID` and
+  `--human-domain DOMAIN` matching the selection; they never sign as an unnamed
+  ambient person. The command presents the signature description, and the
+  callback supplies no TTY or independent presence evidence.
+- The deliberate public operator facade is the approved founder email-code
+  interface (aweb-adyx.11.1.3, d092ec9a/edbfac52): POST
+  `/api/v1/cli/sign-in/start` and `/api/v1/cli/sign-in/complete`, plus same-key
+  attempt recovery and scoped `/api/v1/cli/sessions/{session_id}` operations
+  for status, revoke, original person prepare/issue, bind and organisation
+  instructions/readback. V2 signatures bind audience, method, exact path and
+  body. Attempt/session selectors are bounded opaque tokens, not bearer
+  secrets. The transport carries email-code/account authorisation and public
+  artifacts; it imports no operator account database or custody implementation.
+  These endpoints are consciously added to the private-boundary inventory;
+  the frozen client and its bearer facade are unchanged.
+- Hosted enrollment requires independently verified modern authority for
+  aweb.ai. A TXT record explicitly naming the frozen registry refuses; the
+  account session cannot override DNS or a selected registry pin.
 
 
 Own-domain signer and result details:

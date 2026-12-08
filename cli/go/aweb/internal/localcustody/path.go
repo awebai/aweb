@@ -2,7 +2,7 @@
 package localcustody
 
 import (
-	"github.com/awebai/aw/internal/pathpreflight"
+	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"os"
 )
 

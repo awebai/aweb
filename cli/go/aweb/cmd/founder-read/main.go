@@ -12,7 +12,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/awebai/aw/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 )
 
 func main() {

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 )
@@ -26,6 +27,78 @@ func (d dnsRecords) LookupTXT(_ context.Context, name string) ([]string, error) 
 		return v, nil
 	}
 	return nil, &net.DNSError{IsNotFound: true}
+}
+
+func TestRequestlessInvitationRefreshPreservesTheOriginal(t *testing.T) {
+	for _, scenario := range []string{"expired", "live", "requested", "crossed"} {
+		t.Run(scenario, func(t *testing.T) {
+			var origin string
+			posts := 0
+			var invitation Invitation
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				checkSigned(t, r, origin)
+				posts++
+				if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/person/prepare") {
+					t.Errorf("unexpected refresh %s %s", r.Method, r.URL.Path)
+				}
+				fresh := invitation
+				fresh.ExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+				if scenario == "crossed" {
+					fresh.ID = "30000000-0000-4000-8000-000000000001"
+				}
+				json.NewEncoder(w).Encode(map[string]any{"invitation": fresh, "registry_origin": "https://registry.example.test"})
+			}))
+			defer peer.Close()
+			origin = peer.URL
+			o := testOptions(t, origin)
+			o.Client, o.Registry, o.Resolver = peer.Client(), "https://registry.example.test", dnsRecords{}
+			p, err := Open(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			if err := p.accept(answer(origin)); err != nil {
+				t.Fatal(err)
+			}
+			retainRequest(t, p)
+			original := append([]byte(nil), p.state.Request...)
+			p.state.Invitation.ExpiresAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
+			if scenario == "live" {
+				p.state.Invitation.ExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+			}
+			invitation = *p.state.Invitation
+			if scenario != "requested" {
+				p.state.Request = nil
+			}
+			err = p.prepareRequest(t.Context())
+			if scenario == "requested" {
+				if err != nil || posts != 0 || string(p.state.Request) != string(original) {
+					t.Fatalf("retained request changed: posts=%d err=%v", posts, err)
+				}
+				return
+			}
+			// DNS deliberately has no authority. Refresh itself grants neither
+			// a new CSR nor registration; it precedes that independent check.
+			if err == nil || len(p.state.Request) != 0 {
+				t.Fatal("missing independent authority reached request creation")
+			}
+			wantPosts := 1
+
+			if posts != wantPosts {
+				t.Fatalf("prepare calls %d, want %d", posts, wantPosts)
+			}
+			if p.state.Invitation.ID != invitation.ID {
+				t.Fatal("refresh replaced original invitation")
+			}
+			if scenario == "crossed" {
+				if !isCode(err, "invitation_binding_invalid") || p.state.Invitation.ExpiresAt != invitation.ExpiresAt {
+					t.Fatalf("crossed refresh changed original: %v", err)
+				}
+			} else if scenario == "expired" && p.state.Invitation.ExpiresAt == invitation.ExpiresAt {
+				t.Fatal("same-key deadline was not refreshed")
+			}
+		})
+	}
 }
 func retainRequest(t *testing.T, p *Profile) {
 	t.Helper()

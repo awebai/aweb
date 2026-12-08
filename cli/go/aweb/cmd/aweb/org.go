@@ -3,8 +3,8 @@ package main
 import (
 	"fmt"
 
-	"github.com/awebai/aw/internal/foundercli"
-	"github.com/awebai/aw/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/foundercli"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/spf13/cobra"
 )
 

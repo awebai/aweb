@@ -18,9 +18,9 @@ import (
 func TestOrgFounderOfflineCLI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "aw")
-	buildAwBinary(t, ctx, bin)
+	dir := canonicalDir(t)
+	bin := filepath.Join(dir, "aweb")
+	buildFounderNative(t, ctx, bin)
 	home := filepath.Join(dir, "founder")
 	run := func(args ...string) (map[string]any, string, error) {
 		cmd := exec.CommandContext(ctx, bin, args...)
@@ -71,16 +71,16 @@ func TestOrgFounderOfflineCLI(t *testing.T) {
 func TestOrgFounderCustodyIsExcludedFromGit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	dir := t.TempDir()
-	bin := filepath.Join(t.TempDir(), "aw")
-	buildAwBinary(t, ctx, bin)
+	dir := canonicalDir(t)
+	bin := filepath.Join(canonicalDir(t), "aweb")
+	buildFounderNative(t, ctx, bin)
 	if raw, err := exec.Command("git", "init", dir).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, raw)
 	}
 	cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--json")
 	cmd.Dir = dir
 	configureHumanInitWithoutTerminal(cmd)
-	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "AW_NO_UPDATE_CHECK=1")
+	cmd.Env = append(os.Environ(), "HOME="+canonicalDir(t), "AW_NO_UPDATE_CHECK=1")
 	if raw, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("prepare in git: %v %s", err, raw)
 	}
@@ -102,7 +102,7 @@ func TestOrgFounderCustodyIsExcludedFromGit(t *testing.T) {
 func TestOrgFounderGitCaseSpelling(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	parent := t.TempDir()
+	parent := canonicalDir(t)
 	repo := filepath.Join(parent, "CaseRepo")
 	if err := os.Mkdir(repo, 0700); err != nil {
 		t.Fatal(err)
@@ -116,12 +116,12 @@ func TestOrgFounderGitCaseSpelling(t *testing.T) {
 	if raw, err := exec.Command("git", "init", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, raw)
 	}
-	bin := filepath.Join(t.TempDir(), "aw")
-	buildAwBinary(t, ctx, bin)
+	bin := filepath.Join(canonicalDir(t), "aweb")
+	buildFounderNative(t, ctx, bin)
 	cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--json")
 	cmd.Dir = other
 	configureHumanInitWithoutTerminal(cmd)
-	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "PWD="+other, "AW_NO_UPDATE_CHECK=1")
+	cmd.Env = append(os.Environ(), "HOME="+canonicalDir(t), "PWD="+other, "AW_NO_UPDATE_CHECK=1")
 	if raw, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("case-spelled preparation: %v %s", err, raw)
 	}
@@ -139,18 +139,18 @@ func TestOrgFounderGitCaseSpelling(t *testing.T) {
 func TestOrgFounderGitUnavailableIsNotOutsideGit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	bin := filepath.Join(t.TempDir(), "aw")
-	buildAwBinary(t, ctx, bin)
-	repo := t.TempDir()
+	bin := filepath.Join(canonicalDir(t), "aweb")
+	buildFounderNative(t, ctx, bin)
+	repo := canonicalDir(t)
 	if raw, err := exec.Command("git", "init", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, raw)
 	}
-	noGit := t.TempDir()
+	noGit := canonicalDir(t)
 	run := func(dir string) (string, error) {
 		cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--json")
 		cmd.Dir = dir
 		configureHumanInitWithoutTerminal(cmd)
-		cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "PATH="+noGit, "AW_NO_UPDATE_CHECK=1", "GIT_DIR=", "GIT_WORK_TREE=", "GIT_COMMON_DIR=")
+		cmd.Env = append(os.Environ(), "HOME="+canonicalDir(t), "PATH="+noGit, "AW_NO_UPDATE_CHECK=1", "GIT_DIR=", "GIT_WORK_TREE=", "GIT_COMMON_DIR=")
 		raw, err := cmd.CombinedOutput()
 		return string(raw), err
 	}
@@ -161,7 +161,7 @@ func TestOrgFounderGitUnavailableIsNotOutsideGit(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(repo, ".aweb-founder")); !os.IsNotExist(err) {
 		t.Fatalf("unavailable Git created custody: %v", err)
 	}
-	outside := t.TempDir()
+	outside := canonicalDir(t)
 	raw, err = run(outside)
 	if err != nil || !strings.Contains(raw, `"code":"dns_pending"`) {
 		t.Fatalf("positive outside-Git neighbour needs Git: %v %s", err, raw)
@@ -171,20 +171,20 @@ func TestOrgFounderGitUnavailableIsNotOutsideGit(t *testing.T) {
 func TestOrgFounderGitLogicalParentDoesNotExposeCustody(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	repo := t.TempDir()
+	repo := canonicalDir(t)
 	if raw, err := exec.Command("git", "init", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, raw)
 	}
-	alias := filepath.Join(t.TempDir(), "logical-repo")
+	alias := filepath.Join(canonicalDir(t), "logical-repo")
 	if err := os.Symlink(repo, alias); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	bin := filepath.Join(t.TempDir(), "aw")
-	buildAwBinary(t, ctx, bin)
+	bin := filepath.Join(canonicalDir(t), "aweb")
+	buildFounderNative(t, ctx, bin)
 	cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--json")
 	cmd.Dir = alias
 	configureHumanInitWithoutTerminal(cmd)
-	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "PWD="+alias, "AW_NO_UPDATE_CHECK=1")
+	cmd.Env = append(os.Environ(), "HOME="+canonicalDir(t), "PWD="+alias, "AW_NO_UPDATE_CHECK=1")
 	// The path owner may refuse a symlinked custody parent; either way no
 	// custody or lock file may be offered to Git.
 	_, _ = cmd.CombinedOutput()
@@ -197,5 +197,12 @@ func TestOrgFounderGitLogicalParentDoesNotExposeCustody(t *testing.T) {
 	}
 	if err := exec.Command("git", "-C", repo, "check-ignore", "--quiet", "--", ".aweb-founder/acme.example/founder.lock").Run(); err != nil {
 		t.Fatal("logical home exclusion was not established")
+	}
+}
+
+func buildFounderNative(t *testing.T, ctx context.Context, bin string) {
+	t.Helper()
+	if raw, err := exec.CommandContext(ctx, "go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build installed entrypoint: %v %s", err, raw)
 	}
 }

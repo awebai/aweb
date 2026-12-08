@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -23,7 +24,7 @@ type vectors struct {
 
 func corpus(t *testing.T) (vectors, map[string]any, string, string, string) {
 	t.Helper()
-	raw, err := os.ReadFile("../../../../docs/vectors/id-certificates-v1.json")
+	raw, err := os.ReadFile("../../../../../docs/vectors/id-certificates-v1.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +145,7 @@ func TestSelectedPersonRefusesAnUnprotectedReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", userHome)
-	selection := Selection{Version: 1, Kind: "hosted", Home: filepath.Join(t.TempDir(), "original"), Domain: "example.com", Registry: "https://registry.example.test", Origin: "https://cloud.example.test", Address: "alice@example.test"}
+	selection := Selection{Version: 1, Kind: "hosted", ID: "did:aw:example", Home: filepath.Join(t.TempDir(), "original"), Domain: "example.com", Registry: "https://registry.example.test", Origin: "https://cloud.example.test", Address: "alice@example.test"}
 	if err := Select(selection); err != nil {
 		t.Fatal(err)
 	}
@@ -165,5 +166,43 @@ func TestSelectedPersonRefusesAnUnprotectedReference(t *testing.T) {
 	}
 	if _, err := Selected(); err == nil {
 		t.Fatal("a readable-by-others reference chose a signing principal")
+	}
+}
+
+func TestSelectionRequiresExplicitMatchingPersonAndAnExplicitSwitch(t *testing.T) {
+	userHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", userHome)
+	original := Selection{Version: 1, Kind: "founder", ID: "did:aw:original", Home: filepath.Join(userHome, "founder"), Domain: "example.com", Registry: "https://registry.example.test"}
+	if err := Select(original); err != nil {
+		t.Fatal(err)
+	}
+	if err := Select(original); err != nil {
+		t.Fatal("idempotent selection:", err)
+	}
+	for _, pair := range [][2]string{{original.ID, original.Domain}, {"did:aw:other", original.Domain}, {original.ID, "other.example"}, {"", ""}} {
+		err := CheckSelection(original, pair[0], pair[1])
+		if (pair[0] == original.ID && pair[1] == original.Domain) != (err == nil) {
+			t.Fatalf("explicit selection %v: %v", pair, err)
+		}
+	}
+	other := original
+	other.Kind, other.ID, other.Home = "hosted", "did:aw:other", filepath.Join(userHome, "login")
+	err = Select(other)
+	if err == nil || !strings.Contains(err.Error(), "selected_person_conflict") || !strings.Contains(err.Error(), original.ID) || !strings.Contains(err.Error(), "auth select") {
+		t.Fatalf("silent switch/action: %v", err)
+	}
+	current, err := Selected()
+	if err != nil || current != original {
+		t.Fatalf("original replaced: %+v %v", current, err)
+	}
+	if err := Choose(other); err != nil {
+		t.Fatal(err)
+	}
+	current, err = Selected()
+	if err != nil || current != other {
+		t.Fatalf("explicit choice did not replace selection: %+v %v", current, err)
 	}
 }

@@ -15,9 +15,10 @@ import (
 // A human's public records live outside every agent home, one directory per
 // human ID under its domain: ~/.awid/humans/<domain>/<did:aw suffix>/. The
 // directory holds identity.yaml, the installed id-chain.json and the human's
-// own issuance log. Legacy human keys are encrypted in the OS keychain;
+// own issuance log. Keychain human keys are encrypted in the OS keychain;
 // founder commands keep protected custody in their original private home.
-// This shared public record contains no private key and owns memberships. A replacement human is a new ID, so it never overwrites
+// This shared public record contains no private key and owns memberships.
+// A replacement human is a new ID, so it never overwrites
 // another human's records.
 
 // The states a human record moves through as `aw id human init` completes.

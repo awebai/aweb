@@ -10,8 +10,8 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/registryselection"
-	"github.com/awebai/aw/internal/personlocal"
 )
 
 // Invitation selects an already-authorised issuer slot. It is not admission
@@ -36,7 +36,7 @@ type IdentityResult struct {
 }
 
 func (p *Profile) sessionPath(tail string) (string, error) {
-	if p.state.Session == nil || !uuid.MatchString(p.state.Session.ID) {
+	if p.state.Session == nil || !sessionToken.MatchString(p.state.Session.ID) {
 		return "", fmt.Errorf("sign in with ADDRESS before this operation")
 	}
 	return "/api/v1/cli/sessions/" + p.state.Session.ID + tail, nil
@@ -88,7 +88,9 @@ func (p *Profile) prepareRequest(ctx context.Context) error {
 		_, err := p.checkRequest()
 		return err
 	}
-	if p.state.Invitation == nil {
+	// With no retained CSR, prepare is idempotent and can refresh this same
+	// fixed-key invitation's first-presentation deadline (O1s only).
+	{
 		path, err := p.sessionPath("/person/prepare")
 		if err != nil {
 			return err
@@ -102,7 +104,7 @@ func (p *Profile) prepareRequest(ctx context.Context) error {
 		}
 		i := answer.Invitation
 		expires, e := time.Parse(time.RFC3339Nano, i.ExpiresAt)
-		if !uuid.MatchString(i.ID) || i.Domain != p.state.IssuerDomain || i.Kind != "human" || i.Parent.Kind != "namespace" || i.Parent.ID != p.state.IssuerDomain || !awid.SameRegistryOrigin(answer.Registry, p.state.Registry) || e != nil || !expires.After(time.Now()) {
+		if !uuid.MatchString(i.ID) || (p.state.Invitation != nil && i.ID != p.state.Invitation.ID) || i.Domain != p.state.IssuerDomain || i.Kind != "human" || i.Parent.Kind != "namespace" || i.Parent.ID != p.state.IssuerDomain || !awid.SameRegistryOrigin(answer.Registry, p.state.Registry) || e != nil || !expires.After(time.Now()) {
 			return refusal("invitation_binding_invalid", "The issuer returned a different or expired first-account invitation; no request was sent. Resume the original account or contact its issuer.")
 		}
 		p.state.Invitation = &i
@@ -181,6 +183,8 @@ func (p *Profile) collectResponse(ctx context.Context) error {
 	if answer.Response == "" {
 		return refusal("issuer_response_invalid", "The issuer returned no original response or pending state; retain this request and ask the issuer to recover it.")
 	}
+	// The exchange owner explicitly caps request AND response files at this
+	// shared bound (id_certificate_request.go).
 	if len(answer.Response) > base64.RawURLEncoding.EncodedLen(awid.IDCertificateRequestMaxBytes) {
 		return fmt.Errorf("issued response exceeds the original-byte bound")
 	}
@@ -309,32 +313,56 @@ func (p *Profile) Enroll(ctx context.Context) (IdentityResult, error) {
 	if _, err := personlocal.Publish(p.state.ID, p.state.IssuerDomain, p.state.Key, p.state.Registry, awconfig.HumanPathRequest, p.state.Chain, p.state.Receipt); err != nil {
 		return result, err
 	}
-	if err := personlocal.Select(personlocal.Selection{Version: 1, Kind: "hosted", Home: p.Home(), Domain: p.state.IssuerDomain, Origin: p.state.Origin, Address: p.state.Address, Registry: p.state.Registry}); err != nil {
+	if err := personlocal.Select(p.Selection()); err != nil {
 		return result, err
 	}
 	result.Status = "registered"
 	return result, nil
 }
 
+func (p *Profile) Selection() personlocal.Selection {
+	return personlocal.Selection{Version: 1, Kind: "hosted", ID: p.ID(), Home: p.Home(), Domain: p.state.IssuerDomain, Origin: p.state.Origin, Address: p.state.Address, Registry: p.state.Registry}
+}
+
+func (p *Profile) Choose(ctx context.Context) error {
+	if err := p.CurrentIdentity(ctx); err != nil {
+		return err
+	}
+	if _, err := personlocal.MatchRecord(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, p.state.Chain); err != nil {
+		return err
+	}
+	return personlocal.Choose(p.Selection())
+}
+
 // WaitEnrollment polls only the explicitly accepted pending state. Unknown
 // outcomes and refusals end the invocation; another call resumes the same CSR.
 func (p *Profile) WaitEnrollment(ctx context.Context, waiting func()) (IdentityResult, error) {
-	shown := false
-	for {
-		answer, err := p.Enroll(ctx)
-		if !isCode(err, "issuance_pending") {
-			return answer, err
-		}
-		if !shown && waiting != nil {
-			waiting()
-			shown = true
-		}
-		timer := time.NewTimer(time.Second)
+	answer, err := p.Enroll(ctx)
+	if !isCode(err, "issuance_pending") {
+		return answer, err
+	}
+	if waiting != nil {
+		waiting()
+	}
+	for interval := 2 * time.Second; ; {
+		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return answer, fmt.Errorf("the original issuance request remains pending; resume auth login ADDRESS with the same custody: %w", ctx.Err())
+			return answer, &Error{Status: 202, Code: "issuance_pending", Message: "The original issuance request remains pending; resume auth login ADDRESS with the same protected home."}
 		case <-timer.C:
+		}
+		// Pending GETs acquire no DNS/registry evidence. Re-enter Enroll once
+		// the original response arrives, to verify current issuance/registration.
+		err := p.collectResponse(ctx)
+		if err == nil {
+			return p.Enroll(ctx)
+		}
+		if !isCode(err, "issuance_pending") {
+			return answer, err
+		}
+		if interval < 15*time.Second {
+			interval = min(interval*2, 15*time.Second)
 		}
 	}
 }

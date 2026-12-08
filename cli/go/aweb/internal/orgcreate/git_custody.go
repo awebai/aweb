@@ -2,7 +2,7 @@ package orgcreate
 
 import (
 	"fmt"
-	"github.com/awebai/aw/internal/githome"
+	"github.com/awebai/aw/aweb/internal/githome"
 	"os"
 	"os/exec"
 	"path/filepath"

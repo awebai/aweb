@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/awebai/aw/internal/githome"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1979,7 +1978,30 @@ func teamAddGitRepoRootForWorkDir(anchorDir, workDir string) (string, error) {
 }
 
 func ensureTeamAddHomeGitignored(repoRoot, homeDir string) error {
-	return githome.Exclude(repoRoot, homeDir)
+	rel, err := filepath.Rel(canonicalTeamUpPath(repoRoot), canonicalTeamUpPath(homeDir))
+	if err != nil {
+		return err
+	}
+	rel = filepath.ToSlash(filepath.Clean(rel))
+	if rel == "." || strings.HasPrefix(rel, "../") {
+		return nil
+	}
+	gitignore := filepath.Join(repoRoot, ".gitignore")
+	pattern := "/" + strings.TrimPrefix(rel, "/") + "/"
+	content, err := os.ReadFile(gitignore)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, line := range strings.Split(string(content), "\n") {
+		if strings.TrimSpace(line) == pattern {
+			return nil
+		}
+	}
+	prefix := ""
+	if len(content) > 0 && !strings.HasSuffix(string(content), "\n") {
+		prefix = "\n"
+	}
+	return os.WriteFile(gitignore, append(content, []byte(prefix+pattern+"\n")...), 0o644)
 }
 
 func ensureTeamAddGitWorktree(repoRoot, worktreeDir, branch string) error {

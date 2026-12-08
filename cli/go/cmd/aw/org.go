@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/awebai/aw/awid"
-	"github.com/awebai/aw/internal/foundercli"
-	"github.com/awebai/aw/internal/orgcreate"
 	"net/url"
 	"regexp"
 	"strings"
@@ -20,9 +18,8 @@ const cliOrganizationsPath = "/api/v1/cli/organizations"
 var orgDisplayName string
 
 var orgCmd = &cobra.Command{
-	Use: "org", Short: "Create and manage hosted or own-domain organisations",
-	Long: "Own-domain: prepare --root-domain DOMAIN offline, then create --root-domain DOMAIN NAME after DNS publication.\n" +
-		"Hosted: create NAME uses host CLI authorization, not an agent or team key.\n\n" +
+	Use: "org", Short: "Manage organizations using this host's human login",
+	Long: "Manage organizations using host CLI authorization, not an agent or team key.\n\n" +
 		"For an existing account, propose <username>-<hostname>; for a new account,\n" +
 		"propose the hostname. Distro defaults such as omarchy, archlinux and localhost\n" +
 		"should go straight to an available suggestion. Confirm the proposed name before\n" +
@@ -32,14 +29,9 @@ var orgCmd = &cobra.Command{
 }
 
 var orgCreateCmd = &cobra.Command{
-	Use: "create [--root-domain DOMAIN] NAME", Short: "Create or recover an organization you own",
+	Use: "create <slug>", Short: "Create or recover an organization you own",
 	Long: orgCmd.Long,
-	Args: func(cmd *cobra.Command, args []string) error {
-		if len(args) != 1 {
-			return usageError("Usage: %s\nSupply NAME, the organisation name, exactly once.", cmd.UseLine())
-		}
-		return nil
-	}, RunE: runOrgCreate,
+	Args: cobra.ExactArgs(1), RunE: runOrgCreate,
 }
 
 var orgListCmd = &cobra.Command{
@@ -61,11 +53,9 @@ type cliOrganization struct {
 
 func init() {
 	orgCreateCmd.Flags().StringVar(&orgDisplayName, "name", "", "Optional organization display name")
-	orgCmd.AddCommand(orgCreateCmd, orgPrepareCmd, orgListCmd, orgAvailabilityCmd)
-	addFounderFlags(orgCreateCmd, true)
-	addFounderFlags(orgPrepareCmd, false)
+	orgCmd.AddCommand(orgCreateCmd, orgListCmd, orgAvailabilityCmd)
 	rootCmd.AddCommand(orgCmd)
-	for _, cmd := range []*cobra.Command{orgCreateCmd, orgPrepareCmd, orgListCmd, orgAvailabilityCmd} {
+	for _, cmd := range []*cobra.Command{orgCreateCmd, orgListCmd, orgAvailabilityCmd} {
 		identityHomeNeutralCommandExemptions[cmd] = struct{}{}
 	}
 }
@@ -121,14 +111,6 @@ func orgCommandError(cmd *cobra.Command, err error) error {
 }
 
 func runOrgCreate(cmd *cobra.Command, args []string) error {
-	if cmd.Flags().Changed("root-domain") {
-		return runFounderCreate(cmd, args[0])
-	}
-	for _, flag := range []string{"registry", "home", "controller-key", "founder-key", "admin-key", "founder-id", "prove-human"} {
-		if cmd.Flags().Changed(flag) {
-			return usageError("--%s requires --root-domain DOMAIN; hosted creation uses your account login", flag)
-		}
-	}
 	ctx, cancel := commandAPIContext(cmd)
 	cfg, _, err := requireOrgCLIAuth(ctx)
 	cancel()
@@ -314,33 +296,4 @@ func runOrgTeamCreate(cmd *cobra.Command, name string) error {
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "Caller is not enrolled. Accept the invite into a fresh identity home.")
 	return nil
-}
-
-var orgPrepareCmd = &cobra.Command{
-	Use: "prepare --root-domain DOMAIN", Short: "Prepare protected founder keys offline and print the DNS record",
-	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		o, err := founderOptions(cmd, "")
-		if err != nil {
-			return err
-		}
-		out, err := orgcreate.Prepare(o)
-		return founderAnswer(cmd, out, err)
-	},
-}
-
-func addFounderFlags(cmd *cobra.Command, create bool) { foundercli.AddFlags(cmd, create) }
-func founderOptions(cmd *cobra.Command, name string) (orgcreate.Options, error) {
-	return foundercli.Options(cmd, name, identityHomeFlag, "aw")
-}
-func runFounderCreate(cmd *cobra.Command, name string) error {
-	o, err := founderOptions(cmd, name)
-	if err != nil {
-		return err
-	}
-	out, err := orgcreate.Create(cmd.Context(), o)
-	return founderAnswer(cmd, out, err)
-}
-func founderAnswer(cmd *cobra.Command, out orgcreate.Result, err error) error {
-	return foundercli.WriteAnswer(cmd, jsonFlag, out, err)
 }

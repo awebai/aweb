@@ -54,32 +54,6 @@ func TestNativeEntrypointPreparesFounderWithoutTerminal(t *testing.T) {
 		t.Fatalf("native retry replaced identity: %v %s", err, raw)
 	}
 
-	// The transition keeps one retained original, rather than creating another
-	// person when a caller uses the compatible public command spelling.
-	legacy := filepath.Join(canonicalDir(t), "aw")
-	otherBuild := exec.CommandContext(ctx, "go", "build", "-o", legacy, "github.com/awebai/aw/cmd/aw")
-	if raw, err := otherBuild.CombinedOutput(); err != nil {
-		t.Fatalf("build compatible entrypoint: %v %s", err, raw)
-	}
-	home := filepath.Join(repo, ".aweb-founder", "acme.example")
-	before, err := os.ReadFile(filepath.Join(home, "founder.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	other := exec.CommandContext(ctx, legacy, "org", "prepare", "--root-domain", "acme.example", "--home", home, "--json")
-	other.Dir = repo
-	configureHumanInitWithoutTerminal(other)
-	other.Env = append(os.Environ(), "HOME="+canonicalDir(t), "AW_NO_UPDATE_CHECK=1")
-	rawOther, err := other.CombinedOutput()
-	var cross map[string]any
-	_ = json.Unmarshal(rawOther, &cross)
-	if err != nil || cross["founder_id"] != first["founder_id"] || !strings.HasPrefix(cross["finish_command"].(string), "aw org create ") {
-		t.Fatalf("compatible entrypoint lost original: %v %s", err, rawOther)
-	}
-	after, err := os.ReadFile(filepath.Join(home, "founder.json"))
-	if err != nil || string(before) != string(after) {
-		t.Fatal("cross-entrypoint retry replaced original state")
-	}
 	absent := filepath.Join(repo, "no-name")
 	_, raw, err = run("org", "create", "--root-domain", "acme.example", "--home", absent, "--json")
 	if err == nil || !strings.Contains(raw, "Usage:") {
@@ -88,9 +62,9 @@ func TestNativeEntrypointPreparesFounderWithoutTerminal(t *testing.T) {
 	if _, err := os.Stat(absent); !os.IsNotExist(err) {
 		t.Fatalf("missing NAME created custody: %v", err)
 	}
-	// Keep the actual policy code across both root error reporters. A generic
+	// Keep the actual policy code through the native root reporter. A generic
 	// JSON error is a failure even when the early no-custody guard worked.
-	for _, executable := range []string{bin, legacy} {
+	for _, executable := range []string{bin} {
 		for _, action := range []string{"prepare", "create"} {
 			t.Run(filepath.Base(executable)+"_frozen_"+action, func(t *testing.T) {
 				fresh := filepath.Join(canonicalDir(t), "frozen-refused")

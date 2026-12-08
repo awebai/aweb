@@ -4,7 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/awebai/aw/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/spf13/cobra"
 	"strings"
 )
@@ -41,8 +42,8 @@ func Options(cmd *cobra.Command, name, identityHome, commandName string) (orgcre
 	return o, nil
 }
 
-// WriteAnswer keeps the same single-document result and refusal mapping in
-// both frontends; a public original in a failed answer is never success.
+// WriteAnswer keeps one result document and the typed refusal code; a public
+// original in a failed answer is never success.
 func WriteAnswer(cmd *cobra.Command, asJSON bool, out orgcreate.Result, err error) error {
 	if err != nil {
 		var refusal *orgcreate.Error
@@ -52,6 +53,10 @@ func WriteAnswer(cmd *cobra.Command, asJSON bool, out orgcreate.Result, err erro
 		if errors.As(err, &refusal) {
 			out.Code = refusal.Code
 			out.Message = refusal.Message
+		}
+		var selection *personlocal.SelectionError
+		if errors.As(err, &selection) {
+			out.Code, out.Message = selection.Code, selection.Message
 		}
 		if strings.Contains(out.Code, "conflict") || (out.Code == "organisation_already_founded" || out.Code == "admin_team_already_in_use") {
 			out.Status = "conflict"

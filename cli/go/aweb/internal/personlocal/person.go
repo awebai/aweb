@@ -14,8 +14,8 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/internal/localcustody"
-	"github.com/awebai/aw/internal/pathpreflight"
+	"github.com/awebai/aw/aweb/internal/localcustody"
+	"github.com/awebai/aw/aweb/internal/pathpreflight"
 )
 
 type PersonSigner struct {
@@ -32,6 +32,20 @@ type Selection struct {
 	Origin   string `json:"origin,omitempty"`
 	Address  string `json:"address,omitempty"`
 	Registry string `json:"registry"`
+	ID       string `json:"did_aw"`
+}
+
+type SelectionError struct{ Code, Message string }
+
+func (e *SelectionError) Error() string { return e.Code + ": " + e.Message }
+
+// CheckSelection joins custody to the explicitly named person before opening
+// any private key or making a registry request.
+func CheckSelection(s Selection, id, domain string) error {
+	if id == "" || domain == "" || s.ID != id || s.Domain != domain {
+		return &SelectionError{Code: "selected_person_mismatch", Message: "The retained selection does not name the explicit --human and --human-domain; select that person's original custody before signing."}
+	}
+	return nil
 }
 
 func selectionStore() (awconfig.RecoveryFile, error) {
@@ -42,9 +56,17 @@ func selectionStore() (awconfig.RecoveryFile, error) {
 	return awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: dir, Source: awconfig.IdentityHomeFlag}, Name: "selected.json"}, nil
 }
 func (s Selection) valid() bool {
-	return s.Version == 1 && (s.Kind == "hosted" || s.Kind == "founder") && filepath.IsAbs(s.Home) && s.Domain != "" && s.Registry != ""
+	return s.Version == 1 && (s.Kind == "hosted" || s.Kind == "founder") && filepath.IsAbs(s.Home) && s.ID != "" && s.Domain != "" && s.Registry != ""
 }
 func Select(s Selection) error {
+	return selectPerson(s, false)
+}
+
+// Choose replaces a selection only for an explicit command whose caller has
+// independently verified the named original person.
+func Choose(s Selection) error { return selectPerson(s, true) }
+
+func selectPerson(s Selection, replace bool) error {
 	if !s.valid() {
 		return fmt.Errorf("invalid selected-person reference")
 	}
@@ -61,6 +83,11 @@ func Select(s Selection) error {
 	if err := localcustody.Check(store.Home.Root, true); err != nil {
 		return err
 	}
+	lock, err := awconfig.LockExclusive(filepath.Join(store.Home.Root, "selection.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	selectedPath, err := store.Path()
 	if err != nil {
 		return err
@@ -68,6 +95,16 @@ func Select(s Selection) error {
 	if _, err := os.Lstat(selectedPath); err == nil {
 		if err := localcustody.Check(selectedPath, false); err != nil {
 			return err
+		}
+		current, err := Selected()
+		if err != nil {
+			return err
+		}
+		if current == s {
+			return nil
+		}
+		if !replace {
+			return &SelectionError{Code: "selected_person_conflict", Message: fmt.Sprintf("The selected person remains %s in %s. The new identity is retained; use auth select with its ADDRESS or original founder home to switch explicitly.", current.ID, current.Domain)}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err

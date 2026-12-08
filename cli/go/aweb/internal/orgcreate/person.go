@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/registryselection"
-	"github.com/awebai/aw/internal/personlocal"
 )
 
 // OpenFounderPerson opens the existing subject only, never the controller or
@@ -79,7 +79,11 @@ func OpenFounderPerson(ctx context.Context, home, domain string) (personlocal.Pe
 	if err != nil {
 		return fail(err)
 	}
-	out := personlocal.PersonSigner{ID: s.FounderID, DIDKey: s.FounderDID, Domain: s.Domain, Registry: s.Registry, Chain: s.Chain, RecordDir: dir, Close: close}
+	chain, err := awid.IDChainFromBundle(s.Chain)
+	if err != nil {
+		return fail(err)
+	}
+	out := personlocal.PersonSigner{ID: s.FounderID, DIDKey: s.FounderDID, Domain: s.Domain, Registry: s.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: close}
 	out.Sign = func(raw []byte, description string) (string, []byte, error) {
 		if closed {
 			return "", nil, fmt.Errorf("the selected-person command has ended")

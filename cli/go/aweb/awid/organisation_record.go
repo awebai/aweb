@@ -17,6 +17,16 @@ import (
 )
 
 func DecodeOrganisationRecord(raw []byte) (map[string]any, error) {
+	return decodeJSONObject(raw, "organisation record")
+}
+
+// DecodeJSONObject reads one complete JSON object with unique keys and exact
+// numbers. It is also used by retained operator state and API answers.
+func DecodeJSONObject(raw []byte) (map[string]any, error) {
+	return decodeJSONObject(raw, "JSON document")
+}
+
+func decodeJSONObject(raw []byte, subject string) (map[string]any, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
 	v, err := idCertificateJSON(d)
@@ -24,11 +34,11 @@ func DecodeOrganisationRecord(raw []byte) (map[string]any, error) {
 		return nil, err
 	}
 	if _, err := d.Token(); err != io.EOF {
-		return nil, fmt.Errorf("organisation record has trailing JSON")
+		return nil, fmt.Errorf("%s has trailing JSON", subject)
 	}
 	m, ok := v.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("organisation record must be an object")
+		return nil, fmt.Errorf("%s must be an object", subject)
 	}
 	return m, nil
 }
