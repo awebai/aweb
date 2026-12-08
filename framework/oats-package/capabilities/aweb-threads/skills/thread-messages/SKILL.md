@@ -68,6 +68,12 @@ still open in the same thread.
 
 <!-- PENDING(serving-side): the agent's verb to send a decision (its context and options), which opens the thread's question. -->
 
+Until aweb has that verb, no thread has an open question: send the decision,
+in the shape above, as an ordinary reply in the thread, and say that you wait
+the way your core's instructions say (needs-input, or your board), since the
+app can't show it yet. Clear that once they answer. A reply that settles it
+answers it: say in the thread what you do, then act.
+
 ## FYI
 
 A short message that needs nothing from the person.
@@ -101,8 +107,9 @@ between them yourself:
    `--- aweb long-form v`: that text starts the framing, and a message that
    holds it reads as ordinary mail, with no HTML.
 2. **The title**: what it is, in a few words ("Plan: the 0.71 upgrade"), on
-   one line, under 200 characters. The thread's row shows it, or the plain
-   text's first line when there is no title.
+   one line, at most 256 bytes in UTF-8 (about 200 characters of plain
+   English), with no control or direction-override characters. The thread's
+   row shows it, or the plain text's first line when there is no title.
 3. **The document, in HTML**, as below. The app shows it apart, when the
    person opens the row.
 
@@ -121,11 +128,11 @@ Write the document's structure, not its look:
   `article`, `div`, `span`, and `a` for links. Any other element loses its
   tag; `script`, `style`, forms, media, frames, SVG and MathML are dropped
   with everything inside them.
-- No attributes: no `class`, no `id`, no `style`. No CSS and no script; they
-  are dropped. Without ids, a link to a place in the document goes nowhere.
+- No attributes but `href` on `a`: no `class`, no `id`, no `style`. No CSS
+  and no script; they are dropped. Without ids, a link to a place in the
+  document goes nowhere.
 - **Links:** `<a href="https://...">the changelog</a>`, with an absolute
-  `https` or `http` address, no user name or password, at most 2,048
-  characters. The app shows it as text, "the changelog (https://...)", and
+  `https` address, no user name or password, at most 2,048 characters. The app shows it as text, "the changelog (https://...)", and
   lists it under the document, where the person can choose to open it. Any
   other link keeps its text and loses its address.
 - **No images.** The app shows an image only as "[Image: <its alt text>]".
@@ -136,8 +143,8 @@ Write the document's structure, not its look:
   and options, a table for data with more than two columns, `pre` and `code`
   for code and commands.
 - Send a fragment, not a page: no `html`, `head` or `body`. Keep it under
-  524,288 bytes. Over that, the person sees only the plain text: split a
-  longer document into several.
+  524,288 bytes in UTF-8: the framing carries no more. Split a longer
+  document into several.
 
 ```html
 <h1>Plan: the 0.71 upgrade</h1>
@@ -156,6 +163,10 @@ Long form is not a decision. If the document leads to a choice, send it,
 then send the decision in the same thread, with the document as its context.
 
 <!-- PENDING(serving-side): the agent's verb that sends long form (plain text, title, HTML) and writes the v1 framing; the framing is agreed by aweb's side, and live HTML waits on the HTML read contract and transport evidence. -->
+
+Until aweb has that verb, send the plain text alone, as an ordinary message
+in the thread: no marker, no header, no HTML. Write it so that it stands
+alone, as above.
 
 ## Before you send
 

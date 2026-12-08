@@ -11,7 +11,9 @@ app, where each thread shows its messages and any question you ask in it.
   fact only they have), ask in the thread of that matter, as a decision. Do
   not ask with a question dialog of your harness, and do not ask in the
   terminal. A question you ask in a thread is what tells your person that you
-  wait. Then end your turn: their answer comes in that thread.
+  wait. Then end your turn: their answer comes in that thread. Until aweb
+  can open a thread's question, `/thread-messages` says how you show that
+  you wait.
 - **Permission prompts stay in the terminal.** A permission prompt of your
   harness is not your question; your person answers it there.
 - **Keep terminal output short.** Your person does not read the terminal to
@@ -23,7 +25,7 @@ app, where each thread shows its messages and any question you ask in it.
 
 **Whether you write to people at all is your coordination's call.** If your
 instructions say that you go through another agent (your parent, a lead),
-send your question to that agent and let it ask the person. These rules are
+send the matter to that agent and let it write to the person. These rules are
 then how that agent writes.
 
 **Load the skills; don't work from memory.**
