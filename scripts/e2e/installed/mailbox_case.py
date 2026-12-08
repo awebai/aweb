@@ -883,7 +883,10 @@ class Case:
 
         return answer
 
-    def run(self) -> None:
+    def operator_up(self):
+        """The operator side of D, as case m starts it: the key holder initialised, its controller TXT published
+        and D registered, the verifier and the holder served, the person role started and Alice issued. Returns
+        the verifier and holder containers."""
         j = self.j
         # The operator: both entry points run as the state's owner; the verifier's key, the holder's namespace key
         # published as D's controller, registered.
@@ -931,8 +934,11 @@ class Case:
         holder = self.serve_holder("holder-serve", f"{B}={self.kv}")
         j.start_person()
         self.alice()
+        return verifier, holder
 
-        # Bob: the delivered code registers him; the registry names his key; the same request again registers.
+    def bob_registered(self):
+        """Bob registered from the code mailed to his address, his key read back current, as case m does it:
+        his ID, the enroll answer, its request, the invitation and its ID, his home and the address."""
         address = "bob@bob-mail.test"
         invitation, invitation_id = self.invite("invite-bob", "Bob@Bob-Mail.test")
         home = self.home("bob")
@@ -953,6 +959,15 @@ class Case:
             seen["codes"][0]["fingerprint"],
         )
         check_current_key(self.key_read("bob-key", bob), answer["did_key"])
+        return bob, answer, request, invitation, invitation_id, home, address
+
+    def run(self) -> None:
+        verifier, holder = self.operator_up()
+
+        # Bob: the delivered code registers him; the registry names his key; the same request again registers.
+        bob, answer, request, invitation, invitation_id, home, address = (
+            self.bob_registered()
+        )
         again, terminal, _ = self.enroll(
             "bob-enroll-again", home, invitation, bob, self.refuse_code("bob-again")
         )
