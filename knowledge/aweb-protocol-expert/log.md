@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-12-07
+* **Harvest**: OKF proposal from aweb-protocol-expert/aweb-protocol-expert-registry-proof with two backing notes. The boundary-check lesson was dropped because a pending harvest already covers it.
+* **Creation**: decision [a self-hosted mailbox verifier signs in the transaction that consumes the code](/aweb-protocol-expert/decisions/self-hosted-mailbox-verifier-signs-in-the-consuming-transaction.md). It is decided and on a branch in review, not yet landed.
+
 ## 2026-11-06
 * **Fix**: review of the db-access proposal on npm gitHead, PubSub release and stream checkouts: hosted specifics in [stream bodies leave the request connection scope](/aweb-protocol-expert/lessons/stream-bodies-leave-the-request-connection-scope.md) and [an npm tarball publish records no gitHead](/aweb-protocol-expert/lessons/npm-tarball-publish-records-no-githead.md) are stated generically or dropped, as the OSS and Cloud boundary requires.
 * **Update**: [SSE cleanup is cancelled on client disconnect](/aweb-protocol-expert/lessons/sse-cleanup-is-cancelled-on-disconnect.md) and [a PubSub release survives any cancellation](/aweb-protocol-expert/decisions/pubsub-release-survives-any-cancellation.md) link each other: the AnyIO shield covers Starlette's disconnect, not native task cancellation.
