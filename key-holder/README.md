@@ -34,7 +34,8 @@ aweb-key-holder --state /private/holder/state \
 
 The first person's certificate is issued by the private operator command
 `issue-person --person <did:aw> --identity-key <did:key>` on the holder host.
-The person completes `aw id human register FILE` with their keychain key.
+The person prepares their key with `aweb id human init --domain D` and completes
+`aweb id human register FILE --human ID --human-domain D` with their keychain key.
 There is no enrolment or creation evidence. There is no operator HTTP route.
 After that, a current person can use `aw id human add --issuer URL ...` without
 an approval key when no requirement is configured. Agents, unrelated keys,
