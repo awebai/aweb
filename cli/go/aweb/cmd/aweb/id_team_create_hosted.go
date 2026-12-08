@@ -202,9 +202,14 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 	if id == "" || personDomain == "" {
 		return hostedTeamCreateOutput{}, usage(personSelectorsRequired)
 	}
-	if err := p.Terminal(); err != nil {
-		return hostedTeamCreateOutput{}, fmt.Errorf("--human signs as %s: %w", id, err)
+	// The person's custody as selected: exactly a selected custody, which
+	// needs no terminal, or the keychain at a terminal; never a fallback
+	// (personCustody).
+	custody, err := openPersonCustody(ctx, p, resolver)
+	if err != nil {
+		return hostedTeamCreateOutput{}, err
 	}
+	defer custody.close()
 	selected, err := loadHumanParent(personDomain, id)
 	if err != nil {
 		return hostedTeamCreateOutput{}, err
@@ -233,7 +238,10 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 	}
 	kept := hostedTeamCreateRecord(selected.dir, membership.domain, req.Name)
 
-	session := newHumanSigningSession(record, p.Keychain, p.Prompt, personOutput(p))
+	session, err := custody.session(p, selected)
+	if err != nil {
+		return hostedTeamCreateOutput{}, err
+	}
 	session.operation = "create team " + teamID + " at " + base + " as " + membership.cert.Alias + " of " + membership.teamID
 	session.watchSignals()
 	defer session.close()

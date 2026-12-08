@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -257,11 +258,10 @@ func (s *hostedService) sent() int {
 	return len(s.bodies)
 }
 
-// hostedWorld is the person's world with their membership of crew installed,
-// and crew's server record naming the stand-in service.
-func hostedWorld(t *testing.T, ctx context.Context) (personTeamWorld, *hostedService) {
+// newHostedService starts the stand-in service, named by host (localhost),
+// as a team's server must be.
+func newHostedService(t *testing.T) *hostedService {
 	t.Helper()
-	w := newPersonTeamWorld(t, ctx).installed(t, ctx)
 	service := &hostedService{}
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/organisations/teams" {
@@ -298,6 +298,15 @@ func hostedWorld(t *testing.T, ctx context.Context) (personTeamWorld, *hostedSer
 	}))
 	t.Cleanup(server.Close)
 	service.base = strings.Replace(server.URL, "127.0.0.1", "localhost", 1) + "/api"
+	return service
+}
+
+// hostedWorld is the person's world with their membership of crew installed,
+// and crew's server record naming the stand-in service.
+func hostedWorld(t *testing.T, ctx context.Context) (personTeamWorld, *hostedService) {
+	t.Helper()
+	w := newPersonTeamWorld(t, ctx).installed(t, ctx)
+	service := newHostedService(t)
 	// The registry keeps a server record only for a later issued_at, to the
 	// second, than the one the world published.
 	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
@@ -886,5 +895,64 @@ func TestHostedTeamCreateOnTheCommandLine(t *testing.T) {
 	answer := run.answer(t, "status", "team_id", "instruction_id", "registry_url")
 	if answer["status"] != "pending" || answer["instruction_id"] != "instruction-1" || prompts != 1 {
 		t.Fatalf("answered %v (prompts %d)", answer, prompts)
+	}
+}
+
+// A person the retained selection names exactly creates a hosted team
+// through that selected custody, the founder's protected original here,
+// with no terminal and no keychain: the service receives the ordinary
+// signed request, under her key and her acting team's certificate. A
+// selected custody that cannot open refuses through its owner, and a
+// selection naming another person never lends its signer; neither sends.
+func TestHostedTeamCreateSignsThroughTheSelectedCustody(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	selection, _ := selectedFounder(t, w)
+	record, err := awconfig.LoadHumanRecord(selection.Domain, selection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := newHostedService(t)
+	resolver := w.stack.TXTResolver()
+	if _, err := setTeamServer(ctx, "admin", w.domain, service.base, resolver, founderTeamAuthority(w.home, resolver)); err != nil {
+		t.Fatalf("publish the admin team's service: %v", err)
+	}
+	adminID := awid.BuildTeamID(w.domain, "admin")
+	teamID := awid.BuildTeamID(w.domain, "builders")
+	req := hostedTeamCreateRequest{Name: "builders", DisplayName: "Builders", Visibility: "private", Service: service.base, Team: adminID}
+
+	service.answer(http.StatusAccepted, map[string]any{"status": "unsettled", "instruction_id": "instruction-1", "team_id": teamID})
+	show := &bytes.Buffer{}
+	out, err := executeHostedTeamCreate(ctx, noKeychain(t, selection.ID, selection.Domain, show), req, resolver)
+	if err != nil || out.Status != "pending" || out.TeamID != teamID {
+		t.Fatalf("the selected founder's hosted create: %+v, %v", out, err)
+	}
+	sent := service.headers[0]
+	if auth := strings.Fields(sent.Get("Authorization")); len(auth) != 3 || auth[1] != record.DIDKey {
+		t.Fatalf("not signed by the founder: %q", sent.Get("Authorization"))
+	}
+	if cert, err := awid.DecodeTeamCertificateHeader(sent.Get(awid.HeaderTeamCertificate)); err != nil || cert.Team != adminID {
+		t.Fatalf("not the founder's acting-team certificate: %+v, %v", cert, err)
+	}
+	if !strings.Contains(show.String(), "Sign as "+selection.ID+" to signature 1: ") {
+		t.Fatalf("the founder was not told what they sign: %q", show.String())
+	}
+
+	// A selection naming another person: that person is a keychain person
+	// here, who needs a terminal; the founder's custody is not lent.
+	if _, err := executeHostedTeamCreate(ctx, noKeychain(t, "did:aw:someoneElseEntirely", selection.Domain, &bytes.Buffer{}), hostedTeamCreateRequest{Name: "others", DisplayName: "Others", Visibility: "private", Service: service.base, Team: adminID}, resolver); err == nil {
+		t.Fatal("a person the selection does not name created a team")
+	}
+	// The selected custody cannot open: its own refusal, no keychain attempt.
+	if err := os.Chmod(w.home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(w.home, 0o700) })
+	if _, err := executeHostedTeamCreate(ctx, noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{}), hostedTeamCreateRequest{Name: "third", DisplayName: "Third", Visibility: "private", Service: service.base, Team: adminID}, resolver); err == nil || strings.Contains(err.Error(), "no terminal here") {
+		t.Fatalf("an unopenable selected custody: %v; want its refusal, not a keychain attempt", err)
+	}
+	if service.sent() != 1 {
+		t.Fatalf("the service was sent %d requests; only the selected founder's should reach it", service.sent())
 	}
 }
