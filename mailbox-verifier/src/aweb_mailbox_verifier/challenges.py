@@ -90,7 +90,7 @@ def _issuer(issuer):
         canonical = canonical_server_origin(issuer)
     except ValueError:
         raise request_invalid() from None
-    if canonical != issuer or not issuer.startswith("https://"):
+    if canonical != issuer:
         raise request_invalid()
     return issuer
 

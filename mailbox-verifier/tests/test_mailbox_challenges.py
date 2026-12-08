@@ -125,7 +125,7 @@ async def test_a_did_aw_claim_or_a_call_for_another_audience_is_not_a_bare_key_c
             "request_invalid",
         ),
         (
-            lambda b: {**b, "issuer": "http://holder.example.com"},
+            lambda b: {**b, "issuer": "https://Holder.example.com"},
             400,
             "request_invalid",
         ),
