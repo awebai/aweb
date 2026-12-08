@@ -13,6 +13,7 @@ from nacl.signing import SigningKey
 
 from awid.id_certificate_request import (
     build_id_certificate_request,
+    encode_id_certificate_response,
     id_certificate_request_signing_bytes,
     parse_id_certificate_request,
     parse_id_certificate_response,
@@ -426,6 +427,25 @@ def test_a_response_is_read_only_against_a_valid_request():
     assert refused.value.code == "invalid_signature"
 
 
+@pytest.mark.parametrize("name", sorted(RESPONSES))
+def test_an_encoded_response_is_the_frozen_response_byte_for_byte(name):
+    response = RESPONSES[name]["response"]
+    encoded = encode_id_certificate_response(response["request_id"], response["chain"])
+    assert encoded == RESPONSES[name]["canonical_utf8"].encode()
+
+
+def test_a_response_that_cannot_be_read_is_never_encoded():
+    response = RESPONSES["human-issued"]["response"]
+    with pytest.raises(IDCertificateError) as refused:
+        encode_id_certificate_response("not-a-uuid", response["chain"])
+    assert refused.value.code == "invalid_shape"
+    with pytest.raises(IDCertificateError) as refused:
+        encode_id_certificate_response(
+            response["request_id"], dict(response["chain"], certificates=[])
+        )
+    assert refused.value.code == "invalid_shape"
+
+
 def assert_response_refused(raw, reason):
     with pytest.raises(IDCertificateError) as refused:
         parse_id_certificate_response(raw, request=request_bytes("local-resign"))
@@ -478,3 +498,23 @@ def test_response_refusals_match_go():
         ),
         "invalid_shape",
     )
+
+
+@pytest.mark.parametrize("name", sorted(REQUESTS["requests"]))
+def test_key_fingerprint_is_the_frozen_request_fingerprint(name):
+    # The same frozen values cli/go/aweb/awid IDKeyFingerprint is held to.
+    from awid.id_certificate_request import key_fingerprint
+
+    case = REQUESTS["requests"][name]
+    assert (
+        key_fingerprint(case["signed"]["request"]["subject_key"])
+        == case["key_fingerprint"]
+    )
+
+
+def test_key_fingerprint_refuses_anything_but_a_did_key():
+    from awid.id_certificate_request import key_fingerprint
+
+    with pytest.raises(IDCertificateError) as caught:
+        key_fingerprint("did:aw:2gqsC2gdufGNaZf2undxf4ttncka")
+    assert caught.value.code == "invalid_shape"

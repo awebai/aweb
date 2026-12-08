@@ -52,6 +52,7 @@ func newIDHumanCommand() *cobra.Command {
 	initCmd.Flags().StringVar(&domain, "domain", "", "Namespace domain")
 	human.AddCommand(initCmd)
 	human.AddCommand(newIDHumanLinkCommand())
+	human.AddCommand(newIDHumanRegisterCommand())
 	return human
 }
 
