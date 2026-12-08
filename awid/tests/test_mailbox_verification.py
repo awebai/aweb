@@ -196,6 +196,27 @@ async def test_a_statement_is_valid_only_within_its_window(verifier, bob):
 
 
 @pytest.mark.asyncio
+async def test_a_statement_lives_at_most_a_day(verifier, bob):
+    request = await person_request(*bob)
+    with pytest.raises(IDCertificateError) as caught:
+        await statement(verifier, request, lifetime=timedelta(hours=24, seconds=1))
+    assert caught.value.code == "invalid_shape"
+    signed = json.loads(await statement(verifier, request))
+    signed["statement"]["expires_at"] = "2026-12-09T10:00:01Z"
+    signed["signature"] = (
+        base64.urlsafe_b64encode(
+            verifier[0]
+            .sign(mailbox_statement_signing_bytes(signed["statement"]))
+            .signature
+        )
+        .rstrip(b"=")
+        .decode()
+    )
+    longer = json.dumps(signed, sort_keys=True, separators=(",", ":")).encode()
+    refused("statement_lifetime_too_long", longer, verifier, request)
+
+
+@pytest.mark.asyncio
 async def test_an_altered_statement_is_refused(verifier, bob):
     request = await person_request(*bob)
     signed = json.loads(await statement(verifier, request))

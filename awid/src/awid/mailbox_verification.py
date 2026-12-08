@@ -47,6 +47,7 @@ _FIELDS = {
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
 # A verifier's clock may run slightly ahead of the issuer's.
 _CLOCK_SKEW = timedelta(seconds=60)
+_MAX_LIFETIME = timedelta(hours=24)
 
 # The verifier's address rule (aweb-cloud decisions/addresses.py): printable
 # ASCII local part without spaces or "@", a dotted domain, stripped and
@@ -134,7 +135,7 @@ async def build_mailbox_statement(
         "verified_at": _time(verified_at),
         "expires_at": _time(expires_at),
     }
-    if expires_at <= verified_at:
+    if not verified_at < expires_at <= verified_at + _MAX_LIFETIME:
         raise IDCertificateError("invalid_shape")
     payload = mailbox_statement_signing_bytes(statement)
     answer = signer(payload)
@@ -224,6 +225,8 @@ def verify_mailbox_statement(
         raise IDCertificateError("address_mismatch")
     verified_at = _parse_time(statement["verified_at"])
     expires_at = _parse_time(statement["expires_at"])
+    if expires_at - verified_at > _MAX_LIFETIME:
+        raise IDCertificateError("statement_lifetime_too_long")
     if now + _CLOCK_SKEW < verified_at:
         raise IDCertificateError("statement_not_yet_valid")
     if now >= expires_at:
