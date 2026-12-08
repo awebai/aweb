@@ -17,6 +17,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/registryoperations"
 	"github.com/awebai/aw/aweb/registryselection"
 	"github.com/awebai/aw/internal/atomicfile"
 	"github.com/awebai/aw/internal/pathpreflight"
@@ -602,8 +603,8 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	}
 	keyAct, err := c.GetTeamKeyAct(ctx, s.Registry, s.Domain, "admin")
 	if absent(err) {
-		if _, err := c.CreateTeam(ctx, s.Registry, s.Domain, "admin", s.Name+" administrators", s.AdminDID, keys[0]); err != nil {
-			return result, err
+		if _, err := registryoperations.CreateTeam(ctx, op.options.Resolver, s.Registry, s.Domain, "admin", s.Name+" administrators", s.AdminDID, keys[0]); err != nil {
+			return result, fmt.Errorf("create initial admin team: %w", err)
 		}
 		keyAct, err = c.GetTeamKeyAct(ctx, s.Registry, s.Domain, "admin")
 	}
