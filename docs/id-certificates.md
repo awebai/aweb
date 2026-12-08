@@ -1296,7 +1296,11 @@ start is. Another key cannot complete. A correct
 code consumes the challenge and answers 200 with the statement's wire form.
 Its `audience` is the challenge's issuer, `verified_at` is when the code was
 consumed, and it lives at most 24 hours. A completed challenge answers the
-same statement bytes again to the same key.
+same statement bytes again to the same key with the same code, even after the
+statement has expired. A verifier that has issued no statement within 24
+hours of the correct code never issues one, and the completion answers 410
+`challenge_expired`; the client then starts a new challenge for the same
+request.
 
 **Limits.** Each challenge allows 5 tries, and the fifth wrong code consumes
 it. Each pair of address and subject key allows 10 wrong codes per 24 hours,
@@ -1318,7 +1322,7 @@ account sign-in or any other mail it sends.
 | 401 | `possession_unproved` | the start or completion is not signed by the request's subject key |
 | 404 | `challenge_unknown` | no such challenge |
 | 409 | `code_wrong` | wrong code; also carries `attempts_left` |
-| 410 | `challenge_expired` | the challenge expired before a correct code |
+| 410 | `challenge_expired` | the challenge expired before a correct code, or 24 hours after its correct code with no statement issued |
 | 410 | `attempts_exhausted` | the fifth wrong code consumed the challenge |
 | 429 | `throttled` | a limit above; also carries `retry_after`, in seconds |
 | 503 | `unavailable` | the verifier cannot mail or sign now |
