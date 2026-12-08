@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/registryselection"
 )
 
 // VerifyPublic uses only the public original answer and newly acquired registry
@@ -17,6 +18,9 @@ func VerifyPublic(ctx context.Context, expected Result, absence bool) error {
 	}
 	if expected.Domain == "" || expected.DNS.Name != awid.AWIDTXTName(expected.Domain) || !awid.SameRegistryOrigin(original.RegistryURL, expected.Registry) {
 		return fmt.Errorf("public expectation has crossed namespace/registry")
+	}
+	if err := requireModernRegistry(expected.Registry); err != nil {
+		return err
 	}
 	c := awid.NewAWIDRegistryClient(nil, nil)
 	if err := c.TrustRegistryOrigin(expected.Registry); err != nil {
@@ -31,7 +35,7 @@ func VerifyPublic(ctx context.Context, expected Result, absence bool) error {
 		}
 		return nil
 	}
-	current, err := awid.DiscoverAuthoritativeRegistry(ctx, nil, expected.Domain)
+	current, err := registryselection.CheckPin(ctx, nil, expected.Domain, expected.Registry)
 	if err != nil {
 		return err
 	}

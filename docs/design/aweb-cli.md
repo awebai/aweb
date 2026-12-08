@@ -1405,7 +1405,10 @@ Own-domain signer and result details:
   protected Ed25519 PEM files for the namespace, fresh personal subject and initial
   admin team respectively. `--founder-id DID` optionally pins the fresh did:aw
   derived from the subject's original key. Supply `--registry ORIGIN` to pin an
-  origin explicitly; otherwise a direct create discovers the DNS-named registry.
+  origin explicitly; otherwise a direct create requires a DNS-named modern registry.
+  An omitted DNS registry preserves an already selected modern pin; it never
+  selects the frozen legacy service. Explicit, discovered or retained frozen
+  origins refuse with `registry_frozen` before a registry request.
   All keys remain distinct. The command refuses a crossed pin, key, subject or
   existing founding original. No prior preparation marker is required.
 - `--json` reports `status`, `code`, `message`, `domain`, `registry_url`, original

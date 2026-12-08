@@ -272,3 +272,92 @@ func TestInitialAdmissionDoesNotFreezeCompletedAdminRoster(t *testing.T) {
 		code(t, op.checkAdminAdmission(&changed, []awid.RegistryCertificate{original, later}), "admin_membership_not_current")
 	}
 }
+
+// These are engine authority/refusal controls, not real-registry journeys.
+// Every HTTP request fails the test, including a read made by a broken guard.
+func TestFounderRefusesFrozenRegistryBeforeEffects(t *testing.T) {
+	original := options(t)
+	if _, err := Prepare(original); err != nil {
+		t.Fatal(err)
+	}
+	retained := setup(t, original)
+	for _, selection := range []string{"derived", "explicit", "retained"} {
+		t.Run(selection, func(t *testing.T) {
+			o := options(t)
+			o.Name = "acme"
+			o.ControllerKey, o.FounderKey, o.AdminKey = retained.ControllerKey, retained.FounderKey, retained.AdminKey
+			o.ProveHuman = true
+			calls := 0
+			o.Client = awid.NewAWIDRegistryClient(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				return nil, fmt.Errorf("HTTP forbidden in frozen-registry refusal")
+			})}, nil)
+			o.Resolver.(*dns).records = map[string][]string{awid.AWIDTXTName(o.Domain): {"awid=v1; controller=" + retained.ControllerDID + ";"}}
+			var before []byte
+			if selection == "explicit" {
+				o.Registry = awid.DefaultAWIDRegistryURL
+			}
+			if selection == "retained" {
+				// Historical state is an input; the refused call must never rewrite it.
+				if _, err := Prepare(o); err != nil {
+					t.Fatal(err)
+				}
+				s := setup(t, o)
+				s.Registry = awid.DefaultAWIDRegistryURL
+				before, _ = json.Marshal(s)
+				if err := os.WriteFile(filepath.Join(o.Home, "founder.json"), before, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := Create(t.Context(), o)
+			code(t, err, "registry_frozen")
+			if calls != 0 {
+				t.Fatalf("frozen selection made %d HTTP requests", calls)
+			}
+			if selection == "retained" {
+				after, _ := os.ReadFile(filepath.Join(o.Home, "founder.json"))
+				if string(after) != string(before) {
+					t.Fatal("refusal changed original journal")
+				}
+			} else if _, err := os.Stat(o.Home); !os.IsNotExist(err) {
+				t.Fatalf("frozen refusal created home: %v", err)
+			}
+			if !strings.Contains(err.Error(), "registry=") || !strings.Contains(err.Error(), "--registry") {
+				t.Fatalf("unactionable refusal: %v", err)
+			}
+		})
+	}
+	t.Run("prepare_explicit", func(t *testing.T) {
+		o := options(t)
+		o.Registry = awid.DefaultAWIDRegistryURL
+		_, err := Prepare(o)
+		code(t, err, "registry_frozen")
+		if _, err := os.Stat(o.Home); !os.IsNotExist(err) {
+			t.Fatal("frozen prepare created custody")
+		}
+	})
+	// Omission does not defeat a modern pin already chosen by the caller.
+	for _, explicitDNS := range []bool{false, true} {
+		t.Run(fmt.Sprintf("modern_pin_DNS_explicit_%t", explicitDNS), func(t *testing.T) {
+			o := options(t)
+			o.Name = "acme"
+			o.Registry = retained.Registry
+			o.ProveHuman = true
+			o.ControllerKey, o.FounderKey, o.AdminKey = retained.ControllerKey, retained.FounderKey, retained.AdminKey
+			record := "awid=v1; controller=" + retained.ControllerDID + ";"
+			if explicitDNS {
+				record += " registry=" + retained.Registry + ";"
+			}
+			o.Resolver.(*dns).records = map[string][]string{awid.AWIDTXTName(o.Domain): {record}}
+			answer, err := Create(t.Context(), o)
+			code(t, err, "proof_unavailable")
+			if answer.Registry != retained.Registry || setup(t, o).WritesStarted {
+				t.Fatal("modern pinned neighbour changed selection or wrote")
+			}
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

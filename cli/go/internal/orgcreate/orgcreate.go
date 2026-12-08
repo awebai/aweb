@@ -17,6 +17,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/registryselection"
 	"github.com/awebai/aw/internal/atomicfile"
 	"github.com/awebai/aw/internal/pathpreflight"
 )
@@ -144,6 +145,9 @@ func ResolveOptions(o Options) (Options, error) {
 		if err != nil {
 			return o, err
 		}
+		if err := requireModernRegistry(o.Registry); err != nil {
+			return o, err
+		}
 	}
 	return o, nil
 }
@@ -220,6 +224,10 @@ func begin(o Options, prepare bool) (*operation, func(), error) {
 		return nil, nil, err
 	}
 	s := op.state
+	if err := requireModernRegistry(s.Registry); err != nil {
+		finish()
+		return nil, nil, err
+	}
 	if s.Version != 1 || s.Domain != o.Domain || (o.Registry != "" && o.Registry != s.Registry) {
 		finish()
 		return nil, nil, refuse("founder_setup_conflict", "This home retains another domain or registry; use its original command and home.")
@@ -412,6 +420,9 @@ func Create(ctx context.Context, o Options) (Result, error) {
 				return Result{}, fmt.Errorf("discover the direct creation registry: %w", e)
 			}
 			if authority.ControllerDID != "" {
+				if err := requireModernRegistry(authority.RegistryURL); err != nil {
+					return Result{}, err
+				}
 				o.Registry = authority.RegistryURL
 				o.registryDerived = true
 			}
@@ -450,9 +461,9 @@ func Create(ctx context.Context, o Options) (Result, error) {
 	if authority.ControllerDID == "" {
 		return result, nil
 	}
-	if authority.Inherited || authority.ControllerDID != s.ControllerDID || !awid.SameRegistryOrigin(authority.RegistryURL, s.Registry) {
-		result.Status = "conflict"
-		return result, refuse("dns_authority_conflict", "DNS names another controller or registry; restore the retained record. No takeover was attempted.")
+	authority, err = op.checkedAuthority(ctx)
+	if err != nil {
+		return result, err
 	}
 	if s.ProofRequested {
 		result.Code = "proof_unavailable"
@@ -641,12 +652,9 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 		return result, err
 	}
 	// Success uses fresh independently pinned evidence, not a stored receipt.
-	current, err := awid.DiscoverAuthoritativeRegistry(ctx, op.options.Resolver, s.Domain)
+	current, err := op.checkedAuthority(ctx)
 	if err != nil {
 		return result, err
-	}
-	if current.Inherited || current.ControllerDID != s.ControllerDID || !awid.SameRegistryOrigin(current.RegistryURL, s.Registry) {
-		return result, refuse("dns_authority_conflict", "DNS changed during founding; verify the original controller and registry before retrying.")
 	}
 	ns, _, err = c.GetNamespaceAt(ctx, s.Registry, s.Domain)
 	if err != nil {
@@ -751,12 +759,9 @@ func (op *operation) checkChain() error {
 func (op *operation) status(c *awid.RegistryClient) *awid.IDStatusClient {
 	status := awid.NewIDStatusClient(c, op.options.Resolver)
 	status.Route = func(ctx context.Context, domain string) (string, error) {
-		a, err := awid.DiscoverAuthoritativeRegistry(ctx, op.options.Resolver, domain)
+		_, err := op.checkedAuthority(ctx)
 		if err != nil {
 			return "", err
-		}
-		if a.Inherited || a.ControllerDID != op.state.ControllerDID || !awid.SameRegistryOrigin(a.RegistryURL, op.state.Registry) {
-			return "", refuse("dns_authority_conflict", "The original registry authority is no longer established.")
 		}
 		return op.state.Registry, nil
 	}
@@ -849,4 +854,35 @@ func (op *operation) checkAdminAdmission(original *awid.TeamCertificateStatus, r
 		}
 	}
 	return nil
+}
+
+// The actual policy owner is aweb/internal/registrysel. The public bridge keeps
+// both frontends on its omitted-field/pin rule; discovery never selects frozen.
+func requireModernRegistry(origin string) error {
+	if registryselection.Frozen(origin) {
+		return &Error{Code: "registry_frozen", Message: "The frozen registry cannot found a new-line organisation. Publish an explicit registry= origin or supply --registry for the modern selected pin; keep DNS consistent with it.", Cause: &registryselection.FrozenRegistryError{Origin: origin}}
+	}
+	return nil
+}
+func (op *operation) checkedAuthority(ctx context.Context) (awid.DomainAuthority, error) {
+	s := op.state
+	if err := requireModernRegistry(s.Registry); err != nil {
+		return awid.DomainAuthority{}, err
+	}
+	authority, err := registryselection.CheckPin(ctx, op.options.Resolver, s.Domain, s.Registry)
+	if err != nil {
+		var frozen *registryselection.FrozenRegistryError
+		var mismatch *registryselection.RegistryMismatchError
+		if errors.As(err, &frozen) {
+			return awid.DomainAuthority{}, &Error{Code: "registry_frozen", Message: "DNS names the frozen registry; publish registry= with the selected modern registry before retrying.", Cause: err}
+		}
+		if errors.As(err, &mismatch) {
+			return awid.DomainAuthority{}, &Error{Code: "dns_authority_conflict", Message: "DNS names another registry; restore the retained record. No fallback was attempted.", Cause: err}
+		}
+		return awid.DomainAuthority{}, err
+	}
+	if authority.Inherited || authority.ControllerDID != s.ControllerDID {
+		return awid.DomainAuthority{}, refuse("dns_authority_conflict", "DNS names another controller; restore the retained record. No takeover was attempted.")
+	}
+	return authority, nil
 }

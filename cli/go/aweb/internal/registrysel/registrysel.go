@@ -1,5 +1,6 @@
 // Package registrysel decides, for the clean client, which registry an
-// identity's evidence may come from. Only aweb uses it.
+// identity's evidence may come from. The public registryselection bridge lets
+// compatible frontends reuse this owner.
 package registrysel
 
 import (
@@ -9,6 +10,23 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 )
+
+// FrozenRegistryError distinguishes a forbidden frozen origin from an outage.
+// Error text preserves the existing clean-client diagnostic.
+type FrozenRegistryError struct{ Origin, DNSName string }
+
+func (e *FrozenRegistryError) Error() string {
+	if e.DNSName != "" {
+		return fmt.Sprintf("%s names the frozen registry %s", e.DNSName, e.Origin)
+	}
+	return fmt.Sprintf("the pinned registry %s is the frozen registry", e.Origin)
+}
+
+type RegistryMismatchError struct{ DNSName, Found, Expected string }
+
+func (e *RegistryMismatchError) Error() string {
+	return fmt.Sprintf("%s names the registry %s, not this home's pinned registry %s", e.DNSName, e.Found, e.Expected)
+}
 
 // Frozen reports whether origin is the frozen service's registry, which a
 // standing identity never uses (docs/design/aweb-cli.md §3).
@@ -24,7 +42,10 @@ func Frozen(origin string) bool {
 // checked, so the caller routes status by that same record.
 func CheckPin(ctx context.Context, resolver awid.TXTResolver, domain, pin string) (awid.DomainAuthority, error) {
 	if Frozen(pin) {
-		return awid.DomainAuthority{}, fmt.Errorf("the pinned registry %s is the frozen registry", pin)
+		return awid.DomainAuthority{}, &FrozenRegistryError{Origin: pin}
+	}
+	if resolver == nil {
+		resolver = &awid.NetTXTResolver{}
 	}
 	found, err := awid.DiscoverAuthoritativeRegistry(ctx, resolver, domain)
 	if err != nil {
@@ -45,9 +66,9 @@ func CheckPin(ctx context.Context, resolver awid.TXTResolver, domain, pin string
 	switch explicit := explicitRegistry(record); {
 	case explicit == "":
 	case Frozen(explicit):
-		return awid.DomainAuthority{}, fmt.Errorf("%s names the frozen registry %s", found.DNSName, explicit)
+		return awid.DomainAuthority{}, &FrozenRegistryError{Origin: explicit, DNSName: found.DNSName}
 	case !awid.SameRegistryOrigin(explicit, pin):
-		return awid.DomainAuthority{}, fmt.Errorf("%s names the registry %s, not this home's pinned registry %s", found.DNSName, explicit, pin)
+		return awid.DomainAuthority{}, &RegistryMismatchError{DNSName: found.DNSName, Found: explicit, Expected: pin}
 	}
 	// Status is read from the pin, which this record now allows.
 	authority.RegistryURL = pin
@@ -125,7 +146,7 @@ func explicitRegistry(record string) string {
 // standing pin as the one origin the client adds.
 func Client(resolver awid.TXTResolver, pin string) (*awid.RegistryClient, error) {
 	if Frozen(pin) {
-		return nil, fmt.Errorf("the pinned registry %s is the frozen registry", pin)
+		return nil, &FrozenRegistryError{Origin: pin}
 	}
 	client := awid.NewAWIDRegistryClient(nil, resolver)
 	if err := client.Resolver.TrustRegistryOrigin(pin); err != nil {
