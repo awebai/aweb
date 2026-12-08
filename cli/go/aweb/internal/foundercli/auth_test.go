@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/spf13/cobra"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -70,6 +72,45 @@ func TestOnlyExplicitPendingErrorsAreReportedAsPending(t *testing.T) {
 		}
 		if (answer["status"] == "pending") != pending {
 			t.Fatalf("misclassified error: %s", output.String())
+		}
+	}
+}
+
+func TestCompletedAnswersKeepSelectionAdvisoryAndSuccessfulStatus(t *testing.T) {
+	for _, auth := range []bool{false, true} {
+		cmd := &cobra.Command{}
+		cmd.PersistentFlags().Bool("json", true, "")
+		var output bytes.Buffer
+		cmd.SetOut(&output)
+		advisory := &personlocal.SelectionAdvisory{Status: "retained_other", ID: "did:aw:retained", Domain: "other.example", Message: "Use aweb auth select to switch explicitly."}
+		var err error
+		if auth {
+			err = writeAuth(cmd, founderauth.IdentityResult{Status: "registered", Selection: advisory}, nil)
+		} else {
+			err = WriteAnswer(cmd, true, orgcreate.Result{Status: "created", Code: "organisation_ready", Message: "Organisation verified. " + advisory.Message, Selection: advisory}, nil)
+		}
+		if err != nil {
+			t.Fatal("successful outcome returned an error:", err)
+		}
+		var answer struct {
+			Status    string                         `json:"status"`
+			Message   string                         `json:"message"`
+			Selection *personlocal.SelectionAdvisory `json:"selection"`
+		}
+		decoder := json.NewDecoder(&output)
+		if err := decoder.Decode(&answer); err != nil {
+			t.Fatal(err)
+		}
+		want := "created"
+		if auth {
+			want = "registered"
+		}
+		if answer.Status != want || answer.Selection == nil || answer.Selection.ID != advisory.ID || !strings.Contains(answer.Message, "aweb auth select") {
+			t.Fatalf("completion was misreported: %+v", answer)
+		}
+		var extra any
+		if err := decoder.Decode(&extra); err != io.EOF {
+			t.Fatalf("more than one result: %v", err)
 		}
 	}
 }

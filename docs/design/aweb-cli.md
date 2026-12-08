@@ -1461,7 +1461,10 @@ Hosted organisation creation:
   `registry_origin`, optional `namespace: {controller_did, epoch}`, optional
   `admin_team_id`, `first_admin: {did_aw}`, and optional `waiting_on`.
   These are coordinates, not a current-membership verdict. The client expects
-  exactly NAME under its selected managed issuer namespace, and keeps the
+  exactly NAME under its selected managed issuer namespace. This operator
+  profile requires the identity issuer domain and managed organisation base
+  to be the same; a different returned domain refuses rather than selecting
+  another target. The client keeps the
   original creator, key, registry, instruction intent, signed organisation
   record and first-admin certificate in a protected per-domain journal.
 - Completion requires independent selected-pin DNS/delegation and current
@@ -1480,7 +1483,11 @@ Hosted organisation creation:
   `created` / `organisation_ready`, and writes the same `aweb-org.yaml` format
   as own-domain creation. Both paths install the exact current admin
   certificate into the canonical person's existing membership store through
-  the common installer; they create no extra person or membership store.
+  the common installer; they create no extra person or membership store. After
+  the final registry waits, completion rereads the exact canonical person,
+  installed chain, admin membership pin and full certificate under the
+  person's record lock, with no network under that lock. A changed original
+  refuses without reinstalling over it.
 - `--prove-human` keeps a sticky request for this original creation. This
   hosted route currently has no independent creation-time evidence, so it
   returns `pending` / `proof_unavailable` before any instruction, still
@@ -1490,6 +1497,13 @@ Hosted organisation creation:
 
 
 Own-domain signer and result details:
+
+- A completed founding or registered login preserves another valid selected
+  person and still succeeds. Its public result carries
+  `selection: {status: "retained_other", did_aw, domain, message}`, naming
+  `aweb auth select` for an explicit switch. The message carries no custody
+  path. An invalid selection, custody failure or I/O error still refuses;
+  a retained default never weakens current identity or membership checks.
 
 - `--home DIRECTORY` selects the protected local founder setup (default:
   `.aweb-founder/DOMAIN` in the current directory). It is separate from an acting

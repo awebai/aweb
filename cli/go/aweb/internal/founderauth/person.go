@@ -27,12 +27,13 @@ type Invitation struct {
 	ExpiresAt string `json:"expires_at"`
 }
 type IdentityResult struct {
-	Status        string `json:"status"`
-	ID            string `json:"did_aw"`
-	Key           string `json:"did_key"`
-	Domain        string `json:"domain"`
-	Registry      string `json:"registry_origin"`
-	CreationGrade string `json:"creation_grade"`
+	Status        string                         `json:"status"`
+	ID            string                         `json:"did_aw"`
+	Key           string                         `json:"did_key"`
+	Domain        string                         `json:"domain"`
+	Registry      string                         `json:"registry_origin"`
+	CreationGrade string                         `json:"creation_grade"`
+	Selection     *personlocal.SelectionAdvisory `json:"selection,omitempty"`
 }
 
 func (p *Profile) sessionPath(tail string) (string, error) {
@@ -313,10 +314,12 @@ func (p *Profile) Enroll(ctx context.Context) (IdentityResult, error) {
 	if _, err := personlocal.Publish(p.state.ID, p.state.IssuerDomain, p.state.Key, p.state.Registry, awconfig.HumanPathRequest, p.state.Chain, p.state.Receipt); err != nil {
 		return result, err
 	}
-	if err := personlocal.Select(p.Selection()); err != nil {
+	selection, err := personlocal.SelectForCompletion(p.Selection())
+	if err != nil {
 		return result, err
 	}
 	result.Status = "registered"
+	result.Selection = selection
 	return result, nil
 }
 

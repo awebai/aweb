@@ -98,6 +98,9 @@ func writeAuth(cmd *cobra.Command, result founderauth.IdentityResult, err error)
 			code = selection.Code
 		}
 	}
+	if err == nil && result.Selection != nil {
+		message += " " + result.Selection.Message
+	}
 	asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
 	if asJSON {
 		raw, e := json.Marshal(result)

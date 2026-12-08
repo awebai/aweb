@@ -161,6 +161,10 @@ ROOT_CONSUMERS = {
         "id-certificates-v1.json",
         '"../../../../../docs/vectors/id-certificates-v1.json"',
     ),
+    PurePosixPath("cli/go/aweb/internal/founderauth/completion_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
+    ),
     PurePosixPath("cli/go/aweb/internal/personlocal/person_test.go"): _consumer(
         "id-certificates-v1.json",
         '"../../../../../docs/vectors/id-certificates-v1.json"',

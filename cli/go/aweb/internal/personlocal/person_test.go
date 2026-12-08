@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personmembership"
 )
 
 type vectors struct {
@@ -289,33 +291,186 @@ func TestFounderMembershipUsesTheCanonicalInstaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := InstallMembership(id, domain, key, pin, pin, chain, certificate); err != nil {
+	if err := InstallMembership(id, domain, key, pin, pin, fields.Team, chain, certificate); err != nil {
 		t.Fatal(err)
 	}
 	state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
 	if err != nil || state.Membership(fields.Team) == nil || state.Membership(fields.Team).RegistryURL != pin {
 		t.Fatalf("canonical membership: %+v %v", state, err)
 	}
+	if err := CheckInstalledMembership(id, domain, key, pin, pin, fields.Team, chain, certificate); err != nil {
+		t.Fatal("unchanged installed original:", err)
+	}
 	path := filepath.Join(dir, "teams.yaml")
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := InstallMembership(id, domain, key, pin, pin, chain, certificate); err != nil {
+	if err := InstallMembership(id, domain, key, pin, pin, fields.Team, chain, certificate); err != nil {
 		t.Fatal("same original retry:", err)
 	}
 	replacement, err := awid.SignTeamCertificate(admin, fields)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := InstallMembership(id, domain, key, pin, pin, chain, replacement); err == nil {
+	if err := InstallMembership(id, domain, key, pin, pin, fields.Team, chain, replacement); err == nil {
 		t.Fatal("replaced the original membership without force")
 	}
-	if err := InstallMembership(id, domain, "did:key:other", pin, pin, chain, certificate); err == nil {
+	if err := InstallMembership(id, domain, "did:key:other", pin, pin, fields.Team, chain, certificate); err == nil {
 		t.Fatal("changed the selected person")
+	}
+	wrongFields := fields
+	wrongFields.Team = "builders:" + domain
+	wrongTeam, err := awid.SignTeamCertificate(admin, wrongFields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = InstallMembership(id, domain, key, pin, pin, fields.Team, chain, wrongTeam)
+	var refused *personmembership.Refusal
+	if !errors.As(err, &refused) || refused.Code != "member_mismatch" {
+		t.Fatalf("wrong independent team: %v", err)
 	}
 	after, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatal("retry or conflict rewrote membership")
+	}
+}
+
+func TestCompletionRetainsAnotherSelectionAsAnAdvisory(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", root)
+	first := Selection{Version: 1, Kind: "founder", ID: "did:aw:first", Home: filepath.Join(root, "founder"), Domain: "example.com", Registry: "https://registry.example.test"}
+	second := Selection{Version: 1, Kind: "hosted", ID: "did:aw:second", Home: filepath.Join(root, "hosted"), Domain: "other.example", Registry: first.Registry}
+	advisory, err := SelectForCompletion(first)
+	if err != nil || advisory != nil {
+		t.Fatalf("empty selection: %+v %v", advisory, err)
+	}
+	advisory, err = SelectForCompletion(second)
+	if err != nil || advisory == nil || advisory.Status != "retained_other" || advisory.ID != first.ID || advisory.Domain != first.Domain || !strings.Contains(advisory.Message, "aweb auth select") {
+		t.Fatalf("completed outcome advisory: %+v %v", advisory, err)
+	}
+	current, err := Selected()
+	if err != nil || current != first {
+		t.Fatal("completion switched the retained person")
+	}
+	// An invalid reference and a custody refusal are not advisory outcomes.
+	store, err := selectionStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := store.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"invalid", "unprotected"} {
+		if err := os.WriteFile(path, []byte(`{"v":1}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if mode == "unprotected" {
+			if err := os.Chmod(path, 0666); err != nil {
+				t.Fatal(err)
+			}
+		}
+		advisory, err := SelectForCompletion(second)
+		if err == nil || advisory != nil {
+			t.Fatalf("%s was advisory: %+v %v", mode, advisory, err)
+		}
+	}
+}
+
+func TestFinalInstalledMembershipReadPreservesAChangedOriginal(t *testing.T) {
+	for _, mode := range []string{"unchanged", "record", "chain", "pin", "certificate", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", root)
+			_, chain, id, key, domain := corpus(t)
+			const pin = "https://registry.example.test"
+			dir, err := Publish(id, domain, key, pin, awconfig.HumanPathRoot, chain, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, admin, err := awid.GenerateKeypair()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer clear(admin)
+			team := "admin:" + domain
+			fields := awid.TeamCertificateFields{Team: team, MemberDIDAW: id, MemberDIDKey: key, IdentityScope: "global", Alias: "founder"}
+			cert, err := awid.SignTeamCertificate(admin, fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := InstallMembership(id, domain, key, pin, pin, team, chain, cert); err != nil {
+				t.Fatal(err)
+			}
+			err = personmembership.Lock(dir, func() error {
+				switch mode {
+				case "record":
+					rec, err := awconfig.LoadHumanRecord(domain, id)
+					if err != nil {
+						return err
+					}
+					rec.DIDKey = "did:key:changed"
+					return awconfig.SaveHumanRecord(rec)
+				case "chain":
+					return os.WriteFile(filepath.Join(dir, "id-chain.json"), []byte(`{}`), 0600)
+				case "pin", "missing":
+					state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
+					if err != nil {
+						return err
+					}
+					if mode == "pin" {
+						state.Membership(team).RegistryURL = "https://other.example.test"
+					} else {
+						return os.Remove(filepath.Join(dir, "teams.yaml"))
+					}
+					return awconfig.SaveTeamStateToIdentityHome(dir, state)
+				case "certificate":
+					replacement, err := awid.SignTeamCertificate(admin, fields)
+					if err != nil {
+						return err
+					}
+					_, err = awconfig.SaveTeamCertificateForTeamToIdentityHome(dir, team, replacement)
+					return err
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Capture all canonical bytes: final verification is a read, never repair.
+			before := map[string]string{}
+			if err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if !d.IsDir() {
+					raw, e := os.ReadFile(path)
+					if e != nil {
+						return e
+					}
+					before[path] = string(raw)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			err = CheckInstalledMembership(id, domain, key, pin, pin, team, chain, cert)
+			if (err == nil) != (mode == "unchanged") {
+				t.Fatalf("final %s read: %v", mode, err)
+			}
+			for path, raw := range before {
+				after, e := os.ReadFile(path)
+				if e != nil || string(after) != raw {
+					t.Fatalf("final read rewrote %s", path)
+				}
+			}
+		})
 	}
 }

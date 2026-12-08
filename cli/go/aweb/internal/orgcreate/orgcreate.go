@@ -60,9 +60,10 @@ type Result struct {
 	CreationGrade  string `json:"creation_grade"`
 	// Public signed artifacts for independent current readback. They carry no
 	// signing key or transport credential and do not themselves prove currentness.
-	FounderChain     map[string]any        `json:"founder_chain,omitempty"`
-	AdminCertificate *awid.TeamCertificate `json:"admin_certificate,omitempty"`
-	Organisation     map[string]any        `json:"organisation,omitempty"`
+	FounderChain     map[string]any                 `json:"founder_chain,omitempty"`
+	AdminCertificate *awid.TeamCertificate          `json:"admin_certificate,omitempty"`
+	Organisation     map[string]any                 `json:"organisation,omitempty"`
+	Selection        *personlocal.SelectionAdvisory `json:"selection,omitempty"`
 }
 
 type Error struct {
@@ -689,7 +690,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if _, err := personlocal.Publish(s.FounderID, s.Domain, s.FounderDID, s.Registry, awconfig.HumanPathRoot, s.Chain, nil); err != nil {
 		return result, err
 	}
-	if err := personlocal.InstallMembership(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Registry, s.Chain, s.AdminCertificate); err != nil {
+	if err := personlocal.InstallMembership(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Registry, "admin:"+s.Domain, s.Chain, s.AdminCertificate); err != nil {
 		return result, err
 	}
 	if err := op.currentFounder(ctx, c); err != nil {
@@ -698,13 +699,21 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if err := op.currentMembership(ctx, c, keys[1]); err != nil {
 		return result, err
 	}
-	if err := personlocal.Select(personlocal.Selection{Version: 1, Kind: "founder", ID: s.FounderID, Home: op.home, Domain: s.Domain, Registry: s.Registry}); err != nil {
+	if err := personlocal.CheckInstalledMembership(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Registry, "admin:"+s.Domain, s.Chain, s.AdminCertificate); err != nil {
 		return result, err
 	}
+	selection, err := personlocal.SelectForCompletion(personlocal.Selection{Version: 1, Kind: "founder", ID: s.FounderID, Home: op.home, Domain: s.Domain, Registry: s.Registry})
+	if err != nil {
+		return result, err
+	}
+	result.Selection = selection
 	result.FounderChain = s.Chain
 	result.Status = "created"
 	result.Code = "organisation_ready"
 	result.Message = "Organisation, current founder and initial admin membership verified. The founder is domain-vouched; no independent human-presence evidence was obtained."
+	if selection != nil {
+		result.Message += " " + selection.Message
+	}
 	return result, nil
 }
 

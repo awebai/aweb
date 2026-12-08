@@ -378,12 +378,11 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory string
 	if coordinates.State == "creating" {
 		return result, &Error{Status: 202, Code: "organisation_pending", Message: "The original organisation is still creating. Resume the same command; no new creator is selected."}
 	}
-	original.Accepted = true
 	record, err := p.verifyOrganisation(ctx, coordinates, original)
 	if err != nil {
 		return result, err
 	}
-	if err := personlocal.InstallMembership(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, original.Registry, p.state.Chain, original.Certificate); err != nil {
+	if err := personlocal.InstallMembership(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, original.Registry, "admin:"+original.Domain, p.state.Chain, original.Certificate); err != nil {
 		return result, err
 	}
 	record, err = p.verifyOrganisation(ctx, coordinates, original)
@@ -401,6 +400,9 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory string
 		return result, err
 	} else if string(old) != string(definition) {
 		return result, refusal("definition_conflict", "The target definition changed during creation; it was not overwritten.")
+	}
+	if err := personlocal.CheckInstalledMembership(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, original.Registry, "admin:"+original.Domain, p.state.Chain, original.Certificate); err != nil {
+		return result, err
 	}
 	result.Status, result.Code, result.Message = "created", "organisation_ready", "Organisation, current original creator and first-admin membership verified at the selected registry."
 	result.AdminCertificate, result.Organisation = original.Certificate, record

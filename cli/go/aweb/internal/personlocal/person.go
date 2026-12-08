@@ -36,9 +36,30 @@ type Selection struct {
 	ID       string `json:"did_aw"`
 }
 
+// SelectionAdvisory reports a retained default; it carries no custody path.
+type SelectionAdvisory struct {
+	Status  string `json:"status"`
+	ID      string `json:"did_aw"`
+	Domain  string `json:"domain"`
+	Message string `json:"message"`
+}
+
+// SelectForCompletion preserves a different valid selection without changing
+// an independently completed registration or founding into a failed outcome.
+// Invalid references and custody/I/O failures remain errors.
+func SelectForCompletion(s Selection) (*SelectionAdvisory, error) {
+	err := Select(s)
+	var conflict *SelectionError
+	if errors.As(err, &conflict) && conflict.Code == "selected_person_conflict" && conflict.Retained != nil {
+		return conflict.Retained, nil
+	}
+	return nil, err
+}
+
 type SelectionError struct {
 	Code, Message string
 	Cause         error
+	Retained      *SelectionAdvisory
 }
 
 func (e *SelectionError) Error() string {
@@ -123,7 +144,8 @@ func selectPerson(s Selection, replace bool) error {
 				return nil
 			}
 			if !replace {
-				return &SelectionError{Code: "selected_person_conflict", Message: fmt.Sprintf("The selected person remains %s in %s. The new identity is retained; use auth select with its ADDRESS or original founder home to switch explicitly.", current.ID, current.Domain)}
+				message := fmt.Sprintf("The selected person remains %s in %s. Use aweb auth select with the new person's ADDRESS or original founder home to switch explicitly.", current.ID, current.Domain)
+				return &SelectionError{Code: "selected_person_conflict", Message: message, Retained: &SelectionAdvisory{Status: "retained_other", ID: current.ID, Domain: current.Domain, Message: message}}
 			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -316,7 +338,7 @@ func MatchRecord(id, domain, key, pin string, chain map[string]any) (string, err
 // InstallMembership commits a certificate the founder caller has already
 // independently verified as current. The shared installer rechecks the exact
 // local original under its canonical record lock and makes no network call.
-func InstallMembership(id, domain, key, identityPin, teamPin string, chain map[string]any, certificate *awid.TeamCertificate) error {
+func InstallMembership(id, domain, key, identityPin, teamPin, expectedTeam string, chain map[string]any, certificate *awid.TeamCertificate) error {
 	dir, err := MatchRecord(id, domain, key, identityPin, chain)
 	if err != nil {
 		return err
@@ -324,7 +346,7 @@ func InstallMembership(id, domain, key, identityPin, teamPin string, chain map[s
 	if certificate == nil {
 		return fmt.Errorf("the verified admin certificate is absent")
 	}
-	_, _, err = personmembership.Install(personmembership.Request{RecordDir: dir, PersonID: id, PersonDIDKey: key, TeamID: certificate.Team, RegistryURL: teamPin, Certificate: certificate, Unchanged: func() error {
+	_, _, err = personmembership.Install(personmembership.Request{RecordDir: dir, PersonID: id, PersonDIDKey: key, TeamID: expectedTeam, RegistryURL: teamPin, Certificate: certificate, Unchanged: func() error {
 		_, err := MatchRecord(id, domain, key, identityPin, chain)
 		return err
 	}})
@@ -333,4 +355,42 @@ func InstallMembership(id, domain, key, identityPin, teamPin string, chain map[s
 		return &personmembership.Refusal{Code: conflict.Code, Message: "The canonical person record holds another admin certificate. Keep both originals and inspect that membership; founding never replaces it automatically."}
 	}
 	return err
+}
+
+// CheckInstalledMembership reads the exact canonical original and installed
+// certificate after the caller's final network waits. It never reinstalls or
+// repairs changed state. All network evidence must be acquired before this call.
+func CheckInstalledMembership(id, domain, key, identityPin, teamPin, expectedTeam string, chain map[string]any, certificate *awid.TeamCertificate) error {
+	dir, err := awconfig.HumanRecordDir(domain, id)
+	if err != nil {
+		return err
+	}
+	return personmembership.Lock(dir, func() error {
+		if _, err := MatchRecord(id, domain, key, identityPin, chain); err != nil {
+			return err
+		}
+		if err := personmembership.CheckCertificate(certificate, expectedTeam, id, key); err != nil {
+			return err
+		}
+		state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
+		if err != nil {
+			return err
+		}
+		membership := state.Membership(expectedTeam)
+		if membership == nil || membership.RegistryURL != teamPin || membership.Alias != certificate.Alias {
+			return &personmembership.Refusal{Code: "installed_membership_changed", Message: "The canonical admin membership changed during completion. Keep both originals and inspect the person's membership; no replacement was attempted."}
+		}
+		installed, err := personmembership.Certificate(dir, membership)
+		if err != nil {
+			return err
+		}
+		same, err := personmembership.SameCertificate(installed, certificate)
+		if err != nil {
+			return err
+		}
+		if !same {
+			return &personmembership.Refusal{Code: "installed_membership_changed", Message: "The installed admin certificate changed during completion. Keep both originals and inspect the person's membership; no replacement was attempted."}
+		}
+		return nil
+	})
 }
