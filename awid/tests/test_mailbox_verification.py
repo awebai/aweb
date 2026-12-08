@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 import uuid
@@ -174,6 +175,21 @@ async def test_another_address_verifier_or_audience_is_refused(verifier, bob):
     )
 
 
+def resigned(verifier, signed, **times):
+    signed = copy.deepcopy(signed)
+    signed["statement"].update(times)
+    signed["signature"] = (
+        base64.urlsafe_b64encode(
+            verifier[0]
+            .sign(mailbox_statement_signing_bytes(signed["statement"]))
+            .signature
+        )
+        .rstrip(b"=")
+        .decode()
+    )
+    return json.dumps(signed, sort_keys=True, separators=(",", ":")).encode()
+
+
 @pytest.mark.asyncio
 async def test_a_statement_is_valid_only_within_its_window(verifier, bob):
     request = await person_request(*bob)
@@ -202,18 +218,27 @@ async def test_a_statement_lives_at_most_a_day(verifier, bob):
         await statement(verifier, request, lifetime=timedelta(hours=24, seconds=1))
     assert caught.value.code == "invalid_shape"
     signed = json.loads(await statement(verifier, request))
-    signed["statement"]["expires_at"] = "2026-12-09T10:00:01Z"
-    signed["signature"] = (
-        base64.urlsafe_b64encode(
-            verifier[0]
-            .sign(mailbox_statement_signing_bytes(signed["statement"]))
-            .signature
-        )
-        .rstrip(b"=")
-        .decode()
-    )
-    longer = json.dumps(signed, sort_keys=True, separators=(",", ":")).encode()
+    longer = resigned(verifier, signed, expires_at="2026-12-09T10:00:01Z")
     refused("statement_lifetime_too_long", longer, verifier, request)
+
+
+@pytest.mark.asyncio
+async def test_a_statement_expires_after_it_was_verified(verifier, bob):
+    # A pinned verifier's own signed output must meet the same window the
+    # builder enforces: expires_at strictly after verified_at.
+    request = await person_request(*bob)
+    signed = json.loads(await statement(verifier, request))
+    for expires_at in ("2026-12-08T10:00:00Z", "2026-12-08T09:59:59Z"):
+        refused(
+            "statement_window_invalid",
+            resigned(verifier, signed, expires_at=expires_at),
+            verifier,
+            request,
+            now=VERIFIED_AT - timedelta(seconds=30),
+        )
+    shortest = resigned(verifier, signed, expires_at="2026-12-08T10:00:01Z")
+    assert verify(shortest, verifier, request, now=VERIFIED_AT)
+    assert verify(shortest, verifier, request, now=VERIFIED_AT - timedelta(seconds=59))
 
 
 @pytest.mark.asyncio

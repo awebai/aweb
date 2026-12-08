@@ -225,6 +225,8 @@ def verify_mailbox_statement(
         raise IDCertificateError("address_mismatch")
     verified_at = _parse_time(statement["verified_at"])
     expires_at = _parse_time(statement["expires_at"])
+    if expires_at <= verified_at:
+        raise IDCertificateError("statement_window_invalid")
     if expires_at - verified_at > _MAX_LIFETIME:
         raise IDCertificateError("statement_lifetime_too_long")
     if now + _CLOCK_SKEW < verified_at:
