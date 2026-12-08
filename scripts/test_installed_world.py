@@ -44,6 +44,8 @@ class Docker:
         probe_seconds=0,
         hang=False,
         networks=None,
+        owned=None,
+        roster="",
     ):
         self.calls, self.timeouts, self.fail, self.left = [], [], fail or {}, left or {}
         self.probes, self.ready_after, self.clock = 0, ready_after, clock
@@ -52,6 +54,7 @@ class Docker:
             hang,
             networks or [],
         )
+        self.owned, self.roster = list(owned or []), roster
 
     def __call__(self, argv, timeout=None, **kwargs):
         self.calls.append(list(argv))
@@ -72,6 +75,13 @@ class Docker:
             return Result(
                 argv, 0 if ok else 1, "ready\n" if ok else "", "" if ok else "not yet"
             )
+        if argv[1:3] == ["ps", "-aq"]:
+            return Result(argv, 0, "".join(f"{name}\n" for name in self.owned), "")
+        if argv[1:3] == ["rm", "-f"]:
+            self.owned = [name for name in self.owned if name not in argv]
+            return Result(argv, 0, "", "")
+        if "psql" in argv:
+            return Result(argv, 0, self.roster, "")
         if argv[1:3] == ["network", "ls"] and "--filter" not in argv:
             return Result(
                 argv, 0, "".join(f"{line.split()[0]}\n" for line in self.networks), ""
@@ -300,7 +310,8 @@ class Lifecycle(unittest.TestCase):
         docker = Docker(fail={"down": 1, "volume ls": 1})
         state = self.up(Docker())
         errors = world.down(self.work, state, run=docker)
-        self.assertEqual(len(errors), 2)
+        # the failed down and the failed volume readback; the case-container step finds nothing to remove
+        self.assertEqual(len(errors), 2, errors)
         self.assertTrue(any(c[:3] == ["docker", "network", "ls"] for c in docker.calls))
         self.assertTrue(any(c[:3] == ["docker", "ps", "-a"] for c in docker.calls))
 
@@ -435,6 +446,87 @@ class Lifecycle(unittest.TestCase):
             with self.held(docker):
                 (self.work / "teardown.json").mkdir()
         self.assertIn("receipt", str(raised.exception))
+
+
+class Owned(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp()) / "world"
+
+    def test_the_state_tells_a_case_how_to_reach_the_world(self):
+        state = world.up(
+            self.work, AWID, CLI, ORIGIN, NAMESPACES, run=Docker(), clock=Clock()
+        )
+        self.assertEqual(state["network"], f"{state['project']}_services")
+        self.assertEqual(state["dns_ip"], world.DNS_IP)
+        self.assertEqual(state["ca_pem"], str(self.work / "world" / "tls" / "ca.pem"))
+        self.assertEqual(state["image"], AWID)
+        self.assertEqual(
+            world.owner_label(state),
+            ["--label", f"aweb.installed.project={state['project']}"],
+        )
+
+    def test_a_case_s_own_containers_are_removed_before_the_project_and_read_back(self):
+        docker = Docker(owned=["cli", "person"])
+        with world.held(
+            self.work, AWID, CLI, ORIGIN, NAMESPACES, run=docker, clock=Clock()
+        ):
+            pass
+        removed = next(i for i, c in enumerate(docker.calls) if c[1:3] == ["rm", "-f"])
+        self.assertEqual(docker.calls[removed][-2:], ["cli", "person"])
+        self.assertLess(removed, docker.calls.index(docker.compose("down")[0]))
+        label = f"label=aweb.installed.project={json.loads((self.work / 'state.json').read_text())['project']}"
+        self.assertTrue(
+            any(c[:3] == ["docker", "ps", "-a"] and label in c for c in docker.calls)
+        )
+
+    def test_a_case_s_container_that_cannot_be_removed_fails_teardown(self):
+        docker = Docker(owned=["cli"], fail={"rm -f": 1})
+        with self.assertRaises(world.WorldFailed) as raised:
+            with world.held(
+                self.work, AWID, CLI, ORIGIN, NAMESPACES, run=docker, clock=Clock()
+            ):
+                pass
+        self.assertIn("case containers", str(raised.exception))
+
+
+class Roster(unittest.TestCase):
+    ROWS = (
+        "domain,name,team_did_key,certificate_id,member_did_key,member_did_aw,alias,identity_scope\n"
+        "awebai.org,admin,did:key:zT,c1,did:key:zM,did:aw:m,founder,human\n"
+    )
+
+    def test_the_admin_team_s_unrevoked_certificates_are_read_by_column(self):
+        work = Path(tempfile.mkdtemp()) / "world"
+        docker = Docker(roster=self.ROWS)
+        world.up(work, AWID, CLI, ORIGIN, NAMESPACES, run=docker, clock=Clock())
+        rows = world.roster(work, "awebai.org", run=docker)
+        self.assertEqual(
+            rows,
+            [
+                {
+                    "domain": "awebai.org",
+                    "name": "admin",
+                    "team_did_key": "did:key:zT",
+                    "certificate_id": "c1",
+                    "member_did_key": "did:key:zM",
+                    "member_did_aw": "did:aw:m",
+                    "alias": "founder",
+                    "identity_scope": "human",
+                }
+            ],
+        )
+        read = next(c for c in docker.calls if "psql" in c)
+        self.assertIn("registry-db", read)
+        self.assertIn("t.domain='awebai.org'", read[-1])
+
+    def test_a_domain_that_is_not_a_plain_name_is_refused_and_other_columns_are_refused(
+        self,
+    ):
+        for domain in ("awebai.org'; drop", "AWEBAI.org", ""):
+            with self.assertRaises(world.Refused):
+                world.roster_sql(domain)
+        with self.assertRaises(world.WorldFailed):
+            world.roster_rows("domain,name\nawebai.org,admin\n")
 
 
 class Clock:

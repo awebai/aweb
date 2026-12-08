@@ -21,9 +21,12 @@ that otherwise passed. `publish` adds one TXT record to the namespace zone a nam
 
 from contextlib import contextmanager
 import base64
+import csv
 import datetime
+import io
 import ipaddress
 import json
+import re
 import os
 from pathlib import Path
 import secrets
@@ -307,8 +310,9 @@ def claim(
     already exists (another world's or not) is refused before any Docker call."""
     served = zones(origin, namespaces, FRONT_IP)
     work.mkdir(parents=True)
+    project = "aweb-installed-" + secrets.token_hex(6)
     state = {
-        "project": "aweb-installed-" + secrets.token_hex(6),
+        "project": project,
         "origin": origin,
         "namespaces": namespaces,
         "awid_image": awid_image,
@@ -316,6 +320,10 @@ def claim(
         "smtp": smtp,
         "zones": served,
         "ready": False,
+        "network": f"{project}_services",
+        "dns_ip": DNS_IP,
+        "ca_pem": str(work / "world" / "tls" / "ca.pem"),
+        "image": awid_image,
     }
     save(work, state)
     return state
@@ -473,7 +481,9 @@ def down(work: Path, state: dict, run=subprocess.run) -> list[str]:
     """Take STATE's project down and read back that nothing of it remains. Every step is attempted; each failure or
     leftover is one error, and so is a receipt (WORK/teardown.json) that cannot be written."""
     errors = []
+    errors += remove_case_containers(work, state, run)
     label = f"label=com.docker.compose.project={state['project']}"
+    owned = f"label=aweb.installed.project={state['project']}"
     steps = [
         (
             "compose down",
@@ -485,6 +495,11 @@ def down(work: Path, state: dict, run=subprocess.run) -> list[str]:
         (
             "containers",
             ["docker", "ps", "-a", "--filter", label, "--format", "{{.Names}}"],
+            True,
+        ),
+        (
+            "case containers",
+            ["docker", "ps", "-a", "--filter", owned, "--format", "{{.Names}}"],
             True,
         ),
         (
@@ -519,6 +534,100 @@ def down(work: Path, state: dict, run=subprocess.run) -> list[str]:
             f"the teardown receipt could not be written: {type(error).__name__}"
         )
     return errors
+
+
+def owner_label(state: dict) -> list[str]:
+    """The label every container a case starts in this world carries, so the world removes it."""
+    return ["--label", f"aweb.installed.project={state['project']}"]
+
+
+def remove_case_containers(work: Path, state: dict, run) -> list[str]:
+    """The case's own containers (owner_label), removed with their anonymous volumes before the project goes."""
+    owned = f"label=aweb.installed.project={state['project']}"
+    try:
+        listed = call(run, ["docker", "ps", "-aq", "--filter", owned], work, state)
+        if listed.returncode:
+            return [f"case containers could not be listed (exit {listed.returncode})"]
+        names = listed.stdout.split()
+        if not names:
+            return []
+        removed = call(run, ["docker", "rm", "-f", "-v", *names], work, state)
+    except Exception as error:
+        return [f"case containers: {type(error).__name__}, their removal unknown"]
+    if removed.returncode:
+        return [
+            f"case containers were not removed (exit {removed.returncode}): {tail(removed.stderr)}"
+        ]
+    return []
+
+
+ROSTER_COLUMNS = [
+    "domain",
+    "name",
+    "team_did_key",
+    "certificate_id",
+    "member_did_key",
+    "member_did_aw",
+    "alias",
+    "identity_scope",
+]
+DOMAIN_NAME = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
+
+
+def roster_sql(domain: str) -> str:
+    """The admin team of DOMAIN: its unrevoked certificates, public identifiers only, from the registry's own
+    schema (compose.test.yaml: AWID_DB_SCHEMA awid)."""
+    if not DOMAIN_NAME.fullmatch(domain):
+        raise Refused(f"{domain!r} is not a lower-case domain name")
+    return (
+        "SELECT t.domain, t.name, t.team_did_key, tc.certificate_id, tc.member_did_key, tc.member_did_aw, "
+        "tc.alias, tc.identity_scope FROM awid.teams AS t "
+        "JOIN awid.team_certificates AS tc ON tc.team_uuid=t.team_uuid "
+        f"WHERE t.domain='{domain}' AND t.name='admin' AND t.deleted_at IS NULL AND tc.revoked_at IS NULL "
+        "ORDER BY tc.certificate_id;"
+    )
+
+
+def roster_rows(text: str) -> list[dict]:
+    rows = list(csv.reader(io.StringIO(text)))
+    if not rows or rows[0] != ROSTER_COLUMNS:
+        raise WorldFailed(
+            f"the roster answer's columns are {rows[0] if rows else None}, not {ROSTER_COLUMNS}"
+        )
+    return [dict(zip(ROSTER_COLUMNS, row, strict=True)) for row in rows[1:]]
+
+
+def roster(work: Path, domain: str, run=subprocess.run) -> list[dict]:
+    state = json.loads((work / "state.json").read_text(encoding="utf-8"))
+    read = call(
+        run,
+        compose(
+            work,
+            state,
+            "exec",
+            "-T",
+            "registry-db",
+            "psql",
+            "-U",
+            "postgres",
+            "-d",
+            "postgres",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "--csv",
+            "-c",
+            roster_sql(domain),
+        ),
+        work,
+        state,
+    )
+    if read.returncode:
+        raise WorldFailed(
+            f"the roster read failed (exit {read.returncode}): {tail(read.stderr)}"
+        )
+    return roster_rows(read.stdout)
 
 
 @contextmanager
