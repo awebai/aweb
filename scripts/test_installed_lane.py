@@ -48,9 +48,10 @@ def pair(directory: Path) -> dict:
     }
     (directory / "build-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
     return {
-        "INSTALLED_PAIR_ARCHIVE_SHA256": digest[archive],
-        "INSTALLED_PAIR_INSTALLER_SHA256": digest[installer],
-        "INSTALLED_PAIR_RECEIPT_SHA256": hashlib.sha256(
+        "AWEB_GATE_PAIR_ARCHIVE_SHA256": digest[archive],
+        "AWEB_GATE_PAIR_INSTALLER_SHA256": digest[installer],
+        "AWEB_GATE_PAIR_EXECUTABLE_SHA256": "e" * 64,
+        "AWEB_GATE_PAIR_RECEIPT_SHA256": hashlib.sha256(
             (directory / "build-receipt.json").read_bytes()
         ).hexdigest(),
     }
@@ -227,6 +228,13 @@ class Pair(unittest.TestCase):
         with self.assertRaises(lane.LaneRefused):
             lane.admitted_pair(self.directory, self.environ)
 
+    def test_the_receipt_must_name_the_pinned_executable(self):
+        with self.assertRaises(lane.LaneRefused):
+            lane.admitted_pair(
+                self.directory,
+                {**self.environ, "AWEB_GATE_PAIR_EXECUTABLE_SHA256": "d" * 64},
+            )
+
     def test_a_refused_pair_builds_and_runs_nothing(self):
         built = []
         with self.assertRaises(lane.LaneRefused):
@@ -238,7 +246,7 @@ class Pair(unittest.TestCase):
                 held=World(),
                 build=lambda *a, **k: built.append(1),
                 clock=Clock(),
-                environ={**self.environ, "INSTALLED_PAIR_RECEIPT_SHA256": "0" * 64},
+                environ={**self.environ, "AWEB_GATE_PAIR_RECEIPT_SHA256": "0" * 64},
             )
         self.assertEqual(built, [])
 

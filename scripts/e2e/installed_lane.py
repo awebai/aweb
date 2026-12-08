@@ -5,7 +5,7 @@ every required case, each in its own fresh world.
     installed_lane.py PAIR_DIR OUT
 
 PAIR_DIR holds the admitted pair: the archive, aweb-release-pair and build-receipt.json. Their sha256 pins come
-from INSTALLED_PAIR_ARCHIVE_SHA256, INSTALLED_PAIR_INSTALLER_SHA256 and INSTALLED_PAIR_RECEIPT_SHA256, and nothing
+from AWEB_GATE_PAIR_ARCHIVE_SHA256, AWEB_GATE_PAIR_INSTALLER_SHA256 and AWEB_GATE_PAIR_RECEIPT_SHA256, and nothing
 runs unless every file matches its pin. The images and founder-read are built once from the candidate's committed
 tree (installed_images.py). Then each case in REQUIRED_CASES, in order and one at a time, gets a fresh world
 (installed_world.held) shaped by its CASES entry, and its journey (installed/founder_journey.py) runs against it.
@@ -51,9 +51,10 @@ REQUIRED_CASES = [
     "a",
 ]
 PINS = {
-    "archive": "INSTALLED_PAIR_ARCHIVE_SHA256",
-    "installer": "INSTALLED_PAIR_INSTALLER_SHA256",
-    "receipt": "INSTALLED_PAIR_RECEIPT_SHA256",
+    "archive": "AWEB_GATE_PAIR_ARCHIVE_SHA256",
+    "installer": "AWEB_GATE_PAIR_INSTALLER_SHA256",
+    "receipt": "AWEB_GATE_PAIR_RECEIPT_SHA256",
+    "executable": "AWEB_GATE_PAIR_EXECUTABLE_SHA256",
 }
 JOURNEY_TIMEOUT = 3600
 
@@ -82,6 +83,8 @@ def admitted_pair(pair_dir: Path, environ=os.environ) -> dict:
     for name, path in (("archive", archive), ("installer", installer)):
         if sha256(path) != pins[name] or receipt[f"{name}_sha256"] != pins[name]:
             raise LaneRefused(f"the {name} does not match its pin and the receipt")
+    if receipt["executable_sha256"] != pins["executable"]:
+        raise LaneRefused("the receipt does not name the pinned executable")
     return {
         "archive": archive,
         "installer": installer,
