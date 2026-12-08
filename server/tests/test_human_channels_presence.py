@@ -7,6 +7,9 @@ from pathlib import Path
 import hashlib
 
 import pytest
+import pytest_asyncio
+
+from presence_signer_process import prepare_signer, run_signer
 
 from aweb.human_channels.contract import ContractError, canonical_record, decode_record
 from aweb.human_channels.presence import (
@@ -141,7 +144,6 @@ async def test_public_port_binds_real_auth_identity_and_grant_to_context():
 # This is a host embedding fixture, not a new OSS or Cloud production route.
 # Public request auth, registry resolution and verification execute unchanged.
 from datetime import timedelta, timezone
-import asyncio
 import os
 from uuid import uuid4
 from fastapi import Depends, HTTPException, Request
@@ -150,6 +152,11 @@ from aweb.identity_auth_deps import get_messaging_auth
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 
 __all__ = ["privacy_app"]
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def presence_signer_binary(tmp_path_factory):
+    return await prepare_signer(ROOT, tmp_path_factory.mktemp("presence-native-signer"))
 
 
 @pytest.mark.asyncio
@@ -163,7 +170,7 @@ __all__ = ["privacy_app"]
     ],
 )
 async def test_live_go_signature_public_identity_and_python_host_verification(
-    privacy_app, tmp_path, global_subject, owner_lane, rotated
+    presence_signer_binary, privacy_app, tmp_path, global_subject, owner_lane, rotated
 ):
     env = privacy_app
     registry = env.app.state.awid_registry_client
@@ -335,20 +342,11 @@ async def test_live_go_signature_public_identity_and_python_host_verification(
     path.chmod(0o600)
     child_env = os.environ.copy()
     child_env["AW_TEST_P8_SIGNER_INPUT"] = str(path)
-    process = await asyncio.create_subprocess_exec(
-        "go",
-        "test",
-        "./awid",
-        "-run",
-        "^TestHumanChannelsPresenceLiveSigner$",
-        "-count=1",
+    await run_signer(
+        presence_signer_binary,
         cwd=ROOT / "cli/go",
         env=child_env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
     )
-    stdout, stderr = await asyncio.wait_for(process.communicate(), 60)
-    assert process.returncode == 0, stdout.decode() + stderr.decode()
 
 
 @pytest.mark.asyncio

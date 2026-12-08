@@ -163,6 +163,7 @@ func TestHumanChannelsPresenceLiveSigner(t *testing.T) {
 	if path == "" {
 		t.Skip("provided by the live host integration")
 	}
+	t.Log("presence-signer phase=input")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -190,6 +191,7 @@ func TestHumanChannelsPresenceLiveSigner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Log("presence-signer phase=sign")
 	artifact, err := SignHumanChannelsPresenceRecord(intent, ed25519.NewKeyFromSeed(seed))
 	if err != nil {
 		t.Fatal(err)
@@ -200,9 +202,11 @@ func TestHumanChannelsPresenceLiveSigner(t *testing.T) {
 	}
 	client.stableID = input.StableID
 	var result map[string]any
+	t.Log("presence-signer phase=http-native")
 	if err = client.Do(context.Background(), "POST", "/__p8/native", artifact.Value, &result); err != nil {
 		t.Fatal(err)
 	}
+	t.Log("presence-signer phase=http-native-complete")
 	if result["version"] != "aweb-verified-presence-v1" || result["request_id"] != intent.Value["request_id"] {
 		t.Fatal("unexpected verified descriptor")
 	}
@@ -226,6 +230,7 @@ func TestHumanChannelsPresenceLiveSigner(t *testing.T) {
 		}
 	}
 	if input.OwnerLane {
+		t.Log("presence-signer phase=http-owner-refusal")
 		assertRefusal(client.Do(context.Background(), "POST", "/__p8/wrong-owner-pin", artifact.Value, &result), 403, "forbidden", "ownership proof target")
 	}
 	if input.OldSeed != "" {
@@ -238,6 +243,7 @@ func TestHumanChannelsPresenceLiveSigner(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Log("presence-signer phase=http-rotated-refusal")
 		assertRefusal(client.Do(context.Background(), "POST", "/__p8/native", old.Value, &result), 409, "stale", "current signing key")
 		intent.Value["signing_key_id"] = input.DID
 	}
@@ -249,11 +255,14 @@ func TestHumanChannelsPresenceLiveSigner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Log("presence-signer phase=http-outsider-refusal")
 	assertRefusal(wrong.Do(context.Background(), "POST", "/__p8/native", artifact.Value, &result), 403, "forbidden", "signer principal")
 	intent.Value["expected_generation"] = json.Number("6")
 	stale, err := SignHumanChannelsPresenceRecord(intent, ed25519.NewKeyFromSeed(seed))
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Log("presence-signer phase=http-generation-refusal")
 	assertRefusal(client.Do(context.Background(), "POST", "/__p8/native", stale.Value, &result), 409, "stale", "presence generation")
+	t.Log("presence-signer phase=complete")
 }
