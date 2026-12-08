@@ -208,7 +208,9 @@ func formatIDInvite(v any) string {
 var idPolicies = map[string]string{"verified-email": idPolicyVerifiedEmail, "independent-comparison": idPolicyComparison}
 
 // personRequest is a registered person's selection with its current chain,
-// checked current at its registry, and the signing session it signs with.
+// checked current at its registry, and the signing session it signs with:
+// the person's custody (personCustody), their selected custody when the
+// retained selection names exactly them, else their keychain at a terminal.
 type personRequest struct {
 	selected *humanParent
 	session  *humanSigningSession
@@ -223,9 +225,18 @@ func openPersonRequest(ctx context.Context, p *personSelection, resolver awid.TX
 	if id == "" || personDomain == "" {
 		return nil, usage(personSelectorsRequired)
 	}
-	if err := p.Terminal(); err != nil {
-		return nil, fmt.Errorf("--human signs as %s: %w", id, err)
+	custody, err := openPersonCustody(ctx, p, resolver)
+	if err != nil {
+		return nil, err
 	}
+	// The session owns the custody once it exists; until then a failure
+	// releases it here.
+	owned := false
+	defer func() {
+		if !owned {
+			custody.close()
+		}
+	}()
 	selected, err := loadHumanParent(personDomain, id)
 	if err != nil {
 		return nil, err
@@ -237,7 +248,11 @@ func openPersonRequest(ctx context.Context, p *personSelection, resolver awid.TX
 	if err != nil {
 		return nil, err
 	}
-	session := newHumanSigningSession(selected.record, p.Keychain, p.Prompt, personOutput(p))
+	session, err := custody.session(p, selected)
+	if err != nil {
+		return nil, err
+	}
+	owned = true
 	session.operation = operation
 	session.watchSignals()
 	return &personRequest{selected: selected, session: session, sign: personSigner(session, personDomain, selected), chain: chain, domain: personDomain}, nil
@@ -525,6 +540,12 @@ func executeIDInviteApprove(ctx context.Context, p *personSelection, issuerFlag,
 	}
 	if !invitationIDPattern.MatchString(invitationID) {
 		return idInviteShowOutput{}, usage("%q is not an invitation ID", invitationID)
+	}
+	// Approval is the inviter's own comparison of the fingerprint, which no
+	// custody supplies: it needs her at a terminal before anything is signed
+	// or sent, whatever custody signs for her.
+	if err := p.Terminal(); err != nil {
+		return idInviteShowOutput{}, fmt.Errorf("approving needs you at this terminal: %w", err)
 	}
 	request, err := openPersonRequest(ctx, p, resolver, "approve the request bound to invitation "+invitationID)
 	if err != nil {
