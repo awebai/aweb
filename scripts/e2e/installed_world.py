@@ -30,6 +30,7 @@ import re
 import os
 from pathlib import Path
 import secrets
+import shutil
 import string
 import subprocess
 import sys
@@ -302,7 +303,10 @@ def loss_service(work: Path, state: dict) -> dict:
             loss["path"],
             "/record/loss.jsonl",
         ],
-        "volumes": [f"{LOSS_PROXY}:/loss/loss_proxy.py:ro", f"{work / 'loss'}:/record"],
+        "volumes": [
+            f"{work / 'loss-proxy' / 'loss_proxy.py'}:/loss/loss_proxy.py:ro",
+            f"{work / 'loss'}:/record",
+        ],
         "networks": ["services"],
         "depends_on": ["registry"],
     }
@@ -586,6 +590,9 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
     services = overlay(state["namespaces"], standing_signer(private))
     if state["loss"]:
         (work / "loss").mkdir(mode=0o700)
+        # Mounted from WORK, on the gate's bind root: a lane's checkout is a named volume the daemon cannot bind.
+        (work / "loss-proxy").mkdir(mode=0o755)
+        shutil.copyfile(LOSS_PROXY, work / "loss-proxy" / "loss_proxy.py")
         services["services"]["loss"] = loss_service(work, state)
     if state["services"]:
         services["services"]["smtp"] = {

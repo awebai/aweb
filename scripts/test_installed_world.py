@@ -495,7 +495,11 @@ class Loss(unittest.TestCase):
             ],
         )
         self.assertIn(f"{work / 'loss'}:/record", service["volumes"])
-        self.assertIn(f"{world.LOSS_PROXY}:/loss/loss_proxy.py:ro", service["volumes"])
+        # The proxy is mounted from the world's own directory, which the gate's daemon can see; never from the
+        # checkout, which in a gate lane is a named volume.
+        copied = work / "loss-proxy" / "loss_proxy.py"
+        self.assertIn(f"{copied}:/loss/loss_proxy.py:ro", service["volumes"])
+        self.assertEqual(copied.read_bytes(), world.LOSS_PROXY.read_bytes())
         self.assertEqual(docker.compose("up")[0][-1], "loss")
 
     def test_a_world_without_a_loss_has_no_proxy(self):
