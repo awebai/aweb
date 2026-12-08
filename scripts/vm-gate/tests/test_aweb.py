@@ -146,6 +146,10 @@ class SelectorBindingTests(unittest.TestCase):
             ("CANDIDATE_STAGES", f'export CANDIDATE_STAGES="{self.SEVEN}"\n'),
             ("CANDIDATE_STAGES", "printf -v CANDIDATE_STAGES '%s' x\n"),
             ("CANDIDATE_STAGES", "readonly CANDIDATE_STAGES\n"),
+            ("all_stages", f"all_stages[0]='{self.SEVEN}'\n"),
+            ("CANDIDATE_STAGES", f"CANDIDATE_STAGES[0]='{self.SEVEN}'\n"),
+            ("all_stages", "eval all_stages=x\n"),
+            ("CANDIDATE_STAGES", "echo ${!CANDIDATE_STAGES}\n"),
         ):
             read = self.read(
                 extra if name == "all_stages" else "",

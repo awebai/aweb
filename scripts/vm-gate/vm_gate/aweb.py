@@ -24,13 +24,10 @@ DECLARATIONS = (
     ("scripts/candidate-suite.sh", "all_stages"),
     ("scripts/candidate-docker-gate.sh", "CANDIDATE_STAGES"),
 )
-# Any way a shell file could bind NAME: an assignment (NAME= or NAME+=, wherever it stands) or a builtin that sets
-# or declares it. A selector is read only when exactly one binding is found and it is the supported literal line.
-ASSIGNMENT = r"(?<![\w$]){name}\+?="
-BUILTIN = (
-    r"\b(?:printf\s+-v|read|declare|typeset|local|export|readonly|unset|mapfile|readarray)\b"
-    r"[^\n;|&]*?(?<![\w$]){name}\b"
-)
+# The supported profile of a selector in its file: exactly one literal NAME="..." line, and otherwise only reads,
+# $NAME or ${NAME...}. Every other occurrence of the bare name (an assignment in any spelling, an indexed write, a
+# builtin or anything else) is one the reader cannot account for, so it refuses; nothing is evaluated.
+OCCURRENCE = r"(?<![\w$])(?<!\$\{{){name}(?!\w)"
 LITERAL = r'^{name}="([^"\n]*)"$'
 
 
@@ -44,13 +41,17 @@ def head_stages(read):
             source = read(path)
         except Exception:
             raise Refused(f"{path} is not readable at the head") from None
-        bindings = len(re.findall(ASSIGNMENT.format(name=name), source)) + len(
-            re.findall(BUILTIN.format(name=name), source)
-        )
+        occurrences = [
+            m.start() for m in re.finditer(OCCURRENCE.format(name=name), source)
+        ]
+        literals = [
+            m.start() for m in re.finditer(LITERAL.format(name=name), source, re.M)
+        ]
         values = re.findall(LITERAL.format(name=name), source, re.M)
-        if bindings != 1 or len(values) != 1:
+        if len(literals) != 1 or occurrences != literals:
             raise Refused(
-                f'{path} binds {name} {bindings} times; exactly one {name}="..." line is supported'
+                f"{path} binds {name} {len(occurrences)} times outside $-reads; "
+                f'exactly one {name}="..." line is supported'
             )
         found.append(tuple(values[0].split()))
     if found[0] != found[1]:
