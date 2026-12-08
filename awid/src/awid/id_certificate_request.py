@@ -9,10 +9,12 @@ before relying on it.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 from typing import Any, Awaitable, Callable
 
+from awid.did import public_key_from_did
 from awid.id_certificates import (
     ID_CHAIN_MAX_BYTES,
     IDCertificateError,
@@ -211,6 +213,16 @@ def _request_shape(request: Any) -> None:
         _shape(request["old_certificate"])
     else:
         raise IDCertificateError("invalid_shape")
+
+
+def key_fingerprint(did_key: str) -> str:
+    """The key fingerprint people compare out of band, in the form the native
+    client prints (cli/go/aweb/awid IDKeyFingerprint): the first 16 bytes of
+    the SHA-256 of the raw Ed25519 public key, as four groups of eight
+    lower-case hex digits joined by "-"."""
+    _id(did_key, key_only=True)
+    digest = hashlib.sha256(public_key_from_did(did_key)).hexdigest()[:32]
+    return "-".join(digest[i : i + 8] for i in range(0, 32, 8))
 
 
 def encode_id_certificate_response(request_id: str, chain: dict[str, Any]) -> bytes:

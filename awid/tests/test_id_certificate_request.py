@@ -498,3 +498,16 @@ def test_response_refusals_match_go():
         ),
         "invalid_shape",
     )
+
+
+def test_key_fingerprint_is_the_clients_printed_form():
+    # The value cli/go/aweb/awid IDKeyFingerprint prints for this key.
+    from awid.id_certificate_request import key_fingerprint
+
+    assert (
+        key_fingerprint("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK")
+        == "c446d9bc-f84d5e3e-e966bac5-c1f634c1"
+    )
+    with pytest.raises(IDCertificateError) as caught:
+        key_fingerprint("did:aw:2gqsC2gdufGNaZf2undxf4ttncka")
+    assert caught.value.code == "invalid_shape"
