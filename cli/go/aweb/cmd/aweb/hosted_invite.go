@@ -152,10 +152,11 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 // sameFixedName reports whether the service's alias hint is exactly the
 // name the inviter fixed: both must be valid global member names
 // (agentinvitation.GlobalName) and equal as the lowercase name they become;
-// no requested name requires no hint.
+// no requested name requires no hint at all, since the join takes any hint,
+// even an empty one, as a fixed name.
 func sameFixedName(requested string, hint *string) bool {
 	if requested == "" {
-		return hint == nil || strings.TrimSpace(*hint) == ""
+		return hint == nil
 	}
 	if hint == nil {
 		return false

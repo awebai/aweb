@@ -162,6 +162,8 @@ func TestHostedInviteFixedNameIsTheRequestedOne(t *testing.T) {
 		{"bob", nil, false},          // dropped
 		{"", nil, true},              // none fixed, none returned
 		{"", hint("mallory"), false}, // one the inviter did not fix
+		{"", hint(""), false},        // an empty fixed name the join cannot accept
+		{"", hint("  "), false},
 		{"S", hint("s"), true},
 		{"s", hint("ſ"), false}, // folds to s, but is not a valid global name
 		{"bob", hint(" bob "), true},
