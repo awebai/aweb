@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	"github.com/awebai/aw/aweb/internal/signaturewire"
 )
 
 func DecodeOrganisationRecord(raw []byte) (map[string]any, error) {
@@ -151,7 +153,7 @@ func SignOrganisationRecord(record map[string]any, domain, registry string, key 
 	if len(key) != ed25519.PrivateKeySize {
 		return nil, fmt.Errorf("organisation controller key is invalid")
 	}
-	return map[string]any{"record": record, "signature": base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, raw))}, nil
+	return map[string]any{"record": record, "signature": signaturewire.SignURL(key, raw)}, nil
 }
 
 func VerifyOrganisationRecord(signed map[string]any, domain, registry, controller string) error {
