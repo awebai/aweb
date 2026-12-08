@@ -5,7 +5,7 @@ TEST_EGRESS_RUNNER ?= python3 $(abspath scripts/test-egress/native.py) --
 SERVER_TEST_WORKERS ?= $(or $(AWEB_SERVER_TEST_WORKERS),0)
 SERVER_PYTEST_PARALLEL = $(if $(filter-out 0,$(SERVER_TEST_WORKERS)),-n $(SERVER_TEST_WORKERS) --dist loadscope --max-worker-restart=0,)
 
-.PHONY: help clean test test-shipping production-awid-sync test-server test-awid test-awid-pooler test-key-holder test-mailbox-verifier test-hermes-platform test-hermes-platform-standing test-hermes-platform-source test-cli test-cli-auth-v2 test-node-deps test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-channel-core-process-guard test-pi-extension test-pi-standing candidate-gate test-candidate-ledger release-candidate release-publish release test-sot-source-inventories test-vector-provenance test-federation-error-reference regenerate-federation-error-reference test-cli-reference regenerate-cli-reference test-mcp-tools-reference prepare-oats-test-root check-oats-launch-environment-contract check-oats-pi-launch-order test-oats test-oats-proof-helpers test-tmux-guard test-a2a test-e2e test-federation-harness test-federation-e2e test-a2a-gateway-e2e check-a2a-copy-guardrails build \
+.PHONY: help clean test test-shipping production-awid-sync test-server test-awid test-awid-pooler test-key-holder test-mailbox-verifier test-hermes-platform test-hermes-platform-standing test-hermes-platform-source test-cli test-cli-auth-v2 test-node-deps test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-channel-core-process-guard test-pi-extension test-pi-standing candidate-gate test-candidate-ledger release-candidate release-publish release test-sot-source-inventories test-vector-provenance test-federation-error-reference regenerate-federation-error-reference test-cli-reference regenerate-cli-reference test-mcp-tools-reference prepare-oats-test-root check-oats-launch-environment-contract check-oats-pi-launch-order test-oats test-oats-proof-helpers test-tmux-guard test-a2a test-e2e test-e2e-controls test-e2e-oss-journey test-federation-harness test-federation-e2e test-federation-authority-e2e test-federation-oss-e2e test-native-federation-e2e test-a2a-gateway-e2e check-a2a-copy-guardrails build \
 	freshness check-go-vulnerability-audit check-node-audit test-go-vulnerability-audit \
 	awid-prod-verify awid-prod-dump awid-prod-restore awid-prod-migrate \
 	check-aw-commit-repo-stamp check-cli-go-tidy check-cli-release-vcs-stamps \
@@ -102,9 +102,13 @@ help:
 	@echo "  release-publish TAG=<tag>             publish one local tag without GitHub Actions"
 	@echo "  clean        Remove all build artifacts and caches"
 
-.PHONY: e2e-folio-wakes
+.PHONY: e2e-folio-wakes e2e-folio-wakes-native
 e2e-folio-wakes:
 	bash scripts/e2e-folio-wakes.sh
+
+# The same lane with the native aweb client on the normal registry profile.
+e2e-folio-wakes-native:
+	FOLIO_WAKES_NATIVE_ONLY=1 bash scripts/e2e-folio-wakes.sh
 
 build: sync-doc-copies
 	cd cli/go && $(MAKE) build
@@ -571,17 +575,39 @@ test-a2a:
 	cd awid && uv run pytest tests/test_a2a_publication_route.py -q
 	./scripts/check-a2a-copy-guardrails.sh
 
-test-e2e:
+test-e2e: test-e2e-controls test-e2e-oss-journey
+
+# The OSS journey's offline command-stream and mutation-wrapper controls, and
+# the Docker network, exit-status, timeout and link guards that every journey
+# network (scripts/journey-network.sh) relies on.
+test-e2e-controls:
 	python3 scripts/test_controller_key_absence_guard.py
 	python3 scripts/test_oss_user_journey.py
 	AWEB_TEST_DOCKER_NETWORK=1 python3 scripts/test_candidate_network.py ComposeNetworkTests ComposeExitStatusTests ComposeTimeoutTests NetworkLinkGuardDockerTests
+
+# The released aw's OSS journey and its controller-key mutation guard. The
+# released aw pairs with the frozen registry (docs/awid-controller-requests.md,
+# "Rollout and measurement"), so these run in main's gate.
+test-e2e-oss-journey:
 	./scripts/e2e-oss-user-journey.sh
 	./scripts/test-e2e-controller-key-absence-guard.sh
 
-test-federation-e2e:
+test-federation-e2e: test-federation-authority-e2e test-federation-oss-e2e
+
+test-federation-authority-e2e:
 	PATH="$(CURDIR)/scripts/guard-bin:$$PATH" ./scripts/e2e-federation-authority.sh
+
+# The released aw's federation and cross-registry journeys, or with a
+# release's built files, the federation journey on that release's server wheel.
+test-federation-oss-e2e:
 	if [ -n "$$AWEB_CANDIDATE_RELEASE_FILES" ]; then ./scripts/e2e-federation-release-wheel.sh; else ./scripts/e2e-oss-federation.sh; fi
 	./scripts/e2e-cross-registry-messaging.sh
+
+# Native aweb on two federating servers and one standing AWID registry
+# (scripts/e2e/native_federation.py). Its evidence goes to the candidate's log
+# directory when there is one.
+test-native-federation-e2e:
+	NATIVE_FEDERATION_EVIDENCE="$${NATIVE_FEDERATION_EVIDENCE:-$${CANDIDATE_LOG_DIR:+$$CANDIDATE_LOG_DIR/native-federation}}" python3 scripts/e2e/native_federation.py
 
 test-a2a-gateway-e2e:
 	./scripts/e2e-a2a-gateway-docker.sh

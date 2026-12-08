@@ -182,9 +182,23 @@ The release command puts no deadline on the gate. The machine that runs it
 bounds the run and stops it with TERM, which lets the gate clean up and record
 its verdict.
 
-Integration includes `make e2e-folio-wakes`, the real document-change and
-browser-wake acceptance of aweb's server and channel-core against the released
-Folio image that `scripts/e2e/folio-wakes.compose.yml` pins. Its services share
+Integration runs the native journeys and the guards they share:
+`test-e2e-controls` (the OSS journey's offline controls and the Docker network,
+exit-status, timeout and link guards), `test-federation-authority-e2e`, then
+`test-native-federation-e2e` (native aweb on two federating servers and one
+standing AWID registry), and `e2e-folio-wakes-native`. With a release's built
+files, `test-federation-oss-e2e` also runs the federation journey on the
+release's server wheel. The released aw pairs with the frozen registry ("Rollout
+and measurement" in [awid-controller-requests.md](awid-controller-requests.md)),
+so its lanes, `test-a2a-gateway-e2e`, `test-channel-integration`,
+`test-e2e-oss-journey`, `test-federation-oss-e2e`, `cli-e2e` and
+`e2e-folio-wakes`, run in main's gate. No candidate journey yet covers native
+delivery between two registries or a real channel-standing integration.
+
+`make e2e-folio-wakes-native` is the real acceptance of the native aweb client
+against the released Tasks and Folio that `scripts/e2e/folio-wakes.compose.yml`
+pins, on the normal registry profile (`FOLIO_WAKES_NATIVE_ONLY=1`): install and
+approval, their refusals, and grant mint. Its services share
 a private network namespace and publish no host ports. In the candidate it reuses the
 gate's bounded builder, scopes its Compose project, images and fixture volume
 to that run, and retains its evidence under the integration log directory's
