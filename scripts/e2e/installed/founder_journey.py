@@ -813,6 +813,13 @@ CASES = {
         "loss": None,
         "namespaces": [DOMAIN, PERSON_DOMAIN],
     },
+    # AW Tests' case (a) (b0b1072d) at 6817858d: j's D1, J1 and J3, then the same Bob, with the same ID and key,
+    # invited into and joining a second organisation's admin team; both rosters read back.
+    "a": {
+        "origin": DEFAULT_ORIGIN,
+        "loss": None,
+        "namespaces": [DOMAIN, PERSON_DOMAIN, SECOND_DOMAIN],
+    },
 }
 
 
@@ -2136,6 +2143,125 @@ class Journey:
         )
         self.roster(first, [bob_row])
 
+    def a(self) -> None:
+        # D1 founded, J1, and J3's Bob joined, as j does them.
+        prepared = self.prepare("main")
+        self.publish(prepared)
+        first = self.created("create", finish_argv(prepared, NAME), prepared)
+        self.roster(first)
+        self.founder_join("founder-join", first)
+        self.roster(first)
+        self.issue_namespace()
+        self.start_person()
+        bob, bob_key = self.enrol("bob")
+        invited = self.native_raw(
+            "invite-bob",
+            [
+                CLI,
+                "team",
+                "invite",
+                bob,
+                "--human-domain",
+                PERSON_DOMAIN,
+                "--name",
+                "bob",
+                "--team",
+                f"admin:{DOMAIN}",
+                "--founder-home",
+                "/w/homes/main",
+                "--json",
+            ],
+        )
+        invite = self.answer_of("invite-bob", invited)
+        certificate = check_invited(
+            invite, invited.returncode, bob, bob_key, PERSON_DOMAIN
+        )
+        answer, terminal = self.person_join("bob-join", bob, invite["invitation"])
+        check_person_joined(
+            self.answer_of(
+                "bob-join", subprocess.CompletedProcess([], terminal["exit"], answer)
+            ),
+            terminal["exit"],
+            terminal["stdout"],
+            "joined",
+            bob,
+            bob_key,
+            PERSON_DOMAIN,
+            certificate,
+        )
+        bob_row = person_row(first, certificate, bob, bob_key)
+        self.roster(first, [bob_row])
+        # A1: D2 founded from its own founder home, as D1 was; its roster is its founder alone.
+        second = self.prepare(
+            "second-org", name="a1-prepare", domain=SECOND_DOMAIN, cwd="/w/cwd-second"
+        )
+        self.publish(second)
+        created = self.aw_call(
+            "a1-create",
+            finish_argv(second, "second", SECOND_DOMAIN),
+            Expect(0, "created", "organisation_ready"),
+            second["registry_url"],
+            domain=SECOND_DOMAIN,
+            cwd="/w/cwd-second",
+        )
+        check_originals(second, created, ORIGINAL)
+        self.roster(created, domain=SECOND_DOMAIN)
+        # A2: D2's founder home invites the same Bob; the registry still names his J3 key.
+        team = f"admin:{SECOND_DOMAIN}"
+        invited = self.native_raw(
+            "a2-invite-bob",
+            [
+                CLI,
+                "team",
+                "invite",
+                bob,
+                "--human-domain",
+                PERSON_DOMAIN,
+                "--name",
+                "bob",
+                "--team",
+                team,
+                "--founder-home",
+                "/w/homes/second-org",
+                "--json",
+            ],
+        )
+        invite = self.answer_of("a2-invite-bob", invited)
+        second_certificate = check_invited(
+            invite, invited.returncode, bob, bob_key, PERSON_DOMAIN, team
+        )
+        if second_certificate == certificate:
+            raise Unexpected(f"D2's invitation reuses J3's certificate {certificate}")
+        # A3: Bob joins at his terminal with exactly one unlock; A4: the same join again is already_joined, the
+        # same certificate (its unlock count is not specified, so not judged).
+        for name, status in (
+            ("a3-bob-join", "joined"),
+            ("a4-bob-join-again", "already_joined"),
+        ):
+            answer, terminal = self.person_join(name, bob, invite["invitation"])
+            if status == "joined":
+                check_unlocks(terminal["stdout"], bob, 1)
+            check_person_joined(
+                self.answer_of(
+                    name, subprocess.CompletedProcess([], terminal["exit"], answer)
+                ),
+                terminal["exit"],
+                terminal["stdout"],
+                status,
+                bob,
+                bob_key,
+                PERSON_DOMAIN,
+                second_certificate,
+                team,
+            )
+        # A5: D2 lists its founder and Bob; D1's roster is exactly J3's.
+        self.roster(
+            created,
+            [person_row(created, second_certificate, bob, bob_key, SECOND_DOMAIN)],
+            domain=SECOND_DOMAIN,
+        )
+        self.roster(first, [bob_row])
+
     def person_command(
         self, name: str, person: str, argv: list[str]
     ) -> tuple[dict, dict]:
@@ -2397,7 +2523,7 @@ class Journey:
             raise Unexpected(str(refused)) from refused
 
     def run(self) -> None:
-        if self.case in ("j", "m", "k"):
+        if self.case in ("j", "m", "k", "a"):
             self.e5 = self.adapter()
             self.person = f"{self.state['project']}-person"
             self.exchange = self.fs / "exchange"

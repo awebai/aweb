@@ -48,6 +48,7 @@ REQUIRED_CASES = [
     "j",
     "m",
     "k",
+    "a",
 ]
 PINS = {
     "archive": "INSTALLED_PAIR_ARCHIVE_SHA256",
