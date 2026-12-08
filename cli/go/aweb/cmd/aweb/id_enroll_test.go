@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -42,9 +43,10 @@ statement = asyncio.run(build_mailbox_statement(
 sys.stdout.buffer.write(statement)
 `
 
-// sdkVerifier stands where the verifier's emailed-code exchange is: it
-// signs the statement for the request it is given, or for Request when set,
-// with Key, and counts the statements it gave.
+// sdkVerifier is a verifier that signs whatever it is asked to with Key,
+// without mailing anything: the issuer must refuse its statement when it is
+// for another request (Request) or signed by a key it does not trust. It
+// counts the statements it gave.
 type sdkVerifier struct {
 	t       *testing.T
 	Key     ed25519.PrivateKey
@@ -87,16 +89,45 @@ type issuanceWorld struct {
 	AliceHome string
 	BobHome   string
 	Bob       *bobAtTerminal
-	Verifier  *sdkVerifier
+	// Mailbox is the verifier the holder trusts, mailing Bob's codes to his
+	// inbox; Forged replaces it in a world that trusts an sdkVerifier.
+	Mailbox *selfHostedVerifier
+	Forged  *sdkVerifier
 }
 
 type bobAtTerminal struct {
 	Keychain *memoryKeychain
 	Prompts  int
 	Shown    *strings.Builder
+	// Typed are codes Bob types before the one in his inbox; BeforeCode
+	// runs each time he is asked for a code.
+	Typed      []string
+	BeforeCode func()
+	Asked      int
 }
 
 func newIssuanceWorld(t *testing.T, ctx context.Context) *issuanceWorld {
+	t.Helper()
+	w := newPeopleWorld(t, ctx)
+	w.Mailbox = newMailboxVerifier(t)
+	w.Mailbox.serve(t)
+	w.Holder.trustVerifier(w.Mailbox.BaseURL, w.Mailbox.DIDKey)
+	w.Holder.serve(t)
+	return w
+}
+
+// newForgedIssuanceWorld is newIssuanceWorld whose holder trusts an
+// sdkVerifier at testVerifierOrigin instead.
+func newForgedIssuanceWorld(t *testing.T, ctx context.Context) *issuanceWorld {
+	t.Helper()
+	w := newPeopleWorld(t, ctx)
+	w.Forged = &sdkVerifier{t: t, Key: newKey(t)}
+	w.Holder.trustVerifier(testVerifierOrigin, didOf(w.Forged.Key))
+	w.Holder.serve(t)
+	return w
+}
+
+func newPeopleWorld(t *testing.T, ctx context.Context) *issuanceWorld {
 	t.Helper()
 	hw := newHolderWorld(t, ctx)
 	w := &issuanceWorld{holderWorld: hw, AliceHome: os.Getenv("HOME"), BobHome: canonicalDir(t),
@@ -105,10 +136,15 @@ func newIssuanceWorld(t *testing.T, ctx context.Context) *issuanceWorld {
 	if _, err := w.Alice.register(ctx, hw.Holder.issuePerson(t, w.Alice.Prepared.ID, w.Alice.Prepared.DIDKey)); err != nil {
 		t.Fatalf("Alice registers: %v", err)
 	}
-	w.Verifier = &sdkVerifier{t: t, Key: newKey(t)}
-	hw.Holder.trustVerifier(testVerifierOrigin, didOf(w.Verifier.Key))
-	hw.Holder.serve(t)
 	return w
+}
+
+// mailed is how many codes reached Bob's inbox.
+func (w *issuanceWorld) mailed() int {
+	if w.Mailbox == nil {
+		return 0
+	}
+	return len(w.Mailbox.Inbox.to("bob@example.com"))
 }
 
 // at runs the rest of the test on one person's machine.
@@ -139,6 +175,10 @@ func (w *issuanceWorld) enrollAt(t *testing.T, ctx context.Context, invitation, 
 	t.Helper()
 	w.at(t, w.BobHome)
 	bob := w.Bob
+	var verifier mailboxVerifier
+	if w.Forged != nil {
+		verifier = w.Forged
+	}
 	return executeIDEnroll(ctx, idEnrollInput{
 		ReadInvitation: func(string) (string, error) { return invitation, nil },
 		Human:          human,
@@ -147,7 +187,19 @@ func (w *issuanceWorld) enrollAt(t *testing.T, ctx context.Context, invitation, 
 			Terminal: func() error { return nil }, Show: bob.Shown},
 		Registry: registry,
 		Resolver: resolver,
-		Verifier: w.Verifier,
+		ReadCode: func(string) (string, error) {
+			bob.Asked++
+			if bob.BeforeCode != nil {
+				bob.BeforeCode()
+			}
+			if len(bob.Typed) > 0 {
+				typed := bob.Typed[0]
+				bob.Typed = bob.Typed[1:]
+				return typed, nil
+			}
+			return w.Mailbox.Inbox.code(t, "bob@example.com"), nil
+		},
+		Verifier: verifier,
 	})
 }
 
@@ -160,7 +212,7 @@ func TestEnrollByVerifiedEmailRegistersBobWithHisKey(t *testing.T) {
 	defer cancel()
 	w := newIssuanceWorld(t, ctx)
 	invited := w.invite(t, ctx, "verified-email")
-	if invited.Recipient != "bob@example.com" || invited.Verifier != testVerifierOrigin || invited.Policy != idPolicyVerifiedEmail {
+	if invited.Recipient != "bob@example.com" || invited.Verifier != w.Mailbox.BaseURL || invited.Policy != idPolicyVerifiedEmail {
 		t.Fatalf("the invitation is %+v", invited.idInvitation)
 	}
 	alicePrompts := w.Alice.Prompts
@@ -178,8 +230,8 @@ func TestEnrollByVerifiedEmailRegistersBobWithHisKey(t *testing.T) {
 	if w.Alice.Prompts != alicePrompts {
 		t.Fatalf("Alice was asked to sign again after the invitation")
 	}
-	if w.Verifier.Given != 1 {
-		t.Fatalf("the verifier gave %d statements", w.Verifier.Given)
+	if w.mailed() != 1 || w.Bob.Asked != 1 {
+		t.Fatalf("the verifier mailed %d codes and Bob was asked %d times", w.mailed(), w.Bob.Asked)
 	}
 	record, err := awconfig.LoadHumanRecord(w.Domain, out.ID)
 	if err != nil {
@@ -193,7 +245,7 @@ func TestEnrollByVerifiedEmailRegistersBobWithHisKey(t *testing.T) {
 	if err != nil || again.Status != "registered" || again.RequestID != out.RequestID {
 		t.Fatalf("enroll again: %+v, %v", again, err)
 	}
-	if w.Verifier.Given != 1 {
+	if w.mailed() != 1 || w.Bob.Asked != 1 {
 		t.Fatalf("enrolling again asked the verifier again")
 	}
 }
@@ -227,8 +279,8 @@ func TestEnrollResumesTheSameRequestWhenTheSignerReturns(t *testing.T) {
 	if out.Status != "registered" || out.RequestID != pending.RequestID || out.DIDKey != pending.DIDKey {
 		t.Fatalf("the resumed enroll answered %+v, after %+v", out, pending)
 	}
-	if w.Verifier.Given != 1 {
-		t.Fatalf("the verifier gave %d statements; the kept one is reused", w.Verifier.Given)
+	if w.mailed() != 1 || w.Bob.Asked != 1 {
+		t.Fatalf("the verifier mailed %d codes; the kept statement is reused", w.mailed())
 	}
 	if got := registeredKeyAt(t, ctx, w.holderWorld, out.ID); got != out.DIDKey {
 		t.Fatalf("the registry names key %q for Bob, want %q", got, out.DIDKey)
@@ -241,16 +293,16 @@ func TestEnrollResumesTheSameRequestWhenTheSignerReturns(t *testing.T) {
 func TestEnrollRefusesEvidenceFromAnotherRequestOrAnUntrustedVerifier(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	w := newIssuanceWorld(t, ctx)
+	w := newForgedIssuanceWorld(t, ctx)
 	first := w.invite(t, ctx, "verified-email")
 	second := w.invite(t, ctx, "verified-email")
 
-	w.Verifier.Down = true
+	w.Forged.Down = true
 	held, err := w.enroll(t, ctx, first.Invitation, "")
 	if refusalCode(err) != "mailbox_verifier_unavailable" {
 		t.Fatalf("enroll with the verifier away: %+v, %v", held, err)
 	}
-	w.Verifier.Down = false
+	w.Forged.Down = false
 	records, err := awconfig.HumanRecords(w.Domain)
 	if err != nil || len(records) != 1 {
 		t.Fatalf("Bob's prepared people: %v, %v", records, err)
@@ -266,12 +318,12 @@ func TestEnrollRefusesEvidenceFromAnotherRequestOrAnUntrustedVerifier(t *testing
 		t.Fatalf("the first invitation's request: %v, %v", retained, err)
 	}
 
-	w.Verifier.Request = []byte(retained.Request)
+	w.Forged.Request = []byte(retained.Request)
 	_, err = w.enroll(t, ctx, second.Invitation, bob)
 	if refusalCode(err) != "mailbox_request_binding_mismatch" {
 		t.Fatalf("a statement for another request: %v", err)
 	}
-	w.Verifier.Request = nil
+	w.Forged.Request = nil
 	outgoing, err := requests.ForInvitation(second.InvitationID)
 	if err != nil || outgoing == nil {
 		t.Fatalf("the second invitation's request: %v, %v", outgoing, err)
@@ -280,8 +332,8 @@ func TestEnrollRefusesEvidenceFromAnotherRequestOrAnUntrustedVerifier(t *testing
 		t.Fatalf("the refused statement was kept: %v", err)
 	}
 
-	trusted := w.Verifier.Key
-	w.Verifier.Key = newKey(t)
+	trusted := w.Forged.Key
+	w.Forged.Key = newKey(t)
 	_, err = w.enroll(t, ctx, second.Invitation, bob)
 	if refusalCode(err) != "mailbox_invalid_signature" {
 		t.Fatalf("a statement signed by an untrusted key: %v", err)
@@ -290,7 +342,7 @@ func TestEnrollRefusesEvidenceFromAnotherRequestOrAnUntrustedVerifier(t *testing
 		t.Fatalf("Bob is registered with %q on refused evidence", got)
 	}
 
-	w.Verifier.Key = trusted
+	w.Forged.Key = trusted
 	out, err := w.enroll(t, ctx, second.Invitation, bob)
 	if err != nil || out.Status != "registered" || out.RequestID != outgoing.RequestID {
 		t.Fatalf("enroll with the trusted verifier's statement for this request: %+v, %v", out, err)
@@ -313,7 +365,7 @@ func TestEnrollByComparisonWaitsForTheInvitersApproval(t *testing.T) {
 	if pending.Status != "pending" || pending.WaitingFor != "inviter_comparison" {
 		t.Fatalf("enroll answered %+v", pending)
 	}
-	if w.Verifier.Given != 0 {
+	if w.mailed() != 0 {
 		t.Fatalf("the comparison path asked the verifier")
 	}
 
@@ -419,5 +471,144 @@ func TestEnrollAgainReportsRegisteredOnlyWhileBobsIDIsCurrent(t *testing.T) {
 	revokeOwnID(t, ctx, w.holderWorld, out.ID, w.Bob.Keychain)
 	if again, err := w.enroll(t, ctx, invited.Invitation, out.ID); err == nil {
 		t.Fatalf("answered %+v for a revoked ID", again)
+	}
+}
+
+// Bob's terminal accepts only a code of exactly the advertised length, so a
+// mistyped one costs no try; a wrong code of that length is refused by the
+// verifier, and Bob is asked again for the same challenge.
+func TestEnrollAsksAgainForAMistypedOrWrongCode(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newIssuanceWorld(t, ctx)
+	invited := w.invite(t, ctx, "verified-email")
+	w.Bob.Typed = []string{"12345", "１２３４５６７８９０１２", "0000000000000"}
+	w.Bob.BeforeCode = func() {
+		if w.Bob.Asked == 4 && len(w.Bob.Typed) == 0 {
+			// The fourth answer is wrong but well formed: one more than
+			// the real code, with its leading zeros kept.
+			code := []byte(w.Mailbox.Inbox.code(t, "bob@example.com"))
+			code[len(code)-1] = '0' + (code[len(code)-1]-'0'+1)%10
+			w.Bob.Typed = []string{string(code)}
+		}
+	}
+
+	out, err := w.enroll(t, ctx, invited.Invitation, "")
+	if err != nil || out.Status != "registered" {
+		t.Fatalf("Bob enrolls: %+v, %v", out, err)
+	}
+	if w.Bob.Asked != 5 || w.mailed() != 1 {
+		t.Fatalf("Bob was asked %d times and mailed %d codes", w.Bob.Asked, w.mailed())
+	}
+	// Only the well-formed wrong code reached the verifier and cost a try.
+	if got := strings.Count(w.Bob.Shown.String(), "That code is not the one the verifier mailed you."); got != 1 {
+		t.Fatalf("the verifier refused %d codes, want the one wrong code: %q", got, w.Bob.Shown.String())
+	}
+}
+
+// A verifier that cannot answer the completion leaves Bob's request and the
+// challenge kept, without the code; once it is back, Bob types the code he
+// was mailed for that same challenge and enrolls.
+func TestEnrollKeepsTheChallengeWhenTheVerifierCannotComplete(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newIssuanceWorld(t, ctx)
+	invited := w.invite(t, ctx, "verified-email")
+	w.Bob.BeforeCode = func() { w.Mailbox.stop(t) }
+
+	_, err := w.enroll(t, ctx, invited.Invitation, "")
+	if refusalCode(err) != "mailbox_verifier_unavailable" {
+		t.Fatalf("enroll with the verifier gone after it mailed the code: %v", err)
+	}
+	kept := keptChallengeFile(t, w, invited.InvitationID)
+	raw, err := os.ReadFile(kept)
+	if err != nil {
+		t.Fatalf("the challenge was not kept: %v", err)
+	}
+	if strings.Contains(string(raw), w.Mailbox.Inbox.code(t, "bob@example.com")) {
+		t.Fatalf("the kept challenge holds the code: %s", raw)
+	}
+
+	w.Bob.BeforeCode = nil
+	w.Mailbox.serve(t)
+	out, err := w.enroll(t, ctx, invited.Invitation, "")
+	if err != nil || out.Status != "registered" {
+		t.Fatalf("Bob enrolls once the verifier is back: %+v, %v", out, err)
+	}
+	if w.mailed() != 1 || w.Bob.Asked != 2 {
+		t.Fatalf("the verifier mailed %d codes and Bob was asked %d times", w.mailed(), w.Bob.Asked)
+	}
+	if _, err := os.Stat(kept); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the completed challenge is still kept: %v", err)
+	}
+}
+
+// A verifier that no longer keeps Bob's challenge answers challenge_unknown;
+// Bob's client starts a new challenge for the same request, and the new code
+// completes it.
+func TestEnrollStartsANewChallengeWhenTheVerifierForgotTheOld(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newIssuanceWorld(t, ctx)
+	invited := w.invite(t, ctx, "verified-email")
+	w.Bob.BeforeCode = func() { w.Mailbox.stop(t) }
+	if _, err := w.enroll(t, ctx, invited.Invitation, ""); refusalCode(err) != "mailbox_verifier_unavailable" {
+		t.Fatalf("enroll with the verifier gone: %v", err)
+	}
+	old := w.Mailbox.Inbox.code(t, "bob@example.com")
+
+	w.Mailbox.forget(t)
+	w.Mailbox.serve(t)
+	w.Bob.BeforeCode = nil
+	w.Bob.Typed = []string{old}
+	out, err := w.enroll(t, ctx, invited.Invitation, "")
+	if err != nil || out.Status != "registered" {
+		t.Fatalf("Bob enrolls after the verifier forgot the challenge: %+v, %v", out, err)
+	}
+	if w.mailed() != 2 || w.Bob.Asked != 3 {
+		t.Fatalf("the verifier mailed %d codes and Bob was asked %d times", w.mailed(), w.Bob.Asked)
+	}
+}
+
+func keptChallengeFile(t *testing.T, w *issuanceWorld, invitationID string) string {
+	t.Helper()
+	records, err := awconfig.HumanRecords(w.Domain)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("Bob's prepared people: %v, %v", records, err)
+	}
+	dir, err := awconfig.HumanRecordDir(w.Domain, records[0].StableID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := awconfig.IDRequestFileStore{Dir: awconfig.IdentityRequestsDir(dir)}
+	outgoing, err := requests.ForInvitation(invitationID)
+	if err != nil || outgoing == nil {
+		t.Fatalf("the invitation's request: %v, %v", outgoing, err)
+	}
+	return filepath.Join(requests.Dir, outgoing.RequestID+".mailbox-challenge")
+}
+
+// A verifier that cannot answer a completion is asked again with the same
+// code, a bounded number of times, before the run gives up: one restart of
+// the verifier costs Bob nothing.
+func TestEnrollRetriesTheSameCodeWhileTheVerifierRestarts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	delays := mailboxRetryDelays
+	mailboxRetryDelays = []time.Duration{time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second}
+	t.Cleanup(func() { mailboxRetryDelays = delays })
+	w := newIssuanceWorld(t, ctx)
+	invited := w.invite(t, ctx, "verified-email")
+	w.Bob.BeforeCode = func() {
+		w.Mailbox.stop(t)
+		w.Mailbox.launch(t)
+	}
+
+	out, err := w.enroll(t, ctx, invited.Invitation, "")
+	if err != nil || out.Status != "registered" {
+		t.Fatalf("Bob enrolls across the verifier's restart: %+v, %v", out, err)
+	}
+	if w.mailed() != 1 || w.Bob.Asked != 1 {
+		t.Fatalf("the verifier mailed %d codes and Bob was asked %d times", w.mailed(), w.Bob.Asked)
 	}
 }
