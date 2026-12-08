@@ -260,6 +260,27 @@ def check_roster(
         )
 
 
+def check_version(stdout: str, exit_code: int, version: str, revision: str) -> None:
+    """The installed aweb's `version --json`: exactly its four fields (cmd/aweb versionAnswer), naming the
+    receipt's version and source revision, which the pair's build stamps."""
+    lines = stdout.splitlines()
+    try:
+        answer = json.loads(lines[0]) if len(lines) == 1 else None
+    except ValueError:
+        answer = None
+    if (
+        exit_code != 0
+        or not isinstance(answer, dict)
+        or set(answer) != {"version", "commit", "commit_repo", "built"}
+        or answer["version"] != version
+        or answer["commit"] != revision
+    ):
+        raise Unexpected(
+            f"the installed aweb's version --json exited {exit_code} with {stdout!r}; expected {version} at "
+            f"{revision}"
+        )
+
+
 def check_installed(stdout: str, exit_code: int, executable_sha256: str) -> None:
     """`command -v aweb` and its sha256sum: the aweb on PATH is the installed pair's, and its bytes the receipt's."""
     lines = stdout.splitlines()
@@ -845,6 +866,10 @@ class Journey:
             built["framework"]["bundle_sha256"],
             built["executable_sha256"],
         )
+        self.version, self.revision = (
+            built["version"],
+            built["framework"]["source_revision"],
+        )
         self.origin = CASES[case]["origin"]
         self.state = json.loads((work / "state.json").read_text(encoding="utf-8"))
         if self.state["origin"] != self.origin:
@@ -1044,6 +1069,11 @@ class Journey:
             ],
         )
         check_installed(result.stdout, result.returncode, self.executable_sha256)
+        # And the installed aweb says what it is, as a fresh user checks it before anything else.
+        result = self.call(
+            "installed-version", ["docker", "exec", self.cli, CLI, "version", "--json"]
+        )
+        check_version(result.stdout, result.returncode, self.version, self.revision)
 
     def aw_call(
         self,
@@ -1655,6 +1685,11 @@ class Journey:
                 f"the person's installed aweb read exited {read.returncode} with digest {digest}, not "
                 f"the receipt's {self.executable_sha256}: {read.stderr.decode('utf-8', 'replace')}"
             )
+        result = self.call(
+            "person-installed-version",
+            ["docker", "exec", self.person, path, "version", "--json"],
+        )
+        check_version(result.stdout, result.returncode, self.version, self.revision)
         setup = [
             (
                 "person-fresh",
