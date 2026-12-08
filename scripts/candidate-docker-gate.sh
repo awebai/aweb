@@ -144,7 +144,7 @@ read_budget() {
   local name value
   while IFS='=' read -r name value; do
     case "$name" in
-      GATE_CPUS|GATE_MEMORY_MIB|GATE_BUDGET_SOURCE|GATE_UNIT_CPUS|GATE_UNIT_MEMORY_MIB|GATE_LANE_SHARE_[A-Z_]*)
+      GATE_CPUS|GATE_MEMORY_MIB|GATE_BUDGET_SOURCE|GATE_UNIT_CPUS|GATE_UNIT_MEMORY_MIB|GATE_LANE_SHARE_[A-Z_]*|GATE_LANE_PRIOR_[A-Z_]*)
         [[ "$value" =~ ^[A-Za-z0-9=,._-]+$ ]] || refuse "unexpected gate budget value for $name"
         printf -v "$name" '%s' "$value" ;;
       *) refuse "unexpected gate budget output: $name" ;;
@@ -274,6 +274,10 @@ read_budget <<<"$plan_assignments"
   for lane in ${pending/static/}; do
     share="GATE_LANE_SHARE_$(printf '%s' "$lane" | tr 'a-z-' 'A-Z_')"
     printf 'lane_share\t%s\t%s\n' "$lane" "${!share}"
+    # A lane with no receipt yet is weighted by a declared prior (measured-work.json provisional_lanes):
+    # recorded beside its share, never as measured work.
+    prior="GATE_LANE_PRIOR_$(printf '%s' "$lane" | tr 'a-z-' 'A-Z_')"
+    [[ -z "${!prior:-}" ]] || printf 'lane_prior\t%s\t%s\tUNMEASURED\n' "$lane" "${!prior}"
   done
 } > "$LOG_DIR/budget.tsv"
 source "$ROOT/scripts/candidate-cleanup.sh"
