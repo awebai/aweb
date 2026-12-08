@@ -1,0 +1,2433 @@
+"""One founder case's journey in its own up founder world (founder_world.py), judged step by step.
+
+    founder_journey.py WORK CASE ARCHIVE INSTALLER RECEIPT READ
+
+ARCHIVE, INSTALLER and RECEIPT are the candidate's linux/amd64 release pair (aweb-<version>-linux-amd64.tar.gz, its
+aweb-release-pair installer and build-receipt.json) and READ its founder-read, all already checked by hash. The CLI
+container installs the archive with that installer (kept only when its framework digests to the receipt's bundle),
+and every native call is the installed aweb on PATH, whose bytes must be the receipt's executable, in one labelled
+container on the world's network (the world's resolver, the run CA, the host
+user, HOME=/w/user (its own 0700 home in the run mount), stdin closed, no terminal) as `docker exec` into it; each reader is its own container mounting only
+the one expected answer, the run CA and founder-read. Each call's argv, exit, stdout and stderr are kept under
+WORK/calls, numbered in order. The first unexpected result stops the journey: WORK/journey.json names its step and
+why, and nothing after it runs. A call is bounded (CALL_TIMEOUT): its argv is kept before it starts, and one that
+cannot launch or does not answer in time is kept as such, with whatever output it gave, and stops the journey; the
+verdict is written on every path, and the world's teardown stays with founder.sh. No call is repeated except where a case specifies the same command again, and that
+is its own numbered step.
+
+The answers are aweb 9f12d80b's (internal/orgcreate Result, printed once by internal/foundercli WriteAnswer for the
+installed aweb front, cli/go/aweb/cmd/aweb/org.go; a failed call's stdout holds that same answer, as cmd/aweb's
+reportCLIError writes no envelope once stdout is written). The cases (Install,
+thread b40444a1):
+  w1  prepare; a finish before DNS is pending; publish; create; the same create again; a neighbour's TXT gives
+      dns_authority_conflict; the original TXT restored; the same create again; then the original controller and
+      admin keys with another fresh subject, from a fresh home, refuse organisation_already_founded, and the
+      reader and roster still show exactly the original; an ordinary later admin (local member, another alias)
+      admitted with the original admin key from a fresh local standing home, after which the same create still completes with exactly two rows;
+      the original's certificate revoked, after which the create refuses admin_membership_not_current, the reader
+      refuses, and only the later member stays active
+  w2  a separate prepare supplies three protected keys; publish; a direct create into a fresh home, registry
+      discovered from DNS (AWID_REGISTRY_URL names the world's origin for the CLI's transport)
+  w3  prepare; publish; create --prove-human refuses proof_unavailable with nothing public; the finish command
+      without the flag refuses the same
+  w4  prepare --registry https://registry.founder.test; publish; create (that world serves only that origin)
+  l1-l6  prepare; publish; create with the designated write's answer lost after it committed (any nonzero exit,
+      kept); exactly that loss recorded; the same create once more completes with every original
+"""
+
+import base64
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import secrets
+import shlex
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DOMAIN = "awebai.org"
+NAME = "founders"
+# The candidate CLI's command name, as its finish_command spells it (orgcreate CommandName): the installed aweb.
+CLI = "aweb"
+# Where the CLI container installs the pinned release pair with its own installer; PATH finds aweb only there. It
+# sits in the run's own 0700 bind mount: the installer refuses a destination whose controlling directory another
+# user can write, as /tmp is (mode 1777).
+INSTALLED = "/w/aweb-pair"
+DEFAULT_ORIGIN = "https://api.awdid.org"
+SELF_HOSTED_ORIGIN = "https://registry.founder.test"
+# The fields a founding original keeps from its preparation to every completion of it.
+ORIGINAL = (
+    "founder_id",
+    "founder_key",
+    "admin_team_id",
+    "registry_url",
+    "dns",
+    "admin_certificate",
+    "organisation",
+)
+# The case table: each world's origin; for l1-l6 the one write whose answer is lost, and whether the founder chain
+# was already issued before it (orgcreate finish: the chain after the namespace registration, before the subject
+# mapping), so that the failed answer must carry it.
+# A direct create signs its admin certificate and organisation itself; the keys and IDs are the prepared ones.
+DIRECT = ("founder_id", "founder_key", "admin_team_id", "registry_url", "dns")
+# Every native, reader, Docker and world call is bounded; a call past it is kept as timed out, its effect unknown.
+CALL_TIMEOUT = 600
+# The joined case (j): the second founding's domain and the outside person's issuer namespace, both served by the
+# world's one registry beside awebai.org (founder_world FOUNDER_NAMESPACES, in this order).
+SECOND_DOMAIN = "second-org.test"
+PERSON_DOMAIN = "bob-issuer.test"
+JOINED_NAMESPACES = [DOMAIN, SECOND_DOMAIN, PERSON_DOMAIN]
+# The person role: the reviewed E5 person image (its own user and HOME, dbus and gnome-keyring for a Secret Service
+# keychain), with the candidate pair installed into that user's own home; its terminals are driven by the reviewed
+# E5 adapter's terminal() and json_answer(), imported at its reviewed bytes (gate/e5p/src, bed0114b), never copied.
+PERSON_IMAGE = "sha256:4f5c7cf2665d633207f75303f3e28ef56e897238fe8ae4eb571e39a71d087007"
+PERSON_INSTALLED = "/home/person/aweb-pair"
+PERSON_BUS = "unix:path=/tmp/joined-person-bus"
+PERSON_RUNTIME = "/tmp/joined-person-runtime"
+# A second person of the same namespace needs her own HOME: init refuses a second human of a namespace in a HOME
+# that already holds one (aweb id_human.go:103-122, refuseQuietSecondHuman). Hers is inside the person user's own
+# home, 0700; the session bus and the Secret Service are shared, their entries keyed by each person's did:aw.
+SECOND_PERSON_HOME = "/home/person/carol"
+ADAPTER = HERE.parent / "e5p" / "src" / "e5-person-pty.py"
+ADAPTER_SHA256 = "bed0114bbfa7afb7a6c9a84739d75c2b1eca0471abafcd760446c54d4f95d4db"
+# The issuer of the person's namespace: its own root identity home and user home in the CLI container.
+ISSUER_HOME = "HOME=/w/issuer"
+ISSUER_ROOT = "/w/rx"
+ROSTER = (
+    "domain",
+    "name",
+    "team_did_key",
+    "certificate_id",
+    "member_did_key",
+    "member_did_aw",
+    "alias",
+    "identity_scope",
+)
+
+
+class Unexpected(Exception):
+    pass
+
+
+@dataclass
+class Expect:
+    exit: object  # 0 or "nonzero"
+    status: str
+    code: str
+    proof: bool = False
+
+
+def check_answer(
+    answer: dict, exit_code: int, expect: Expect, registry: str, domain: str = DOMAIN
+) -> None:
+    exit_ok = exit_code == 0 if expect.exit == 0 else exit_code != 0
+    seen = {
+        k: answer.get(k)
+        for k in (
+            "status",
+            "code",
+            "domain",
+            "registry_url",
+            "proof_requested",
+            "creation_grade",
+        )
+    }
+    dns = answer.get("dns") or {}
+    want_value = dns.get("value", "")
+    if not (
+        exit_ok
+        and seen
+        == {
+            "status": expect.status,
+            "code": expect.code,
+            "domain": domain,
+            "registry_url": registry,
+            "proof_requested": expect.proof,
+            "creation_grade": "unproved",
+        }
+        and dns.get("name") == f"_awid.{domain}"
+        and want_value.startswith("awid=v1; controller=did:key:")
+        and want_value.endswith(f"; registry={registry};")
+    ):
+        raise Unexpected(
+            f"exit {exit_code}, answer {seen}, dns {dns}; expected exit {expect.exit}, {expect}"
+        )
+
+
+def check_originals(original: dict, answer: dict, fields) -> None:
+    changed = [f for f in fields if answer.get(f) != original.get(f)]
+    if changed:
+        raise Unexpected(f"the answer's {changed} differ from the original's")
+
+
+def check_chain(failed: dict, completed: dict, required: bool) -> None:
+    """A failed call's answer carries the original chain it retained (aweb c1ab2dfc Create); once issued, it must."""
+    chain = failed.get("founder_chain")
+    if (chain is None and required) or (
+        chain is not None and chain != completed.get("founder_chain")
+    ):
+        raise Unexpected(
+            f"the failed call's founder_chain is {'absent' if chain is None else 'not the completion' + chr(39) + 's'}"
+        )
+
+
+def finish_argv(answer: dict, name: str, domain: str = DOMAIN) -> list[str]:
+    """The answer's finish command as argv, NAME supplied: exactly aw org create --root-domain DOMAIN NAME --home
+    HOME [--prove-human]."""
+    try:
+        argv = shlex.split(answer.get("finish_command", ""))
+    except ValueError as error:
+        raise Unexpected(f"the finish command does not parse: {error}") from error
+    shape = (
+        argv[:5] == [CLI, "org", "create", "--root-domain", domain]
+        and len(argv) in (8, 9)
+        and argv[5] in ("NAME", name)
+        and argv[6] == "--home"
+        and argv[7].startswith("/w/homes/")
+        and (len(argv) == 8 or argv[8] == "--prove-human")
+    )
+    if not shape:
+        raise Unexpected(
+            f"the finish command {answer.get('finish_command')!r} is not the expected shape"
+        )
+    argv[5] = name
+    return argv
+
+
+def check_reader(
+    verdict,
+    exit_code: int,
+    answer: dict,
+    mode: str,
+    stderr: str = "",
+    domain: str = DOMAIN,
+) -> None:
+    """The reader's verdict for ANSWER in MODE. "refused" is only founder-read's own refusal (exit 1, no verdict)
+    naming the original admin certificate as revoked, in the SDK's words (awid team_certificate_current.go:
+    "certificate ID of TEAM was revoked"); a Docker, exec, registry-unavailable or any other failure is not it."""
+    if mode == "refused":
+        certificate = answer.get("admin_certificate") or {}
+        revoked = f"certificate {certificate.get('certificate_id')} of {certificate.get('team_id')} was revoked"
+        if exit_code != 1 or verdict is not None or revoked not in stderr:
+            raise Unexpected(
+                f"the reader exited {exit_code} with {verdict} and {stderr.strip()[:200]!r}; expected "
+                f"exit 1, no verdict, and {revoked!r}"
+            )
+        return
+    want = {
+        "verified": True,
+        "mode": mode,
+        "domain": domain,
+        "registry_url": answer.get("registry_url"),
+        "founder_id": answer.get("founder_id"),
+        "founder_key": answer.get("founder_key"),
+        "admin_team_id": answer.get("admin_team_id"),
+    }
+    if exit_code != 0 or verdict != want:
+        raise Unexpected(
+            f"the reader exited {exit_code} with {verdict}; expected {want}"
+        )
+
+
+def check_roster(rows: list, answer: dict, others=(), original: bool = True) -> None:
+    """The admin team's unrevoked certificates: exactly the original founder's (unless revoked) and OTHERS."""
+    certificate = answer.get("admin_certificate") or {}
+    founder = {
+        "domain": DOMAIN,
+        "name": "admin",
+        "team_did_key": certificate.get("team_did_key"),
+        "certificate_id": certificate.get("certificate_id"),
+        "member_did_key": answer.get("founder_key"),
+        "member_did_aw": answer.get("founder_id"),
+        "alias": "founder",
+        "identity_scope": "global",
+    }
+    want = sorted(
+        [founder] * original + list(others), key=lambda row: row["certificate_id"]
+    )
+    if sorted(rows, key=lambda row: row.get("certificate_id", "")) != want:
+        raise Unexpected(
+            f"the admin team's unrevoked certificates are {rows}; expected exactly {want}"
+        )
+
+
+def check_installed(stdout: str, exit_code: int, executable_sha256: str) -> None:
+    """`command -v aweb` and its sha256sum: the aweb on PATH is the installed pair's, and its bytes the receipt's."""
+    lines = stdout.splitlines()
+    want = [f"{INSTALLED}/{CLI}", f"{executable_sha256}  {INSTALLED}/{CLI}"]
+    if exit_code != 0 or lines != want:
+        raise Unexpected(
+            f"the installed {CLI} check exited {exit_code} with {lines}; expected {want}"
+        )
+
+
+INVITATION_PREFIX = "aweb_team_invitation_v1_"
+
+
+def founder_invitation(created: dict) -> str:
+    """The coordinate-only invitation for the original founder's own admin membership, built from the public create
+    answer (Install aafb0879; aweb team_invite.go:43-47, 498-504, 549-560): it names, and does not mint, the
+    original certificate; join fetches, verifies and installs it."""
+    dto = {
+        "v": 1,
+        "team_id": f"admin:{created['domain']}",
+        "registry_url": created["registry_url"],
+        "certificate_id": created["admin_certificate"]["certificate_id"],
+        "member_did_aw": created["founder_id"],
+        "member_domain": created["domain"],
+    }
+    body = base64.urlsafe_b64encode(
+        json.dumps(dto, separators=(",", ":")).encode("utf-8")
+    ).rstrip(b"=")
+    return INVITATION_PREFIX + body.decode("ascii") + "\n"
+
+
+def check_founder_joined(
+    answer: dict, exit_code: int, stderr: str, created: dict
+) -> None:
+    """J1: the selected founder, with no terminal, is already joined to her original admin membership, and her
+    signature is described on stderr (aweb team_invite.go:76-85, 395-428; human_session.go:197-214)."""
+    want = {
+        "status": "already_joined",
+        "team_id": f"admin:{created['domain']}",
+        "alias": "founder",
+        "certificate_id": created["admin_certificate"]["certificate_id"],
+        "member_did_aw": created["founder_id"],
+        "member_did_key": created["founder_key"],
+        "member_domain": created["domain"],
+        "membership": "active",
+    }
+    described = stderr.startswith(f"Sign as {created['founder_id']} to signature 1: ")
+    if exit_code != 0 or answer != want or not described:
+        raise Unexpected(
+            f"the founder's join exited {exit_code} with {answer} (signature described: {described}); "
+            f"expected {want}"
+        )
+
+
+def check_retained_other(answer: dict, first: dict) -> None:
+    """J2: the second founding keeps the first founder selected, and says so (aweb personlocal person.go:125-154,
+    orgcreate.go:702-715): selection {status retained_other, the first founder's did:aw and domain, an actionable
+    message naming aweb auth select}, repeated in the answer's message, with no path."""
+    selection = answer.get("selection")
+    ok = (
+        isinstance(selection, dict)
+        and set(selection) == {"status", "did_aw", "domain", "message"}
+        and selection["status"] == "retained_other"
+        and selection["did_aw"] == first["founder_id"]
+        and selection["domain"] == first["domain"]
+        and "aweb auth select" in selection["message"]
+        and selection["message"] in answer.get("message", "")
+    )
+    if not ok:
+        raise Unexpected(
+            f"the second founding's selection is {selection} with message {answer.get('message')!r}; "
+            f"expected the first founder {first['founder_id']} retained"
+        )
+
+
+def check_human_prepared(answer: dict, exit_code: int, domain: str) -> tuple[str, str]:
+    """`id human init --domain X`: a new person prepared in X; their did:aw and did:key (aweb id_human.go:110)."""
+    if (
+        exit_code != 0
+        or answer.get("status") != "prepared"
+        or answer.get("domain") != domain
+        or not str(answer.get("id", "")).startswith("did:aw:")
+        or not str(answer.get("did_key", "")).startswith("did:key:")
+    ):
+        raise Unexpected(
+            f"the person's init exited {exit_code} with {answer}; expected prepared in {domain}"
+        )
+    return answer["id"], answer["did_key"]
+
+
+def check_parent_request(
+    answer: dict, exit_code: int, person: str, invitation_id: str
+) -> tuple[str, str]:
+    """`id parent request --root-parent`: a human request for PERSON under INVITATION_ID; its id and fingerprint."""
+    if (
+        exit_code != 0
+        or answer.get("id") != person
+        or answer.get("kind") != "human"
+        or answer.get("invitation_id") != invitation_id
+        or not answer.get("request_id")
+        or not answer.get("fingerprint")
+    ):
+        raise Unexpected(
+            f"the parent request exited {exit_code} with {answer}; expected {person}'s request under "
+            f"{invitation_id}"
+        )
+    return answer["request_id"], answer["fingerprint"]
+
+
+def check_received(answer: dict, exit_code: int, request: tuple[str, str]) -> None:
+    """The root's `receive`: the same request id and the same fingerprint the person was shown, compared before
+    the root's approval answers its fingerprint prompt."""
+    if (
+        exit_code != 0
+        or (answer.get("request_id"), answer.get("fingerprint")) != request
+    ):
+        raise Unexpected(
+            f"the root received {answer} (exit {exit_code}); the person's request is {request}"
+        )
+
+
+def check_imported(answer: dict, exit_code: int, request_id: str, person: str) -> None:
+    """`id parent import`: the person registered from the approved response (aweb id_exchange_registered.go:84)."""
+    if (
+        exit_code != 0
+        or answer.get("request_id") != request_id
+        or answer.get("id") != person
+        or answer.get("registration") != "registered"
+        or not answer.get("registered_at")
+    ):
+        raise Unexpected(
+            f"the import exited {exit_code} with {answer}; expected {person} registered"
+        )
+
+
+def check_person_joined(
+    answer: dict,
+    exit_code: int,
+    stderr: str,
+    status: str,
+    person: str,
+    key: str,
+    domain: str,
+    certificate_id: str,
+) -> None:
+    """An outside person's `team join` to admin:awebai.org with the invitation issued to them: STATUS (joined, then
+    already_joined), alias bob, their own keys and namespace, the invited certificate, active, and their signature
+    described on a line of the terminal they answered at (STDERR: that terminal's transcript, which also holds the
+    unlock prompt's preamble)."""
+    want = {
+        "status": status,
+        "team_id": f"admin:{DOMAIN}",
+        "alias": "bob",
+        "certificate_id": certificate_id,
+        "member_did_aw": person,
+        "member_did_key": key,
+        "member_domain": domain,
+        "membership": "active",
+    }
+    described = any(
+        line.startswith(f"Sign as {person} to signature 1: ")
+        for line in stderr.splitlines()
+    )
+    if exit_code != 0 or answer != want or not described:
+        raise Unexpected(
+            f"the person's join exited {exit_code} with {answer} (signature described: {described}); "
+            f"expected {want}"
+        )
+
+
+def check_invited(
+    answer: dict, exit_code: int, person: str, key: str, domain: str
+) -> str:
+    """The founder home's `team invite` of an outside person into admin:awebai.org (aweb team_invite.go
+    teamInviteOutput): invited, alias bob, the person's own did:aw, did:key and namespace, a certificate id and an
+    invitation; that certificate id."""
+    ok = (
+        exit_code == 0
+        and answer.get("status") == "invited"
+        and answer.get("team_id") == f"admin:{DOMAIN}"
+        and answer.get("alias") == "bob"
+        and answer.get("member_did_aw") == person
+        and answer.get("member_did_key") == key
+        and answer.get("member_domain") == domain
+        and bool(answer.get("certificate_id"))
+        and str(answer.get("invitation", "")).startswith(INVITATION_PREFIX)
+    )
+    if not ok:
+        raise Unexpected(
+            f"the invite exited {exit_code} with {answer}; expected {person} of {domain} invited as bob"
+        )
+    return answer["certificate_id"]
+
+
+def check_coded_refusal(stdout: str, exit_code: int, stderr: str, code: str) -> None:
+    """A coded refusal under --json, as the installed aweb gives it: exit 2, stdout exactly one line holding only
+    {"error": {"code": CODE, "message": …}}, and nothing on stderr (so nothing was signed)."""
+    lines = stdout.splitlines()
+    try:
+        answer = json.loads(lines[0]) if len(lines) == 1 else None
+    except ValueError:
+        answer = None
+    error = (
+        answer.get("error")
+        if isinstance(answer, dict) and set(answer) == {"error"}
+        else None
+    )
+    if (
+        exit_code != 2
+        or stderr
+        or not isinstance(error, dict)
+        or error.get("code") != code
+    ):
+        raise Unexpected(
+            f"expected the refusal {code} (exit 2, one error object, empty stderr); got exit "
+            f"{exit_code}, stdout {stdout!r}, stderr {stderr!r}"
+        )
+
+
+CUSTODY_NOT_PRIVATE = (
+    "custody_not_private: Founder custody must be accessible only to its owner; fix the selected "
+    "file or directory permissions."
+)
+
+
+def check_selected_custody_refused(
+    stdout: str, exit_code: int, stderr: str, founder: str
+) -> None:
+    """J1's neighbour: with the selected founder's custody made non-private, the same join refuses through the
+    selected custody with custody_not_private, and never reaches the keychain or a terminal (aweb 43f9beac
+    person_custody.go:77-79, localcustody/path.go:29-30). An uncoded command error, as the installed aweb reports
+    it (errors.go reportCLIError, main.go): exit 2, stdout one {"error": {"code": "error", "message": M}}, and M on
+    stderr; nothing signed."""
+    lines = stdout.splitlines()
+    try:
+        answer = json.loads(lines[0]) if len(lines) == 1 else None
+    except ValueError:
+        answer = None
+    error = (
+        answer.get("error")
+        if isinstance(answer, dict) and set(answer) == {"error"}
+        else None
+    )
+    message = error.get("message", "") if isinstance(error, dict) else ""
+    ok = (
+        exit_code == 2
+        and isinstance(error, dict)
+        and error.get("code") == "error"
+        and message.startswith(
+            f"--human signs as {founder} through the selected custody: "
+        )
+        and message.endswith(CUSTODY_NOT_PRIVATE)
+        and "no terminal" not in message
+        and stderr.strip() == message
+    )
+    if not ok:
+        raise Unexpected(
+            f"expected the selected custody's custody_not_private refusal for {founder} (exit 2); got "
+            f"exit {exit_code}, stdout {stdout!r}, stderr {stderr!r}"
+        )
+
+
+def person_row(created: dict, certificate_id: str, person: str, key: str) -> dict:
+    """The admin team's unrevoked certificate row for the joined outside person: a person's certificate is
+    global."""
+    return {
+        "domain": DOMAIN,
+        "name": "admin",
+        "team_did_key": created["admin_certificate"]["team_did_key"],
+        "certificate_id": certificate_id,
+        "member_did_key": key,
+        "member_did_aw": person,
+        "alias": "bob",
+        "identity_scope": "global",
+    }
+
+
+def check_local_create(answer: dict, exit_code: int, home: str) -> str:
+    """`id create --local`: created, its did:key, and the home it was asked for (aweb id_create_unaddressed)."""
+    if (
+        exit_code != 0
+        or answer.get("status") != "created"
+        or not str(answer.get("did_key", "")).startswith("did:key:")
+        or answer.get("identity_home") != home
+    ):
+        raise Unexpected(
+            f"the local create exited {exit_code} with {answer}; expected created at {home}"
+        )
+    return answer["did_key"]
+
+
+def check_added(answer: dict, exit_code: int, member: str) -> str:
+    """`id team add-member --did`: the member admitted to the admin team with its certificate's id."""
+    if (
+        exit_code != 0
+        or answer.get("status") != "added"
+        or answer.get("member") != member
+        or answer.get("team_id") != f"admin:{DOMAIN}"
+        or not answer.get("certificate_id")
+    ):
+        raise Unexpected(
+            f"the admission exited {exit_code} with {answer}; expected {member} added to admin:{DOMAIN}"
+        )
+    return answer["certificate_id"]
+
+
+def check_revoked(answer: dict, exit_code: int, certificate_id: str) -> None:
+    """`id team remove-member --cert-id`: exactly that certificate revoked in the admin team."""
+    if (
+        exit_code != 0
+        or answer.get("status") != "revoked"
+        or answer.get("team_id") != f"admin:{DOMAIN}"
+        or answer.get("certificate_id") != certificate_id
+    ):
+        raise Unexpected(
+            f"the revocation exited {exit_code} with {answer}; expected {certificate_id} revoked"
+        )
+
+
+def check_loss(lines: list, target: tuple[str, str]) -> None:
+    seen = [
+        (line.get("method"), line.get("path"), line.get("status")) for line in lines
+    ]
+    if len(seen) != 1 or seen[0][:2] != target or not 200 <= int(seen[0][2] or 0) < 300:
+        raise Unexpected(
+            f"the loss record is {seen}; expected one 2xx answer to {target} lost"
+        )
+
+
+# Case k's judges, from AW Tests' shapes at 21c5c074 (f0f4a64f): the service binding (K1, K2), each person's
+# connect (K3 Bob at his terminal, K4 the founder with none), Bob's message (K5) and the founder's inbox (K6).
+SENT_KEYS = {
+    "conversation_id",
+    "delivered_at",
+    "message_id",
+    "recipient_did",
+    "recipient_stable_id",
+    "status",
+}
+
+
+def signatures(text: str, person: str) -> int:
+    """The "Sign as" lines of one command (human_session.go:120-170): numbered from 1 with no gap, each naming
+    PERSON; their count, at least one."""
+    numbers = []
+    for match in re.finditer(r"^Sign as (\S+) to signature (\d+): ", text, re.M):
+        if match.group(1) != person:
+            raise Unexpected(f"a signature names {match.group(1)}, not {person}")
+        numbers.append(int(match.group(2)))
+    if not numbers or numbers != list(range(1, len(numbers) + 1)):
+        raise Unexpected(f"{person}'s signatures are numbered {numbers}, not 1..n")
+    return len(numbers)
+
+
+def check_unlocks(text: str, person: str, want: int) -> None:
+    """Exactly WANT unlock prompts for PERSON: one per keychain command, none for the founder's custody."""
+    seen = len(re.findall(rf"^Unlock human {re.escape(person)} for ", text, re.M))
+    if seen != want:
+        raise Unexpected(f"{person} was asked to unlock {seen} times; expected {want}")
+
+
+def check_k1(answer: dict, exit_code: int, service: str) -> str:
+    """K1 `id team register --service S`: created on a fresh world (service_registration.py:215-217) for the admin
+    team at exactly S, not a dry run (id_team_server.go:39-47, 355-361); the admin team's controller, which K2's
+    record must name."""
+    ok = (
+        exit_code == 0
+        and answer.get("status") == "created"
+        and str(answer.get("controller_did") or "")
+        and answer.get("awid_team_id") == f"admin:{DOMAIN}"
+        and answer.get("service_url") == service
+        and answer.get("dry_run") is False
+    )
+    if not ok:
+        raise Unexpected(
+            f"the registration exited {exit_code} with {answer}; expected created for admin:{DOMAIN} "
+            f"at {service} with its controller"
+        )
+    return answer["controller_did"]
+
+
+def check_k2(answer: dict, exit_code: int, service: str, controller: str) -> None:
+    """K2 `id team set-server`: published and read back through the founder authority's signed team read
+    (id_team_server.go:409-448): the admin team, exactly S, under K1's key, with its audience, time and registry."""
+    ok = (
+        exit_code == 0
+        and answer.get("status") == "published"
+        and answer.get("team_id") == f"admin:{DOMAIN}"
+        and answer.get("server_url") == service
+        and answer.get("team_did_key") == controller
+        and all(answer.get(k) for k in ("audience", "issued_at", "registry_url"))
+    )
+    if not ok:
+        raise Unexpected(
+            f"set-server exited {exit_code} with {answer}; expected {service} published for "
+            f"admin:{DOMAIN} under {controller}"
+        )
+
+
+def check_connected(
+    answer: dict,
+    exit_code: int,
+    text: str,
+    service: str,
+    alias: str,
+    person: str,
+    unlocks: int,
+    least: int,
+) -> None:
+    """K3/K4 `workspace connect --human`: connected to S for the admin team as PERSON with ALIAS and a workspace
+    (workspace_connect.go:45-53); exit 0 is the evidence that the service answered agent_type human. For the
+    founder (K4) the proof of no keychain is exit 0 with no terminal: the call runs with no TTY, where any keychain
+    fallback refuses at p.Terminal() (person_custody.go:71-74); the zero unlock prompts in its stderr are only a
+    second sign."""
+    ok = (
+        exit_code == 0
+        and answer.get("status") == "connected"
+        and answer.get("team_id") == f"admin:{DOMAIN}"
+        and answer.get("aweb_url") == service
+        and answer.get("workspace_id")
+        and answer.get("alias") == alias
+        and answer.get("stable_id") == person
+    )
+    if not ok:
+        raise Unexpected(
+            f"{alias}'s connect exited {exit_code} with {answer}; expected connected to {service}"
+        )
+    check_unlocks(text, person, unlocks)
+    if signatures(text, person) < least:
+        raise Unexpected(f"{alias}'s connect described fewer than {least} signatures")
+
+
+def check_sent(
+    answer: dict,
+    exit_code: int,
+    text: str,
+    sender: str,
+    recipient: str,
+    recipient_key: str,
+) -> str:
+    """K5 `mail send --human`: delivered to RECIPIENT and its did:key with exactly the specified keys
+    (mail_send.py:1334), after one unlock and at least two signatures (the roster read and the message); the
+    message id."""
+    if (
+        exit_code != 0
+        or set(answer) != SENT_KEYS
+        or answer.get("status") != "delivered"
+        or answer.get("recipient_stable_id") != recipient
+        or answer.get("recipient_did") != recipient_key
+        or not answer.get("message_id")
+    ):
+        raise Unexpected(
+            f"the send exited {exit_code} with {answer}; expected delivered to {recipient}"
+        )
+    check_unlocks(text, sender, 1)
+    if signatures(text, sender) < 2:
+        raise Unexpected("the send described fewer than two signatures")
+    return answer["message_id"]
+
+
+def check_inbox(
+    answer: dict,
+    exit_code: int,
+    text: str,
+    message_id: str,
+    sender: str,
+    sender_key: str,
+    reader: str,
+) -> None:
+    """K6 `mail inbox --human`: Bob's message under `messages`, from bob with his ids, Hello / From Bob, verified
+    (awid/mail.go:674-718; signing.go:39). The founder's custody is proved by exit 0 with no terminal (see
+    check_connected); the zero unlock prompts in stderr are a second sign."""
+    found = [
+        m
+        for m in answer.get("messages") or []
+        if isinstance(m, dict) and m.get("message_id") == message_id
+    ]
+    want = {
+        "from_alias": "bob",
+        "from_stable_id": sender,
+        "from_did": sender_key,
+        "body": "From Bob",
+        "subject": "Hello",
+        "verification_status": "verified",
+    }
+    if (
+        exit_code != 0
+        or len(found) != 1
+        or any(found[0].get(k) != v for k, v in want.items())
+    ):
+        raise Unexpected(
+            f"the inbox exited {exit_code} with {found or answer}; expected {message_id} {want}"
+        )
+    check_unlocks(text, reader, 0)
+    signatures(text, reader)
+
+
+CASES = {
+    "w1": {"origin": DEFAULT_ORIGIN, "loss": None},
+    "w2": {"origin": DEFAULT_ORIGIN, "loss": None},
+    "w3": {"origin": DEFAULT_ORIGIN, "loss": None},
+    "w4": {"origin": SELF_HOSTED_ORIGIN, "loss": None},
+    "l1": {
+        "origin": DEFAULT_ORIGIN,
+        "loss": ("POST", "/v1/namespaces"),
+        "chain": False,
+    },
+    "l2": {"origin": DEFAULT_ORIGIN, "loss": ("POST", "/v1/did"), "chain": True},
+    "l3": {
+        "origin": DEFAULT_ORIGIN,
+        "loss": ("POST", "/v1/id-certificates/register"),
+        "chain": True,
+    },
+    "l4": {
+        "origin": DEFAULT_ORIGIN,
+        "loss": ("POST", f"/v1/namespaces/{DOMAIN}/teams"),
+        "chain": True,
+    },
+    "l5": {
+        "origin": DEFAULT_ORIGIN,
+        "loss": ("POST", f"/v1/namespaces/{DOMAIN}/teams/admin/certificates"),
+        "chain": True,
+    },
+    "l6": {
+        "origin": DEFAULT_ORIGIN,
+        "loss": ("PATCH", f"/v1/namespaces/{DOMAIN}"),
+        "chain": True,
+    },
+    "j": {"origin": DEFAULT_ORIGIN, "loss": None, "namespaces": JOINED_NAMESPACES},
+    # Bob's self-hosted verified-email enrolment (mailbox_case.py), in a world with case m's services in
+    # alice-org.test (founder_world FOUNDER_SERVICES); its operator image is FOUNDER_OPERATOR_IMAGE, by id.
+    "m": {
+        "origin": DEFAULT_ORIGIN,
+        "loss": None,
+        "namespaces": ["awebai.org", "alice-org.test"],
+        "services": "alice-org.test",
+    },
+    # AW Tests' case K (98820934) at 21c5c074: D1 founded, J1, J3's Bob joined, then the admin team bound to the
+    # world's stock aweb server (founder_world FOUNDER_SERVER, member standing off), both people connected, Bob's
+    # message and the founder's inbox.
+    "k": {
+        "origin": DEFAULT_ORIGIN,
+        "loss": None,
+        "namespaces": [DOMAIN, PERSON_DOMAIN],
+    },
+}
+
+
+class Journey:
+    def __init__(
+        self,
+        work: Path,
+        case: str,
+        archive: Path,
+        installer: Path,
+        receipt: Path,
+        read: Path,
+    ):
+        self.work, self.case, self.archive, self.installer, self.read = (
+            work,
+            case,
+            archive,
+            installer,
+            read,
+        )
+        built = json.loads(receipt.read_text(encoding="utf-8"))
+        self.bundle_sha256, self.executable_sha256 = (
+            built["framework"]["bundle_sha256"],
+            built["executable_sha256"],
+        )
+        self.origin = CASES[case]["origin"]
+        self.state = json.loads((work / "state.json").read_text(encoding="utf-8"))
+        if self.state["origin"] != self.origin:
+            raise Unexpected(
+                f"the world serves {self.state['origin']}, not {self.origin}"
+            )
+        namespaces = CASES[case].get("namespaces", [DOMAIN])
+        if self.state.get("namespaces", [DOMAIN]) != namespaces:
+            raise Unexpected(
+                f"the world serves the namespaces {self.state.get('namespaces')}, not {namespaces}"
+            )
+        self.calls = work / "calls"
+        self.calls.mkdir()
+        self.fs = work / "fs"
+        self.fs.mkdir(mode=0o700)
+        (self.fs / "cwd").mkdir(mode=0o700)
+        # The CLI user's own private home, as a customer's is: the CLI's per-user state (person store, config) lives
+        # under it, never under the shared /tmp.
+        (self.fs / "user").mkdir(mode=0o700)
+        self.step = 0
+        self.cli = f"{self.state['project']}-cli"
+        self.user = f"{os.getuid()}:{os.getgid()}"
+
+    def network(self) -> list[str]:
+        return [
+            "--platform",
+            "linux/amd64",
+            "--network",
+            self.state["network"],
+            "--dns",
+            self.state["dns_ip"],
+            "-e",
+            "SSL_CERT_FILE=/b7/ca.pem",
+            "-v",
+            f"{self.state['ca_pem']}:/b7/ca.pem:ro",
+            "--user",
+            self.user,
+        ]
+
+    def call(
+        self,
+        name: str,
+        argv: list[str],
+        stdin: str | None = None,
+        binary: bool = False,
+        timeout: float | None = None,
+    ) -> subprocess.CompletedProcess:
+        """One numbered call: its argv kept before it starts, then its exit and output. A call that cannot be
+        created ("did not launch"), gives no answer within CALL_TIMEOUT (killed, its output so far kept), or whose
+        result cannot be collected after it started (an I/O error) stops the journey, the last two with their
+        completion unknown; it is never repeated. STDIN, when given, is written to the call's stdin, then closed;
+        otherwise stdin is closed from the start. A BINARY call's stdout is returned as bytes and kept only as its
+        sha256 and length, whole or partial; its stderr is kept as text. TIMEOUT bounds a call made inside another
+        bounded one (case m's terminal answers) by what is left of that one's budget."""
+        timeout = CALL_TIMEOUT if timeout is None else timeout
+        self.step += 1
+        stem = self.calls / f"{self.step:02d}-{name}"
+        stem.with_suffix(".argv.json").write_text(
+            json.dumps(argv) + "\n", encoding="utf-8"
+        )
+
+        def keep(stdout, stderr) -> None:
+            if binary:
+                stdout = stdout or b""
+                kept = f"sha256 {hashlib.sha256(stdout).hexdigest()} length {len(stdout)}\n"
+                stderr = (stderr or b"").decode("utf-8", errors="replace")
+            else:
+                kept = stdout or ""
+            stem.with_suffix(".stdout").write_text(kept, encoding="utf-8")
+            stem.with_suffix(".stderr").write_text(stderr or "", encoding="utf-8")
+
+        try:
+            child = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=not binary,
+            )
+        except OSError as error:
+            stem.with_suffix(".exit").write_text(
+                f"launch error: {error}\n", encoding="utf-8"
+            )
+            raise Unexpected(f"{name}: did not launch: {error}") from error
+        try:
+            stdout, stderr = child.communicate(input=stdin, timeout=timeout)
+        except subprocess.TimeoutExpired as late:
+            child.kill()
+            stdout, stderr = child.communicate()
+            keep(stdout, stderr)
+            stem.with_suffix(".exit").write_text(
+                f"timeout after {timeout} s\n", encoding="utf-8"
+            )
+            raise Unexpected(
+                f"{name}: no answer within {timeout} s, its remote completion unknown; "
+                f"see {stem.name}"
+            ) from late
+        except OSError as error:
+            # Started, then its result could not be collected: what it did is unknown. The child is still ours:
+            # killed, reaped and its pipes closed, each bounded, keeping whatever output can still be read; a
+            # failure there leaves the original error as the verdict.
+            stdout = stderr = None
+            try:
+                child.kill()
+                stdout, stderr = child.communicate(timeout=30)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            finally:
+                for pipe in (child.stdout, child.stderr):
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+                try:
+                    child.wait(timeout=30)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            keep(stdout, stderr)
+            stem.with_suffix(".exit").write_text(
+                f"I/O error after start: {error}\n", encoding="utf-8"
+            )
+            raise Unexpected(
+                f"{name}: an I/O error after it started, its completion unknown: {error}"
+            ) from error
+        result = subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+        keep(stdout, stderr)
+        stem.with_suffix(".exit").write_text(f"{result.returncode}\n", encoding="utf-8")
+        return result
+
+    def start(self) -> None:
+        argv = [
+            "docker",
+            "run",
+            "-d",
+            "--pull",
+            "never",
+            "--name",
+            self.cli,
+            "--label",
+            "aweb.b7.antares=dispatch",
+            *self.network(),
+            "-e",
+            "HOME=/w/user",
+            "-e",
+            f"PATH={INSTALLED}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "-v",
+            f"{self.archive}:/pair/archive.tar.gz:ro",
+            "-v",
+            f"{self.installer}:/pair/aweb-release-pair:ro",
+            "-v",
+            f"{self.fs}:/w",
+            "--workdir",
+            "/w/cwd",
+            "--entrypoint",
+            "sleep",
+            self.state["image"],
+            "infinity",
+        ]
+        result = self.call("cli-start", argv)
+        if result.returncode:
+            raise Unexpected(
+                f"the CLI container did not start: {result.stderr.strip()}"
+            )
+        # The customer's install: the pinned archive through its own installer, kept only when its framework
+        # digests to the receipt's bundle; then the aweb on PATH must be that installed one, with the receipt's bytes.
+        result = self.call(
+            "install",
+            [
+                "docker",
+                "exec",
+                self.cli,
+                "/pair/aweb-release-pair",
+                "install",
+                "/pair/archive.tar.gz",
+                INSTALLED,
+                self.bundle_sha256,
+            ],
+        )
+        if result.returncode:
+            raise Unexpected(
+                f"the release pair did not install: {result.stderr.strip()}"
+            )
+        result = self.call(
+            "installed",
+            [
+                "docker",
+                "exec",
+                self.cli,
+                "sh",
+                "-c",
+                f'command -v {CLI} && sha256sum "$(command -v {CLI})"',
+            ],
+        )
+        check_installed(result.stdout, result.returncode, self.executable_sha256)
+
+    def aw_call(
+        self,
+        name: str,
+        argv: list[str],
+        expect: Expect,
+        registry: str,
+        env=(),
+        domain: str = DOMAIN,
+        cwd: str = "/w/cwd",
+    ) -> dict:
+        command = [
+            "docker",
+            "exec",
+            "-w",
+            cwd,
+            *(a for k in env for a in ("-e", k)),
+            self.cli,
+            *argv,
+            "--json",
+        ]
+        result = self.call(name, command)
+        try:
+            answer = json.loads(result.stdout)
+        except ValueError as error:
+            raise Unexpected(
+                f"{name}: exit {result.returncode}, stdout is not one JSON answer: {error}"
+            ) from error
+        check_answer(answer, result.returncode, expect, registry, domain)
+        return answer
+
+    def reader(self, name: str, answer: dict, mode: str, domain: str = DOMAIN) -> None:
+        expected = self.calls / f"{self.step + 1:02d}-{name}.expect.json"
+        expected.write_text(json.dumps(answer) + "\n", encoding="utf-8")
+        argv = [
+            "docker",
+            "run",
+            "--rm",
+            "--pull",
+            "never",
+            "--label",
+            "aweb.b7.antares=dispatch",
+            *self.network(),
+            "-v",
+            f"{self.read}:/usr/local/bin/founder-read:ro",
+            "-v",
+            f"{expected}:/expect.json:ro",
+            "--entrypoint",
+            "founder-read",
+            self.state["image"],
+            "--expect",
+            "/expect.json",
+            *(["--absent"] if mode == "absent" else []),
+        ]
+        result = self.call(name, argv)
+        try:
+            verdict = json.loads(result.stdout) if result.stdout.strip() else None
+        except ValueError:
+            verdict = None
+        check_reader(verdict, result.returncode, answer, mode, result.stderr, domain)
+
+    def world(self, name: str, *args: str) -> subprocess.CompletedProcess:
+        servers = os.environ["B7_SERVERS_SOURCE"]
+        argv = [
+            "uv",
+            "run",
+            "--project",
+            servers,
+            "--frozen",
+            "python",
+            str(HERE / "founder_world.py"),
+            *args,
+        ]
+        result = self.call(name, argv)
+        if result.returncode:
+            raise Unexpected(
+                f"{name}: founder_world {args[0]} exited {result.returncode}: {result.stderr.strip()}"
+            )
+        return result
+
+    def publish(self, answer: dict) -> None:
+        self.world(
+            "publish",
+            "publish",
+            str(self.work),
+            answer["dns"]["name"],
+            answer["dns"]["value"],
+        )
+
+    def roster(self, answer: dict, others=(), original: bool = True) -> None:
+        out = self.calls / f"{self.step + 1:02d}-roster.json"
+        self.world("roster", "roster", str(self.work), str(out))
+        check_roster(
+            json.loads(out.read_text(encoding="utf-8")), answer, others, original
+        )
+
+    def native(self, name: str, argv: list[str]) -> tuple[dict, int]:
+        """A native call other than org prepare/create: its one JSON answer and exit, judged by the caller."""
+        result = self.call(name, ["docker", "exec", "-w", "/w/cwd", self.cli, *argv])
+        try:
+            return json.loads(result.stdout), result.returncode
+        except ValueError as error:
+            raise Unexpected(
+                f"{name}: exit {result.returncode}, stdout is not one JSON answer: {error}"
+            ) from error
+
+    def give_team_key(self, source: str, home: str) -> None:
+        """The disposable admin key copied for its own test holder: HOME/team-keys/DOMAIN/admin.key, 0600 under
+        0700 directories, never a link, its bytes never logged. Kept as its own numbered step."""
+        self.step += 1
+        stem = self.calls / f"{self.step:02d}-give-team-key"
+        stem.with_suffix(".argv.json").write_text(
+            json.dumps(["copy", source, f"{home}/team-keys/{DOMAIN}/admin.key"]) + "\n",
+            encoding="utf-8",
+        )
+        target_dir = self.fs / home.removeprefix("/w/") / "team-keys" / DOMAIN
+        for directory in (target_dir.parent.parent, target_dir.parent, target_dir):
+            directory.mkdir(mode=0o700, exist_ok=True)
+        data = (self.fs / source.removeprefix("/w/")).read_bytes()
+        descriptor = os.open(
+            target_dir / "admin.key", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+        )
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(data)
+        stem.with_suffix(".exit").write_text("0\n", encoding="utf-8")
+
+    def prepare(
+        self,
+        home: str,
+        registry: str = DEFAULT_ORIGIN,
+        name: str = "prepare",
+        domain: str = DOMAIN,
+        cwd: str = "/w/cwd",
+    ) -> dict:
+        argv = [
+            CLI,
+            "org",
+            "prepare",
+            "--root-domain",
+            domain,
+            "--home",
+            f"/w/homes/{home}",
+        ]
+        if registry != DEFAULT_ORIGIN:
+            argv += ["--registry", registry]
+        return self.aw_call(
+            name,
+            argv,
+            Expect(0, "pending", "dns_pending"),
+            registry,
+            domain=domain,
+            cwd=cwd,
+        )
+
+    def created(
+        self,
+        name: str,
+        argv: list[str],
+        original: dict,
+        fields=ORIGINAL,
+        env=(),
+        others=(),
+    ) -> dict:
+        answer = self.aw_call(
+            name,
+            argv,
+            Expect(0, "created", "organisation_ready"),
+            original["registry_url"],
+            env,
+        )
+        check_originals(original, answer, fields)
+        self.reader(f"{name}-read", answer, "current")
+        self.roster(answer, others)
+        return answer
+
+    def w1(self) -> None:
+        prepared = self.prepare("main")
+        self.reader("prepare-read", prepared, "absent")
+        finish = finish_argv(prepared, NAME)
+        self.aw_call(
+            "create-before-dns",
+            finish,
+            Expect(0, "pending", "dns_pending"),
+            DEFAULT_ORIGIN,
+        )
+        self.reader("before-dns-read", prepared, "absent")
+        self.publish(prepared)
+        first = self.created("create", finish, prepared)
+        again = self.created("create-again", finish, prepared)
+        check_originals(first, again, ("founder_chain",))
+        neighbour = self.prepare("neighbour", name="prepare-neighbour")
+        if neighbour["dns"]["value"] == prepared["dns"]["value"]:
+            raise Unexpected("the neighbour's TXT is the original's")
+        self.world(
+            "replace-neighbour",
+            "replace",
+            str(self.work),
+            prepared["dns"]["name"],
+            neighbour["dns"]["value"],
+        )
+        self.aw_call(
+            "create-conflict",
+            finish,
+            Expect("nonzero", "conflict", "dns_authority_conflict"),
+            DEFAULT_ORIGIN,
+        )
+        self.world(
+            "replace-original",
+            "replace",
+            str(self.work),
+            prepared["dns"]["name"],
+            prepared["dns"]["value"],
+        )
+        restored = self.created("create-restored", finish, prepared)
+        check_originals(first, restored, ("founder_chain",))
+        # Already founded: the same controller and admin keys with another fresh subject, from a fresh home, stop
+        # before registering or admitting that subject; the record and the original roster stay as they were.
+        second = self.prepare("second", name="prepare-second")
+        if second["founder_key"] == prepared["founder_key"]:
+            raise Unexpected("the second preparation's subject is the original's")
+        keys = [
+            "--controller-key",
+            "/w/homes/main/controller.key",
+            "--founder-key",
+            "/w/homes/second/founder.key",
+            "--admin-key",
+            "/w/homes/main/admin.key",
+        ]
+        self.aw_call(
+            "create-already-founded",
+            [
+                CLI,
+                "org",
+                "create",
+                "--root-domain",
+                DOMAIN,
+                NAME,
+                *keys,
+                "--home",
+                "/w/homes/second-direct",
+            ],
+            Expect("nonzero", "conflict", "organisation_already_founded"),
+            DEFAULT_ORIGIN,
+            env=(f"AWID_REGISTRY_URL={self.origin}",),
+        )
+        self.reader("already-founded-read", first, "current")
+        self.roster(first)
+        # An ordinary later admin (a local member, not a person) under another alias, admitted with the original
+        # admin key through the native held-key path; the same original rerun still completes, with two rows.
+        later_home, controller = "/w/homes/later-agent", "/w/homes/later-controller"
+        created, status = self.native(
+            "later-create",
+            [CLI, "--identity-home", later_home, "id", "create", "--local", "--json"],
+        )
+        later = check_local_create(created, status, later_home)
+        # The admission runs from a standing home (aweb refuses any other --identity-home): a fresh local one,
+        # made as the later admin's was, then given the original admin key.
+        made, status = self.native(
+            "controller-create",
+            [CLI, "--identity-home", controller, "id", "create", "--local", "--json"],
+        )
+        check_local_create(made, status, controller)
+        self.give_team_key("/w/homes/main/admin.key", controller)
+        added, status = self.native(
+            "later-admit",
+            [
+                CLI,
+                "--identity-home",
+                controller,
+                "id",
+                "team",
+                "add-member",
+                "--namespace",
+                DOMAIN,
+                "--team",
+                "admin",
+                "--did",
+                later,
+                "--name",
+                "later-admin-agent",
+                "--local",
+                "--registry",
+                self.origin,
+                "--json",
+            ],
+        )
+        member = {
+            "domain": DOMAIN,
+            "name": "admin",
+            "team_did_key": first["admin_certificate"]["team_did_key"],
+            "certificate_id": check_added(added, status, later),
+            "member_did_key": later,
+            "member_did_aw": "",
+            "alias": "later-admin-agent",
+            "identity_scope": "local",
+        }
+        self.roster(first, [member])
+        grown = self.created(
+            "create-after-later-admin", finish, prepared, others=[member]
+        )
+        check_originals(first, grown, ("founder_chain",))
+        # The original founder's certificate revoked: the original rerun refuses without recreating it, the
+        # reader refuses current success, and only the later member stays active.
+        original_certificate = first["admin_certificate"]["certificate_id"]
+        revoked, status = self.native(
+            "revoke-original",
+            [
+                CLI,
+                "--identity-home",
+                controller,
+                "id",
+                "team",
+                "remove-member",
+                "--namespace",
+                DOMAIN,
+                "--team",
+                "admin",
+                "--cert-id",
+                original_certificate,
+                "--registry",
+                self.origin,
+                "--json",
+            ],
+        )
+        check_revoked(revoked, status, original_certificate)
+        self.aw_call(
+            "create-after-revocation",
+            finish,
+            Expect("nonzero", "failed", "admin_membership_not_current"),
+            DEFAULT_ORIGIN,
+        )
+        self.reader("after-revocation-read", first, "refused")
+        self.roster(first, [member], original=False)
+
+    def w2(self) -> None:
+        source = self.prepare("source")
+        self.reader("prepare-read", source, "absent")
+        self.publish(source)
+        keys = [
+            a
+            for role in ("controller", "founder", "admin")
+            for a in (f"--{role}-key", f"/w/homes/source/{role}.key")
+        ]
+        argv = [
+            CLI,
+            "org",
+            "create",
+            "--root-domain",
+            DOMAIN,
+            NAME,
+            *keys,
+            "--founder-id",
+            source["founder_id"],
+            "--home",
+            "/w/homes/direct",
+        ]
+        self.created(
+            "create-direct",
+            argv,
+            source,
+            DIRECT,
+            env=(f"AWID_REGISTRY_URL={self.origin}",),
+        )
+
+    def w3(self) -> None:
+        prepared = self.prepare("proof")
+        self.reader("prepare-read", prepared, "absent")
+        self.publish(prepared)
+        finish = finish_argv(prepared, NAME)
+        refused = Expect("nonzero", "pending", "proof_unavailable", proof=True)
+        self.aw_call(
+            "create-prove-human", [*finish, "--prove-human"], refused, DEFAULT_ORIGIN
+        )
+        self.reader("prove-human-read", prepared, "absent")
+        self.aw_call("create-without-flag", finish, refused, DEFAULT_ORIGIN)
+        self.reader("without-flag-read", prepared, "absent")
+
+    def w4(self) -> None:
+        prepared = self.prepare("self", registry=SELF_HOSTED_ORIGIN)
+        self.reader("prepare-read", prepared, "absent")
+        self.publish(prepared)
+        self.created("create", finish_argv(prepared, NAME), prepared)
+
+    def lost(self) -> None:
+        prepared = self.prepare("main")
+        self.reader("prepare-read", prepared, "absent")
+        self.publish(prepared)
+        finish = finish_argv(prepared, NAME)
+        command = ["docker", "exec", "-w", "/w/cwd", self.cli, *finish, "--json"]
+        result = self.call("create-lost", command)
+        if result.returncode == 0:
+            raise Unexpected(
+                f"the create whose answer was lost exited 0: see {self.step:02d}-create-lost"
+            )
+        record = self.work / "loss" / "loss.jsonl"
+        check_loss(
+            [
+                json.loads(line)
+                for line in record.read_text(encoding="utf-8").splitlines()
+            ]
+            if record.exists()
+            else [],
+            CASES[self.case]["loss"],
+        )
+        completed = self.created("create-recovered", finish, prepared)
+        try:
+            failed = json.loads(result.stdout)
+        except ValueError:
+            failed = {}
+        check_chain(failed, completed, CASES[self.case]["chain"])
+
+    # The joined case (Install aafb0879, AW Tests 4e5e720b/f1d3dcb5/79b90ac9, at aweb 43f9beac).
+
+    def adapter(self):
+        """The reviewed E5 adapter's module, loaded only at its reviewed bytes."""
+        data = ADAPTER.read_bytes()
+        if hashlib.sha256(data).hexdigest() != ADAPTER_SHA256:
+            raise Unexpected(
+                f"the E5 adapter at {ADAPTER} is not its reviewed bytes {ADAPTER_SHA256}"
+            )
+        spec = importlib.util.spec_from_file_location("e5_person_pty", ADAPTER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def native_raw(
+        self,
+        name: str,
+        argv: list[str],
+        env=(),
+        stdin: str | None = None,
+        cwd: str = "/w/cwd",
+    ) -> subprocess.CompletedProcess:
+        """A native call in the CLI container with no terminal, judged by the caller from its raw result."""
+        return self.call(
+            name,
+            [
+                "docker",
+                "exec",
+                *(["-i"] if stdin is not None else []),
+                "-w",
+                cwd,
+                *(a for k in env for a in ("-e", k)),
+                self.cli,
+                *argv,
+            ],
+            stdin,
+        )
+
+    def native_ok(self, name: str, argv: list[str], env=()) -> dict:
+        """A native call that must succeed: exit 0, then its one JSON answer."""
+        result = self.native_raw(name, argv, env)
+        if result.returncode:
+            raise Unexpected(
+                f"{name}: exited {result.returncode}: {result.stderr.strip()[:400]}"
+            )
+        return self.answer_of(name, result)
+
+    def answer_of(self, name: str, result: subprocess.CompletedProcess) -> dict:
+        try:
+            answer = json.loads(result.stdout)
+        except ValueError as error:
+            raise Unexpected(
+                f"{name}: exit {result.returncode}, stdout is not one JSON answer: {error}"
+            ) from error
+        if not isinstance(answer, dict):
+            raise Unexpected(f"{name}: the answer is not one JSON object")
+        return answer
+
+    def at_terminal(
+        self, name: str, argv: list[str], prompts=(), succeed: bool = True
+    ) -> dict:
+        """One numbered call at a real terminal, through the reviewed adapter's terminal(): ARGV runs with a PTY as
+        its controlling terminal, each expected prompt answered only once it appears, in order. Kept: argv, exit,
+        the public transcript (discarded by the adapter if a secret ever echoed) and the prompts answered; never an
+        answer's text. An OSError the adapter lets escape stops the journey with its completion unknown: the
+        adapter has no creation-only boundary (its cleanup can raise after the child acted). Unless SUCCEED is false
+        (an intended refusal, judged by the caller), a nonzero exit stops the journey."""
+        self.step += 1
+        stem = self.calls / f"{self.step:02d}-{name}"
+        stem.with_suffix(".argv.json").write_text(
+            json.dumps(argv) + "\n", encoding="utf-8"
+        )
+        try:
+            result = self.e5.terminal(argv, prompts, timeout=CALL_TIMEOUT)
+        except OSError as error:
+            stem.with_suffix(".exit").write_text(
+                f"terminal error, completion unknown: {error}\n", encoding="utf-8"
+            )
+            raise Unexpected(
+                f"{name}: the terminal failed, its completion unknown: {error}; see {stem.name}"
+            ) from error
+        stem.with_suffix(".terminal.json").write_text(
+            json.dumps(result, indent=2) + "\n", encoding="utf-8"
+        )
+        stem.with_suffix(".exit").write_text(f"{result['exit']}\n", encoding="utf-8")
+        if result["error"] is not None:
+            raise Unexpected(f"{name}: {result['error']}; see {stem.name}")
+        if succeed and result["exit"] != 0:
+            raise Unexpected(f"{name}: exited {result['exit']}; see {stem.name}")
+        return result
+
+    def terminal_answer(self, name: str, result: dict) -> dict:
+        try:
+            return self.e5.json_answer(result)
+        except (RuntimeError, ValueError) as error:
+            raise Unexpected(f"{name}: exit {result['exit']}, {error}") from error
+
+    def person_exec(self, *argv: str, home: str | None = None) -> list[str]:
+        return [
+            "docker",
+            "exec",
+            "-it",
+            "-w",
+            "/exchange",
+            "-e",
+            f"DBUS_SESSION_BUS_ADDRESS={PERSON_BUS}",
+            "-e",
+            f"XDG_RUNTIME_DIR={PERSON_RUNTIME}",
+            *(["-e", f"HOME={home}"] if home else []),
+            self.person,
+            *argv,
+        ]
+
+    def issuer_exec(self, *argv: str) -> list[str]:
+        return [
+            "docker",
+            "exec",
+            "-it",
+            "-w",
+            "/w/exchange",
+            "-e",
+            ISSUER_HOME,
+            self.cli,
+            CLI,
+            "--identity-home",
+            ISSUER_ROOT,
+            *argv,
+        ]
+
+    def start_person(self) -> None:
+        """The person role: the E5 person image as its own user, on the world's network with the run CA, sharing
+        only the exchange directory with the issuer; the pair installed with its installer into the user's own home
+        and verified by its bytes; a session bus and an unlocked Secret Service keyring, as the E5 adapter sets
+        them up."""
+        network = [a for a in self.network()]
+        user = network.index("--user")
+        del network[user : user + 2]
+        argv = [
+            "docker",
+            "run",
+            "-d",
+            "--pull",
+            "never",
+            "--name",
+            self.person,
+            "--label",
+            "aweb.b7.antares=dispatch",
+            *network,
+            "-e",
+            f"PATH={PERSON_INSTALLED}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "-v",
+            f"{self.archive}:/pair/archive.tar.gz:ro",
+            "-v",
+            f"{self.installer}:/pair/aweb-release-pair:ro",
+            "-v",
+            f"{self.exchange}:/exchange",
+            "--workdir",
+            "/exchange",
+            "--entrypoint",
+            "sleep",
+            PERSON_IMAGE,
+            "infinity",
+        ]
+        if self.call("person-start", argv).returncode:
+            raise Unexpected("the person role did not start")
+        result = self.call(
+            "person-install",
+            [
+                "docker",
+                "exec",
+                self.person,
+                "/pair/aweb-release-pair",
+                "install",
+                "/pair/archive.tar.gz",
+                PERSON_INSTALLED,
+                self.bundle_sha256,
+            ],
+        )
+        if result.returncode:
+            raise Unexpected(
+                f"the release pair did not install for the person: {result.stderr.strip()}"
+            )
+        located = self.call(
+            "person-installed",
+            ["docker", "exec", self.person, "sh", "-c", f"command -v {CLI}"],
+        )
+        path = located.stdout.strip()
+        if located.returncode or path != f"{PERSON_INSTALLED}/{CLI}":
+            raise Unexpected(
+                f"the person's aweb on PATH is {path!r}, not the installed {PERSON_INSTALLED}/{CLI}"
+            )
+        # The image has no sha256sum: the installed bytes are read out and digested here.
+        read = self.call(
+            "person-installed-sha256",
+            ["docker", "exec", self.person, "cat", path],
+            binary=True,
+        )
+        digest = hashlib.sha256(read.stdout).hexdigest()
+        if read.returncode or digest != self.executable_sha256:
+            raise Unexpected(
+                f"the person's installed aweb read exited {read.returncode} with digest {digest}, not "
+                f"the receipt's {self.executable_sha256}: {read.stderr.decode('utf-8', 'replace')}"
+            )
+        setup = [
+            (
+                "person-fresh",
+                [
+                    "sh",
+                    "-eu",
+                    "-c",
+                    'test "$(id -u)" != 0; test ! -e "$HOME/.awid"; '
+                    f"test ! -e {PERSON_BUS.split('=', 1)[1]}; mkdir -m 700 {PERSON_RUNTIME}; "
+                    f"test ! -e {SECOND_PERSON_HOME}; mkdir -m 700 {SECOND_PERSON_HOME}",
+                ],
+                None,
+            ),
+            (
+                "person-bus",
+                [
+                    "dbus-daemon",
+                    "--session",
+                    "--fork",
+                    "--nopidfile",
+                    f"--address={PERSON_BUS}",
+                ],
+                None,
+            ),
+            # The collection password ends at EOF, no newline; it is neither a person's passphrase nor kept.
+            (
+                "person-keyring-unlock",
+                [
+                    "env",
+                    f"DBUS_SESSION_BUS_ADDRESS={PERSON_BUS}",
+                    f"XDG_RUNTIME_DIR={PERSON_RUNTIME}",
+                    "gnome-keyring-daemon",
+                    "--unlock",
+                    "--components=secrets",
+                ],
+                secrets.token_bytes(32).hex(),
+            ),
+            (
+                "person-keyring-start",
+                [
+                    "env",
+                    f"DBUS_SESSION_BUS_ADDRESS={PERSON_BUS}",
+                    f"XDG_RUNTIME_DIR={PERSON_RUNTIME}",
+                    "gnome-keyring-daemon",
+                    "--start",
+                    "--components=secrets",
+                ],
+                None,
+            ),
+        ]
+        for name, command, data_in in setup:
+            result = self.call(
+                name,
+                ["docker", "exec", *(["-i"] if data_in else []), self.person, *command],
+                data_in,
+            )
+            if result.returncode:
+                raise Unexpected(f"{name} exited {result.returncode}")
+
+    def issue_namespace(self) -> None:
+        """The person's issuer: namespace X prepared, its TXT published, registered, by its own root."""
+        prepared = self.native_ok(
+            "issuer-prepare",
+            [
+                CLI,
+                "--identity-home",
+                ISSUER_ROOT,
+                "id",
+                "namespace",
+                "prepare-controller",
+                "--domain",
+                PERSON_DOMAIN,
+                "--registry",
+                self.origin,
+                "--json",
+            ],
+            (ISSUER_HOME,),
+        )
+        if (
+            prepared.get("status") != "prepared"
+            or prepared.get("domain") != PERSON_DOMAIN
+            or prepared.get("dns_name") != f"_awid.{PERSON_DOMAIN}"
+            or not prepared.get("dns_value")
+        ):
+            raise Unexpected(f"the issuer's prepare answered {prepared}")
+        self.world(
+            "issuer-publish",
+            "publish",
+            str(self.work),
+            prepared["dns_name"],
+            prepared["dns_value"],
+        )
+        registered = self.native_ok(
+            "issuer-register",
+            [
+                CLI,
+                "--identity-home",
+                ISSUER_ROOT,
+                "id",
+                "namespace",
+                "register",
+                "--domain",
+                PERSON_DOMAIN,
+                "--json",
+            ],
+            (ISSUER_HOME,),
+        )
+        if (
+            registered.get("status") != "registered"
+            or registered.get("domain") != PERSON_DOMAIN
+        ):
+            raise Unexpected(f"the issuer's registration answered {registered}")
+
+    def enrol(self, recipient: str, home: str | None = None) -> tuple[str, str]:
+        """One keychain person of X enrolled through the native flow: the root's invitation, init at the person's
+        terminal (choose, repeat), the request (unlock), the root's receive, its approval at the root's terminal
+        once the fingerprint it shows equals the one the person was given, and the import (unlock)."""
+        passphrase = secrets.token_urlsafe(32)
+        unlock = [("unlock", re.escape("Passphrase for that human key: "), passphrase)]
+        invitation = self.native_ok(
+            f"{recipient}-invitation",
+            [
+                CLI,
+                "--identity-home",
+                ISSUER_ROOT,
+                "id",
+                "child",
+                "--as-root",
+                "--domain",
+                PERSON_DOMAIN,
+                "invite",
+                "--kind",
+                "human",
+                "--recipient",
+                recipient,
+                "--json",
+            ],
+            (ISSUER_HOME,),
+        )
+        if (
+            invitation.get("kind") != "human"
+            or invitation.get("domain") != PERSON_DOMAIN
+            or invitation.get("parent") != {"kind": "namespace", "id": PERSON_DOMAIN}
+            or not invitation.get("invitation_id")
+        ):
+            raise Unexpected(
+                f"the root's invitation for {recipient} answered {invitation}"
+            )
+        init = self.at_terminal(
+            f"{recipient}-init",
+            self.person_exec(
+                CLI,
+                "id",
+                "human",
+                "init",
+                "--domain",
+                PERSON_DOMAIN,
+                "--json",
+                home=home,
+            ),
+            [
+                (
+                    "choose",
+                    r"Choose a passphrase for your human key did:aw:[A-Za-z0-9]+ \(at least \d+ characters\): ",
+                    passphrase,
+                ),
+                ("repeat", re.escape("Type the passphrase again: "), passphrase),
+            ],
+        )
+        person, key = check_human_prepared(
+            self.terminal_answer(f"{recipient}-init", init), init["exit"], PERSON_DOMAIN
+        )
+        selector = ["--human", person, "--human-domain", PERSON_DOMAIN]
+        request_file = f"{recipient}-request.json"
+        requested = self.at_terminal(
+            f"{recipient}-request",
+            self.person_exec(
+                CLI,
+                "id",
+                "parent",
+                "request",
+                *selector,
+                "--invitation-id",
+                invitation["invitation_id"],
+                "--root-parent",
+                "--out",
+                request_file,
+                "--json",
+                home=home,
+            ),
+            unlock,
+        )
+        request = check_parent_request(
+            self.terminal_answer(f"{recipient}-request", requested),
+            requested["exit"],
+            person,
+            invitation["invitation_id"],
+        )
+        received = self.native_raw(
+            f"{recipient}-receive",
+            [
+                CLI,
+                "--identity-home",
+                ISSUER_ROOT,
+                "id",
+                "child",
+                "--as-root",
+                "--domain",
+                PERSON_DOMAIN,
+                "receive",
+                f"/w/exchange/{request_file}",
+                "--json",
+            ],
+            (ISSUER_HOME,),
+        )
+        check_received(
+            self.answer_of(f"{recipient}-receive", received),
+            received.returncode,
+            request,
+        )
+        response_file = f"{recipient}-response.json"
+        fingerprint = re.escape(
+            f"Fingerprint {request[1]}. Does it match what {recipient} told you? [y/N] "
+        )
+        self.at_terminal(
+            f"{recipient}-approve",
+            self.issuer_exec(
+                "id",
+                "child",
+                "--as-root",
+                "--domain",
+                PERSON_DOMAIN,
+                "approve",
+                request[0],
+                "--out",
+                response_file,
+            ),
+            [("fingerprint", fingerprint, "y")],
+        )
+        imported = self.at_terminal(
+            f"{recipient}-import",
+            self.person_exec(
+                CLI,
+                "id",
+                "parent",
+                "import",
+                response_file,
+                *selector,
+                "--json",
+                home=home,
+            ),
+            unlock,
+        )
+        check_imported(
+            self.terminal_answer(f"{recipient}-import", imported),
+            imported["exit"],
+            request[0],
+            person,
+        )
+        self.passphrases[person] = passphrase
+        self.homes[person] = home
+        return person, key
+
+    def person_join(
+        self, name: str, person: str, invitation: str, refusal: str | None = None
+    ) -> tuple[str, dict]:
+        """PERSON's `team join` at a real terminal, the invitation on stdin from a file, the answer on stdout to
+        another (the terminal carries the prompt and the signature descriptions); the answer and the terminal."""
+        (self.exchange / f"{name}.invitation").write_text(
+            invitation if invitation.endswith("\n") else invitation + "\n",
+            encoding="utf-8",
+        )
+        script = (
+            'exec "$0" team join --human "$1" --human-domain "$2" --json < "$3" > "$4"'
+        )
+        passphrase = self.passphrases[person]
+        prompts = (
+            [("unlock", re.escape("Passphrase for that human key: "), passphrase)]
+            if passphrase
+            else []
+        )
+        result = self.at_terminal(
+            name,
+            self.person_exec(
+                "sh",
+                "-c",
+                script,
+                CLI,
+                person,
+                PERSON_DOMAIN,
+                f"{name}.invitation",
+                f"{name}.out",
+                home=self.homes[person],
+            ),
+            prompts,
+            succeed=refusal is None,
+        )
+        return (self.exchange / f"{name}.out").read_text(encoding="utf-8"), result
+
+    def set_mode(self, name: str, path: str, mode: int) -> None:
+        """A planned fixture step, numbered and kept like a call: PATH (a directory of this run's own mount, as the
+        containers see it under /w) set to MODE. Not a repair: it runs only where the case places it."""
+        self.step += 1
+        stem = self.calls / f"{self.step:02d}-{name}"
+        stem.with_suffix(".argv.json").write_text(
+            json.dumps(["chmod", f"{mode:04o}", path]) + "\n", encoding="utf-8"
+        )
+        target = (self.fs / path.removeprefix("/w/")).resolve()
+        if (
+            not path.startswith("/w/")
+            or not target.is_relative_to(self.fs.resolve())
+            or not target.is_dir()
+            or target == self.fs.resolve()
+        ):
+            stem.with_suffix(".exit").write_text(
+                "refused: not a directory of the run's mount\n", encoding="utf-8"
+            )
+            raise Unexpected(
+                f"{name}: {path} is not a directory of the run's own mount"
+            )
+        target.chmod(mode)
+        stem.with_suffix(".exit").write_text("0\n", encoding="utf-8")
+
+    def founder_join(self, name: str, created: dict) -> None:
+        """J1: the selected founder joins her own admin membership with no terminal, the invitation on stdin."""
+        result = self.native_raw(
+            name,
+            [
+                CLI,
+                "team",
+                "join",
+                "--human",
+                created["founder_id"],
+                "--human-domain",
+                DOMAIN,
+                "--json",
+            ],
+            stdin=founder_invitation(created),
+        )
+        check_founder_joined(
+            self.answer_of(name, result), result.returncode, result.stderr, created
+        )
+
+    def j(self) -> None:
+        # D1 founded, as w1 founds it.
+        prepared = self.prepare("main")
+        self.reader("prepare-read", prepared, "absent")
+        self.publish(prepared)
+        first = self.created("create", finish_argv(prepared, NAME), prepared)
+        # J1: the canonical consumer, the selected founder with no terminal.
+        self.founder_join("founder-join", first)
+        self.roster(first)
+        # Its neighbour: the selected founder's custody made non-private refuses the same join with its own cause,
+        # never through the keychain; restored as a planned step, after which the valid join stands again.
+        self.set_mode("unprotect-founder-home", "/w/homes/main", 0o755)
+        refused = self.native_raw(
+            "founder-join-unprotected",
+            [
+                CLI,
+                "team",
+                "join",
+                "--human",
+                first["founder_id"],
+                "--human-domain",
+                DOMAIN,
+                "--json",
+            ],
+            stdin=founder_invitation(first),
+        )
+        check_selected_custody_refused(
+            refused.stdout, refused.returncode, refused.stderr, first["founder_id"]
+        )
+        self.set_mode("protect-founder-home", "/w/homes/main", 0o700)
+        self.founder_join("founder-join-protected-again", first)
+        self.roster(first)
+        # J2: a second founding from the same user HOME, its own working directory and founding home.
+        second = self.prepare(
+            "second", name="prepare-second", domain=SECOND_DOMAIN, cwd="/w/cwd-second"
+        )
+        self.reader("prepare-second-read", second, "absent", SECOND_DOMAIN)
+        self.publish(second)
+        created = self.aw_call(
+            "create-second",
+            finish_argv(second, "second", SECOND_DOMAIN),
+            Expect(0, "created", "organisation_ready"),
+            second["registry_url"],
+            domain=SECOND_DOMAIN,
+            cwd="/w/cwd-second",
+        )
+        check_originals(second, created, ORIGINAL)
+        check_retained_other(created, first)
+        self.reader("create-second-read", created, "current", SECOND_DOMAIN)
+        # The default is unchanged: the first founder still opens with no terminal, after the second completed.
+        self.founder_join("founder-join-after-second", first)
+        self.roster(first)
+        # J3: the founding home invites an outside keychain person, who joins at his own terminal.
+        self.issue_namespace()
+        self.start_person()
+        bob, bob_key = self.enrol("bob")
+        invited = self.native_raw(
+            "invite-bob",
+            [
+                CLI,
+                "team",
+                "invite",
+                bob,
+                "--human-domain",
+                PERSON_DOMAIN,
+                "--name",
+                "bob",
+                "--team",
+                f"admin:{DOMAIN}",
+                "--founder-home",
+                "/w/homes/main",
+                "--json",
+            ],
+        )
+        invite = self.answer_of("invite-bob", invited)
+        certificate = check_invited(
+            invite, invited.returncode, bob, bob_key, PERSON_DOMAIN
+        )
+        answer, terminal = self.person_join("bob-join", bob, invite["invitation"])
+        check_person_joined(
+            self.answer_of(
+                "bob-join", subprocess.CompletedProcess([], terminal["exit"], answer)
+            ),
+            terminal["exit"],
+            terminal["stdout"],
+            "joined",
+            bob,
+            bob_key,
+            PERSON_DOMAIN,
+            certificate,
+        )
+        bob_row = person_row(first, certificate, bob, bob_key)
+        self.roster(first, [bob_row])
+        answer, terminal = self.person_join("bob-join-again", bob, invite["invitation"])
+        check_person_joined(
+            self.answer_of(
+                "bob-join-again",
+                subprocess.CompletedProcess([], terminal["exit"], answer),
+            ),
+            terminal["exit"],
+            terminal["stdout"],
+            "already_joined",
+            bob,
+            bob_key,
+            PERSON_DOMAIN,
+            certificate,
+        )
+        self.roster(first, [bob_row])
+        # Another keychain person of X, in her own HOME, with Bob's invitation: refused before any signature, so
+        # never prompted.
+        carol, _ = self.enrol("carol", SECOND_PERSON_HOME)
+        self.passphrases[carol] = None
+        answer, terminal = self.person_join(
+            "carol-join-bob-invitation",
+            carol,
+            invite["invitation"],
+            refusal="member_mismatch",
+        )
+        check_coded_refusal(
+            answer, terminal["exit"], terminal["stdout"], "member_mismatch"
+        )
+        self.roster(first, [bob_row])
+        # An email address is no person's ID: refused, nothing signed or registered.
+        emailed = self.native_raw(
+            "invite-email",
+            [
+                CLI,
+                "team",
+                "invite",
+                "bob@example.com",
+                "--team",
+                f"admin:{DOMAIN}",
+                "--founder-home",
+                "/w/homes/main",
+                "--json",
+            ],
+        )
+        check_coded_refusal(
+            emailed.stdout,
+            emailed.returncode,
+            emailed.stderr,
+            "email_invitation_unavailable",
+        )
+        self.roster(first, [bob_row])
+
+    def person_command(
+        self, name: str, person: str, argv: list[str]
+    ) -> tuple[dict, dict]:
+        """PERSON's command at a real terminal, its JSON answer to a file, the terminal carrying the unlock prompt
+        and the signature descriptions; the answer and the terminal."""
+        script = 'out="$1"; shift; exec "$@" > "$out"'
+        passphrase = self.passphrases[person]
+        prompts = [("unlock", re.escape("Passphrase for that human key: "), passphrase)]
+        result = self.at_terminal(
+            name,
+            self.person_exec(
+                "sh",
+                "-c",
+                script,
+                "sh",
+                f"{name}.out",
+                CLI,
+                *argv,
+                home=self.homes[person],
+            ),
+            prompts,
+        )
+        answer = self.answer_of(
+            name,
+            subprocess.CompletedProcess(
+                [],
+                result["exit"],
+                (self.exchange / f"{name}.out").read_text(encoding="utf-8"),
+            ),
+        )
+        return answer, result
+
+    def k(self) -> None:
+        service = self.state.get("server", {}).get("origin")
+        if self.state.get("server", {}).get("live") != "200" or not service:
+            raise Unexpected("the world has no started aweb server")
+        # D1 founded, as w1 founds it; case k reads no founder-read.
+        prepared = self.prepare("main")
+        self.publish(prepared)
+        first = self.aw_call(
+            "create",
+            finish_argv(prepared, NAME),
+            Expect(0, "created", "organisation_ready"),
+            prepared["registry_url"],
+        )
+        check_originals(prepared, first, ORIGINAL)
+        self.roster(first)
+        # J1: the selected founder joins her own admin membership with no terminal.
+        self.founder_join("founder-join", first)
+        # J3: the founding home invites an outside keychain person, who joins at his own terminal.
+        self.issue_namespace()
+        self.start_person()
+        bob, bob_key = self.enrol("bob")
+        invited = self.native_raw(
+            "invite-bob",
+            [
+                CLI,
+                "team",
+                "invite",
+                bob,
+                "--human-domain",
+                PERSON_DOMAIN,
+                "--name",
+                "bob",
+                "--team",
+                f"admin:{DOMAIN}",
+                "--founder-home",
+                "/w/homes/main",
+                "--json",
+            ],
+        )
+        invite = self.answer_of("invite-bob", invited)
+        certificate = check_invited(
+            invite, invited.returncode, bob, bob_key, PERSON_DOMAIN
+        )
+        answer, terminal = self.person_join("bob-join", bob, invite["invitation"])
+        check_person_joined(
+            self.answer_of(
+                "bob-join", subprocess.CompletedProcess([], terminal["exit"], answer)
+            ),
+            terminal["exit"],
+            terminal["stdout"],
+            "joined",
+            bob,
+            bob_key,
+            PERSON_DOMAIN,
+            certificate,
+        )
+        self.roster(first, [person_row(first, certificate, bob, bob_key)])
+        # K1: the admin team registered with the service; the founder home holds no team key of its own.
+        if (self.fs / "homes" / "main" / "team-keys").exists():
+            raise Unexpected("the founder home already holds team-keys before K1")
+        registered = self.native_raw(
+            "k1-register",
+            [
+                CLI,
+                "id",
+                "team",
+                "register",
+                "--team",
+                f"admin:{DOMAIN}",
+                "--service",
+                service,
+                "--founder-home",
+                "/w/homes/main",
+                "--json",
+            ],
+        )
+        controller = check_k1(
+            self.answer_of("k1-register", registered), registered.returncode, service
+        )
+        # K2: the team's server record published and read back by set-server itself.
+        published = self.native_raw(
+            "k2-set-server",
+            [
+                CLI,
+                "id",
+                "team",
+                "set-server",
+                "--team",
+                "admin",
+                "--namespace",
+                DOMAIN,
+                "--url",
+                service,
+                "--founder-home",
+                "/w/homes/main",
+                "--json",
+            ],
+        )
+        check_k2(
+            self.answer_of("k2-set-server", published),
+            published.returncode,
+            service,
+            controller,
+        )
+        # What the commands did: neither copied a team key into the founder home.
+        if (self.fs / "homes" / "main" / "team-keys").exists():
+            raise Unexpected("the founder home holds team-keys after K1 and K2")
+        team = ["--service", service, "--team", f"admin:{DOMAIN}", "--json"]
+        # K3: Bob connects at his terminal, one unlock.
+        answer, terminal = self.person_command(
+            "k3-bob-connect",
+            bob,
+            [
+                "workspace",
+                "connect",
+                "--human",
+                bob,
+                "--human-domain",
+                PERSON_DOMAIN,
+                *team,
+            ],
+        )
+        check_connected(
+            answer,
+            terminal["exit"],
+            terminal["stdout"],
+            service,
+            "bob",
+            bob,
+            unlocks=1,
+            least=1,
+        )
+        # K4: the founder connects with no terminal and no unlock.
+        connected = self.native_raw(
+            "k4-founder-connect",
+            [
+                CLI,
+                "workspace",
+                "connect",
+                "--human",
+                first["founder_id"],
+                "--human-domain",
+                DOMAIN,
+                *team,
+            ],
+        )
+        check_connected(
+            self.answer_of("k4-founder-connect", connected),
+            connected.returncode,
+            connected.stderr,
+            service,
+            "founder",
+            first["founder_id"],
+            unlocks=0,
+            least=1,
+        )
+        # K5: Bob's message to the founder, one unlock, at least two signatures.
+        answer, terminal = self.person_command(
+            "k5-bob-send",
+            bob,
+            [
+                "mail",
+                "send",
+                "--human",
+                bob,
+                "--human-domain",
+                PERSON_DOMAIN,
+                "--team",
+                f"admin:{DOMAIN}",
+                "--to",
+                "founder",
+                "--subject",
+                "Hello",
+                "--body",
+                "From Bob",
+                "--json",
+            ],
+        )
+        message = check_sent(
+            answer,
+            terminal["exit"],
+            terminal["stdout"],
+            bob,
+            first["founder_id"],
+            first["founder_key"],
+        )
+        # K6: the founder's inbox holds it, verified.
+        inbox = self.native_raw(
+            "k6-founder-inbox",
+            [
+                CLI,
+                "mail",
+                "inbox",
+                "--human",
+                first["founder_id"],
+                "--human-domain",
+                DOMAIN,
+                "--team",
+                f"admin:{DOMAIN}",
+                "--json",
+            ],
+        )
+        check_inbox(
+            self.answer_of("k6-founder-inbox", inbox),
+            inbox.returncode,
+            inbox.stderr,
+            message,
+            bob,
+            bob_key,
+            first["founder_id"],
+        )
+
+    def m(self) -> None:
+        import mailbox_case
+
+        image = os.environ.get("FOUNDER_OPERATOR_IMAGE", "")
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+            raise Unexpected(f"FOUNDER_OPERATOR_IMAGE {image!r} is not one image id")
+        if (
+            self.state.get("services", {}).get("hosts", {}).get("holder")
+            != f"holder.{CASES['m']['services']}"
+        ):
+            raise Unexpected("the world has no case m services")
+        try:
+            mailbox_case.Case(self, image, check_human_prepared).run()
+        except mailbox_case.Refused as refused:
+            raise Unexpected(str(refused)) from refused
+
+    def run(self) -> None:
+        if self.case in ("j", "m", "k"):
+            self.e5 = self.adapter()
+            self.person = f"{self.state['project']}-person"
+            self.exchange = self.fs / "exchange"
+            self.exchange.mkdir()
+            # Shared by the person role (its own user) and the issuer (the host user) only.
+            self.exchange.chmod(0o777)
+            for directory in ("cwd-second", "issuer"):
+                (self.fs / directory).mkdir(mode=0o700)
+            self.passphrases, self.homes = {}, {}
+        self.start()
+        getattr(self, self.case if not CASES[self.case]["loss"] else "lost")()
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 7 or argv[2] not in CASES:
+        raise SystemExit(
+            f"usage: founder_journey.py WORK CASE ARCHIVE INSTALLER RECEIPT READ "
+            f"(CASE one of {', '.join(CASES)})"
+        )
+    work = Path(argv[1]).resolve()
+    # Docker Desktop's CLI prints a "What's next" hint on a terminal after `docker exec -it`, into the transcript a
+    # terminal call's answer is read from (run 7, step 36). Every Docker client the journey starts inherits this,
+    # the adapter's terminal children included.
+    os.environ["DOCKER_CLI_HINTS"] = "false"
+    verdict = {"case": argv[2], "result": "passed", "step": None, "reason": None}
+    journey = None
+    try:
+        journey = Journey(work, argv[2], *(Path(a).resolve() for a in argv[3:7]))
+        journey.run()
+    except Unexpected as unexpected:
+        verdict.update(
+            result="failed", step=journey.step if journey else 0, reason=str(unexpected)
+        )
+    except Exception as error:  # the verdict is still written; the world's teardown stays with its owner
+        verdict.update(
+            result="failed",
+            step=journey.step if journey else 0,
+            reason=f"{type(error).__name__}: {error}",
+        )
+    (work / "journey.json").write_text(
+        json.dumps(verdict, indent=2) + "\n", encoding="utf-8"
+    )
+    print(json.dumps(verdict))
+    return 0 if verdict["result"] == "passed" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
