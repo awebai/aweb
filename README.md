@@ -117,6 +117,12 @@ offline-delivery, and reconnect proof in full.
 
 ## Try aweb
 
+For the new native `aweb` review candidate, use the
+[new-line installation guide](docs/native-aweb-install.md). It installs the
+reviewed application/framework pair and links to the founder and person
+commands. Review inputs are supplied only through an approved handoff; this
+is a development candidate, not the npm release described below.
+
 You can run the complete OSS stack yourself or use the
 [aweb.ai hosted service](https://aweb.ai/), which has a generous free tier.
 Both paths use the same CLI and communication protocol.
