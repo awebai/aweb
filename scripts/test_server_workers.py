@@ -129,6 +129,23 @@ class ServerWorkerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no measured work"):
             runner.unit_plan(["test-unmeasured"], env)
 
+    def test_every_unit_suite_has_its_measured_work(self):
+        # unit_plan refuses a suite with no measured work, so a suite listed
+        # without a figure would stop the unit stage before any suite ran.
+        with tempfile.TemporaryDirectory() as logs:
+            listed = subprocess.run(
+                ["bash", "scripts/candidate-suite.sh", "--list-unit-suites"],
+                cwd=ROOT,
+                env={**os.environ, "CANDIDATE_LOG_DIR": logs},
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        suites = listed.stdout.split()
+        self.assertIn("test-mailbox-verifier", suites)
+        work = json.loads((ROOT / "candidate-gate/measured-work.json").read_text())
+        self.assertEqual(set(suites), set(work["unit_suites"]))
+
     def test_the_suites_run_within_units_workers_heaviest_first(self):
         plan = {
             "workers": {"test-server": 3},
