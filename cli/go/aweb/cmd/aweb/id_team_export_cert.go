@@ -17,6 +17,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
+	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
@@ -213,12 +214,7 @@ func checkPersonCurrent(ctx context.Context, resolver awid.TXTResolver, personDo
 // checkPersonCertificate requires cert to name the person, at the record's
 // key, globally, in teamID.
 func checkPersonCertificate(cert *awid.TeamCertificate, teamID string, record *awconfig.HumanRecord) error {
-	if cert.Team != teamID || cert.MemberDIDAW != record.StableID || cert.MemberDIDKey != record.DIDKey ||
-		awid.NormalizeIdentityScope(cert.IdentityScope) != awid.IdentityModeGlobal {
-		return refuse("member_mismatch", "certificate %s of %s names member %s %s (%s), not human %s %s (%s)",
-			cert.CertificateID, cert.Team, cert.MemberDIDAW, cert.MemberDIDKey, cert.IdentityScope, record.StableID, record.DIDKey, awid.IdentityModeGlobal)
-	}
-	return nil
+	return personMembershipRefusal(personmembership.CheckCertificate(cert, teamID, record.StableID, record.DIDKey))
 }
 
 // personSigner signs through the person's session and, since a signature may

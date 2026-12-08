@@ -20,13 +20,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -190,72 +190,33 @@ func executePersonInstallCert(ctx context.Context, p *personSelection, domain, t
 		return teamFetchCertOutput{}, err
 	}
 	personDomain := awconfig.NormalizeDomain(p.Domain)
-	dir := fetched.selected.dir
 	cert := fetched.cert
-	out := teamFetchCertOutput{Status: string(certificateInstalled), TeamID: request.teamID, Alias: strings.TrimSpace(cert.Alias), CertificateID: request.certificateID}
-	err = humanRecordLock(dir)(func() error {
-		if err := personUnchanged(personDomain, fetched.selected); err != nil {
-			return err
-		}
-		state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
-		if errors.Is(err, os.ErrNotExist) {
-			state, err = &awconfig.TeamState{}, nil
-		}
-		if err != nil {
-			return err
-		}
-		membership := state.Membership(request.teamID)
-		if membership != nil {
-			same := false
-			if installed, err := personMembershipCertificate(dir, membership); err == nil && strings.TrimSpace(membership.RegistryURL) == fetched.registry {
-				if same, err = sameTeamCertificate(installed, cert); err != nil {
-					return err
-				}
-			}
-			if same {
-				out.Status, out.CertPath = string(certificateAlreadyInstalled), membership.CertPath
-				return nil
-			}
-			if !force {
-				return refuse("certificate_conflict", "human %s already holds a different certificate for %s; --force replaces it", fetched.selected.record.StableID, request.teamID)
-			}
-		}
-		rel, err := awconfig.SaveTeamCertificateForTeamToIdentityHome(dir, request.teamID, cert)
-		if err != nil {
-			return err
-		}
-		if membership == nil {
-			state.Memberships = append(state.Memberships, awconfig.TeamMembership{TeamID: request.teamID})
-			membership = &state.Memberships[len(state.Memberships)-1]
-		}
-		membership.Alias = strings.TrimSpace(cert.Alias)
-		membership.CertPath = filepath.ToSlash(rel)
-		membership.JoinedAt = cert.IssuedAt
-		membership.RegistryURL = fetched.registry
-		if state.ActiveTeam == "" {
-			state.ActiveTeam = request.teamID
-		}
-		out.CertPath = membership.CertPath
-		return awconfig.SaveTeamStateToIdentityHome(dir, state)
+	status, certPath, err := personmembership.Install(personmembership.Request{
+		RecordDir: fetched.selected.dir, PersonID: fetched.selected.record.StableID, PersonDIDKey: fetched.selected.record.DIDKey,
+		TeamID: request.teamID, RegistryURL: fetched.registry, Certificate: cert, Force: force,
+		Unchanged: func() error { return personUnchanged(personDomain, fetched.selected) },
 	})
 	if err != nil {
-		return teamFetchCertOutput{}, err
+		return teamFetchCertOutput{}, personMembershipRefusal(err)
 	}
+	out := teamFetchCertOutput{Status: string(status), TeamID: request.teamID, Alias: strings.TrimSpace(cert.Alias), CertificateID: request.certificateID, CertPath: certPath}
 	return out, nil
 }
 
 // personMembershipCertificate is the certificate membership names, read from
 // the person's record.
 func personMembershipCertificate(dir string, membership *awconfig.TeamMembership) (*awid.TeamCertificate, error) {
-	path, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: dir}, membership.CertPath)
-	if err != nil {
-		return nil, err
+	return personmembership.Certificate(dir, membership)
+}
+
+// personMembershipRefusal is err with a personmembership refusal's code kept
+// as the command's refusal code.
+func personMembershipRefusal(err error) error {
+	var refused *personmembership.Refusal
+	if errors.As(err, &refused) {
+		return refuse(refused.Code, "%s", refused.Message)
 	}
-	cert, err := awid.LoadTeamCertificate(path)
-	if err != nil {
-		return nil, fmt.Errorf("load team certificate for %s: %w", membership.TeamID, err)
-	}
-	return cert, nil
+	return err
 }
 
 // personMembership is the person's installed membership in one team, as

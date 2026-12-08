@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -15,6 +14,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
+	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -606,15 +606,7 @@ func localHomeOfOtherTeam(home, team string, target certificateTarget) error {
 // sameTeamCertificate reports whether a and b are the same signed
 // certificate, byte for byte.
 func sameTeamCertificate(a, b *awid.TeamCertificate) (bool, error) {
-	encodedA, err := awid.EncodeTeamCertificateFile(a)
-	if err != nil {
-		return false, err
-	}
-	encodedB, err := awid.EncodeTeamCertificateFile(b)
-	if err != nil {
-		return false, err
-	}
-	return bytes.Equal(encodedA, encodedB), nil
+	return personmembership.SameCertificate(a, b)
 }
 
 // recordTeamCertificate is aw's: it saves cert at target unless status is
