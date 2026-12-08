@@ -27,8 +27,8 @@ person until they answer it. A thread has one open question at a time.
    must be able to decide from it.
 2. **The question**, one sentence that ends with a question mark.
 3. **Options**, numbered, **one to five**. Each option is one line: what
-   it is, then what you do if they pick it. Put your recommendation first and
-   end its line with "(recommended)".
+   it is, then what you do if they pick it. If you recommend one, put it
+   first and end its line with "(recommended)".
 
 Rules:
 - At most five options. With more, the choice is not ready: group the options,
@@ -69,9 +69,11 @@ still open in the same thread.
 <!-- PENDING(serving-side): the agent's verb to send a decision (its context and options), which opens the thread's question. -->
 
 Until aweb has that verb, no thread has an open question: send the decision,
-in the shape above, as an ordinary reply in the thread, and say that you wait
-the way your core's instructions say (needs-input, or your board), since the
-app can't show it yet. Clear that once they answer. A reply that settles it
+in the shape above, as an ordinary reply in the thread. Then set needs-input
+as your core's instructions say, with one line that points to the thread
+("waiting on <title> in aweb mail"), since the app can't show it yet. Don't
+ask the question again on a board or in the terminal: the answer comes in
+the thread. Clear needs-input once they answer. A reply that settles it
 answers it: say in the thread what you do, then act.
 
 ## FYI
@@ -88,7 +90,8 @@ The 0.71 release is out. The upgrade needs nothing from you; the notes are
 at <link>.
 ```
 
-Send an FYI as an ordinary reply in the thread (`/work-in-threads`, section 2).
+Send an FYI as an ordinary reply in the thread of its matter, or as a new
+thread for a new matter (`/work-in-threads`, section 2).
 
 ## Long form
 
@@ -103,12 +106,12 @@ between them yourself:
    HTML, and it must stand alone: never "see the HTML below". Start it with
    a two-sentence summary that tells the reader what the document is and
    what it concludes, then give the substance in plain words. It is never
-   empty, it stays under 20,000 characters, and it never contains the text
-   `--- aweb long-form v`: that text starts the framing, and a message that
-   holds it reads as ordinary mail, with no HTML.
+   empty, it stays under 20,000 characters (an emoji counts as two), and it
+   never contains the text `--- aweb long-form v`: that text starts the
+   framing, and a message that holds it reads as ordinary mail, with no HTML.
 2. **The title**: what it is, in a few words ("Plan: the 0.71 upgrade"), on
-   one line, at most 256 bytes in UTF-8 (about 200 characters of plain
-   English), with no control or direction-override characters. The thread's
+   one line, at most 256 bytes in UTF-8 (256 characters of plain English;
+   fewer with accents or other scripts), with no control or direction-override characters. The thread's
    row shows it, or the plain text's first line when there is no title.
 3. **The document, in HTML**, as below. The app shows it apart, when the
    person opens the row.
@@ -132,8 +135,9 @@ Write the document's structure, not its look:
   and no script; they are dropped. Without ids, a link to a place in the
   document goes nowhere.
 - **Links:** `<a href="https://...">the changelog</a>`, with an absolute
-  `https` address, no user name or password, at most 2,048 characters. The app shows it as text, "the changelog (https://...)", and
-  lists it under the document, where the person can choose to open it. Any
+  `https` address, no user name or password, at most 2,048 characters. The
+  app shows it as text, "the changelog (https://...)", and lists it under
+  the document, where the person can choose to open it. Any
   other link keeps its text and loses its address.
 - **No images.** The app shows an image only as "[Image: <its alt text>]".
   Say in the text what it would show.
