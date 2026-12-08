@@ -2248,9 +2248,28 @@ through the same issue-and-register owner. `--founder-home` refuses
 person or membership supplies team authority, and no key is copied into a
 standing home.
 
+The founding binds that admin team to its messaging service from the same
+founder home: `aweb id team register --team admin:<domain> --service BASE
+--founder-home HOME` and `aweb id team set-server --team admin --namespace
+<domain> --url BASE --founder-home HOME`. They use the same retained-key
+authority as the invite, the founding's pinned registry allowed by the
+namespace's `_awid` record. The registry must pin that key, which a team read
+the key signs establishes, before any member certificate is issued, service
+registration sent or server record published. The registration and the server record are then the
+ones the standing home's key would sign, and set-server's readback reads the
+team with that key. Beside `--identity-home` or an ambient standing home,
+`--founder-home` is usage.
+
+A self-held person's live roster read of a recipient, such as a mail to an
+alias of a private team, is signed through the person's session, as their
+other member reads are (`RegistryClient.ResolveTeamMemberWithSigner`).
+
 `aweb team join --human ID --human-domain D [--json]` reads the invitation
-from stdin, one line of at most 4096 bytes. It acts only for a person at a
-terminal, checked before stdin is read. An invitation for another person is
+from stdin, one line of at most 4096 bytes. A person whose key is in their
+keychain joins only at a terminal, checked before stdin is read. A person
+whom the retained selection names exactly joins through that selected
+custody with no terminal, and a selected custody that cannot open refuses,
+never falling back to the keychain (`personCustody`). An invitation for another person is
 refused as `member_mismatch` before any signature. The certificate is read at
 the invitation's registry, which the team namespace's record must allow. Its
 status must read active at that registry before it is installed into the
