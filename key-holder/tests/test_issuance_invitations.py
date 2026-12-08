@@ -8,8 +8,12 @@ bound request. Bob registers with his own key. Nothing here admits Bob to a
 team. (docs/id-certificates.md, "Human issuance and pending registration".)
 """
 
+import asyncio
 import base64
 import json
+import sqlite3
+import threading
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -124,7 +128,15 @@ async def bob_request(holder, invitation_id, person=None):
 
 
 async def statement(
-    world, raw, *, address=BOB, verifier=None, audience=None, origin=VERIFIER, at=None
+    world,
+    raw,
+    *,
+    address=BOB,
+    verifier=None,
+    audience=None,
+    origin=VERIFIER,
+    at=None,
+    expires_at=None,
 ):
     at = at or datetime.now(UTC).replace(microsecond=0)
     return await build_mailbox_statement(
@@ -133,7 +145,7 @@ async def statement(
         request=raw,
         address=address,
         verified_at=at,
-        expires_at=at + timedelta(hours=24),
+        expires_at=expires_at or at + timedelta(hours=24),
         signer=signer(*(verifier or world["verifier"])),
     )
 
@@ -316,6 +328,81 @@ async def test_evidence_that_does_not_bind_this_request_signs_nothing_and_binds_
     # Nothing was bound: Bob's own evidence still completes the original invitation.
     answer = await submit(holder, invitation_id, raw, await statement(world, raw))
     assert answer.status_code == 200, answer.text
+
+
+class HeldWriteLock:
+    """Another real writer holding the holder's store until ``until``.
+
+    It runs in its own thread with its own connection, as a concurrent holder
+    request would, so the holder's own BEGIN IMMEDIATE really waits for it.
+    """
+
+    def __init__(self, holder, until):
+        self.database = holder.store.directory / "holder.sqlite"
+        self.until = until
+        self.held = threading.Event()
+        self.thread = threading.Thread(target=self._hold)
+
+    def _hold(self):
+        db = sqlite3.connect(self.database, isolation_level=None)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            self.held.set()
+            time.sleep(max(0.0, (self.until - datetime.now(UTC)).total_seconds()))
+            db.execute("COMMIT")
+        finally:
+            db.close()
+
+    def __enter__(self):
+        self.thread.start()
+        assert self.held.wait(5)
+        return self
+
+    def __exit__(self, *exc):
+        self.thread.join()
+
+
+@pytest.mark.asyncio
+async def test_evidence_that_expires_while_the_holder_waits_signs_nothing(world):
+    # The statement is valid when the holder first checks it. It expires while
+    # the holder waits for another writer's lock, before the holder signs.
+    # Beside it, an otherwise identical statement that stays valid issues once.
+    holder = world["holder"]
+    for lifetime, issues in ((timedelta(0), False), (timedelta(hours=1), True)):
+        invitation = (await invite(world)).json()["invitation_id"]
+        _, _, raw = await bob_request(holder, invitation)
+        # Start 0.4 s before a whole second, so that the other writer holds
+        # the store for about 0.55 s, within the holder's 1 s busy timeout.
+        now = datetime.now(UTC)
+        await asyncio.sleep(((1_600_000 - now.microsecond) % 1_000_000) / 1_000_000)
+        boundary = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=1)
+        proof = await statement(
+            world,
+            raw,
+            at=boundary - timedelta(hours=1),
+            expires_at=boundary + lifetime,
+        )
+        before = issued_count(holder)
+        with HeldWriteLock(holder, until=boundary + timedelta(milliseconds=150)):
+            answer = await submit(holder, invitation, raw, proof)
+        if issues:
+            assert answer.status_code == 200, answer.text
+            assert answer.json()["state"] == "issued"
+            assert issued_count(holder) == before + 1
+        else:
+            assert answer.status_code == 403, answer.text
+            assert code(answer) == "mailbox_statement_expired"
+            assert issued_count(holder) == before
+            row = holder_invitation(holder, invitation)
+            assert row["response"] is None and row["request"] is None
+
+
+def holder_invitation(holder, invitation_id):
+    with holder.store._connection() as db:
+        return db.execute(
+            "SELECT * FROM issuance_invitations WHERE invitation_id=?",
+            (invitation_id,),
+        ).fetchone()
 
 
 @pytest.mark.asyncio

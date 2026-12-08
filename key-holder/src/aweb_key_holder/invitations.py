@@ -221,6 +221,20 @@ class IssuanceInvitations:
                 "request_id": asked["request_id"],
                 "subject_key": asked["subject_key"],
             }
+        self._check_mailbox_evidence(row, raw, proof)
+        trust = await self.public.person(
+            json.loads(row["inviter_chain"]),
+            person=row["inviter"],
+            identity_key=row["inviter_key"],
+            organisation=root.domain,
+        )
+        return 200, await self._issue(
+            invitation_id, raw, asked, trust, root, proof=proof
+        )
+
+    def _check_mailbox_evidence(self, row, raw, proof):
+        """The statement binds this exact request, from the invitation's
+        verifier at the key the holder still trusts, and is valid now."""
         if proof is None:
             raise Refused("mailbox_verification_required")
         if self.mailbox_verifiers.get(row["verifier"]) != row["verifier_key"]:
@@ -237,13 +251,6 @@ class IssuanceInvitations:
             )
         except IDCertificateError as error:
             raise Refused("mailbox_" + error.code) from error
-        trust = await self.public.person(
-            json.loads(row["inviter_chain"]),
-            person=row["inviter"],
-            identity_key=row["inviter_key"],
-            organisation=root.domain,
-        )
-        return 200, await self._issue(invitation_id, raw, asked, trust, root)
 
     async def show_invitation(self, caller, invitation_id):
         with self.store._connection() as db:
@@ -299,8 +306,13 @@ class IssuanceInvitations:
         caller.check_time()
         return await self._issue(invitation_id, raw, asked, trust, root)
 
-    async def _issue(self, invitation_id, raw, asked, trust, root):
-        """Sign Bob's exact request after rechecking everything under the lock."""
+    async def _issue(self, invitation_id, raw, asked, trust, root, *, proof=None):
+        """Sign Bob's exact request after rechecking everything under the lock.
+
+        ``proof`` is the mailbox statement a verified-email request carried; it
+        is checked again here, after the last wait, so that evidence that
+        expired while the holder waited signs nothing.
+        """
         await self._new_identity(asked["id"], asked["subject_key"])
         with self.store._connection() as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -314,6 +326,8 @@ class IssuanceInvitations:
                 raise Refused(voided)
             if self.gate(db).policy.grade("organisation.human.add") is not None:
                 raise Refused("state_changed")
+            if row["policy"] == VERIFIED_EMAIL:
+                self._check_mailbox_evidence(row, raw, proof)
             self._check_current_person(db, trust, root, row["inviter"])
             self._check_enrollment_available(db, asked["id"])
             issued = self._issue_person_certificate(
