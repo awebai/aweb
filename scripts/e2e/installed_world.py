@@ -45,7 +45,9 @@ SIGNER_IN_REGISTRY = "/run/aweb-test/standing.pem"
 SERVICES = ["dns", "registry-db", "registry-redis", "registry", "world-front"]
 # The registry is ready once its origin answers through the resolver, the front and the run CA. Each attempt is
 # bounded; the whole wait is bounded by READY_DEADLINE on a monotonic clock.
-READY_DEADLINE, READY_REQUEST = 120, 5
+# Each probe also gets READY_ALLOWANCE beyond its request for its container's own start; the wait as a whole never
+# runs past READY_DEADLINE + READY_ALLOWANCE.
+READY_DEADLINE, READY_REQUEST, READY_ALLOWANCE = 120, 5, 60
 READY_PROBE = """
 import sys, urllib.request
 with urllib.request.urlopen(sys.argv[1] + "/health", timeout=float(sys.argv[2])) as answer:
@@ -158,12 +160,14 @@ def caddyfile(origin: str) -> str:
 
 
 def certificates(tls: Path, hosts: list[str], now: datetime.datetime) -> None:
-    """The run CA's certificate and one leaf for exactly HOSTS, both valid for at most twelve hours."""
+    """The run CA's certificate and one leaf for exactly HOSTS, both valid for twelve hours from five minutes before
+    NOW (a small allowance for clock skew between containers)."""
 
     def name(text):
         return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, text)])
 
-    start, end = now - datetime.timedelta(minutes=5), now + datetime.timedelta(hours=12)
+    start = now - datetime.timedelta(minutes=5)
+    end = start + datetime.timedelta(hours=12)
     ca_key, leaf_key = (
         ec.generate_private_key(ec.SECP256R1()),
         ec.generate_private_key(ec.SECP256R1()),
@@ -291,16 +295,16 @@ def tail(text: str) -> str:
     return (text or "").strip()[-400:]
 
 
-def up(
+def claim(
     work: Path,
     awid_image: str,
     cli_image: str,
     origin: str,
     namespaces: list[str],
     smtp: bool = False,
-    run=subprocess.run,
-    clock=time,
 ) -> dict:
+    """WORK, fresh, for this world alone, and its state naming the project: nothing else is touched, so work that
+    already exists (another world's or not) is refused before any Docker call."""
     served = zones(origin, namespaces, FRONT_IP)
     work.mkdir(parents=True)
     state = {
@@ -314,30 +318,81 @@ def up(
         "ready": False,
     }
     save(work, state)
+    return state
+
+
+def refuse_overlapping_network(work: Path, state: dict, run) -> None:
+    """The world pins SUBNET; an existing network on it is someone else's and is left alone: the world refuses."""
+    listed = call(run, ["docker", "network", "ls", "--quiet"], work, state)
+    if listed.returncode:
+        raise WorldFailed(
+            f"the daemon's networks could not be listed (exit {listed.returncode})"
+        )
+    ids = listed.stdout.split()
+    if not ids:
+        return
+    inspected = call(
+        run,
+        [
+            "docker",
+            "network",
+            "inspect",
+            "--format",
+            "{{.Name}}{{range .IPAM.Config}} {{.Subnet}}{{end}}",
+            *ids,
+        ],
+        work,
+        state,
+    )
+    if inspected.returncode:
+        raise WorldFailed(
+            f"the daemon's networks could not be inspected (exit {inspected.returncode})"
+        )
+    ours = ipaddress.ip_network(SUBNET)
+    for line in inspected.stdout.splitlines():
+        name, *subnets = line.split()
+        for subnet in subnets:
+            try:
+                theirs = ipaddress.ip_network(subnet, strict=False)
+            except ValueError:
+                continue
+            if theirs.version == ours.version and theirs.overlaps(ours):
+                raise Refused(
+                    f"the network {name} ({subnet}) overlaps the world's {SUBNET}"
+                )
+
+
+def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
+    refuse_overlapping_network(work, state, run)
     for directory in ("world", "world/dns", "world/tls", "world/front"):
         (work / directory).mkdir(mode=0o700)
     private = work / "private"
     private.mkdir(mode=0o700)
     certificates(
         work / "world" / "tls",
-        [registry_host(origin)],
+        [registry_host(state["origin"])],
         datetime.datetime.now(datetime.timezone.utc),
     )
-    for zone in served.values():
+    for zone in state["zones"].values():
         (work / "world" / "dns" / f"{zone['name']}.db").write_text(
             zone_text(zone), encoding="utf-8"
         )
-    (work / "world" / "dns" / "Corefile").write_text(corefile(served), encoding="utf-8")
+    (work / "world" / "dns" / "Corefile").write_text(
+        corefile(state["zones"]), encoding="utf-8"
+    )
     (work / "world" / "front" / "Caddyfile").write_text(
-        caddyfile(origin), encoding="utf-8"
+        caddyfile(state["origin"]), encoding="utf-8"
     )
     (work / "compose-overlay.json").write_text(
-        json.dumps(overlay(namespaces, standing_signer(private)), indent=2) + "\n",
+        json.dumps(overlay(state["namespaces"], standing_signer(private)), indent=2)
+        + "\n",
         encoding="utf-8",
     )
     started = call(
         run,
-        compose(work, state, "up", "-d", *SERVICES, *(["smtp"] if smtp else [])),
+        compose(
+            work, state, "up", "-d", *SERVICES, *(["smtp"] if state["smtp"] else [])
+        ),
         work,
         state,
     )
@@ -351,47 +406,73 @@ def up(
     return state
 
 
+def up(
+    work: Path,
+    awid_image: str,
+    cli_image: str,
+    origin: str,
+    namespaces: list[str],
+    smtp: bool = False,
+    run=subprocess.run,
+    clock=time,
+) -> dict:
+    """claim then start, with no teardown of its own: `held` is the world's owner."""
+    return start(
+        work,
+        claim(work, awid_image, cli_image, origin, namespaces, smtp),
+        run=run,
+        clock=clock,
+    )
+
+
 def wait_ready(work: Path, state: dict, run, clock) -> None:
-    deadline, last = clock.monotonic() + READY_DEADLINE, "no attempt"
-    probe = [
-        "run",
-        "--rm",
-        "--no-deps",
-        "-T",
-        "--name",
-        f"{state['project']}-ready-probe",
-        "--entrypoint",
-        "python",
-        "registry",
-        "-c",
-        READY_PROBE,
-        state["origin"],
-        str(READY_REQUEST),
-    ]
-    while clock.monotonic() < deadline:
+    """Ready once the origin answers 200 through the resolver, the front and the CA, and that answer completes
+    within READY_DEADLINE. Each attempt asks for no more than the time left, and its process gets that plus
+    READY_ALLOWANCE, never past the deadline's own allowance."""
+    began = clock.monotonic()
+    deadline, last = began + READY_DEADLINE, "no attempt"
+    while (left := deadline - clock.monotonic()) > 0:
+        request = min(READY_REQUEST, left)
+        probe = [
+            "run",
+            "--rm",
+            "--no-deps",
+            "-T",
+            "--name",
+            f"{state['project']}-ready-probe",
+            "--entrypoint",
+            "python",
+            "registry",
+            "-c",
+            READY_PROBE,
+            state["origin"],
+            f"{request:.3f}",
+        ]
+        allowed = min(
+            request + READY_ALLOWANCE, deadline + READY_ALLOWANCE - clock.monotonic()
+        )
         try:
             answer = call(
-                run,
-                compose(work, state, *probe),
-                work,
-                state,
-                timeout=READY_REQUEST + 60,
+                run, compose(work, state, *probe), work, state, timeout=allowed
             )
-            if answer.returncode == 0 and answer.stdout.strip() == "ready":
-                return
-            last = f"exit {answer.returncode}: {tail(answer.stderr)}"
         except subprocess.TimeoutExpired:
             last = "the probe itself timed out"
-        clock.sleep(1)
+        else:
+            if answer.returncode == 0 and answer.stdout.strip() == "ready":
+                if clock.monotonic() <= deadline:
+                    return
+                last = "it answered ready only after the deadline"
+                break
+            last = f"exit {answer.returncode}: {tail(answer.stderr)}"
+        clock.sleep(max(0.0, min(1.0, deadline - clock.monotonic())))
     raise WorldFailed(
         f"{state['origin']} did not answer through the front within {READY_DEADLINE}s ({last})"
     )
 
 
-def down(work: Path, run=subprocess.run) -> list[str]:
-    """Take the project down and read back that nothing of it remains; every step is attempted, and each failure
-    or leftover is one error. The errors are kept in WORK/teardown.json."""
-    state = json.loads((work / "state.json").read_text(encoding="utf-8"))
+def down(work: Path, state: dict, run=subprocess.run) -> list[str]:
+    """Take STATE's project down and read back that nothing of it remains. Every step is attempted; each failure or
+    leftover is one error, and so is a receipt (WORK/teardown.json) that cannot be written."""
     errors = []
     label = f"label=com.docker.compose.project={state['project']}"
     steps = [
@@ -421,17 +502,23 @@ def down(work: Path, run=subprocess.run) -> list[str]:
     for what, argv, readback in steps:
         try:
             result = call(run, argv, work, state)
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except Exception as error:
             errors.append(f"{what}: {type(error).__name__}, its effect unknown")
             continue
         if result.returncode:
             errors.append(f"{what} exited {result.returncode}: {tail(result.stderr)}")
         elif readback and result.stdout.split():
             errors.append(f"{what} left: {' '.join(result.stdout.split())}")
-    (work / "teardown.json").write_text(
-        json.dumps({"project": state["project"], "errors": errors}, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    try:
+        (work / "teardown.json").write_text(
+            json.dumps({"project": state["project"], "errors": errors}, indent=2)
+            + "\n",
+            encoding="utf-8",
+        )
+    except Exception as error:
+        errors.append(
+            f"the teardown receipt could not be written: {type(error).__name__}"
+        )
     return errors
 
 
@@ -446,24 +533,23 @@ def held(
     run=subprocess.run,
     clock=time,
 ):
-    first = None
+    """The world for one case. Teardown is armed only once this call has claimed WORK; the case's own failure
+    stays the raised one, with teardown's errors attached as a note; a case that passed fails if its world could
+    not be taken down cleanly."""
+    state, first = claim(work, awid_image, cli_image, origin, namespaces, smtp), None
     try:
-        yield up(
-            work,
-            awid_image,
-            cli_image,
-            origin,
-            namespaces,
-            smtp=smtp,
-            run=run,
-            clock=clock,
-        )
+        yield start(work, state, run=run, clock=clock)
     except BaseException as error:
         first = error
         raise
     finally:
-        errors = down(work, run=run) if (work / "state.json").exists() else []
-        if errors and first is None:
+        try:
+            errors = down(work, state, run=run)
+        except Exception as error:
+            errors = [f"teardown did not complete: {type(error).__name__}"]
+        if errors and first is not None:
+            first.add_note("world teardown: " + "; ".join(errors))
+        elif errors:
             raise WorldFailed("teardown: " + "; ".join(errors))
 
 

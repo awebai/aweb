@@ -10,6 +10,7 @@ and a teardown that leaves anything of the project behind is a failure.
 import datetime
 import json
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -29,25 +30,54 @@ CLI = "sha256:" + "c" * 64
 
 
 class Docker:
-    """A scripted docker: each call is recorded; FAIL maps an argv fragment to the exit it answers with;
-    LEFT lists what a readback after `down` still finds."""
+    """A scripted docker: each call is recorded with its timeout; FAIL maps an argv fragment to the exit it answers
+    with; LEFT lists what a readback after `down` still finds; NETWORKS lists the daemon's existing networks as
+    "name subnet" lines. A readiness probe answers ready after READY_AFTER attempts, each advancing CLOCK by
+    PROBE_SECONDS; HANG makes every probe time out."""
 
-    def __init__(self, fail=None, left=None, ready_after=0):
-        self.calls, self.fail, self.left = [], fail or {}, left or {}
-        self.probes, self.ready_after = 0, ready_after
+    def __init__(
+        self,
+        fail=None,
+        left=None,
+        ready_after=0,
+        clock=None,
+        probe_seconds=0,
+        hang=False,
+        networks=None,
+    ):
+        self.calls, self.timeouts, self.fail, self.left = [], [], fail or {}, left or {}
+        self.probes, self.ready_after, self.clock = 0, ready_after, clock
+        self.probe_seconds, self.hang, self.networks = (
+            probe_seconds,
+            hang,
+            networks or [],
+        )
 
-    def __call__(self, argv, **kwargs):
+    def __call__(self, argv, timeout=None, **kwargs):
         self.calls.append(list(argv))
+        self.timeouts.append(timeout)
         text = " ".join(argv)
         for fragment, code in self.fail.items():
             if fragment in text:
                 return Result(argv, code, "", f"scripted failure: {fragment}")
         if "ready-probe" in text:
             self.probes += 1
+            if self.hang:
+                if self.clock:
+                    self.clock.now += timeout
+                raise subprocess.TimeoutExpired(argv, timeout)
+            if self.clock:
+                self.clock.now += self.probe_seconds
             ok = self.probes > self.ready_after
             return Result(
                 argv, 0 if ok else 1, "ready\n" if ok else "", "" if ok else "not yet"
             )
+        if argv[1:3] == ["network", "ls"] and "--filter" not in argv:
+            return Result(
+                argv, 0, "".join(f"{line.split()[0]}\n" for line in self.networks), ""
+            )
+        if argv[1:3] == ["network", "inspect"]:
+            return Result(argv, 0, "".join(f"{line}\n" for line in self.networks), "")
         readback = {"ps": "container", "volume": "volume", "network": "network"}.get(
             argv[1]
         )
@@ -169,10 +199,12 @@ class Certificates(unittest.TestCase):
         )
         leaf.verify_directly_issued_by(ca)
         self.assertIsInstance(leaf.public_key(), ec.EllipticCurvePublicKey)
-        self.assertLessEqual(
-            leaf.not_valid_after_utc - now, datetime.timedelta(hours=12)
-        )
-        self.assertLessEqual(ca.not_valid_after_utc - now, datetime.timedelta(hours=12))
+        for certificate in (ca, leaf):
+            self.assertLessEqual(
+                certificate.not_valid_after_utc - certificate.not_valid_before_utc,
+                datetime.timedelta(hours=12),
+            )
+            self.assertLessEqual(certificate.not_valid_before_utc, now)
         self.assertEqual(stat.S_IMODE((tls / "server.key").stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE((tls / "ca.pem").stat().st_mode), 0o644)
         self.assertFalse((tls / "ca.key").exists())
@@ -266,7 +298,8 @@ class Lifecycle(unittest.TestCase):
 
     def test_teardown_attempts_every_readback_even_when_one_fails(self):
         docker = Docker(fail={"down": 1, "volume ls": 1})
-        errors = world.down(self.work_with_state(), run=docker)
+        state = self.up(Docker())
+        errors = world.down(self.work, state, run=docker)
         self.assertEqual(len(errors), 2)
         self.assertTrue(any(c[:3] == ["docker", "network", "ls"] for c in docker.calls))
         self.assertTrue(any(c[:3] == ["docker", "ps", "-a"] for c in docker.calls))
@@ -285,9 +318,123 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(len(restarted), 1)
         self.assertEqual(restarted[0][-1], "dns")
 
-    def work_with_state(self):
+    def held(self, docker, clock=None, **kwargs):
+        return world.held(
+            self.work,
+            AWID,
+            CLI,
+            ORIGIN,
+            NAMESPACES,
+            run=docker,
+            clock=clock or Clock(),
+            **kwargs,
+        )
+
+    def test_work_that_already_holds_another_world_is_refused_without_any_docker_call(
+        self,
+    ):
         self.up(Docker())
-        return self.work
+        before = {p.name: p.read_bytes() for p in self.work.iterdir() if p.is_file()}
+        docker = Docker()
+        with self.assertRaises(FileExistsError):
+            with self.held(docker):
+                self.fail("the body must not run")
+        self.assertEqual(docker.calls, [])
+        self.assertEqual(
+            {p.name: p.read_bytes() for p in self.work.iterdir() if p.is_file()}, before
+        )
+
+    def test_a_start_that_fails_after_its_claim_still_takes_down_its_own_project(self):
+        docker = Docker(fail={" up ": 1})
+        with self.assertRaises(world.WorldFailed):
+            with self.held(docker):
+                self.fail("the body must not run")
+        project = json.loads((self.work / "state.json").read_text())["project"]
+        down = docker.compose("down")
+        self.assertEqual(len(down), 1)
+        self.assertEqual(down[0][down[0].index("-p") + 1], project)
+
+    def test_an_existing_network_on_the_subnet_refuses_the_world_and_is_left_alone(
+        self,
+    ):
+        docker = Docker(networks=["someone-else 10.243.17.128/25"])
+        with self.assertRaises(world.Refused):
+            with self.held(docker):
+                self.fail("the body must not run")
+        self.assertEqual(docker.compose("up"), [])
+        self.assertFalse(any("rm" in c and "someone-else" in c for c in docker.calls))
+
+    def test_a_network_off_the_subnet_does_not_refuse_the_world(self):
+        docker = Docker(networks=["bridge 172.17.0.0/16"])
+        with self.held(docker) as state:
+            self.assertTrue(state["ready"])
+
+    def test_a_ready_answer_that_completes_after_the_deadline_is_not_ready(self):
+        clock = Clock()
+        docker = Docker(clock=clock, probe_seconds=121)
+        with self.assertRaises(world.WorldFailed) as raised:
+            with self.held(docker, clock=clock):
+                self.fail("the body must not run")
+        self.assertIn("after the deadline", str(raised.exception))
+
+    def test_a_ready_answer_within_the_deadline_is_ready(self):
+        clock = Clock()
+        docker = Docker(clock=clock, probe_seconds=1, ready_after=3)
+        with self.held(docker, clock=clock) as state:
+            self.assertTrue(state["ready"])
+        self.assertLessEqual(clock.now, world.READY_DEADLINE)
+
+    def test_each_attempt_carries_only_the_time_that_remains(self):
+        clock = Clock()
+        docker = Docker(clock=clock, probe_seconds=58, ready_after=10**6)
+        with self.assertRaises(world.WorldFailed):
+            with self.held(docker, clock=clock):
+                pass
+        probes = [
+            (c, t)
+            for c, t in zip(docker.calls, docker.timeouts)
+            if "ready-probe" in " ".join(c)
+        ]
+        last, timeout = probes[-1]
+        remaining = world.READY_DEADLINE - (58 + 1) * (len(probes) - 1)
+        self.assertLessEqual(float(last[-1]), remaining)
+        self.assertLess(float(last[-1]), world.READY_REQUEST)
+        self.assertLessEqual(timeout, float(last[-1]) + world.READY_ALLOWANCE)
+
+    def test_hung_probes_are_bounded_by_the_deadline_and_its_allowance(self):
+        clock = Clock()
+        docker = Docker(clock=clock, hang=True)
+        with self.assertRaises(world.WorldFailed) as raised:
+            with self.held(docker, clock=clock):
+                pass
+        self.assertIn("timed out", str(raised.exception))
+        self.assertLessEqual(clock.now, world.READY_DEADLINE + world.READY_ALLOWANCE)
+
+    def test_a_teardown_receipt_that_cannot_be_written_keeps_the_case_failure_first(
+        self,
+    ):
+        docker = Docker()
+        with self.assertRaises(KeyError) as raised:
+            with self.held(docker):
+                (self.work / "teardown.json").mkdir()
+                raise KeyError("the case's own failure")
+        self.assertIn("teardown", " ".join(getattr(raised.exception, "__notes__", [])))
+        self.assertEqual(len(docker.compose("down")), 1)
+        for kind in (
+            ["docker", "ps", "-a"],
+            ["docker", "volume", "ls"],
+            ["docker", "network", "ls"],
+        ):
+            self.assertTrue(
+                any(c[: len(kind)] == kind and "--filter" in c for c in docker.calls)
+            )
+
+    def test_a_teardown_receipt_that_cannot_be_written_fails_a_world_that_passed(self):
+        docker = Docker()
+        with self.assertRaises(world.WorldFailed) as raised:
+            with self.held(docker):
+                (self.work / "teardown.json").mkdir()
+        self.assertIn("receipt", str(raised.exception))
 
 
 class Clock:
