@@ -203,6 +203,100 @@ class Lane(unittest.TestCase):
         self.assertIn("teardown", rows["w1"]["reason"])
 
 
+class Evidence(unittest.TestCase):
+    def test_only_the_public_record_of_each_case_reaches_the_evidence(self):
+        out, evidence = (
+            Path(tempfile.mkdtemp()) / "lane",
+            Path(tempfile.mkdtemp()) / "evidence",
+        )
+        case = out / "cases" / "k"
+        for name in ("calls", "world/tls", "private", "fs/exchange", "loss"):
+            (case / name).mkdir(parents=True)
+        for name, text in (
+            ("journey.json", "{}"),
+            ("teardown.json", "{}"),
+            ("state.json", "{}"),
+            ("calls/01-create.stdout", "answer"),
+            ("loss/loss.jsonl", "{}"),
+            ("world/tls/server.key", "KEY"),
+            ("private/server.env", "TOKEN"),
+            ("fs/exchange/k3.out", "private answer"),
+            ("compose-overlay.json", "{}"),
+        ):
+            (case / name).write_text(text, encoding="utf-8")
+        for name in ("lane.json", "rows.json"):
+            (out / name).write_text("{}", encoding="utf-8")
+        lane.publish_evidence(out, evidence)
+        kept = sorted(
+            str(p.relative_to(evidence)) for p in evidence.rglob("*") if p.is_file()
+        )
+        self.assertEqual(
+            kept,
+            [
+                "cases/k/calls/01-create.stdout",
+                "cases/k/journey.json",
+                "cases/k/loss/loss.jsonl",
+                "cases/k/state.json",
+                "cases/k/teardown.json",
+                "lane.json",
+                "rows.json",
+            ],
+        )
+
+
+class Main(unittest.TestCase):
+    def test_a_lane_that_cannot_start_still_leaves_its_verdict_in_the_evidence(self):
+        directory = Path(tempfile.mkdtemp())
+        environ = pair(directory)
+        out, evidence = (
+            Path(tempfile.mkdtemp()) / "lane",
+            Path(tempfile.mkdtemp()) / "evidence",
+        )
+        printed = io.StringIO()
+        with redirect_stdout(printed):
+            code = lane.main(
+                [str(directory), str(out), str(evidence)],
+                environ={**environ, "AWEB_GATE_PAIR_RECEIPT_SHA256": "0" * 64},
+                run=Journeys(),
+                held=World(),
+                build=lambda *a, **k: BUILT,
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            printed.getvalue(),
+            "installed-journeys FAILED: build-receipt.json does not match its pin\n",
+        )
+        record = json.loads((evidence / "lane.json").read_text())
+        self.assertEqual(record["verdict"], "FAILED")
+        self.assertIn("pin", record["reason"])
+
+    def test_a_lane_that_runs_publishes_its_evidence(self):
+        directory = Path(tempfile.mkdtemp())
+        environ = pair(directory)
+        out, evidence = (
+            Path(tempfile.mkdtemp()) / "lane",
+            Path(tempfile.mkdtemp()) / "evidence",
+        )
+        with redirect_stdout(io.StringIO()):
+            code = lane.main(
+                [str(directory), str(out), str(evidence)],
+                environ=environ,
+                run=Journeys(),
+                held=World(),
+                build=lambda *a, **k: BUILT,
+                clock=Clock(),
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            json.loads((evidence / "lane.json").read_text())["verdict"], "PASSED"
+        )
+        self.assertTrue((evidence / "cases" / "a" / "journey.json").exists())
+
+    def test_anything_but_three_paths_is_a_usage_error(self):
+        with self.assertRaises(SystemExit):
+            lane.main(["only-one"])
+
+
 class Pair(unittest.TestCase):
     def setUp(self):
         self.directory = Path(tempfile.mkdtemp())

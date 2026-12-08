@@ -178,6 +178,29 @@ def run_case(
     return row, clean
 
 
+# What of a case is public evidence: its verdict, its world's state (no secret is ever in it) and teardown, its
+# recorded calls and a lost-answer record. Never its world directory (TLS keys), private directory (env-files, the
+# signer), CLI file system (homes, custody, the exchange) or the resolved Compose overlay.
+PUBLIC_CASE_FILES = ("journey.json", "state.json", "teardown.json")
+PUBLIC_CASE_DIRECTORIES = ("calls", "loss")
+
+
+def publish_evidence(out: Path, evidence: Path) -> None:
+    evidence.mkdir(parents=True)
+    for name in ("lane.json", "rows.json"):
+        if (out / name).exists():
+            shutil.copyfile(out / name, evidence / name)
+    for case in sorted((out / "cases").iterdir()) if (out / "cases").exists() else []:
+        kept = evidence / "cases" / case.name
+        kept.mkdir(parents=True)
+        for name in PUBLIC_CASE_FILES:
+            if (case / name).is_file():
+                shutil.copyfile(case / name, kept / name)
+        for name in PUBLIC_CASE_DIRECTORIES:
+            if (case / name).is_dir():
+                shutil.copytree(case / name, kept / name, symlinks=False)
+
+
 def lane(
     pair_dir: Path,
     repo: Path,
@@ -239,8 +262,33 @@ def lane(
     return 0 if verdict == "PASSED" else 1
 
 
+def main(argv: list[str], environ=os.environ, **seams) -> int:
+    """PAIR_DIR OUT EVIDENCE: the lane in OUT (on the gate's bind root, where its worlds' mounts are), then its public
+    record copied to EVIDENCE whatever the outcome. A lane that cannot start records why as a FAILED verdict."""
+    if len(argv) != 3:
+        raise SystemExit("usage: installed_lane.py PAIR_DIR OUT EVIDENCE")
+    pair_dir, out, evidence = (Path(a).resolve() for a in argv)
+    try:
+        return lane(pair_dir, HERE.parents[1], out, environ=environ, **seams)
+    except (LaneRefused, installed_images.BuildFailed) as refused:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "lane.json").write_text(
+            json.dumps(
+                {
+                    "verdict": "FAILED",
+                    "required": REQUIRED_CASES,
+                    "reason": str(refused),
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        print(f"installed-journeys FAILED: {refused}")
+        return 1
+    finally:
+        publish_evidence(out, evidence)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: installed_lane.py PAIR_DIR OUT")
-    repo = HERE.parents[1]
-    sys.exit(lane(Path(sys.argv[1]).resolve(), repo, Path(sys.argv[2]).resolve()))
+    sys.exit(main(sys.argv[1:]))
