@@ -1247,6 +1247,70 @@ Before signing, the verifier checks that the subject key is the key that
 completed its email check, for that same address. The statement vouches for
 mailbox control only; it is not a team admission and grants no membership.
 
+#### Mailbox verifier interface
+
+A verifier issues the statement above through two operations. They involve
+no account and no session: no account or session is created, read or reused
+on either side. An issuer trusts a verifier by its canonical base URL B (an
+https origin with an optional path prefix, the team server URL rule;
+http only on loopback). The issuer pins B with the verifier's statement key,
+and both the invitation and the statement's `verifier` field carry B. Any
+service that implements these operations can be the issuer's verifier. A
+hosted one may run them over its own emailed-code machinery, provided it
+never enters its account sign-in.
+
+**Start: `POST B/v1/mailbox-challenges`.** The body is
+`{"issuer", "address", "request"}`:
+
+- `issuer` is the issuer's origin;
+- `address` is the address as invited;
+- `request` is the subject's signed ID certificate request file, unpadded
+  base64url.
+
+The call needs no other authentication. Before mailing anything, the
+verifier checks that:
+
+- the request is a valid human issue request, whose signature proves the
+  subject key;
+- the address normalises;
+- the issuer is a canonical origin.
+
+The verifier then mails a fresh code to the normalised address. The mail
+names the issuer, gives the code and the subject key's fingerprint
+(`key_fingerprint`, the form the client prints), and contains no link. A
+challenge is bound to (issuer, normalised address, request bytes). Every
+start makes a new challenge; none is reused. The answer is 202
+`{"challenge_id", "expires_at", "code_digits"}`.
+
+**Complete: `POST B/v1/mailbox-challenges/{challenge_id}/complete`.** The
+body is `{"code"}`. The call is signed by the request's subject key as a
+bare-key v2 identity request: `Authorization: DIDKey`, an empty `did_aw`
+claim, and no `X-AWEB-DID-AW` header. Another key cannot complete. A correct
+code consumes the challenge and answers 200 with the statement's wire form.
+Its `audience` is the challenge's issuer, `verified_at` is when the code was
+consumed, and it lives at most 24 hours. A completed challenge answers the
+same statement bytes again to the same key.
+
+**Limits.** Each challenge allows 5 tries, and the fifth wrong code consumes
+it. Each address allows 10 wrong codes per 24 hours, counted across every
+code the verifier sends. Mail is limited to 5 per address per hour, 5 per
+subject key per hour and 20 per client per hour. `retry_after` is the time
+until the oldest counted event leaves its window.
+
+**Refusals** are flat `{"code"}` objects:
+
+| HTTP | `code` | When |
+| --- | --- | --- |
+| 400 | `malformed` | the body or path is not the closed shape |
+| 400 | `request_invalid` | the request is not a valid human issue request, or the address or issuer does not normalise |
+| 401 | `possession_unproved` | completion is not signed by the request's subject key |
+| 404 | `challenge_unknown` | no such challenge |
+| 409 | `code_wrong` | wrong code; also carries `attempts_left` |
+| 410 | `challenge_expired` | the challenge expired before a correct code |
+| 410 | `attempts_exhausted` | the fifth wrong code consumed the challenge |
+| 429 | `throttled` | a limit above; also carries `retry_after`, in seconds |
+| 503 | `unavailable` | the verifier cannot mail or sign now |
+
 ### Self-custodial child requests and re-sign transport
 
 J1's cross-machine admission and J10's local-child re-sign use one explicit
