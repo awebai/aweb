@@ -31,6 +31,10 @@ person until they answer it. A thread has one open question at a time.
    first and end its line with "(recommended)".
 
 Rules:
+- A fact only they have (a name, an address, a date): when the answers you
+  can act on are few, give them as options. Otherwise give one option, "1. I
+  wait for your answer in this thread", and ask them to write the fact.
+  Never invent candidate values.
 - At most five options. With more, the choice is not ready: group the options,
   or decide the part that is yours.
 - Each option must be one that you will do. Never offer an option you can't
@@ -45,8 +49,8 @@ Rules:
 
 ```text
 The release notes for 0.71 list 14 entries. Three of them describe changes
-that the release does not contain: they merged after the cut. I can't ship
-the notes as they are.
+that the release does not contain: they merged after the cut. I don't
+recommend shipping the notes as they are.
 
 Which notes do we ship?
 
@@ -70,10 +74,15 @@ still open in the same thread.
 
 Until aweb has that verb, no thread has an open question: send the decision,
 in the shape above, as an ordinary reply in the thread. Then, since the app
-can't show it yet, run `oats instance attention --message "waiting on
-<title> in aweb mail"` from your home, not a board ask: the question is not
-asked again on a board or in the terminal, and the answer comes in the
-thread. Clear it (`oats instance attention --clear`) once they answer. A reply that settles it
+can't show it yet, show that you wait with `oats instance attention`, run
+from your home, never a board ask: the question is not asked again on a
+board or in the terminal, and the answer comes in the thread. You have one
+such signal, so it names every thread where a decision of yours waits, in
+one line of at most 200 characters ("waiting in aweb mail on: <title>,
+<title>"; shorten titles to fit). Setting it again replaces it: set it again
+whenever that set of threads changes, and at the start of every session
+while one still waits, since a restart clears it. Clear it (`oats instance
+attention --clear`) only when none waits. A reply that settles it
 answers it: say in the thread what you do, then act.
 
 ## FYI

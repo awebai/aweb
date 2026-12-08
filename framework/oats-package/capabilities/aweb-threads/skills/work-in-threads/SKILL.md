@@ -106,6 +106,12 @@ chat: they mean something else.
 Don't resolve a thread with an open question. If the matter is dropped, say
 so in the thread, then resolve it.
 
+<!-- PENDING(product): what happens when resolution meets an unanswered question, decided by both sides. -->
+
+Until that is decided, if a question is still open when the matter is
+dropped, say in the thread that it no longer needs an answer, and leave the
+thread as it is.
+
 ## 6. Messages you receive
 
 In a thread with your person, act on your person's verified messages as
