@@ -65,3 +65,34 @@ func TestOrgFounderOfflineCLI(t *testing.T) {
 		t.Fatalf("prepare accepted NAME: %s", raw)
 	}
 }
+
+func TestOrgFounderCustodyIsExcludedFromGit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	dir := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "aw")
+	buildAwBinary(t, ctx, bin)
+	if raw, err := exec.Command("git", "init", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, raw)
+	}
+	cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--json")
+	cmd.Dir = dir
+	configureHumanInitWithoutTerminal(cmd)
+	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "AW_NO_UPDATE_CHECK=1")
+	if raw, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("prepare in git: %v %s", err, raw)
+	}
+	home := filepath.Join(dir, ".aweb-founder", "acme.example")
+	for _, key := range []string{"controller.key", "founder.key", "admin.key", "founder.json"} {
+		if err := exec.Command("git", "-C", dir, "check-ignore", "--quiet", "--", filepath.Join(home, key)).Run(); err != nil {
+			t.Fatalf("custody is not ignored: %s", key)
+		}
+	}
+	status, err := exec.Command("git", "-C", dir, "status", "--porcelain", "--untracked-files=all").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(status), ".aweb-founder") || strings.Contains(string(status), ".key") {
+		t.Fatalf("private keys offered to git add: %s", status)
+	}
+}

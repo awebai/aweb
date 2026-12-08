@@ -21,6 +21,11 @@ import (
 	"github.com/awebai/aw/internal/pathpreflight"
 )
 
+// DefaultFounderRegistry is the hosted registry selected for own-domain
+// founding by the approved aweb-adyx.11.1.3 three-journey contract (d092ec9a).
+// It is separate from awid.DefaultAWIDRegistryURL, the frozen legacy registry.
+const DefaultFounderRegistry = "https://api.awdid.org"
+
 // Key inputs are paths to protected signer files, never private bytes in argv.
 type Options struct {
 	Domain, Name, Home, Directory, Registry        string
@@ -93,7 +98,8 @@ type operation struct {
 	store   awconfig.RecoveryFile
 }
 
-func normalOptions(o Options) (Options, error) {
+// ResolveOptions validates and resolves local targets without creating state.
+func ResolveOptions(o Options) (Options, error) {
 	o.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(o.Domain), "."))
 	label := regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	if len(o.Domain) > 253 || !strings.Contains(o.Domain, ".") {
@@ -158,7 +164,7 @@ func protected(path string, directory bool) error {
 
 func begin(o Options, prepare bool) (*operation, func(), error) {
 	var err error
-	o, err = normalOptions(o)
+	o, err = ResolveOptions(o)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -244,7 +250,7 @@ func (op *operation) initial(prepare bool) (*state, error) {
 	o := op.options
 	s := &state{Version: 1, Domain: o.Domain, Registry: o.Registry, RegistryTrusted: !o.registryDerived, ProofRequested: o.ProveHuman}
 	if s.Registry == "" {
-		s.Registry = "https://api.awdid.org"
+		s.Registry = DefaultFounderRegistry
 	}
 	paths := []*string{&s.ControllerKey, &s.FounderKey, &s.AdminKey}
 	inputs := []string{o.ControllerKey, o.FounderKey, o.AdminKey}
@@ -386,7 +392,7 @@ func Create(ctx context.Context, o Options) (Result, error) {
 		return Result{}, refuse("organisation_name_required", "Supply NAME, the organisation name: aw org create --root-domain DOMAIN NAME.")
 	}
 	if o.Registry == "" && o.ControllerKey != "" && o.FounderKey != "" && o.AdminKey != "" {
-		checked, err := normalOptions(o)
+		checked, err := ResolveOptions(o)
 		if err != nil {
 			return Result{}, err
 		}

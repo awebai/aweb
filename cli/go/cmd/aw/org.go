@@ -8,6 +8,9 @@ import (
 	"github.com/awebai/aw/awid"
 	"github.com/awebai/aw/internal/orgcreate"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -330,7 +333,7 @@ var orgPrepareCmd = &cobra.Command{
 
 func addFounderFlags(cmd *cobra.Command, create bool) {
 	cmd.Flags().String("root-domain", "", "Exact own-domain namespace; no hosted login is required")
-	cmd.Flags().String("registry", "", "Registry origin (prepare defaults to https://api.awdid.org; create checks saved/DNS selection)")
+	cmd.Flags().String("registry", "", "Registry origin (prepare defaults to "+orgcreate.DefaultFounderRegistry+"; create checks saved/DNS selection)")
 	cmd.Flags().String("home", "", "Protected founder setup directory (default .aweb-founder/DOMAIN)")
 	if create {
 		cmd.Flags().String("controller-key", "", "Protected Ed25519 PEM namespace-controller key file (direct create)")
@@ -353,7 +356,60 @@ func founderOptions(cmd *cobra.Command, name string) (orgcreate.Options, error) 
 	if cmd.Flags().Changed("name") {
 		return o, usageError("Supply the organisation name as NAME, without --name, on the own-domain path")
 	}
-	return o, nil
+	resolved, err := orgcreate.ResolveOptions(o)
+	if err != nil {
+		return o, err
+	}
+	if err := ensureFounderHomeGitignored(resolved.Home); err != nil {
+		return o, err
+	}
+	return resolved, nil
+}
+
+// Reuse the existing private-home exclusion owner before creating any signer.
+// Walk to an existing ancestor so a fresh nested home still finds its worktree.
+func ensureFounderHomeGitignored(home string) error {
+	probe := home
+	for {
+		if _, err := os.Stat(probe); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return nil
+		}
+		probe = parent
+	}
+	repo, err := currentGitWorktreeRootFromDir(probe)
+	if err != nil {
+		return nil
+	}
+	rel, err := filepath.Rel(canonicalTeamUpPath(repo), canonicalTeamUpPath(home))
+	if err != nil {
+		return err
+	}
+	if rel == "." {
+		return usageError("The founder home cannot be the Git worktree root; choose a private --home directory")
+	}
+	if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil
+	}
+	tracked, err := exec.Command("git", "-C", repo, "ls-files", "-z", "--", rel).Output()
+	if err != nil {
+		return err
+	}
+	if len(tracked) > 0 {
+		return usageError("The selected founder home contains tracked files; choose an untracked private --home before preparing keys")
+	}
+	if err := ensureTeamAddHomeGitignored(repo, home); err != nil {
+		return err
+	}
+	if err := exec.Command("git", "-C", repo, "check-ignore", "--quiet", "--", rel+"/").Run(); err != nil {
+		return usageError("The founder home could not be excluded from Git; choose a private --home outside the worktree")
+	}
+	return nil
 }
 func runFounderCreate(cmd *cobra.Command, name string) error {
 	o, err := founderOptions(cmd, name)
