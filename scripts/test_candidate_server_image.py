@@ -225,11 +225,13 @@ else:raise SystemExit('unexpected docker call '+repr(a))
         (self.bin / "uname").chmod(0o755)
         out = self.base / "wrapper-out"
         ledger = self.base / "ledger.tsv"
+        registry = self.base / "runs.tsv"
         env = {
             **os.environ,
             **self.env,
             "EXPORT_STATE": str(state),
             "AWEB_GATE_LEDGER": str(ledger),
+            "AWEB_GATE_RUN_REGISTRY": str(registry),
         }
         r = subprocess.run(
             [
@@ -297,6 +299,13 @@ else:raise SystemExit('unexpected docker call '+repr(a))
             (failed / "wrapper-verdict.log").read_text(),
         )
         self.assertFalse((failed / "server-receipt.json").exists())
+        rows = [line.split("\t") for line in registry.read_text().splitlines()]
+        self.assertEqual([row[1] for row in rows], [str(out), str(failed)])
+        self.assertTrue(
+            all(
+                (Path(path) / "run-id").read_text().strip() == run for run, path in rows
+            )
+        )
 
     def test_shell_source_guard_refuses_before_docker(self):
         env = {**os.environ, **self.env, "EXPORT_FAIL": "1"}

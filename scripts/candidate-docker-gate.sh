@@ -333,6 +333,9 @@ suite_projects=(
 # Install cleanup before the first Docker allocation. Logs outlive the run.
 : > "$LOG_DIR/owned-resources.tsv"
 printf '%s\n' "$run_id" > "$LOG_DIR/run-id"
+if [[ -n "$server_image_out" && -n "${AWEB_GATE_RUN_REGISTRY:-}" ]]; then
+  printf '%s\t%s\n' "$run_id" "$LOG_DIR" >> "$AWEB_GATE_RUN_REGISTRY"
+fi
 printf '%s\n' "$SYNCHRONIZED_MAIN_SHA" > "$LOG_DIR/synchronized-main-sha"
 # The run's plan: every lane after static runs at once, its containers
 # weighted by its measured CPU-seconds (candidate-gate/measured-work.json);
