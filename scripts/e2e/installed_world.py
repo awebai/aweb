@@ -448,9 +448,8 @@ def wait_ready(work: Path, state: dict, run, clock) -> None:
             state["origin"],
             f"{request:.3f}",
         ]
-        allowed = min(
-            request + READY_ALLOWANCE, deadline + READY_ALLOWANCE - clock.monotonic()
-        )
+        # request <= left, so this never runs past the deadline's own allowance.
+        allowed = request + READY_ALLOWANCE
         try:
             answer = call(
                 run, compose(work, state, *probe), work, state, timeout=allowed
