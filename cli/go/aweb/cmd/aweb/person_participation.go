@@ -174,8 +174,8 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 // already_installed and nothing is written. Another certificate for the team
 // is certificate_conflict unless force is given; force replaces only that
 // certificate, never the person, key or team, which the read already bound.
-func executePersonInstallCert(ctx context.Context, p *personSelection, domain, team, certificateID string, force bool, resolver awid.TXTResolver) (teamFetchCertOutput, error) {
-	request, err := checkMembershipRequest(domain, team, certificateID)
+func executePersonInstallCert(ctx context.Context, p *personSelection, domain, team, certificateID, registry string, force bool, resolver awid.TXTResolver) (teamFetchCertOutput, error) {
+	request, err := checkMembershipRequest(domain, team, certificateID, registry)
 	if err != nil {
 		return teamFetchCertOutput{}, err
 	}
@@ -204,7 +204,7 @@ func executePersonInstallCert(ctx context.Context, p *personSelection, domain, t
 		membership := state.Membership(request.teamID)
 		if membership != nil {
 			same := false
-			if installed, err := personMembershipCertificate(dir, membership); err == nil && strings.TrimSpace(membership.RegistryURL) == fetched.pin {
+			if installed, err := personMembershipCertificate(dir, membership); err == nil && strings.TrimSpace(membership.RegistryURL) == fetched.registry {
 				if same, err = sameTeamCertificate(installed, cert); err != nil {
 					return err
 				}
@@ -228,7 +228,7 @@ func executePersonInstallCert(ctx context.Context, p *personSelection, domain, t
 		membership.Alias = strings.TrimSpace(cert.Alias)
 		membership.CertPath = filepath.ToSlash(rel)
 		membership.JoinedAt = cert.IssuedAt
-		membership.RegistryURL = fetched.pin
+		membership.RegistryURL = fetched.registry
 		if state.ActiveTeam == "" {
 			state.ActiveTeam = request.teamID
 		}

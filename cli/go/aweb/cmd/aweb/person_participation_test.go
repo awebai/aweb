@@ -91,7 +91,7 @@ func TestPersonInstallsTheirMembershipCertificate(t *testing.T) {
 	ambient := treeOf(t, w.agent)
 	prompts, show := 0, &bytes.Buffer{}
 
-	out, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, show), w.op.domain, "crew", w.certificateID, false, resolver)
+	out, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, show), w.op.domain, "crew", w.certificateID, "", false, resolver)
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestPersonInstallsTheirMembershipCertificate(t *testing.T) {
 	}
 
 	installed := treeOf(t, dir)
-	again, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, false, resolver)
+	again, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, "", false, resolver)
 	if err != nil || again.Status != "already_installed" {
 		t.Fatalf("the same certificate again: %+v, %v", again, err)
 	}
@@ -141,7 +141,7 @@ func TestPersonInstallsTheirMembershipCertificate(t *testing.T) {
 			t.Fatal(err)
 		}
 		held := treeOf(t, dir)
-		_, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, false, resolver)
+		_, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, "", false, resolver)
 		var refused *refusal
 		if !errors.As(err, &refused) || refused.code != "certificate_conflict" {
 			t.Fatalf("another certificate held: %v, want certificate_conflict", err)
@@ -149,7 +149,7 @@ func TestPersonInstallsTheirMembershipCertificate(t *testing.T) {
 		if !reflect.DeepEqual(treeOf(t, dir), held) {
 			t.Fatal("a refused install changed the person's record")
 		}
-		replaced, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, true, resolver)
+		replaced, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, "", true, resolver)
 		if err != nil || replaced.Status != "installed" {
 			t.Fatalf("--force: %+v, %v", replaced, err)
 		}
@@ -168,7 +168,7 @@ func TestPersonInstallsTheirMembershipCertificate(t *testing.T) {
 			t.Fatal(err)
 		}
 		held := treeOf(t, dir)
-		_, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, false, resolver)
+		_, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, "", false, resolver)
 		var refused *refusal
 		if !errors.As(err, &refused) || refused.code != "certificate_conflict" {
 			t.Fatalf("a damaged certificate held: %v, want certificate_conflict", err)
@@ -176,7 +176,7 @@ func TestPersonInstallsTheirMembershipCertificate(t *testing.T) {
 		if !reflect.DeepEqual(treeOf(t, dir), held) {
 			t.Fatal("a refused install changed the person's record")
 		}
-		restored, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, true, resolver)
+		restored, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, "", true, resolver)
 		if err != nil || restored.Status != "installed" {
 			t.Fatalf("--force: %+v, %v", restored, err)
 		}
@@ -201,7 +201,7 @@ func TestPersonInstallsTheirMembershipCertificate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}()
-		if _, err := executePersonInstallCert(ctx, person, w.op.domain, "crew", w.certificateID, true, resolver); err == nil || !strings.Contains(err.Error(), "changed after it was selected") {
+		if _, err := executePersonInstallCert(ctx, person, w.op.domain, "crew", w.certificateID, "", true, resolver); err == nil || !strings.Contains(err.Error(), "changed after it was selected") {
 			t.Fatalf("a changed person: %v", err)
 		}
 		after := treeOf(t, dir)
@@ -278,7 +278,7 @@ func TestPersonSelectorGuards(t *testing.T) {
 func (w personTeamWorld) installed(t *testing.T, ctx context.Context) personTeamWorld {
 	t.Helper()
 	prompts := 0
-	if _, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, false, w.op.stack.TXTResolver()); err != nil {
+	if _, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, "", false, w.op.stack.TXTResolver()); err != nil {
 		t.Fatalf("install the person's certificate: %v", err)
 	}
 	return w
