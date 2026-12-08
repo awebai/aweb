@@ -1,0 +1,150 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+)
+
+// The founder, through her selected custody, invites an email address into
+// an ordinary team her organisation's hosted service holds: the request is
+// signed with her admin membership's certificate and her chain, to the
+// service her admin team's server record names, and the minted invitation
+// is printed. An outstanding invitation and an answer for another team
+// refuse; nothing is retried.
+func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	selection, _ := selectedFounder(t, w)
+	dir, err := awconfig.HumanRecordDir(selection.Domain, selection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminID := awid.BuildTeamID(w.domain, "admin")
+	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(dir, adminID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCert, err := awid.EncodeTeamCertificateHeader(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamID := awid.BuildTeamID(w.domain, "builders")
+
+	var base string
+	var answers []func(http.ResponseWriter)
+	mints := 0
+	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Method+" "+r.URL.Path != "POST /api/v1/organisations/member-invitations" {
+			t.Errorf("unexpected service operation %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(500)
+			return
+		}
+		mints++
+		if r.Header.Get(awid.HeaderTeamCertificate) != wantCert || r.Header.Get(awid.HeaderIDChain) == "" || r.Header.Get(awid.HeaderSignedPayload) == "" {
+			t.Error("the mint was not signed with the founder's admin membership and chain")
+		}
+		var asked map[string]any
+		json.Unmarshal(body, &asked)
+		if asked["team"] != "builders" || asked["address"] != "bob@example.test" || asked["alias_hint"] != "bob" {
+			t.Errorf("the mint asked %v", asked)
+		}
+		next := answers[0]
+		answers = answers[1:]
+		next(w)
+	}))
+	// A team's server is named by host, as the stack's own is (an http
+	// localhost origin in development; a literal IP is refused).
+	peer.Start()
+	defer peer.Close()
+	base = "http://localhost:" + strconv.Itoa(peer.Listener.Addr().(*net.TCPAddr).Port) + "/api"
+	envelope, _ := json.Marshal(map[string]any{"v": 1, "t": "aw_inv_hostedInviteStackBearer", "a": base})
+	token := "aw_inv_v1_" + base64.RawURLEncoding.EncodeToString(envelope)
+	claim := func(team string) map[string]any {
+		return map[string]any{"invite_id": "7d3c8a50-0000-4000-8000-000000000002", "team_id": team, "server_url": base,
+			"subject_id": nil, "subject_did_key": nil, "subject_kind": "person", "identity_scope": "global",
+			"alias_hint": "bob", "expires_at": "2026-12-10T00:00:00Z", "token": token}
+	}
+	reply := func(status int, v any) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.WriteHeader(status)
+			json.NewEncoder(w).Encode(v)
+		}
+	}
+
+	// The admin team's service is the hosted service the invite names.
+	resolver := w.stack.TXTResolver()
+	if _, err := setTeamServer(ctx, "admin", w.domain, base, resolver, founderTeamAuthority(w.home, resolver)); err != nil {
+		t.Fatalf("publish the admin team's service: %v", err)
+	}
+	previous := teamServiceResolver
+	teamServiceResolver = resolver
+	t.Cleanup(func() { teamServiceResolver = previous })
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	invite := func() (string, error) {
+		var out, errOut bytes.Buffer
+		root := newRootCommand(&out, &errOut)
+		root.SetArgs([]string{"team", "invite", "Bob@Example.test", "--hosted", "--service", base, "--team", teamID, "--name", "bob",
+			"--human", selection.ID, "--human-domain", selection.Domain, "--json"})
+		err := root.Execute()
+		return out.String() + errOut.String(), err
+	}
+
+	answers = append(answers, reply(200, claim(teamID)))
+	out, err := invite()
+	if err != nil {
+		t.Fatalf("the hosted invite: %v\n%s", err, out)
+	}
+	var got hostedInviteOutput
+	if err := json.Unmarshal([]byte(strings.SplitN(out, "\n", 2)[0]), &got); err != nil {
+		t.Fatalf("the hosted invite's answer: %v: %s", err, out)
+	}
+	if got.Status != "invited" || got.TeamID != teamID || got.Address != "bob@example.test" || got.AliasHint != "bob" || got.Invitation != token {
+		t.Fatalf("the hosted invite answered %+v", got)
+	}
+
+	answers = append(answers, reply(409, map[string]any{"code": "invitation_already_outstanding"}))
+	if _, err := invite(); !hostedRefusal(err, "invitation_already_outstanding") {
+		t.Fatalf("an outstanding invitation was not refused as such: %v", err)
+	}
+	answers = append(answers, reply(200, claim(awid.BuildTeamID(w.domain, "other"))))
+	if _, err := invite(); !hostedRefusal(err, "invitation_answer_invalid") {
+		t.Fatalf("an invitation for another team was accepted: %v", err)
+	}
+	// A live service the admin team's server record does not name receives
+	// nothing: the invite refuses before sending.
+	var strays int
+	stray := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { strays++; w.WriteHeader(500) }))
+	defer stray.Close()
+	elsewhere := base
+	base = "http://localhost:" + strconv.Itoa(stray.Listener.Addr().(*net.TCPAddr).Port) + "/api"
+	if _, err := invite(); err == nil || strays != 0 {
+		t.Fatalf("an invite to a service the team does not name: %v, %d requests reached it", err, strays)
+	}
+	base = elsewhere
+	if mints != 3 {
+		t.Fatalf("the service saw %d mints for three invites; nothing may be retried", mints)
+	}
+}
+
+func hostedRefusal(err error, code string) bool {
+	var typed *refusal
+	return errors.As(err, &typed) && typed.code == code
+}

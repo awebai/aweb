@@ -91,3 +91,31 @@ func TestHostedJoinResumeNeverReplacesThePinnedNewPerson(t *testing.T) {
 		t.Fatalf("the resume created a replacement person: %v", signIns)
 	}
 }
+
+func TestHostedInviteFlagsAndTheEmailRefusal(t *testing.T) {
+	invite := func(args ...string) error {
+		var out, errOut bytes.Buffer
+		root := newRootCommand(&out, &errOut)
+		root.SetArgs(append([]string{"team", "invite"}, args...))
+		return root.Execute()
+	}
+	// Without --hosted an email recipient is still refused, before any home.
+	if err := invite("bob@example.com", "--team", "builders:acme.aweb.ai"); err == nil || !strings.Contains(err.Error(), "email_invitation_unavailable") && !refusedAs(t, err, "email_invitation_unavailable") {
+		t.Errorf("an email invite without --hosted: %v", err)
+	}
+	for _, args := range [][]string{
+		{"did:aw:bob", "--human", "did:aw:alice", "--human-domain", "acme.aweb.ai"},
+		{"did:aw:bob", "--service", "https://app.aweb.ai/api"},
+		{"did:aw:bob", "--admission-team", "admin:acme.aweb.ai"},
+	} {
+		if err := invite(args...); err == nil || !strings.Contains(err.Error(), "only with --hosted") {
+			t.Errorf("%v without --hosted: %v", args, err)
+		}
+	}
+	if err := invite("bob@example.com", "--hosted", "--team", "builders:acme.aweb.ai", "--service", "https://app.aweb.ai/api"); err == nil || !strings.Contains(err.Error(), "--human") {
+		t.Errorf("--hosted without the inviting person: %v", err)
+	}
+	if err := invite("bob@example.com", "--hosted", "--founder-home", "/tmp/x", "--human", "did:aw:alice", "--human-domain", "acme.aweb.ai"); err == nil || !strings.Contains(err.Error(), "--founder-home") {
+		t.Errorf("--hosted beside --founder-home: %v", err)
+	}
+}
