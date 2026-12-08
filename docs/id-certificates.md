@@ -1267,9 +1267,13 @@ never enters its account sign-in.
 - `request` is the subject's signed ID certificate request file, unpadded
   base64url.
 
-The call needs no other authentication. Before mailing anything, the
+The call is signed by the request's subject key as a bare-key v2 identity
+request: `Authorization: DIDKey`, an empty `did_aw` claim, and no
+`X-AWEB-DID-AW` header. Only the holder of the request's key can make the
+verifier mail a code about that request. Before mailing anything, the
 verifier checks that:
 
+- the call is signed by the request's subject key;
 - the request is a valid human issue request, whose signature proves the
   subject key;
 - the address normalises;
@@ -1283,19 +1287,23 @@ start makes a new challenge; none is reused. The answer is 202
 `{"challenge_id", "expires_at", "code_digits"}`.
 
 **Complete: `POST B/v1/mailbox-challenges/{challenge_id}/complete`.** The
-body is `{"code"}`. The call is signed by the request's subject key as a
-bare-key v2 identity request: `Authorization: DIDKey`, an empty `did_aw`
-claim, and no `X-AWEB-DID-AW` header. Another key cannot complete. A correct
+body is `{"code"}`. The call is signed by the request's subject key, as the
+start is. Another key cannot complete. A correct
 code consumes the challenge and answers 200 with the statement's wire form.
 Its `audience` is the challenge's issuer, `verified_at` is when the code was
 consumed, and it lives at most 24 hours. A completed challenge answers the
 same statement bytes again to the same key.
 
 **Limits.** Each challenge allows 5 tries, and the fifth wrong code consumes
-it. Each address allows 10 wrong codes per 24 hours, counted across every
-code the verifier sends. Mail is limited to 5 per address per hour, 5 per
-subject key per hour and 20 per client per hour. `retry_after` is the time
-until the oldest counted event leaves its window.
+it. Each pair of address and subject key allows 10 wrong codes per 24 hours,
+counted across every code the verifier sends to that address for that key,
+so another key's wrong codes never lock the address's owner out. Mail is
+limited to 5 per address per hour, 5 per subject key per hour and 20 per
+client per hour; the per-address mail limit also bounds the guesses all keys
+together can make against one address. `retry_after` is the time until the
+oldest counted event leaves its window. A verifier's limits count only its
+own verifier operations: a hosted verifier does not share them with its
+account sign-in or any other mail it sends.
 
 **Refusals** are flat `{"code"}` objects:
 
@@ -1303,7 +1311,7 @@ until the oldest counted event leaves its window.
 | --- | --- | --- |
 | 400 | `malformed` | the body or path is not the closed shape |
 | 400 | `request_invalid` | the request is not a valid human issue request, or the address or issuer does not normalise |
-| 401 | `possession_unproved` | completion is not signed by the request's subject key |
+| 401 | `possession_unproved` | the start or completion is not signed by the request's subject key |
 | 404 | `challenge_unknown` | no such challenge |
 | 409 | `code_wrong` | wrong code; also carries `attempts_left` |
 | 410 | `challenge_expired` | the challenge expired before a correct code |
