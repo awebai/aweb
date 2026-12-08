@@ -4,10 +4,11 @@ package main
 // authorisation of a person's ID under her organisation's issuer
 // (docs/id-certificates.md, "Human issuance and pending registration";
 // docs/design/aweb-cli.md, "Issue Bob an Acme ID"). Alice, a registered
-// person of D, signs one v2 identity request to D's key holder, which checks
-// her standing and fixes the recipient, the domain, the human kind and the
-// verification policy the issuer allows. The answer is a private invitation
-// Alice gives the recipient, who runs `aweb id enroll`. Under the
+// person whose ID is under D, signs one v2 identity request to D's key
+// holder, which checks her standing and fixes the recipient, the domain, the
+// human kind and the verification policy the issuer allows. The answer is a
+// private invitation Alice gives the recipient, who runs `aweb id enroll`.
+// Under the
 // verified-email policy that is all Alice does; under the
 // independent-comparison policy she later compares the bound key's
 // fingerprint with the recipient and approves that exact request with
