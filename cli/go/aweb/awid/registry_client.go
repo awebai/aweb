@@ -216,9 +216,27 @@ func (c *RegistryClient) resolveKeyAt(ctx context.Context, registryURL, didAW st
 }
 
 func (c *RegistryClient) GetDIDFull(ctx context.Context, registryURL, didAW string, signingKey ed25519.PrivateKey) (*DIDMapping, error) {
+	if signingKey == nil {
+		return nil, fmt.Errorf("signing key is required")
+	}
+	did := ComputeDIDKey(signingKey.Public().(ed25519.PublicKey))
+	return c.GetDIDFullWithSigner(ctx, registryURL, didAW, did, func(payload []byte, _ string) (string, []byte, error) {
+		return KeySigner(signingKey)(payload)
+	})
+}
+
+// GetDIDFullWithSigner is GetDIDFull for a holder whose key signs through an
+// interactive signer as did.
+func (c *RegistryClient) GetDIDFullWithSigner(ctx context.Context, registryURL, didAW, did string, sign InteractiveSigner) (*DIDMapping, error) {
 	path := "/v1/did/" + urlPathEscape(strings.TrimSpace(didAW)) + "/full"
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	signature, err := checkedInteractiveSignature(did, sign, []byte(timestamp+"\nGET\n"+path), "read "+strings.TrimSpace(didAW)+"'s ID statement")
+	if err != nil {
+		return nil, err
+	}
+	headers := map[string]string{"Authorization": fmt.Sprintf("DIDKey %s %s", did, signature), "X-AWEB-Timestamp": timestamp}
 	var out DIDMapping
-	if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, signedPathHeaders(http.MethodGet, path, signingKey), nil, &out); err != nil {
+	if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, headers, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

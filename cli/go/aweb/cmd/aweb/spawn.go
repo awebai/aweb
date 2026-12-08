@@ -1,0 +1,145 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
+	"github.com/spf13/cobra"
+)
+
+// codeFrameworkRefused is the refusal of a foreground framework command whose
+// framework cannot be selected or proved; nothing has run.
+const codeFrameworkRefused = "framework_refused"
+
+// foregroundFramework is the bound framework a command a person types runs:
+// this executable's binding, the launcher wakeFramework names, and the host
+// node selected for this invocation.
+var foregroundFramework = func() (frameworkbundle.Framework, error) {
+	node, err := hostNode()
+	if err != nil {
+		return frameworkbundle.Framework{}, err
+	}
+	return wakeFramework("", node)
+}
+
+// hostNode selects the host interpreter as install does
+// (docs/design/aweb-cli.md section 2.8.1, The host interpreter): the node on
+// the person's PATH, by its real path. Prove admits it with CheckNode, and
+// that path is what runs the launcher. Nothing is pinned, so each invocation
+// selects again.
+func hostNode() (string, error) {
+	found, err := exec.LookPath("node")
+	if err != nil {
+		return "", &frameworkbundle.Refusal{Step: frameworkbundle.StepInterpreter,
+			Detail: "no node on PATH: the framework needs Node.js " + frameworkbundle.SupportedNode + " on PATH"}
+	}
+	real, err := filepath.EvalSymlinks(found)
+	if err != nil {
+		return "", &frameworkbundle.Refusal{Step: frameworkbundle.StepInterpreter,
+			Detail: fmt.Sprintf("the node on PATH, %s, cannot be resolved: %v", found, err)}
+	}
+	return real, nil
+}
+
+// frameworkVerbs are the framework's commands aweb runs as given.
+var frameworkVerbs = map[string]bool{"spawn": true}
+
+// newSpawnCommand is `aweb spawn`, the framework's own spawn (product spec
+// section 9), with every argument handed on unread. runCLI dispatches it
+// before cobra (dispatchFrameworkCommand), so aweb reads its own flags given
+// before the verb; registered here, it is listed in help and no installed
+// app takes its name.
+func newSpawnCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:                "spawn [arguments...]",
+		Short:              "Spawn an agent instance through the framework",
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runFrameworkCommand("spawn", args)
+		},
+	}
+}
+
+// dispatchFrameworkCommand runs args as a framework command when its first
+// non-flag argument names one. aweb reads its own flags before the verb, as
+// for an installed app; the framework receives every argument after it,
+// unread, so `--team product` names the framework's team, never the root's
+// AWID team id. aweb's --json before the verb asks the whole command for a
+// machine answer: it shapes aweb's own refusal and is handed on as the
+// framework's --json (withFrameworkJSON). It reports whether it dispatched,
+// the exit code, and an error for the caller to report as any command error.
+func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, error) {
+	verb, index := firstNonFlagArg(args)
+	if !frameworkVerbs[verb] {
+		return 0, false, nil
+	}
+	globals, err := frameworkCommandGlobals(args)
+	if err != nil {
+		return 1, true, err
+	}
+	// aweb's --team and --identity-home name an AWID team and an identity
+	// the framework never reads; refused rather than dropped.
+	if globals.team != "" {
+		return 1, true, usage("--team before %s is aweb's own flag, which %s does not read; give the framework's flags after %s", verb, verb, verb)
+	}
+	if globals.identityHome != nil {
+		return 1, true, usage("--identity-home before %s is aweb's own flag, which %s does not read", verb, verb)
+	}
+	frameworkArgs := args[index+1:]
+	if globals.json {
+		frameworkArgs = withFrameworkJSON(frameworkArgs)
+	}
+	if err := runFrameworkCommand(verb, frameworkArgs); err != nil {
+		return 1, true, err
+	}
+	return 0, true, nil
+}
+
+// withFrameworkJSON is args with the framework's --json where its spawn
+// takes it: after the soul, which the framework reads first, so it is never
+// read as a flag's value or in the soul's place. Before a first argument
+// that is a flag, the framework refuses the command whatever follows, and
+// --json right after the verb makes that refusal JSON.
+func withFrameworkJSON(args []string) []string {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return append([]string{"--json"}, args...)
+	}
+	return append([]string{args[0], "--json"}, args[1:]...)
+}
+
+// frameworkCommandGlobals are aweb's own flags of a framework command: those
+// given before the verb. Every argument after it is the framework's.
+func frameworkCommandGlobals(args []string) (dispatchGlobals, error) {
+	_, index := firstNonFlagArg(args)
+	return parseDispatchGlobals(args[:index])
+}
+
+// runFrameworkCommand proves the foreground framework, then hands aweb's
+// process to it (docs/design/aweb-cli.md section 2.8.1): the proved node
+// replaces aweb and runs the proved launcher with the verb and args as given,
+// in aweb's environment, working directory and terminal streams. Every signal
+// then reaches the framework once, from whoever sends it, and its ending is
+// the command's. It returns only a refusal, before anything runs, or a
+// handoff that failed to start.
+func runFrameworkCommand(verb string, args []string) error {
+	framework, err := foregroundFramework()
+	if err != nil {
+		return refuse(codeFrameworkRefused, "%v", err)
+	}
+	// The proof runs before the launcher does (docs/design/aweb-cli.md
+	// section 2.8.1, The proof), and only the proved paths are run.
+	proof, interpreter, err := framework.Prove()
+	if err != nil {
+		return refuse(codeFrameworkRefused, "%v", err)
+	}
+	argv := append([]string{interpreter.Path, proof.Launcher, verb}, args...)
+	if err := syscall.Exec(interpreter.Path, argv, os.Environ()); err != nil {
+		return fmt.Errorf("start the framework %s: %w", proof.Launcher, err)
+	}
+	return nil
+}

@@ -22,8 +22,7 @@ func TestBrokerShutdownStopsChildrenTogether(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Each child takes childExit to exit after SIGTERM.
-	writeFakeNode(t, root, "#!/bin/sh\ntrap 'sleep 1; exit 0' TERM\nprintf '{\"type\":\"status\",\"ready\":true,\"readiness_state\":\"idle\"}\\n'\nwhile :; do sleep 0.05; done\n")
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	framework := writeFakeNode(t, "#!/bin/sh\ntrap 'sleep 1; exit 0' TERM\nprintf '{\"type\":\"status\",\"ready\":true,\"readiness_state\":\"idle\"}\\n'\nwhile :; do sleep 0.05; done\n")
 	store, err := NewStore(filepath.Join(root, "state"))
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +41,7 @@ func TestBrokerShutdownStopsChildrenTogether(t *testing.T) {
 		}
 		registered = append(registered, home)
 	}
-	broker, err := NewBroker(Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log, Reconcile: time.Hour})
+	broker, err := NewBroker(Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log, Reconcile: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}

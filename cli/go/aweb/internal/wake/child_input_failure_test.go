@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	awid "github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,7 +38,7 @@ func TestBundledSubmittedFalseUsesBoundedRetryWithoutAcknowledgment(t *testing.T
 	defer server.Close()
 	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read", "mail.send"})
 	reg := Registration{Home: root, IdentityHome: grantHome, Delivery: DeliverySession}
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), Framework: frameworktest.Write(t, oats), AWCommand: writeFakeAW(t, root, "")})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-false"})

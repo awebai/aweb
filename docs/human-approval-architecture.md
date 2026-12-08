@@ -122,6 +122,8 @@ The old `human_issuance` setting is retired. An existing approved holder refuses
 to start until the operator writes the replacement `human_approval` section
 and explicitly migrates the store. It never silently becomes approval off.
 
+For own-domain issuance, an authorised inviter may approve issuance at invitation creation when the organisation accepts verified mailbox control. Its issuer still verifies the exact recipient, invitation and subject-key binding before signing. Independent fingerprint comparison remains available under stricter policy. Email verification confers no creation-time physical-presence grade. See [Human issuance and pending registration](id-certificates.md#human-issuance-and-pending-registration).
+
 ## Showing that an ID belongs to a person
 
 ### Creation

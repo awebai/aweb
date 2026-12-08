@@ -1,0 +1,36 @@
+.agents/
+.agents/skills/
+.agents/skills/golden-knowledge/
+.agents/skills/golden-knowledge/SKILL.md
+.claude/
+.claude/skills -> ../.agents/skills
+.oats/
+.oats/bin/
+.oats/bin/oats -> <kernel>/bin/oats.mjs
+.oats/modules/
+.oats/modules/golden.knowledge/
+.oats/modules/golden.knowledge/hooks/
+.oats/modules/golden.knowledge/hooks/spawn.mjs
+.oats/modules/golden.knowledge/inject.md
+.oats/modules/golden.knowledge/oats.json
+.oats/modules/golden.knowledge/skills/
+.oats/modules/golden.knowledge/skills/golden-knowledge/
+.oats/modules/golden.knowledge/skills/golden-knowledge/SKILL.md
+.oats/modules/oats.core/
+.oats/modules/oats.core/injects/
+.oats/modules/oats.core/injects/instance-boundary.md
+.oats/modules/oats.core/injects/work-attached.md
+.oats/modules/oats.core/injects/work-checkout.md
+.oats/modules/oats.core/injects/work-directory.md
+.oats/modules/oats.core/injects/work-workspace.md
+.oats/modules/oats.core/injects/work-worktree.md
+.oats/modules/oats.core/oats.json
+.oats-events.jsonl
+AGENTS.md
+CLAUDE.md -> AGENTS.md
+STATE.md
+TASK.md
+instance.json
+notes/
+notes/.keep
+work -> <base>/deployment/ws

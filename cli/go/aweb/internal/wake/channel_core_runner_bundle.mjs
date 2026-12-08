@@ -2062,7 +2062,7 @@ var require_cjs = __commonJS({
 
 // cli/go/aweb/internal/wake/oats_command.ts
 import { spawn } from "node:child_process";
-function runOATS(bin, args, input = "", options = {}) {
+function runOATS(framework, args, input = "", options = {}) {
   return new Promise((resolve2, reject) => {
     const signal = options.signal;
     if (signal?.aborted) {
@@ -2070,7 +2070,7 @@ function runOATS(bin, args, input = "", options = {}) {
       return;
     }
     const hasInput = input.length > 0;
-    const child = spawn(bin, args, { stdio: [hasInput ? "pipe" : "ignore", "pipe", "pipe"] });
+    const child = spawn(framework.node, [framework.launcher, ...args], { stdio: [hasInput ? "pipe" : "ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let failure;
@@ -11716,7 +11716,8 @@ async function observeStartupPresence(observer) {
 }
 async function start(init) {
   paused = Boolean(init.paused);
-  const oatsBin = init.oatsBin || process.env.AW_WAKE_OATS_BIN || "oats";
+  if (!init.node || !init.launcher) throw new Error("the init line names no proved framework launcher and interpreter, and the runner runs no other");
+  const framework = { node: init.node, launcher: init.launcher };
   if (!init.awCommand) throw new Error("the init line names no aw executable, and the runner runs no other");
   const awCommand = init.awCommand;
   let confirmedLive = false;
@@ -11726,7 +11727,7 @@ async function start(init) {
     if (abort.signal.aborted) throw new Error("runner generation stopped");
     status({ readiness_waiting: "inspect_start" });
     try {
-      const envelope = await runOATS(oatsBin, ["session", "inspect", "--home", home, "--json"], "", { signal: abort.signal });
+      const envelope = await runOATS(framework, ["session", "inspect", "--home", home, "--json"], "", { signal: abort.signal });
       if (abort.signal.aborted) throw new Error("runner generation stopped");
       const observation = envelope.result;
       if (typeof observation?.present !== "boolean" || observation.state !== void 0 && typeof observation.state !== "string" || observation.running !== void 0 && typeof observation.running !== "boolean") {
@@ -11758,7 +11759,7 @@ async function start(init) {
       }
     },
     async input(home, text2) {
-      const envelope = await runOATS(oatsBin, ["session", "input", "--home", home, "--json"], text2);
+      const envelope = await runOATS(framework, ["session", "input", "--home", home, "--json"], text2);
       if (!envelope.result?.submitted) throw new Error("oats session input did not report submitted:true");
       lastInputAt = (/* @__PURE__ */ new Date()).toISOString();
       status({ delivered: true });

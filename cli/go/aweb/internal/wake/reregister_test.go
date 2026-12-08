@@ -2,6 +2,7 @@ package wake
 
 import (
 	"context"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 	"github.com/awebai/aw/aweb/internal/wake/session"
 	"os"
 	"path/filepath"
@@ -99,47 +100,34 @@ func TestChangedRegistrationReactivatesInactiveRunner(t *testing.T) {
 	}
 }
 
-func TestQuietHomeUsesConfiguredOATSAndPersistsStartupLiveness(t *testing.T) {
-	for _, viaEnv := range []bool{false, true} {
-		name := "flag"
-		if viaEnv {
-			name = "environment"
-		}
-		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			store, _ := NewStore(filepath.Join(root, "state"))
-			oats := writeFakeOATS(t, root, filepath.Join(root, "unexpected-input"))
-			custom := filepath.Join(root, "custom-oats")
-			if err := os.Rename(oats, custom); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(oats, []byte("#!/bin/sh\nprintf '{\"ok\":false,\"error\":{\"message\":\"wrong default OATS\"}}\\n'\n"), 0700); err != nil {
-				t.Fatal(err)
-			}
-			oats = custom
-			t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
-			server := mailServer(t, "no event offered")
-			grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read"})
-			client := &session.ExecClient{Bin: oats}
-			if viaEnv {
-				client.Bin = ""
-				t.Setenv(session.OatsBinEnv, oats)
-			} else {
-				t.Setenv(session.OatsBinEnv, filepath.Join(root, "wrong-oats"))
-			}
-			broker, cancel := liveBroker(t, Config{Store: store, Session: client, ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t)})
-			defer cancel()
-			if err := broker.Register(Registration{Home: root, IdentityHome: grantHome, Delivery: DeliverySession}); err != nil {
-				t.Fatal(err)
-			}
-			waitForCond(t, "quiet home startup liveness persisted", func() bool {
-				state, err := store.LoadInstance(root)
-				return err == nil && !state.FirstPresentAt.IsZero() && state.LastState == "idle"
-			})
-			if _, err := os.Stat(filepath.Join(root, "unexpected-input")); !os.IsNotExist(err) {
-				t.Fatal("startup probe typed input")
-			}
-		})
+// The broker's session and workers run the bound framework's launcher, never
+// an oats found on PATH, which here would answer wrongly.
+func TestQuietHomeUsesTheBoundFrameworkAndPersistsStartupLiveness(t *testing.T) {
+	root := t.TempDir()
+	store, _ := NewStore(filepath.Join(root, "state"))
+	oats := writeFakeOATS(t, root, filepath.Join(root, "unexpected-input"))
+	custom := filepath.Join(root, "custom-oats")
+	if err := os.Rename(oats, custom); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oats, []byte("#!/bin/sh\nprintf '{\"ok\":false,\"error\":{\"message\":\"wrong default OATS\"}}\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	server := mailServer(t, "no event offered")
+	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read"})
+	framework := frameworktest.Write(t, custom)
+	broker, cancel := liveBroker(t, Config{Store: store, Session: frameworkSession(framework), Framework: framework, ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t)})
+	defer cancel()
+	if err := broker.Register(Registration{Home: root, IdentityHome: grantHome, Delivery: DeliverySession}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCond(t, "quiet home startup liveness persisted", func() bool {
+		state, err := store.LoadInstance(root)
+		return err == nil && !state.FirstPresentAt.IsZero() && state.LastState == "idle"
+	})
+	if _, err := os.Stat(filepath.Join(root, "unexpected-input")); !os.IsNotExist(err) {
+		t.Fatal("startup probe typed input")
 	}
 }
 
@@ -190,7 +178,8 @@ func TestQuietStartupDistinguishesPresentStoppedFromNeverLaunched(t *testing.T) 
 			}
 			server := mailServer(t, "no event offered")
 			grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read"})
-			broker, cancel := liveBroker(t, Config{Store: store, Session: &session.ExecClient{Bin: oats}, ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t)})
+			framework := frameworktest.Write(t, oats)
+			broker, cancel := liveBroker(t, Config{Store: store, Session: frameworkSession(framework), Framework: framework, ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t)})
 			defer cancel()
 			if err := broker.Register(Registration{Home: root, IdentityHome: grantHome, Delivery: DeliverySession}); err != nil {
 				t.Fatal(err)

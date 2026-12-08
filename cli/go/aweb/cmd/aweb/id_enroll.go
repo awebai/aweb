@@ -1,0 +1,344 @@
+package main
+
+// `aweb id enroll` is Bob's side of an issuance invitation
+// (docs/id-certificates.md, "Human issuance and pending registration";
+// docs/design/aweb-cli.md, "Issue Bob an Acme ID"). Bob pastes the private
+// invitation at his terminal. His own key is the existing person key of
+// `aweb id human init` for the invitation's domain, made now if he has none;
+// it signs the ordinary certificate request (`aweb id parent request`) for
+// that invitation, which is kept and reused on every retry. Under the
+// verified-email policy Bob proves control of the invited mailbox to the
+// verifier the issuer named, which signs a statement bound to that exact
+// request. The issuer (the domain's key holder) checks the statement, the
+// inviter's standing and the invitation, and signs; under the
+// independent-comparison policy it waits for the inviter to compare Bob's key
+// fingerprint and approve. Bob's client imports the answer and registers it
+// with his own key (`aweb id parent import`). Only a registered ID is reported
+// as success; an unreachable issuer or a pending approval leaves the original
+// request pending, and running the command again resumes it. Enrolment
+// grants no team access.
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/signaturewire"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/spf13/cobra"
+)
+
+// mailboxVerifier obtains the verifier's signed statement that the key of
+// request completed an email check of the invitation's recipient. The
+// command has none until the public verifier interface exists; until then a
+// verified-email enrolment keeps its request and refuses
+// mailbox_verifier_unavailable.
+type mailboxVerifier interface {
+	Statement(ctx context.Context, inv idInvitation, person *personSelection, request []byte) ([]byte, error)
+}
+
+type idEnrollInput struct {
+	// ReadInvitation reads the pasted invitation at the person's terminal.
+	ReadInvitation func(question string) (string, error)
+	// Human selects a person already prepared for the invitation's domain on
+	// this machine; empty prepares one, or reuses the one prepared there.
+	Human    string
+	Person   *personSelection
+	Registry string
+	Resolver awid.TXTResolver
+	Verifier mailboxVerifier
+	Client   *http.Client
+}
+
+type idEnrollOutput struct {
+	Status       string `json:"status"`
+	WaitingFor   string `json:"waiting_for,omitempty"`
+	ID           string `json:"id"`
+	DIDKey       string `json:"did_key"`
+	Fingerprint  string `json:"fingerprint"`
+	Domain       string `json:"domain"`
+	Issuer       string `json:"issuer"`
+	InvitationID string `json:"invitation_id"`
+	RequestID    string `json:"request_id"`
+	Registration string `json:"registration,omitempty"`
+	RegisteredAt string `json:"registered_at,omitempty"`
+}
+
+func formatIDEnroll(v any) string {
+	out := v.(idEnrollOutput)
+	switch {
+	case out.Status == "registered":
+		return fmt.Sprintf("Registered your ID %s under %s with your own key (fingerprint %s). It grants no team access.\n", out.ID, out.Domain, out.Fingerprint)
+	case out.WaitingFor == "inviter_comparison":
+		return fmt.Sprintf("Pending: your request %s waits for the person who invited you to compare your key's fingerprint and approve it.\nTell them this fingerprint by a separate channel: %s\nThen run `aweb id enroll` again with the same invitation.\n", out.RequestID, out.Fingerprint)
+	default:
+		return fmt.Sprintf("Pending: the issuer %s could not be reached or could not check current standing, so request %s was not signed.\nRun `aweb id enroll` again with the same invitation while it is valid; it resumes the same request.\n", out.Issuer, out.RequestID)
+	}
+}
+
+func newIDEnrollCommand() *cobra.Command {
+	var human, registry string
+	cmd := &cobra.Command{
+		Use:   "enroll",
+		Short: "Obtain the ID an invitation issues to you, with your own key",
+		Long: "Paste the private invitation you were sent when asked; it is read only from the\n" +
+			"terminal. Your key is your own person key for the invitation's domain, made\n" +
+			"now (you choose its keychain passphrase) unless --human selects one already\n" +
+			"prepared on this machine. Your client signs one request for the invitation and\n" +
+			"reuses it on every retry.\n\n" +
+			"When the invitation asks for verified email, you prove control of the invited\n" +
+			"mailbox to the verifier the issuer trusts. When it\n" +
+			"asks for comparison, the person who invited you compares your key's\n" +
+			"fingerprint with you and approves. The issuer then signs and your client\n" +
+			"registers the ID with your own key. A forwarded invitation, another mailbox or\n" +
+			"another key cannot complete it. If the issuer is unavailable or approval is\n" +
+			"pending, run this command again later. The ID grants no team access." + humanSigningHelp,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			person := &personSelection{Show: cmd.ErrOrStderr()}
+			personAt(person)
+			out, err := executeIDEnroll(cmd.Context(), idEnrollInput{
+				ReadInvitation: awid.TerminalTextPrompt(),
+				Human:          human,
+				Person:         person,
+				Registry:       registry,
+				Resolver:       &awid.NetTXTResolver{},
+			})
+			if err != nil {
+				return err
+			}
+			return printOutput(cmd, out, formatIDEnroll)
+		},
+	}
+	cmd.Flags().StringVar(&human, "human", "", "Enrol as this person (did:aw), already prepared for the invitation's domain")
+	cmd.Flags().StringVar(&registry, "registry", "", "Registry to register at when the domain's _awid record names none")
+	return cmd
+}
+
+// statementPath is where the verifier's statement for one request is kept,
+// beside the request, so a resumed enrolment re-presents it.
+func statementPath(requests awconfig.IDRequestFileStore, requestID string) string {
+	return filepath.Join(requests.Dir, requestID+".mailbox-statement")
+}
+
+func executeIDEnroll(ctx context.Context, in idEnrollInput) (idEnrollOutput, error) {
+	p := in.Person
+	if err := p.Terminal(); err != nil {
+		return idEnrollOutput{}, fmt.Errorf("enrolling needs you at this terminal: %w", err)
+	}
+	pasted, err := in.ReadInvitation("Paste the invitation you were sent: ")
+	if err != nil {
+		return idEnrollOutput{}, fmt.Errorf("read the invitation: %w", err)
+	}
+	inv, err := parseIDInvitation(pasted)
+	if err != nil {
+		return idEnrollOutput{}, err
+	}
+	id := strings.TrimSpace(in.Human)
+	if id == "" {
+		prepared, err := executeIDHumanInit(ctx, idHumanInitOptions{
+			Domain: inv.Domain, HumanAtTerminal: p.Terminal, Keychain: p.Keychain, Prompt: p.Prompt,
+			Progress: func(line string) { fmt.Fprintln(personOutput(p), line) },
+		})
+		if err != nil {
+			return idEnrollOutput{}, err
+		}
+		id = prepared.ID
+	}
+	p.ID, p.Domain = id, inv.Domain
+	dir, err := awconfig.HumanRecordDir(inv.Domain, id)
+	if err != nil {
+		return idEnrollOutput{}, err
+	}
+	requests := awconfig.IDRequestFileStore{Dir: awconfig.IdentityRequestsDir(dir)}
+	outgoing, err := requests.ForInvitation(inv.InvitationID)
+	if err != nil {
+		return idEnrollOutput{}, err
+	}
+	var raw []byte
+	if outgoing == nil {
+		_, raw, err = executeIDParentRequest(standinghome.Home{}, idParentRequestInput{Person: p, InvitationID: inv.InvitationID, RootParent: true, Domain: inv.Domain, Resolver: in.Resolver})
+		if err != nil {
+			return idEnrollOutput{}, err
+		}
+	} else {
+		raw = []byte(outgoing.Request)
+	}
+	request, err := awid.DecodeIDCertificateRequest(raw)
+	if err != nil {
+		return idEnrollOutput{}, err
+	}
+	fingerprint, err := awid.IDKeyFingerprint(request.SubjectKey())
+	if err != nil {
+		return idEnrollOutput{}, err
+	}
+	out := idEnrollOutput{ID: request.ID(), DIDKey: request.SubjectKey(), Fingerprint: fingerprint, Domain: inv.Domain,
+		Issuer: inv.Issuer, InvitationID: inv.InvitationID, RequestID: request.RequestID()}
+	if outgoing != nil && outgoing.State == awconfig.IDRequestImported {
+		return registerIssued(ctx, in, p, inv, out, []byte(outgoing.Response))
+	}
+	var statement []byte
+	if inv.Policy == idPolicyVerifiedEmail {
+		statement, err = os.ReadFile(statementPath(requests, out.RequestID))
+		if errors.Is(err, os.ErrNotExist) {
+			if statement, err = obtainStatement(ctx, in, inv, p, requests, out.RequestID, raw); err != nil {
+				return idEnrollOutput{}, err
+			}
+		} else if err != nil {
+			return idEnrollOutput{}, err
+		}
+	}
+	status, answer, err := submitIssuanceRequest(ctx, in.Client, inv, raw, statement)
+	if err == nil && status == http.StatusForbidden && holderCode(answer) == "mailbox_statement_expired" {
+		// The kept statement aged out while the request waited: verify the
+		// same mailbox again for the same request, once.
+		if statement, err = obtainStatement(ctx, in, inv, p, requests, out.RequestID, raw); err != nil {
+			return idEnrollOutput{}, err
+		}
+		status, answer, err = submitIssuanceRequest(ctx, in.Client, inv, raw, statement)
+	}
+	if err != nil || status == http.StatusServiceUnavailable || status >= 500 {
+		out.Status, out.WaitingFor = "pending", "issuer"
+		return out, nil
+	}
+	switch status {
+	case http.StatusAccepted:
+		out.Status, out.WaitingFor = "pending", "inviter_comparison"
+		return out, nil
+	case http.StatusOK:
+	default:
+		if statement != nil && strings.HasPrefix(holderCode(answer), "mailbox_") {
+			// The issuer refused this evidence; a later run asks the
+			// verifier again rather than resending it.
+			if err := os.Remove(statementPath(requests, out.RequestID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return idEnrollOutput{}, err
+			}
+		}
+		return idEnrollOutput{}, holderRefusal(inv.Issuer, status, answer)
+	}
+	var issued struct {
+		State    string `json:"state"`
+		Response string `json:"response"`
+	}
+	if json.Unmarshal(answer, &issued) != nil || issued.State != "issued" {
+		return idEnrollOutput{}, refuse("issuer_failed", "%s answered with an unreadable issuance", inv.Issuer)
+	}
+	response, err := signaturewire.DecodeURLStrict(issued.Response)
+	if err != nil {
+		return idEnrollOutput{}, refuse("issuer_failed", "%s answered with a response that is not unpadded base64url", inv.Issuer)
+	}
+	return registerIssued(ctx, in, p, inv, out, response)
+}
+
+// registerIssued imports the issuer's response to Bob's request and
+// registers it with his key, or finishes a registration an earlier run
+// began; it answers registered only once the registration is recorded.
+func registerIssued(ctx context.Context, in idEnrollInput, p *personSelection, inv idInvitation, out idEnrollOutput, response []byte) (idEnrollOutput, error) {
+	imported, err := executeIDParentImport(ctx, standinghome.Home{}, response, idParentImportInput{Domain: inv.Domain, Registry: in.Registry, Person: p, Resolver: in.Resolver})
+	if err != nil {
+		return idEnrollOutput{}, err
+	}
+	if imported.Registration != "registered" {
+		out.Status, out.WaitingFor, out.Registration = "pending", "registration", imported.Registration
+		return out, nil
+	}
+	// Import reports the registration it recorded. Bob's pinned registry
+	// must still find his exact ID, key and issued certificate current.
+	if err := checkEnrolledCurrent(ctx, in.Resolver, inv.Domain, out, response); err != nil {
+		return idEnrollOutput{}, err
+	}
+	out.Status, out.Registration, out.RegisteredAt = "registered", imported.Registration, imported.RegisteredAt
+	return out, nil
+}
+
+// checkEnrolledCurrent reads, outside the person's lock, the registered
+// person this enrolment made: the same key, the exact issued chain
+// installed, and that chain current at the person's pinned registry.
+func checkEnrolledCurrent(ctx context.Context, resolver awid.TXTResolver, domain string, out idEnrollOutput, response []byte) error {
+	parent, err := loadHumanParent(domain, out.ID)
+	if err != nil {
+		return err
+	}
+	issued, err := awid.DecodeIDCertificateResponse(response)
+	if err != nil {
+		return err
+	}
+	if parent.record.DIDKey != out.DIDKey || !reflect.DeepEqual(parent.chain, issued.Chain().Bundle()) {
+		return &awid.IDCertificateError{Code: "request_binding_mismatch"}
+	}
+	return checkPersonCurrent(ctx, resolver, domain, parent.record.RegistryURL, parent)
+}
+
+// obtainStatement asks the invitation's verifier for a statement about the
+// exact request, and keeps it beside the request for a resumed enrolment.
+func obtainStatement(ctx context.Context, in idEnrollInput, inv idInvitation, p *personSelection, requests awconfig.IDRequestFileStore, requestID string, raw []byte) ([]byte, error) {
+	if in.Verifier == nil {
+		return nil, verifierUnavailable(inv, "cannot be reached by this client")
+	}
+	statement, err := in.Verifier.Statement(ctx, inv, p, raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(statementPath(requests, requestID), statement, 0o600); err != nil {
+		return nil, err
+	}
+	return statement, nil
+}
+
+func verifierUnavailable(inv idInvitation, format string, args ...any) *refusal {
+	return refuse("mailbox_verifier_unavailable", "the verifier %s "+format+"; your request is kept, run `aweb id enroll` again", append([]any{inv.Verifier}, args...)...)
+}
+
+func holderCode(answer []byte) string {
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(answer, &body)
+	return body.Error.Code
+}
+
+// submitIssuanceRequest posts Bob's exact request, with the verifier's
+// statement when the policy needs one, to the issuer. The request carries its
+// own signature; the route needs no other authentication.
+func submitIssuanceRequest(ctx context.Context, client *http.Client, inv idInvitation, raw, statement []byte) (int, []byte, error) {
+	body := map[string]any{"request": base64.RawURLEncoding.EncodeToString(raw)}
+	if statement != nil {
+		body["statement"] = base64.RawURLEncoding.EncodeToString(statement)
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return 0, nil, err
+	}
+	target, err := url.Parse(inv.Issuer + issuanceInvitations + "/" + inv.InvitationID + "/request")
+	if err != nil {
+		return 0, nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(encoded))
+	if err != nil {
+		return 0, nil, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if client == nil {
+		client = awid.NewNoRedirectClient()
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer response.Body.Close()
+	answer, err := awid.ReadAllBounded(response.Body, maxResponseBytes)
+	return response.StatusCode, answer, err
+}

@@ -1,0 +1,23 @@
+.agents/
+.agents/skills/
+.claude/
+.claude/skills -> ../.agents/skills
+.oats/
+.oats/bin/
+.oats/bin/oats -> <kernel>/bin/oats.mjs
+.oats/modules/
+.oats/modules/oats.core/
+.oats/modules/oats.core/injects/
+.oats/modules/oats.core/injects/instance-boundary.md
+.oats/modules/oats.core/injects/work-attached.md
+.oats/modules/oats.core/injects/work-checkout.md
+.oats/modules/oats.core/injects/work-directory.md
+.oats/modules/oats.core/injects/work-workspace.md
+.oats/modules/oats.core/injects/work-worktree.md
+.oats/modules/oats.core/oats.json
+.oats-events.jsonl
+AGENTS.md
+CLAUDE.md -> AGENTS.md
+TASK.md
+instance.json
+work -> <base>/deployment/agents/dev/instances/dev-owner/work

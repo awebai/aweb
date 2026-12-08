@@ -1,0 +1,34 @@
+.agents/
+.agents/skills/
+.agents/skills/golden-messaging/
+.agents/skills/golden-messaging/SKILL.md
+.claude/
+.claude/skills -> ../.agents/skills
+.oats/
+.oats/bin/
+.oats/bin/oats -> <kernel>/bin/oats.mjs
+.oats/modules/
+.oats/modules/golden.messaging/
+.oats/modules/golden.messaging/hooks/
+.oats/modules/golden.messaging/hooks/retire.mjs
+.oats/modules/golden.messaging/hooks/spawn.mjs
+.oats/modules/golden.messaging/inject.md
+.oats/modules/golden.messaging/oats.json
+.oats/modules/golden.messaging/skills/
+.oats/modules/golden.messaging/skills/golden-messaging/
+.oats/modules/golden.messaging/skills/golden-messaging/SKILL.md
+.oats/modules/oats.core/
+.oats/modules/oats.core/injects/
+.oats/modules/oats.core/injects/instance-boundary.md
+.oats/modules/oats.core/injects/work-attached.md
+.oats/modules/oats.core/injects/work-checkout.md
+.oats/modules/oats.core/injects/work-directory.md
+.oats/modules/oats.core/injects/work-workspace.md
+.oats/modules/oats.core/injects/work-worktree.md
+.oats/modules/oats.core/oats.json
+.oats-events.jsonl
+AGENTS.md
+CLAUDE.md -> AGENTS.md
+TASK.md
+instance.json
+work -> <base>/deployment/agents/dev/instances/dev-owner/work

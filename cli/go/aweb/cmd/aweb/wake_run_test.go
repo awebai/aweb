@@ -110,7 +110,7 @@ func (b *runningBroker) stop(t *testing.T) {
 // no store, lock or socket.
 func TestWakeRunRefusesAMissingStoreBeforeAnyWrite(t *testing.T) {
 	w := newWakeWorld(t)
-	r := w.runJSON("", "wake", "run", "--oats-bin", "/nonexistent/oats")
+	r := w.runJSON("", "wake", "run")
 	wantRefused(t, r, "wake_store_not_standing")
 	if !strings.Contains(r.stdout, "wake register") {
 		t.Fatalf("the refusal does not say to register first: %s", r.stdout)
@@ -132,11 +132,7 @@ func TestWakeRunHoldsTheLockAnswersStatusAndStops(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	w := newWakeWorld(t)
-	bin := filepath.Join(t.TempDir(), "aweb.exe")
-	build := exec.CommandContext(ctx, "go", "build", "-ldflags", "-X main.version=0.1.0 -X main.commit=abc1234", "-o", bin, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build aweb: %v\n%s", err, out)
-	}
+	bin, framework := releaseLayout(t, ctx, writeTerminalOATS(t, w.instance, filepath.Join(w.instance, "typed")))
 	if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", w.verifiedHome("seat"), "--delivery", "session"); r.exit != 0 {
 		t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 	}
@@ -148,13 +144,14 @@ func TestWakeRunHoldsTheLockAnswersStatusAndStops(t *testing.T) {
 		return cmd.CombinedOutput()
 	}
 
-	broker := startWakeRun(t, ctx, bin, w.instance, env, "--oats-bin", writeTerminalOATS(t, w.instance, filepath.Join(w.instance, "typed")), "--max-streams", "7")
+	// The release's own layout: the launcher is found beside the executable.
+	broker := startWakeRun(t, ctx, bin, w.instance, env, "--framework-node", framework.Node, "--max-streams", "7")
 	broker.waitForSocket(t, wakeSocketPath(w.defaultStore()))
 	if pid, alive, err := wake.LockOwner(filepath.Join(w.defaultStore(), "daemon.lock")); err != nil || !alive || pid != broker.cmd.Process.Pid {
 		t.Fatalf("the broker does not own the host lock: pid=%d alive=%t err=%v", pid, alive, err)
 	}
 
-	out, err := run("wake", "run")
+	out, err := run("wake", "run", "--framework-node", framework.Node)
 	if err != nil || !strings.Contains(string(out), "already running") || !strings.Contains(string(out), "pid ") {
 		t.Fatalf("a second start must exit 0 naming the running broker: %v\n%s", err, out)
 	}
@@ -192,7 +189,6 @@ func TestWakeRunHoldsTheLockAnswersStatusAndStops(t *testing.T) {
 func TestWakeRunPresentsAHeldChatWhoseRecoveryRunsThroughTheShell(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	bin := buildAweb(t, ctx)
 	w := newTeamWorld(t, ctx)
 	alice, aliceKey, aliceClient := keyedMember(t, ctx, w, "alice")
 	_, _, carol := keyedMember(t, ctx, w, "carol")
@@ -213,6 +209,10 @@ func TestWakeRunPresentsAHeldChatWhoseRecoveryRunsThroughTheShell(t *testing.T) 
 	userHome := canonicalDir(t)
 	instance := canonicalDir(t)
 	typed := filepath.Join(instance, "typed")
+	bin, framework := releaseLayout(t, ctx, writeTerminalOATS(t, instance, typed))
+	// A relocated copy of the same complete bundle, named by --framework-bin.
+	relocated := relocateFramework(t, framework)
+	frameworkArgs := []string{"--framework-bin", relocated, "--framework-node", framework.Node}
 	env := append(callerEnvironment(), "HOME="+userHome, "USERPROFILE="+userHome, "XDG_CONFIG_HOME="+userHome, "XDG_STATE_HOME="+userHome)
 	register := runAweb(t, ctx, bin, instance, "http://127.0.0.1:1", []string{"HOME=" + userHome},
 		"wake", "register", "--home", instance, "--identity-home", alice.Root, "--delivery", "session")
@@ -229,7 +229,7 @@ func TestWakeRunPresentsAHeldChatWhoseRecoveryRunsThroughTheShell(t *testing.T) 
 	if err := os.WriteFile(frozenPins, decoy, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	broker := startWakeRun(t, ctx, bin, instance, env, "--oats-bin", writeTerminalOATS(t, instance, typed))
+	broker := startWakeRun(t, ctx, bin, instance, env, frameworkArgs...)
 
 	// The broker types the held notice for the chat alice cannot decrypt,
 	// and presents the readable neighbour in full.
@@ -341,7 +341,7 @@ func TestWakeRunPresentsAHeldChatWhoseRecoveryRunsThroughTheShell(t *testing.T) 
 	if err := os.Chtimes(staleLock, stale, stale); err != nil {
 		t.Fatal(err)
 	}
-	restarted := startWakeRun(t, ctx, bin, instance, env, "--oats-bin", writeTerminalOATS(t, instance, typed))
+	restarted := startWakeRun(t, ctx, bin, instance, env, frameworkArgs...)
 	restarted.waitForSocket(t, wakeSocketPath(filepath.Join(userHome, ".config", "aweb-standing", "wake")))
 	next, err := bob.ChatCreateSession(ctx, &awid.ChatCreateSessionRequest{ToAliases: []string{"alice"}, Message: "after the restart", EncryptE2EE: true})
 	if err != nil {

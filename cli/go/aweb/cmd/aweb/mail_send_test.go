@@ -272,8 +272,32 @@ func TestMailSendRefusesAnUnknownAlias(t *testing.T) {
 	alice, _, _ := member(t, ctx, w, "alice")
 	r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
 		"--identity-home", alice.Root, "--team", w.teamID, "mail", "send", "--to", "nobody", "--subject", "s", "--body-file", bodyFile(t, "x"), "--json")
-	if r.exit != 2 || !strings.Contains(string(r.stdout), "nobody") {
+	if r.exit != 2 {
 		t.Fatalf("an unknown alias: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+	requireNamedRecipientRefusal(t, r, "nobody")
+}
+
+// requireNamedRecipientRefusal requires the --json refusal of a send the
+// service could not deliver to name the recipient in its message, beside the
+// service's own status and sentence.
+func requireNamedRecipientRefusal(t *testing.T, r awebRun, recipient string) {
+	t.Helper()
+	var refusal struct {
+		Error struct {
+			Code       string `json:"code"`
+			Message    string `json:"message"`
+			HTTPStatus int    `json:"http_status"`
+			Detail     string `json:"detail"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(r.stdout, &refusal); err != nil {
+		t.Fatalf("refusal is not JSON: %v; stdout=%s stderr=%s", err, r.stdout, r.stderr)
+	}
+	got := refusal.Error
+	if !strings.Contains(got.Message, recipient) || got.Code != "http_error" || got.HTTPStatus != http.StatusNotFound ||
+		got.Detail == "" || strings.Contains(got.Detail, recipient) {
+		t.Fatalf("the refusal must name %s beside the service's 404 and sentence: %+v", recipient, got)
 	}
 }
 
@@ -328,9 +352,10 @@ func TestMailSendConfirmsAnAliasByTheLiveRoster(t *testing.T) {
 	w.admit(t, ctx, "carol", carolKey)
 	r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
 		"--identity-home", alice.Root, "--team", w.teamID, "mail", "send", "--to", "carol", "--subject", "s", "--body-file", bodyFile(t, "to carol"), "--json")
-	if r.exit != 2 || !strings.Contains(string(r.stdout), didOf(carolKey)) {
+	if r.exit != 2 {
 		t.Fatalf("an alias only the live roster names: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
 	}
+	requireNamedRecipientRefusal(t, r, didOf(carolKey))
 }
 
 // publishedKeyID is the encryption key ID the team's roster publishes for

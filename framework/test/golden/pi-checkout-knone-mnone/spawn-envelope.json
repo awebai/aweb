@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "result": {
+    "instance": "dev-pi-checkout-knone-mnone",
+    "agent": "dev",
+    "home": "<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone",
+    "work": "checkout",
+    "branch": "main",
+    "base": null,
+    "launched": false,
+    "warnings": [],
+    "tmux": {
+      "session": "oats-golden",
+      "window": "dev-pi-checkout-knone-mnone"
+    },
+    "backend": "tmux",
+    "repo": "<base>/deployment/ws",
+    "harness": "pi",
+    "model": null,
+    "parent": null,
+    "sibling": null,
+    "relation": null,
+    "spawnOrigin": "operator",
+    "attach": "oats session attach --home <base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone",
+    "background": false,
+    "launchConfig": null,
+    "launch": {
+      "version": 2,
+      "harness": "pi",
+      "launchConfig": null,
+      "launchConfigSource": null,
+      "executable": "<base>/bin/pi",
+      "executableDeclared": null,
+      "executableResolvedFrom": "PATH",
+      "args": [],
+      "env": {},
+      "model": null,
+      "hooks": {
+        "launch": {},
+        "env": {},
+        "contributions": []
+      },
+      "prompt": {
+        "kind": "task-file",
+        "file": "TASK.md"
+      }
+    }
+  }
+}

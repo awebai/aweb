@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,28 +20,6 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	awid "github.com/awebai/aw/aweb/awid"
 )
-
-func TestChannelCoreRunnerReportsMissingSystemNode(t *testing.T) {
-	store, err := NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner := NewChannelCoreRunner(store)
-	t.Setenv("PATH", "")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	child := runner.StartChild(ctx, Registration{Home: t.TempDir()}, channelCoreChildConfig{AdmissionSize: 1})
-	defer child.Stop()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		status := child.Status()
-		if strings.Contains(status.LastError, "system Node executable not found") {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("status did not report missing node: %#v", child.Status())
-}
 
 func TestBundledGrantMailReadOnlyUsesManualAckAndDeliveryStore(t *testing.T) {
 	if _, err := os.Stat("channel_core_runner_bundle.mjs"); err != nil {
@@ -87,7 +66,7 @@ func TestBundledGrantMailReadOnlyUsesManualAckAndDeliveryStore(t *testing.T) {
 	runner := NewChannelCoreRunner(store)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	child := runner.StartChild(ctx, reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child := runner.StartChild(ctx, reg, channelCoreChildConfig{PinStorePath: testPinStore(t), Framework: frameworktest.Write(t, oats), AWCommand: writeFakeAW(t, root, "")})
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-1", ConversationID: "conv-1"})
 	waitForFileContains(t, inputPath, "grant mail")
@@ -107,7 +86,7 @@ func TestBundledGrantMailReadOnlyUsesManualAckAndDeliveryStore(t *testing.T) {
 	before, _ := os.ReadFile(inputPath)
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
-	child2 := runner.StartChild(ctx2, reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child2 := runner.StartChild(ctx2, reg, channelCoreChildConfig{PinStorePath: testPinStore(t), Framework: frameworktest.Write(t, oats), AWCommand: writeFakeAW(t, root, "")})
 	waitForStatus(t, child2, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child2.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-1", ConversationID: "conv-1"})
 	waitForStatus(t, child2, func(st ChannelCoreStatus) bool {
@@ -141,7 +120,7 @@ func TestBundledSafetyInspectFailureRetriesOnNormalDeliveryPath(t *testing.T) {
 	if err := os.MkdirAll(reg.Home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), Framework: frameworktest.Write(t, oats), AWCommand: writeFakeAW(t, root, "")})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-wait", ConversationID: "conv"})
@@ -167,13 +146,12 @@ func TestChannelCoreRestartReportsExitAndClearsPerRunStatus(t *testing.T) {
 			marker := filepath.Join(root, "crashed-once")
 			// Consume init before crashing so this exercises process exit42,
 			// not a race between an unread init pipe and the process wait.
-			writeFakeNode(t, root, "#!/bin/sh\nIFS= read -r init || exit 1\nif [ ! -f "+shellQuoteForTest(marker)+" ]; then\n  printf '{\"type\":\"status\",\"ready\":true,\"trace_stage\":\"lane_job_started\",\"trace_message_id\":\"dead\",\"readiness_waiting\":\"inspect_start\",\"readiness_error\":\"dead readiness\",\"ambient_queued\":7,\"ambient_dropped\":8}\n'\n  printf 'uncaught Error: write EPIPE\n' >&2\n  printf x > "+shellQuoteForTest(marker)+"\n  exit 42\nfi\nprintf '{\"type\":\"status\",\"ready\":true}\n'\nwhile IFS= read -r line; do :; done\n")
+			framework := writeFakeNode(t, "#!/bin/sh\nIFS= read -r init || exit 1\nif [ ! -f "+shellQuoteForTest(marker)+" ]; then\n  printf '{\"type\":\"status\",\"ready\":true,\"trace_stage\":\"lane_job_started\",\"trace_message_id\":\"dead\",\"readiness_waiting\":\"inspect_start\",\"readiness_error\":\"dead readiness\",\"ambient_queued\":7,\"ambient_dropped\":8}\n'\n  printf 'uncaught Error: write EPIPE\n' >&2\n  printf x > "+shellQuoteForTest(marker)+"\n  exit 42\nfi\nprintf '{\"type\":\"status\",\"ready\":true}\n'\nwhile IFS= read -r line; do :; done\n")
 			store, err := NewStore(filepath.Join(root, "state"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("PATH", root)
-			child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{AWCommand: tc.awCommand})
+			child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{Framework: framework, AWCommand: tc.awCommand})
 			defer child.Stop()
 			waitForStatus(t, child, func(st ChannelCoreStatus) bool {
 				return st.Running && st.RestartCount == 1 && strings.Contains(st.LastExit, "exit status 42") && strings.Contains(st.LastExit, "write EPIPE")
@@ -188,14 +166,13 @@ func TestChannelCoreRestartReportsExitAndClearsPerRunStatus(t *testing.T) {
 
 func TestChannelCoreDrainsFinalInactiveStatusBeforeClosingPipes(t *testing.T) {
 	root := t.TempDir()
-	writeFakeNode(t, root, "#!/bin/sh\nprintf '{\"type\":\"status\",\"inactive\":\"stopped\"}\\n'\nexit 0\n")
+	framework := writeFakeNode(t, "#!/bin/sh\nprintf '{\"type\":\"status\",\"inactive\":\"stopped\"}\\n'\nexit 0\n")
 	store, err := NewStore(filepath.Join(root, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", root)
 	inactive := make(chan string, 1)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{Framework: framework,
 		RestartBackoffMin: time.Hour,
 		RestartBackoffMax: time.Hour,
 		OnInactive: func(state string) {
@@ -239,15 +216,14 @@ func TestOpenChildPipesClosesPartialAllocationOnFailure(t *testing.T) {
 
 func TestChannelCoreCrashLoopBackoffReportsNextRetry(t *testing.T) {
 	root := t.TempDir()
-	writeFakeNode(t, root, "#!/bin/sh\nprintf 'boom\\n' >&2\nexit 42\n")
+	framework := writeFakeNode(t, "#!/bin/sh\nprintf 'boom\\n' >&2\nexit 42\n")
 	store, err := NewStore(filepath.Join(root, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", root)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	child := NewChannelCoreRunner(store).StartChild(ctx, Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{
+	child := NewChannelCoreRunner(store).StartChild(ctx, Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{Framework: framework,
 		RestartBackoffMin: 60 * time.Second,
 		RestartBackoffMax: 60 * time.Second,
 	})
@@ -263,13 +239,12 @@ func TestChannelCoreCrashLoopDoesNotRetainFDs(t *testing.T) {
 		t.Skip("fd count unavailable on this platform")
 	}
 	root := t.TempDir()
-	writeFakeNode(t, root, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nexit 42\n")
+	framework := writeFakeNode(t, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nexit 42\n")
 	store, err := NewStore(filepath.Join(root, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", root)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{Framework: framework,
 		RestartBackoffMin: time.Nanosecond,
 		RestartBackoffMax: time.Nanosecond,
 	})
@@ -311,7 +286,7 @@ func TestBundledGrantChatReadMarksReadWithGrantAuth(t *testing.T) {
 	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "chat.read"})
 	reg := Registration{Home: filepath.Join(root, "terminal"), IdentityHome: grantHome, Delivery: DeliverySession}
 	_ = os.MkdirAll(reg.Home, 0o700)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), Framework: frameworktest.Write(t, oats), AWCommand: writeFakeAW(t, root, "")})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableChat, MessageID: "chat-1", SessionID: "sess-1", ConversationID: "sess-1"})
@@ -326,13 +301,12 @@ func TestBundledGrantChatReadMarksReadWithGrantAuth(t *testing.T) {
 func TestChannelCoreControlBypassesEventEviction(t *testing.T) {
 	root := t.TempDir()
 	logPath := filepath.Join(root, "stdin.log")
-	writeFakeNode(t, root, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> "+shellQuoteForTest(logPath)+"; done\n")
+	framework := writeFakeNode(t, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> "+shellQuoteForTest(logPath)+"; done\n")
 	store, err := NewStore(filepath.Join(root, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", root)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{AdmissionSize: 1})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{Framework: framework, AdmissionSize: 1})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	for i := 0; i < 100; i++ {
@@ -346,13 +320,12 @@ func TestChannelCorePauseSurvivesChildRestartWithoutNewEvent(t *testing.T) {
 	root := t.TempDir()
 	logPath := filepath.Join(root, "stdin.log")
 	countPath := filepath.Join(root, "count")
-	writeFakeNode(t, root, "#!/bin/sh\nn=0; [ -f "+shellQuoteForTest(countPath)+" ] && read -r n < "+shellQuoteForTest(countPath)+"; n=$((n+1)); printf '%s' \"$n\" > "+shellQuoteForTest(countPath)+"\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nIFS= read -r line || exit 0\nprintf '%s\\n' \"$line\" >> "+shellQuoteForTest(logPath)+"\nif [ \"$n\" -eq 1 ]; then exit 0; fi\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> "+shellQuoteForTest(logPath)+"; done\n")
+	framework := writeFakeNode(t, "#!/bin/sh\nn=0; [ -f "+shellQuoteForTest(countPath)+" ] && read -r n < "+shellQuoteForTest(countPath)+"; n=$((n+1)); printf '%s' \"$n\" > "+shellQuoteForTest(countPath)+"\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nIFS= read -r line || exit 0\nprintf '%s\\n' \"$line\" >> "+shellQuoteForTest(logPath)+"\nif [ \"$n\" -eq 1 ]; then exit 0; fi\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> "+shellQuoteForTest(logPath)+"; done\n")
 	store, err := NewStore(filepath.Join(root, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", root)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{Framework: framework})
 	defer child.Stop()
 	child.Pause(true)
 	waitForCond(t, "child restart", func() bool {
@@ -367,13 +340,12 @@ func TestChannelCorePauseSurvivesChildRestartWithoutNewEvent(t *testing.T) {
 
 func TestChannelCoreStatusPreservesBindingErrorsAndZeroQueueCounts(t *testing.T) {
 	root := t.TempDir()
-	writeFakeNode(t, root, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ambient_queued\":5,\"ambient_dropped\":3,\"binding_id\":\"b1\",\"error\":\"first\"}\\n'\nprintf '{\"type\":\"status\",\"ambient_queued\":0,\"ambient_dropped\":0,\"binding_id\":\"b2\",\"error\":\"second\"}\\n'\nwhile IFS= read -r line; do :; done\n")
+	framework := writeFakeNode(t, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ambient_queued\":5,\"ambient_dropped\":3,\"binding_id\":\"b1\",\"error\":\"first\"}\\n'\nprintf '{\"type\":\"status\",\"ambient_queued\":0,\"ambient_dropped\":0,\"binding_id\":\"b2\",\"error\":\"second\"}\\n'\nwhile IFS= read -r line; do :; done\n")
 	store, err := NewStore(filepath.Join(root, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", root)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{Framework: framework})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool {
 		return st.AmbientQueued == 0 && st.AmbientDropped == 0 && st.BindingErrors["b1"] == "first" && st.BindingErrors["b2"] == "second"
@@ -426,7 +398,7 @@ func TestBundledEncryptedSecondaryRootUsesBindingIdentityForDecrypt(t *testing.T
 	secondary := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read"})
 	reg := Registration{Home: terminalHome, Delivery: DeliverySession, RuntimeDelivery: RuntimeDeliveryExternalSession, ReceiveIdentities: []ReceiveIdentity{{IdentityHome: secondary, TeamID: "backend:acme.com", DeliveryOwner: ReceiveOwnerSessionHints, Controls: true}}}
 	_ = os.MkdirAll(terminalHome, 0o700)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, awLog)})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), Framework: frameworktest.Write(t, oats), AWCommand: writeFakeAW(t, root, awLog)})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-enc", ConversationID: "conv-1"})
@@ -488,7 +460,7 @@ func TestBundledSecondaryIdentityFullMessage(t *testing.T) {
 				}}
 				_ = os.MkdirAll(reg.Home, 0o700)
 				awCommand := writeFakeAW(t, root, "")
-				child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: writeStateOATS(t, root, inputPath, state), AWCommand: awCommand})
+				child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), Framework: frameworktest.Write(t, writeStateOATS(t, root, inputPath, state)), AWCommand: awCommand})
 				defer child.Stop()
 				waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.ReadinessState != "" })
 				event := awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: messageID}
@@ -562,15 +534,6 @@ func writeGrantHome(t *testing.T, root, serverURL string, scopes []string) strin
 		t.Fatal(err)
 	}
 	return home
-}
-
-func writeFakeNode(t *testing.T, root, script string) string {
-	t.Helper()
-	path := filepath.Join(root, "node")
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 func writeFakeOATS(t *testing.T, root, inputPath string) string {
@@ -749,7 +712,7 @@ func TestBundledWorkerRunsWithoutTheFrozenSelectors(t *testing.T) {
 	runner := NewChannelCoreRunner(store)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	child := runner.StartChild(ctx, reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child := runner.StartChild(ctx, reg, channelCoreChildConfig{PinStorePath: testPinStore(t), Framework: frameworktest.Write(t, oats), AWCommand: writeFakeAW(t, root, "")})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-env", ConversationID: "conv-env"})

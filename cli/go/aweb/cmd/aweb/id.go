@@ -15,6 +15,8 @@ func newIDCommand() *cobra.Command {
 	id.AddCommand(newIDChildCommand())
 	id.AddCommand(newIDParentCommand())
 	id.AddCommand(newIDHumanCommand())
+	id.AddCommand(newIDInviteCommand())
+	id.AddCommand(newIDEnrollCommand())
 	id.AddCommand(newIDSeatBindingCommand())
 	return id
 }

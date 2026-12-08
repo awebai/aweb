@@ -1,0 +1,351 @@
+{
+  "root": "<base>/deployment/agents",
+  "agents": [
+    {
+      "schemaVersion": 2,
+      "name": "dev",
+      "description": "Golden fixture developer soul.",
+      "work": "checkout",
+      "capabilities": {
+        "oats.core": {
+          "from": "here"
+        },
+        "golden.knowledge": {
+          "from": "here"
+        }
+      },
+      "kind": "persistent",
+      "dir": "<base>/deployment/agents/dev",
+      "instances": [
+        {
+          "agent": "dev",
+          "kind": "persistent",
+          "instance": "dev-pi-workspace-kstub-mnone",
+          "home": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone",
+          "soulDir": "<base>/deployment/agents/dev/souls/<commit12>",
+          "repo": "<base>/deployment",
+          "work": "workspace",
+          "harness": "pi",
+          "modelFrom": "harness-default",
+          "launchFrom": "flag",
+          "launchAt": null,
+          "launchDeclared": null,
+          "spawnOrigin": "operator",
+          "spawnedBy": null,
+          "automation": null,
+          "policy": {
+            "childSpawns": {
+              "allowed": true,
+              "origin": {
+                "kind": "default",
+                "detail": "no spawn option: children allowed"
+              }
+            }
+          },
+          "capabilityMeta": {
+            "golden.knowledge": {
+              "state": "STATE.md",
+              "notes": "notes/"
+            }
+          },
+          "capabilities": [
+            {
+              "id": "golden.knowledge",
+              "layer": "knowledge",
+              "origin": "member:local/<base>/remotes/ws.git@<sha>",
+              "level": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone",
+              "settings": {},
+              "settingsOrigins": {},
+              "provenance": [
+                "member local/<base>/remotes/ws.git @ <commit12>"
+              ],
+              "skills": [
+                "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.agents/skills/golden-knowledge"
+              ],
+              "hooks": [
+                "spawn"
+              ],
+              "trusted": true
+            },
+            {
+              "id": "oats.core",
+              "origin": "member:local/<base>/remotes/ws.git@<sha>",
+              "level": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone",
+              "settings": {},
+              "settingsOrigins": {},
+              "provenance": [
+                "member local/<base>/remotes/ws.git @ <commit12>"
+              ],
+              "skills": [],
+              "hooks": [],
+              "trusted": true
+            }
+          ],
+          "skills": [
+            {
+              "name": "golden-knowledge",
+              "source": "module:golden.knowledge"
+            }
+          ],
+          "instructions": [
+            {
+              "source": "capability:golden.knowledge",
+              "file": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/golden.knowledge/inject.md"
+            },
+            {
+              "source": "kernel:instance-boundary",
+              "file": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/oats.core/injects/instance-boundary.md",
+              "capability": "oats.core"
+            },
+            {
+              "source": "work-mode:workspace",
+              "file": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/oats.core/injects/work-workspace.md",
+              "capability": "oats.core"
+            }
+          ],
+          "composition": {
+            "expected": [
+              {
+                "type": "skill-tree",
+                "source": "golden.knowledge",
+                "declared": "skills",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.agents/skills",
+                "origin": "member:local/<base>/remotes/ws.git@<sha>",
+                "deferred": "materialize"
+              },
+              {
+                "type": "injection",
+                "source": "golden.knowledge",
+                "declared": "inject.md",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/golden.knowledge/inject.md",
+                "origin": "member:local/<base>/remotes/ws.git@<sha>",
+                "deferred": "materialize"
+              },
+              {
+                "type": "instruction-block",
+                "source": "capability:golden.knowledge",
+                "declared": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/golden.knowledge/inject.md",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/golden.knowledge/inject.md"
+              },
+              {
+                "type": "instruction-block",
+                "source": "kernel:instance-boundary",
+                "declared": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/oats.core/injects/instance-boundary.md",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/oats.core/injects/instance-boundary.md"
+              },
+              {
+                "type": "instruction-block",
+                "source": "work-mode:workspace",
+                "declared": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/oats.core/injects/work-workspace.md",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/oats.core/injects/work-workspace.md"
+              }
+            ],
+            "materialized": {
+              "skills": [
+                {
+                  "name": "golden-knowledge",
+                  "source": "module:golden.knowledge",
+                  "from": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/golden.knowledge/skills/golden-knowledge"
+                }
+              ],
+              "instructions": [
+                {
+                  "source": "capability:golden.knowledge",
+                  "file": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/golden.knowledge/inject.md"
+                },
+                {
+                  "source": "kernel:instance-boundary",
+                  "file": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/oats.core/injects/instance-boundary.md",
+                  "capability": "oats.core"
+                },
+                {
+                  "source": "work-mode:workspace",
+                  "file": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/oats.core/injects/work-workspace.md",
+                  "capability": "oats.core"
+                }
+              ],
+              "harnessPackages": [],
+              "harnessPosture": {
+                "oatsComposed": "skills via --skill <instance-home>/.agents/skills; instructions via --append-system-prompt",
+                "curtailed": [
+                  "user skills",
+                  "project and ancestor skills",
+                  "package skills",
+                  "ambient AGENTS.md/CLAUDE.md discovery",
+                  "ambient prompt templates"
+                ],
+                "ambient": [
+                  "globally configured pi extensions, and any resources they contribute"
+                ],
+                "why": "founder ruling: shared cross-agent pi extensions (web search, output formatting) stay available to every instance."
+              },
+              "canonicalSkillTree": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.agents/skills",
+              "skillAlias": {
+                "path": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.claude/skills",
+                "target": "../.agents/skills"
+              }
+            }
+          },
+          "capabilityRuntime": [
+            {
+              "id": "golden.knowledge",
+              "layer": "knowledge",
+              "level": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone",
+              "settings": {},
+              "settingsOrigins": {},
+              "hooks": {
+                "spawn": "node '<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/.oats/modules/golden.knowledge/hooks/spawn.mjs'"
+              },
+              "requiredHooks": [],
+              "environment": [],
+              "environmentNamespaces": [],
+              "missingRequires": [],
+              "trust": {
+                "trusted": true,
+                "reason": "workspace member"
+              },
+              "executable": false
+            },
+            {
+              "id": "oats.core",
+              "level": "<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone",
+              "settings": {},
+              "settingsOrigins": {},
+              "hooks": {},
+              "requiredHooks": [],
+              "environment": [],
+              "environmentNamespaces": [],
+              "missingRequires": [],
+              "trust": {
+                "trusted": true,
+                "reason": "workspace member"
+              },
+              "executable": false
+            }
+          ],
+          "tmux": {
+            "session": "oats-golden",
+            "window": "dev-pi-workspace-kstub-mnone"
+          },
+          "launch": {
+            "version": 2,
+            "harness": "pi",
+            "launchConfig": null,
+            "launchConfigSource": null,
+            "executable": "<base>/bin/pi",
+            "executableDeclared": null,
+            "executableResolvedFrom": "PATH",
+            "args": [],
+            "env": {},
+            "model": null,
+            "hooks": {
+              "launch": {},
+              "env": {},
+              "contributions": []
+            },
+            "prompt": {
+              "kind": "task-file",
+              "file": "TASK.md"
+            }
+          },
+          "command": "OATS_INSTANCE='dev-pi-workspace-kstub-mnone' OATS_INSTANCE_HOME='<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone' '<base>/bin/pi' --append-system-prompt '<base>/deployment/agents/dev/instances/dev-pi-workspace-kstub-mnone/AGENTS.md' --approve --name 'dev-pi-workspace-kstub-mnone' '@TASK.md'",
+          "createdAt": "<createdAt>",
+          "modules": [
+            {
+              "name": "golden.knowledge",
+              "from": {
+                "kind": "member",
+                "repoKey": "local/<base>/remotes/ws.git",
+                "commit": "<sha>"
+              },
+              "commit": "<sha>",
+              "current": {
+                "commit": "<sha>",
+                "version": "1.0.0"
+              },
+              "status": "current"
+            },
+            {
+              "name": "oats.core",
+              "from": {
+                "kind": "member",
+                "repoKey": "local/<base>/remotes/ws.git",
+                "commit": "<sha>"
+              },
+              "commit": "<sha>",
+              "current": {
+                "commit": "<sha>",
+                "version": "3.0.0"
+              },
+              "status": "current"
+            }
+          ],
+          "providers": {
+            "golden.knowledge": {},
+            "oats.core": {}
+          },
+          "workspace": {
+            "key": "local/<base>/remotes/ws.git",
+            "name": "golden",
+            "deployment": "<base>/deployment",
+            "commit": "<sha>",
+            "resolution": "<resolution>",
+            "standalone": false,
+            "soul": {
+              "id": "local/<base>/remotes/ws.git#dev",
+              "repoKey": "local/<base>/remotes/ws.git",
+              "commit": "<sha>"
+            },
+            "layers": {
+              "knowledge": {
+                "capability": "golden.knowledge",
+                "from": "soul"
+              },
+              "messaging": null,
+              "tasks": null
+            }
+          },
+          "teams": [],
+          "defaultTeam": null,
+          "launched": false,
+          "backend": "tmux",
+          "startedAt": null,
+          "identityAddress": null,
+          "attributedHuman": null,
+          "color": null,
+          "running": false,
+          "waitingOnYou": null,
+          "board": null,
+          "soul": {
+            "repoKey": "local/<base>/remotes/ws.git",
+            "commit": "<sha>",
+            "current": "<sha>",
+            "status": "current"
+          }
+        }
+      ],
+      "key": "dev",
+      "soulSource": {
+        "repoKey": "local/<base>/remotes/ws.git",
+        "commit": "<sha>",
+        "path": "souls/dev",
+        "current": "<sha>",
+        "status": "current"
+      }
+    }
+  ],
+  "features": "<features>",
+  "sessionViewer": "<sessionViewer>",
+  "workspace": {
+    "reachable": true,
+    "key": "local/<base>/remotes/ws.git",
+    "ref": "file://<base>/remotes/ws.git",
+    "keyFrom": "workspace",
+    "standalone": false,
+    "defaultTeam": null,
+    "teams": {
+      "global": null
+    },
+    "teamsFrom": "observed"
+  }
+}

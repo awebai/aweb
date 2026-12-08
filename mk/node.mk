@@ -4,6 +4,7 @@
 test-node-deps:
 	cd packages/channel-core && npm ci --no-audit --no-fund
 	cd packages/channel && npm ci --no-audit --no-fund
+	cd packages/channel-standing && npm ci --no-audit --no-fund
 	cd packages/pi-extension && npm ci --no-audit --no-fund
 	cd packages/pi-standing && npm ci --no-audit --no-fund
 

@@ -30,7 +30,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 LINK = re.compile(r"\]\(([^)\s#]+)(#[^)\s]*)?\)")
 # A target with a URL scheme (https:, mailto:, ...) is not a repository path.
@@ -85,6 +85,20 @@ def promised_doc_slugs(root: Path) -> dict[str, set[str]]:
     return promised
 
 
+# The framework's release-notes entries are fragments assembled verbatim into
+# framework/docs/release-notes/v<version>.md, so a file directly in this directory
+# writes its links for its parent, as framework/docs/release-lane.md documents
+# and the framework's own validate resolves them.
+RELEASE_NOTES_ENTRIES = PurePosixPath("framework/docs/release-notes/next")
+
+
+def link_base(rel: str, path: Path) -> Path:
+    """The directory a document's relative links resolve from."""
+    if PurePosixPath(rel).parent == RELEASE_NOTES_ENTRIES:
+        return path.parent.parent
+    return path.parent
+
+
 def tracked_markdown(root: Path) -> list[str]:
     out = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z", "*.md"],
@@ -107,7 +121,7 @@ def check(root: Path, extra: list[str] | None = None) -> tuple[list[str], int]:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        base = path.parent
+        base = link_base(rel, path)
         for match in LINK.finditer(strip_code(text)):
             target = match.group(1)
             if target.startswith("/") or SCHEME.match(target):
@@ -247,6 +261,36 @@ def self_test(root: Path) -> int:
         # Split so this file does not promise these URLs itself when it is
         # scanned as part of the tracked corpus — the gate found that self-match
         # on its own first run.
+        # The framework's release-notes entries are fragments assembled verbatim
+        # into framework/docs/release-notes/, so a direct entry file links from
+        # there; each target must still exist. Anything else, a file deeper under
+        # next/ included, stays file-relative.
+        write("framework/docs/servers.md", "# servers\n")
+        entries = "framework/docs/release-notes/next"
+        write(f"{entries}/entry.md", "[s](../servers.md#personal)\n")
+        failures, _ = check(tmp)
+        if failures:
+            print(
+                f"self-test failed: a release-notes entry link was rejected: {failures[0]}"
+            )
+            return 1
+        write(f"{entries}/entry.md", "[s](../gone.md)\n")
+        if not any("entry.md" in f for f in check(tmp)[0]):
+            print(
+                "self-test failed: a dangling release-notes entry link was not detected"
+            )
+            return 1
+        (tmp / f"{entries}/entry.md").unlink()
+        for rel in (f"{entries}/sub/deeper.md", "docs/release-notes/next/entry.md"):
+            write(rel, "[s](../servers.md)\n")
+            if not any(rel in f for f in check(tmp)[0]):
+                print(
+                    f"self-test failed: {rel} was not resolved from its own directory"
+                )
+                return 1
+            (tmp / rel).unlink()
+        subprocess.run(["git", "-C", str(tmp), "add", "-A"], check=True)
+
         site = "https://aweb.ai/" + "docs/"
         write("docs/urls.md", f"see {site}real.md and {site}real/ and {site}real.md.\n")
         failures, _ = check(tmp)

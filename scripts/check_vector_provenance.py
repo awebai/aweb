@@ -48,6 +48,9 @@ PREACTIVATION_INPUT_PINS = {
 }
 EXPECTED_VECTOR_ROOTS = {
     PurePosixPath("cli/go/internal/conformance/vectors"),
+    # The framework's turn-record vectors: their canonical home, beside the
+    # spec they pin (framework/packages/record/docs/turn-record-sot.md).
+    PurePosixPath("framework/packages/record/test/vectors"),
     PUBLIC_ROOT,
     PurePosixPath("test-vectors"),
 }
@@ -93,6 +96,10 @@ ROOT_CONSUMERS = {
     ): _consumer(
         "id-certificates-v1.json",
         'filepath.Join("..", "..", "..", "..", "..", "docs", "vectors", "id-certificates-v1.json")',
+    ),
+    PurePosixPath("cli/go/aweb/awid/id_certificate_request_test.go"): _consumer(
+        "id-certificates-v1.json",
+        'filepath.Join("..", "..", "..", "..", "docs", "vectors", "id-certificates-v1.json")',
     ),
     PurePosixPath("awid/tests/test_unowned_team_claim.py"): _consumer(
         "team-control-requests-v1.json",
@@ -153,6 +160,20 @@ ROOT_CONSUMERS = {
     PurePosixPath("cli/go/cmd/aw/id_human_add_test.go"): _consumer(
         "id-certificates-v1.json",
         '"../../../../docs/vectors/id-certificates-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/internal/frameworkbundle/digest_test.go"): _consumer(
+        "framework-bundle-digest-v1.json",
+        '"../../../../../docs/vectors/framework-bundle-digest-v1.json"',
+    ),
+    PurePosixPath("scripts/test-framework-bundle.mjs"): _consumer(
+        "framework-bundle-digest-v1.json",
+        "new URL('../docs/vectors/framework-bundle-digest-v1.json', import.meta.url)",
+    ),
+    PurePosixPath(
+        "cli/go/aweb/internal/releasepair/releasepair_unix_test.go"
+    ): _consumer(
+        "framework-bundle-digest-v1.json",
+        '"../../../../../docs/vectors/framework-bundle-digest-v1.json"',
     ),
     PurePosixPath("cli/go/aweb/cmd/aweb/id_parent_person_import_test.go"): _consumer(
         "id-certificates-v1.json",
@@ -790,6 +811,15 @@ NON_CONSUMING_CODE_REFERENCES = {
     ),
     PurePosixPath("cli/go/awid/registry_origin.go"): (
         "vectors/atomic-address-claim-v1.json",
+    ),
+    PurePosixPath("cli/go/aweb/internal/frameworkbundle/doc.go"): (
+        "docs/vectors/framework-bundle-digest-v1.json",
+    ),
+    PurePosixPath("scripts/framework-bundle.mjs"): (
+        "docs/vectors/framework-bundle-digest-v1.json",
+    ),
+    PurePosixPath("cli/go/aweb/internal/releasepair/doc.go"): (
+        "docs/vectors/framework-bundle-digest-v1.json",
     ),
     PurePosixPath("awid/src/awid/external_authority.py"): (
         "federation-origin-ip-v1.json",
