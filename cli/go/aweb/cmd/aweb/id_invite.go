@@ -73,7 +73,8 @@ func invalidInvitation(format string, args ...any) *refusal {
 }
 
 // parseIDInvitation reads an invitation exactly, as one closed JSON object
-// whose issuer and verifier are https origins (http only on a loopback host).
+// whose issuer is an https origin and whose verifier is an https base URL, an
+// origin with an optional path (http only on a loopback host).
 func parseIDInvitation(text string) (idInvitation, error) {
 	text = strings.TrimSpace(text)
 	if len(text) > idInviteMaxBytes {
@@ -103,7 +104,7 @@ func parseIDInvitation(text string) (idInvitation, error) {
 	}
 	if string(fields["verifier"]) != "null" {
 		if err := json.Unmarshal(fields["verifier"], &inv.Verifier); err != nil || inv.Verifier == "" {
-			return idInvitation{}, invalidInvitation("its verifier is neither null nor an origin")
+			return idInvitation{}, invalidInvitation("its verifier is neither null nor a base URL")
 		}
 	}
 	switch inv.Policy {
@@ -124,12 +125,12 @@ func parseIDInvitation(text string) (idInvitation, error) {
 	if inv.Domain != awconfig.NormalizeDomain(inv.Domain) {
 		return idInvitation{}, invalidInvitation("its domain %q is not a normal domain", inv.Domain)
 	}
-	for name, origin := range map[string]string{"issuer": inv.Issuer, "verifier": inv.Verifier} {
-		if origin == "" {
-			continue
-		}
-		if canonical, err := awid.CanonicalServerOrigin(origin); err != nil || canonical != origin {
-			return idInvitation{}, invalidInvitation("its %s %q is not an origin", name, origin)
+	if canonical, err := awid.CanonicalServerOrigin(inv.Issuer); err != nil || canonical != inv.Issuer {
+		return idInvitation{}, invalidInvitation("its issuer %q is not an origin", inv.Issuer)
+	}
+	if inv.Verifier != "" {
+		if canonical, _, err := awid.CanonicalTeamServerURL(inv.Verifier); err != nil || canonical != inv.Verifier {
+			return idInvitation{}, invalidInvitation("its verifier %q is not a base URL", inv.Verifier)
 		}
 	}
 	return inv, nil
@@ -173,7 +174,7 @@ func newIDInviteCommand() *cobra.Command {
 	cmd.Flags().StringVar(&domain, "domain", "", "The domain the ID is issued under")
 	cmd.Flags().StringVar(&issuer, "issuer", "", "Origin of the domain's key holder")
 	cmd.Flags().StringVar(&policy, "policy", "verified-email", "verified-email or independent-comparison")
-	cmd.Flags().StringVar(&verifier, "verifier", "", "With verified-email: the issuer's trusted verifier origin, when it trusts more than one")
+	cmd.Flags().StringVar(&verifier, "verifier", "", "With verified-email: the base URL of the issuer's trusted verifier, when it trusts more than one")
 	addPersonFlags(cmd, &human, &humanDomain, "Invite")
 	cmd.AddCommand(newIDInviteShowCommand(), newIDInviteApproveCommand())
 	return cmd

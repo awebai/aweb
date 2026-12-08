@@ -205,8 +205,9 @@ organisation's domain, authorised once at invitation (`docs/id-certificates.md`,
   invitation, after comparing its fingerprint with the recipient.
 
 An invitation issues one ID and grants no team membership. A verifier is
-trusted by starting the holder with `--mailbox-verifier ORIGIN=DID_KEY`,
-repeatable: the verifier's canonical origin and its statement key. An
+trusted by starting the holder with `--mailbox-verifier BASE_URL=DID_KEY`,
+repeatable: the verifier's canonical base URL (an https origin with an
+optional path prefix, the team server URL rule) and its statement key. An
 invitation pins one of them when it is made. Removing or changing that pin
 refuses the invitation's statements with `mailbox_verifier_untrusted`.
 

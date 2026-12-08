@@ -134,7 +134,7 @@ def main():
         "--mailbox-verifier",
         action="append",
         default=[],
-        metavar="ORIGIN=DID_KEY",
+        metavar="BASE_URL=DID_KEY",
         help="An email verifier this issuer trusts for verified-email invitations, and its statement key; repeatable",
     )
     commands = parser.add_subparsers(dest="command", required=True)

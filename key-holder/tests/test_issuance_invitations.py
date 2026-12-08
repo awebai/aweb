@@ -37,7 +37,7 @@ from test_native_holder import (
     signature,
 )
 
-VERIFIER = "https://verifier.example"
+VERIFIER = "https://verifier.example/api"
 BOB = "bob@example.com"
 
 
@@ -567,7 +567,9 @@ async def test_a_verifier_the_issuer_no_longer_trusts_completes_nothing(world):
 @pytest.mark.parametrize(
     "pin",
     [
-        "https://verifier.example/path=did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+        "https://verifier.example/api/=did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+        "https://verifier.example/api?x=did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+        "https://Verifier.example/api=did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
         "https://verifier.example=not-a-key",
         "https://verifier.example",
     ],

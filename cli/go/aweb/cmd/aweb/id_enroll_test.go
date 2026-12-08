@@ -17,7 +17,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 )
 
-const testVerifierOrigin = "https://verifier.example.test"
+const testVerifierOrigin = "https://verifier.example.test/api"
 
 // sdkStatement signs a mailbox-verification statement with the SDK's
 // builder (awid.mailbox_verification), as the issuer's verifier does once

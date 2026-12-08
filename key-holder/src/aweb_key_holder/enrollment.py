@@ -32,6 +32,7 @@ from awid.controller_signing import ControllerSigningContext, parse_controller_o
 from awid.did import public_key_from_did, stable_id_from_did_key
 from awid.id_certificates import id_certificate_id, strict_did_key
 from awid.log import require_canonical_server_origin
+from awid.team_server_record import TeamServerRecordError, canonical_team_server_url
 from awid.registry import DIDKeyNotFoundError
 from jsonschema import ValidationError
 
@@ -63,7 +64,7 @@ class Holder(IssuanceInvitations):
         human_approval_config=None,
         mailbox_verifiers=None,
     ):
-        """``mailbox_verifiers`` maps each email verifier origin this issuer
+        """``mailbox_verifiers`` maps each email verifier base URL this issuer
         trusts to its statement key (did:key); issuance invitations under the
         verified-email policy may name only these."""
         with store._connection() as db:
@@ -92,9 +93,11 @@ class Holder(IssuanceInvitations):
         self.mailbox_verifiers = dict(mailbox_verifiers or {})
         for verifier, key in self.mailbox_verifiers.items():
             try:
-                require_canonical_server_origin(verifier)
-            except ValueError as error:
+                canonical, _ = canonical_team_server_url(verifier)
+            except TeamServerRecordError as error:
                 raise Refused("mailbox_verifier_invalid") from error
+            if canonical != verifier:
+                raise Refused("mailbox_verifier_invalid")
             if not strict_did_key(key):
                 raise Refused("mailbox_verifier_invalid")
         self.store, self.registry = store, registry

@@ -1223,7 +1223,7 @@ completed an email check of the invited address
 (`awid/src/awid/mailbox_verification.py`). It is one canonical JSON object:
 
 ```json
-{"v":1,"type":"aweb.mailbox-verification","verifier":"<origin>","audience":"<issuer origin>",
+{"v":1,"type":"aweb.mailbox-verification","verifier":"<verifier base URL>","audience":"<issuer origin>",
  "invitation_id":"<uuid>","request_id":"<uuid>","request_sha256":"<b64url sha256 of the request file>",
  "subject":{"id":"<did:aw>","key":"<did:key>"},"address":"<normalised address>",
  "verified_at":"<RFC3339Z>","expires_at":"<RFC3339Z>"}
