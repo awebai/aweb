@@ -52,6 +52,24 @@ type keptChallenge struct {
 	CodeDigits  int    `json:"code_digits"`
 }
 
+// verifierUnreachable is a call that was sent but got no answer: the
+// verifier may or may not have acted on it. Any other error happened on
+// Bob's side before or instead of sending, and is reported as itself.
+type verifierUnreachable struct{ err error }
+
+func (e *verifierUnreachable) Error() string { return e.err.Error() }
+func (e *verifierUnreachable) Unwrap() error { return e.err }
+
+// uncertain is an outcome that says nothing about the verifier's answer: no
+// answer reached Bob, or the verifier said it cannot answer now.
+func uncertain(answer verifierAnswer, err error) bool {
+	var unreachable *verifierUnreachable
+	if err != nil {
+		return errors.As(err, &unreachable)
+	}
+	return answer.status == http.StatusServiceUnavailable
+}
+
 type verifierAnswer struct {
 	status int
 	code   string
@@ -105,8 +123,11 @@ func (v *interfaceVerifier) Statement(ctx context.Context, inv idInvitation, p *
 		answer, err := completeWithRetries(ctx, func() (verifierAnswer, error) {
 			return call(target, map[string]string{"code": code}, "complete the mailbox check at "+inv.Verifier)
 		})
-		if err != nil || answer.status == http.StatusServiceUnavailable {
+		if uncertain(answer, err) {
 			return nil, verifierUnavailable(inv, "could not complete your mailbox check; the code it mailed you stays valid until it expires")
+		}
+		if err != nil {
+			return nil, err
 		}
 		switch {
 		case answer.status == http.StatusOK:
@@ -136,8 +157,11 @@ func (v *interfaceVerifier) start(inv idInvitation, request []byte, call func(st
 	answer, err := call(inv.Verifier+mailboxChallenges, map[string]string{
 		"issuer": inv.Issuer, "address": inv.Recipient, "request": base64.RawURLEncoding.EncodeToString(request),
 	}, "ask "+inv.Verifier+" to mail a code to "+inv.Recipient)
-	if err != nil || answer.status == http.StatusServiceUnavailable {
+	if uncertain(answer, err) {
 		return nil, verifierUnavailable(inv, "could not mail a code now")
+	}
+	if err != nil {
+		return nil, err
 	}
 	if answer.status != http.StatusAccepted {
 		return nil, verifierRefusal(inv, answer)
@@ -181,13 +205,13 @@ func mailboxCodeShape(code string, digits int) bool {
 	return true
 }
 
-// completeWithRetries retries a completion the verifier could not answer, with
-// the same code, a bounded number of times.
+// completeWithRetries retries, with the same code and a bounded number of
+// times, only a completion whose outcome is uncertain.
 func completeWithRetries(ctx context.Context, complete func() (verifierAnswer, error)) (verifierAnswer, error) {
 	answer, err := complete()
 	for _, delay := range mailboxRetryDelays {
-		if err == nil && answer.status != http.StatusServiceUnavailable {
-			return answer, nil
+		if !uncertain(answer, err) {
+			return answer, err
 		}
 		select {
 		case <-ctx.Done():
@@ -218,9 +242,12 @@ func (v *interfaceVerifier) call(ctx context.Context, r *requester, target strin
 	if err != nil {
 		return verifierAnswer{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, mailboxCallTimeout)
+	if err := ctx.Err(); err != nil {
+		return verifierAnswer{}, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, mailboxCallTimeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, parsed.String(), bytes.NewReader(encoded))
+	request, err := http.NewRequestWithContext(callCtx, http.MethodPost, parsed.String(), bytes.NewReader(encoded))
 	if err != nil {
 		return verifierAnswer{}, err
 	}
@@ -232,14 +259,22 @@ func (v *interfaceVerifier) call(ctx context.Context, r *requester, target strin
 	if client == nil {
 		client = awid.NewNoRedirectClient()
 	}
+	// Once sent, a failure is the verifier's uncertainty, unless Bob's own
+	// run was cancelled.
+	sent := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return &verifierUnreachable{err: err}
+	}
 	response, err := client.Do(request)
 	if err != nil {
-		return verifierAnswer{}, err
+		return verifierAnswer{}, sent(err)
 	}
 	defer response.Body.Close()
 	answer, err := awid.ReadAllBounded(response.Body, maxResponseBytes)
 	if err != nil {
-		return verifierAnswer{}, err
+		return verifierAnswer{}, sent(err)
 	}
 	var refused struct {
 		Code string `json:"code"`

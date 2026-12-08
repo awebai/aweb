@@ -104,6 +104,8 @@ type bobAtTerminal struct {
 	Typed      []string
 	BeforeCode func()
 	Asked      int
+	// Passphrase, when set, is what Bob types instead of his own.
+	Passphrase string
 }
 
 func newIssuanceWorld(t *testing.T, ctx context.Context) *issuanceWorld {
@@ -183,7 +185,13 @@ func (w *issuanceWorld) enrollAt(t *testing.T, ctx context.Context, invitation, 
 		ReadInvitation: func(string) (string, error) { return invitation, nil },
 		Human:          human,
 		Person: &personSelection{Keychain: bob.Keychain,
-			Prompt:   func(string) ([]byte, error) { bob.Prompts++; return []byte(personPassphrase), nil },
+			Prompt: func(string) ([]byte, error) {
+				bob.Prompts++
+				if bob.Passphrase != "" {
+					return []byte(bob.Passphrase), nil
+				}
+				return []byte(personPassphrase), nil
+			},
 			Terminal: func() error { return nil }, Show: bob.Shown},
 		Registry: registry,
 		Resolver: resolver,
@@ -610,5 +618,63 @@ func TestEnrollRetriesTheSameCodeWhileTheVerifierRestarts(t *testing.T) {
 	}
 	if w.mailed() != 1 || w.Bob.Asked != 1 {
 		t.Fatalf("the verifier mailed %d codes and Bob was asked %d times", w.mailed(), w.Bob.Asked)
+	}
+}
+
+// A failure on Bob's side is not a verifier outage: a refused signature, a
+// person changed since it was selected, or a cancelled run is reported as
+// itself, at once, and nothing is retried. A verifier that cannot be reached
+// is the outage.
+func TestEnrollReportsBobsOwnFailuresAsThemselves(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	delays := mailboxRetryDelays
+	mailboxRetryDelays = []time.Duration{30 * time.Second}
+	t.Cleanup(func() { mailboxRetryDelays = delays })
+	w := newIssuanceWorld(t, ctx)
+	invited := w.invite(t, ctx, "verified-email")
+
+	w.Mailbox.stop(t)
+	if _, err := w.enroll(t, ctx, invited.Invitation, ""); refusalCode(err) != "mailbox_verifier_unavailable" {
+		t.Fatalf("enroll with the verifier unreachable: %v", err)
+	}
+	w.Mailbox.serve(t)
+
+	w.Bob.Passphrase = "not Bob's passphrase"
+	_, err := w.enroll(t, ctx, invited.Invitation, "")
+	if err == nil || refusalCode(err) == "mailbox_verifier_unavailable" {
+		t.Fatalf("a refused signature was reported as %v", err)
+	}
+	if w.mailed() != 0 {
+		t.Fatalf("the verifier mailed a code for an unsigned start")
+	}
+	w.Bob.Passphrase = ""
+
+	var began time.Time
+	w.Bob.BeforeCode = func() {
+		records, err := awconfig.HumanRecords(w.Domain)
+		if err != nil || len(records) != 1 {
+			t.Fatalf("Bob's prepared people: %v, %v", records, err)
+		}
+		changed := records[0]
+		changed.RegistryURL = "https://registry.changed.example"
+		if err := awconfig.SaveHumanRecord(changed); err != nil {
+			t.Fatal(err)
+		}
+		began = time.Now()
+	}
+	_, err = w.enroll(t, ctx, invited.Invitation, "")
+	if err == nil || refusalCode(err) == "mailbox_verifier_unavailable" || !strings.Contains(err.Error(), "changed after it was selected") {
+		t.Fatalf("a person changed before completion was reported as %v", err)
+	}
+	if elapsed := time.Since(began); elapsed > 20*time.Second {
+		t.Fatalf("the local refusal was retried for %s", elapsed)
+	}
+
+	cancelled, stop := context.WithCancel(ctx)
+	w.Bob.BeforeCode = stop
+	_, err = w.enroll(t, cancelled, invited.Invitation, "")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled run was reported as %v", err)
 	}
 }
