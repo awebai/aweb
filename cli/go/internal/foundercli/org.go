@@ -35,12 +35,10 @@ func Options(cmd *cobra.Command, name, identityHome, commandName string) (orgcre
 		return o, fmt.Errorf("Supply the organisation name as NAME, without --name, on the own-domain path")
 	}
 	o.CommandName = commandName
-	resolved, err := orgcreate.ResolveOptions(o)
-	if err != nil {
-		return o, err
-	}
-
-	return resolved, nil
+	// Resolve policy options in Prepare/Create, whose typed result goes through
+	// WriteAnswer. Returning a policy refusal here would lose its code in the
+	// root's generic usage/error reporter. Flag/usage checks above stay here.
+	return o, nil
 }
 
 // WriteAnswer keeps the same single-document result and refusal mapping in

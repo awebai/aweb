@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,4 +88,42 @@ func TestNativeEntrypointPreparesFounderWithoutTerminal(t *testing.T) {
 	if _, err := os.Stat(absent); !os.IsNotExist(err) {
 		t.Fatalf("missing NAME created custody: %v", err)
 	}
+	// Keep the actual policy code across both root error reporters. A generic
+	// JSON error is a failure even when the early no-custody guard worked.
+	for _, executable := range []string{bin, legacy} {
+		for _, action := range []string{"prepare", "create"} {
+			t.Run(filepath.Base(executable)+"_frozen_"+action, func(t *testing.T) {
+				fresh := filepath.Join(canonicalDir(t), "frozen-refused")
+				args := []string{"org", action, "--root-domain", "acme.example", "--registry", "https://api.awid.ai", "--home", fresh, "--json"}
+				if action == "create" {
+					args = append(args, "acme")
+				}
+				cmd := exec.CommandContext(ctx, executable, args...)
+				cmd.Dir = repo
+				configureHumanInitWithoutTerminal(cmd)
+				cmd.Env = append(os.Environ(), "HOME="+canonicalDir(t), "AW_NO_UPDATE_CHECK=1")
+				var stdout, stderr bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &stdout, &stderr
+				if err := cmd.Run(); err == nil {
+					t.Fatalf("frozen selection succeeded: %s", stdout.String())
+				}
+				decoder := json.NewDecoder(&stdout)
+				var result map[string]any
+				if err := decoder.Decode(&result); err != nil {
+					t.Fatalf("missing result: %v %s", err, stderr.String())
+				}
+				if result["status"] != "failed" || result["code"] != "registry_frozen" {
+					t.Fatalf("lost founder-policy classification: %+v", result)
+				}
+				var extra any
+				if err := decoder.Decode(&extra); err != io.EOF {
+					t.Fatalf("extra stdout document: %+v %v", extra, err)
+				}
+				if _, err := os.Stat(fresh); !os.IsNotExist(err) {
+					t.Fatalf("frozen refusal made custody: %v", err)
+				}
+			})
+		}
+	}
+
 }
