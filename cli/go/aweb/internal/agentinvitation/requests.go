@@ -136,6 +136,32 @@ func BuildAccept(prepared idexchange.AdmissionSubject, token awid.HostedInvitati
 	return snapshot(awid.AgentInvitationAccept, fields)
 }
 
+// BuildPersonAccept is a person's acceptance of an address invitation, in the
+// fixed-subject accept's closed shape: the person's registered ID, current
+// key and chain, global scope and one final name. chain must certify
+// subject.ID; the key is the person's current one, which a rotation may have
+// changed since the chain was issued. It performs no current-authority check.
+func BuildPersonAccept(subject awid.IDChainSubject, chain awid.IDChain, token awid.HostedInvitationToken, name string) (Request, error) {
+	if !strings.HasPrefix(subject.ID, "did:aw:") || subject.DIDKey == "" || subject.ID == subject.DIDKey {
+		return Request{}, errors.New("a person accepts with their registered did:aw and current key")
+	}
+	if chain.Leaf().ID() != subject.ID {
+		return Request{}, errors.New("the person's chain does not certify the selected ID")
+	}
+	bearer, err := tokenFields(token)
+	if err != nil {
+		return Request{}, err
+	}
+	name = strings.TrimSpace(name)
+	if !memberLabel.MatchString(name) {
+		return Request{}, errors.New("select a member name starting with an ASCII letter or digit and containing at most 64 letters, digits, underscores or hyphens")
+	}
+	return snapshot(awid.AgentInvitationAccept, map[string]any{
+		"token": bearer["token"], "subject_id": subject.ID, "subject_did_key": subject.DIDKey,
+		"subject_id_chain": chain.Bundle(), "identity_scope": "global", "name": strings.ToLower(name),
+	})
+}
+
 func snapshot(operation awid.AgentInvitationOperation, fields map[string]any) (Request, error) {
 	body, err := json.Marshal(fields)
 	if err != nil || len(body) > awid.MaxResponseSize {
