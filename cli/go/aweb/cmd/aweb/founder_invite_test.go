@@ -158,9 +158,10 @@ func TestTeamInviteFounderHomeIsItsOwnSource(t *testing.T) {
 
 // The founder home's retained admin key is authority only while it is the
 // team's current key: after the namespace controller rotates admin:<domain>
-// to another key, the invite is refused before anything is signed, since the
-// registry no longer pins the retained key (checkPinnedTeamKey), and no
-// invitation is answered.
+// to another key, the invite is refused before any member certificate is
+// issued: the registry no longer pins the retained key, which the key's own
+// signed team read establishes (checkPinnedTeamKey). No invitation is
+// answered.
 func TestFounderHomeInviteIsRefusedAfterTheAdminKeyRotates(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()

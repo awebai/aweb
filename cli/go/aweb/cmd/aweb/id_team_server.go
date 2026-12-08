@@ -245,7 +245,9 @@ func homeTeamAuthority(home standinghome.Home, resolver awid.TXTResolver) teamAu
 // admin team (orgcreate.OpenFounderTeamAuthority): the admin key its founder
 // home retained, never the controller or the founder's own key, at the
 // founding's pinned registry, which the team namespace's _awid record must
-// allow and which must pin that key, before any act. Nothing is copied into
+// allow and which must pin that key, as a team read the key signs shows,
+// before any certificate, registration or server record is signed for the
+// team. Nothing is copied into
 // a standing home; close wipes the key and releases the founder lock.
 func founderTeamAuthority(home string, resolver awid.TXTResolver) teamAuthoritySource {
 	return func(ctx context.Context, domain, name string) (teamAuthority, error) {

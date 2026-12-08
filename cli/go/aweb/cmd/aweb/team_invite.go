@@ -232,7 +232,8 @@ func executeTeamInvite(ctx context.Context, home standinghome.Home, request team
 // founderTeamController is the invite's controller from an own-domain
 // founding's retained admin team key, for exactly that team
 // (founderTeamAuthority): the founding's pinned registry, allowed by the team
-// namespace's _awid record and pinning that key, checked before any request.
+// namespace's _awid record and pinning that key, checked before the member
+// certificate is issued.
 // It opens no standing home and no address-read key; close wipes the key and
 // releases the founder lock.
 func founderTeamController(home string, resolver awid.TXTResolver) teamControllerSource {
