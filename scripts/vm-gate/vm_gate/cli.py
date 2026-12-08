@@ -130,9 +130,23 @@ def main(argv=None, *, factory=None, out=None):
                 select_manifest(config, args.target)
                 if args.timeout <= 0:
                     raise Refused("timeout must be positive")
-                invocation = aweb.command(
-                    stages=args.stages, focused=args.command, intent=args.intent
+                # The head's own complete stage list, read from its Git objects before anything is allocated.
+                head = aweb.head_stages(
+                    lambda path: git(repo, "show", f"{sha}:{path}").stdout
                 )
+                invocation = aweb.command(
+                    stages=args.stages,
+                    focused=args.command,
+                    intent=args.intent,
+                    head=head,
+                )
+                if (
+                    aweb.INSTALLED in aweb.selected(args.stages, args.command, head)
+                    and not args.pair
+                ):
+                    raise Refused(
+                        f"{sha} runs {aweb.INSTALLED}: pass its admitted --pair and --pair-receipt-sha256"
+                    )
                 if args.pair:
                     # The installed-journeys lane's pair: admitted here, before any machine, against the guest's
                     # declared platform; placed read-only and rechecked in the guest before the gate.

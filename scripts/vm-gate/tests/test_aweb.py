@@ -1,4 +1,5 @@
 import unittest
+from vm_gate import aweb
 from vm_gate.aweb import command
 from vm_gate.errors import Refused
 
@@ -26,3 +27,82 @@ class AwebAdapterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HeadStagesTests(unittest.TestCase):
+    """A head's complete candidate stage list is its own two literal declarations, read, never executed."""
+
+    LEGACY = "static checks user-paths unit artifacts integration"
+    INSTALLED = "static checks user-paths installed-journeys unit artifacts integration"
+
+    def reader(self, suite, wrapper):
+        files = {
+            "scripts/candidate-suite.sh": f'all_stages="{suite}"\ncase x in esac\n'
+            if suite is not None
+            else "",
+            "scripts/candidate-docker-gate.sh": f'CANDIDATE_STAGES="{wrapper}"\n'
+            if wrapper is not None
+            else "",
+        }
+        return lambda path: files[path]
+
+    def test_a_legacy_head_keeps_six_and_an_installed_head_has_seven_in_order(self):
+        self.assertEqual(
+            aweb.head_stages(self.reader(self.LEGACY, self.LEGACY)), aweb.STAGES
+        )
+        self.assertEqual(
+            aweb.head_stages(self.reader(self.INSTALLED, self.INSTALLED)),
+            tuple(self.INSTALLED.split()),
+        )
+
+    def test_a_missing_duplicate_disagreeing_unknown_or_disordered_declaration_is_refused(
+        self,
+    ):
+        bad = (
+            self.reader(None, self.LEGACY),
+            self.reader(self.LEGACY, self.INSTALLED),
+            self.reader("static checks nightly", "static checks nightly"),
+            self.reader("static static", "static static"),
+            self.reader("checks static", "checks static"),
+            self.reader("", ""),
+        )
+        for read in bad:
+            with self.assertRaises(Refused):
+                aweb.head_stages(read)
+        twice = {
+            "scripts/candidate-suite.sh": f'all_stages="{self.LEGACY}"\nall_stages="{self.LEGACY}"\n',
+            "scripts/candidate-docker-gate.sh": f'CANDIDATE_STAGES="{self.LEGACY}"\n',
+        }
+        with self.assertRaises(Refused):
+            aweb.head_stages(lambda path: twice[path])
+
+        def unreadable(path):
+            raise RuntimeError("no such path at the head")
+
+        with self.assertRaises(Refused):
+            aweb.head_stages(unreadable)
+
+    def test_train_runs_the_head_s_complete_list_and_refuses_an_incomplete_one(self):
+        head = tuple(self.INSTALLED.split())
+        self.assertEqual(
+            aweb.command(intent="train", head=head),
+            f"AWEB_CANDIDATE_STAGES='{self.INSTALLED}' make candidate-gate",
+        )
+        self.assertEqual(
+            aweb.command(intent="train", head=aweb.STAGES),
+            f"AWEB_CANDIDATE_STAGES='{self.LEGACY}' make candidate-gate",
+        )
+        with self.assertRaises(Refused):
+            aweb.command(intent="train", stages=self.LEGACY, head=head)
+
+    def test_a_branch_selection_is_a_subset_of_the_head_in_its_order(self):
+        head = tuple(self.INSTALLED.split())
+        self.assertEqual(
+            aweb.command(stages="user-paths installed-journeys", head=head),
+            "AWEB_CANDIDATE_STAGES='user-paths installed-journeys' make candidate-gate",
+        )
+        with self.assertRaises(Refused):
+            aweb.command(stages="installed-journeys", head=aweb.STAGES)
+        self.assertEqual(aweb.selected(None, None, head), head)
+        self.assertEqual(aweb.selected("static", None, head), ("static",))
+        self.assertEqual(aweb.selected(None, "make test-cli", head), ())

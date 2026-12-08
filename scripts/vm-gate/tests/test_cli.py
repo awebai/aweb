@@ -10,7 +10,7 @@ from test_source import GitFixture
 from test_config import hashes
 
 
-class CliTests(GitFixture, unittest.TestCase):
+class CliFixture(GitFixture):
     # Reuse only the Git fixture, not its inherited source-admission test cases.
     def setUp(self):
         super().setUp()
@@ -62,6 +62,8 @@ class CliTests(GitFixture, unittest.TestCase):
             out=io.StringIO(),
         )
 
+
+class CliTests(CliFixture, unittest.TestCase):
     def test_dirty_admission_precedes_provider_or_credential_read(self):
         (self.repo / "dirty").write_text("dirty")
         self.assertEqual(self.invoke(), 78)
@@ -174,9 +176,8 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class CandidatePairTests(CliTests):
-    """The ordinary aweb candidate route on merak carries an admitted installed pair: admitted before any
-    machine, placed read-only and rechecked in the guest, its four pins given to the gate."""
+class PairFixture(CliFixture):
+    """A merak target and an admitted pair, with a recording runtime factory."""
 
     def setUp(self):
         super().setUp()
@@ -214,6 +215,11 @@ class CandidatePairTests(CliTests):
             out=out,
         )
         return status, json.loads(out.getvalue())
+
+
+class CandidatePairTests(PairFixture, unittest.TestCase):
+    """The ordinary aweb candidate route on merak carries an admitted installed pair: admitted before any
+    machine, placed read-only and rechecked in the guest, its four pins given to the gate."""
 
     def test_the_admitted_pair_is_placed_rechecked_and_given_to_the_gate(self):
         from vm_gate import release
@@ -306,4 +312,52 @@ class CandidatePairTests(CliTests):
         self.assertEqual(
             sorted(Path(t).name for _, t in transport.copies),
             sorted(name for name, _, _ in release.pair_files(admitted)),
+        )
+
+
+class InstalledHeadTests(PairFixture, unittest.TestCase):
+    """A head that declares installed-journeys: a run selecting it needs its admitted pair before any machine;
+    a focused selection without it, or a legacy head, keeps its no-pair route."""
+
+    def setUp(self):
+        super().setUp()
+        from test_source import git
+
+        stages = (
+            "static checks user-paths installed-journeys unit artifacts integration"
+        )
+        (self.repo / "scripts/candidate-suite.sh").write_text(
+            f'all_stages="{stages}"\n'
+        )
+        (self.repo / "scripts/candidate-docker-gate.sh").write_text(
+            f'CANDIDATE_STAGES="{stages}"\n'
+        )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "installed-journeys")
+        self.sha = git(self.repo, "rev-parse", "HEAD")
+
+    def test_a_default_run_without_a_pair_is_refused_before_any_machine(self):
+        status, result = self.run_with("--target", "merak")
+        self.assertEqual(status, Refused.exit_code, result)
+        self.assertIn("installed-journeys", result["error"])
+        self.assertEqual(self.runs, [])
+
+    def test_with_its_pair_the_default_run_reaches_the_gate(self):
+        status, result = self.run_with(
+            "--target",
+            "merak",
+            "--pair",
+            str(self.pair),
+            "--pair-receipt-sha256",
+            self.pin,
+        )
+        self.assertEqual(status, 0, result)
+        self.assertTrue(self.runs[0]["command"].endswith("make candidate-gate"))
+
+    def test_a_selection_without_the_installed_lane_needs_no_pair(self):
+        status, result = self.run_with("--target", "merak", "--stages", "static checks")
+        self.assertEqual(status, 0, result)
+        self.assertEqual(
+            self.runs[0]["command"],
+            "AWEB_CANDIDATE_STAGES='static checks' make candidate-gate",
         )
