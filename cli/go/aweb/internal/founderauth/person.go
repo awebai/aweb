@@ -84,34 +84,38 @@ func (p *Profile) checkRequest() (awid.IDCertificateRequestView, error) {
 	}
 	return r, nil
 }
+
+// prepareInvitation refreshes only the same fixed slot. The service alone
+// decides whether its first-presentation deadline may move; this never changes
+// the saved CSR, subject, invitation ID or a known accepted instruction.
+func (p *Profile) prepareInvitation(ctx context.Context) error {
+	path, err := p.sessionPath("/person/prepare")
+	if err != nil {
+		return err
+	}
+	var answer struct {
+		Invitation Invitation `json:"invitation"`
+		Registry   string     `json:"registry_origin"`
+	}
+	if err := p.do(ctx, http.MethodPost, path, map[string]any{}, false, &answer); err != nil {
+		return err
+	}
+	i := answer.Invitation
+	expires, e := time.Parse(time.RFC3339Nano, i.ExpiresAt)
+	if !uuid.MatchString(i.ID) || (p.state.Invitation != nil && i.ID != p.state.Invitation.ID) || i.Domain != p.state.IssuerDomain || i.Kind != "human" || i.Parent.Kind != "namespace" || i.Parent.ID != p.state.IssuerDomain || !awid.SameRegistryOrigin(answer.Registry, p.state.Registry) || e != nil || !expires.After(time.Now()) {
+		return refusal("invitation_binding_invalid", "The issuer returned a different or expired first-account invitation. Keep the original key and request; no replacement was accepted. Resume the original account or contact its issuer.")
+	}
+	p.state.Invitation = &i
+	return p.save()
+}
+
 func (p *Profile) prepareRequest(ctx context.Context) error {
 	if len(p.state.Request) > 0 {
 		_, err := p.checkRequest()
 		return err
 	}
-	// With no retained CSR, prepare is idempotent and can refresh this same
-	// fixed-key invitation's first-presentation deadline (O1s only).
-	{
-		path, err := p.sessionPath("/person/prepare")
-		if err != nil {
-			return err
-		}
-		var answer struct {
-			Invitation Invitation `json:"invitation"`
-			Registry   string     `json:"registry_origin"`
-		}
-		if err := p.do(ctx, http.MethodPost, path, map[string]any{}, false, &answer); err != nil {
-			return err
-		}
-		i := answer.Invitation
-		expires, e := time.Parse(time.RFC3339Nano, i.ExpiresAt)
-		if !uuid.MatchString(i.ID) || (p.state.Invitation != nil && i.ID != p.state.Invitation.ID) || i.Domain != p.state.IssuerDomain || i.Kind != "human" || i.Parent.Kind != "namespace" || i.Parent.ID != p.state.IssuerDomain || !awid.SameRegistryOrigin(answer.Registry, p.state.Registry) || e != nil || !expires.After(time.Now()) {
-			return refusal("invitation_binding_invalid", "The issuer returned a different or expired first-account invitation; no request was sent. Resume the original account or contact its issuer.")
-		}
-		p.state.Invitation = &i
-		if err := p.save(); err != nil {
-			return err
-		}
+	if err := p.prepareInvitation(ctx); err != nil {
+		return err
 	}
 	// Independently check trust before depositing the subject's proof. The
 	// service cannot choose the client's registry pin or issuer domain.
@@ -164,10 +168,23 @@ func (p *Profile) collectResponse(ctx context.Context) error {
 		State    string `json:"state"`
 	}
 	err = p.do(ctx, http.MethodGet, path, nil, false, &answer)
+	var absent *Error
+	firstPresentation := errors.As(err, &absent) && absent.Status == http.StatusNotFound && absent.Code == "not_issued" && p.state.IssueSession == ""
 	if isCode(err, "not_issued") || (err == nil && answer.State == "pending" && p.state.IssueSession != p.SessionID()) {
 		// A later live family of the SAME account/key explicitly resumes the
 		// exact pending CSR. GET stays read-only; neither request nor ID changes.
 		err = p.do(ctx, http.MethodPost, path, map[string]any{"request_b64url": base64.RawURLEncoding.EncodeToString(p.state.Request)}, false, &answer)
+		var expired *Error
+		if firstPresentation && errors.As(err, &expired) && expired.Status == http.StatusConflict && expired.Code == "invitation_expired" {
+			// The local CSR may have been saved before a crash, without ever
+			// reaching the issuer. Refresh that same unbound slot once, then
+			// present exactly those original bytes once. Unknown/lost answers
+			// and a known pending/accepted original never enter this path.
+			if err := p.prepareInvitation(ctx); err != nil {
+				return err
+			}
+			err = p.do(ctx, http.MethodPost, path, map[string]any{"request_b64url": base64.RawURLEncoding.EncodeToString(p.state.Request)}, false, &answer)
+		}
 		if err == nil {
 			p.state.IssueSession = p.SessionID()
 			if saveErr := p.save(); saveErr != nil {

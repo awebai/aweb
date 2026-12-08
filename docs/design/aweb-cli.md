@@ -1421,8 +1421,8 @@ Hosted sign-in inputs and custody:
   The frozen `aw` device login and its status/logout remain unchanged.
 - A successful first login or founding selects that exact person only if no
   different person is already selected. Another valid selection is retained
-  with `selected_person_conflict`; the new identity and original issuance are
-  still retained. `aweb auth select ADDRESS` explicitly selects a current hosted
+  with a `selection.status: retained_other` advisory after successful
+  completion; the new identity and original issuance are still retained. `aweb auth select ADDRESS` explicitly selects a current hosted
   identity from its original protected home. For an existing own-domain person,
   use `aweb auth select --founder-home DIR --root-domain DOMAIN`. Selection
   reports the exact did:aw and domain and grants neither registration nor team
@@ -1441,6 +1441,16 @@ Hosted sign-in inputs and custody:
   artifacts; it imports no operator account database or custody implementation.
   These endpoints are consciously added to the private-boundary inventory;
   the frozen client and its bearer facade are unchanged.
+- Enrollment saves its exact subject-signed CSR before sending it. If that
+  local request was never accepted, a scoped GET answers `404 not_issued`,
+  and its first POST answers `409 invitation_expired`, the client may refresh
+  the SAME invitation's first-presentation deadline once and resend the SAME
+  CSR bytes once. The refresh must keep the invitation, parent, domain, kind,
+  registry and key; it never creates another request or subject. A known
+  accepted/pending original, an uncertain transport answer or another refusal
+  does not enter this recovery. The issuer alone permits deadline refresh
+  only while it has no retained request; already retained originals continue
+  by their existing same-key re-authorisation rule.
 - Hosted enrollment requires independently verified modern authority for
   aweb.ai. A TXT record explicitly naming the frozen registry refuses; the
   account session cannot override DNS or a selected registry pin.

@@ -394,3 +394,136 @@ func TestAcceptedIssuancePollsTheSameRequestWithoutResubmission(t *testing.T) {
 		t.Fatalf("pending poll replaced the original: posts%d gets%d", posts, gets)
 	}
 }
+
+// A crash may leave a durable local CSR that the issuer has never received.
+// The first-presentation deadline can lapse in that interval. This is a
+// client recovery control against the documented Cloud refusal/refresh seam,
+// not a test of the Cloud storage or signing worker.
+func TestExpiredFirstPresentationResumesTheSameLocalCSR(t *testing.T) {
+	for _, mode := range []string{"expired", "crossed_refresh", "refresh_unavailable", "still_expired", "request_conflict", "transport_failure", "pending_original", "previously_accepted", "wrong_status"} {
+		t.Run(mode, func(t *testing.T) {
+			var origin string
+			var invitation Invitation
+			var original []byte
+			gets, posts, prepares := 0, 0, 0
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw := checkSigned(t, r, origin)
+				switch {
+				case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/person/issue"):
+					gets++
+					if mode == "pending_original" {
+						w.WriteHeader(202)
+						w.Write([]byte(`{"state":"pending"}`))
+						return
+					}
+					w.WriteHeader(404)
+					w.Write([]byte(`{"code":"not_issued"}`))
+				case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/person/prepare"):
+					prepares++
+					if string(raw) != "{}" {
+						t.Error("refresh changed the preparation shape")
+					}
+					if mode == "refresh_unavailable" {
+						w.WriteHeader(503)
+						w.Write([]byte(`{"code":"base_unavailable"}`))
+						return
+					}
+					fresh := invitation
+					fresh.ExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+					if mode == "crossed_refresh" {
+						fresh.ID = "30000000-0000-4000-8000-000000000001"
+					}
+					json.NewEncoder(w).Encode(map[string]any{"invitation": fresh, "registry_origin": "https://registry.example.test"})
+				case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/person/issue"):
+					posts++
+					var body struct {
+						Request string `json:"request_b64url"`
+					}
+					if err := json.Unmarshal(raw, &body); err != nil {
+						t.Error(err)
+					}
+					request, err := base64.RawURLEncoding.Strict().DecodeString(body.Request)
+					if err != nil || string(request) != string(original) {
+						t.Error("first-presentation recovery replaced the saved CSR")
+					}
+					if mode == "transport_failure" {
+						conn, _, err := w.(http.Hijacker).Hijack()
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						conn.Close()
+						return
+					}
+					if mode == "request_conflict" {
+						w.WriteHeader(409)
+						w.Write([]byte(`{"code":"request_conflict"}`))
+						return
+					}
+					if posts == 1 || mode == "still_expired" {
+						status := 409
+						if mode == "wrong_status" {
+							status = 400
+						}
+						w.WriteHeader(status)
+						w.Write([]byte(`{"code":"invitation_expired"}`))
+						return
+					}
+					w.WriteHeader(202)
+					w.Write([]byte(`{"state":"pending"}`))
+				default:
+					t.Errorf("unexpected recovery request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(500)
+				}
+			}))
+			defer peer.Close()
+			origin = peer.URL
+			o := testOptions(t, origin)
+			o.Client = peer.Client()
+			o.Registry = "https://registry.example.test"
+			p, err := Open(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.accept(answer(origin)); err != nil {
+				t.Fatal(err)
+			}
+			retainRequest(t, p)
+			original = append([]byte(nil), p.state.Request...)
+			p.state.Invitation.ExpiresAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
+			invitation = *p.state.Invitation
+			if mode == "previously_accepted" {
+				p.state.IssueSession = p.SessionID()
+			}
+			if err := p.save(); err != nil {
+				t.Fatal(err)
+			}
+			p.Close()
+			p, err = OpenExisting(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			err = p.collectResponse(t.Context())
+			if mode == "expired" {
+				if !isCode(err, "issuance_pending") || prepares != 1 || posts != 2 {
+					t.Fatalf("saved-unsent CSR did not recover: prepares=%d posts=%d err=%v", prepares, posts, err)
+				}
+			} else {
+				wantPrepares, wantPosts := 1, 1
+				switch mode {
+				case "request_conflict", "transport_failure", "pending_original", "previously_accepted", "wrong_status":
+					wantPrepares = 0
+				case "still_expired":
+					wantPosts = 2
+				}
+				if err == nil || isCode(err, "issuance_pending") || prepares != wantPrepares || posts != wantPosts {
+					t.Fatalf("%s recovery boundary: prepares%d posts%d err%v", mode, prepares, posts, err)
+				}
+			}
+			if gets != 1 || string(p.state.Request) != string(original) || p.state.Invitation.ID != invitation.ID || len(p.state.Response) != 0 || p.state.Registered {
+				t.Fatal("recovery replaced an original or claimed issuance/registration")
+			}
+		})
+	}
+}
