@@ -2284,8 +2284,34 @@ refused `team_key_not_current`. Answer:
 `{status: "joined" | "already_joined", team_id, alias, certificate_id,
 member_did_aw, member_did_key, member_domain, membership: "active"}`. A status
 other than active is refused as `membership_not_active`. A hosted `aw_inv_`
-token is refused as `invitation_unsupported` until the hosted person lane is
-carried.
+token is refused as `invitation_unsupported` without `--hosted`.
+
+`aweb team join --hosted --address A [--human ID --human-domain D] [--name N]
+[--timeout T] [--json]` joins a hosted team's invitation sent to address A.
+The `aw_inv_v1_` invitation is read from stdin as one line, then the
+emailed sign-in code from the same input; neither is put in argv or
+written to disk. The service is the invitation's API base without its
+`/api` mount. With `--human` and `--human-domain`, the existing person signs
+in through their own custody: the session is opened for their ID and
+current key with no key generated (`founderauth.OpenSubject`), every session
+request is signed by that custody, and the account is bound to them through
+`person/bind`. Without them, the service issues a new ID first (the
+first-person sign-in and enrollment). The intent (service, address, existing
+or new ID, and the chosen ID and key) is pinned per invitation before
+sign-in, in a file named by the token's digest; a resume with any of them
+changed refuses as `join_subject_changed`. The session inspects the
+invitation (`POST /api/v1/cli/sessions/{session}/team-invitations/inspect`,
+body `{token}`) and accepts it (`.../accept`) with the person's closed
+acceptance: `{token, subject_id, subject_did_key, subject_id_chain,
+identity_scope: "global", name}`, under the additive scope `cli.team_accept`.
+The session's request signature is the proof of the key. The name is the
+one the invitation fixes, else `--name`. The same bytes are sent again while
+the admission is `unsettled`. An admitted certificate is read back active
+and installed as the fixed-person join does. Answer: `{identity: {status:
+"registered" | "pending", id, did_key, domain}, admission: {status: "joined"
+| "already_joined" | "pending" | "refused", code?, team_id, alias?,
+certificate_id?, membership?}}`. A registered identity is kept when the
+admission is pending or refused.
 
 A person whose own registry is not the team's uses the team they joined as
 the cross-issuer member does (`docs/team-auth-envelope-v2.md`, "Ordinary
