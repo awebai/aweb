@@ -34,6 +34,9 @@ import founder_journey  # noqa: E402
 import installed_images  # noqa: E402
 import installed_world  # noqa: E402
 
+sys.path.insert(0, str(HERE.parent))
+from stage_installed_pair import PairRefused, admitted_pair  # noqa: E402
+
 REQUIRED_CASES = [
     "w1",
     "w2",
@@ -50,49 +53,7 @@ REQUIRED_CASES = [
     "k",
     "a",
 ]
-PINS = {
-    "archive": "AWEB_GATE_PAIR_ARCHIVE_SHA256",
-    "installer": "AWEB_GATE_PAIR_INSTALLER_SHA256",
-    "receipt": "AWEB_GATE_PAIR_RECEIPT_SHA256",
-    "executable": "AWEB_GATE_PAIR_EXECUTABLE_SHA256",
-}
 JOURNEY_TIMEOUT = 3600
-
-
-class LaneRefused(RuntimeError):
-    """The lane's inputs are not the admitted ones."""
-
-
-def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def admitted_pair(pair_dir: Path, environ=os.environ) -> dict:
-    """The pair's three files, each matching its pin; the archive is the one the receipt names."""
-    receipt_path = pair_dir / "build-receipt.json"
-    pins = {}
-    for name, variable in PINS.items():
-        pin = environ.get(variable, "")
-        if len(pin) != 64 or any(c not in "0123456789abcdef" for c in pin):
-            raise LaneRefused(f"{variable} is not one sha256")
-        pins[name] = pin
-    if sha256(receipt_path) != pins["receipt"]:
-        raise LaneRefused("build-receipt.json does not match its pin")
-    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    archive, installer = pair_dir / receipt["archive"], pair_dir / receipt["installer"]
-    for name, path in (("archive", archive), ("installer", installer)):
-        if sha256(path) != pins[name] or receipt[f"{name}_sha256"] != pins[name]:
-            raise LaneRefused(f"the {name} does not match its pin and the receipt")
-    if receipt["executable_sha256"] != pins["executable"]:
-        raise LaneRefused("the receipt does not name the pinned executable")
-    return {
-        "archive": archive,
-        "installer": installer,
-        "receipt": receipt_path,
-        "pins": pins,
-        "version": receipt["version"],
-        "source_revision": receipt["framework"]["source_revision"],
-    }
 
 
 def world_shape(case: str, built: dict) -> dict:
@@ -270,7 +231,7 @@ def main(argv: list[str], environ=os.environ, **seams) -> int:
     pair_dir, out, evidence = (Path(a).resolve() for a in argv)
     try:
         return lane(pair_dir, HERE.parents[1], out, environ=environ, **seams)
-    except (LaneRefused, installed_images.BuildFailed) as refused:
+    except (PairRefused, installed_images.BuildFailed) as refused:
         out.mkdir(parents=True, exist_ok=True)
         (out / "lane.json").write_text(
             json.dumps(

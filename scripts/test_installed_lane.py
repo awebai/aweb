@@ -13,8 +13,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import installed_lane as lane  # noqa: E402
+import stage_installed_pair as staging  # noqa: E402
 import installed_world  # noqa: E402
 
 BUILT = {
@@ -312,18 +314,18 @@ class Pair(unittest.TestCase):
     def test_any_file_off_its_pin_or_a_missing_pin_refuses_the_lane_before_anything_runs(
         self,
     ):
-        for variable in lane.PINS.values():
+        for variable in staging.PINS.values():
             for value in ("0" * 64, "", "xyz"):
-                with self.assertRaises(lane.LaneRefused):
+                with self.assertRaises(lane.PairRefused):
                     lane.admitted_pair(
                         self.directory, {**self.environ, variable: value}
                     )
         (self.directory / "aweb-release-pair").write_bytes(b"changed")
-        with self.assertRaises(lane.LaneRefused):
+        with self.assertRaises(lane.PairRefused):
             lane.admitted_pair(self.directory, self.environ)
 
     def test_the_receipt_must_name_the_pinned_executable(self):
-        with self.assertRaises(lane.LaneRefused):
+        with self.assertRaises(lane.PairRefused):
             lane.admitted_pair(
                 self.directory,
                 {**self.environ, "AWEB_GATE_PAIR_EXECUTABLE_SHA256": "d" * 64},
@@ -331,7 +333,7 @@ class Pair(unittest.TestCase):
 
     def test_a_refused_pair_builds_and_runs_nothing(self):
         built = []
-        with self.assertRaises(lane.LaneRefused):
+        with self.assertRaises(lane.PairRefused):
             lane.lane(
                 self.directory,
                 Path("/repo"),
