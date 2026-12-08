@@ -2140,6 +2140,18 @@ The email-addressed invitation that a person without an ID returns to needs
 the verified-email binding of aweb-adyx.11.1.4. That is remaining work, not
 this path.
 
+An own-domain founding's admin team is invited into from its founder home:
+`aweb team invite <did:aw> --human-domain D --name A --team admin:<domain>
+--founder-home HOME`. The team key and registry come from the founding's
+retained admin key and pinned registry, for exactly that admin team
+(`orgcreate.OpenFounderTeamAuthority`, which opens neither the controller nor
+the founder's own key). The registry is checked against the team
+namespace's `_awid` record before any request, and the certificate goes
+through the same issue-and-register owner. `--founder-home` refuses
+`--identity-home`, `--registry` and an ambient standing home as usage. No
+person or membership supplies team authority, and no key is copied into a
+standing home.
+
 `aweb team join --human ID --human-domain D [--json]` reads the invitation
 from stdin, one line of at most 4096 bytes. It acts only for a person at a
 terminal, checked before stdin is read. An invitation for another person is

@@ -29,10 +29,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -102,6 +104,7 @@ func newTeamCommand() *cobra.Command {
 
 func newTeamInviteCmd() *cobra.Command {
 	var request teamInviteRequest
+	var founderHome string
 	cmd := &cobra.Command{
 		Use:   "invite <did:aw | domain/name>",
 		Short: "Invite a person, by the ID they hold, into one team",
@@ -113,11 +116,21 @@ func newTeamInviteCmd() *cobra.Command {
 			"they accept it with `aweb team join`.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			request.Recipient = args[0]
+			if cmd.Flags().Changed("founder-home") {
+				if err := founderHomeSelection(cmd); err != nil {
+					return err
+				}
+				out, err := inviteToTeam(cmd.Context(), request, teamServiceResolver, founderTeamController(founderHome, teamServiceResolver))
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatTeamInvite)
+			}
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
 			}
-			request.Recipient = args[0]
 			out, err := executeTeamInvite(cmd.Context(), home, request, teamServiceResolver)
 			if err != nil {
 				return err
@@ -129,7 +142,27 @@ func newTeamInviteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.HumanDomain, "human-domain", "", "The domain that issued the person's did:aw")
 	cmd.Flags().StringVar(&request.Name, "name", "", "The person's name in the team (an address's name by default)")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
+	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Invite into an own-domain founding's admin team with the key its founder home retained")
 	return cmd
+}
+
+// founderHomeSelection refuses, as usage and before anything is read, a
+// --founder-home beside another source of the team's authority or registry:
+// an explicit or ambient standing home, or --registry, since the founding's
+// pinned registry is the team's.
+func founderHomeSelection(cmd *cobra.Command) error {
+	const conflict = "--founder-home is the team's authority and its registry; give no --identity-home, --registry or standing home beside it"
+	for _, flag := range []string{"identity-home", "registry"} {
+		if f := cmd.Flag(flag); f != nil && f.Changed {
+			return usage(conflict)
+		}
+	}
+	for _, name := range []string{standinghome.EnvVar, "AWEB_IDENTITY_HOME"} {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			return usage(conflict)
+		}
+	}
+	return nil
 }
 
 func newTeamJoinCmd() *cobra.Command {
@@ -190,6 +223,30 @@ func formatTeamJoin(v any) string {
 // team key (homeTeamController).
 func executeTeamInvite(ctx context.Context, home standinghome.Home, request teamInviteRequest, resolver awid.TXTResolver) (teamInviteOutput, error) {
 	return inviteToTeam(ctx, request, resolver, homeTeamController(home, request.Registry, "team invite", resolver))
+}
+
+// founderTeamController is the source of an own-domain founding's retained
+// admin team key (orgcreate.OpenFounderTeamAuthority), for exactly that team
+// and no other: the founding's pinned registry, checked against the team
+// namespace's _awid record before any request. It opens no standing home and
+// no address-read key; Close wipes the key and releases the founder lock.
+func founderTeamController(home string, resolver awid.TXTResolver) teamControllerSource {
+	return func(ctx context.Context, domain, team string) (teamController, ed25519.PrivateKey, func(), error) {
+		authority, err := orgcreate.OpenFounderTeamAuthority(home, awid.BuildTeamID(domain, team))
+		if err != nil {
+			return teamController{}, nil, nil, err
+		}
+		if _, err := registrysel.CheckPin(ctx, resolver, domain, authority.Registry); err != nil {
+			authority.Close()
+			return teamController{}, nil, nil, err
+		}
+		registry := awid.NewAWIDRegistryClient(nil, resolver)
+		if err := registry.Resolver.TrustRegistryOrigin(authority.Registry); err != nil {
+			authority.Close()
+			return teamController{}, nil, nil, err
+		}
+		return teamController{key: authority.Key, pin: authority.Registry, registry: registry}, nil, authority.Close, nil
+	}
 }
 
 // inviteToTeam resolves the person the request names at their own issuer,
