@@ -81,6 +81,11 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 			"subject_id": nil, "subject_did_key": nil, "subject_kind": "person", "identity_scope": "global",
 			"alias_hint": "bob", "expires_at": "2026-12-10T00:00:00Z", "token": token}
 	}
+	withHint := func(hint any) map[string]any {
+		c := claim(teamID)
+		c["alias_hint"] = hint
+		return c
+	}
 	reply := func(status int, v any) func(http.ResponseWriter) {
 		return func(w http.ResponseWriter) {
 			w.WriteHeader(status)
@@ -128,6 +133,16 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 	if _, err := invite(); !hostedRefusal(err, "invitation_answer_invalid") {
 		t.Fatalf("an invitation for another team was accepted: %v", err)
 	}
+	// The name Alice fixed is part of the invitation: a changed or dropped
+	// name in the answer refuses before the token is given out.
+	answers = append(answers, reply(200, withHint("mallory")))
+	if _, err := invite(); !hostedRefusal(err, "invitation_answer_invalid") {
+		t.Fatalf("an invitation with another fixed name was accepted: %v", err)
+	}
+	answers = append(answers, reply(200, withHint(nil)))
+	if _, err := invite(); !hostedRefusal(err, "invitation_answer_invalid") {
+		t.Fatalf("an invitation that dropped the fixed name was accepted: %v", err)
+	}
 	// A live service the admin team's server record does not name receives
 	// nothing: the invite refuses before sending.
 	var strays int
@@ -139,8 +154,8 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		t.Fatalf("an invite to a service the team does not name: %v, %d requests reached it", err, strays)
 	}
 	base = elsewhere
-	if mints != 3 {
-		t.Fatalf("the service saw %d mints for three invites; nothing may be retried", mints)
+	if mints != 5 {
+		t.Fatalf("the service saw %d mints for five invites; nothing may be retried", mints)
 	}
 }
 

@@ -148,3 +148,23 @@ func TestHostedJoinServiceRegistryAndAuthHome(t *testing.T) {
 		t.Fatalf("the sign-in does not pin --registry: %s", raw)
 	}
 }
+
+func TestHostedInviteFixedNameIsTheRequestedOne(t *testing.T) {
+	hint := func(s string) *string { return &s }
+	for _, c := range []struct {
+		requested string
+		hint      *string
+		want      bool
+	}{
+		{"bob", hint("bob"), true},
+		{"Bob", hint("bob"), true}, // the global name both become
+		{"bob", hint("mallory"), false},
+		{"bob", nil, false},          // dropped
+		{"", nil, true},              // none fixed, none returned
+		{"", hint("mallory"), false}, // one the inviter did not fix
+	} {
+		if got := sameFixedName(c.requested, c.hint); got != c.want {
+			t.Errorf("requested %q, hint %v: %v, want %v", c.requested, c.hint, got, c.want)
+		}
+	}
+}

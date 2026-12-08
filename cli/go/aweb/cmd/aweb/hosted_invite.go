@@ -113,7 +113,7 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})
 	answer, err := client.PostAgentInvitation(ctx, awid.MemberInvitationMint, mint.Body())
 	if err != nil {
-		return none, fmt.Errorf("the invitation's mint has no confirmed result; list your invitations before minting again: %w", err)
+		return none, fmt.Errorf("the invitation's mint has no confirmed result, and the service cannot give its token again. Before minting another, have an operator of %s check the organisation's member invitations (GET and DELETE %s/v1/organisations/member-invitations, as this same person): an outstanding one for this address must be revoked first: %w", base, base, err)
 	}
 	if answer.StatusCode() != http.StatusOK {
 		var refused struct {
@@ -121,7 +121,7 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 		}
 		_ = json.Unmarshal(answer.Body(), &refused)
 		if refused.Code == "invitation_already_outstanding" {
-			return none, refuse(refused.Code, "an invitation to %s for this address is outstanding; revoke it before minting another (the original token is not kept)", teamID)
+			return none, refuse(refused.Code, "an invitation to %s for this address is outstanding and its token is not kept; revoke it through the organisation's member invitations at %s (DELETE %s/v1/organisations/member-invitations/{invite_id}, as this same person) or ask an operator of the service, then invite again", teamID, base, base)
 		}
 		if refused.Code == "" {
 			refused.Code = "invitation_refused"
@@ -136,11 +136,27 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	if err != nil || claim.TeamID != teamID || claim.SubjectKind != "person" || claim.IdentityScope != "global" || claim.InviteID == "" || !token.MatchesService(base) {
 		return none, refuse("invitation_answer_invalid", "the service's answer is not an invitation of a person to %s at %s; nothing was given to anyone", teamID, base)
 	}
+	// The name the inviter fixed is part of the invitation: the answer must
+	// carry it, as the global name it becomes (lowercased), and must not add
+	// one the inviter did not fix.
+	if !sameFixedName(strings.TrimSpace(req.Name), claim.AliasHint) {
+		return none, refuse("invitation_answer_invalid", "the service's invitation to %s does not carry the name you fixed; nothing was given to anyone", teamID)
+	}
 	out := hostedInviteOutput{Status: "invited", InviteID: claim.InviteID, TeamID: claim.TeamID, Address: strings.ToLower(strings.TrimSpace(req.Address)), ExpiresAt: claim.ExpiresAt, Invitation: token.Encoded()}
 	if claim.AliasHint != nil {
 		out.AliasHint = *claim.AliasHint
 	}
 	return out, nil
+}
+
+// sameFixedName reports whether the service's alias hint is exactly the
+// name the inviter fixed, compared as the lowercase global name both become;
+// no requested name requires no hint.
+func sameFixedName(requested string, hint *string) bool {
+	if requested == "" {
+		return hint == nil || strings.TrimSpace(*hint) == ""
+	}
+	return hint != nil && strings.EqualFold(strings.TrimSpace(*hint), requested)
 }
 
 func formatHostedInvite(v any) string {
