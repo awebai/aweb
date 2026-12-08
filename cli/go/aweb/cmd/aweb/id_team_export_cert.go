@@ -17,6 +17,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
+	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
@@ -46,8 +47,8 @@ func formatTeamExportCert(v any) string {
 // the membership artifact, with nothing installed and no home written. It is
 // runHumanFetchCert's read (cmd/aw/human_participation.go:338-404) without
 // its install. The file is created exclusively, by write.
-func executeTeamExportCert(ctx context.Context, p *personSelection, domain, team, certificateID, path string, resolver awid.TXTResolver, write func(string, []byte) error) (teamExportCertOutput, error) {
-	request, err := checkMembershipRequest(domain, team, certificateID)
+func executeTeamExportCert(ctx context.Context, p *personSelection, domain, team, certificateID, registry, path string, resolver awid.TXTResolver, write func(string, []byte) error) (teamExportCertOutput, error) {
+	request, err := checkMembershipRequest(domain, team, certificateID, registry)
 	if err != nil {
 		return teamExportCertOutput{}, err
 	}
@@ -63,7 +64,7 @@ func executeTeamExportCert(ctx context.Context, p *personSelection, domain, team
 		return teamExportCertOutput{}, err
 	}
 	sum := sha256.Sum256([]byte(fetched.header))
-	handback := awid.MembershipHandback{RegistryURL: fetched.pin, TeamID: request.teamID, CertificateID: request.certificateID, CertificateSHA256: hex.EncodeToString(sum[:]), Certificate: fetched.header}
+	handback := awid.MembershipHandback{RegistryURL: fetched.registry, TeamID: request.teamID, CertificateID: request.certificateID, CertificateSHA256: hex.EncodeToString(sum[:]), Certificate: fetched.header}
 	raw, err := exportArtifact(handback)
 	if err != nil {
 		return teamExportCertOutput{}, err
@@ -79,12 +80,14 @@ func executeTeamExportCert(ctx context.Context, p *personSelection, domain, team
 	return teamExportCertOutput{Status: "exported", TeamID: request.teamID, CertificateID: request.certificateID, CertificateSHA256: handback.CertificateSHA256, ExportPath: path}, nil
 }
 
-// membershipRequest is the certificate a person's fetch-cert names.
+// membershipRequest is the certificate a person's fetch-cert names, and the
+// team's registry when the person was given it with the certificate.
 type membershipRequest struct {
 	domain, team, teamID, certificateID string
+	registry                            string
 }
 
-func checkMembershipRequest(domain, team, certificateID string) (membershipRequest, error) {
+func checkMembershipRequest(domain, team, certificateID, registry string) (membershipRequest, error) {
 	team = strings.ToLower(strings.TrimSpace(team))
 	domain = awconfig.NormalizeDomain(domain)
 	certificateID = strings.TrimSpace(certificateID)
@@ -97,15 +100,23 @@ func checkMembershipRequest(domain, team, certificateID string) (membershipReque
 	if certificateID == "" {
 		return membershipRequest{}, usage("--cert-id is required")
 	}
-	return membershipRequest{domain: domain, team: team, teamID: awid.BuildTeamID(domain, team), certificateID: certificateID}, nil
+	request := membershipRequest{domain: domain, team: team, teamID: awid.BuildTeamID(domain, team), certificateID: certificateID}
+	if registry = strings.TrimSpace(registry); registry != "" {
+		canonical, err := awid.CanonicalRegistryServerOrigin(registry)
+		if err != nil {
+			return membershipRequest{}, usage("--registry: %v", err)
+		}
+		request.registry = canonical
+	}
+	return request, nil
 }
 
 // personCertificate is a person's member read of their own certificate: the
-// person as selected, the pin it was read at, and the certificate as decoded
-// and as the registry returned it.
+// person as selected, the team's registry it was read at, and the
+// certificate as decoded and as the registry returned it.
 type personCertificate struct {
 	selected *humanParent
-	pin      string
+	registry string
 	cert     *awid.TeamCertificate
 	header   string
 }
@@ -116,11 +127,16 @@ type personCertificate struct {
 // The person is selected as the issuer commands select them: at a terminal
 // (humanAtTerminal), then their record and installed chain read without the
 // person's lock (loadHumanParent), verified current as a human's at the
-// record's pin under the person's own domain's authority. The same pin must
-// be the registry the team namespace's _awid record names. The member read is
-// signed through the person's signing session as the record's key, and the
-// record and chain are read again after the passphrase prompt, before the
-// signature is used. The returned certificate must name the person, at that
+// record's pin under the person's own domain's authority. The certificate is
+// read at the team's registry: the one the team namespace's _awid record
+// names, else the registry the person was given with the certificate, else
+// the person's pin, as registrysel.DomainRegistry chooses it. A given
+// registry the record does not name is refused. A person whose ID another
+// namespace issued, at another registry, so reads their team's certificate
+// where the team key registered it (docs/id-certificates.md:220-222, R3).
+// The member read is signed through the person's signing session as the
+// record's key, and the record and chain are read again after the passphrase
+// prompt, before the signature is used. The returned certificate must name the person, at that
 // key, globally, in the team.
 func fetchPersonCertificate(ctx context.Context, p *personSelection, request membershipRequest, operation string, resolver awid.TXTResolver) (*personCertificate, error) {
 	id := strings.TrimSpace(p.ID)
@@ -140,10 +156,21 @@ func fetchPersonCertificate(ctx context.Context, p *personSelection, request mem
 	if err := checkPersonCurrent(ctx, resolver, personDomain, pin, selected); err != nil {
 		return nil, err
 	}
-	if _, err := registrysel.CheckPin(ctx, resolver, request.domain, pin); err != nil {
+	given := request.registry
+	if given == "" {
+		given = pin
+	}
+	teamRegistry, err := registrysel.DomainRegistry(ctx, resolver, request.domain, given)
+	if err != nil {
 		return nil, err
 	}
-	registry, err := registrysel.Client(resolver, pin)
+	if request.registry != "" && !awid.SameRegistryOrigin(request.registry, teamRegistry) {
+		return nil, fmt.Errorf("%s names the registry %s, not the given %s", awid.AWIDTXTName(request.domain), teamRegistry, request.registry)
+	}
+	if _, err := registrysel.CheckPin(ctx, resolver, request.domain, teamRegistry); err != nil {
+		return nil, err
+	}
+	registry, err := registrysel.Client(resolver, teamRegistry)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +179,7 @@ func fetchPersonCertificate(ctx context.Context, p *personSelection, request mem
 	session.operation = operation
 	session.watchSignals()
 	defer session.close()
-	cert, header, err := registry.FetchTeamCertificateHeaderWithSigner(ctx, pin, request.domain, request.team, request.certificateID, record.DIDKey, personSigner(session, personDomain, selected))
+	cert, header, err := registry.FetchTeamCertificateHeaderWithSigner(ctx, teamRegistry, request.domain, request.team, request.certificateID, record.DIDKey, personSigner(session, personDomain, selected))
 	if err != nil {
 		return nil, currentCertificateRefusal(fmt.Errorf("fetch certificate: %w", err))
 	}
@@ -162,7 +189,7 @@ func fetchPersonCertificate(ctx context.Context, p *personSelection, request mem
 	if cert.CertificateID != request.certificateID {
 		return nil, refuse("member_mismatch", "the registry returned certificate %s of %s, not %s", cert.CertificateID, cert.Team, request.certificateID)
 	}
-	return &personCertificate{selected: selected, pin: pin, cert: cert, header: header}, nil
+	return &personCertificate{selected: selected, registry: teamRegistry, cert: cert, header: header}, nil
 }
 
 // checkPersonCurrent verifies the person's installed chain as a current
@@ -187,12 +214,7 @@ func checkPersonCurrent(ctx context.Context, resolver awid.TXTResolver, personDo
 // checkPersonCertificate requires cert to name the person, at the record's
 // key, globally, in teamID.
 func checkPersonCertificate(cert *awid.TeamCertificate, teamID string, record *awconfig.HumanRecord) error {
-	if cert.Team != teamID || cert.MemberDIDAW != record.StableID || cert.MemberDIDKey != record.DIDKey ||
-		awid.NormalizeIdentityScope(cert.IdentityScope) != awid.IdentityModeGlobal {
-		return refuse("member_mismatch", "certificate %s of %s names member %s %s (%s), not human %s %s (%s)",
-			cert.CertificateID, cert.Team, cert.MemberDIDAW, cert.MemberDIDKey, cert.IdentityScope, record.StableID, record.DIDKey, awid.IdentityModeGlobal)
-	}
-	return nil
+	return personMembershipRefusal(personmembership.CheckCertificate(cert, teamID, record.StableID, record.DIDKey))
 }
 
 // personSigner signs through the person's session and, since a signature may

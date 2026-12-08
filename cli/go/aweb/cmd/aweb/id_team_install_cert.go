@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -15,6 +14,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
+	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -116,7 +116,7 @@ func newTeamInstallCertCmd() *cobra.Command {
 }
 
 func newTeamFetchCertCmd() *cobra.Command {
-	var namespace, team, certificateID, human, humanDomain, export string
+	var namespace, team, certificateID, registry, human, humanDomain, export string
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "fetch-cert",
@@ -135,7 +135,7 @@ func newTeamFetchCertCmd() *cobra.Command {
 					return err
 				}
 				write := func(path string, data []byte) error { return atomicfile.WriteExclusive(path, data, 0o644) }
-				out, err := executeTeamExportCert(cmd.Context(), person, namespace, team, certificateID, export, &awid.NetTXTResolver{}, write)
+				out, err := executeTeamExportCert(cmd.Context(), person, namespace, team, certificateID, registry, export, &awid.NetTXTResolver{}, write)
 				if err != nil {
 					return err
 				}
@@ -146,11 +146,14 @@ func newTeamFetchCertCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				out, err := executePersonInstallCert(cmd.Context(), person, namespace, team, certificateID, force, &awid.NetTXTResolver{})
+				out, err := executePersonInstallCert(cmd.Context(), person, namespace, team, certificateID, registry, force, &awid.NetTXTResolver{})
 				if err != nil {
 					return err
 				}
 				return printOutput(cmd, out, formatTeamFetchCert)
+			}
+			if cmd.Flags().Changed("registry") {
+				return usage("--registry is the team's registry a person was given with their certificate; it needs --human")
 			}
 			home, err := selectedHome(cmd)
 			if err != nil {
@@ -166,6 +169,7 @@ func newTeamFetchCertCmd() *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Namespace domain")
 	cmd.Flags().StringVar(&team, "team", "", "Team name")
 	cmd.Flags().StringVar(&certificateID, "cert-id", "", "Certificate ID to fetch")
+	cmd.Flags().StringVar(&registry, "registry", "", "With --human, the team's registry, as the team's namespace record allows it")
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing local certificate for the team")
 	addPersonFlags(cmd, &human, &humanDomain, "Fetch")
 	cmd.Flags().StringVar(&export, "export", "", "Write the person's membership to this new file instead of installing it")
@@ -602,15 +606,7 @@ func localHomeOfOtherTeam(home, team string, target certificateTarget) error {
 // sameTeamCertificate reports whether a and b are the same signed
 // certificate, byte for byte.
 func sameTeamCertificate(a, b *awid.TeamCertificate) (bool, error) {
-	encodedA, err := awid.EncodeTeamCertificateFile(a)
-	if err != nil {
-		return false, err
-	}
-	encodedB, err := awid.EncodeTeamCertificateFile(b)
-	if err != nil {
-		return false, err
-	}
-	return bytes.Equal(encodedA, encodedB), nil
+	return personmembership.SameCertificate(a, b)
 }
 
 // recordTeamCertificate is aw's: it saves cert at target unless status is

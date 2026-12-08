@@ -14,6 +14,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
+	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -315,14 +316,7 @@ func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIs
 // lock, cmd/aw/id_child.go:696-708), held by each writer of the person's
 // records on this machine.
 func humanRecordLock(dir string) func(write func() error) error {
-	return func(write func() error) error {
-		lock, err := awconfig.LockExclusive(awconfig.IdentityInvitationsDir(dir) + ".lock")
-		if err != nil {
-			return fmt.Errorf("lock the issuer's records: %w", err)
-		}
-		defer lock.Close()
-		return write()
-	}
+	return func(write func() error) error { return personmembership.Lock(dir, write) }
 }
 
 type humanParent struct {
