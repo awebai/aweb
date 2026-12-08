@@ -46,6 +46,11 @@ COMPOSE_TEST = REPO / "deploy" / "team" / "compose.test.yaml"
 SUBNET = "10.243.17.0/24"
 DNS_IP, FRONT_IP, SMTP_IP = (str(ipaddress.ip_network(SUBNET)[n]) for n in (2, 3, 4))
 SIGNER_IN_REGISTRY = "/run/aweb-test/standing.pem"
+# Case K's aweb server: the candidate's server/Dockerfile image at its own origin in the awebai.org namespace, behind
+# the same front, with its own PostgreSQL and Redis. Member standing stays at the server's default, off.
+SERVER_HOST = "service.awebai.org"
+SERVER_NAMESPACE = "awebai.org"
+SERVER_SERVICES = ["server-db", "server-redis", "server"]
 LOSS_PROXY = Path(__file__).resolve().parent / "installed" / "loss_proxy.py"
 LOSS_PATH = re.compile(r"^/v1(/[A-Za-z0-9._:-]+)+$")
 SERVICES = ["dns", "registry-db", "registry-redis", "registry", "world-front"]
@@ -56,7 +61,7 @@ SERVICES = ["dns", "registry-db", "registry-redis", "registry", "world-front"]
 READY_DEADLINE, READY_REQUEST, READY_ALLOWANCE = 120, 5, 60
 READY_PROBE = """
 import sys, urllib.request
-with urllib.request.urlopen(sys.argv[1] + "/health", timeout=float(sys.argv[2])) as answer:
+with urllib.request.urlopen(sys.argv[1], timeout=float(sys.argv[2])) as answer:
     if answer.status != 200:
         sys.exit(1)
 print("ready")
@@ -161,8 +166,83 @@ def add_txt(served: dict, name: str, value: str, replace: bool = False) -> dict:
     return zone
 
 
-def caddyfile(origin: str, upstream: str = "registry:8010") -> str:
-    return f"{origin} {{\n    tls /tls/server.pem /tls/server.key\n    reverse_proxy {upstream}\n}}\n"
+def caddyfile(
+    origin: str, upstream: str = "registry:8010", server: bool = False
+) -> str:
+    sites = [(origin, upstream)] + (
+        [(f"https://{SERVER_HOST}", "server:8000")] if server else []
+    )
+    return "".join(
+        f"{site} {{\n    tls /tls/server.pem /tls/server.key\n    reverse_proxy {to}\n}}\n"
+        for site, to in sites
+    )
+
+
+def write_env(path: Path, values: dict) -> None:
+    write(path, "".join(f"{k}={v}\n" for k, v in values.items()).encode(), 0o600)
+
+
+def server_services(work: Path, state: dict) -> dict:
+    """The server, its database and its Redis, and the registry's share of the service token, the secrets only in
+    0600 env-files in WORK/private, which Compose reads on the host. The stores are on tmpfs."""
+    private, password, token = (
+        work / "private",
+        secrets.token_hex(24),
+        secrets.token_hex(32),
+    )
+    origin = state["server"]["origin"]
+    write_env(
+        private / "server.env",
+        {
+            "AWEB_DATABASE_URL": f"postgresql://aweb:{password}@server-db:5432/aweb",
+            "AWEB_REDIS_URL": "redis://server-redis:6379/0",
+            "AWID_SERVICE_TOKEN": token,
+            "AWID_REGISTRY_URL": state["origin"],
+            "AWEB_PUBLIC_ORIGIN": origin,
+            "AWEB_DISCOVERY_ORIGIN": origin,
+            "AWEB_REQUIRE_REGISTERED_CERTIFICATES": "true",
+            "AWEB_ENFORCE_TEAM_KEY_PINS": "true",
+        },
+    )
+    write_env(
+        private / "server-db.env",
+        {"POSTGRES_USER": "aweb", "POSTGRES_DB": "aweb", "POSTGRES_PASSWORD": password},
+    )
+    write_env(private / "registry.env", {"AWID_SERVICE_TOKEN": token})
+    return {
+        "registry": {"env_file": [str(private / "registry.env")]},
+        "server-db": {
+            "image": "postgres:16-alpine",
+            "env_file": [str(private / "server-db.env")],
+            "tmpfs": ["/var/lib/postgresql/data"],
+            "networks": ["services"],
+            "healthcheck": {
+                "test": ["CMD-SHELL", "pg_isready -U aweb -d aweb"],
+                "interval": "2s",
+                "timeout": "5s",
+                "retries": 30,
+            },
+        },
+        "server-redis": {
+            "image": "redis:7-alpine",
+            "tmpfs": ["/data"],
+            "networks": ["services"],
+        },
+        "server": {
+            "image": state["server"]["image"],
+            "env_file": [str(private / "server.env")],
+            "dns": [DNS_IP],
+            "environment": {"SSL_CERT_FILE": "/etc/aweb-test/ca.pem"},
+            "volumes": [
+                f"{work / 'world' / 'tls' / 'ca.pem'}:/etc/aweb-test/ca.pem:ro"
+            ],
+            "networks": ["services"],
+            "depends_on": {
+                "server-db": {"condition": "service_healthy"},
+                "server-redis": {"condition": "service_started"},
+            },
+        },
+    }
 
 
 def loss_target(method: str, path: str) -> tuple[str, str]:
@@ -345,10 +425,17 @@ def claim(
     namespaces: list[str],
     smtp: bool = False,
     loss: tuple[str, str] | None = None,
+    server_image: str | None = None,
 ) -> dict:
     """WORK, fresh, for this world alone, and its state naming the project: nothing else is touched, so work that
     already exists (another world's or not) is refused before any Docker call."""
     served = zones(origin, namespaces, FRONT_IP)
+    if server_image:
+        if SERVER_NAMESPACE not in served or served[SERVER_NAMESPACE]["registry"]:
+            raise Refused(
+                f"the server's host {SERVER_HOST} needs the namespace {SERVER_NAMESPACE} served"
+            )
+        served[SERVER_NAMESPACE]["records"].append([f"{SERVER_HOST}.", "A", FRONT_IP])
     if loss:
         loss_target(*loss)
     work.mkdir(parents=True)
@@ -367,6 +454,15 @@ def claim(
         "ca_pem": str(work / "world" / "tls" / "ca.pem"),
         "image": awid_image,
         "loss": dict(zip(("method", "path"), loss_target(*loss))) if loss else None,
+        "server": {
+            "host": SERVER_HOST,
+            "origin": f"https://{SERVER_HOST}",
+            "image": server_image,
+            "member_standing": "off",
+            "live": None,
+        }
+        if server_image
+        else None,
     }
     save(work, state)
     return state
@@ -421,7 +517,7 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
     private.mkdir(mode=0o700)
     certificates(
         work / "world" / "tls",
-        [registry_host(state["origin"])],
+        [registry_host(state["origin"]), *([SERVER_HOST] if state["server"] else [])],
         datetime.datetime.now(datetime.timezone.utc),
     )
     for zone in state["zones"].values():
@@ -432,13 +528,20 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
         corefile(state["zones"]), encoding="utf-8"
     )
     (work / "world" / "front" / "Caddyfile").write_text(
-        caddyfile(state["origin"], "loss:8010" if state["loss"] else "registry:8010"),
+        caddyfile(
+            state["origin"],
+            "loss:8010" if state["loss"] else "registry:8010",
+            server=bool(state["server"]),
+        ),
         encoding="utf-8",
     )
     services = overlay(state["namespaces"], standing_signer(private))
     if state["loss"]:
         (work / "loss").mkdir(mode=0o700)
         services["services"]["loss"] = loss_service(work, state)
+    if state["server"]:
+        for name, spec in server_services(work, state).items():
+            services["services"].setdefault(name, {}).update(spec)
     (work / "compose-overlay.json").write_text(
         json.dumps(services, indent=2) + "\n", encoding="utf-8"
     )
@@ -452,6 +555,7 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
             *SERVICES,
             *(["smtp"] if state["smtp"] else []),
             *(["loss"] if state["loss"] else []),
+            *(SERVER_SERVICES if state["server"] else []),
         ),
         work,
         state,
@@ -460,7 +564,10 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
         raise WorldFailed(
             f"the world's services did not start (exit {started.returncode}): {tail(started.stderr)}"
         )
-    wait_ready(work, state, run, clock)
+    wait_ready(work, state, run, clock, state["origin"] + "/health")
+    if state["server"]:
+        wait_ready(work, state, run, clock, state["server"]["origin"] + "/live")
+        state["server"]["live"] = "200"
     state["ready"] = True
     save(work, state)
     return state
@@ -476,18 +583,21 @@ def up(
     run=subprocess.run,
     clock=time,
     loss: tuple[str, str] | None = None,
+    server_image: str | None = None,
 ) -> dict:
     """claim then start, with no teardown of its own: `held` is the world's owner."""
     return start(
         work,
-        claim(work, awid_image, cli_image, origin, namespaces, smtp, loss),
+        claim(
+            work, awid_image, cli_image, origin, namespaces, smtp, loss, server_image
+        ),
         run=run,
         clock=clock,
     )
 
 
-def wait_ready(work: Path, state: dict, run, clock) -> None:
-    """Ready once the origin answers 200 through the resolver, the front and the CA, and that answer completes
+def wait_ready(work: Path, state: dict, run, clock, url: str) -> None:
+    """Ready once URL answers 200 through the resolver, the front and the CA, and that answer completes
     within READY_DEADLINE. Each attempt asks for no more than the time left, and its process gets that plus
     READY_ALLOWANCE, never past the deadline's own allowance."""
     began = clock.monotonic()
@@ -506,7 +616,7 @@ def wait_ready(work: Path, state: dict, run, clock) -> None:
             "registry",
             "-c",
             READY_PROBE,
-            state["origin"],
+            url,
             f"{request:.3f}",
         ]
         # request <= left, so this never runs past the deadline's own allowance.
@@ -526,7 +636,7 @@ def wait_ready(work: Path, state: dict, run, clock) -> None:
             last = f"exit {answer.returncode}: {tail(answer.stderr)}"
         clock.sleep(max(0.0, min(1.0, deadline - clock.monotonic())))
     raise WorldFailed(
-        f"{state['origin']} did not answer through the front within {READY_DEADLINE}s ({last})"
+        f"{url} did not answer through the front within {READY_DEADLINE}s ({last})"
     )
 
 
@@ -694,12 +804,15 @@ def held(
     run=subprocess.run,
     clock=time,
     loss: tuple[str, str] | None = None,
+    server_image: str | None = None,
 ):
     """The world for one case. Teardown is armed only once this call has claimed WORK; the case's own failure
     stays the raised one, with teardown's errors attached as a note; a case that passed fails if its world could
     not be taken down cleanly."""
     state, first = (
-        claim(work, awid_image, cli_image, origin, namespaces, smtp, loss),
+        claim(
+            work, awid_image, cli_image, origin, namespaces, smtp, loss, server_image
+        ),
         None,
     )
     try:

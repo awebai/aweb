@@ -525,6 +525,112 @@ class Loss(unittest.TestCase):
         )
 
 
+SERVER = "sha256:" + "5" * 64
+
+
+class Server(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp()) / "world"
+        self.docker = Docker()
+        self.state = world.up(
+            self.work,
+            AWID,
+            CLI,
+            ORIGIN,
+            NAMESPACES,
+            run=self.docker,
+            clock=Clock(),
+            server_image=SERVER,
+        )
+
+    def test_the_server_is_live_at_its_own_origin_with_member_standing_off(self):
+        self.assertEqual(
+            self.state["server"],
+            {
+                "host": world.SERVER_HOST,
+                "origin": f"https://{world.SERVER_HOST}",
+                "image": SERVER,
+                "member_standing": "off",
+                "live": "200",
+            },
+        )
+        self.assertEqual(
+            self.docker.compose("up")[0][-3:], ["server-db", "server-redis", "server"]
+        )
+        live = [c for c in self.docker.calls if "ready-probe" in " ".join(c)]
+        self.assertTrue(any(f"https://{world.SERVER_HOST}/live" in c for c in live))
+
+    def test_the_front_and_the_resolver_name_the_server_and_its_certificate_covers_it(
+        self,
+    ):
+        self.assertIn(
+            f"https://{world.SERVER_HOST} {{",
+            (self.work / "world/front/Caddyfile").read_text(),
+        )
+        self.assertIn(
+            "reverse_proxy server:8000",
+            (self.work / "world/front/Caddyfile").read_text(),
+        )
+        self.assertIn(
+            f"{world.SERVER_HOST}. IN A {world.FRONT_IP}",
+            (self.work / "world/dns/awebai.org.db").read_text(),
+        )
+        leaf = x509.load_pem_x509_certificate(
+            (self.work / "world/tls/server.pem").read_bytes()
+        )
+        names = leaf.extensions.get_extension_for_class(
+            x509.SubjectAlternativeName
+        ).value
+        self.assertEqual(
+            names.get_values_for_type(x509.DNSName),
+            ["api.awdid.org", world.SERVER_HOST],
+        )
+
+    def test_the_server_s_secrets_stay_in_private_env_files_and_the_registry_shares_its_token(
+        self,
+    ):
+        overlay = json.loads((self.work / "compose-overlay.json").read_text())
+        server = overlay["services"]["server"]
+        self.assertEqual(server["image"], SERVER)
+        self.assertEqual(
+            server["env_file"], [str(self.work / "private" / "server.env")]
+        )
+        self.assertEqual(
+            overlay["services"]["registry"]["env_file"],
+            [str(self.work / "private" / "registry.env")],
+        )
+        self.assertNotIn("AWID_SERVICE_TOKEN", json.dumps(overlay))
+        self.assertNotIn("PASSWORD", json.dumps(overlay))
+        for name in ("server.env", "server-db.env", "registry.env"):
+            self.assertEqual(
+                stat.S_IMODE((self.work / "private" / name).stat().st_mode), 0o600
+            )
+        env = dict(
+            line.split("=", 1)
+            for line in (self.work / "private/server.env").read_text().splitlines()
+        )
+        registry = dict(
+            line.split("=", 1)
+            for line in (self.work / "private/registry.env").read_text().splitlines()
+        )
+        self.assertEqual(env["AWID_SERVICE_TOKEN"], registry["AWID_SERVICE_TOKEN"])
+        self.assertEqual(env["AWEB_PUBLIC_ORIGIN"], f"https://{world.SERVER_HOST}")
+        self.assertEqual(env["AWID_REGISTRY_URL"], ORIGIN)
+        self.assertNotIn("AWEB_MEMBER_STANDING", env)
+        self.assertNotIn("token", json.dumps(self.state).lower())
+
+    def test_a_server_needs_its_host_s_namespace_served(self):
+        with self.assertRaises(world.Refused):
+            world.claim(
+                Path(tempfile.mkdtemp()) / "w",
+                AWID,
+                CLI,
+                ORIGIN,
+                ["bob-issuer.test"],
+                server_image=SERVER,
+            )
+
+
 class Owned(unittest.TestCase):
     def setUp(self):
         self.work = Path(tempfile.mkdtemp()) / "world"
