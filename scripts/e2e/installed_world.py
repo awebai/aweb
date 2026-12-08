@@ -51,6 +51,29 @@ SIGNER_IN_REGISTRY = "/run/aweb-test/standing.pem"
 SERVER_HOST = "service.awebai.org"
 SERVER_NAMESPACE = "awebai.org"
 SERVER_SERVICES = ["server-db", "server-redis", "server"]
+# Case m's operator services in one served namespace D other than awebai.org: the key holder and the mailbox
+# verifier (started by the case on the world's network as holder and verifier) behind the front at holder.D and
+# verify.D, and the compose test world's smtp service, Mailpit at the verified case m's digest, at mail.D on the
+# services network only.
+MAILPIT_IMAGE = (
+    "docker.io/axllent/mailpit"
+    "@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68"
+)
+SERVICE_ROUTES = {"holder": "holder:8081", "verifier": "verifier:8090"}
+
+
+def service_hosts(domain: str, served: dict) -> dict:
+    if domain == SERVER_NAMESPACE or domain not in served or served[domain]["registry"]:
+        raise Refused(
+            f"the services' namespace {domain!r} is not a served namespace other than {SERVER_NAMESPACE}"
+        )
+    return {
+        "holder": f"holder.{domain}",
+        "verifier": f"verify.{domain}",
+        "mail": f"mail.{domain}",
+    }
+
+
 LOSS_PROXY = Path(__file__).resolve().parent / "installed" / "loss_proxy.py"
 LOSS_PATH = re.compile(r"^/v1(/[A-Za-z0-9._:-]+)+$")
 SERVICES = ["dns", "registry-db", "registry-redis", "registry", "world-front"]
@@ -167,11 +190,15 @@ def add_txt(served: dict, name: str, value: str, replace: bool = False) -> dict:
 
 
 def caddyfile(
-    origin: str, upstream: str = "registry:8010", server: bool = False
+    origin: str,
+    upstream: str = "registry:8010",
+    server: bool = False,
+    services: dict | None = None,
 ) -> str:
     sites = [(origin, upstream)] + (
         [(f"https://{SERVER_HOST}", "server:8000")] if server else []
     )
+    sites += [(f"https://{host}", route) for host, route in (services or {}).items()]
     return "".join(
         f"{site} {{\n    tls /tls/server.pem /tls/server.key\n    reverse_proxy {to}\n}}\n"
         for site, to in sites
@@ -426,6 +453,7 @@ def claim(
     smtp: bool = False,
     loss: tuple[str, str] | None = None,
     server_image: str | None = None,
+    services: str | None = None,
 ) -> dict:
     """WORK, fresh, for this world alone, and its state naming the project: nothing else is touched, so work that
     already exists (another world's or not) is refused before any Docker call."""
@@ -438,6 +466,10 @@ def claim(
         served[SERVER_NAMESPACE]["records"].append([f"{SERVER_HOST}.", "A", FRONT_IP])
     if loss:
         loss_target(*loss)
+    hosts = service_hosts(services, served) if services else {}
+    for name in ("holder", "verifier"):
+        if name in hosts:
+            served[services]["records"].append([f"{hosts[name]}.", "A", FRONT_IP])
     work.mkdir(parents=True)
     project = "aweb-installed-" + secrets.token_hex(6)
     state = {
@@ -446,7 +478,7 @@ def claim(
         "namespaces": namespaces,
         "awid_image": awid_image,
         "cli_image": cli_image,
-        "smtp": smtp,
+        "smtp": smtp or bool(services),
         "zones": served,
         "ready": False,
         "network": f"{project}_services",
@@ -462,6 +494,17 @@ def claim(
             "live": None,
         }
         if server_image
+        else None,
+        "services": {
+            "hosts": hosts,
+            "routes": {hosts[name]: route for name, route in SERVICE_ROUTES.items()},
+            "mail": {
+                "image": MAILPIT_IMAGE,
+                "smtp": f"{hosts['mail']}:1025",
+                "api": f"http://{hosts['mail']}:8025",
+            },
+        }
+        if services
         else None,
     }
     save(work, state)
@@ -517,7 +560,11 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
     private.mkdir(mode=0o700)
     certificates(
         work / "world" / "tls",
-        [registry_host(state["origin"]), *([SERVER_HOST] if state["server"] else [])],
+        [
+            registry_host(state["origin"]),
+            *([SERVER_HOST] if state["server"] else []),
+            *(state["services"]["hosts"].values() if state["services"] else []),
+        ],
         datetime.datetime.now(datetime.timezone.utc),
     )
     for zone in state["zones"].values():
@@ -532,6 +579,7 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
             state["origin"],
             "loss:8010" if state["loss"] else "registry:8010",
             server=bool(state["server"]),
+            services=state["services"]["routes"] if state["services"] else None,
         ),
         encoding="utf-8",
     )
@@ -539,6 +587,11 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
     if state["loss"]:
         (work / "loss").mkdir(mode=0o700)
         services["services"]["loss"] = loss_service(work, state)
+    if state["services"]:
+        services["services"]["smtp"] = {
+            "image": MAILPIT_IMAGE,
+            "networks": {"services": {"aliases": [state["services"]["hosts"]["mail"]]}},
+        }
     if state["server"]:
         for name, spec in server_services(work, state).items():
             services["services"].setdefault(name, {}).update(spec)
@@ -565,6 +618,10 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
             f"the world's services did not start (exit {started.returncode}): {tail(started.stderr)}"
         )
     wait_ready(work, state, run, clock, state["origin"] + "/health")
+    if state["services"]:
+        wait_ready(
+            work, state, run, clock, state["services"]["mail"]["api"] + "/api/v1/info"
+        )
     if state["server"]:
         wait_ready(work, state, run, clock, state["server"]["origin"] + "/live")
         state["server"]["live"] = "200"
@@ -584,12 +641,21 @@ def up(
     clock=time,
     loss: tuple[str, str] | None = None,
     server_image: str | None = None,
+    services: str | None = None,
 ) -> dict:
     """claim then start, with no teardown of its own: `held` is the world's owner."""
     return start(
         work,
         claim(
-            work, awid_image, cli_image, origin, namespaces, smtp, loss, server_image
+            work,
+            awid_image,
+            cli_image,
+            origin,
+            namespaces,
+            smtp,
+            loss,
+            server_image,
+            services,
         ),
         run=run,
         clock=clock,
@@ -805,13 +871,22 @@ def held(
     clock=time,
     loss: tuple[str, str] | None = None,
     server_image: str | None = None,
+    services: str | None = None,
 ):
     """The world for one case. Teardown is armed only once this call has claimed WORK; the case's own failure
     stays the raised one, with teardown's errors attached as a note; a case that passed fails if its world could
     not be taken down cleanly."""
     state, first = (
         claim(
-            work, awid_image, cli_image, origin, namespaces, smtp, loss, server_image
+            work,
+            awid_image,
+            cli_image,
+            origin,
+            namespaces,
+            smtp,
+            loss,
+            server_image,
+            services,
         ),
         None,
     )

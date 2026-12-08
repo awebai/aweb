@@ -631,6 +631,80 @@ class Server(unittest.TestCase):
             )
 
 
+class MailboxServices(unittest.TestCase):
+    D = "alice-org.test"
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp()) / "world"
+        self.docker = Docker()
+        self.state = world.up(
+            self.work,
+            AWID,
+            CLI,
+            ORIGIN,
+            ["awebai.org", self.D],
+            run=self.docker,
+            clock=Clock(),
+            services=self.D,
+        )
+
+    def test_the_holder_and_verifier_are_behind_the_front_and_mailpit_on_the_network(
+        self,
+    ):
+        hosts = {
+            "holder": f"holder.{self.D}",
+            "verifier": f"verify.{self.D}",
+            "mail": f"mail.{self.D}",
+        }
+        self.assertEqual(self.state["services"]["hosts"], hosts)
+        self.assertEqual(
+            self.state["services"]["mail"]["api"], f"http://mail.{self.D}:8025"
+        )
+        self.assertEqual(self.state["services"]["mail"]["smtp"], f"mail.{self.D}:1025")
+        caddyfile = (self.work / "world/front/Caddyfile").read_text()
+        self.assertIn(f"https://holder.{self.D} {{", caddyfile)
+        self.assertIn("reverse_proxy holder:8081", caddyfile)
+        self.assertIn("reverse_proxy verifier:8090", caddyfile)
+        zone = (self.work / f"world/dns/{self.D}.db").read_text()
+        for name in ("holder", "verify"):
+            self.assertIn(f"{name}.{self.D}. IN A {world.FRONT_IP}", zone)
+        self.assertNotIn(f"mail.{self.D}", zone)
+        smtp = json.loads((self.work / "compose-overlay.json").read_text())["services"][
+            "smtp"
+        ]
+        self.assertEqual(smtp["image"], world.MAILPIT_IMAGE)
+        self.assertEqual(smtp["networks"]["services"]["aliases"], [f"mail.{self.D}"])
+        self.assertEqual(self.docker.compose("up")[0][-1], "smtp")
+        leaf = x509.load_pem_x509_certificate(
+            (self.work / "world/tls/server.pem").read_bytes()
+        )
+        names = leaf.extensions.get_extension_for_class(
+            x509.SubjectAlternativeName
+        ).value
+        self.assertEqual(
+            names.get_values_for_type(x509.DNSName),
+            ["api.awdid.org", f"holder.{self.D}", f"verify.{self.D}", f"mail.{self.D}"],
+        )
+
+    def test_mailpit_must_answer_before_the_world_is_ready(self):
+        probes = [c for c in self.docker.calls if "ready-probe" in " ".join(c)]
+        self.assertTrue(
+            any(f"http://mail.{self.D}:8025/api/v1/info" in c for c in probes)
+        )
+
+    def test_the_services_need_a_served_namespace_other_than_awebai_org(self):
+        for domain in ("awebai.org", "other.test"):
+            with self.assertRaises(world.Refused):
+                world.claim(
+                    Path(tempfile.mkdtemp()) / "w",
+                    AWID,
+                    CLI,
+                    ORIGIN,
+                    ["awebai.org", self.D],
+                    services=domain,
+                )
+
+
 class Owned(unittest.TestCase):
     def setUp(self):
         self.work = Path(tempfile.mkdtemp()) / "world"
