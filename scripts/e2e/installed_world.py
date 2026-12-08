@@ -91,6 +91,9 @@ with urllib.request.urlopen(sys.argv[1], timeout=float(sys.argv[2])) as answer:
 print("ready")
 """
 COMMAND_TIMEOUT = 300
+# down's calls, each bounded by COMMAND_TIMEOUT: the case containers' list and removal, compose down, and the
+# containers, case containers, volumes and networks readbacks.
+TEARDOWN_CALLS = 7
 TXT_CHARACTERS = set(string.printable) - set('"\\\r\n\t\x0b\x0c')
 
 

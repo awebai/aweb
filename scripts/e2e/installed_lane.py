@@ -64,9 +64,12 @@ JOURNEY_TIMEOUT = 3600
 # a case starts only with CASE_MINIMUM left. Each world's teardown keeps its own bounds (installed_world).
 LANE_DEADLINE = 10800
 CASE_MINIMUM = 600
-# Held back from LANE_DEADLINE for the last world's teardown and runtime removal (installed_world bounds each
-# of its teardown calls; this covers them), so every journey must complete by LANE_DEADLINE - TEARDOWN_RESERVE.
-TEARDOWN_RESERVE = 1800
+# Held back from LANE_DEADLINE for the last world's teardown at its own bound (every installed_world.down call
+# at COMMAND_TIMEOUT) plus headroom for the runtime's removal and the receipts, so every journey must complete by
+# LANE_DEADLINE - TEARDOWN_RESERVE. The lane's deadline is checked again after each case's cleanup.
+TEARDOWN_RESERVE = (
+    installed_world.TEARDOWN_CALLS * installed_world.COMMAND_TIMEOUT + 600
+)
 # What of a case is public evidence: its verdict, its world's state (which holds no secret) and teardown, its
 # recorded calls, a lost-answer record, and the person's command answers (EXCHANGE_ANSWERS) for independent
 # judging. Never its world directory (TLS keys), private directory (env-files, the signer), the rest of its CLI file
@@ -201,10 +204,17 @@ def run_case(
                 row["reason"] = (verdict or {}).get(
                     "reason"
                 ) or f"the journey exited {journey.returncode}"
-    except subprocess.TimeoutExpired:
-        row["reason"] = (
-            f"the journey did not finish within {timeout:.0f}s; its effect is unknown"
-        )
+    except subprocess.TimeoutExpired as expired:
+        if timeout is None:
+            command = " ".join(str(part) for part in expired.cmd[:4])
+            row["reason"] = (
+                f"the world did not start: {command} gave no answer within {expired.timeout}s; "
+                "its completion is unknown"
+            )
+        else:
+            row["reason"] = (
+                f"the journey did not finish within {timeout:.0f}s; its effect is unknown"
+            )
     except LaneBound as late:
         row["status"], row["reason"] = "FAILED", str(late)
     except (
@@ -265,7 +275,7 @@ def lane(
                     "case": case,
                     "status": "NOT-RUN",
                     "seconds": 0,
-                    "reason": f"the cleanup of {stopped} is not established",
+                    "reason": stopped,
                     "cleanup": [],
                 }
             )
@@ -292,8 +302,14 @@ def lane(
                 finish=finish,
             )
             rows.append(row)
-            if not clean:
-                stopped = case
+            if clock.monotonic() > deadline:
+                # Its cleanup ran to its end; only the verdict changes: no case or lane passes late.
+                row["status"] = "FAILED"
+                late = f"the case's cleanup completed after the lane's {LANE_DEADLINE}s deadline"
+                row["reason"] = f"{row['reason']}; {late}" if row["reason"] else late
+                stopped = f"the lane's {LANE_DEADLINE}s deadline passed during {case}"
+            elif not clean:
+                stopped = f"the cleanup of {case} is not established"
         write(evidence / "rows.json", rows)
     passed = [r["case"] for r in rows if r["status"] == "PASSED"]
     verdict = (

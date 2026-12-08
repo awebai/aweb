@@ -579,3 +579,124 @@ class TimedOutBuildEvidence(Base):
             "installed-journeys FAILED: the server image build gave no answer",
             printed.getvalue(),
         )
+
+
+class SlowDocker(Docker):
+    """A scripted Docker on a virtual clock whose teardown calls each take CLEANUP seconds, and whose compose up
+    can time out."""
+
+    def __init__(self, clock, cleanup=0, up_times_out=False, **kwargs):
+        super().__init__(clock=clock, **kwargs)
+        self.cleanup, self.up_times_out = cleanup, up_times_out
+
+    def __call__(self, argv, timeout=None, **kwargs):
+        text = " ".join(argv)
+        if (
+            self.up_times_out
+            and argv[:2] == ["docker", "compose"]
+            and " up " in f" {text} "
+        ):
+            self.calls.append(list(argv))
+            raise subprocess.TimeoutExpired(argv, timeout, output="partial", stderr="")
+        teardown = (
+            " down " in f" {text} "
+            or argv[1:3] in (["ps", "-aq"], ["rm", "-f"], ["ps", "-a"])
+            or (
+                argv[1:3] in (["volume", "ls"], ["network", "ls"])
+                and "--filter" in argv
+            )
+        )
+        if teardown:
+            self.clock.now += self.cleanup
+        return super().__call__(argv, timeout=timeout, **kwargs)
+
+
+class CleanupBound(Base):
+    """The lane's deadline holds through the world's whole teardown and runtime removal."""
+
+    def run_one(self, docker, clock, deadline, reserve=None, journey_seconds=0):
+        def journey(argv, **kwargs):
+            clock.now += journey_seconds
+            (Path(argv[2]) / "journey.json").write_text(
+                json.dumps({"result": "passed"}), encoding="utf-8"
+            )
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        saved = (
+            lane.REQUIRED_CASES,
+            lane.LANE_DEADLINE,
+            lane.CASE_MINIMUM,
+            lane.TEARDOWN_RESERVE,
+        )
+        lane.REQUIRED_CASES, lane.LANE_DEADLINE, lane.CASE_MINIMUM = ["w1"], deadline, 1
+        if reserve is not None:
+            lane.TEARDOWN_RESERVE = reserve
+        try:
+            with redirect_stdout(io.StringIO()):
+                code = lane.lane(
+                    self.pair_dir,
+                    Path("/repo"),
+                    self.out,
+                    self.evidence,
+                    run=journey,
+                    held=functools.partial(
+                        installed_world.held, run=docker, clock=clock
+                    ),
+                    build=build,
+                    clock=clock,
+                    environ=self.environ,
+                )
+        finally:
+            (
+                lane.REQUIRED_CASES,
+                lane.LANE_DEADLINE,
+                lane.CASE_MINIMUM,
+                lane.TEARDOWN_RESERVE,
+            ) = saved
+        return code, self.rows()["w1"]
+
+    def test_the_reserve_covers_every_teardown_call_at_its_bound(self):
+        self.assertGreater(
+            lane.TEARDOWN_RESERVE,
+            installed_world.TEARDOWN_CALLS * installed_world.COMMAND_TIMEOUT,
+        )
+
+    def test_a_slow_teardown_within_the_reserve_still_passes(self):
+        clock = WorldClock()
+        docker = SlowDocker(clock, cleanup=299, owned=["cli"])
+        code, row = self.run_one(
+            docker, clock, deadline=lane.TEARDOWN_RESERVE + 300, journey_seconds=250
+        )
+        self.assertEqual((code, row["status"]), (0, "PASSED"))
+
+    def test_a_teardown_that_ends_after_the_deadline_is_not_a_pass_and_every_cleanup_call_still_runs(
+        self,
+    ):
+        clock = WorldClock()
+        docker = SlowDocker(clock, cleanup=299, owned=["cli"])
+        code, row = self.run_one(
+            docker, clock, deadline=3000, reserve=1800, journey_seconds=1100
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(row["status"], "FAILED")
+        self.assertIn("deadline", row["reason"])
+        teardown = [
+            c
+            for c in docker.calls
+            if " down " in f" {' '.join(c)} "
+            or c[1:3] in (["ps", "-aq"], ["rm", "-f"], ["ps", "-a"])
+            or (c[1:3] in (["volume", "ls"], ["network", "ls"]) and "--filter" in c)
+        ]
+        self.assertEqual(len(teardown), installed_world.TEARDOWN_CALLS)
+        self.assertFalse((self.out / "cases" / "w1").exists())
+
+    def test_a_world_whose_start_times_out_is_a_failed_row_with_its_cleanup(self):
+        clock = WorldClock()
+        docker = SlowDocker(clock, up_times_out=True)
+        code, row = self.run_one(docker, clock, deadline=lane.TEARDOWN_RESERVE + 3600)
+        self.assertEqual(code, 1)
+        self.assertEqual(row["status"], "FAILED")
+        self.assertIn("did not start", row["reason"])
+        self.assertIn("completion is unknown", row["reason"])
+        self.assertTrue((self.evidence / "lane.json").exists())
+        self.assertFalse((self.out / "cases" / "w1").exists())
