@@ -34,7 +34,6 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -230,27 +229,20 @@ func executeTeamInvite(ctx context.Context, home standinghome.Home, request team
 	return inviteToTeam(ctx, request, resolver, homeTeamController(home, request.Registry, "team invite", resolver))
 }
 
-// founderTeamController is the source of an own-domain founding's retained
-// admin team key (orgcreate.OpenFounderTeamAuthority), for exactly that team
-// and no other: the founding's pinned registry, checked against the team
-// namespace's _awid record before any request. It opens no standing home and
-// no address-read key; Close wipes the key and releases the founder lock.
+// founderTeamController is the invite's controller from an own-domain
+// founding's retained admin team key, for exactly that team
+// (founderTeamAuthority): the founding's pinned registry, allowed by the team
+// namespace's _awid record and pinning that key, checked before any request.
+// It opens no standing home and no address-read key; close wipes the key and
+// releases the founder lock.
 func founderTeamController(home string, resolver awid.TXTResolver) teamControllerSource {
+	authority := founderTeamAuthority(home, resolver)
 	return func(ctx context.Context, domain, team string) (teamController, ed25519.PrivateKey, func(), error) {
-		authority, err := orgcreate.OpenFounderTeamAuthority(home, awid.BuildTeamID(domain, team))
+		opened, err := authority(ctx, domain, team)
 		if err != nil {
 			return teamController{}, nil, nil, err
 		}
-		if _, err := registrysel.CheckPin(ctx, resolver, domain, authority.Registry); err != nil {
-			authority.Close()
-			return teamController{}, nil, nil, err
-		}
-		registry := awid.NewAWIDRegistryClient(nil, resolver)
-		if err := registry.Resolver.TrustRegistryOrigin(authority.Registry); err != nil {
-			authority.Close()
-			return teamController{}, nil, nil, err
-		}
-		return teamController{key: authority.Key, pin: authority.Registry, registry: registry}, nil, authority.Close, nil
+		return teamController{key: opened.key, pin: opened.team.pin, registry: opened.team.registry}, nil, opened.close, nil
 	}
 }
 

@@ -230,12 +230,10 @@ func (c *RegistryClient) GetDIDFull(ctx context.Context, registryURL, didAW stri
 // interactive signer as did.
 func (c *RegistryClient) GetDIDFullWithSigner(ctx context.Context, registryURL, didAW, did string, sign InteractiveSigner) (*DIDMapping, error) {
 	path := "/v1/did/" + urlPathEscape(strings.TrimSpace(didAW)) + "/full"
-	timestamp := time.Now().UTC().Format(time.RFC3339)
-	signature, err := checkedInteractiveSignature(did, sign, []byte(timestamp+"\nGET\n"+path), "read "+strings.TrimSpace(didAW)+"'s ID statement")
+	headers, err := interactiveSignedPathHeaders(http.MethodGet, path, did, sign, "read "+strings.TrimSpace(didAW)+"'s ID statement")
 	if err != nil {
 		return nil, err
 	}
-	headers := map[string]string{"Authorization": fmt.Sprintf("DIDKey %s %s", did, signature), "X-AWEB-Timestamp": timestamp}
 	var out DIDMapping
 	if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, headers, nil, &out); err != nil {
 		return nil, err
@@ -720,6 +718,20 @@ func (c *RegistryClient) httpClient() *http.Client {
 // from the signed payload: the registry verifies over request.url.path only
 // (awid_service/routes/teams.py _verify_path_signature), so signing the query
 // would fail verification on every paginated read.
+// interactiveSignedPathHeaders is signedPathHeaders for a holder whose key
+// signs through an interactive signer as did, described as description.
+func interactiveSignedPathHeaders(method, path, did string, sign InteractiveSigner, description string) (map[string]string, error) {
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		path = path[:i]
+	}
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	signature, err := checkedInteractiveSignature(did, sign, []byte(timestamp+"\n"+method+"\n"+path), description)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"Authorization": fmt.Sprintf("DIDKey %s %s", did, signature), "X-AWEB-Timestamp": timestamp}, nil
+}
+
 func optionalSignedPathHeaders(method, path string, signingKey ed25519.PrivateKey) map[string]string {
 	if signingKey == nil {
 		return nil

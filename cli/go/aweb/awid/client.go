@@ -490,6 +490,10 @@ func (c *Client) SSEClient() *http.Client { return c.sseClient }
 // SigningKey returns the client's signing key, or nil for legacy/custodial clients.
 func (c *Client) SigningKey() ed25519.PrivateKey { return c.signingKey }
 
+// InteractiveSigner is the signer of a client whose key signs through one,
+// nil for a client holding its key.
+func (c *Client) InteractiveSigner() InteractiveSigner { return c.interactiveSigner }
+
 // DID returns the client's DID, or empty for legacy/custodial clients.
 func (c *Client) DID() string { return c.did }
 

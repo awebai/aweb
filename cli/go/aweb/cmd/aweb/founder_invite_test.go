@@ -14,6 +14,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // foundedWorld is a real stack with an own-domain organisation founded on it
@@ -37,8 +38,14 @@ func newFoundedWorld(t *testing.T, ctx context.Context) foundedWorld {
 	domain := freshDomain(t)
 	record := filepath.Join(canonicalDir(t), "awid-record.txt")
 	idDomain, idKey := freshDomain(t), newKey(t)
+	// The server is named by host, as a team's service registration needs,
+	// mounted under /api, and requires member standing on ordinary requests.
 	stack := startRealStack(t, ctx, domain, "", "",
 		"AW_COMMAND_DNS_RECORD_FILE="+record,
+		"AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api", "AWEB_MEMBER_STANDING=true",
+		// One registry for the founding, its people and its server: the
+		// founding is at the DNS-named registry, so the server's is too.
+		"AW_COMMAND_SERVER_REGISTRY=team",
 		"AW_COMMAND_STANDING=true",
 		"AW_COMMAND_TEAM_REGISTRY_DOMAIN="+idDomain,
 		"AW_COMMAND_TEAM_REGISTRY_CONTROLLER="+didOf(idKey))
@@ -151,8 +158,9 @@ func TestTeamInviteFounderHomeIsItsOwnSource(t *testing.T) {
 
 // The founder home's retained admin key is authority only while it is the
 // team's current key: after the namespace controller rotates admin:<domain>
-// to another key, the invite is refused at registration, and no invitation
-// is answered.
+// to another key, the invite is refused before anything is signed, since the
+// registry no longer pins the retained key (checkPinnedTeamKey), and no
+// invitation is answered.
 func TestFounderHomeInviteIsRefusedAfterTheAdminKeyRotates(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -174,9 +182,9 @@ func TestFounderHomeInviteIsRefusedAfterTheAdminKeyRotates(t *testing.T) {
 	invited, err := inviteToTeam(ctx, teamInviteRequest{
 		Recipient: w.person.Person.StableID, HumanDomain: w.person.Domain, Team: teamID, Name: "bob",
 	}, resolver, founderTeamController(w.home, resolver))
-	if err == nil || !strings.Contains(err.Error(), "register certificate") || !strings.Contains(err.Error(), "403") ||
+	if err == nil || !strings.Contains(err.Error(), "is not the team key the registry pins") ||
 		invited.Invitation != "" || invited.CertificateID != "" {
-		t.Fatalf("invite with the rotated-out admin key: %+v, %v; want the registry's refusal of the registration and no invitation", invited, err)
+		t.Fatalf("invite with the rotated-out admin key: %+v, %v; want the pinned-key refusal and no invitation", invited, err)
 	}
 }
 
@@ -252,5 +260,103 @@ func TestSelectedCustodyRefusesWithoutTheKeychain(t *testing.T) {
 
 	if _, err := executeTeamJoin(ctx, noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{}), invitation, w.stack.TXTResolver()); err == nil || strings.Contains(err.Error(), "no terminal here") {
 		t.Fatalf("an unopenable selected custody: %v; want its refusal, not a keychain attempt", err)
+	}
+}
+
+// An own-domain founding binds its admin team to a messaging service from its
+// founder home, with the team key it retained and no copy of it: the service
+// registration and the team's server record are signed by that key. A person
+// whose ID another namespace issued joins, both connect, and the founder
+// reads the person's mail, verified as theirs.
+func TestFounderHomeBindsItsAdminTeamAndItsPeopleMail(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	resolver := w.stack.TXTResolver()
+	founder, _ := selectedFounder(t, w)
+	teamID := awid.BuildTeamID(w.domain, "admin")
+	base := w.stack.ServerURL
+	authority := founderTeamAuthority(w.home, resolver)
+
+	registered, err := registerTeamWithService(ctx, teamID, base, resolver, authority)
+	if err != nil || registered.AWIDTeamID != teamID {
+		t.Fatalf("register admin:%s with the service from the founder home: %+v, %v", w.domain, registered, err)
+	}
+	published, err := setTeamServer(ctx, "admin", w.domain, base, resolver, authority)
+	if err != nil || published.Status != "published" || published.ServerURL != base {
+		t.Fatalf("publish admin's server record from the founder home: %+v, %v", published, err)
+	}
+	if _, err := os.Stat(filepath.Join(w.home, "team-keys")); !os.IsNotExist(err) {
+		t.Fatalf("the founder home grew a team-keys copy: %v", err)
+	}
+
+	invited, err := inviteToTeam(ctx, teamInviteRequest{
+		Recipient: w.person.Person.StableID, HumanDomain: w.person.Domain, Team: teamID, Name: "bob",
+	}, resolver, founderTeamController(w.home, resolver))
+	if err != nil {
+		t.Fatalf("invite: %v", err)
+	}
+	if _, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, resolver); err != nil {
+		t.Fatalf("Bob joins: %v", err)
+	}
+	if _, err := executePersonConnect(ctx, personTerminal(w.person), base, teamID, resolver); err != nil {
+		t.Fatalf("Bob connects: %v", err)
+	}
+	if _, err := executePersonConnect(ctx, noKeychain(t, founder.ID, founder.Domain, &bytes.Buffer{}), base, teamID, resolver); err != nil {
+		t.Fatalf("the founder connects through her selected custody: %v", err)
+	}
+
+	previousTeam, previousIdentity := teamServiceResolver, identityPinResolver
+	teamServiceResolver, identityPinResolver = resolver, resolver
+	t.Cleanup(func() { teamServiceResolver, identityPinResolver = previousTeam, previousIdentity })
+	previousPerson := personAt
+	personAt = func(p *personSelection) {
+		p.Terminal = func() error { return nil }
+		if p.ID == w.person.Person.StableID {
+			p.Keychain = w.person.Keychain
+			p.Prompt = func(string) ([]byte, error) { return []byte(personPassphrase), nil }
+			return
+		}
+		p.Prompt = func(string) ([]byte, error) {
+			t.Error("the founder's keychain was asked for a passphrase")
+			return nil, errors.New("no keychain")
+		}
+	}
+	t.Cleanup(func() { personAt = previousPerson })
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	t.Chdir(canonicalDir(t))
+	run := func(args ...string) commandRun {
+		var stdout, stderr bytes.Buffer
+		exit := runCLI(append(args, "--json"), &stdout, &stderr)
+		return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}
+	}
+
+	sent := run("mail", "send", "--to", "founder", "--subject", "Hello", "--body", "From Bob", "--team", teamID,
+		"--human", w.person.Person.StableID, "--human-domain", w.person.Domain).answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "recipient_stable_id", "status")
+	inbox := run("mail", "inbox", "--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain).inbox(t)
+	got := message(t, inbox, sent["message_id"].(string))
+	if got.FromAlias != "bob" || got.FromStableID != w.person.Person.StableID || got.FromDID != w.person.Person.DIDKey ||
+		got.Body != "From Bob" || got.VerificationStatus != awid.Verified {
+		t.Fatalf("the founder received %+v, want Bob's verified mail", got)
+	}
+}
+
+// --founder-home on the team-service commands is their authority and its
+// registry, alone: beside an explicit standing home it is usage, refused
+// before anything is read.
+func TestTeamServiceFounderHomeIsItsOwnSource(t *testing.T) {
+	home := canonicalDir(t)
+	for name, args := range map[string][]string{
+		"register":   {"id", "team", "register", "--team", "admin:acme.example", "--service", "https://service.example/api"},
+		"set-server": {"id", "team", "set-server", "--team", "admin", "--namespace", "acme.example", "--url", "https://service.example/api"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			argv := append(args, "--founder-home", filepath.Join(home, "founder"), "--identity-home", filepath.Join(home, "standing"), "--json")
+			if exit := runCLI(argv, &stdout, &stderr); exit != 2 || !strings.Contains(stdout.String(), "--founder-home") {
+				t.Fatalf("exit %d, stdout %s, stderr %s", exit, stdout.String(), stderr.String())
+			}
+		})
 	}
 }

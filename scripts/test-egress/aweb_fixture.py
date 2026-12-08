@@ -395,12 +395,24 @@ async def main(stop: asyncio.Event) -> None:
         resolver = dns.asyncresolver.Resolver(configure=False)
         resolver.nameservers, resolver.port = ["127.0.0.1"], zone.port
         dns.asyncresolver.default_resolver = resolver
+        # AW_COMMAND_SERVER_REGISTRY=team makes the second, DNS-named registry
+        # the server's home registry, the one its service token reaches: the
+        # shared-registry world, where an organisation founded at that
+        # registry (an _awid record names no loopback origin) and its server
+        # share one registry.
+        server_registry = registry_url if standing else REGISTRY_URL
+        if os.environ.get("AW_COMMAND_SERVER_REGISTRY") == "team":
+            if not team_registry_url:
+                raise RuntimeError(
+                    "AW_COMMAND_SERVER_REGISTRY=team needs AW_COMMAND_TEAM_REGISTRY_DOMAIN"
+                )
+            server_registry = team_registry_url
         os.environ.update(
             APP_ENV="development",
             AWEB_DATABASE_URL=dsn,
             AWID_DATABASE_URL=dsn,
             AWID_SERVICE_TOKEN=SERVICE_TOKEN,
-            AWID_REGISTRY_URL=registry_url if standing else REGISTRY_URL,
+            AWID_REGISTRY_URL=server_registry,
             AWID_PUBLIC_REGISTRY_URL=registry_url,
             AWEB_PUBLIC_ORIGIN=server_origin,
             AWEB_DISCOVERY_ORIGIN=server_origin,

@@ -2219,6 +2219,21 @@ through the same issue-and-register owner. `--founder-home` refuses
 person or membership supplies team authority, and no key is copied into a
 standing home.
 
+The founding binds that admin team to its messaging service from the same
+founder home: `aweb id team register --team admin:<domain> --service BASE
+--founder-home HOME` and `aweb id team set-server --team admin --namespace
+<domain> --url BASE --founder-home HOME`. They use the same retained-key
+authority as the invite, the founding's pinned registry allowed by the
+namespace's `_awid` record, and the registry must pin that key before
+anything is signed. The registration and the server record are then the
+ones the standing home's key would sign, and set-server's readback reads the
+team with that key. Beside `--identity-home` or an ambient standing home,
+`--founder-home` is usage.
+
+A self-held person's live roster read of a recipient, such as a mail to an
+alias of a private team, is signed through the person's session, as their
+other member reads are (`RegistryClient.ResolveTeamMemberWithSigner`).
+
 `aweb team join --human ID --human-domain D [--json]` reads the invitation
 from stdin, one line of at most 4096 bytes. It acts only for a person at a
 terminal, checked before stdin is read. An invitation for another person is
