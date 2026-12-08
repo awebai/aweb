@@ -2573,7 +2573,8 @@ class Journey:
             raise Unexpected(str(refused)) from refused
 
     def person_files(self, name: str, home: str) -> list[str]:
-        """Every file under the person's HOME, by path: what a refused admission must leave unchanged."""
+        """Every file under the person's HOME with its size, modification and change times (the person image has
+        no sha256sum): what a refused admission must leave unchanged, teams.yaml and the record included."""
         listed = self.call(
             name,
             [
@@ -2586,7 +2587,7 @@ class Journey:
                 "-type",
                 "f",
                 "-printf",
-                "%P\\n",
+                "%P %s %T@ %C@\\n",
             ],
         )
         if listed.returncode:
