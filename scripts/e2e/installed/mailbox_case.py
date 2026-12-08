@@ -600,7 +600,7 @@ class Case:
     ) -> list[dict]:
         """The verifier's mails to ADDRESS in Mailpit, newest first, each with its code's sha256 and fingerprint.
         The mail-store reads are kept only as their sha256 and length: a code is never written anywhere."""
-        api = self.services["mail"]["api"]
+        api = self.services["mail"]
         left = (
             (lambda: None)
             if deadline is None
@@ -608,7 +608,7 @@ class Case:
         )
         listing = self.probe(
             f"{name}-list",
-            ["get", f"{api}/api/v1/messages"],
+            ["get", api["messages"]],
             binary=True,
             timeout=left(),
         )
@@ -616,7 +616,7 @@ class Case:
         for message in mails_to(listing["body"], address):
             read = self.probe(
                 f"{name}-read",
-                ["get", f"{api}/api/v1/message/{message['ID']}"],
+                ["get", api["message"].replace("{message_id}", message["ID"])],
                 binary=True,
                 timeout=left(),
             )

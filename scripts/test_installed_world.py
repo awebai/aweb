@@ -661,9 +661,14 @@ class MailboxServices(unittest.TestCase):
             "mail": f"mail.{self.D}",
         }
         self.assertEqual(self.state["services"]["hosts"], hosts)
+        mail = self.state["services"]["mail"]
         self.assertEqual(
-            self.state["services"]["mail"]["api"], f"http://mail.{self.D}:8025"
+            {name: mail[name] for name in world.MAILPIT_API},
+            world.mailpit_api(self.D),
         )
+        for name in world.MAILPIT_API:
+            self.assertTrue(mail[name].startswith(f"http://mail.{self.D}:8025/"))
+        self.assertNotIn("{domain}", "".join(mail[name] for name in world.MAILPIT_API))
         self.assertEqual(self.state["services"]["mail"]["smtp"], f"mail.{self.D}:1025")
         caddyfile = (self.work / "world/front/Caddyfile").read_text()
         self.assertIn(f"https://holder.{self.D} {{", caddyfile)
@@ -692,9 +697,8 @@ class MailboxServices(unittest.TestCase):
 
     def test_mailpit_must_answer_before_the_world_is_ready(self):
         probes = [c for c in self.docker.calls if "ready-probe" in " ".join(c)]
-        self.assertTrue(
-            any(f"http://mail.{self.D}:8025/api/v1/info" in c for c in probes)
-        )
+        ready = world.mailpit_api(self.D)["ready"]
+        self.assertTrue(any(ready in c for c in probes))
 
     def test_the_services_need_a_served_namespace_other_than_awebai_org(self):
         for domain in ("awebai.org", "other.test"):

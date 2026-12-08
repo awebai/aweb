@@ -60,6 +60,21 @@ MAILPIT_IMAGE = (
     "docker.io/axllent/mailpit"
     "@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68"
 )
+# Mailpit's HTTP API on the world's run-local mail origin: the operations the journeys use, "message" keeping its
+# {message_id}. Each is written whole, origin and route, because check-private-boundary.py recognises these as the
+# fixture's Mailpit only on this origin.
+MAILPIT_API = {
+    "ready": "http://mail.{domain}:8025/api/v1/info",
+    "messages": "http://mail.{domain}:8025/api/v1/messages",
+    "message": "http://mail.{domain}:8025/api/v1/message/{message_id}",
+}
+
+
+def mailpit_api(domain: str) -> dict[str, str]:
+    """The world's Mailpit operations for the services' DOMAIN."""
+    return {name: url.replace("{domain}", domain) for name, url in MAILPIT_API.items()}
+
+
 SERVICE_ROUTES = {"holder": "holder:8081", "verifier": "verifier:8090"}
 
 
@@ -508,7 +523,7 @@ def claim(
             "mail": {
                 "image": MAILPIT_IMAGE,
                 "smtp": f"{hosts['mail']}:1025",
-                "api": f"http://{hosts['mail']}:8025",
+                **mailpit_api(services),
             },
         }
         if services
@@ -629,9 +644,7 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
         )
     wait_ready(work, state, run, clock, state["origin"] + "/health")
     if state["services"]:
-        wait_ready(
-            work, state, run, clock, state["services"]["mail"]["api"] + "/api/v1/info"
-        )
+        wait_ready(work, state, run, clock, state["services"]["mail"]["ready"])
     if state["server"]:
         wait_ready(work, state, run, clock, state["server"]["origin"] + "/live")
         state["server"]["live"] = "200"

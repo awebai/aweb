@@ -8,12 +8,16 @@ copied below), never the journey's output.
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import types
 import unittest
 from pathlib import Path
 
 import mailbox_case as m
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import installed_world as world  # noqa: E402
 
 KV = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
 PERSON = "did:aw:7Hx2kQe9Lm3PzR"
@@ -313,9 +317,14 @@ class MailRead(unittest.TestCase):
             {"image": "awid@sha256:" + "a" * 64},
             "p",
         )
-        case.services = {"mail": {"api": f"http://mail.{m.D}:8025"}}
+        case.services = {"mail": world.mailpit_api(m.D)}
         found = case.mail("bob-mail", "bob@bob-mail.test")
         self.assertEqual(found, [{"id": "7", "code": code, "fingerprint": FP}])
+        api = world.mailpit_api(m.D)
+        self.assertEqual(
+            [argv[-1] for _, argv, _ in calls],
+            [api["messages"], api["message"].replace("{message_id}", "7")],
+        )
         self.assertTrue(all(binary for _, _, binary in calls))
         for path in directory.iterdir():
             self.assertNotIn(code, path.read_text(encoding="utf-8"), path.name)
@@ -360,7 +369,7 @@ class OperatorRole(unittest.TestCase):
             0,
         )
         case.services = {
-            "mail": {"api": f"http://mail.{m.D}:8025"},
+            "mail": world.mailpit_api(m.D),
             "hosts": {"mail": f"mail.{m.D}"},
         }
         return case, calls
