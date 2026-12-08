@@ -1090,6 +1090,12 @@ and approving an act are separate, optional operations, as defined in the
 
 ### Human issuance and pending registration
 
+For an organisation that trusts verified control of the intended email address, Alice authorises issuance once, when creating the invitation. Her own authority to issue under the selected domain must be established then and still be valid when the issuer signs. The invitation fixes the recipient, issuer, domain, human kind and applicable verification policy. It conveys no team membership.
+
+Bob verifies the exact invited address through an email verifier the issuer trusts and proves possession of his selected key. The issuer must join the authenticated email evidence and Bob’s signed request to the same invitation, domain, identity and subject key before signing. Bob’s client registers using Bob’s key. Show success only for the registered identity. Mail delivery, an email typed into a command, a forwarded link, a login from another account, or a signature from an unrelated key cannot complete this path. Email verification vouches for mailbox control; it adds no independent human-presence evidence.
+
+There is no second approval by Alice on the verified-email path. Keep the independent fingerprint comparison where issuer policy requires it, and for the existing manual invitation whose recipient field is only a note. Policy is chosen by the issuer and bound to the invitation; the recipient cannot weaken it. An unavailable verifier leaves the request pending or refused with an actionable result. Reuse the original on retry and preserve existing expiry, conflicting-key and replay protections. Issuer signing custody and Bob’s private-key custody remain distinct. The customer's authorised signer signs for a customer domain even when aweb hosts the infrastructure.
+
 For human ID issuance, fix its intended recipient, domain, parent and kind
 privately at issue, separately from team membership; after the child key exists
 the authorised issuer signs the exact certificate. No portable signed
@@ -1102,9 +1108,7 @@ recipient. Token possession alone may complete ordinary membership, but leaves
 id_registration=pending and emits NO parent signature or registration request.
 Do not switch recipient/parent or mint a new key on retry. Record the invitation's
 mode privately at issue: `host_managed` or `self_custodial`. An acceptor cannot
-switch modes. A self-custodial human parent receives the pending request defined
-below; its aw presents it for the inviting human's explicit approval. Nothing
-is signed until that approval. Immediate init/spawn signs directly.
+switch modes. A manual self-custodial invitation uses the independent fingerprint comparison below. For own-domain issuance the issuer may instead authorise verified-email completion when the invitation is created, subject to the rules below. Immediate init/spawn signs directly.
 The namespace root may use that same CSR exchange to admit its first human:
 the parent is `{kind:namespace,id:<exact domain>}`, and the root controller
 holds the fixed self-custodial invitation in its existing local invitation
@@ -1414,7 +1418,7 @@ registered identity is revoked separately if appropriate. In the operation
 vectors, `request_state` names the retained original request record, not the
 refused competing submission.
 
-Human issue requires explicit approval for EACH exact request, independent of
+For the manual independent-comparison path, human issue requires explicit approval for EACH exact request, independent of
 whether key custody prompts. Only the inviting human's selected human signer
 can approve, or the namespace controller's human operator for the root-issued
 first-human CSR above. Both obey the same tty, exact one-shot, out-of-band
@@ -1436,7 +1440,7 @@ prove that the approver used the independent channel. Approval is the inviter's
 attestation that this exact key belongs to that intended person; a name, token
 or displayed fingerprint alone is insufficient.
 
-Only an affirmative interactive confirmation approves the exact request.
+On this manual path, only an affirmative interactive confirmation approves the exact request.
 No, blank/default No or cancellation refuses `human_approval_required`, with
 no signature or registration request; the original request stays pending and
 the invitation remains live. A declined confirmation is not proof of a
@@ -1452,9 +1456,13 @@ Agent issue/re-sign needs the ordinary exact invitation or recorded issuance
 and child proof, with no new human login or fingerprint ceremony. Re-sign may
 be automated on explicit receive/approve contact; 'on next contact' means this
 exchange, not every ordinary authenticated request. Immediately before signing,
-after the last wait, recheck request/record binding, unconsumed approval for a
-new human, invitation validity, R1–R3, current issuer key and issuance
-provenance. Obtain current parent chain/status evidence outside the local
+after the last wait, recheck request/record binding; for a new human, either
+the unconsumed manual approval or, under the invitation's verified-email
+policy, its bound mailbox-verification statement (from the verifier and key
+the issuer still pins for the invitation, for this exact request, and within
+its window); invitation validity, the inviter's current issuance authority,
+R1–R3, current issuer key and issuance provenance. Both paths take the same
+final authority checks. Obtain current parent chain/status evidence outside the local
 record locks and check its freshness once when obtained. A revoked/replaced
 parent or missing current evidence refuses as in §3; no network occurs under
 local record locks.

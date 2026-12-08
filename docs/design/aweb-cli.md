@@ -1749,6 +1749,31 @@ the ID statement through the same v2 signer.
     AWID answers a byte-identical retry of the registration with its original
     digest and registration time (`id-certificates.md`:541).
 
+### Customer flows for the next person
+
+#### Admit Bob to a team
+
+Alice names Bob and one team. She must have admission authority for that team. Bob accepts using the ID and key he controls. The team issues a membership certificate for that ID. Bob keeps the same ID, issuer and parent when he joins teams in other organisations. Membership is established by a current certificate for the named team. There is no organisation-wide admission row. Additional teams, administration, addresses and resource permissions do not follow from this operation.
+
+If Bob has no ID, he can obtain one first and return to the same invitation. Hosted sign-in issues an aweb.ai ID. An own-domain issuer can supply an ID independently. An existing compatible ID must be reusable without replacing it or silently issuing another. Keep the states “invited,” “identity registered” and “team membership active” distinguishable.
+
+#### Issue Bob an Acme ID
+
+For an organisation that trusts verified control of the intended email address, Alice authorises issuance once, when creating the invitation. Her own authority to issue under the selected domain must be established then and still be valid when the issuer signs. The invitation fixes the recipient, issuer, domain, human kind and applicable verification policy. It conveys no team membership.
+
+Bob verifies the exact invited address through an email verifier the issuer trusts and proves possession of his selected key. The issuer must join the authenticated email evidence and Bob’s signed request to the same invitation, domain, identity and subject key before signing. Bob’s client registers using Bob’s key. Show success only for the registered identity. Mail delivery, an email typed into a command, a forwarded link, a login from another account, or a signature from an unrelated key cannot complete this path. Email verification vouches for mailbox control; it adds no independent human-presence evidence.
+
+There is no second approval by Alice on the verified-email path. Keep the independent fingerprint comparison where issuer policy requires it, and for the existing manual invitation whose recipient field is only a note. Policy is chosen by the issuer and bound to the invitation; the recipient cannot weaken it. An unavailable verifier leaves the request pending or refused with an actionable result. Reuse the original on retry and preserve existing expiry, conflicting-key and replay protections. Issuer signing custody and Bob’s private-key custody remain distinct. The customer's authorised signer signs for a customer domain even when aweb hosts the infrastructure.
+
+#### The three settings
+
+- Hosted child acme.aweb.ai. Bob can use his current ID or obtain an aweb.ai ID through hosted sign-in, then accept the team invitation. The hosted child creates no separate acme.aweb.ai human ID in this journey.
+- Customer domain acme.com on hosted infrastructure. Bob may join a team with his current ID. If Alice wants an acme.com ID issued, use Acme’s trusted verification policy and signer. Issuance alone leaves Bob with zero new memberships.
+- Customer domain acme.com on its own servers. The same choices use Acme’s selected verifier, signer and registry. The own-domain issuance path must work without a hosted aweb account. If a relay or delivery channel is separate, its delivery receipt grants no authority.
+
+Customer examples for the new person-facing CLI: Alice uses `aw team invite bob@example.com --team design:acme.com` for team admission or `aw id invite bob@example.com --domain acme.com` for issuance. Bob uses `aw team join` or `aw id enroll` respectively, supplying the corresponding private invitation as prompted. On the verified-email issuance path Bob completes mailbox verification and key binding in that flow. Only the independent-comparison path asks Alice to approve the exact request. Use design:acme.aweb.ai for the hosted child. These examples are design interfaces; released workspace/agent invitations keep their existing meaning.
+
+
 ### 3.2 Fixed-subject agent invitation transport (.11.6)
 
 The intended eligible agent is fixed before an invitation token is published.
