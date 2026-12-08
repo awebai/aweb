@@ -588,3 +588,25 @@ and fetch both platform manifests, configs and layers by digest. Record that
 anonymous-read result alongside the source and digest receipt before declaring
 the server image publicly pullable. Authenticated publication success alone does
 not complete this acceptance step.
+
+### Export a server image for a disposable journey
+
+Gate operators can export a journey input through the candidate gate's owned
+builder without running a candidate stage or publishing a release. Use reviewed
+tooling and a separate clean checkout of the exact product source:
+
+```sh
+bash /path/to/reviewed-tooling/scripts/candidate-docker-gate.sh \
+  --export-server-image /absolute/fresh/evidence/output \
+  --source-root /path/to/product-checkout --source-sha <full-sha> \
+  --source-tree <full-tree>
+```
+
+This calls that product checkout's `publish_release.build_oci_archive` for
+`server/Dockerfile`, then its local `inspect-staged` OCI graph check. It retains
+`server.oci.tar`, both platform identities, revision/version, archive hash/size,
+builder ownership and cleanup evidence. The ordinary candidate builder limits
+and cleanup apply. No candidate stage is recorded or reused in the ledger.
+This export supplies journey input; it does not qualify native server runtime,
+release publication, a journey, or an ordinary full candidate. The separate
+`test-server-image-build` target retains its skopeo/native-runtime qualification.

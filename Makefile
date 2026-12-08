@@ -693,6 +693,7 @@ test-candidate-ledger:
 	bash scripts/candidate-docker-gate.sh --check-disk
 	$(MAKE) test-naapp-e2e
 	python3 scripts/test_candidate_make_environment.py
+	python3 scripts/test_candidate_server_image.py
 	python3 scripts/test_candidate_gate_ledger.py
 
 # The one aw the unit suites use. Workers take it by path and never build.

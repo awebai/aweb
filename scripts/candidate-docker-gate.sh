@@ -2,9 +2,28 @@
 # Complete local Docker gate for one exact OSS candidate commit.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-SOURCE_SHA="${CANDIDATE_SOURCE_SHA:-$(git -C "$ROOT" rev-parse HEAD)}"
+TOOLS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+ROOT="$TOOLS_ROOT"
 refuse() { printf 'candidate gate refused: %s\n' "$*" >&2; exit 2; }
+server_image_out=""
+if [[ "${1:-}" == --export-server-image ]]; then
+  [[ "$#" == 8 && "$3" == --source-root && "$5" == --source-sha && "$7" == --source-tree ]] \
+    || refuse 'export requires OUT --source-root REPO --source-sha SHA --source-tree TREE'
+  [[ "$2" == /* && ! -e "$2" && ! -L "$2" && -d "$(dirname "$2")" ]] \
+    || refuse 'export OUT must be a fresh absolute path with an existing parent'
+  server_image_out="$2"
+  ROOT="$(cd "$4" && pwd -P)" || refuse 'export source root is unreadable'
+  SOURCE_SHA="$6"
+  expected_tree="$8"
+  [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$expected_tree" =~ ^[0-9a-f]{40}$ ]] \
+    || refuse 'export source coordinates must be full lowercase object IDs'
+  python3 "$TOOLS_ROOT/scripts/candidate_server_image.py" --check-source-only \
+    --repo "$ROOT" --sha "$SOURCE_SHA" --tree "$expected_tree" \
+    || refuse 'export source could not be verified'
+  shift 8
+else
+  SOURCE_SHA="${CANDIDATE_SOURCE_SHA:-$(git -C "$ROOT" rev-parse HEAD)}"
+fi
 
 # Probe the backing host filesystem without pulling an image or starting a
 # container. Desktop's Linux DockerRootDir lives inside its sparse disk image.
@@ -78,6 +97,7 @@ if [[ "${1:-}" == --wait-for-disk && "$#" == 1 ]]; then
   wait_for_disk
   exit 0
 fi
+if [[ -z "$server_image_out" ]]; then
 # Library builds from the candidate checkout, with its awid and naapp-lib.
 [[ -z "${LIBRARY_E2E_LIBRARY_CONTEXT:-}" ]] \
   || refuse "LIBRARY_E2E_LIBRARY_CONTEXT is not an input: Library builds from the candidate checkout"
@@ -95,10 +115,12 @@ canonical_git_input() {
   printf '%s\n' "$canonical"
 }
 LIBRARY_E2E_BLUEPRINT_SRC="$(canonical_git_input blueprints "$LIBRARY_E2E_BLUEPRINT_SRC")"
+fi
 run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 log_root="${AWEB_GATE_RUN_LOG_ROOT:-/tmp}"
 [[ "$log_root" == /* && -d "$log_root" ]] || refuse "AWEB_GATE_RUN_LOG_ROOT must be an existing absolute directory"
 LOG_DIR="${log_root%/}/aweb-candidate-gate-$SOURCE_SHA-$run_id"
+[[ -z "$server_image_out" ]] || LOG_DIR="$server_image_out"
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || refuse "CANDIDATE_SOURCE_SHA must be a full lowercase SHA"
 [[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=all)" ]] \
   || refuse "source checkout is dirty or has untracked files"
@@ -108,6 +130,7 @@ LOG_DIR="${log_root%/}/aweb-candidate-gate-$SOURCE_SHA-$run_id"
 # always request the complete list and retain the origin/main requirement.
 CANDIDATE_STAGES="static checks user-paths unit artifacts integration"
 STAGES="${AWEB_CANDIDATE_STAGES:-}"
+[[ -z "$server_image_out" ]] || STAGES=artifacts
 REQUESTED="${STAGES:-$CANDIDATE_STAGES}"
 if [[ -z "$STAGES" ]]; then
   git -C "$ROOT" fetch --quiet origin main
@@ -118,6 +141,13 @@ fi
 # supply this ref during preparation.
 SYNCHRONIZED_MAIN_SHA="$(git -C "$ROOT" rev-parse --verify 'refs/remotes/origin/main^{commit}')" \
   || refuse "synchronized origin/main is missing. Synchronize main and start a new gate invocation."
+if [[ -n "$server_image_out" ]]; then
+  TREE="$expected_tree"
+  LEDGER="${AWEB_GATE_LEDGER:-$HOME/.cache/aweb-oss/candidate-gate-ledger.tsv}"
+  external_inputs=""
+  RELEASE_FILES=""
+  release_listing=""
+else
 [[ -d "$LIBRARY_E2E_BLUEPRINT_SRC" ]] || refuse "blueprint input is missing"
 CLI_VERSION="${CLI_VERSION:-$(python3 "$ROOT/scripts/next_tag_version.py" aw-v)}"
 A2A_GATEWAY_VERSION="${A2A_GATEWAY_VERSION:-$(python3 "$ROOT/scripts/next_tag_version.py" a2a-gw-v)}"
@@ -170,6 +200,7 @@ input_identity() {
   fi
 }
 input_identity blueprints "$LIBRARY_E2E_BLUEPRINT_SRC" naapp/library/test-vectors/blueprints/team
+fi
 gate_setting() {
   local name="$1" default="$2" value
   value="${!name:-$default}"
@@ -214,6 +245,11 @@ if [[ -z "$OWNER" ]]; then
   # attempt separately so that failed stdout cannot enter the ledger field.
   OWNER="$(id -un 2>/dev/null)" || OWNER="$(id -u)"
 fi
+if [[ -n "$server_image_out" ]]; then
+  # Export is an artifact diagnostic, never a reusable candidate-stage pass.
+  pending=artifacts
+  reused=""
+else
 mkdir -p "$(dirname "$LEDGER")/gate-locks" "$LEDGER_LOGS"
 touch "$LEDGER"
 # Hold through cleanup and recording, including concurrent direct/RC calls.
@@ -249,6 +285,8 @@ done
 if [[ -z "$pending" ]]; then
   printf 'gate: tree %s passed %s; no stages run\n' "$TREE" "$REQUESTED"
   exit 0
+fi
+
 fi
 
 run_candidate() {
@@ -368,8 +406,10 @@ record_input() {
     git -C "$repo" archive "$tree" | tar --ignore-zeros -xf - -C "$work/inputs/$name"
   )
 }
+if [[ -z "$server_image_out" ]]; then
 record_input blueprints "$LIBRARY_E2E_BLUEPRINT_SRC"
 LIBRARY_E2E_BLUEPRINT_SRC="$work/inputs/blueprints"
+fi
 printf '%s\n' "$SOURCE_SHA" > "$LOG_DIR/source-sha"
 printf 'NOT RELEVANT: OSS packages do not bundle Library; it is built only for its activation journey.\n' \
   > "$LOG_DIR/compatibility.txt"
@@ -393,6 +433,14 @@ builder_container="buildx_buildkit_${builder_name}0"
 docker update --memory "$builder_memory" --memory-swap "$builder_memory_swap" --pids-limit "$builder_pids" \
   "$builder_container" >/dev/null \
   || refuse "could not apply candidate builder resource limits"
+
+if [[ -n "$server_image_out" ]]; then
+  # Same candidate-owned worker and cleanup, exact product checkout, release recipe.
+  BUILDX_CONFIG="$buildx_config" BUILDX_BUILDER="$builder_name" \
+    python3 "$TOOLS_ROOT/scripts/candidate_server_image.py" \
+      --repo "$checkout" --sha "$SOURCE_SHA" --tree "$expected_tree" --out "$LOG_DIR"
+  return
+fi
 
 BUILDX_CONFIG="$buildx_config" docker buildx build --builder "$builder_name" --load --pull \
   --build-arg USER_PATHS_SOURCE_TREE="$TREE" \
@@ -702,6 +750,17 @@ printf 'candidate gate PASSED at %s; logs: %s\n' \
   "$SOURCE_SHA" "$LOG_DIR" | tee -a "$LOG_DIR/wrapper-verdict.log"
 
 }
+
+if [[ -n "$server_image_out" ]]; then
+  mkdir -- "$LOG_DIR" || refuse 'could not allocate export logs'
+  wait_for_disk check
+  set +e
+  ( run_candidate ) > "$LOG_DIR/export.log" 2>&1
+  status=$?
+  printf '%s\n' "$status" > "$LOG_DIR/export.exit"
+  printf 'SERVER IMAGE EXPORT EXIT %s; evidence: %s\n' "$status" "$LOG_DIR"
+  exit "$status"
+fi
 
 # The child owns Docker cleanup. Its output reader survives group signals and
 # records each stage as it passes; the lock holder waits for cleanup before
