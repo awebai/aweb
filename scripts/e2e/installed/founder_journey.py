@@ -260,9 +260,14 @@ def check_roster(
         )
 
 
+# The repository the release pair's build stamps as commit_repo (scripts/build-aweb-dev-pair.sh), which the install
+# guide's version check requires (docs/native-aweb-install.md).
+COMMIT_REPO = "github.com/awebai/aweb"
+
+
 def check_version(stdout: str, exit_code: int, version: str, revision: str) -> None:
     """The installed aweb's `version --json`: exactly its four fields (cmd/aweb versionAnswer), naming the
-    receipt's version and source revision, which the pair's build stamps."""
+    receipt's version and source revision and the stamped repository; `built` is kept as metadata, not judged."""
     lines = stdout.splitlines()
     try:
         answer = json.loads(lines[0]) if len(lines) == 1 else None
@@ -274,6 +279,7 @@ def check_version(stdout: str, exit_code: int, version: str, revision: str) -> N
         or set(answer) != {"version", "commit", "commit_repo", "built"}
         or answer["version"] != version
         or answer["commit"] != revision
+        or answer["commit_repo"] != COMMIT_REPO
     ):
         raise Unexpected(
             f"the installed aweb's version --json exited {exit_code} with {stdout!r}; expected {version} at "

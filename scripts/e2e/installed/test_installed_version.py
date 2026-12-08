@@ -23,6 +23,7 @@ class Version(unittest.TestCase):
         for answer, code in (
             ({**ANSWER, "version": "0.0.0-dev.21c5c074"}, 0),
             ({**ANSWER, "commit": "f" * 40}, 0),
+            ({**ANSWER, "commit_repo": "github.com/someone/fork"}, 0),
             ({k: v for k, v in ANSWER.items() if k != "built"}, 0),
             ({**ANSWER, "extra": 1}, 0),
             (ANSWER, 1),
