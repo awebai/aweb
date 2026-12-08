@@ -59,9 +59,16 @@ async def operate(args, parser):
         if configured
         else None
     )
+    verifiers = {}
+    for pin in args.mailbox_verifier:
+        verifier, separator, key = pin.partition("=")
+        if not separator or verifier in verifiers:
+            raise Refused("mailbox_verifier_invalid")
+        verifiers[verifier] = key
     holder = Holder(
         store,
         registry=registry,
+        mailbox_verifiers=verifiers,
         origin=args.origin,
         approval_origin=args.approval_origin,
         rp_id=args.rp_id,
@@ -123,6 +130,13 @@ def main():
     parser.add_argument("--grading", choices=("passkey_only", "hardware"))
     parser.add_argument("--mds-cache", type=Path)
     parser.add_argument("--mds-manifest", type=Path)
+    parser.add_argument(
+        "--mailbox-verifier",
+        action="append",
+        default=[],
+        metavar="ORIGIN=DID_KEY",
+        help="An email verifier this issuer trusts for verified-email invitations, and its statement key; repeatable",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     initialize = commands.add_parser("init")
     initialize.add_argument("--organisation", required=True)
