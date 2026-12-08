@@ -13,6 +13,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 )
 
 // foundedWorld is a real stack with an own-domain organisation founded on it
@@ -176,5 +177,80 @@ func TestFounderHomeInviteIsRefusedAfterTheAdminKeyRotates(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "register certificate") || !strings.Contains(err.Error(), "403") ||
 		invited.Invitation != "" || invited.CertificateID != "" {
 		t.Fatalf("invite with the rotated-out admin key: %+v, %v; want the registry's refusal of the registration and no invitation", invited, err)
+	}
+}
+
+// selectedFounder is the founded world's founder as the retained selection
+// names them, with the invitation that names their installed admin
+// membership.
+func selectedFounder(t *testing.T, w foundedWorld) (personlocal.Selection, string) {
+	t.Helper()
+	selection, err := personlocal.Selected()
+	if err != nil || selection.Kind != "founder" || selection.Domain != w.domain {
+		t.Fatalf("the founding's selection: %+v, %v", selection, err)
+	}
+	dir, err := awconfig.HumanRecordDir(selection.Domain, selection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamID := awid.BuildTeamID(w.domain, "admin")
+	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(dir, teamID)
+	if err != nil {
+		t.Fatalf("the founder's installed admin certificate: %v", err)
+	}
+	invitation, err := encodeTeamInvitation(teamInvitation{V: 1, TeamID: teamID, RegistryURL: w.pin, CertificateID: cert.CertificateID, MemberDIDAW: selection.ID, MemberDomain: selection.Domain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return selection, invitation
+}
+
+// noKeychain is the person as --human selects them, with no terminal and a
+// keychain prompt the test fails if it is ever asked.
+func noKeychain(t *testing.T, id, domain string, show *bytes.Buffer) *personSelection {
+	return &personSelection{
+		ID: id, Domain: domain, Show: show,
+		Terminal: func() error { return errors.New("no terminal here") },
+		Prompt: func(string) ([]byte, error) {
+			t.Error("the keychain was asked for a passphrase")
+			return nil, errors.New("no keychain")
+		},
+	}
+}
+
+// A person the retained selection names exactly signs through that
+// custody, the founder's protected original here, with no terminal and no
+// keychain: the founder reads their installed admin membership through join,
+// already joined and active, and every signature is described to them.
+func TestSelectedFounderJoinsThroughTheirRetainedCustody(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	selection, invitation := selectedFounder(t, w)
+	show := &bytes.Buffer{}
+
+	out, err := executeTeamJoin(ctx, noKeychain(t, selection.ID, selection.Domain, show), invitation, w.stack.TXTResolver())
+	if err != nil || out.Status != "already_joined" || out.Membership != "active" || out.MemberDIDAW != selection.ID {
+		t.Fatalf("the selected founder's join: %+v, %v", out, err)
+	}
+	if !strings.Contains(show.String(), "Sign as "+selection.ID+" to signature 1: ") {
+		t.Fatalf("the founder was not told what they sign: %q", show.String())
+	}
+}
+
+// Selected custody that cannot open refuses: the command never falls back to
+// the keychain for the person the selection names.
+func TestSelectedCustodyRefusesWithoutTheKeychain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	selection, invitation := selectedFounder(t, w)
+	if err := os.Chmod(w.home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(w.home, 0o700) })
+
+	if _, err := executeTeamJoin(ctx, noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{}), invitation, w.stack.TXTResolver()); err == nil || strings.Contains(err.Error(), "no terminal here") {
+		t.Fatalf("an unopenable selected custody: %v; want its refusal, not a keychain attempt", err)
 	}
 }

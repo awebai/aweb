@@ -180,9 +180,10 @@ func newTeamJoinCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Only a person at a terminal joins; nothing is read before that.
-			if err := person.Terminal(); err != nil {
-				return fmt.Errorf("--human signs as %s: %w", strings.TrimSpace(person.ID), err)
+			// A keychain person joins only at a terminal, checked before
+			// stdin is read; a selected custody needs none (personCustody).
+			if err := personAtTerminal(person); err != nil {
+				return err
 			}
 			invitation, err := readTeamInvitation(cmd.InOrStdin())
 			if err != nil {

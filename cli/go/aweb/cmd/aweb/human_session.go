@@ -21,6 +21,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 )
 
 // agentRuntimeMarkers are environment variables an agent runtime sets for
@@ -53,6 +54,9 @@ type humanSigningSession struct {
 	unlockErr   error
 	closed      bool
 	stopSignals func()
+	// release, when set, releases the selected custody the session signs
+	// through, on close.
+	release func()
 }
 
 func (h *humanSigningSession) close() {
@@ -64,6 +68,10 @@ func (h *humanSigningSession) close() {
 	h.closed = true
 	wipeBytes(h.unlockedKey)
 	h.unlockedKey = nil
+	if h.release != nil {
+		h.release()
+		h.release = nil
+	}
 	if h.stopSignals != nil {
 		h.stopSignals()
 		h.stopSignals = nil
@@ -162,6 +170,32 @@ func newHumanSigningSession(rec *awconfig.HumanRecord, store awid.HumanKeyStore,
 			return "", nil, fmt.Errorf("human command has ended")
 		}
 		return awid.KeySigner(h.unlockedKey)(payload)
+	}
+	return h
+}
+
+// newSelectedSigningSession is the session of a person whose selected
+// custody signs for them (personCustody): each signature is described as the
+// keychain session describes it, then signed by the custody's callback, which
+// rechecks the current original before signing and never yields the key.
+func newSelectedSigningSession(rec *awconfig.HumanRecord, signer founderauth.PersonSigner, output io.Writer) *humanSigningSession {
+	id := rec.StableID
+	n := 0
+	h := &humanSigningSession{record: rec, output: output, release: signer.Close}
+	h.sign = func(payload []byte, description string) (string, []byte, error) {
+		h.signMu.Lock()
+		defer h.signMu.Unlock()
+		h.keyMu.Lock()
+		closed := h.closed
+		h.keyMu.Unlock()
+		if closed {
+			return "", nil, fmt.Errorf("human command has ended")
+		}
+		n++
+		if _, err := fmt.Fprintf(h.output, "Sign as %s to signature %d: %s; %s.\n", id, n, h.operation, description); err != nil {
+			return "", nil, err
+		}
+		return signer.Sign(payload, description)
 	}
 	return h
 }

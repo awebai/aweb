@@ -111,9 +111,18 @@ func newPersonMessaging(ctx context.Context, cmd *cobra.Command, use keyUse) (me
 func personMessaging(ctx context.Context, p *personSelection, team, operation string) (messaging, error) {
 	id := strings.TrimSpace(p.ID)
 	personDomain := awconfig.NormalizeDomain(p.Domain)
-	if err := p.Terminal(); err != nil {
-		return messaging{}, fmt.Errorf("--human signs as %s: %w", id, err)
+	custody, err := openPersonCustody(ctx, p, teamServiceResolver)
+	if err != nil {
+		return messaging{}, err
 	}
+	// The session owns the custody once it exists; until then a failure
+	// releases it here.
+	owned := false
+	defer func() {
+		if !owned {
+			custody.close()
+		}
+	}()
 	selected, err := loadHumanParent(personDomain, id)
 	if err != nil {
 		return messaging{}, err
@@ -130,7 +139,11 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 	if err != nil {
 		return messaging{}, err
 	}
-	session := newHumanSigningSession(record, p.Keychain, p.Prompt, personOutput(p))
+	session, err := custody.session(p, selected)
+	if err != nil {
+		return messaging{}, err
+	}
+	owned = true
 	session.operation = operation
 	session.watchSignals()
 	sign := personSigner(session, personDomain, selected)
@@ -320,9 +333,11 @@ func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, t
 	if id == "" || personDomain == "" {
 		return connectOutput{}, usage(personSelectorsRequired)
 	}
-	if err := p.Terminal(); err != nil {
-		return connectOutput{}, fmt.Errorf("--human signs as %s: %w", id, err)
+	custody, err := openPersonCustody(ctx, p, resolver)
+	if err != nil {
+		return connectOutput{}, err
 	}
+	defer custody.close()
 	selected, err := loadHumanParent(personDomain, id)
 	if err != nil {
 		return connectOutput{}, err
@@ -341,7 +356,10 @@ func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, t
 	if err := checkPersonCurrent(ctx, resolver, personDomain, membership.identityRegistry, selected); err != nil {
 		return connectOutput{}, err
 	}
-	session := newHumanSigningSession(record, p.Keychain, p.Prompt, personOutput(p))
+	session, err := custody.session(p, selected)
+	if err != nil {
+		return connectOutput{}, err
+	}
 	session.operation = "connect to " + base + " as " + membership.cert.Alias + " of " + membership.teamID
 	session.watchSignals()
 	defer session.close()
