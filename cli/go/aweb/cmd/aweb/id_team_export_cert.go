@@ -141,9 +141,11 @@ type personCertificate struct {
 func fetchPersonCertificate(ctx context.Context, p *personSelection, request membershipRequest, operation string, resolver awid.TXTResolver) (*personCertificate, error) {
 	id := strings.TrimSpace(p.ID)
 	personDomain := awconfig.NormalizeDomain(p.Domain)
-	if err := p.Terminal(); err != nil {
-		return nil, fmt.Errorf("--human signs as %s: %w", id, err)
+	custody, err := openPersonCustody(ctx, p, resolver)
+	if err != nil {
+		return nil, err
 	}
+	defer custody.close()
 	selected, err := loadHumanParent(personDomain, id)
 	if err != nil {
 		return nil, err
@@ -175,7 +177,10 @@ func fetchPersonCertificate(ctx context.Context, p *personSelection, request mem
 		return nil, err
 	}
 
-	session := newHumanSigningSession(record, p.Keychain, p.Prompt, personOutput(p))
+	session, err := custody.session(p, selected)
+	if err != nil {
+		return nil, err
+	}
 	session.operation = operation
 	session.watchSignals()
 	defer session.close()

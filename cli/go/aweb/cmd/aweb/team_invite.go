@@ -23,11 +23,13 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -101,6 +103,7 @@ func newTeamCommand() *cobra.Command {
 
 func newTeamInviteCmd() *cobra.Command {
 	var request teamInviteRequest
+	var founderHome string
 	cmd := &cobra.Command{
 		Use:   "invite <did:aw | domain/name>",
 		Short: "Invite a person, by the ID they hold, into one team",
@@ -112,11 +115,25 @@ func newTeamInviteCmd() *cobra.Command {
 			"they accept it with `aweb team join`.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			request.Recipient = args[0]
+			// An email recipient is refused before any home is selected.
+			if err := checkInviteRecipient(request.Recipient); err != nil {
+				return err
+			}
+			if cmd.Flags().Changed("founder-home") {
+				if err := founderHomeSelection(cmd); err != nil {
+					return err
+				}
+				out, err := inviteToTeam(cmd.Context(), request, teamServiceResolver, founderTeamController(founderHome, teamServiceResolver))
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatTeamInvite)
+			}
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
 			}
-			request.Recipient = args[0]
 			out, err := executeTeamInvite(cmd.Context(), home, request, teamServiceResolver)
 			if err != nil {
 				return err
@@ -128,7 +145,27 @@ func newTeamInviteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.HumanDomain, "human-domain", "", "The domain that issued the person's did:aw")
 	cmd.Flags().StringVar(&request.Name, "name", "", "The person's name in the team (an address's name by default)")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
+	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Invite into an own-domain founding's admin team with the key its founder home retained")
 	return cmd
+}
+
+// founderHomeSelection refuses, as usage and before anything is read, a
+// --founder-home beside another source of the team's authority or registry:
+// an explicit or ambient standing home, or --registry, since the founding's
+// pinned registry is the team's.
+func founderHomeSelection(cmd *cobra.Command) error {
+	const conflict = "--founder-home is the team's authority and its registry; give no --identity-home, --registry or standing home beside it"
+	for _, flag := range []string{"identity-home", "registry"} {
+		if f := cmd.Flag(flag); f != nil && f.Changed {
+			return usage(conflict)
+		}
+	}
+	for _, name := range []string{standinghome.EnvVar, "AWEB_IDENTITY_HOME"} {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			return usage(conflict)
+		}
+	}
+	return nil
 }
 
 func newTeamJoinCmd() *cobra.Command {
@@ -146,9 +183,10 @@ func newTeamJoinCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Only a person at a terminal joins; nothing is read before that.
-			if err := person.Terminal(); err != nil {
-				return fmt.Errorf("--human signs as %s: %w", strings.TrimSpace(person.ID), err)
+			// A keychain person joins only at a terminal, checked before
+			// stdin is read; a selected custody needs none (personCustody).
+			if err := personAtTerminal(person); err != nil {
+				return err
 			}
 			invitation, err := readTeamInvitation(cmd.InOrStdin())
 			if err != nil {
@@ -185,12 +223,37 @@ func formatTeamJoin(v any) string {
 		verb, out.TeamID, out.Alias, out.MemberDIDAW, out.MemberDIDKey, out.MemberDomain, out.Membership)
 }
 
-// executeTeamInvite resolves the person the request names at their own
-// issuer, then signs and registers their certificate as add-member does.
+// executeTeamInvite is the invitation from the standing home that holds the
+// team key (homeTeamController).
 func executeTeamInvite(ctx context.Context, home standinghome.Home, request teamInviteRequest, resolver awid.TXTResolver) (teamInviteOutput, error) {
+	return inviteToTeam(ctx, request, resolver, homeTeamController(home, request.Registry, "team invite", resolver))
+}
+
+// founderTeamController is the invite's controller from an own-domain
+// founding's retained admin team key, for exactly that team
+// (founderTeamAuthority): the founding's pinned registry, allowed by the team
+// namespace's _awid record and pinning that key, checked before the member
+// certificate is issued.
+// It opens no standing home and no address-read key; close wipes the key and
+// releases the founder lock.
+func founderTeamController(home string, resolver awid.TXTResolver) teamControllerSource {
+	authority := founderTeamAuthority(home, resolver)
+	return func(ctx context.Context, domain, team string) (teamController, ed25519.PrivateKey, func(), error) {
+		opened, err := authority(ctx, domain, team)
+		if err != nil {
+			return teamController{}, nil, nil, err
+		}
+		return teamController{key: opened.key, pin: opened.team.pin, registry: opened.team.registry}, nil, opened.close, nil
+	}
+}
+
+// inviteToTeam resolves the person the request names at their own issuer,
+// then signs and registers their certificate as add-member does, with the
+// controller source selects for the team.
+func inviteToTeam(ctx context.Context, request teamInviteRequest, resolver awid.TXTResolver, source teamControllerSource) (teamInviteOutput, error) {
 	recipient := strings.TrimSpace(request.Recipient)
-	if strings.Contains(recipient, "@") && !strings.HasPrefix(recipient, "did:") {
-		return teamInviteOutput{}, refuse("email_invitation_unavailable", "inviting %s by email needs the verified-email binding that is not available yet (aweb-adyx.11.1.4); invite the person by their did:aw with --human-domain, or by their address", recipient)
+	if err := checkInviteRecipient(recipient); err != nil {
+		return teamInviteOutput{}, err
 	}
 	domain, team, err := awid.ParseTeamID(request.Team)
 	if err != nil {
@@ -199,10 +262,11 @@ func executeTeamInvite(ctx context.Context, home standinghome.Home, request team
 	teamID := awid.BuildTeamID(domain, team)
 	// The team key and the team's registry are checked first: a home that
 	// cannot sign reads nothing about the person.
-	controller, err := selectTeamController(ctx, home, domain, team, request.Registry, "team invite", resolver)
+	controller, lookupKey, closeController, err := source(ctx, domain, team)
 	if err != nil {
 		return teamInviteOutput{}, err
 	}
+	defer closeController()
 
 	var person invitedPerson
 	alias, address := strings.TrimSpace(request.Name), ""
@@ -233,9 +297,12 @@ func executeTeamInvite(ctx context.Context, home standinghome.Home, request team
 		return teamInviteOutput{}, err
 	}
 
-	added, err := executeTeamAddMember(ctx, home, teamAddMemberRequest{
-		Team: team, Namespace: domain, DID: person.didKey, DIDAW: person.id, Name: alias, Address: address, Global: true, Registry: request.Registry,
-	}, resolver)
+	selected := func(context.Context, string, string) (teamController, ed25519.PrivateKey, func(), error) {
+		return controller, lookupKey, func() {}, nil
+	}
+	added, err := addTeamMember(ctx, teamAddMemberRequest{
+		Team: team, Namespace: domain, DID: person.didKey, DIDAW: person.id, Name: alias, Address: address, Global: true,
+	}, resolver, selected)
 	if err != nil {
 		return teamInviteOutput{}, err
 	}
@@ -249,6 +316,17 @@ func executeTeamInvite(ctx context.Context, home standinghome.Home, request team
 		Status: "invited", TeamID: teamID, Alias: alias, MemberDIDAW: person.id, MemberDIDKey: person.didKey,
 		MemberDomain: person.domain, CertificateID: added.CertificateID, Invitation: invitation,
 	}, nil
+}
+
+// checkInviteRecipient refuses an email-addressed recipient: an
+// invitation a person without an ID returns to needs the verified-email
+// binding of aweb-adyx.11.1.4, so nothing is read or signed for it.
+func checkInviteRecipient(recipient string) error {
+	recipient = strings.TrimSpace(recipient)
+	if strings.Contains(recipient, "@") && !strings.HasPrefix(recipient, "did:") {
+		return refuse("email_invitation_unavailable", "inviting %s by email needs the verified-email binding that is not available yet (aweb-adyx.11.1.4); invite the person by their did:aw with --human-domain, or by their address", recipient)
+	}
+	return nil
 }
 
 // invitedPerson is a registered person as their own issuer's registry

@@ -50,6 +50,15 @@ from pathlib import Path
 # source and removing those the public server or awid implements. Re-derive with
 # --derive rather than editing by hand.
 HOSTED_ENDPOINT_BASELINE = {
+    # Approved founder email-code operator interface (aweb-adyx.11.1.3,
+    # d092ec9a/edbfac52; docs/design/aweb-cli.md, "Hosted sign-in inputs and custody").
+    # Bare-key v2 requests start/complete only a scoped key-bound account
+    # session. Public CSR/response and current-registry proofs stay separate;
+    # no private Cloud account/storage schema is imported by the client.
+    "/api/v1/cli/sign-in/start",
+    "/api/v1/cli/sign-in/complete",
+    "/api/v1/cli/sessions/{session_id}",
+    "/api/v1/cli/sessions/{session_id}/organizations",
     # aw org/team/id create for signed-in users (aweb-acke, Juan direct 2026-10-22)
     "/api/v1/cli/identities",
     "/api/v1/cli/organizations",

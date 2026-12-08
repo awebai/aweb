@@ -21,6 +21,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 )
 
 // agentRuntimeMarkers are environment variables an agent runtime sets for
@@ -53,20 +54,38 @@ type humanSigningSession struct {
 	unlockErr   error
 	closed      bool
 	stopSignals func()
+	// release, when set, releases the selected custody the session signs
+	// through, on close.
+	release func()
+	// inFlight is held for reading by each selected signature, from its
+	// check that the session is open until its callback returns; close
+	// takes it for writing before release, so the custody is never released
+	// or wiped under a signature, and an act already made is not undone.
+	inFlight sync.RWMutex
 }
 
 func (h *humanSigningSession) close() {
 	h.keyMu.Lock()
-	defer h.keyMu.Unlock()
 	if h.closed {
+		h.keyMu.Unlock()
 		return
 	}
 	h.closed = true
 	wipeBytes(h.unlockedKey)
 	h.unlockedKey = nil
+	release := h.release
+	h.release = nil
 	if h.stopSignals != nil {
 		h.stopSignals()
 		h.stopSignals = nil
+	}
+	h.keyMu.Unlock()
+	// A keychain session has no release and never waits here, so an
+	// interrupt during its passphrase prompt still closes it at once.
+	if release != nil {
+		h.inFlight.Lock()
+		release()
+		h.inFlight.Unlock()
 	}
 }
 
@@ -162,6 +181,36 @@ func newHumanSigningSession(rec *awconfig.HumanRecord, store awid.HumanKeyStore,
 			return "", nil, fmt.Errorf("human command has ended")
 		}
 		return awid.KeySigner(h.unlockedKey)(payload)
+	}
+	return h
+}
+
+// newSelectedSigningSession is the session of a person whose selected
+// custody signs for them (personCustody): each signature is described as the
+// keychain session describes it, then signed by the custody's callback, which
+// rechecks the current original before signing and never yields the key.
+func newSelectedSigningSession(rec *awconfig.HumanRecord, signer founderauth.PersonSigner, output io.Writer) *humanSigningSession {
+	id := rec.StableID
+	n := 0
+	h := &humanSigningSession{record: rec, output: output, release: signer.Close}
+	h.sign = func(payload []byte, description string) (string, []byte, error) {
+		h.signMu.Lock()
+		defer h.signMu.Unlock()
+		h.keyMu.Lock()
+		if h.closed {
+			h.keyMu.Unlock()
+			return "", nil, fmt.Errorf("human command has ended")
+		}
+		// Taken under keyMu while the session is open, so close, which marks
+		// it closed under keyMu, then waits for this signature before release.
+		h.inFlight.RLock()
+		h.keyMu.Unlock()
+		defer h.inFlight.RUnlock()
+		n++
+		if _, err := fmt.Fprintf(h.output, "Sign as %s to signature %d: %s; %s.\n", id, n, h.operation, description); err != nil {
+			return "", nil, err
+		}
+		return signer.Sign(payload, description)
 	}
 	return h
 }

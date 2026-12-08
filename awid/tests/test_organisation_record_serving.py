@@ -341,3 +341,93 @@ async def test_a_record_with_a_duplicate_member_name_is_refused(controller_app):
     )
     assert response.status_code == 422, response.text
     assert await _stored(env) == before
+
+
+@pytest.mark.asyncio
+async def test_founding_is_create_only_while_ordinary_apply_still_replaces(
+    controller_app,
+):
+    env = controller_app
+    first = await _signed(_record(env), by=env.controller)
+    claims = {"domain": DOMAIN, "operation": "update_namespace"}
+    body = {"organisation_record": first, "organisation_record_create_only": True}
+    created = await send(env, "PATCH", PATH, claims, body)
+    assert created.status_code == 200, created.text
+    assert (await _public(env))["organisation_record"] == first
+
+    # Even an identical first-write replay is refused by the atomic owner.
+    # The caller reconciles the original public record after a lost response.
+    replay = await _refused(env, body, status=409)
+    assert replay.json()["detail"]["code"] == "organisation_already_founded"
+    second = await _signed(_record(env, commit="d" * 40), by=env.controller)
+    conflict = await _refused(
+        env,
+        {"organisation_record": second, "organisation_record_create_only": True},
+        status=409,
+    )
+    assert conflict.json()["detail"]["code"] == "organisation_already_founded"
+    await _publish(env, organisation_record=second)
+    assert (await _public(env))["organisation_record"] == second
+
+
+@pytest.mark.asyncio
+async def test_the_create_only_flag_is_covered_and_needs_a_record(controller_app):
+    env = controller_app
+    signed = await _signed(_record(env), by=env.controller)
+    claims = {"domain": DOMAIN, "operation": "update_namespace"}
+    original = json.dumps(
+        {"organisation_record": signed}, separators=(",", ":")
+    ).encode()
+    import hashlib
+
+    await _refused(
+        env,
+        {"organisation_record": signed, "organisation_record_create_only": True},
+        status=401,
+        overrides={"body_sha256": hashlib.sha256(original).hexdigest()},
+    )
+    await _refused(env, {"organisation_record_create_only": True}, status=422)
+    await _refused(
+        env,
+        {"organisation_record_create_only": True, "default_delivery_origin": DELIVERY},
+        status=422,
+    )
+    response = await send(
+        env,
+        "PATCH",
+        PATH,
+        claims,
+        {"organisation_record": signed, "organisation_record_create_only": True},
+    )
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+async def test_concurrent_founders_cannot_replace_each_others_record(controller_app):
+    import asyncio
+
+    env = controller_app
+    candidates = [
+        await _signed(_record(env, commit=c * 40), by=env.controller)
+        for c in ("c", "d")
+    ]
+    answers = await asyncio.gather(
+        *[
+            send(
+                env,
+                "PATCH",
+                PATH,
+                {"domain": DOMAIN, "operation": "update_namespace"},
+                {
+                    "organisation_record": signed,
+                    "organisation_record_create_only": True,
+                },
+            )
+            for signed in candidates
+        ]
+    )
+    assert sorted(answer.status_code for answer in answers) == [200, 409], [
+        answer.text for answer in answers
+    ]
+    winner = next(i for i, answer in enumerate(answers) if answer.status_code == 200)
+    assert (await _public(env))["organisation_record"] == candidates[winner]

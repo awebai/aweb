@@ -186,6 +186,7 @@ class TagContractTest(unittest.TestCase):
             ("packages/channel", "3.4.5"),
             ("packages/pi-extension", "4.5.6"),
             ("packages/claude-skills", "5.6.7"),
+            ("packages/pi-standing", "6.7.8"),
         ):
             (root / directory).mkdir(parents=True)
             (root / directory / "package.json").write_text(
@@ -356,6 +357,100 @@ class TagContractTest(unittest.TestCase):
         PUBLISH.request_json = lambda _url: (404, {})
         with self.assertRaisesRegex(PUBLISH.PublishRefusal, "not public"):
             PUBLISH.require_pi_aw_floor(root, timeout_seconds=0)
+
+    def test_the_standing_pi_tag_is_its_own_lane(self):
+        tag = "pi-standing-v6.7.8"
+        self.assertEqual(VERSIONS.tag_parts(tag), ("pi-standing-v", "6.7.8"))
+        self.assertEqual(
+            VERSIONS.tag_parts("pi-v4.5.6"), ("pi-v", "4.5.6"), "pi-v stays @awebai/pi"
+        )
+        temporary, root = self.repository()
+        self.addCleanup(temporary.cleanup)
+        _source, versions = CANDIDATE.validate_tags(root, [tag])
+        self.assertEqual(versions["pi-standing-v"], "6.7.8")
+        command(root, "git", "tag", tag)
+        self.assertEqual(PUBLISH.tag_identity(root, tag)[1], "6.7.8")
+
+    def dry_publish(self, prefix, manifest):
+        """publish_npm with every external action recorded instead of run."""
+        temporary, root = self.repository()
+        self.addCleanup(temporary.cleanup)
+        directory = PUBLISH.NPM_LANES[prefix][0]
+        (root / directory / "package.json").write_text(
+            json.dumps(manifest) + "\n", encoding="utf-8"
+        )
+        actions = []
+        for name, record in (
+            (
+                "request_json",
+                lambda url: actions.append(("npm-read", url)) or (404, {}),
+            ),
+            (
+                "run",
+                lambda cwd, *argv, **_: (
+                    actions.append(("run", str(Path(cwd).relative_to(root)), *argv))
+                    or ""
+                ),
+            ),
+            (
+                "npm_publish_exact",
+                lambda _root, *target: actions.append(("publish", *target)),
+            ),
+        ):
+            self.addCleanup(setattr, PUBLISH, name, getattr(PUBLISH, name))
+            setattr(PUBLISH, name, record)
+        floor = PUBLISH.require_pi_aw_floor
+        self.addCleanup(setattr, PUBLISH, "require_pi_aw_floor", floor)
+        PUBLISH.require_pi_aw_floor = lambda root: floor(root, timeout_seconds=0)
+        try:
+            PUBLISH.publish_npm(root, prefix, manifest["version"])
+        except PUBLISH.PublishRefusal as refusal:
+            actions.append(("refused", str(refusal)))
+        return actions
+
+    def test_the_standing_pi_lane_builds_and_publishes_exactly_its_own_package(self):
+        actions = self.dry_publish(
+            "pi-standing-v", {"name": "@awebai/pi-standing", "version": "6.7.8"}
+        )
+        self.assertEqual(
+            actions,
+            [
+                (
+                    "run",
+                    "packages/channel-core",
+                    "npm",
+                    "ci",
+                    "--no-audit",
+                    "--no-fund",
+                ),
+                ("run", "packages/channel-core", "npm", "run", "build"),
+                ("run", "packages/pi-standing", "npm", "ci", "--no-audit", "--no-fund"),
+                ("run", "packages/pi-standing", "npm", "run", "build"),
+                (
+                    "publish",
+                    "packages/pi-standing",
+                    "@awebai/pi-standing",
+                    "pi-standing",
+                    "6.7.8",
+                ),
+            ],
+        )
+
+    def test_the_released_pi_lane_still_needs_its_aw_floor_public_before_build(self):
+        actions = self.dry_publish(
+            "pi-v",
+            {
+                "name": "@awebai/pi",
+                "version": "4.5.6",
+                "dependencies": {"@awebai/aw": "^1.22.1"},
+            },
+        )
+        self.assertEqual(
+            actions[0], ("npm-read", "https://registry.npmjs.org/%40awebai%2Faw/1.22.1")
+        )
+        self.assertEqual(actions[-1][0], "refused")
+        self.assertIn("not public", actions[-1][1])
+        self.assertFalse([action for action in actions if action[0] == "run"])
 
 
 def release_assets(directory: Path, normalized: str, version: str) -> dict[str, str]:

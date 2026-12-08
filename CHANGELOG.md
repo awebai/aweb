@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Native `aweb org prepare --root-domain DOMAIN` saves protected founder
+  custody offline and prints the exact DNS record and finish command.
+  `aweb org create --root-domain DOMAIN NAME` resumes the same original or
+  accepts protected preprovisioned keys, verifies the pinned registry and
+  current founder/admin membership, and writes `aweb-org.yaml`. Repeated or
+  interrupted calls preserve their keys and signed artifacts. Requested
+  creation proof stays pending when unavailable.
+- Native `aweb auth login ADDRESS` adds key-bound email-code sessions and
+  retained first-ID enrollment for hosted onboarding. Hosted organisation
+  creation independently verifies the original person's current identity and
+  admin certificate. Completed login/founding retains another selected person
+  with an advisory; `aweb auth select` owns explicit switching. The released
+  `aw` executable keeps its existing interface.
+- `aweb team invite --founder-home HOME` uses a completed own-domain founding's
+  retained admin-team key and registry for exactly that team. Existing-ID
+  invite/join and founder membership installation share the canonical person's
+  membership store; identity or membership alone grants no team-key authority.
+- AWID organisation publication accepts `create_only` to refuse an existing
+  record without replacing it. Ordinary controller-authorised updates retain
+  their existing behaviour.
+
 - AWID migration `002_organisation_record.sql` adds the applied signed
   organisation record column to a registry already at `001_registry.sql`,
   which stays exactly as applied. `GET /v1/namespaces/{domain}` serves the

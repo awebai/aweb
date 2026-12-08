@@ -1,0 +1,576 @@
+// Package founderauth retains the fresh self-held subject behind the hosted
+// first-account journey. Email verifies an account; current ID registration is
+// a separate step, and a session alone is never reported as enrolled.
+package founderauth
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/pathpreflight"
+	"github.com/awebai/aw/aweb/registryselection"
+)
+
+const DefaultOrigin = "https://dashboard.aweb.ai"
+
+const DefaultScope = "cli.org_create cli.person_bind cli.person_issue"
+
+var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// Cloud's attempt/session columns accept bounded opaque tokens, not UUIDs.
+var sessionToken = regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
+var signInCode = regexp.MustCompile(`^[0-9]{8}$`)
+var serviceCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,79}$`)
+
+type Options struct {
+	Origin, Address, Home  string
+	Registry, IssuerDomain string
+	Resolver               awid.TXTResolver
+	RegistryClient         *awid.RegistryClient
+	Scopes                 []string
+	Client                 *http.Client
+}
+type Session struct {
+	ID            string   `json:"session_id"`
+	AccountID     string   `json:"account_id"`
+	Scopes        []string `json:"scopes"`
+	Audience      string   `json:"audience"`
+	ExpiresAt     string   `json:"expires_at"`
+	IdleExpiresAt string   `json:"idle_expires_at"`
+}
+type Person struct {
+	ID  string `json:"did_aw"`
+	Key string `json:"did_key"`
+}
+type sessionAnswer struct {
+	Session Session `json:"session"`
+	Person  *Person `json:"person"`
+}
+type state struct {
+	Version        int            `json:"v"`
+	Origin         string         `json:"origin"`
+	Address        string         `json:"address"`
+	KeyPath        string         `json:"key_path"`
+	Key            string         `json:"did_key"`
+	ID             string         `json:"did_aw"`
+	Scopes         []string       `json:"scopes"`
+	AttemptID      string         `json:"attempt_id"`
+	AttemptExpires string         `json:"attempt_expires"`
+	Session        *Session       `json:"session"`
+	AccountID      string         `json:"account_id,omitempty"`
+	Person         *Person        `json:"person"`
+	Request        []byte         `json:"original_request"`
+	Response       []byte         `json:"original_response"`
+	Chain          map[string]any `json:"chain"`
+	Registered     bool           `json:"registration_verified"`
+	Registry       string         `json:"registry"`
+	IssuerDomain   string         `json:"issuer_domain"`
+	Invitation     *Invitation    `json:"invitation"`
+	Receipt        map[string]any `json:"registration_receipt,omitempty"`
+	IssueSession   string         `json:"issue_session,omitempty"`
+}
+type Profile struct {
+	options Options
+	state   *state
+	store   awconfig.RecoveryFile
+	key     ed25519.PrivateKey
+	unlock  func()
+}
+
+func (p *Profile) Close() {
+	clear(p.key)
+	if p.unlock != nil {
+		p.unlock()
+		p.unlock = nil
+	}
+}
+func (p *Profile) Home() string { return p.store.Home.Root }
+func (p *Profile) ID() string   { return p.state.ID }
+func (p *Profile) Key() string  { return p.state.Key }
+func (p *Profile) SessionID() string {
+	if p.state.Session == nil {
+		return ""
+	}
+	return p.state.Session.ID
+}
+func (p *Profile) save() error {
+	raw, err := json.Marshal(p.state)
+	if err != nil {
+		return err
+	}
+	return p.store.Write(raw)
+}
+
+type Error struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *Error) Error() string {
+	if e.Status == 0 || e.Status == 202 {
+		return e.Code + ": " + e.Message
+	}
+	advice := map[string]string{
+		"code_wrong":                "The code was not accepted. Run auth login ADDRESS again in this CLI and enter the current emailed code.",
+		"expired":                   "The sign-in attempt expired. Run auth login ADDRESS again in this CLI for a new bounded attempt.",
+		"consumed":                  "That sign-in session has ended. Run auth login ADDRESS again with the original protected home.",
+		"wrong_key":                 "This attempt belongs to its initiating key. Resume it from the original protected sign-in home.",
+		"throttled":                 "Sign-in is temporarily limited. Wait before retrying the same address.",
+		"session_gone":              "The session is unavailable. Run auth login ADDRESS with the original protected home.",
+		"scope_missing":             "The session lacks this operation. Run auth login ADDRESS again for the founder scopes.",
+		"not_a_person":              "A currently registered human identity is required. Restore current registration before retrying.",
+		"not_registered":            "The original human identity is not registered. Resume its original enrollment.",
+		"already_bound":             "This account already retains an identity or issued slot. Use its original protected sign-in home; mailbox access cannot replace its key.",
+		"slot_taken":                "This account retains a different issuance request. Restore the original request and key before retrying.",
+		"request_conflict":          "This account retains different original request bytes. Restore its original protected sign-in home and request; no replacement was made.",
+		"subject_mismatch":          "This account's pending invitation belongs to another key. Resume with its original protected sign-in home; mailbox access cannot replace that key.",
+		"issued_to_another_key":     "This account already has an issued identity for another key. Restore that original key and protected home; signing in again cannot issue a replacement identity.",
+		"address_issued_by_sign_in": "This address already selected the browser sign-in issuance lane. Use its existing identity and custody; this CLI cannot recover its key or replace it with a new identity.",
+		"id_bound_other":            "This identity is linked to another account. Sign in to that account or resolve its existing link.",
+		"invitation_expired":        "The original issuance invitation expired. Keep the original key and request and ask the issuer to recover the pending operation.",
+		"evidence_unavailable":      "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",
+		"no_bound_person":           "The session has no current person binding. Resume auth login ADDRESS with the original key.",
+		"request_unauthenticated":   "The service could not verify this exact signed request. Check the device clock, service origin and original key before retrying.",
+		"malformed":                 "The service refused the request shape. Keep the original state and use a client version paired with this service.",
+		"scope_unknown":             "The service does not support these founder scopes. Check the selected service and client version before retrying.",
+	}
+	if message := advice[e.Code]; message != "" {
+		return e.Code + ": " + message
+	}
+	return fmt.Sprintf("The hosted service refused this operation (HTTP %d, %s). Retain the original state and ask its operator to check this refusal.", e.Status, e.Code)
+}
+func refusal(code, message string) error { return &Error{Code: code, Message: message} }
+func isCode(err error, code string) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Code == code
+}
+func ProfileHome(origin, address string) (string, error) {
+	sum := sha256.Sum256([]byte(origin + "\n" + strings.ToLower(strings.TrimSpace(address))))
+	return awconfig.PathInUserState("founder-auth", hex.EncodeToString(sum[:]))
+}
+
+func Open(o Options) (*Profile, error) {
+	var err error
+	if o.Origin == "" {
+		o.Origin = DefaultOrigin
+	}
+	o.Origin, err = awid.CanonicalRegistryServerOrigin(o.Origin)
+	if err != nil {
+		return nil, err
+	}
+	if o.Registry == "" {
+		o.Registry = orgcreate.DefaultFounderRegistry
+	}
+	o.Registry, err = awid.CanonicalRegistryServerOrigin(o.Registry)
+	if err != nil {
+		return nil, err
+	}
+	if registryselection.Frozen(o.Registry) {
+		return nil, fmt.Errorf("select a modern registry with --registry; the frozen service cannot enroll this founder")
+	}
+	if o.IssuerDomain == "" {
+		o.IssuerDomain = "aweb.ai"
+	}
+	o.Address = strings.TrimSpace(o.Address)
+	if o.Address == "" || strings.ContainsAny(o.Address, "\r\n\x00") {
+		return nil, fmt.Errorf("supply ADDRESS, the email address receiving the sign-in code")
+	}
+	if len(o.Scopes) == 0 {
+		o.Scopes = append([]string(nil), strings.Fields(DefaultScope)...)
+	} else {
+		o.Scopes = append([]string(nil), o.Scopes...)
+	}
+	sort.Strings(o.Scopes)
+	allowed := map[string]bool{"cli.org_create": true, "cli.person_bind": true, "cli.person_issue": true}
+	for i, scope := range o.Scopes {
+		if !allowed[scope] || (i > 0 && scope == o.Scopes[i-1]) {
+			return nil, fmt.Errorf("unsupported or repeated hosted CLI scope %q", scope)
+		}
+	}
+	if o.Home == "" {
+		o.Home, err = ProfileHome(o.Origin, o.Address)
+		if err != nil {
+			return nil, err
+		}
+	}
+	o.Home, err = filepath.Abs(o.Home)
+	if err != nil {
+		return nil, err
+	}
+	if err := pathpreflight.PreflightDir(o.Home, "hosted founder custody", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
+		return nil, err
+	}
+	if err := orgcreate.ProtectCustodyHome(o.Home); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(o.Home, 0700); err != nil {
+		return nil, err
+	}
+	if err := orgcreate.CheckProtectedPath(o.Home, true); err != nil {
+		return nil, err
+	}
+	lockPath := filepath.Join(o.Home, "login.lock")
+	if err := pathpreflight.PreflightFile(lockPath, "hosted founder lock", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
+		return nil, err
+	}
+	lock, err := awconfig.TryLockExclusive(lockPath)
+	if err != nil {
+		return nil, fmt.Errorf("another invocation owns this retained sign-in; resume it after that invocation finishes: %w", err)
+	}
+	p := &Profile{options: o, store: awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: o.Home, Source: awconfig.IdentityHomeFlag}, Name: "login.json"}, unlock: func() { lock.Close() }}
+	fail := func(err error) (*Profile, error) { p.Close(); return nil, err }
+	raw, err := p.store.ReadBounded(131072)
+	if errors.Is(err, os.ErrNotExist) {
+		keyPath := filepath.Join(o.Home, "signing.key")
+		if _, e := os.Lstat(keyPath); errors.Is(e, os.ErrNotExist) {
+			_, key, e := awid.GenerateKeypair()
+			if e != nil {
+				return fail(e)
+			}
+			e = awid.SaveSigningKeyExclusive(keyPath, key)
+			clear(key)
+			if e != nil {
+				return fail(e)
+			}
+		}
+		key, e := orgcreate.LoadProtectedKey(keyPath)
+		if e != nil {
+			return fail(e)
+		}
+		p.key = key
+		p.state = &state{Version: 1, Origin: o.Origin, Address: o.Address, KeyPath: keyPath, Key: awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)), ID: awid.ComputeStableID(key.Public().(ed25519.PublicKey)), Scopes: o.Scopes, Registry: o.Registry, IssuerDomain: o.IssuerDomain}
+		if e := p.save(); e != nil {
+			return fail(e)
+		}
+	} else if err != nil {
+		return fail(err)
+	} else {
+		if err := orgcreate.CheckProtectedPath(filepath.Join(o.Home, "login.json"), false); err != nil {
+			return fail(err)
+		}
+		if _, err := awid.DecodeJSONObject(raw); err != nil {
+			return fail(fmt.Errorf("retained founder sign-in is malformed: %w", err))
+		}
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		decoder.DisallowUnknownFields()
+		p.state = &state{}
+		if err := decoder.Decode(p.state); err != nil {
+			return fail(err)
+		}
+		s := p.state
+		if s.Version != 1 || s.Registry != o.Registry || s.IssuerDomain != o.IssuerDomain || s.Origin != o.Origin || !strings.EqualFold(s.Address, o.Address) || s.KeyPath != filepath.Join(o.Home, "signing.key") {
+			return fail(fmt.Errorf("this protected home retains another sign-in; resume its original origin and address"))
+		}
+		p.key, err = orgcreate.LoadProtectedKey(s.KeyPath)
+		if err != nil {
+			return fail(err)
+		}
+		if awid.ComputeDIDKey(p.key.Public().(ed25519.PublicKey)) != s.Key || awid.ComputeStableID(p.key.Public().(ed25519.PublicKey)) != s.ID {
+			return fail(fmt.Errorf("the retained person key changed; restore its original protected key"))
+		}
+		if !sameScopes(s.Scopes, o.Scopes) {
+			return fail(fmt.Errorf("this pending sign-in retains another scope selection; resume its original scopes"))
+		}
+		if s.AccountID != "" && !uuid.MatchString(s.AccountID) {
+			return fail(fmt.Errorf("the retained account selector is invalid; restore the original state"))
+		}
+		if s.Session != nil {
+			if !uuid.MatchString(s.Session.AccountID) || (s.AccountID != "" && s.AccountID != s.Session.AccountID) {
+				return fail(fmt.Errorf("the retained session and original account differ; restore the original state"))
+			}
+			if s.AccountID == "" {
+				s.AccountID = s.Session.AccountID
+				if err := p.save(); err != nil {
+					return fail(err)
+				}
+			}
+		}
+	}
+	return p, nil
+}
+func sameScopes(a, b []string) bool {
+	x := append([]string(nil), a...)
+	y := append([]string(nil), b...)
+	sort.Strings(x)
+	sort.Strings(y)
+	return strings.Join(x, " ") == strings.Join(y, " ")
+}
+func (p *Profile) do(ctx context.Context, method, path string, body any, withID bool, out any) error {
+	if p.unlock == nil {
+		return fmt.Errorf("the hosted-person command has ended")
+	}
+	if !strings.HasPrefix(path, "/api/v1/cli/") || strings.HasPrefix(path, "//") {
+		return fmt.Errorf("invalid hosted founder operation path")
+	}
+	var raw []byte
+	var err error
+	if body != nil {
+		raw, err = json.Marshal(body)
+		if err != nil {
+			return err
+		}
+	}
+	target, err := url.Parse(p.state.Origin + path)
+	if err != nil {
+		return err
+	}
+	id := ""
+	if withID {
+		id = p.state.ID
+	}
+	stamp := time.Now().UTC().Format(time.RFC3339)
+	did, sig, payload, err := awid.SignRequestCredential(p.key, method, target, "did_aw", id, stamp, raw, nil)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "DIDKey "+did+" "+sig)
+	req.Header.Set(awid.HeaderRequestTimestamp, stamp)
+	req.Header.Set(awid.HeaderSignedPayload, base64.RawURLEncoding.EncodeToString([]byte(payload)))
+	if id != "" {
+		req.Header.Set(awid.HeaderIdentityID, id)
+		if p.state.Chain != nil {
+			header, e := awid.EncodeIDChainHeader(p.state.Chain)
+			if e != nil {
+				return e
+			}
+			req.Header.Set(awid.HeaderIDChain, header)
+		}
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := p.options.Client
+	if client == nil {
+		client = awid.NewNoRedirectClient()
+	}
+	response, err := awid.DoNoRedirectWithTimeout(client, req, awid.APITimeout())
+	if err != nil {
+		return fmt.Errorf("hosted founder answer unavailable; original state retained: %w", err)
+	}
+	defer response.Body.Close()
+	data, err := awid.ReadAllBounded(response.Body, awid.MaxResponseSize)
+	if err != nil {
+		return err
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		var problem struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(data, &problem)
+		if !serviceCode.MatchString(problem.Code) {
+			problem.Code = "request_refused"
+		}
+		return &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code)}
+	}
+	if out == nil {
+		return nil
+	}
+	if _, err := awid.DecodeJSONObject(data); err != nil {
+		return fmt.Errorf("invalid hosted founder answer: %w", err)
+	}
+	return json.Unmarshal(data, out)
+}
+func (p *Profile) accept(answer sessionAnswer) error {
+	s := answer.Session
+	expires, e := time.Parse(time.RFC3339Nano, s.ExpiresAt)
+	idle, f := time.Parse(time.RFC3339Nano, s.IdleExpiresAt)
+	if !sessionToken.MatchString(s.ID) || !uuid.MatchString(s.AccountID) || !awid.SameRegistryOrigin(s.Audience, p.state.Origin) || !sameScopes(s.Scopes, p.state.Scopes) || e != nil || f != nil || !expires.After(time.Now()) || !idle.After(time.Now()) {
+		return refusal("session_binding_invalid", "The hosted session does not match this original origin, scope or live attempt; resume the original sign-in.")
+	}
+	anchor := p.state.AccountID
+	if anchor == "" && p.state.Session != nil {
+		anchor = p.state.Session.AccountID
+	}
+	if anchor != "" && anchor != s.AccountID {
+		return refusal("account_binding_conflict", "The retained account changed; no identity was replaced. Resume the original account.")
+	}
+	if answer.Person != nil && (answer.Person.ID != p.state.ID || answer.Person.Key != p.state.Key) {
+		return refusal("person_binding_conflict", "This session names another identity; email access cannot recover its missing signing key. Restore the original custody.")
+	}
+	p.state.Session = &s
+	p.state.AccountID = s.AccountID
+	p.state.Person = answer.Person
+	return p.save()
+}
+
+// LoginSession proves the email account only. The caller must finish original
+// subject registration and current verification before reporting login success.
+func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Context) (string, error)) error {
+	if p.state.Session != nil {
+		if !sessionToken.MatchString(p.state.Session.ID) {
+			return fmt.Errorf("retained session ID is invalid")
+		}
+		var current sessionAnswer
+		err := p.do(ctx, http.MethodGet, "/api/v1/cli/sessions/"+p.state.Session.ID, nil, false, &current)
+		if err == nil {
+			return p.accept(current)
+		}
+		if !isCode(err, "session_gone") {
+			return err
+		}
+		p.state.Session = nil
+		if err := p.save(); err != nil {
+			return err
+		}
+	}
+	if p.state.AttemptID != "" {
+		if !sessionToken.MatchString(p.state.AttemptID) {
+			return fmt.Errorf("retained sign-in attempt ID is invalid")
+		}
+		var answer struct {
+			State     string  `json:"state"`
+			ExpiresAt string  `json:"expires_at"`
+			Session   Session `json:"session"`
+			Person    *Person `json:"person"`
+		}
+		err := p.do(ctx, http.MethodGet, "/api/v1/cli/sign-in/attempts/"+p.state.AttemptID, nil, false, &answer)
+		if err == nil {
+			switch answer.State {
+			case "completed":
+				return p.accept(sessionAnswer{answer.Session, answer.Person})
+			case "pending":
+			default:
+				return fmt.Errorf("unrecognised retained sign-in status")
+			}
+		} else if isCode(err, "expired") || isCode(err, "consumed") {
+			p.state.AttemptID = ""
+			if err := p.save(); err != nil {
+				return err
+			}
+		} else {
+			return err
+		}
+	}
+	if p.state.AttemptID == "" {
+		var start struct {
+			ID        string `json:"attempt_id"`
+			ExpiresAt string `json:"expires_at"`
+			Digits    int    `json:"code_digits"`
+		}
+		if err := p.do(ctx, http.MethodPost, "/api/v1/cli/sign-in/start", map[string]any{"address": p.state.Address, "scopes": p.state.Scopes}, false, &start); err != nil {
+			return err
+		}
+		expires, err := time.Parse(time.RFC3339Nano, start.ExpiresAt)
+		if !sessionToken.MatchString(start.ID) || start.Digits != 8 || err != nil || !expires.After(time.Now()) {
+			return fmt.Errorf("the sign-in start answer has invalid attempt bounds")
+		}
+		p.state.AttemptID = start.ID
+		p.state.AttemptExpires = start.ExpiresAt
+		if err := p.save(); err != nil {
+			return err
+		}
+	}
+	if readCode == nil {
+		return fmt.Errorf("sign-in awaits the 8-digit code in this initiating CLI; the original attempt is retained")
+	}
+	{
+		code, err := readCode(ctx)
+		if err != nil {
+			return err
+		}
+		code = strings.TrimSpace(code)
+		if !signInCode.MatchString(code) {
+			return fmt.Errorf("enter the eight digits from the email in this initiating CLI; original attempt retained")
+		}
+		var answer sessionAnswer
+		err = p.do(ctx, http.MethodPost, "/api/v1/cli/sign-in/complete", map[string]any{"attempt_id": p.state.AttemptID, "code": code}, false, &answer)
+		code = ""
+		if err != nil {
+			return err
+		}
+		return p.accept(answer)
+	}
+}
+func (p *Profile) Logout(ctx context.Context) error {
+	if p.state.Session == nil {
+		return nil
+	}
+	if !sessionToken.MatchString(p.state.Session.ID) {
+		return fmt.Errorf("retained session ID is invalid")
+	}
+	if err := p.do(ctx, http.MethodDelete, "/api/v1/cli/sessions/"+p.state.Session.ID, nil, false, nil); err != nil && !isCode(err, "session_gone") && !isCode(err, "consumed") {
+		return err
+	}
+	p.state.Session = nil
+	return p.save()
+}
+
+// Status requires both a live selected account session and independent current
+// registration; neither a cached person field nor a stored receipt is success.
+func (p *Profile) Status(ctx context.Context) (IdentityResult, error) {
+	out := IdentityResult{Status: "pending", ID: p.ID(), Key: p.Key(), Domain: p.state.IssuerDomain, Registry: p.state.Registry, CreationGrade: "unproved"}
+	path, err := p.sessionPath("")
+	if err != nil {
+		return out, err
+	}
+	var current sessionAnswer
+	if err := p.do(ctx, http.MethodGet, path, nil, false, &current); err != nil {
+		return out, err
+	}
+	if err := p.accept(current); err != nil {
+		return out, err
+	}
+	if current.Person == nil {
+		return out, fmt.Errorf("this live email session has no current person binding; resume auth login ADDRESS")
+	}
+	if err := p.CurrentIdentity(ctx); err != nil {
+		return out, err
+	}
+	out.Status = "registered"
+	return out, nil
+}
+
+// OpenExisting never creates custody for status, logout or a selected-person
+// action. Missing local state is a recovery limitation, not a new identity.
+func OpenExisting(o Options) (*Profile, error) {
+	origin := o.Origin
+	if origin == "" {
+		origin = DefaultOrigin
+	}
+	var err error
+	origin, err = awid.CanonicalRegistryServerOrigin(origin)
+	if err != nil {
+		return nil, err
+	}
+	if o.Home == "" {
+		o.Home, err = ProfileHome(origin, o.Address)
+		if err != nil {
+			return nil, err
+		}
+	}
+	o.Home, err = filepath.Abs(o.Home)
+	if err != nil {
+		return nil, err
+	}
+	if err := orgcreate.CheckProtectedPath(o.Home, true); err != nil {
+		return nil, err
+	}
+	if err := orgcreate.CheckProtectedPath(filepath.Join(o.Home, "login.json"), false); err != nil {
+		return nil, err
+	}
+	return Open(o)
+}

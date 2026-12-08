@@ -53,7 +53,7 @@ package = pathlib.Path.cwd()
 (package / "dist").mkdir(exist_ok=True)
 (package / "dist/index.js").write_text(
     "export default function extension(pi) { pi.on('session_start', async () => {}); }"
-    if package.name == "pi-extension" else "export const fixture = true;"
+    if package.name == "pi-standing" else "export const fixture = true;"
 )
 '''
 
@@ -127,7 +127,7 @@ class RuntimeTrees(unittest.TestCase):
                 (directory / "node_modules/dependency/dist").mkdir(parents=True)
                 (directory / "node_modules/dependency/dist/kept").write_text("kept")
                 (directory / "package.json").write_text('{"type":"module"}')
-            for package in ("packages/channel", "packages/pi-extension"):
+            for package in ("packages/channel", "packages/pi-standing"):
                 link = source / package / "node_modules/@awebai/channel-core"
                 link.parent.mkdir()
                 # Both npm-relative links and absolute links must be private.
@@ -169,7 +169,7 @@ class RuntimeTrees(unittest.TestCase):
                     for job in jobs:
                         job.result(timeout=15)
                 for root in (reader, other):
-                    for package in ("packages/channel", "packages/pi-extension"):
+                    for package in ("packages/channel", "packages/pi-standing"):
                         self.assertEqual(
                             (
                                 root / package / "node_modules/@awebai/channel-core"

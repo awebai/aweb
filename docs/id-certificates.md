@@ -1109,6 +1109,9 @@ id_registration=pending and emits NO parent signature or registration request.
 Do not switch recipient/parent or mint a new key on retry. Record the invitation's
 mode privately at issue: `host_managed` or `self_custodial`. An acceptor cannot
 switch modes. A manual self-custodial invitation uses the independent fingerprint comparison below. For own-domain issuance the issuer may instead authorise verified-email completion when the invitation is created, subject to the rules below. Immediate init/spawn signs directly.
+
+For direct creation of a fresh own-domain organisation, the founder may hold the namespace controller and the founder identity key in the same setup. The namespace signature authorises issuance and the subject signature proves possession at registration. This direct path may run without a TTY. It creates no invitation to oneself and supplies no independent human-presence evidence by default. Existing namespace authority, registry checks, proof grades, and the rules for inviting another person still apply. See [Founding an organisation](design/aweb-cli.md#founding-an-organisation).
+
 The namespace root may use that same CSR exchange to admit its first human:
 the parent is `{kind:namespace,id:<exact domain>}`, and the root controller
 holds the fixed self-custodial invitation in its existing local invitation

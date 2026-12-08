@@ -154,35 +154,56 @@ async def aweb_cloud_db(shared_test_pool):
     yield DatabaseManagers(aweb_db)
 
 
-@pytest.fixture(scope="session")
-def aw_cli_binary(tmp_path_factory):
-    """One current-source CLI build for the real-service tests in this run."""
-    configured = os.environ.get("AW_TEST_CLI_BINARY")
+def _source_cli_build(tmp_path_factory, name, package, override):
+    """One current-source build of a CLI in cli/go, unless override names one."""
+    configured = os.environ.get(override)
     if configured:
         # Preserve the explicit artifact override used by release harnesses.
         return Path(configured)
     if os.environ.get("PYTEST_XDIST_WORKER"):
         # Every worker compiling aw at once starved the gate (vm-7b34f721).
         raise RuntimeError(
-            "parallel server workers use one prebuilt aw: set AW_TEST_CLI_BINARY "
+            f"parallel server workers use one prebuilt {name}: set {override} "
             "(make test-server builds it once)"
         )
-    binary = tmp_path_factory.mktemp("aw-cli") / ("aw.exe" if os.name == "nt" else "aw")
+    binary = tmp_path_factory.mktemp(f"{name}-cli") / (
+        f"{name}.exe" if os.name == "nt" else name
+    )
     repo = Path(__file__).resolve().parents[2]
     started = time.monotonic()
     build = subprocess.run(
-        ["go", "build", "-o", str(binary), "./cmd/aw"],
+        ["go", "build", "-o", str(binary), package],
         cwd=repo / "cli/go",
         capture_output=True,
         text=True,
         timeout=120,
     )
     assert build.returncode == 0, build.stdout + build.stderr
-    print(f"shared server-test CLI build: {time.monotonic() - started:.3f}s")
+    print(f"shared server-test {name} build: {time.monotonic() - started:.3f}s")
     return binary
+
+
+@pytest.fixture(scope="session")
+def aw_cli_binary(tmp_path_factory):
+    """One current-source CLI build for the real-service tests in this run."""
+    return _source_cli_build(tmp_path_factory, "aw", "./cmd/aw", "AW_TEST_CLI_BINARY")
+
+
+@pytest.fixture(scope="session")
+def aweb_cli_binary(tmp_path_factory):
+    """One current-source build of the standing client, aweb, for this run."""
+    return _source_cli_build(
+        tmp_path_factory, "aweb", "./aweb/cmd/aweb", "AWEB_TEST_CLI_BINARY"
+    )
 
 
 @pytest.fixture
 def source_cli_binary(aw_cli_binary, monkeypatch):
     monkeypatch.setenv("AW_TEST_CLI_BINARY", str(aw_cli_binary))
     return aw_cli_binary
+
+
+@pytest.fixture
+def source_aweb_binary(aweb_cli_binary, monkeypatch):
+    monkeypatch.setenv("AWEB_TEST_CLI_BINARY", str(aweb_cli_binary))
+    return aweb_cli_binary

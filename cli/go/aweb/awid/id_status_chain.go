@@ -94,3 +94,25 @@ func RegisteredIDHead(evidence *IDChainEvidence, domain, id string) (string, err
 	}
 	return row.CurrentCertificateID, nil
 }
+
+// NamespaceEpoch is the current open epoch from the same independently
+// anchored, fresh namespace status consumed by identity verification.
+type NamespaceEpoch struct {
+	Sequence int
+	DIDKey   string
+}
+
+func CurrentNamespaceEpoch(evidence *IDChainEvidence, domain string) (NamespaceEpoch, error) {
+	if evidence == nil {
+		return NamespaceEpoch{}, idCertificateRefusal(IDRefusalEvidenceUnavailable)
+	}
+	if err := idEvidenceUsable(evidence); err != nil {
+		return NamespaceEpoch{}, err
+	}
+	status, err := parseIDStatus(evidence, domain)
+	if err != nil {
+		return NamespaceEpoch{}, err
+	}
+	epoch := status.Namespace.Epochs[len(status.Namespace.Epochs)-1]
+	return NamespaceEpoch{Sequence: epoch.Seq, DIDKey: epoch.DIDKey}, nil
+}

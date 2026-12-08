@@ -98,6 +98,16 @@ else
   status=1
 fi
 
+# 7. packages/pi-standing/dist is untracked too; the standing Pi edition must
+#    build from source and pass its own dist check.
+section "pi-standing bundle freshness"
+if (cd packages/pi-standing && node scripts/ensure-channel-core.mjs >/dev/null 2>&1 && npm run --silent build >/dev/null 2>&1 && node scripts/check-package-dist.mjs); then
+  echo "pi-standing bundle is up to date"
+else
+  echo "FAIL: pi-standing bundle failed to build/validate from source"
+  status=1
+fi
+
 # 6b. The aw wake broker embeds a committed channel-core build (go:embed). aw is
 #    frozen on this branch, its wake bundle included, so the bundle must equal
 #    origin/main's.
