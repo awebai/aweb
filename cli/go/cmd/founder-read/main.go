@@ -3,10 +3,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -24,7 +26,7 @@ func main() {
 	raw, err := os.ReadFile(*file)
 	var expected orgcreate.Result
 	if err == nil {
-		err = json.Unmarshal(raw, &expected)
+		expected, err = decodeExpected(raw)
 	}
 	if err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -40,4 +42,20 @@ func main() {
 		mode = "absent"
 	}
 	json.NewEncoder(os.Stdout).Encode(map[string]any{"verified": true, "mode": mode, "domain": expected.Domain, "registry_url": expected.Registry, "founder_id": expected.FounderID, "founder_key": expected.FounderKey, "admin_team_id": expected.AdminTeamID})
+}
+
+// The signed-chain profile requires integer/json.Number version values. Keep
+// the public answer's exact JSON numbers, as the retained-state reader does.
+func decodeExpected(raw []byte) (orgcreate.Result, error) {
+	var expected orgcreate.Result
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&expected); err != nil {
+		return expected, err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return expected, fmt.Errorf("expected exactly one public CLI result document")
+	}
+	return expected, nil
 }
