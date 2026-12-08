@@ -132,11 +132,10 @@ type personCertificate struct {
 // the person's pin, as registrysel.DomainRegistry chooses it. A given
 // registry the record does not name is refused. A person whose ID another
 // namespace issued, at another registry, so reads their team's certificate
-// where the team key registered it (docs/id-certificates.md R3). The member
-// read is
-// signed through the person's signing session as the record's key, and the
-// record and chain are read again after the passphrase prompt, before the
-// signature is used. The returned certificate must name the person, at that
+// where the team key registered it (docs/id-certificates.md:220-222, R3).
+// The member read is signed through the person's signing session as the
+// record's key, and the record and chain are read again after the passphrase
+// prompt, before the signature is used. The returned certificate must name the person, at that
 // key, globally, in the team.
 func fetchPersonCertificate(ctx context.Context, p *personSelection, request membershipRequest, operation string, resolver awid.TXTResolver) (*personCertificate, error) {
 	id := strings.TrimSpace(p.ID)

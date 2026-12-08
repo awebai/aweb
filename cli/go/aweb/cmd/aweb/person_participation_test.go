@@ -222,6 +222,7 @@ var personCommands = map[string][]string{
 	"mail inbox": {"mail", "inbox"},
 	"mail show":  {"mail", "show", "--message-id", "m1"},
 	"mail reply": {"mail", "reply", "m1", "--body", "Thanks"},
+	"team join":  {"team", "join"},
 }
 
 // Each person command selects the person by both selectors and no home: a
@@ -278,7 +279,7 @@ func TestPersonSelectorGuards(t *testing.T) {
 func (w personTeamWorld) installed(t *testing.T, ctx context.Context) personTeamWorld {
 	t.Helper()
 	prompts := 0
-	if _, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, "", false, w.op.stack.TXTResolver()); err != nil {
+	if _, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, w.op.pin(t), false, w.op.stack.TXTResolver()); err != nil {
 		t.Fatalf("install the person's certificate: %v", err)
 	}
 	return w

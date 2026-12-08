@@ -2010,6 +2010,55 @@ key act for that team and key, signed by the namespace controller, and the
 team's current signed server record under that key naming B. Otherwise the
 command reports the team unconfirmed or contradicted.
 
+### 3.8 Inviting a person who holds an ID into one team (.11.6.2)
+
+The product spec's rows 6 and 7 for a person who already holds an ID: the
+team key's holder names the person and the team, which signs a team
+certificate for that person's ID at the team's registry, and the person
+accepts it with the ID they have. The person gets no new ID, and joining
+grants no other team, role or organisation standing. An outside-domain ID is
+admitted unchanged (`docs/id-certificates.md`:220–222, R3).
+
+`aweb [--identity-home H] team invite <did:aw> --human-domain D --name A
+--team N:T [--registry R] [--json]`, or `team invite <domain/name> --team N:T`,
+runs in the home that holds team N:T's key, which `id team add-member`
+selects, with `--registry` meaning the same. The person is read at their own
+issuer: the registry D's `_awid` record names, refused when it names none.
+There the ID's current key is read, and its registered chain is verified as a
+current human's of D. The ID is never taken from the operands alone, and an
+agent's ID is refused as `not_a_person`. An address is read at its namespace's
+registry, as add-member reads it, and must name that ID and key; its name is
+the alias unless `--name` is given. The certificate, global and naming exactly
+that ID and key, is signed and registered by add-member's path. Answer:
+`{status: "invited", team_id, alias, member_did_aw, member_did_key,
+member_domain, certificate_id, invitation}`. The invitation
+(`aweb_team_invitation_v1_` and base64url JSON `{v, team_id, registry_url,
+certificate_id, member_did_aw, member_domain}`) carries no authority: the
+registered certificate is the membership. A recipient with `@` that is not a
+DID is refused as `email_invitation_unavailable`, with nothing read or signed.
+The email-addressed invitation that a person without an ID returns to needs
+the verified-email binding of aweb-adyx.11.1.4. That is remaining work, not
+this path.
+
+`aweb team join --human ID --human-domain D [--json]` reads the invitation
+from stdin, one line of at most 4096 bytes. It acts only for a person at a
+terminal, checked before stdin is read. An invitation for another person is
+refused as `member_mismatch` before any signature. The certificate is read at
+the invitation's registry, which the team namespace's record must allow. It
+is installed into the person's record as `fetch-cert --human` installs it,
+with its status read active at that registry before and after. Answer:
+`{status: "joined" | "already_joined", team_id, alias, certificate_id,
+member_did_aw, member_did_key, member_domain, membership: "active"}`. A status
+other than active is refused as `membership_not_active`. A hosted `aw_inv_`
+token is refused as `invitation_unsupported` until the hosted person lane is
+carried.
+
+`fetch-cert --human` reads a person's certificate at the team's registry: the
+one the team namespace's `_awid` record names, else the registry given with
+`--registry` (only with `--human`), else the person's pin. A given registry
+the record does not name is refused before any signature. The person's
+currency is still checked at their own registry.
+
 ## Appendix A. The released provider's calls into `aw`
 
 The calls shipped oats-aweb v1.49.2 (commit `1c5c972382`) makes, with the
