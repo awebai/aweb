@@ -1,0 +1,93 @@
+package orgcreate
+
+import (
+	"context"
+	"crypto/ed25519"
+	"fmt"
+	"path/filepath"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/registryselection"
+	"github.com/awebai/aw/internal/personlocal"
+)
+
+// OpenFounderPerson opens the existing subject only, never the controller or
+// team key. Selecting custody does not rerun founding or recreate anything.
+func OpenFounderPerson(ctx context.Context, home, domain string) (personlocal.PersonSigner, error) {
+	var none personlocal.PersonSigner
+	if err := protected(home, true); err != nil {
+		return none, err
+	}
+	if err := protected(filepath.Join(home, "founder.json"), false); err != nil {
+		return none, err
+	}
+	op, done, err := begin(Options{Home: home, Domain: domain}, false)
+	if err != nil {
+		return none, err
+	}
+	key, err := loadKey(op.state.FounderKey)
+	if err != nil {
+		done()
+		return none, err
+	}
+	closed := false
+	close := func() {
+		if !closed {
+			closed = true
+			clear(key)
+			done()
+		}
+	}
+	fail := func(err error) (personlocal.PersonSigner, error) { close(); return none, err }
+	s := op.state
+	if !s.Completed || s.Chain == nil || did(key) != s.FounderDID || awid.ComputeStableID(key.Public().(ed25519.PublicKey)) != s.FounderID {
+		return fail(fmt.Errorf("the original founder identity is incomplete or its key changed; resume the original founding"))
+	}
+	current := func() error {
+		// A person's current validity survives ordinary namespace key history;
+		// founding's stronger original-admin/controller checks are not imposed on
+		// later personal actions. The identity verifier checks those epochs.
+		c := awid.NewAWIDRegistryClient(nil, nil)
+		if s.RegistryTrusted {
+			if err := c.TrustRegistryOrigin(s.Registry); err != nil {
+				return err
+			}
+		}
+		status := awid.NewIDStatusClient(c, nil)
+		status.Authority = func(ctx context.Context, domain string) (awid.DomainAuthority, error) {
+			if domain != s.Domain {
+				return awid.DomainAuthority{}, fmt.Errorf("unexpected selected-person namespace")
+			}
+			return registryselection.CheckPin(ctx, nil, domain, s.Registry)
+		}
+		status.Route = func(ctx context.Context, domain string) (string, error) {
+			if _, err := status.Authority(ctx, domain); err != nil {
+				return "", err
+			}
+			return s.Registry, nil
+		}
+		if err := personlocal.CheckCurrent(ctx, c, status, s.FounderID, s.FounderDID, s.Domain, s.Registry, s.Chain); err != nil {
+			return err
+		}
+		_, err := personlocal.MatchRecord(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Chain)
+		return err
+	}
+	if err := current(); err != nil {
+		return fail(err)
+	}
+	dir, err := personlocal.MatchRecord(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Chain)
+	if err != nil {
+		return fail(err)
+	}
+	out := personlocal.PersonSigner{ID: s.FounderID, DIDKey: s.FounderDID, Domain: s.Domain, Registry: s.Registry, Chain: s.Chain, RecordDir: dir, Close: close}
+	out.Sign = func(raw []byte, description string) (string, []byte, error) {
+		if closed {
+			return "", nil, fmt.Errorf("the selected-person command has ended")
+		}
+		if err := current(); err != nil {
+			return "", nil, err
+		}
+		return awid.KeySigner(key)(raw)
+	}
+	return out, nil
+}

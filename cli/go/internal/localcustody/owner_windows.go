@@ -1,6 +1,6 @@
 //go:build windows
 
-package orgcreate
+package localcustody
 
 import "os"
 
@@ -8,5 +8,5 @@ import "os"
 // A platform credential provider is needed before this noninteractive lane can
 // honestly promise owner-only signing-key custody there.
 func checkOwner(_ string, _ os.FileInfo) error {
-	return refuse("custody_provider_unavailable", "This platform needs an owner-only noninteractive founder credential provider; no keys or registry state were changed.")
+	return refusal("custody_provider_unavailable", "This platform needs an owner-only noninteractive founder credential provider; no keys or registry state were changed.")
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/awid"
+	"github.com/awebai/aw/internal/foundercli"
 	"github.com/spf13/cobra"
 )
 
@@ -37,42 +38,61 @@ var (
 
 var authCmd = &cobra.Command{
 	Use:   "auth",
-	Short: "Authenticate this host aw CLI to your aweb account",
+	Short: "Sign in to your aweb account from this CLI",
 	Long: "Authenticate this host aw CLI to your aweb account.\n\n" +
 		"Credentials are stored only in the host aw config directory, not in workspace or identity homes.",
 }
 
 var authLoginCmd = &cobra.Command{
-	Use:   "login",
-	Short: "Start browser-based device login for this host aw CLI",
-	Args:  cobra.NoArgs,
+	Use:   "login [ADDRESS]",
+	Short: "Sign in with an emailed code, or use the supported device login without ADDRESS",
+	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		// Interactive browser authentication retains its login-specific wait budget.
 		ctx, cancel := context.WithTimeout(cmd.Context(), cliAuthLoginTimeout)
 		defer cancel()
+		if len(args) == 1 {
+			if cmd.Flags().Changed("scope") {
+				return fmt.Errorf("ADDRESS sign-in uses the founder's scoped identity session; omit the legacy device --scope option")
+			}
+			cmd.SetContext(ctx)
+			return foundercli.RunEmailLogin(cmd, args[0])
+		}
+		if cmd.Flags().Changed("service") || cmd.Flags().Changed("auth-home") || cmd.Flags().Changed("registry") {
+			return fmt.Errorf("Supply ADDRESS with the email sign-in options: aw auth login ADDRESS")
+		}
+		// No-ADDRESS callers retain the released browser device flow.
 		return runAuthLogin(ctx, cmd)
 	},
 }
 
 var authStatusCmd = &cobra.Command{
-	Use:   "status",
+	Use:   "status [ADDRESS]",
 	Short: "Show host CLI account-auth status without printing tokens",
-	Args:  cobra.NoArgs,
+	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) == 1 {
+			return foundercli.RunEmailStatus(cmd, args[0])
+		}
 		return runAuthStatus(cmd.Context(), cmd)
 	},
 }
 
 var authLogoutCmd = &cobra.Command{
-	Use:   "logout",
+	Use:   "logout [ADDRESS]",
 	Short: "Revoke host CLI account-auth tokens and remove local credentials",
-	Args:  cobra.NoArgs,
+	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) == 1 {
+			return foundercli.RunEmailLogout(cmd, args[0])
+		}
 		return runAuthLogout(cmd.Context(), cmd)
 	},
 }
 
 func init() {
+	foundercli.AddAuthFlags(authLoginCmd)
+	foundercli.AddAuthFlags(authStatusCmd)
+	foundercli.AddAuthFlags(authLogoutCmd)
 	authLoginCmd.Flags().DurationVar(&cliAuthLoginTimeout, "timeout", cliAuthDefaultTimeout, "Maximum time to wait for browser approval")
 	authLoginCmd.Flags().StringVar(&cliAuthScopeFlag, "scope", cliAuthDefaultScopes, "CLI authorization scopes (cli.workspace_team cli.org_create by default; cli.team_admission is separate)")
 	authStatusCmd.Flags().StringVar(&cliAuthScopeFlag, "scope", cliAuthScope, "CLI authorization scope to inspect")

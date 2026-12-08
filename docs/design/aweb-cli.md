@@ -1393,6 +1393,36 @@ The public command is `aw org create [--root-domain DOMAIN] NAME`. The name is r
 - Optional `--prove-human` on create requests authenticator evidence bound to this founder's original creation. Report the verified grade or an explicit failure if the requested proof cannot be obtained. Default creation carries no independent human-presence evidence. The CLI may run without a TTY even when the optional authenticator requires the person to act.
 
 
+Hosted sign-in inputs and custody:
+
+- `aweb auth login ADDRESS` reads the single-use email code in the initiating
+  CLI, including from stdin when no terminal exists. It never writes the code
+  to retained state or accepts it as a command-line option. `--service ORIGIN`
+  selects the hosted service (default `https://dashboard.aweb.ai`), `--registry
+  ORIGIN` explicitly pins the modern identity registry, and `--auth-home DIR`
+  selects an existing protected sign-in home or the home to prepare. The default
+  is a per-service/address directory under the user's `.config/aw/founder-auth`.
+- The account session is scoped, expiring, revocable and bound to the local
+  subject key. Its identifier is not a bearer credential. Retain the original
+  attempt, subject, CSR and signed response through interrupted calls. Report
+  login complete only after the exact original registered human, head and
+  current key have been checked at the independently selected registry and the
+  live account binding is confirmed. Email access cannot replace a lost key.
+- Default founder keys use protected noninteractive files. Public identity and
+  chain records are installed in the canonical `.awid/humans` directory;
+  memberships continue to use that record's `teams.yaml` and certificates.
+  There is no second account-specific membership store. Selecting a person
+  exposes a command-owned signer, not private key bytes, and rechecks the
+  current original identity before signing. Existing explicit keychain-person
+  selection retains its own terminal/unlock contract.
+- `aweb auth status` verifies the selected hosted session and current identity.
+  `aweb auth logout` revokes that session and retains the person's original
+  key and memberships. Either accepts ADDRESS to select a retained sign-in.
+  The compatible `aw auth login ADDRESS` takes this same email-code route.
+  Supported no-ADDRESS `aw` device login and its status/logout remain available;
+  supply ADDRESS to select the new route with the compatible frontend.
+
+
 Own-domain signer and result details:
 
 - `--home DIRECTORY` selects the protected local founder setup (default:

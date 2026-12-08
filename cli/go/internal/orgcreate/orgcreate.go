@@ -20,7 +20,9 @@ import (
 	"github.com/awebai/aw/aweb/registryoperations"
 	"github.com/awebai/aw/aweb/registryselection"
 	"github.com/awebai/aw/internal/atomicfile"
+	"github.com/awebai/aw/internal/localcustody"
 	"github.com/awebai/aw/internal/pathpreflight"
+	"github.com/awebai/aw/internal/personlocal"
 )
 
 // DefaultFounderRegistry is the hosted registry selected for own-domain
@@ -154,24 +156,12 @@ func ResolveOptions(o Options) (Options, error) {
 }
 
 func protected(path string, directory bool) error {
-	if !directory {
-		if err := pathpreflight.PreflightFile(path, "founder custody", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
-			return err
-		}
+	err := localcustody.Check(path, directory)
+	var custody *localcustody.Error
+	if errors.As(err, &custody) {
+		return &Error{Code: custody.Code, Message: custody.Message, Cause: err}
 	}
-	if directory {
-		if err := pathpreflight.PreflightDir(path, "founder custody", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
-			return err
-		}
-	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if info.Mode().Perm()&0077 != 0 {
-		return refuse("custody_not_private", "Founder custody must be accessible only to its owner; fix the selected file or directory permissions.")
-	}
-	return checkOwner(path, info)
+	return err
 }
 
 func begin(o Options, prepare bool) (*operation, func(), error) {
@@ -691,6 +681,12 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	}
 	s.Completed = true
 	if err := op.save(); err != nil {
+		return result, err
+	}
+	if _, err := personlocal.Publish(s.FounderID, s.Domain, s.FounderDID, s.Registry, awconfig.HumanPathRoot, s.Chain, nil); err != nil {
+		return result, err
+	}
+	if err := personlocal.Select(personlocal.Selection{Version: 1, Kind: "founder", Home: op.home, Domain: s.Domain, Registry: s.Registry}); err != nil {
 		return result, err
 	}
 	result.FounderChain = s.Chain

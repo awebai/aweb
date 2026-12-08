@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/awebai/aw/internal/foundercli"
 	"github.com/spf13/cobra"
 )
 
@@ -106,6 +107,7 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(newWhoCmd())
 	root.AddCommand(newIDCommand())
 	root.AddCommand(newOrgCommand())
+	root.AddCommand(foundercli.NewAuthCommand())
 	root.AddCommand(newInitCommand())
 	root.AddCommand(newChannelCommand())
 	root.AddCommand(newWakeCommand())
