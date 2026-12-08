@@ -236,11 +236,13 @@ def check_reader(
         )
 
 
-def check_roster(rows: list, answer: dict, others=(), original: bool = True) -> None:
-    """The admin team's unrevoked certificates: exactly the original founder's (unless revoked) and OTHERS."""
+def check_roster(
+    rows: list, answer: dict, others=(), original: bool = True, domain: str = DOMAIN
+) -> None:
+    """DOMAIN's admin team's unrevoked certificates: exactly the original founder's (unless revoked) and OTHERS."""
     certificate = answer.get("admin_certificate") or {}
     founder = {
-        "domain": DOMAIN,
+        "domain": domain,
         "name": "admin",
         "team_did_key": certificate.get("team_did_key"),
         "certificate_id": certificate.get("certificate_id"),
@@ -402,14 +404,15 @@ def check_person_joined(
     key: str,
     domain: str,
     certificate_id: str,
+    team: str = f"admin:{DOMAIN}",
 ) -> None:
-    """An outside person's `team join` to admin:awebai.org with the invitation issued to them: STATUS (joined, then
+    """An outside person's `team join` to TEAM (admin:awebai.org unless named) with the invitation issued to them: STATUS (joined, then
     already_joined), alias bob, their own keys and namespace, the invited certificate, active, and their signature
     described on a line of the terminal they answered at (STDERR: that terminal's transcript, which also holds the
     unlock prompt's preamble)."""
     want = {
         "status": status,
-        "team_id": f"admin:{DOMAIN}",
+        "team_id": team,
         "alias": "bob",
         "certificate_id": certificate_id,
         "member_did_aw": person,
@@ -429,15 +432,20 @@ def check_person_joined(
 
 
 def check_invited(
-    answer: dict, exit_code: int, person: str, key: str, domain: str
+    answer: dict,
+    exit_code: int,
+    person: str,
+    key: str,
+    domain: str,
+    team: str = f"admin:{DOMAIN}",
 ) -> str:
-    """The founder home's `team invite` of an outside person into admin:awebai.org (aweb team_invite.go
+    """The founder home's `team invite` of an outside person into TEAM (admin:awebai.org unless named) (aweb team_invite.go
     teamInviteOutput): invited, alias bob, the person's own did:aw, did:key and namespace, a certificate id and an
     invitation; that certificate id."""
     ok = (
         exit_code == 0
         and answer.get("status") == "invited"
-        and answer.get("team_id") == f"admin:{DOMAIN}"
+        and answer.get("team_id") == team
         and answer.get("alias") == "bob"
         and answer.get("member_did_aw") == person
         and answer.get("member_did_key") == key
@@ -520,11 +528,13 @@ def check_selected_custody_refused(
         )
 
 
-def person_row(created: dict, certificate_id: str, person: str, key: str) -> dict:
-    """The admin team's unrevoked certificate row for the joined outside person: a person's certificate is
+def person_row(
+    created: dict, certificate_id: str, person: str, key: str, domain: str = DOMAIN
+) -> dict:
+    """DOMAIN's admin team's unrevoked certificate row for the joined outside person: a person's certificate is
     global."""
     return {
-        "domain": DOMAIN,
+        "domain": domain,
         "name": "admin",
         "team_did_key": created["admin_certificate"]["team_did_key"],
         "certificate_id": certificate_id,
@@ -1113,7 +1123,11 @@ class Journey:
         out = self.calls / f"{self.step + 1:02d}-roster.json"
         self.world("roster", "roster", str(self.work), domain, str(out))
         check_roster(
-            json.loads(out.read_text(encoding="utf-8")), answer, others, original
+            json.loads(out.read_text(encoding="utf-8")),
+            answer,
+            others,
+            original,
+            domain,
         )
 
     def native(self, name: str, argv: list[str]) -> tuple[dict, int]:
