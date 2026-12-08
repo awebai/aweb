@@ -366,8 +366,14 @@ func TestTeamInviteCommandLine(t *testing.T) {
 // registry signs for their key, and their mail carries the team statement
 // first and that ID statement second. The service delivers the mail as the
 // person's, under the person's own ID and key, with their active membership
-// of the team. (How the recipient verifies such a sender's key, at a
-// registry that is not its team's, is aweb-adyx.11.6.2's open question.)
+// of the team.
+//
+// The recipient's verification is recorded apart from delivery: it verifies
+// an addressless sender only at its own delivery team's registry
+// (docs/identity-messaging-contract.md, "Received global senders without an
+// address"), where this person is not registered, so the mail reads
+// verification_stale. That is the open gap of aweb-adyx.11.6.2, held for
+// Juan's trust decision; end-to-end acceptance stays open until it closes.
 func TestOutsidePersonConnectsAndMailsTheirTeam(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -388,5 +394,8 @@ func TestOutsidePersonConnectsAndMailsTheirTeam(t *testing.T) {
 	}
 	if m := *received.SenderMembership; m.TeamID != w.op.teamID || m.MemberDIDAW != w.person.Person.StableID || m.State != "active" {
 		t.Fatalf("the service attests the sender as %+v", m)
+	}
+	if received.VerificationStatus != awid.VerificationStale {
+		t.Fatalf("the recipient verified the outside person's mail as %q; the recorded gap is %q: update this test with the recipient change", received.VerificationStatus, awid.VerificationStale)
 	}
 }
