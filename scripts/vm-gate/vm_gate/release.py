@@ -301,6 +301,39 @@ def gate_tree(repo, cloud_sha):
         raise Refused(f"scripts/gate.py at {cloud_sha} does not parse") from None
 
 
+def require_founder_selector(repo, cloud_sha):
+    """Read the one supported optional founder selector without executing Cloud source."""
+    tree = gate_tree(repo, cloud_sha)
+    stages = gate_constant(tree, "STAGES", cloud_sha)
+    if (
+        not isinstance(stages, tuple)
+        or "image" not in stages
+        or "journeys" not in stages
+    ):
+        raise Refused(
+            "founder diagnostic needs the existing image/journeys source contract"
+        )
+    writes, others = bindings(tree, "SELECTABLE")
+    assignments = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and n.targets[0] in writes
+    ]
+    if others or len(writes) != 1 or len(assignments) != 1:
+        raise Refused("founder SELECTABLE must have one module-level binding")
+    value = assignments[0].value
+    if not (
+        isinstance(value, ast.Tuple)
+        and len(value.elts) == 2
+        and isinstance(value.elts[0], ast.Starred)
+        and isinstance(value.elts[0].value, ast.Name)
+        and value.elts[0].value.id == "STAGES"
+        and isinstance(value.elts[1], ast.Constant)
+        and value.elts[1].value == "founder"
+    ):
+        raise Refused("founder SELECTABLE must be (*STAGES, 'founder')")
+
+
 def installed_pair_row(repo, cloud_sha):
     """The summary row the admitted head writes for an installed client pair, or None.
 
@@ -745,6 +778,7 @@ def guest_script(
     pair=None,
     private=None,
     private_owner="gateuser",
+    founder_diagnostic=False,
 ):
     """Cloud's gate alone; its exit and output go under release/cloud/.
 
@@ -758,6 +792,13 @@ def guest_script(
     """
     if pair is not None and private is None:
         raise ValueError("an installed pair needs the run's private directory")
+    if founder_diagnostic and (
+        cloud is not CLOUD_PROJECTS["aweb-cloud"]
+        or cloud_target != "gate"
+        or pair is None
+        or sink is None
+    ):
+        raise ValueError("founder diagnostic requires aweb-cloud source, pair and sink")
     release = logs + "/release"
     if cloud_target not in ("release-gate", "gate"):
         raise ValueError(f"unknown Cloud target {cloud_target!r}")
@@ -766,6 +807,8 @@ def guest_script(
         f"AWEB_GATE_LOG_DIR={release}/cloud/gate-logs",
         f"DOCKER_CONFIG={release}/cloud/empty-docker-config",
     ]
+    if founder_diagnostic:
+        cloud_env.append("GATE_STAGES=image founder")
     if cloud.hermes:
         # Cloud's journeys run the Hermes journey, which needs its isolated credential.
         cloud_env.append(f"AC_CANDIDATE_HERMES_ANTHROPIC_KEY_FILE={key}")
@@ -1014,6 +1057,17 @@ def exact_stage_verdicts(summary, stages):
         **verdicts,
         **{stage: verdicts.get(stage, "MISSING") for stage in stages},
     }
+
+
+def founder_stage_verdicts(evidence, cloud_sha):
+    """Only the selected diagnostic, never the full project's missing-stage policy."""
+    required = ("tool-image", "image", "founder")
+    summary = Path(evidence) / "tmp" / f"aweb-cloud-gate-{cloud_sha}" / "summary.tsv"
+    result = exact_stage_verdicts(summary, required)
+    for name in set(result) - set(required):
+        if result[name] not in ("MALFORMED", "REPEATED"):
+            result[name] = "UNEXPECTED: " + result[name]
+    return result
 
 
 def cloud_stage_verdicts(

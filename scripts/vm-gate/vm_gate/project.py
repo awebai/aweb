@@ -57,9 +57,26 @@ def prefixed(files):
     return {name: "sha256:" + digest for name, digest in files.items()}
 
 
+def founder_diagnostic(args):
+    return getattr(args, "diagnostic", None) == "hosted-founder"
+
+
 def admit(args):
-    """Refuse before any machine is touched unless the request is one of the two shapes."""
-    if args.intent != "train":
+    """Refuse before any machine is touched; only the named founder diagnostic is partial."""
+    if founder_diagnostic(args):
+        if args.project != "aweb-cloud" or args.intent != "branch":
+            raise Refused("hosted-founder is only an aweb-cloud branch diagnostic")
+        if (
+            args.image
+            or args.files
+            or args.aweb_source
+            or not args.pair
+            or not args.sink_repo
+        ):
+            raise Refused(
+                "hosted-founder needs source, sink and installed pair; no release inputs"
+            )
+    elif args.intent != "train":
         raise Refused("a project receipt is a full gate: pass --intent train")
     if args.stages or args.command or args.target or args.type:
         raise Refused(
@@ -266,6 +283,14 @@ def project_job(args, *, factory=None, out=None):
         "vm_gate": {"exit": None, "infrastructure": None, "error": None},
     }
     directory = None
+    if founder_diagnostic(args):
+        record.update(
+            kind="hosted-founder-diagnostic",
+            scope="diagnostic",
+            diagnostic="hosted-founder",
+            release_qualified=False,
+            requested_stages=["image", "founder"],
+        )
     try:
         admit(args)
         if not args.config:
@@ -326,6 +351,9 @@ def project_job(args, *, factory=None, out=None):
                 cloud.release_command(args.image) if args.image else cloud.gate_command
             )
             record["aweb_source"] = args.aweb_source
+            if founder_diagnostic(args):
+                release.require_founder_selector(repo, args.sha)
+                record["command"] = "GATE_STAGES='image founder' " + cloud.gate_command
             if cloud.journeys:
                 sink = journeys_sink(args, repo)
                 record["journeys"] = sink and {
@@ -475,13 +503,16 @@ def project_job(args, *, factory=None, out=None):
                 )
             # Both Cloud gates are green only when their own summary shows every
             # stage PASSED; a missing row reads MISSING and is red.
-            record["stages"] = release.cloud_stage_verdicts(
-                evidence,
-                args.sha,
-                cloud,
-                journeys=bool(record.get("journeys")),
-                pair_row=(record.get("installed_pair") or {}).get("row"),
-            )
+            if founder_diagnostic(args):
+                record["stages"] = release.founder_stage_verdicts(evidence, args.sha)
+            else:
+                record["stages"] = release.cloud_stage_verdicts(
+                    evidence,
+                    args.sha,
+                    cloud,
+                    journeys=bool(record.get("journeys")),
+                    pair_row=(record.get("installed_pair") or {}).get("row"),
+                )
     except (Refused, Infrastructure) as exc:
         record["vm_gate"].update(
             infrastructure=exc.classification, error=str(exc), exit=int(exc.exit_code)
@@ -552,7 +583,11 @@ def installed_pair(args, repo, record, platform):
     A head whose scripts/gate.py names an INSTALLED_PAIR_ROW needs --pair and its
     receipt pin, admitted here against the machine's platform; a head that names
     none takes no --pair. The row joins the stages the run must show PASSED."""
-    row = release.installed_pair_row(repo, args.sha)
+    row = (
+        "founder"
+        if founder_diagnostic(args)
+        else release.installed_pair_row(repo, args.sha)
+    )
     if row is None:
         if args.pair:
             raise Refused(
@@ -646,6 +681,7 @@ def cloud_runtime(
         sink=sink,
         pair=record.get("installed_pair"),
         private=(record.get("installed_pair") or {}).get("private_directory"),
+        founder_diagnostic=founder_diagnostic(args),
     )
     pair_source = None
     if record.get("installed_pair"):

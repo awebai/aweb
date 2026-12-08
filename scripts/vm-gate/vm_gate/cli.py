@@ -38,6 +38,7 @@ def parser():
     run.add_argument("--timeout", type=int, default=7200)
     # A project receipt: one project's full gate for its release command.
     run.add_argument("--project", choices=["aweb", "ac", "aweb-cloud", "servers"])
+    run.add_argument("--diagnostic", choices=["hosted-founder"])
     run.add_argument("--machine")
     run.add_argument("--receipt")
     run.add_argument("--files")
@@ -78,7 +79,8 @@ def main(argv=None, *, factory=None, out=None):
 
             return project_job(args, factory=factory, out=out)
         if args.action == "run" and (
-            args.machine
+            args.diagnostic
+            or args.machine
             or args.files
             or args.image
             or args.aweb_source
@@ -88,7 +90,7 @@ def main(argv=None, *, factory=None, out=None):
             or args.pair_receipt_sha256
         ):
             raise Refused(
-                "--machine, --files, --image, --aweb-source, --steps, --sink-repo and --pair need --project"
+                "--diagnostic, --machine, --files, --image, --aweb-source, --steps, --sink-repo and --pair need --project"
             )
         if not args.config:
             raise Refused("external --config or VM_GATE_CONFIG is required")

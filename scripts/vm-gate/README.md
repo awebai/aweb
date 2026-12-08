@@ -483,3 +483,28 @@ host records `skipped_for_cleanup` and starts removal. A slot overrun
 fails qualification and preserves the target exit and resource removal evidence.
 If the helper stops before recording the release time, reconciliation reports
 the slot as unverified.
+
+### Hosted founder diagnostic
+
+`run --project aweb-cloud --diagnostic hosted-founder --intent branch` is a
+disposable diagnostic, with its own receipt kind and `release_qualified: false`.
+It accepts no arbitrary command/stage selector or release image. It selects
+exactly `image founder` from the pinned Cloud source, requires its pinned sink
+repository and the existing three-file `--pair` / `--pair-receipt-sha256`, and
+reuses the pair-source bundle and private-channel teardown. Cloud consumes the
+existing `AWEB_GATE_PAIR_*` variables. The required diagnostic rows are
+`tool-image`, `image`, and `founder`; missing, duplicate, malformed, failed or
+unexpected coverage refuses success. The ordinary full-project invocation and
+its all-stage verdict remain unchanged.
+
+```sh
+VM_GATE_CONFIG=/path/to/operator.json gate/vm-gate run \
+  --project aweb-cloud --diagnostic hosted-founder --intent branch \
+  --repo /path/to/cloud --sha <exact-cloud-sha> --machine merak \
+  --sink-repo /path/to/ac --pair /path/to/three-file-pair \
+  --pair-receipt-sha256 <receipt-sha256> --receipt /path/to/diagnostic.json
+```
+
+Source, sink, pair and platform are admitted before Docker. A sink-delivered code
+qualifies this diagnostic only: real outbound delivery to an authorised readable
+mailbox, public-CA TLS and customer hosted E2E remain separate.

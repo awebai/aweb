@@ -1763,6 +1763,145 @@ class ProjectJob(CloudFixture, unittest.TestCase):
                 self.assertIn("--pair", receipt["vm_gate"]["error"])
         self.assertEqual(self.calls, [])
 
+    def founder_inputs(self, selector='SELECTABLE = (*STAGES, "founder")\n'):
+        self.without_hermes_key()
+        sink, commit, digest = self.sink_repository()
+        head = self.journeys_head(journey_gate(commit, digest) + selector)
+        pair, pin, _ = self.real_pair()
+        return head, (
+            "--diagnostic",
+            "hosted-founder",
+            "--intent",
+            "branch",
+            "--sink-repo",
+            str(sink),
+            "--pair",
+            str(pair),
+            "--pair-receipt-sha256",
+            pin,
+        )
+
+    def test_founder_diagnostic_has_its_own_receipt_and_three_rows(self):
+        head, extra = self.founder_inputs()
+        self.pilot_evidence(
+            stages={s: "PASSED" for s in ("tool-image", "image", "founder")}, sha=head
+        )
+        code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(receipt["kind"], "hosted-founder-diagnostic")
+        self.assertEqual(receipt["scope"], "diagnostic")
+        self.assertFalse(receipt["release_qualified"])
+        self.assertEqual(receipt["requested_stages"], ["image", "founder"])
+        self.assertEqual(set(receipt["stages"]), {"tool-image", "image", "founder"})
+        self.assertEqual(receipt["installed_pair"]["row"], "founder")
+        [call] = self.calls
+        self.assertIn("'GATE_STAGES=image founder'", call["command"])
+        self.assertIn("AWEB_GATE_PAIR_DIR=", call["command"])
+        self.assertNotIn("FOUNDER_PAIR", call["command"])
+        inputs = call["executor_factory"].keywords["release"]
+        self.assertEqual(
+            inputs["private"], receipt["installed_pair"]["private_directory"]
+        )
+        self.assertIsNotNone(inputs["pair_source"])
+        self.assertIsNotNone(inputs["sink"])
+
+    def test_founder_diagnostic_requires_every_row_and_refuses_other_coverage(self):
+        head, extra = self.founder_inputs()
+        cases = [
+            {"image": "PASSED", "founder": "PASSED"},
+            {"tool-image": "PASSED", "image": "PASSED"},
+            {"tool-image": "PASSED", "image": "PASSED", "founder": "FAILED"},
+            {
+                "tool-image": "PASSED",
+                "image": "PASSED",
+                "founder": "PASSED",
+                "checks": "PASSED",
+            },
+        ]
+        for stages in cases:
+            self.pilot_evidence(stages=stages, sha=head)
+            code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+            self.assertEqual(code, 1, receipt)
+            self.assertTrue(any(v != "PASSED" for v in receipt["stages"].values()))
+
+    def test_founder_diagnostic_refuses_release_generic_selector_and_wrong_project(
+        self,
+    ):
+        head, extra = self.founder_inputs()
+        for project_name, more in [
+            ("aweb-cloud", ("--intent", "train")),
+            ("aweb-cloud", ("--image", PILOT_INDEX)),
+            ("aweb-cloud", ("--stages", "image founder")),
+            ("aweb-cloud", ("--command", "true")),
+            ("aweb", ()),
+        ]:
+            code, receipt = self.invoke(
+                project_name, *extra, *more, sha=head, repo=self.cloud
+            )
+            self.assertEqual(code, 2, receipt)
+        self.assertEqual(self.calls, [])
+
+    def test_founder_diagnostic_source_selector_is_read_before_runtime(self):
+        for selector in [
+            "",
+            "SELECTABLE = STAGES\n",
+            'SELECTABLE = (*STAGES, "founder")\nSELECTABLE = ()\n',
+        ]:
+            # Fresh source and sink per subcase, keeping an unsupported selector out of the runtime.
+            if selector:
+                text = (self.cloud / "scripts/gate.py").read_text()
+                text = text[: text.find("SELECTABLE")] if "SELECTABLE" in text else text
+                (self.cloud / "scripts/gate.py").write_text(text + selector)
+                git(self.cloud, "add", ".")
+                git(self.cloud, "commit", "-qm", "unsupported selector")
+                head = git(self.cloud, "rev-parse", "HEAD")
+            else:
+                head, extra = self.founder_inputs()
+                text = (
+                    (self.cloud / "scripts/gate.py")
+                    .read_text()
+                    .replace('SELECTABLE = (*STAGES, "founder")\n', "")
+                )
+                (self.cloud / "scripts/gate.py").write_text(text)
+                git(self.cloud, "add", ".")
+                git(self.cloud, "commit", "-qm", "no optional selector")
+                head = git(self.cloud, "rev-parse", "HEAD")
+            code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+            self.assertEqual(code, 2, receipt)
+        self.assertEqual(self.calls, [])
+
+    def test_founder_diagnostic_keeps_native_refusal_and_infrastructure_outcomes(self):
+        head, extra = self.founder_inputs()
+        for suite, code_expected in [("1", 1), ("2", 2), ("70", 70)]:
+            self.pilot_evidence(
+                stages={s: "PASSED" for s in ("tool-image", "image", "founder")},
+                suite=suite,
+                sha=head,
+            )
+            code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+            self.assertEqual(code, code_expected, receipt)
+            self.assertEqual(receipt["suite_exit"], int(suite))
+            self.assertEqual(receipt["scope"], "diagnostic")
+            self.assertFalse(receipt["release_qualified"])
+
+    def test_founder_diagnostic_wrong_pair_pin_stops_before_runtime(self):
+        head, extra = self.founder_inputs()
+        code, receipt = self.invoke(
+            "aweb-cloud", *extra, "--pair-receipt-sha256", "0" * 64, sha=head
+        )
+        self.assertEqual(code, 2, receipt)
+        self.assertEqual(self.calls, [])
+
+    def test_optional_founder_does_not_weaken_full_project_rules(self):
+        head, extra = self.founder_inputs()
+        # The optional founder stage declares no INSTALLED_PAIR_ROW for ordinary journeys.
+        full = extra[4:]
+        code, receipt = self.invoke("aweb-cloud", *full, sha=head)
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("no INSTALLED_PAIR_ROW", receipt["vm_gate"]["error"])
+        self.assertNotIn("diagnostic", receipt)
+        self.assertEqual(self.calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()
