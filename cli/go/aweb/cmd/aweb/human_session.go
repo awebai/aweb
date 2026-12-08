@@ -57,24 +57,35 @@ type humanSigningSession struct {
 	// release, when set, releases the selected custody the session signs
 	// through, on close.
 	release func()
+	// inFlight is held for reading by each selected signature, from its
+	// check that the session is open until its callback returns; close
+	// takes it for writing before release, so the custody is never released
+	// or wiped under a signature, and an act already made is not undone.
+	inFlight sync.RWMutex
 }
 
 func (h *humanSigningSession) close() {
 	h.keyMu.Lock()
-	defer h.keyMu.Unlock()
 	if h.closed {
+		h.keyMu.Unlock()
 		return
 	}
 	h.closed = true
 	wipeBytes(h.unlockedKey)
 	h.unlockedKey = nil
-	if h.release != nil {
-		h.release()
-		h.release = nil
-	}
+	release := h.release
+	h.release = nil
 	if h.stopSignals != nil {
 		h.stopSignals()
 		h.stopSignals = nil
+	}
+	h.keyMu.Unlock()
+	// A keychain session has no release and never waits here, so an
+	// interrupt during its passphrase prompt still closes it at once.
+	if release != nil {
+		h.inFlight.Lock()
+		release()
+		h.inFlight.Unlock()
 	}
 }
 
@@ -186,11 +197,15 @@ func newSelectedSigningSession(rec *awconfig.HumanRecord, signer founderauth.Per
 		h.signMu.Lock()
 		defer h.signMu.Unlock()
 		h.keyMu.Lock()
-		closed := h.closed
-		h.keyMu.Unlock()
-		if closed {
+		if h.closed {
+			h.keyMu.Unlock()
 			return "", nil, fmt.Errorf("human command has ended")
 		}
+		// Taken under keyMu while the session is open, so close, which marks
+		// it closed under keyMu, then waits for this signature before release.
+		h.inFlight.RLock()
+		h.keyMu.Unlock()
+		defer h.inFlight.RUnlock()
 		n++
 		if _, err := fmt.Fprintf(h.output, "Sign as %s to signature %d: %s; %s.\n", id, n, h.operation, description); err != nil {
 			return "", nil, err
