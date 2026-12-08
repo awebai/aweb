@@ -61,13 +61,19 @@ func (e *verifierUnreachable) Error() string { return e.err.Error() }
 func (e *verifierUnreachable) Unwrap() error { return e.err }
 
 // uncertain is an outcome that says nothing about the verifier's answer: no
-// answer reached Bob, or the verifier said it cannot answer now.
+// answer reached Bob, the verifier said it cannot answer now, or a front
+// before it answered that the verifier did not (502 and 504 are a gateway's
+// own answers, never the verifier's).
 func uncertain(answer verifierAnswer, err error) bool {
 	var unreachable *verifierUnreachable
 	if err != nil {
 		return errors.As(err, &unreachable)
 	}
-	return answer.status == http.StatusServiceUnavailable
+	switch answer.status {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
 }
 
 type verifierAnswer struct {

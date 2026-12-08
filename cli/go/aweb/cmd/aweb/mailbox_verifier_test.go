@@ -7,7 +7,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/mail"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -145,10 +148,13 @@ func (b *inbox) code(t *testing.T, address string) string {
 }
 
 // selfHostedVerifier is the self-hosted verifier (mailbox-verifier/) as a real
-// process, mailing through an inbox; its base URL has a path prefix.
+// process, mailing through an inbox; its base URL has a path prefix. It
+// listens at Listen, which is BaseURL's own host unless a front stands
+// between them.
 type selfHostedVerifier struct {
 	State   string
 	BaseURL string
+	Listen  string
 	DIDKey  string
 	Inbox   *inbox
 	served  *exec.Cmd
@@ -189,7 +195,8 @@ func newMailboxVerifier(t *testing.T) *selfHostedVerifier {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v.BaseURL = "http://" + listener.Addr().String() + "/verify"
+	v.Listen = listener.Addr().String()
+	v.BaseURL = "http://" + v.Listen + mailboxVerifierPrefix
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -197,13 +204,16 @@ func newMailboxVerifier(t *testing.T) *selfHostedVerifier {
 	return v
 }
 
-// serve starts the verifier and waits until it answers.
+// mailboxVerifierPrefix is the path prefix of the test verifier's base URL.
+const mailboxVerifierPrefix = "/verify"
+
+// serve starts the verifier and waits until it answers at its own address.
 func (v *selfHostedVerifier) serve(t *testing.T) {
 	t.Helper()
 	v.launch(t)
 	deadline := time.Now().Add(60 * time.Second)
 	for {
-		response, err := http.Post(v.BaseURL+mailboxChallenges, "application/json", strings.NewReader("{}"))
+		response, err := http.Post("http://"+v.Listen+mailboxVerifierPrefix+mailboxChallenges, "application/json", strings.NewReader("{}"))
 		if err == nil {
 			response.Body.Close()
 			return
@@ -218,7 +228,7 @@ func (v *selfHostedVerifier) serve(t *testing.T) {
 // launch starts the verifier without waiting for it to answer.
 func (v *selfHostedVerifier) launch(t *testing.T) {
 	t.Helper()
-	host, port, err := net.SplitHostPort(strings.TrimSuffix(strings.TrimPrefix(v.BaseURL, "http://"), "/verify"))
+	host, port, err := net.SplitHostPort(v.Listen)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,6 +261,20 @@ func (v *selfHostedVerifier) stop(t *testing.T) {
 		<-done
 		t.Errorf("the mailbox verifier did not stop on SIGTERM")
 	}
+}
+
+// behindFront puts a reverse proxy in front of the verifier, as an operator's
+// TLS front does: its base URL becomes the front's, with the same path, and a
+// stopped verifier then answers through the front with a gateway error.
+func (v *selfHostedVerifier) behindFront(t *testing.T) {
+	t.Helper()
+	backend, err := url.Parse("http://" + v.Listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := httptest.NewServer(httputil.NewSingleHostReverseProxy(backend))
+	t.Cleanup(front.Close)
+	v.BaseURL = front.URL + mailboxVerifierPrefix
 }
 
 // forget deletes every challenge from the verifier's store, as its retention

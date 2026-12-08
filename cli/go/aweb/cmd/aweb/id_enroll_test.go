@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,6 +113,19 @@ func newIssuanceWorld(t *testing.T, ctx context.Context) *issuanceWorld {
 	t.Helper()
 	w := newPeopleWorld(t, ctx)
 	w.Mailbox = newMailboxVerifier(t)
+	w.Mailbox.serve(t)
+	w.Holder.trustVerifier(w.Mailbox.BaseURL, w.Mailbox.DIDKey)
+	w.Holder.serve(t)
+	return w
+}
+
+// newFrontedIssuanceWorld is newIssuanceWorld with the verifier behind a
+// reverse proxy, at the front's base URL.
+func newFrontedIssuanceWorld(t *testing.T, ctx context.Context) *issuanceWorld {
+	t.Helper()
+	w := newPeopleWorld(t, ctx)
+	w.Mailbox = newMailboxVerifier(t)
+	w.Mailbox.behindFront(t)
 	w.Mailbox.serve(t)
 	w.Holder.trustVerifier(w.Mailbox.BaseURL, w.Mailbox.DIDKey)
 	w.Holder.serve(t)
@@ -548,6 +562,67 @@ func TestEnrollKeepsTheChallengeWhenTheVerifierCannotComplete(t *testing.T) {
 	}
 	if _, err := os.Stat(kept); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the completed challenge is still kept: %v", err)
+	}
+}
+
+// Behind an operator's front, a stopped verifier answers with the front's
+// gateway error, not the verifier's own: that is the same outage as a
+// verifier that cannot be reached. Starting keeps nothing; completing keeps
+// the challenge, and once the verifier is back the code it mailed completes.
+func TestEnrollTreatsAFrontsGatewayErrorAsTheVerifierUnavailable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFrontedIssuanceWorld(t, ctx)
+	invited := w.invite(t, ctx, "verified-email")
+
+	w.Mailbox.stop(t)
+	_, err := w.enroll(t, ctx, invited.Invitation, "")
+	if refusalCode(err) != "mailbox_verifier_unavailable" {
+		t.Fatalf("enroll with the verifier stopped behind its front: %v", err)
+	}
+	if _, err := os.Stat(keptChallengeFile(t, w, invited.InvitationID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a challenge was kept though none started: %v", err)
+	}
+
+	w.Mailbox.serve(t)
+	w.Bob.BeforeCode = func() { w.Mailbox.stop(t) }
+	_, err = w.enroll(t, ctx, invited.Invitation, "")
+	if refusalCode(err) != "mailbox_verifier_unavailable" {
+		t.Fatalf("enroll with the verifier stopped after it mailed the code: %v", err)
+	}
+	if _, err := os.Stat(keptChallengeFile(t, w, invited.InvitationID)); err != nil {
+		t.Fatalf("the challenge was not kept: %v", err)
+	}
+
+	w.Bob.BeforeCode = nil
+	w.Mailbox.serve(t)
+	out, err := w.enroll(t, ctx, invited.Invitation, "")
+	if err != nil || out.Status != "registered" {
+		t.Fatalf("Bob enrolls once the verifier is back: %+v, %v", out, err)
+	}
+	if w.mailed() != 1 || w.Bob.Asked != 2 {
+		t.Fatalf("the verifier mailed %d codes and Bob was asked %d times", w.mailed(), w.Bob.Asked)
+	}
+}
+
+// Only an answer that is not the verifier's is uncertain: no answer, its own
+// 503, or a front's 502 or 504. Every other status is the verifier's answer.
+func TestOnlyAnAnswerThatIsNotTheVerifiersIsUncertain(t *testing.T) {
+	for status, want := range map[int]bool{
+		http.StatusOK: false, http.StatusAccepted: false, http.StatusBadRequest: false,
+		http.StatusUnauthorized: false, http.StatusNotFound: false, http.StatusConflict: false,
+		http.StatusGone: false, http.StatusTooManyRequests: false, http.StatusInternalServerError: false,
+		http.StatusBadGateway: true, http.StatusServiceUnavailable: true, http.StatusGatewayTimeout: true,
+	} {
+		if got := uncertain(verifierAnswer{status: status}, nil); got != want {
+			t.Errorf("HTTP %d: uncertain = %v, want %v", status, got, want)
+		}
+	}
+	if !uncertain(verifierAnswer{}, &verifierUnreachable{err: errors.New("connection refused")}) {
+		t.Errorf("an unreachable verifier is not uncertain")
+	}
+	if uncertain(verifierAnswer{}, errors.New("signer refused")) {
+		t.Errorf("Bob's own failure is uncertain")
 	}
 }
 
