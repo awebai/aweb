@@ -213,6 +213,25 @@ def _request_shape(request: Any) -> None:
         raise IDCertificateError("invalid_shape")
 
 
+def encode_id_certificate_response(request_id: str, chain: dict[str, Any]) -> bytes:
+    """The canonical response file answering ``request_id`` with ``chain``.
+
+    The same bytes as Go's EncodeIDCertificateResponse: a response only in
+    the strict shape ``parse_id_certificate_response`` reads, refused with
+    IDCertificateError otherwise.
+    """
+    response = {"v": 1, "request_id": request_id, "chain": chain}
+    if not _is_uuid(request_id):
+        raise IDCertificateError("invalid_shape")
+    if len(_canonical(chain)) > ID_CHAIN_MAX_BYTES:
+        raise IDCertificateError("bundle_too_large")
+    _bundle_shape(chain)
+    raw = _canonical(response)
+    if len(raw) > _MAX_BYTES:
+        raise IDCertificateError("bundle_too_large")
+    return raw
+
+
 def parse_id_certificate_response(raw: bytes, *, request: bytes) -> dict[str, Any]:
     """Read the parent's response file against the request file it answers.
 

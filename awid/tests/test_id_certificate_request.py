@@ -13,6 +13,7 @@ from nacl.signing import SigningKey
 
 from awid.id_certificate_request import (
     build_id_certificate_request,
+    encode_id_certificate_response,
     id_certificate_request_signing_bytes,
     parse_id_certificate_request,
     parse_id_certificate_response,
@@ -424,6 +425,25 @@ def test_a_response_is_read_only_against_a_valid_request():
             request=request_bytes("bad-subject-signature"),
         )
     assert refused.value.code == "invalid_signature"
+
+
+@pytest.mark.parametrize("name", sorted(RESPONSES))
+def test_an_encoded_response_is_the_frozen_response_byte_for_byte(name):
+    response = RESPONSES[name]["response"]
+    encoded = encode_id_certificate_response(response["request_id"], response["chain"])
+    assert encoded == RESPONSES[name]["canonical_utf8"].encode()
+
+
+def test_a_response_that_cannot_be_read_is_never_encoded():
+    response = RESPONSES["human-issued"]["response"]
+    with pytest.raises(IDCertificateError) as refused:
+        encode_id_certificate_response("not-a-uuid", response["chain"])
+    assert refused.value.code == "invalid_shape"
+    with pytest.raises(IDCertificateError) as refused:
+        encode_id_certificate_response(
+            response["request_id"], dict(response["chain"], certificates=[])
+        )
+    assert refused.value.code == "invalid_shape"
 
 
 def assert_response_refused(raw, reason):
