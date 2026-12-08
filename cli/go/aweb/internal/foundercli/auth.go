@@ -240,7 +240,7 @@ func NewAuthCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			p, err := orgcreate.OpenFounderPerson(cmd.Context(), home, domain)
+			p, err := orgcreate.OpenFounderPerson(cmd.Context(), home, domain, nil)
 			if err != nil {
 				return err
 			}

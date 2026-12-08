@@ -4,10 +4,12 @@ package founderauth
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -53,6 +55,10 @@ func (c completionRoute) RoundTrip(r *http.Request) (*http.Response, error) {
 	return c.transport.RoundTrip(copy)
 }
 func newCompletionPeer(t *testing.T, hosted bool) *completionPeer {
+	return newCompletionPeerAt(t, hosted, false)
+}
+
+func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -84,6 +90,12 @@ func newCompletionPeer(t *testing.T, hosted bool) *completionPeer {
 	}
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.serve(t, w, r) }))
 	t.Cleanup(peer.Close)
+	// An explicitly selected loopback pin lets provider tests use the
+	// production HTTP constructor, without replacing its client or transport.
+	// DNS still omits registry, so the existing selected-pin rule applies.
+	if loopbackPin {
+		f.pin = peer.URL
+	}
 	target, _ := url.Parse(peer.URL)
 	client := &http.Client{Transport: completionRoute{target, http.DefaultTransport}}
 	resolver := dnsRecords{"_awid.example.com": {"awid=v1; controller=" + awid.ComputeDIDKey(controller.Public().(ed25519.PublicKey)) + ";"}}
@@ -111,6 +123,11 @@ func newCompletionPeer(t *testing.T, hosted bool) *completionPeer {
 	p.state.ID = awid.ComputeStableID(subject.Public().(ed25519.PublicKey))
 	p.state.Key = awid.ComputeDIDKey(subject.Public().(ed25519.PublicKey))
 	p.state.IssuerDomain = "example.com"
+	// Keep this protected synthetic profile consistent for tests that reopen
+	// it through the actual selected-person provider.
+	if err := awid.SaveSigningKey(filepath.Join(p.Home(), "signing.key"), p.key); err != nil {
+		t.Fatal(err)
+	}
 	retainRequest(t, p)
 	request, err := p.checkRequest()
 	if err != nil {
@@ -386,6 +403,65 @@ func TestCompletedFounderAndLoginKeepTheOtherSelectedPerson(t *testing.T) {
 			selected, err := personlocal.Selected()
 			if err != nil || selected != other {
 				t.Fatal("completion replaced the selected person")
+			}
+		})
+	}
+}
+
+// The command's DNS source must reach both current-identity providers and
+// every later signature. The HTTP peer supplies unchanged signed corpus
+// authority; a later DNS refusal still denies signing with those same bytes.
+type selectedDNS struct {
+	base        awid.TXTResolver
+	calls       int
+	unavailable bool
+}
+
+func (d *selectedDNS) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	d.calls++
+	if d.unavailable {
+		return nil, &net.DNSError{IsNotFound: true}
+	}
+	return d.base.LookupTXT(ctx, name)
+}
+func TestSelectedPersonUsesTheCommandResolverForOpenAndEverySignature(t *testing.T) {
+	for _, hosted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hosted_%v", hosted), func(t *testing.T) {
+			f := newCompletionPeerAt(t, false, true)
+			if hosted {
+				if result, err := f.p.Enroll(t.Context()); err != nil || result.Status != "registered" {
+					t.Fatalf("prepare hosted original: %+v %v", result, err)
+				}
+			} else {
+				if result, err := orgcreate.Create(t.Context(), f.options); err != nil || result.Status != "created" {
+					t.Fatalf("prepare founder original: %+v %v", result, err)
+				}
+			}
+			id, key, domain := f.p.ID(), f.p.Key(), f.p.state.IssuerDomain
+			resolver := &selectedDNS{base: f.p.options.Resolver}
+			f.p.Close()
+			person, err := OpenSelectedPerson(t.Context(), id, domain, resolver)
+			if err != nil {
+				t.Fatalf("open with the command resolver: %v", err)
+			}
+			defer person.Close()
+			if resolver.calls == 0 || person.ID != id || person.DIDKey != key || person.Domain != domain {
+				t.Fatal("opening ignored the command's selected original or DNS source")
+			}
+			before := resolver.calls
+			payload := []byte("selected-person resolver control")
+			did, signature, err := person.Sign(payload, "verify the selected-person DNS seam")
+			public, decodeErr := awid.ExtractPublicKey(key)
+			if err != nil || decodeErr != nil || did != key || !ed25519.Verify(public, payload, signature) || resolver.calls <= before {
+				t.Fatalf("signature did not recheck through the command resolver: %v", err)
+			}
+			resolver.unavailable = true
+			if _, signature, err := person.Sign(payload, "refuse after DNS evidence disappears"); err == nil || len(signature) != 0 {
+				t.Fatalf("signed after DNS refusal: %v", err)
+			}
+			person.Close()
+			if _, _, err := person.Sign(payload, "after close"); err == nil {
+				t.Fatal("signed after command close")
 			}
 		})
 	}

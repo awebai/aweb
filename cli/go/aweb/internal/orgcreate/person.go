@@ -13,7 +13,9 @@ import (
 
 // OpenFounderPerson opens the existing subject only, never the controller or
 // team key. Selecting custody does not rerun founding or recreate anything.
-func OpenFounderPerson(ctx context.Context, home, domain string) (personlocal.PersonSigner, error) {
+// resolver supplies DNS evidence through the existing pin/status owners; nil
+// keeps their OS-resolver default. It never chooses a different registry pin.
+func OpenFounderPerson(ctx context.Context, home, domain string, resolver awid.TXTResolver) (personlocal.PersonSigner, error) {
 	var none personlocal.PersonSigner
 	if err := protected(home, true); err != nil {
 		return none, err
@@ -47,18 +49,18 @@ func OpenFounderPerson(ctx context.Context, home, domain string) (personlocal.Pe
 		// A person's current validity survives ordinary namespace key history;
 		// founding's stronger original-admin/controller checks are not imposed on
 		// later personal actions. The identity verifier checks those epochs.
-		c := awid.NewAWIDRegistryClient(nil, nil)
+		c := awid.NewAWIDRegistryClient(nil, resolver)
 		if s.RegistryTrusted {
 			if err := c.TrustRegistryOrigin(s.Registry); err != nil {
 				return err
 			}
 		}
-		status := awid.NewIDStatusClient(c, nil)
+		status := awid.NewIDStatusClient(c, resolver)
 		status.Authority = func(ctx context.Context, domain string) (awid.DomainAuthority, error) {
 			if domain != s.Domain {
 				return awid.DomainAuthority{}, fmt.Errorf("unexpected selected-person namespace")
 			}
-			return registryselection.CheckPin(ctx, nil, domain, s.Registry)
+			return registryselection.CheckPin(ctx, resolver, domain, s.Registry)
 		}
 		status.Route = func(ctx context.Context, domain string) (string, error) {
 			if _, err := status.Authority(ctx, domain); err != nil {

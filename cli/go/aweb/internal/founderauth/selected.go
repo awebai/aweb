@@ -14,7 +14,9 @@ type PersonSigner = personlocal.PersonSigner
 // OpenSelectedPerson exposes current public identity and a command-owned
 // signing callback; it never returns private key bytes or synthesises a TTY.
 // Membership installation uses RecordDir, the canonical HumanRecord directory.
-func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string) (PersonSigner, error) {
+// resolver is the command's DNS source for each current check; nil keeps the
+// existing OS-resolver default and never overrides the retained registry pin.
+func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string, resolver awid.TXTResolver) (PersonSigner, error) {
 	var none PersonSigner
 	selection, err := personlocal.Selected()
 	if err != nil {
@@ -24,7 +26,7 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string) 
 		return none, err
 	}
 	if selection.Kind == "founder" {
-		person, err := orgcreate.OpenFounderPerson(ctx, selection.Home, selection.Domain)
+		person, err := orgcreate.OpenFounderPerson(ctx, selection.Home, selection.Domain, resolver)
 		if err != nil {
 			return none, err
 		}
@@ -37,7 +39,7 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string) 
 	if selection.Kind != "hosted" {
 		return none, fmt.Errorf("unsupported selected-person custody")
 	}
-	p, err := OpenExisting(Options{Origin: selection.Origin, Address: selection.Address, Home: selection.Home, Registry: selection.Registry, IssuerDomain: selection.Domain})
+	p, err := OpenExisting(Options{Origin: selection.Origin, Address: selection.Address, Home: selection.Home, Registry: selection.Registry, IssuerDomain: selection.Domain, Resolver: resolver})
 	if err != nil {
 		return none, err
 	}
