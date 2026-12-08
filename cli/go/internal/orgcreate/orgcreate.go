@@ -28,6 +28,7 @@ const DefaultFounderRegistry = "https://api.awdid.org"
 
 // Key inputs are paths to protected signer files, never private bytes in argv.
 type Options struct {
+	CommandName                                    string
 	Domain, Name, Home, Directory, Registry        string
 	ControllerKey, FounderKey, AdminKey, FounderID string
 	ProveHuman                                     bool
@@ -100,6 +101,12 @@ type operation struct {
 
 // ResolveOptions validates and resolves local targets without creating state.
 func ResolveOptions(o Options) (Options, error) {
+	if o.CommandName == "" {
+		o.CommandName = "aw"
+	}
+	if o.CommandName != "aw" && o.CommandName != "aweb" {
+		return o, fmt.Errorf("unsupported founder command spelling")
+	}
 	o.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(o.Domain), "."))
 	label := regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	if len(o.Domain) > 253 || !strings.Contains(o.Domain, ".") {
@@ -166,6 +173,9 @@ func begin(o Options, prepare bool) (*operation, func(), error) {
 	var err error
 	o, err = ResolveOptions(o)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := protectGitCustody(o.Home); err != nil {
 		return nil, nil, err
 	}
 	if err := pathpreflight.PreflightDir(o.Home, "founder home", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
@@ -360,7 +370,7 @@ func (op *operation) result(code, message string) Result {
 	if name == "" {
 		name = "NAME"
 	}
-	finish := "aw org create --root-domain " + s.Domain + " " + name + " --home " + shellQuote(op.home)
+	finish := op.options.CommandName + " org create --root-domain " + s.Domain + " " + name + " --home " + shellQuote(op.home)
 	if s.ProofRequested {
 		finish += " --prove-human"
 	}

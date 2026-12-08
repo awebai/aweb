@@ -1,3 +1,5 @@
+//go:build !windows
+
 package main
 
 import (
@@ -11,7 +13,7 @@ import (
 	"time"
 )
 
-// A real subprocess with pipes has no controlling terminal. Preparation must
+// A detached real subprocess has no controlling terminal. Preparation must
 // stay local even when no account, keychain or network service exists.
 func TestOrgFounderOfflineCLI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
