@@ -204,6 +204,7 @@ func founderHomeSelection(cmd *cobra.Command) error {
 
 func newTeamJoinCmd() *cobra.Command {
 	var human, humanDomain, address, name string
+	var hostedFlags hostedJoinFlags
 	var hosted bool
 	var timeout time.Duration
 	cmd := &cobra.Command{
@@ -223,6 +224,9 @@ func newTeamJoinCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if hosted {
 				var person *personSelection
+				if (strings.TrimSpace(human) != "" || strings.TrimSpace(humanDomain) != "") && (hostedFlags.Registry != "" || hostedFlags.AuthHome != "") {
+					return usage("--registry and --auth-home choose a new ID's sign-in; give them without --human")
+				}
 				if strings.TrimSpace(human) != "" || strings.TrimSpace(humanDomain) != "" {
 					selected, err := selectPerson(cmd, human, humanDomain)
 					if err != nil {
@@ -233,10 +237,10 @@ func newTeamJoinCmd() *cobra.Command {
 					}
 					person = selected
 				}
-				return runHostedJoin(cmd, person, address, name, timeout)
+				return runHostedJoin(cmd, person, address, name, hostedFlags, timeout)
 			}
-			if address != "" || name != "" {
-				return usage("--address and --name apply only with --hosted")
+			if address != "" || name != "" || hostedFlags != (hostedJoinFlags{}) {
+				return usage("--address, --name, --service, --registry and --auth-home apply only with --hosted")
 			}
 			person, err := selectPerson(cmd, human, humanDomain)
 			if err != nil {
@@ -263,6 +267,9 @@ func newTeamJoinCmd() *cobra.Command {
 	cmd.Flags().StringVar(&address, "address", "", "With --hosted: the email address the invitation was sent to")
 	cmd.Flags().StringVar(&name, "name", "", "With --hosted: your name in the team, when the invitation leaves it to you")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "With --hosted: how long to wait for sign-in and admission")
+	cmd.Flags().StringVar(&hostedFlags.Service, "service", "", "With --hosted: the hosted service, which must be the invitation's")
+	cmd.Flags().StringVar(&hostedFlags.Registry, "registry", "", "With --hosted and no --human: the registry a new ID is enrolled at")
+	cmd.Flags().StringVar(&hostedFlags.AuthHome, "auth-home", "", "With --hosted and no --human: the protected sign-in home of the new ID")
 	return cmd
 }
 

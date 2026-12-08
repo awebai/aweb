@@ -119,3 +119,32 @@ func TestHostedInviteFlagsAndTheEmailRefusal(t *testing.T) {
 		t.Errorf("--hosted beside --founder-home: %v", err)
 	}
 }
+
+// The hosted flags a driver passes: --service must be the invitation's own
+// service; --registry and --auth-home choose the new ID's registry and
+// sign-in home, and apply only to a new ID.
+func TestHostedJoinServiceRegistryAndAuthHome(t *testing.T) {
+	home := hostedJoinHome(t)
+	token := hostedToken(t, "http://localhost:1/api")
+	if _, err := runJoin(t, token+"\n", "--hosted", "--address", "bob@example.com", "--service", "https://other.example.test"); err == nil || !strings.Contains(err.Error(), "--service") {
+		t.Errorf("a --service other than the invitation's: %v", err)
+	}
+	for _, flag := range []string{"--registry", "--auth-home"} {
+		if _, err := runJoin(t, token+"\n", "--hosted", "--address", "bob@example.com", "--human", "did:aw:bob", "--human-domain", "bob-issuer.test", flag, "x"); err == nil || !strings.Contains(err.Error(), "new ID") {
+			t.Errorf("%s beside --human: %v", flag, err)
+		}
+	}
+	// A new ID's sign-in is made at --auth-home with --registry pinned, before
+	// the (here unreachable) service is asked anything.
+	authHome := filepath.Join(home, "homes", "hosted")
+	if _, err := runJoin(t, token+"\n", "--hosted", "--address", "bob@example.com", "--service", "http://localhost:1", "--registry", "https://registry.example.test", "--auth-home", authHome); err == nil {
+		t.Fatal("a join against an unreachable service succeeded")
+	}
+	raw, err := os.ReadFile(filepath.Join(authHome, "login.json"))
+	if err != nil {
+		t.Fatalf("the new ID's sign-in was not made at --auth-home: %v", err)
+	}
+	if !strings.Contains(string(raw), `"registry":"https://registry.example.test"`) {
+		t.Fatalf("the sign-in does not pin --registry: %s", raw)
+	}
+}

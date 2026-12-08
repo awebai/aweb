@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -84,7 +85,13 @@ func hostedJoinOrigin(token awid.HostedInvitationToken) (string, error) {
 // stdin, signed in as address. With person set it is that existing person,
 // signing through their own custody; without, it obtains a new ID from the
 // service. The intent is pinned per invitation before sign-in.
-func runHostedJoin(cmd *cobra.Command, person *personSelection, address, name string, timeout time.Duration) error {
+// hostedJoinFlags are the hosted service a driver names, which must be the
+// invitation's, and, for a new ID only, its registry and sign-in home.
+type hostedJoinFlags struct {
+	Service, Registry, AuthHome string
+}
+
+func runHostedJoin(cmd *cobra.Command, person *personSelection, address, name string, flags hostedJoinFlags, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 	defer cancel()
 	input := newHostedJoinInput(cmd.InOrStdin(), cmd.ErrOrStderr())
@@ -101,6 +108,12 @@ func runHostedJoin(cmd *cobra.Command, person *personSelection, address, name st
 	if err != nil {
 		return err
 	}
+	if service := strings.TrimSuffix(strings.TrimSpace(flags.Service), "/"); service != "" {
+		named, err := awid.CanonicalRegistryServerOrigin(strings.TrimSuffix(service, "/api"))
+		if err != nil || named != origin {
+			return usage("--service %s is not the invitation's service %s", flags.Service, origin)
+		}
+	}
 	address = strings.TrimSpace(address)
 	if address == "" {
 		return usage("--address is required: the email address the invitation was sent to")
@@ -112,7 +125,7 @@ func runHostedJoin(cmd *cobra.Command, person *personSelection, address, name st
 		return input.line("Enter the code from the email: ")
 	}
 	out := hostedJoinOutput{Identity: hostedJoinIdentity{Status: "pending"}, Admission: hostedJoinAdmission{Status: "pending"}}
-	admission, err := admitHosted(ctx, cmd, person, token, origin, address, name, readCode, &out)
+	admission, err := admitHosted(ctx, cmd, person, token, origin, address, name, flags, readCode, &out)
 	if err != nil {
 		if out.Identity.Status == "registered" {
 			return hostedJoinRefused(cmd, out, err)
@@ -170,7 +183,7 @@ var hostedJoinInstall = executeTeamJoin
 // binds or obtains their ID, inspects the invitation and accepts it with the
 // retained acceptance until the service admits it or ctx ends. out records
 // the identity as soon as it is registered.
-func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelection, token awid.HostedInvitationToken, origin, address, name string, readCode func(context.Context) (string, error), out *hostedJoinOutput) (founderauth.TeamAdmission, error) {
+func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelection, token awid.HostedInvitationToken, origin, address, name string, flags hostedJoinFlags, readCode func(context.Context) (string, error), out *hostedJoinOutput) (founderauth.TeamAdmission, error) {
 	var none founderauth.TeamAdmission
 	join, err := openHostedJoin(token.Encoded())
 	if err != nil {
@@ -220,16 +233,23 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		}
 	} else {
 		options.Scopes = []string{"cli.person_bind", "cli.person_issue", "cli.team_accept"}
+		options.Registry = flags.Registry
 		pinned := join.Pinned()
 		if pinned == nil {
 			// The first command chooses the person: the sign-in's own,
 			// created or reused at its protected home.
+			options.Home = flags.AuthHome
 			profile, err = founderauth.Open(options)
 		} else if pinned.Branch != "new" {
 			return none, refuse("join_subject_changed", "this invitation's join was started with an existing ID; resume it with --human and --human-domain")
 		} else {
 			// A resume reopens the pinned person's sign-in and never makes
 			// another: missing state refuses.
+			if flags.AuthHome != "" {
+				if home, err := filepath.Abs(flags.AuthHome); err != nil || home != pinned.Subject.Custody {
+					return none, refuse("join_subject_changed", "this invitation's join was started at another sign-in home; resume it with its original --auth-home")
+				}
+			}
 			options.Home = pinned.Subject.Custody
 			profile, err = founderauth.OpenExisting(options)
 		}
