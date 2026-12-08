@@ -309,15 +309,8 @@ func Open(o Options) (*Profile, error) {
 		if awid.ComputeDIDKey(p.key.Public().(ed25519.PublicKey)) != s.Key || awid.ComputeStableID(p.key.Public().(ed25519.PublicKey)) != s.ID {
 			return fail(fmt.Errorf("the retained person key changed; restore its original protected key"))
 		}
-		if !requested {
-			if err := checkScopes(s.Scopes); err != nil {
-				return fail(fmt.Errorf("the retained scope selection is invalid; restore the original state: %w", err))
-			}
-			o.Scopes = append([]string(nil), s.Scopes...)
-			p.options.Scopes = o.Scopes
-		}
-		if !sameScopes(s.Scopes, o.Scopes) {
-			return fail(fmt.Errorf("this pending sign-in retains another scope selection; resume its original scopes"))
+		if err := p.retainedScopes(requested); err != nil {
+			return fail(err)
 		}
 		if s.AccountID != "" && !uuid.MatchString(s.AccountID) {
 			return fail(fmt.Errorf("the retained account selector is invalid; restore the original state"))
@@ -346,6 +339,22 @@ func checkScopes(scopes []string) error {
 		if !allowed[scope] || (i > 0 && scope == scopes[i-1]) {
 			return fmt.Errorf("unsupported or repeated hosted CLI scope %q", scope)
 		}
+	}
+	return nil
+}
+
+// retainedScopes checks the retained scope selection against the open
+// request: no request takes the retained selection, and an explicit one must
+// equal it.
+func (p *Profile) retainedScopes(requested bool) error {
+	if !requested {
+		if err := checkScopes(p.state.Scopes); err != nil {
+			return fmt.Errorf("the retained scope selection is invalid; restore the original state: %w", err)
+		}
+		p.options.Scopes = append([]string(nil), p.state.Scopes...)
+	}
+	if !sameScopes(p.state.Scopes, p.options.Scopes) {
+		return fmt.Errorf("this pending sign-in retains another scope selection; resume its original scopes")
 	}
 	return nil
 }

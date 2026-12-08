@@ -177,3 +177,30 @@ func TestSubjectBindSendsTheSubjectAndRefusesAnotherPerson(t *testing.T) {
 		t.Fatalf("a bind naming another person was accepted: %v", err)
 	}
 }
+
+func TestSubjectProfileReopensWithItsRetainedScopes(t *testing.T) {
+	o := testOptions(t, "https://cloud.example.test")
+	o.Scopes = []string{"cli.person_bind", "cli.team_accept"}
+	subject, _ := testSubject(t)
+	p, err := OpenSubject(o, subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+	reopen := o
+	reopen.Scopes = nil
+	p, err = OpenSubject(reopen, subject)
+	if err != nil {
+		t.Fatalf("a no-request reopen refused the retained scopes: %v", err)
+	}
+	if !sameScopes(p.state.Scopes, o.Scopes) {
+		t.Fatalf("reopen changed the scopes to %v", p.state.Scopes)
+	}
+	p.Close()
+	other := o
+	other.Scopes = []string{"cli.person_bind"}
+	if p, err := OpenSubject(other, subject); err == nil {
+		p.Close()
+		t.Fatal("an explicit request for another scope set reopened the subject's sign-in")
+	}
+}

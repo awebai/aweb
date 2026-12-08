@@ -54,7 +54,7 @@ func OpenSubject(o Options, subject Subject) (*Profile, error) {
 		return nil, err
 	}
 	o.IssuerDomain = subject.Domain
-	p, _, err := openProfile(o, func(o Options) (string, error) { return SubjectProfileHome(o.Origin, o.Address, subject.ID) })
+	p, requested, err := openProfile(o, func(o Options) (string, error) { return SubjectProfileHome(o.Origin, o.Address, subject.ID) })
 	if err != nil {
 		return nil, err
 	}
@@ -80,8 +80,8 @@ func OpenSubject(o Options, subject Subject) (*Profile, error) {
 		if *s.Subject != *want || s.ID != subject.ID || s.Key != subject.Key {
 			return fail(refusal("join_subject_changed", "The retained sign-in belongs to "+s.ID+" with key "+s.Key+"; the selected person or key changed. Nothing was replaced; select the original person."))
 		}
-		if !sameScopes(s.Scopes, o.Scopes) {
-			return fail(fmt.Errorf("this pending sign-in retains another scope selection; resume its original scopes"))
+		if err := p.retainedScopes(requested); err != nil {
+			return fail(err)
 		}
 		// The chain is the current one the caller verified.
 		s.Chain = subject.Chain

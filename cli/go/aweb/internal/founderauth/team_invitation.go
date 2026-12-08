@@ -49,10 +49,17 @@ func (p *Profile) InspectTeamInvitation(ctx context.Context, body json.RawMessag
 	return claim, err
 }
 
-// AcceptTeamInvitation sends body, the person's closed acceptance, under the
-// session, signed as its person; the same bytes are sent again on retry. An
-// admitted answer must name this session's person, globally and active.
-func (p *Profile) AcceptTeamInvitation(ctx context.Context, body json.RawMessage) (TeamAdmission, error) {
+// TeamAdmissionTarget is the inspected invitation an acceptance is for:
+// its ID, its team and the name the person accepts under.
+type TeamAdmissionTarget struct {
+	InviteID, TeamID, Name string
+}
+
+// AcceptTeamInvitation sends body, the person's closed acceptance of target,
+// under the session, signed as its person; the same bytes are sent again on
+// retry. Every answer must be target's invitation; an admitted one must also
+// be its team and name, and this session's person, globally and active.
+func (p *Profile) AcceptTeamInvitation(ctx context.Context, body json.RawMessage, target TeamAdmissionTarget) (TeamAdmission, error) {
 	var admission TeamAdmission
 	path, err := p.sessionPath("/team-invitations/accept")
 	if err != nil {
@@ -61,10 +68,16 @@ func (p *Profile) AcceptTeamInvitation(ctx context.Context, body json.RawMessage
 	if err := p.do(ctx, http.MethodPost, path, body, true, &admission); err != nil {
 		return admission, err
 	}
+	if admission.InviteID != target.InviteID {
+		return admission, refusal("admission_target_mismatch", "The service answered for another invitation than the one inspected; nothing was installed.")
+	}
 	switch admission.Status {
 	case "unsettled":
 		return admission, nil
 	case "admitted":
+		if admission.TeamID != target.TeamID || admission.Name != target.Name {
+			return admission, refusal("admission_target_mismatch", "The service admitted another team or name than the inspected invitation's; nothing was installed.")
+		}
 		if admission.SubjectID != p.state.ID || admission.SubjectDIDKey != p.state.Key || admission.IdentityScope != "global" || admission.CertificateStatus != "active" {
 			return admission, refusal("admission_subject_mismatch", "The service answered an admission that is not this person's active global membership; nothing was reported joined.")
 		}

@@ -203,9 +203,10 @@ func runHostedJoin(cmd *cobra.Command, person *personSelection, address, name st
 	if err != nil {
 		return err
 	}
+	target := founderauth.TeamAdmissionTarget{InviteID: claim.InviteID, TeamID: claim.TeamID, Name: strings.ToLower(strings.TrimSpace(name))}
 	var admission founderauth.TeamAdmission
 	for {
-		admission, err = profile.AcceptTeamInvitation(ctx, accept.Body())
+		admission, err = profile.AcceptTeamInvitation(ctx, accept.Body(), target)
 		if err != nil {
 			return hostedJoinRefused(cmd, out, err)
 		}
