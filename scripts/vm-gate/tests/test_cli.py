@@ -361,3 +361,43 @@ class InstalledHeadTests(PairFixture, unittest.TestCase):
             self.runs[0]["command"],
             "AWEB_CANDIDATE_STAGES='static checks' make candidate-gate",
         )
+
+
+class RebindingHeadTests(PairFixture, unittest.TestCase):
+    """A head that rebinds a selector in another spelling is refused before any machine, with or without a pair,
+    whatever the first literal says."""
+
+    def setUp(self):
+        super().setUp()
+        from test_source import git
+
+        six = "static checks user-paths unit artifacts integration"
+        seven = "static checks user-paths installed-journeys unit artifacts integration"
+        (self.repo / "scripts/candidate-suite.sh").write_text(
+            f"all_stages=\"{six}\"\nall_stages='{seven}'\n"
+        )
+        (self.repo / "scripts/candidate-docker-gate.sh").write_text(
+            f"CANDIDATE_STAGES=\"{six}\"\nexport CANDIDATE_STAGES='{seven}'\n"
+        )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "rebinding")
+        self.sha = git(self.repo, "rev-parse", "HEAD")
+
+    def test_default_and_train_runs_are_refused_with_no_runtime(self):
+        for extra in (
+            ("--target", "merak"),
+            (
+                "--target",
+                "merak",
+                "--intent",
+                "train",
+                "--pair",
+                str(self.pair),
+                "--pair-receipt-sha256",
+                self.pin,
+            ),
+        ):
+            status, result = self.run_with(*extra)
+            self.assertEqual(status, Refused.exit_code, (extra, result))
+            self.assertIn("binds", result["error"])
+        self.assertEqual(self.runs, [])

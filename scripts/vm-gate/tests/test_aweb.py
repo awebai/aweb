@@ -106,3 +106,54 @@ class HeadStagesTests(unittest.TestCase):
         self.assertEqual(aweb.selected(None, None, head), head)
         self.assertEqual(aweb.selected("static", None, head), ("static",))
         self.assertEqual(aweb.selected(None, "make test-cli", head), ())
+
+
+class SelectorBindingTests(unittest.TestCase):
+    """Each selector has exactly one binding, and it is the supported literal: any other assignment, in any
+    spelling, refuses rather than being ignored. Nothing is evaluated."""
+
+    SIX = "static checks user-paths unit artifacts integration"
+    SEVEN = "static checks user-paths installed-journeys unit artifacts integration"
+
+    def read(self, suite_extra="", wrapper_extra=""):
+        files = {
+            "scripts/candidate-suite.sh": f'all_stages="{self.SIX}"\n{suite_extra}',
+            "scripts/candidate-docker-gate.sh": f'CANDIDATE_STAGES="{self.SIX}"\n{wrapper_extra}',
+        }
+        return lambda path: files[path]
+
+    def test_one_literal_binding_each_is_read(self):
+        self.assertEqual(aweb.head_stages(self.read()), tuple(self.SIX.split()))
+        self.assertEqual(
+            aweb.head_stages(
+                self.read(
+                    "for stage in $all_stages; do :; done\n",
+                    'REQUESTED="${STAGES:-$CANDIDATE_STAGES}"\nAWEB_CANDIDATE_STAGES=x\n',
+                )
+            ),
+            tuple(self.SIX.split()),
+        )
+
+    def test_any_other_binding_refuses(self):
+        for name, extra in (
+            ("all_stages", f"all_stages='{self.SEVEN}'\n"),
+            ("all_stages", f"export all_stages='{self.SEVEN}'\n"),
+            ("all_stages", " all_stages+=' installed-journeys'\n"),
+            ("all_stages", "x=1; all_stages=$other\n"),
+            ("all_stages", "declare -g all_stages\n"),
+            ("all_stages", "read -r all_stages < file\n"),
+            ("CANDIDATE_STAGES", f"CANDIDATE_STAGES='{self.SEVEN}'\n"),
+            ("CANDIDATE_STAGES", f'export CANDIDATE_STAGES="{self.SEVEN}"\n'),
+            ("CANDIDATE_STAGES", "printf -v CANDIDATE_STAGES '%s' x\n"),
+            ("CANDIDATE_STAGES", "readonly CANDIDATE_STAGES\n"),
+        ):
+            read = self.read(
+                extra if name == "all_stages" else "",
+                extra if name != "all_stages" else "",
+            )
+            with self.assertRaises(Refused, msg=extra):
+                aweb.head_stages(read)
+
+    def test_an_undecodable_contract_refuses(self):
+        with self.assertRaises(Refused):
+            aweb.head_stages(lambda path: b"\xff\xfe".decode("utf-8"))
