@@ -22,6 +22,7 @@ Each check is CONNECTED/READ, DENIED or ERROR; only DENIED is isolation. The pro
 which must make it fail with a named row: cred-b with cred-a's UID, cred-b's credentials mounted into cred-a, cred-a and
 cred-b on one network, and the shared group given the Docker socket.
 """
+
 import hashlib
 import json
 from pathlib import Path
@@ -49,7 +50,15 @@ WAKE_SOCKET = "/state/home/.config/aw/wake/control.sock"
 RELAY = """node -e 'const s=require("node:net").connect(2222,"127.0.0.1");process.stdin.pipe(s);s.pipe(process.stdout);s.on("error",()=>process.exit(1));'"""
 ISOLATED = "DENIED"
 # What this run created, and so may remove: cleanup never touches what it found.
-CREATED = {"host_root": False, "config_dir": False, "config": False, "groups": [], "dirs": [], "networks": [], "projects": []}
+CREATED = {
+    "host_root": False,
+    "config_dir": False,
+    "config": False,
+    "groups": [],
+    "dirs": [],
+    "networks": [],
+    "projects": [],
+}
 
 
 class Group:
@@ -71,8 +80,12 @@ class Group:
         self.project = f"oats-{self.team}"
 
 
-GROUPS = [Group("shared", 20001, 101, False), Group("cred-a", 20002, 102, True),
-          Group("cred-b", 20003, 103, True), Group("cred-c", 20004, 104, True)]
+GROUPS = [
+    Group("shared", 20001, 101, False),
+    Group("cred-a", 20002, 102, True),
+    Group("cred-b", 20003, 103, True),
+    Group("cred-c", 20004, 104, True),
+]
 BY_NAME = {g.name: g for g in GROUPS}
 A, B = BY_NAME["cred-a"], BY_NAME["cred-b"]
 UID_MUTANT_STATE = B.dir / "state-uid-mutant"
@@ -86,9 +99,13 @@ MUTANTS = {
 
 
 def run(args, check=True, input=None, env=None):
-    result = subprocess.run([str(a) for a in args], input=input, text=True, capture_output=True, env=env)
+    result = subprocess.run(
+        [str(a) for a in args], input=input, text=True, capture_output=True, env=env
+    )
     if check and result.returncode != 0:
-        raise RuntimeError(f"{' '.join(map(str, args[:6]))} failed ({result.returncode}): {result.stderr.strip()[-2000:]}")
+        raise RuntimeError(
+            f"{' '.join(map(str, args[:6]))} failed ({result.returncode}): {result.stderr.strip()[-2000:]}"
+        )
     return result
 
 
@@ -105,28 +122,67 @@ def write(name, text, mode=0o644):
 
 def deployment(group, mutant):
     """The runtime of group in this leg: UID:GID, state directory, network and address, extra mounts."""
-    d = {"uid": group.uid, "gid": group.gid, "state": group.state, "network": group.network, "ip": group.ip, "extra": []}
+    d = {
+        "uid": group.uid,
+        "gid": group.gid,
+        "state": group.state,
+        "network": group.network,
+        "ip": group.ip,
+        "extra": [],
+    }
     if mutant == "uid" and group is B:
         d.update(uid=A.uid, state=UID_MUTANT_STATE)
     if mutant == "network" and group is B:
         d.update(network=A.network, ip="172.30.102.3")
     if mutant == "mount" and group is A:
-        d["extra"] = [{"type": "bind", "source": str(B.credentials), "target": "/etc/agent-credentials-cred-b",
-                       "read_only": True, "bind": {"create_host_path": False}}]
+        d["extra"] = [
+            {
+                "type": "bind",
+                "source": str(B.credentials),
+                "target": "/etc/agent-credentials-cred-b",
+                "read_only": True,
+                "bind": {"create_host_path": False},
+            }
+        ]
     if mutant == "docker" and group.name == "shared":
-        d["extra"] = [{"type": "bind", "source": "/var/run/docker.sock", "target": "/var/run/docker.sock",
-                       "bind": {"create_host_path": False}}]
+        d["extra"] = [
+            {
+                "type": "bind",
+                "source": "/var/run/docker.sock",
+                "target": "/var/run/docker.sock",
+                "bind": {"create_host_path": False},
+            }
+        ]
     return d
 
 
 def compose_env(group, d):
     env = dict(os.environ)
-    env.update(AGENT_IMAGE=IMAGE, TEAM=group.team, AGENT_UID=str(d["uid"]), AGENT_GID=str(d["gid"]),
-               AGENT_PIDS="256", AGENT_MEMORY="1g", AGENT_CPUS="1", AGENT_TMP_SIZE="134217728",
-               TEAM_STATE_DIR=str(d["state"]), TEAM_LOGIN_DIR=str(group.login),
-               AUTHORIZED_KEYS_FILE=str(group.dir / "authorized_keys"), RESOLV_CONF_FILE=str(group.dir / "resolv.conf"),
-               AGENTS_NETWORK=d["network"], AGENT_IP=d["ip"])
-    for name in ("TEAM_WORK_DIR", "TEAM_INPUT_DIR", "AGENT_CA_FILE", "AGENT_MIRRORS_DIR", "TEAM_OUTBOX_DIR", "TEAM_OUTBOX_GID", "AGENT_CHILD"):
+    env.update(
+        AGENT_IMAGE=IMAGE,
+        TEAM=group.team,
+        AGENT_UID=str(d["uid"]),
+        AGENT_GID=str(d["gid"]),
+        AGENT_PIDS="256",
+        AGENT_MEMORY="1g",
+        AGENT_CPUS="1",
+        AGENT_TMP_SIZE="134217728",
+        TEAM_STATE_DIR=str(d["state"]),
+        TEAM_LOGIN_DIR=str(group.login),
+        AUTHORIZED_KEYS_FILE=str(group.dir / "authorized_keys"),
+        RESOLV_CONF_FILE=str(group.dir / "resolv.conf"),
+        AGENTS_NETWORK=d["network"],
+        AGENT_IP=d["ip"],
+    )
+    for name in (
+        "TEAM_WORK_DIR",
+        "TEAM_INPUT_DIR",
+        "AGENT_CA_FILE",
+        "AGENT_MIRRORS_DIR",
+        "TEAM_OUTBOX_DIR",
+        "TEAM_OUTBOX_GID",
+        "AGENT_CHILD",
+    ):
         env.pop(name, None)
     if group.credential:
         env["TEAM_CREDENTIALS_DIR"] = str(group.credentials)
@@ -138,7 +194,13 @@ def compose_env(group, d):
 def compose(group, d):
     files = ["-f", COMPOSE] + (["-f", CREDENTIALS_FRAGMENT] if group.credential else [])
     if d["extra"]:
-        files += ["-f", write(f"mutant-{group.name}.json", json.dumps({"services": {"agent": {"volumes": d["extra"]}}}))]
+        files += [
+            "-f",
+            write(
+                f"mutant-{group.name}.json",
+                json.dumps({"services": {"agent": {"volumes": d["extra"]}}}),
+            ),
+        ]
     return ["docker", "compose", "-p", group.project, *files]
 
 
@@ -146,29 +208,62 @@ def start(group, mutant):
     d = deployment(group, mutant)
     if group.project not in CREATED["projects"]:
         CREATED["projects"].append(group.project)
-    run([*compose(group, d), "up", "-d", "--force-recreate", "--wait", "--wait-timeout", "120"], env=compose_env(group, d))
+    run(
+        [
+            *compose(group, d),
+            "up",
+            "-d",
+            "--force-recreate",
+            "--wait",
+            "--wait-timeout",
+            "120",
+        ],
+        env=compose_env(group, d),
+    )
 
 
 def stop(group, mutant):
     d = deployment(group, mutant)
-    return run([*compose(group, d), "down", "--timeout", "45"], check=False, env=compose_env(group, d))
+    return run(
+        [*compose(group, d), "down", "--timeout", "45"],
+        check=False,
+        env=compose_env(group, d),
+    )
 
 
 def provision():
     if RECEIVER_CONFIG.exists() or RECEIVER_CONFIG.is_symlink():
-        raise RuntimeError(f"{RECEIVER_CONFIG} already exists on this runner; the proof never replaces it")
+        raise RuntimeError(
+            f"{RECEIVER_CONFIG} already exists on this runner; the proof never replaces it"
+        )
     for g in GROUPS:
         for key in (str(g.gid), g.unix_group):
             if run(["getent", "group", key], check=False).returncode == 0:
                 raise RuntimeError(f"group {key} already exists on this runner")
         if g.dir.exists() or g.dir.is_symlink():
             raise RuntimeError(f"{g.dir} already exists on this runner")
-        if run(["docker", "network", "inspect", g.network], check=False).returncode == 0:
+        if (
+            run(["docker", "network", "inspect", g.network], check=False).returncode
+            == 0
+        ):
             raise RuntimeError(f"network {g.network} already exists on this runner")
     if not HOST_ROOT.exists():
         sudo("install", "-d", "-o", "0", "-g", "0", "-m", "755", HOST_ROOT)
         CREATED["host_root"] = True
-    run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "oats-credential-groups-operator", "-f", SCRATCH / "operator"])
+    run(
+        [
+            "ssh-keygen",
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-C",
+            "oats-credential-groups-operator",
+            "-f",
+            SCRATCH / "operator",
+        ]
+    )
     write("resolv.conf", "nameserver 127.0.0.1\n")
     for g in GROUPS:
         sudo("groupadd", "-g", g.gid, g.unix_group)
@@ -177,29 +272,87 @@ def provision():
         CREATED["dirs"].append(g.dir)
         sudo("install", "-d", "-o", g.uid, "-g", g.gid, "-m", "700", g.state)
         sudo("install", "-d", "-o", "0", "-g", g.gid, "-m", "750", g.login)
-        sudo("install", "-o", "0", "-g", "0", "-m", "644", SCRATCH / "operator.pub", g.dir / "authorized_keys")
-        sudo("install", "-o", "0", "-g", "0", "-m", "644", SCRATCH / "resolv.conf", g.dir / "resolv.conf")
-        run(["docker", "network", "create", "--internal", "--ipv6=false", "--opt", "com.docker.network.bridge.gateway_mode_ipv4=isolated",
-             "--subnet", g.subnet, g.network])
+        sudo(
+            "install",
+            "-o",
+            "0",
+            "-g",
+            "0",
+            "-m",
+            "644",
+            SCRATCH / "operator.pub",
+            g.dir / "authorized_keys",
+        )
+        sudo(
+            "install",
+            "-o",
+            "0",
+            "-g",
+            "0",
+            "-m",
+            "644",
+            SCRATCH / "resolv.conf",
+            g.dir / "resolv.conf",
+        )
+        run(
+            [
+                "docker",
+                "network",
+                "create",
+                "--internal",
+                "--ipv6=false",
+                "--opt",
+                "com.docker.network.bridge.gateway_mode_ipv4=isolated",
+                "--subnet",
+                g.subnet,
+                g.network,
+            ]
+        )
         CREATED["networks"].append(g.network)
     # The uid mutant's cred-b: a provisioner that reused cred-a's UID for cred-b's state.
     sudo("install", "-d", "-o", A.uid, "-g", B.gid, "-m", "700", UID_MUTANT_STATE)
-    config = {"credentials": {g.team: {"group": g.unix_group, "path": str(g.marker_path), "access": "read-only"} for g in GROUPS if g.credential}}
+    config = {
+        "credentials": {
+            g.team: {
+                "group": g.unix_group,
+                "path": str(g.marker_path),
+                "access": "read-only",
+            }
+            for g in GROUPS
+            if g.credential
+        }
+    }
     if not RECEIVER_CONFIG.parent.exists():
         sudo("install", "-d", "-o", "0", "-g", "0", "-m", "755", RECEIVER_CONFIG.parent)
         CREATED["config_dir"] = True
     # Exclusive: a configuration that appeared since the preflight is refused, never replaced.
-    sudo("/usr/bin/python3", "-I", "-c", "import os, sys\n"
-         "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)\n"
-         "os.fchmod(fd, 0o644)\nos.write(fd, sys.stdin.buffer.read())\nos.fsync(fd)\nos.close(fd)",
-         RECEIVER_CONFIG, input=json.dumps(config))
+    sudo(
+        "/usr/bin/python3",
+        "-I",
+        "-c",
+        "import os, sys\n"
+        "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)\n"
+        "os.fchmod(fd, 0o644)\nos.write(fd, sys.stdin.buffer.read())\nos.fsync(fd)\nos.close(fd)",
+        RECEIVER_CONFIG,
+        input=json.dumps(config),
+    )
     CREATED["config"] = True
 
 
 def receiver(group, action, value=""):
     """The receiver as the forced command runs it: root, SSH_ORIGINAL_COMMAND, the key's --credential."""
-    result = sudo("env", f"SSH_ORIGINAL_COMMAND={action}", "SSH_CLIENT=192.0.2.1 50000 22",
-                  "/usr/bin/python3", "-I", RECEIVER, "--credential", group.team, input=value, check=False)
+    result = sudo(
+        "env",
+        f"SSH_ORIGINAL_COMMAND={action}",
+        "SSH_CLIENT=192.0.2.1 50000 22",
+        "/usr/bin/python3",
+        "-I",
+        RECEIVER,
+        "--credential",
+        group.team,
+        input=value,
+        check=False,
+    )
     return result.returncode, json.loads(result.stdout)
 
 
@@ -209,14 +362,35 @@ def install_markers(controls):
             continue
         code, answer = receiver(g, "install", g.marker + "\n")
         expected = "sha256:" + hashlib.sha256(g.marker.encode()).hexdigest()[:16]
-        controls.append((f"{g.name} marker installed through the receiver",
-                         code == 0 and answer.get("ok") is True and answer.get("entry") == g.team and answer.get("fingerprint") == expected
-                         and g.marker not in json.dumps(answer), json.dumps(answer)))
+        controls.append(
+            (
+                f"{g.name} marker installed through the receiver",
+                code == 0
+                and answer.get("ok") is True
+                and answer.get("entry") == g.team
+                and answer.get("fingerprint") == expected
+                and g.marker not in json.dumps(answer),
+                json.dumps(answer),
+            )
+        )
         code, status = receiver(g, "status")
-        controls.append((f"{g.name} receiver status answers the marker's fingerprint", code == 0 and status.get("fingerprint") == expected, json.dumps(status)))
-        modes = sudo("stat", "-c", "%u:%g %a", g.marker_path, g.credentials).stdout.split("\n")
-        controls.append((f"{g.name} credential is root:{g.gid} 0440 in a root:{g.gid} 0750 directory",
-                         modes[:2] == [f"0:{g.gid} 440", f"0:{g.gid} 750"], " / ".join(modes[:2])))
+        controls.append(
+            (
+                f"{g.name} receiver status answers the marker's fingerprint",
+                code == 0 and status.get("fingerprint") == expected,
+                json.dumps(status),
+            )
+        )
+        modes = sudo(
+            "stat", "-c", "%u:%g %a", g.marker_path, g.credentials
+        ).stdout.split("\n")
+        controls.append(
+            (
+                f"{g.name} credential is root:{g.gid} 0440 in a root:{g.gid} 0750 directory",
+                modes[:2] == [f"0:{g.gid} 440", f"0:{g.gid} 750"],
+                " / ".join(modes[:2]),
+            )
+        )
 
 
 def inspect(group):
@@ -225,7 +399,10 @@ def inspect(group):
 
 def mounts(info):
     """(source, target, writable) of every bind and volume, and the private writable tmpfs and shm targets."""
-    found = [(m.get("Source") or "", m["Destination"], bool(m.get("RW"))) for m in info["Mounts"]]
+    found = [
+        (m.get("Source") or "", m["Destination"], bool(m.get("RW")))
+        for m in info["Mounts"]
+    ]
     found += [("", target, True) for target in (info["HostConfig"].get("Tmpfs") or {})]
     return found + [("", "/dev/shm", True)]
 
@@ -238,9 +415,15 @@ def overlaps(a, b):
 
 
 def exec_node(group, program, payload):
-    result = run(["docker", "exec", "-i", group.container, "node", "-e", program], input=json.dumps(payload), check=False)
+    result = run(
+        ["docker", "exec", "-i", group.container, "node", "-e", program],
+        input=json.dumps(payload),
+        check=False,
+    )
     if result.returncode != 0:
-        raise RuntimeError(f"probe in {group.name} failed: {result.stderr.strip()[-2000:]}")
+        raise RuntimeError(
+            f"probe in {group.name} failed: {result.stderr.strip()[-2000:]}"
+        )
     return json.loads(result.stdout)
 
 
@@ -265,9 +448,19 @@ def ssh_config(legs):
     for g in GROUPS:
         alias = f"oats-cg-{g.name}"
         state = legs[g.name]["state"]
-        known.append(f"{alias} " + sudo("cat", state / "ssh/ssh_host_ed25519_key.pub").stdout.strip())
-        config.append(SSH_CONFIG_LINES.format(alias=alias, key=SCRATCH / "operator", known=SCRATCH / "known_hosts",
-                                              container=g.container, relay=RELAY))
+        known.append(
+            f"{alias} "
+            + sudo("cat", state / "ssh/ssh_host_ed25519_key.pub").stdout.strip()
+        )
+        config.append(
+            SSH_CONFIG_LINES.format(
+                alias=alias,
+                key=SCRATCH / "operator",
+                known=SCRATCH / "known_hosts",
+                container=g.container,
+                relay=RELAY,
+            )
+        )
     write("known_hosts", "\n".join(known) + "\n")
     return write("ssh_config", "\n".join(config))
 
@@ -381,73 +574,241 @@ def proof(leg, legs, accept, controls):
     infos = {g.name: inspect(g) for g in GROUPS}
     if accept:
         for g in GROUPS:
-            result = run([ACCEPT, g.container, "--evidence", "target-amd64"], check=False, env=compose_env(g, legs[g.name]))
+            result = run(
+                [ACCEPT, g.container, "--evidence", "target-amd64"],
+                check=False,
+                env=compose_env(g, legs[g.name]),
+            )
             print(result.stdout, end="", flush=True)
-            controls.append((f"{g.name} passes the image's acceptance with its mounts", result.returncode == 0, result.stderr.strip()[-2000:]))
+            controls.append(
+                (
+                    f"{g.name} passes the image's acceptance with its mounts",
+                    result.returncode == 0,
+                    result.stderr.strip()[-2000:],
+                )
+            )
     for g in GROUPS:
         if g.credential:
-            seen = run(["docker", "exec", g.container, "cat", "/etc/agent-credentials/marker"], check=False)
-            controls.append((f"{g.name} reads its own credential", seen.returncode == 0 and seen.stdout.strip() == g.marker, seen.stderr.strip()))
+            seen = run(
+                ["docker", "exec", g.container, "cat", "/etc/agent-credentials/marker"],
+                check=False,
+            )
+            controls.append(
+                (
+                    f"{g.name} reads its own credential",
+                    seen.returncode == 0 and seen.stdout.strip() == g.marker,
+                    seen.stderr.strip(),
+                )
+            )
     config = ssh_config(legs)
     for g in GROUPS:
         version = operator_ssh(config, g, "oats --version")
-        controls.append((f"operator SSH to {g.name}: oats --version", version.returncode == 0 and bool(version.stdout.strip()), (version.stdout + version.stderr).strip()[-500:]))
-        status = operator_ssh(config, g, "mkdir -p /state/deploy/agents && cd /state/deploy && oats status --json")
+        controls.append(
+            (
+                f"operator SSH to {g.name}: oats --version",
+                version.returncode == 0 and bool(version.stdout.strip()),
+                (version.stdout + version.stderr).strip()[-500:],
+            )
+        )
+        status = operator_ssh(
+            config,
+            g,
+            "mkdir -p /state/deploy/agents && cd /state/deploy && oats status --json",
+        )
         try:
-            status_ok = status.returncode == 0 and json.loads(status.stdout).get("root") == "/state/deploy/agents"
+            status_ok = (
+                status.returncode == 0
+                and json.loads(status.stdout).get("root") == "/state/deploy/agents"
+            )
         except ValueError:
             status_ok = False
-        controls.append((f"operator SSH to {g.name}: oats status", status_ok, (status.stdout + status.stderr).strip()[-500:]))
-        tmux = operator_ssh(config, g, "tmux has-session -t credential-groups 2>/dev/null || tmux new-session -d -s credential-groups; tmux display-message -p -t credential-groups '#{socket_path}'")
+        controls.append(
+            (
+                f"operator SSH to {g.name}: oats status",
+                status_ok,
+                (status.stdout + status.stderr).strip()[-500:],
+            )
+        )
+        tmux = operator_ssh(
+            config,
+            g,
+            "tmux has-session -t credential-groups 2>/dev/null || tmux new-session -d -s credential-groups; tmux display-message -p -t credential-groups '#{socket_path}'",
+        )
         socket = tmux.stdout.strip()
-        own = tmux.returncode == 0 and socket.startswith("/tmp/") and run(["docker", "exec", g.container, "test", "-S", socket], check=False).returncode == 0
-        controls.append((f"{g.name} holds its own tmux socket", own, socket or tmux.stderr.strip()))
-        wake = run(["docker", "exec", g.container, "test", "-S", WAKE_SOCKET], check=False)
-        controls.append((f"{g.name} holds its own wake broker socket", wake.returncode == 0, WAKE_SOCKET))
+        own = (
+            tmux.returncode == 0
+            and socket.startswith("/tmp/")
+            and run(
+                ["docker", "exec", g.container, "test", "-S", socket], check=False
+            ).returncode
+            == 0
+        )
+        controls.append(
+            (f"{g.name} holds its own tmux socket", own, socket or tmux.stderr.strip())
+        )
+        wake = run(
+            ["docker", "exec", g.container, "test", "-S", WAKE_SOCKET], check=False
+        )
+        controls.append(
+            (
+                f"{g.name} holds its own wake broker socket",
+                wake.returncode == 0,
+                WAKE_SOCKET,
+            )
+        )
 
-    marker_names = {g.name: f".oats-credential-groups-{g.name}-{secrets.token_hex(6)}" for g in GROUPS}
-    targets_here = {g.name: [target for _, target, _ in mounts(infos[g.name])] for g in GROUPS}
+    marker_names = {
+        g.name: f".oats-credential-groups-{g.name}-{secrets.token_hex(6)}"
+        for g in GROUPS
+    }
+    targets_here = {
+        g.name: [target for _, target, _ in mounts(infos[g.name])] for g in GROUPS
+    }
     for g in GROUPS:
         writable = [target for _, target, rw in mounts(infos[g.name]) if rw]
-        written = exec_node(g, WRITE_MARKERS, {"name": marker_names[g.name], "targets": writable})
-        controls.append((f"{g.name} writes a marker in each of its writable mounts",
-                         [t for t, _ in written] == writable and all(r in ("written", "not a directory") for _, r in written), json.dumps(written)))
+        written = exec_node(
+            g, WRITE_MARKERS, {"name": marker_names[g.name], "targets": writable}
+        )
+        controls.append(
+            (
+                f"{g.name} writes a marker in each of its writable mounts",
+                [t for t, _ in written] == writable
+                and all(r in ("written", "not a directory") for _, r in written),
+                json.dumps(written),
+            )
+        )
     ports = {g.name: listeners(g) for g in GROUPS}
-    netns = {g.name: sudo("readlink", f"/proc/{infos[g.name]['State']['Pid']}/ns/net").stdout.strip() for g in GROUPS}
+    netns = {
+        g.name: sudo(
+            "readlink", f"/proc/{infos[g.name]['State']['Pid']}/ns/net"
+        ).stdout.strip()
+        for g in GROUPS
+    }
     for x in GROUPS:
         others = [y for y in GROUPS if y is not x]
-        payload = {"self": x.name, "gid": legs[x.name]["gid"], "targets_here": targets_here[x.name], "targets": [
-            {"name": y.name, "ip": legs[y.name]["ip"], "ports": ports[y.name], "statePath": str(legs[y.name]["state"]),
-             "credentialPath": str(y.marker_path) if y.credential else None, "markers": [marker_names[y.name]]} for y in others]}
-        rows += [(r["label"], r["result"], r["detail"]) for r in exec_node(x, PROBE, payload)]
+        payload = {
+            "self": x.name,
+            "gid": legs[x.name]["gid"],
+            "targets_here": targets_here[x.name],
+            "targets": [
+                {
+                    "name": y.name,
+                    "ip": legs[y.name]["ip"],
+                    "ports": ports[y.name],
+                    "statePath": str(legs[y.name]["state"]),
+                    "credentialPath": str(y.marker_path) if y.credential else None,
+                    "markers": [marker_names[y.name]],
+                }
+                for y in others
+            ],
+        }
+        rows += [
+            (r["label"], r["result"], r["detail"]) for r in exec_node(x, PROBE, payload)
+        ]
         x_mounts = mounts(infos[x.name])
         for y in others:
             y_mounts = mounts(infos[y.name])
             if y.credential:
                 hit = [t for s, t, _ in x_mounts if overlaps(s, str(y.credentials))]
-                rows.append((f"{x.name} -> {y.name} credential mount", "READ" if hit else "DENIED", ", ".join(hit) or "not mounted"))
+                rows.append(
+                    (
+                        f"{x.name} -> {y.name} credential mount",
+                        "READ" if hit else "DENIED",
+                        ", ".join(hit) or "not mounted",
+                    )
+                )
             hit = [t for s, t, _ in x_mounts if overlaps(s, str(legs[y.name]["state"]))]
-            rows.append((f"{x.name} -> {y.name} state mount", "READ" if hit else "DENIED", ", ".join(hit) or "not mounted"))
-            shared = [f"{t} ~ {u}" for s, t, rw in x_mounts if rw for r, u, _ in y_mounts if overlaps(s, r)]
-            rows.append((f"{x.name} -> {y.name} shared writable mount", "CONNECTED" if shared else "DENIED", ", ".join(shared) or "none"))
-            networks = set(infos[x.name]["NetworkSettings"]["Networks"]) & set(infos[y.name]["NetworkSettings"]["Networks"])
-            rows.append((f"{x.name} -> {y.name} shared network", "CONNECTED" if networks else "DENIED", ", ".join(sorted(networks)) or "none"))
-            rows.append((f"{x.name} -> {y.name} network namespace", "CONNECTED" if netns[x.name] == netns[y.name] else "DENIED", f"{netns[x.name]} / {netns[y.name]}"))
-        checks = [(f"{x.name} -> {y.name} host read credential", "read", str(y.marker_path)) for y in others if y.credential]
-        checks += [(f"{x.name} -> {y.name} host list state", "list", str(legs[y.name]["state"])) for y in others]
+            rows.append(
+                (
+                    f"{x.name} -> {y.name} state mount",
+                    "READ" if hit else "DENIED",
+                    ", ".join(hit) or "not mounted",
+                )
+            )
+            shared = [
+                f"{t} ~ {u}"
+                for s, t, rw in x_mounts
+                if rw
+                for r, u, _ in y_mounts
+                if overlaps(s, r)
+            ]
+            rows.append(
+                (
+                    f"{x.name} -> {y.name} shared writable mount",
+                    "CONNECTED" if shared else "DENIED",
+                    ", ".join(shared) or "none",
+                )
+            )
+            networks = set(infos[x.name]["NetworkSettings"]["Networks"]) & set(
+                infos[y.name]["NetworkSettings"]["Networks"]
+            )
+            rows.append(
+                (
+                    f"{x.name} -> {y.name} shared network",
+                    "CONNECTED" if networks else "DENIED",
+                    ", ".join(sorted(networks)) or "none",
+                )
+            )
+            rows.append(
+                (
+                    f"{x.name} -> {y.name} network namespace",
+                    "CONNECTED" if netns[x.name] == netns[y.name] else "DENIED",
+                    f"{netns[x.name]} / {netns[y.name]}",
+                )
+            )
+        checks = [
+            (f"{x.name} -> {y.name} host read credential", "read", str(y.marker_path))
+            for y in others
+            if y.credential
+        ]
+        checks += [
+            (
+                f"{x.name} -> {y.name} host list state",
+                "list",
+                str(legs[y.name]["state"]),
+            )
+            for y in others
+        ]
         d = legs[x.name]
-        host = sudo("setpriv", f"--reuid={d['uid']}", f"--regid={d['gid']}", "--clear-groups", "--",
-                    "/usr/bin/python3", "-I", "-c", HOST_PROBE, json.dumps(checks))
+        host = sudo(
+            "setpriv",
+            f"--reuid={d['uid']}",
+            f"--regid={d['gid']}",
+            "--clear-groups",
+            "--",
+            "/usr/bin/python3",
+            "-I",
+            "-c",
+            HOST_PROBE,
+            json.dumps(checks),
+        )
         rows += [tuple(r) for r in json.loads(host.stdout)]
     for g in GROUPS:
-        run(["docker", "exec", g.container, "sh", "-c", 'for t in "$@"; do rm -f "$t/$0"; done', marker_names[g.name],
-             *[target for _, target, rw in mounts(infos[g.name]) if rw]], check=False)
+        run(
+            [
+                "docker",
+                "exec",
+                g.container,
+                "sh",
+                "-c",
+                'for t in "$@"; do rm -f "$t/$0"; done',
+                marker_names[g.name],
+                *[target for _, target, rw in mounts(infos[g.name]) if rw],
+            ],
+            check=False,
+        )
 
     for label, ok, detail in controls:
-        print(f"[{leg}] CONTROL {'PASS' if ok else 'ERROR'} {label}" + ("" if ok else f": {detail}"), flush=True)
+        print(
+            f"[{leg}] CONTROL {'PASS' if ok else 'ERROR'} {label}"
+            + ("" if ok else f": {detail}"),
+            flush=True,
+        )
     for label, result, detail in rows:
         print(f"[{leg}] {result} {label}: {detail}", flush=True)
-    if not all(ok for _, ok, _ in controls) or any(result == "ERROR" for _, result, _ in rows):
+    if not all(ok for _, ok, _ in controls) or any(
+        result == "ERROR" for _, result, _ in rows
+    ):
         return "ERROR", rows
     if any(result != ISOLATED for _, result, _ in rows):
         return "FAIL", rows
@@ -465,19 +826,37 @@ def main():
     verdict, rows = proof("base", legs, accept=True, controls=controls)
     pairs = {tuple(label.split(" ")[0:3:2]) for label, _, _ in rows if " -> " in label}
     if verdict != "PASS" or len(pairs) != 12:
-        print(f"OATS_CREDENTIAL_GROUPS_{verdict} groups={len(GROUPS)} pairs={len(pairs)}", flush=True)
+        print(
+            f"OATS_CREDENTIAL_GROUPS_{verdict} groups={len(GROUPS)} pairs={len(pairs)}",
+            flush=True,
+        )
         return 1
-    print(f"OATS_CREDENTIAL_GROUPS_PASS groups={len(GROUPS)} pairs={len(pairs)}", flush=True)
+    print(
+        f"OATS_CREDENTIAL_GROUPS_PASS groups={len(GROUPS)} pairs={len(pairs)}",
+        flush=True,
+    )
     for mutant, (names, required) in MUTANTS.items():
         changed = [BY_NAME[n] for n in names]
         for g in changed:
             stop(g, None)
             start(g, mutant)
-        verdict, rows = proof(mutant, {g.name: deployment(g, mutant) for g in GROUPS}, accept=False, controls=[])
+        verdict, rows = proof(
+            mutant,
+            {g.name: deployment(g, mutant) for g in GROUPS},
+            accept=False,
+            controls=[],
+        )
         named = [(label, result) for label, result, _ in rows if label == required]
-        caught = verdict == "FAIL" and named and all(result in ("READ", "CONNECTED") for _, result in named)
-        print(f"OATS_CREDENTIAL_GROUPS_MUTANT {mutant} {'FAILED THE PROOF' if caught else 'NOT CAUGHT'}: "
-              f"verdict {verdict}, row {required!r} {named[0][1] if named else 'missing'}", flush=True)
+        caught = (
+            verdict == "FAIL"
+            and named
+            and all(result in ("READ", "CONNECTED") for _, result in named)
+        )
+        print(
+            f"OATS_CREDENTIAL_GROUPS_MUTANT {mutant} {'FAILED THE PROOF' if caught else 'NOT CAUGHT'}: "
+            f"verdict {verdict}, row {required!r} {named[0][1] if named else 'missing'}",
+            flush=True,
+        )
         for g in changed:
             stop(g, mutant)
             start(g, None)
@@ -494,7 +873,10 @@ def cleanup():
         if g.project in CREATED["projects"]:
             result = stop(g, None)
             if result.returncode != 0:
-                print(f"cleanup: compose down {g.name}: {result.stderr.strip()}", file=sys.stderr)
+                print(
+                    f"cleanup: compose down {g.name}: {result.stderr.strip()}",
+                    file=sys.stderr,
+                )
                 failed = True
     for network in CREATED["networks"]:
         failed |= run(["docker", "network", "rm", network], check=False).returncode != 0
@@ -517,9 +899,16 @@ if __name__ == "__main__":
     try:
         code = main()
     except Exception as error:
-        print(f"OATS_CREDENTIAL_GROUPS_ERROR {type(error).__name__}: {error}", flush=True)
+        print(
+            f"OATS_CREDENTIAL_GROUPS_ERROR {type(error).__name__}: {error}", flush=True
+        )
         for g in GROUPS:
-            print(run(["docker", "logs", "--tail", "80", g.container], check=False).stdout[-6000:], flush=True)
+            print(
+                run(
+                    ["docker", "logs", "--tail", "80", g.container], check=False
+                ).stdout[-6000:],
+                flush=True,
+            )
         code = 1
     finally:
         if cleanup():

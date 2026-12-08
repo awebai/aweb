@@ -15,7 +15,7 @@
 #       bytes and integrity (plus --dist-tag when supplied); the default
 #       window is 25 minutes. A present mismatch refuses without retry.
 #
-# pack-inspect also accepts --profile <channel|pi|skills> --source-root
+# pack-inspect also accepts --profile <channel|pi|pi-standing|skills> --source-root
 # <repo root>: package-specific contract checks against the unpacked tgz
 # bytes (channel: package-dist markers + sentinel via
 # packages/channel/scripts/check-package-dist.mjs, plus the .mcp.json mcpServers
@@ -23,7 +23,10 @@
 # packages/pi-extension/scripts/check-package-dist.mjs markers - including the
 # authenticated trust boundary and the bundled channel-core deadline,
 # byte-inactivity watchdog, and settled-backoff listener cleanup - with no
-# bundled skills; skills: plugin version equals the package version, Pi skills
+# bundled skills; pi-standing: packages/pi-standing/scripts/check-package-dist.mjs
+# markers - the seat's bound client and its channel stdio, acknowledgment
+# through that client, no event stream or aw client of its own - with no
+# bundled skills and no @awebai/aw dependency; skills: plugin version equals the package version, Pi skills
 # discovery metadata, and exactly the shipped skill directories).
 
 set -euo pipefail
@@ -129,6 +132,20 @@ pkg = json.load(open(sys.argv[1]))
 if pkg.get("pi", {}).get("skills") != []:
     sys.exit("REFUSE: pi runtime must disable automatic skills discovery with pi.skills=[]")
 PYPI
+      ;;
+    pi-standing)
+      node "$SOURCE_ROOT/packages/pi-standing/scripts/check-package-dist.mjs" \
+        --dist "$unpack/package/dist/index.js" \
+        || fail "pi-standing package-dist contract (standing client markers) failed"
+      [[ ! -d "$unpack/package/skills" ]] || fail "pi-standing tgz must not bundle skills"
+      python3 - "$unpack/package/package.json" <<'PYPISTANDING'
+import json, sys
+pkg = json.load(open(sys.argv[1]))
+if pkg.get("pi", {}).get("skills") != []:
+    sys.exit("REFUSE: pi-standing runtime must disable automatic skills discovery with pi.skills=[]")
+if "@awebai/aw" in (pkg.get("dependencies") or {}):
+    sys.exit("REFUSE: pi-standing runs its seat's bound aweb client and must not depend on @awebai/aw")
+PYPISTANDING
       ;;
     skills)
       python3 - "$unpack/package/.claude-plugin/plugin.json" "$VERSION" <<'PYPLUG'

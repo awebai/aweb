@@ -60,7 +60,13 @@ class NodeSetupReuseTests(unittest.TestCase):
             for project in ("server", "awid"):
                 (root / project).mkdir()
                 (root / project / "pyproject.toml").write_text('version = "0.0.0"\n')
-            for name in ("channel-core", "channel", "channel-standing", "pi-extension"):
+            for name in (
+                "channel-core",
+                "channel",
+                "channel-standing",
+                "pi-extension",
+                "pi-standing",
+            ):
                 package = root / "packages" / name
                 package.mkdir(parents=True)
                 manifest = {"name": "@awebai/" + name, "version": "1.0.0"}
@@ -115,6 +121,9 @@ class NodeSetupReuseTests(unittest.TestCase):
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
             self.assertIn(
                 "packages/channel-standing: @awebai/channel-core ->", checked.stdout
+            )
+            self.assertIn(
+                "packages/pi-standing: @awebai/channel-core ->", checked.stdout
             )
 
     def test_later_artifact_stage_reuses_the_successful_unit_node_setup(self):
