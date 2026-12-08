@@ -25,6 +25,11 @@ type PersonSigner struct {
 	Sign                                    awid.InteractiveSigner
 	Close                                   func()
 }
+
+// ErrNoSelection identifies a missing selected-person directory or reference.
+// Malformed references, custody and I/O failures never carry this sentinel.
+var ErrNoSelection = errors.New("no person is selected; run aweb auth login ADDRESS or finish your own-domain founding first")
+
 type Selection struct {
 	Version  int    `json:"v"`
 	Kind     string `json:"kind"`
@@ -165,7 +170,7 @@ func Selected() (Selection, error) {
 	}
 	if err := localcustody.Check(store.Home.Root, true); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return s, fmt.Errorf("no person is selected; run auth login ADDRESS or finish your own-domain founding first")
+			return s, ErrNoSelection
 		}
 		return s, err
 	}
@@ -174,12 +179,15 @@ func Selected() (Selection, error) {
 		return s, err
 	}
 	if err := localcustody.Check(file, false); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return s, ErrNoSelection
+		}
 		return s, err
 	}
 	raw, err := store.ReadBounded(8192)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return s, fmt.Errorf("no person is selected; run auth login ADDRESS or finish your own-domain founding first")
+			return s, ErrNoSelection
 		}
 		return s, err
 	}

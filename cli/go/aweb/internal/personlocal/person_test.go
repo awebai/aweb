@@ -474,3 +474,67 @@ func TestFinalInstalledMembershipReadPreservesAChangedOriginal(t *testing.T) {
 		})
 	}
 }
+
+func TestOnlyAnAbsentSelectionHasTheNoSelectionSentinel(t *testing.T) {
+	for _, kind := range []string{"missing_directory", "missing_file", "malformed", "unprotected_directory", "unprotected_file", "symlink", "dangling_symlink", "oversized", "directory_instead_of_file"} {
+		t.Run(kind, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", root)
+			store, err := selectionStore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, err := store.Path()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind != "missing_directory" {
+				if err := os.MkdirAll(store.Home.Root, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch kind {
+			case "malformed", "unprotected_file", "unprotected_directory":
+				if err := os.WriteFile(path, []byte(`{}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if kind == "unprotected_file" {
+					if err := os.Chmod(path, 0666); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if kind == "unprotected_directory" {
+					if err := os.Chmod(store.Home.Root, 0777); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "symlink", "dangling_symlink":
+				target := filepath.Join(root, "other.json")
+				if kind == "symlink" {
+					if err := os.WriteFile(target, []byte(`{}`), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Symlink(target, path); err != nil {
+					t.Fatal(err)
+				}
+			case "oversized":
+				if err := os.WriteFile(path, []byte(strings.Repeat("x", 8193)), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "directory_instead_of_file":
+				if err := os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err = Selected()
+			absent := kind == "missing_directory" || kind == "missing_file"
+			if err == nil || errors.Is(err, ErrNoSelection) != absent {
+				t.Fatalf("%s: %v; absent=%v", kind, err, absent)
+			}
+		})
+	}
+}
