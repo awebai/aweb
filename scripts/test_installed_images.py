@@ -1,6 +1,7 @@
 """Controls for scripts/e2e/installed_images.py: the installed lane's images and reader, built once from the
 candidate's committed tree, each image named by the id its own build wrote and read back as linux/amd64."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -13,6 +14,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
 import installed_images as images  # noqa: E402
 
 COMMIT = "6817858dce1a9045ac6b6742e7ab7b47fe805b08"
+RECIPES = (
+    "awid/Dockerfile.release",
+    "server/Dockerfile",
+    "scripts/e2e/installed/person.Dockerfile",
+    "scripts/e2e/installed/operator.Dockerfile",
+)
 
 
 class Docker:
@@ -39,6 +46,10 @@ class Docker:
         if argv[:2] == ["git", "-C"] and "rev-parse" in argv:
             return subprocess.CompletedProcess(argv, 0, COMMIT + "\n", "")
         if argv[:2] == ["tar", "-xf"]:
+            into = Path(argv[argv.index("-C") + 1])
+            for recipe in RECIPES:
+                (into / recipe).parent.mkdir(parents=True, exist_ok=True)
+                (into / recipe).write_text(f"FROM {recipe}\n", encoding="utf-8")
             return subprocess.CompletedProcess(argv, 0, "", "")
         if argv[:2] == ["docker", "build"]:
             self.built += 1
@@ -128,3 +139,82 @@ class Build(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CommittedRecipes(unittest.TestCase):
+    """Every recipe and context comes from the committed export: a working-tree change to a recipe is never
+    built, and the record names each recipe's digest and the source tree."""
+
+    def setUp(self):
+        self.repo = Path(tempfile.mkdtemp()) / "repo"
+        recipes = self.repo / "scripts" / "e2e" / "installed"
+        recipes.mkdir(parents=True)
+        for name in ("person.Dockerfile", "operator.Dockerfile"):
+            (recipes / name).write_text(f"FROM committed-{name}\n", encoding="utf-8")
+        for recipe in ("awid/Dockerfile.release", "server/Dockerfile"):
+            (self.repo / recipe).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / recipe).write_text(f"FROM {recipe}\n", encoding="utf-8")
+        for directory in ("awid", "server", "key-holder", "mailbox-verifier", "cli/go"):
+            (self.repo / directory).mkdir(parents=True, exist_ok=True)
+            (self.repo / directory / "README").write_text(directory, encoding="utf-8")
+        for argv in (
+            ["init", "-q"],
+            ["add", "-A"],
+            [
+                "-c",
+                "user.email=t@example.test",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+        ):
+            subprocess.run(
+                ["git", "-C", str(self.repo), *argv], check=True, capture_output=True
+            )
+        for name in ("person.Dockerfile", "operator.Dockerfile"):
+            (recipes / name).write_text("FROM uncommitted\n", encoding="utf-8")
+        self.out = Path(tempfile.mkdtemp()) / "images"
+
+    def runner(self):
+        docker = Docker()
+
+        def run(argv, **kwargs):
+            if argv[0] in ("git", "tar"):
+                return subprocess.run(argv, **kwargs)
+            if argv[:2] == ["docker", "build"]:
+                context = Path(argv[-1])
+                dockerfile = Path(argv[argv.index("-f") + 1])
+                self.built[
+                    dockerfile.name if dockerfile.name != "Dockerfile" else context.name
+                ] = (
+                    dockerfile.read_text(encoding="utf-8")
+                    if dockerfile.exists()
+                    else None
+                )
+            return docker(argv, **kwargs)
+
+        self.built = {}
+        return run
+
+    def test_a_drifted_working_recipe_is_never_built_and_the_record_names_the_committed_one(
+        self,
+    ):
+        record = images.build_all(self.repo, self.out, run=self.runner())
+        self.assertEqual(self.built["person"], "FROM committed-person.Dockerfile\n")
+        self.assertEqual(self.built["operator"], "FROM committed-operator.Dockerfile\n")
+        tree = subprocess.run(
+            ["git", "-C", str(self.repo), "rev-parse", "HEAD^{tree}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(record["source_tree"], tree)
+        committed = hashlib.sha256(b"FROM committed-person.Dockerfile\n").hexdigest()
+        self.assertEqual(record["images"]["person"]["recipe_sha256"], committed)
+
+    def test_each_build_keeps_its_whole_output(self):
+        images.build_all(self.repo, self.out, run=self.runner())
+        for name in ("awid", "server", "person", "operator"):
+            self.assertTrue((self.out / f"{name}.build.log").exists(), name)

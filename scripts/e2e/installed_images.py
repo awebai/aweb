@@ -41,11 +41,19 @@ class BuildFailed(RuntimeError):
     """An image or the reader could not be built as recorded."""
 
 
-def checked(run, argv, what, timeout=BUILD_TIMEOUT, **kwargs):
+def checked(run, argv, what, timeout=BUILD_TIMEOUT, log: Path | None = None, **kwargs):
+    """ARGV run once, bounded; with LOG, its whole output and exit kept there whatever the outcome."""
     result = run(argv, capture_output=True, text=True, timeout=timeout, **kwargs)
+    if log is not None:
+        log.write_text(
+            f"argv: {json.dumps(argv)}\nexit: {result.returncode}\n--- stdout\n{result.stdout or ''}"
+            f"--- stderr\n{result.stderr or ''}",
+            encoding="utf-8",
+        )
     if result.returncode:
+        where = f" (whole output: {log})" if log is not None else ""
         raise BuildFailed(
-            f"{what} exited {result.returncode}: {(result.stderr or '').strip()[-400:]}"
+            f"{what} exited {result.returncode}{where}: {(result.stderr or '').strip()[-400:]}"
         )
     return result
 
@@ -66,7 +74,12 @@ def build(
     ]
     for arg in build_args:
         argv += ["--build-arg", arg]
-    checked(run, [*argv, str(context)], f"the {name} image build")
+    checked(
+        run,
+        [*argv, str(context)],
+        f"the {name} image build",
+        log=out / f"{name}.build.log",
+    )
     image_id = iid.read_text(encoding="ascii").strip()
     if not IMAGE_ID.fullmatch(image_id):
         raise BuildFailed(f"the {name} build wrote {image_id!r}, not one image id")
@@ -91,6 +104,7 @@ def build(
         "image_id": image_id,
         "platform": PLATFORM,
         "recipe": str(dockerfile.relative_to(out)),
+        "recipe_sha256": hashlib.sha256(dockerfile.read_bytes()).hexdigest(),
         "build_args": list(build_args),
     }
 
@@ -140,10 +154,16 @@ def build_all(repo: Path, out: Path, run=subprocess.run) -> dict:
         operator / "source",
         run,
     )
-    shutil.copyfile(HERE / "installed" / "operator.Dockerfile", operator / "Dockerfile")
+    shutil.copyfile(
+        source / "scripts" / "e2e" / "installed" / "operator.Dockerfile",
+        operator / "Dockerfile",
+    )
     person = out / "person"
     person.mkdir()
-    shutil.copyfile(HERE / "installed" / "person.Dockerfile", person / "Dockerfile")
+    shutil.copyfile(
+        source / "scripts" / "e2e" / "installed" / "person.Dockerfile",
+        person / "Dockerfile",
+    )
     built = {
         "awid": build("awid", source / "awid" / "Dockerfile.release", source, out, run),
         "server": build("server", source / "server" / "Dockerfile", source, out, run),
@@ -165,8 +185,15 @@ def build_all(repo: Path, out: Path, run=subprocess.run) -> dict:
         cwd=source / "cli" / "go",
         env={**os.environ, "CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "amd64"},
     )
+    tree = checked(
+        run,
+        ["git", "-C", str(repo), "rev-parse", "--verify", f"{commit}^{{tree}}"],
+        "the candidate's tree",
+        timeout=60,
+    ).stdout.strip()
     record = {
         "commit": commit,
+        "source_tree": tree,
         "images": built,
         "founder_read": {
             "path": str(reader),
