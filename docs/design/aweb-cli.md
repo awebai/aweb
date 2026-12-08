@@ -2044,9 +2044,14 @@ this path.
 from stdin, one line of at most 4096 bytes. It acts only for a person at a
 terminal, checked before stdin is read. An invitation for another person is
 refused as `member_mismatch` before any signature. The certificate is read at
-the invitation's registry, which the team namespace's record must allow. It
-is installed into the person's record as `fetch-cert --human` installs it,
-with its status read active at that registry before and after. Answer:
+the invitation's registry, which the team namespace's record must allow. Its
+status must read active at that registry before it is installed into the
+person's record, as `fetch-cert --human` installs it. Join succeeds only
+when the exact installed certificate is current at that registry under the
+team's current key and unrevoked, as `install-cert` decides
+(`RegistryClient.CheckCurrentTeamCertificate`). A status of active alone
+means only not revoked, so a certificate under a rotated-out team key is
+refused `team_key_not_current`. Answer:
 `{status: "joined" | "already_joined", team_id, alias, certificate_id,
 member_did_aw, member_did_key, member_domain, membership: "active"}`. A status
 other than active is refused as `membership_not_active`. A hosted `aw_inv_`

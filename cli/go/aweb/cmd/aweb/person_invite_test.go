@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // outsidePersonWorld is a real two-registry stack: the team's namespace and
@@ -397,5 +400,134 @@ func TestOutsidePersonConnectsAndMailsTheirTeam(t *testing.T) {
 	}
 	if received.VerificationStatus != awid.VerificationStale {
 		t.Fatalf("the recipient verified the outside person's mail as %q; the recorded gap is %q: update this test with the recipient change", received.VerificationStatus, awid.VerificationStale)
+	}
+}
+
+// invitedOutsidePerson is the outside person's world with crew's invitation
+// to them.
+func invitedOutsidePerson(t *testing.T, ctx context.Context) (outsidePersonWorld, teamInviteOutput) {
+	t.Helper()
+	w := newOutsidePerson(t, ctx)
+	invited, err := executeTeamInvite(ctx, resolvedHome(t, w.op.home), teamInviteRequest{
+		Recipient: w.person.Person.StableID, HumanDomain: w.person.Domain, Team: w.op.teamID, Name: "bob", Registry: w.op.pin(t),
+	}, w.op.stack.TXTResolver())
+	if err != nil {
+		t.Fatalf("invite: %v", err)
+	}
+	return w, invited
+}
+
+// Join reports active membership only for the certificate it installed,
+// current under the team's current key: when the team key rotates after the
+// certificate is installed, the old-key certificate is not active membership
+// although the registry still answers its status active, and join refuses
+// team_key_not_current.
+func TestTeamJoinIsNotActiveAfterTheTeamKeyRotates(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, invited := invitedOutsidePerson(t, ctx)
+	registry := awid.NewAWIDRegistryClient(w.op.stack.RegistryHTTPClient(t), w.op.stack.TXTResolver())
+	if err := registry.Resolver.TrustRegistryOrigin(w.op.pin(t)); err != nil {
+		t.Fatal(err)
+	}
+	afterTeamJoinInstall = func() {
+		teamKey, err := standinghome.LoadTeamKey(w.op.home, w.op.domain, "crew")
+		if err != nil {
+			t.Fatalf("crew's key: %v", err)
+		}
+		rotateTeamKeyAtRegistry(t, w.op.stack, w.op.pin(t), w.op.domain, "crew", didOf(teamKey), didOf(newKey(t)), w.op.controller)
+		status, err := registry.GetTeamCertificateStatus(ctx, w.op.pin(t), w.op.domain, "crew", invited.CertificateID)
+		if err != nil || status.Status != "active" {
+			t.Fatalf("the old-key certificate's status after rotation: %+v, %v; the control needs it to still answer active", status, err)
+		}
+	}
+	t.Cleanup(func() { afterTeamJoinInstall = nil })
+
+	out, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, w.op.stack.TXTResolver())
+	var refused *refusal
+	if !errors.As(err, &refused) || refused.code != "team_key_not_current" {
+		t.Fatalf("join after rotation: %+v, %v; want team_key_not_current", out, err)
+	}
+}
+
+// A revoked certificate is not joined: join refuses it, and the person's
+// record is not written.
+func TestTeamJoinRefusesARevokedCertificate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, invited := invitedOutsidePerson(t, ctx)
+	if _, err := executeTeamRemoveMember(ctx, resolvedHome(t, w.op.home), teamRemoveMemberRequest{
+		Team: "crew", Namespace: w.op.domain, CertificateID: invited.CertificateID, Registry: w.op.pin(t),
+	}, w.op.stack.TXTResolver()); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	dir, err := awconfig.HumanRecordDir(w.person.Domain, w.person.Person.StableID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := treeOf(t, dir)
+	out, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, w.op.stack.TXTResolver())
+	var refused *refusal
+	if !errors.As(err, &refused) || refused.code != "membership_not_active" {
+		t.Fatalf("join of a revoked certificate: %+v, %v; want membership_not_active", out, err)
+	}
+	if !reflect.DeepEqual(treeOf(t, dir), held) {
+		t.Fatal("a refused join wrote the person's record")
+	}
+}
+
+// At the person-facing path, an invitation whose registry the team's
+// namespace record contradicts is refused before the person signs anything:
+// the team here is in the person's own namespace, whose record names the
+// second registry, and the invitation names the first.
+func TestTeamJoinRefusesARegistryTheTeamsRecordContradicts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, invited := invitedOutsidePerson(t, ctx)
+	decoded, err := decodeTeamInvitation(invited.Invitation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded.TeamID = awid.BuildTeamID(w.person.Domain, "crew")
+	crossed, err := encodeTeamInvitation(decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	person := personTerminal(w.person)
+	show := &bytes.Buffer{}
+	person.Show = show
+	if _, err := executeTeamJoin(ctx, person, crossed, w.op.stack.TXTResolver()); err == nil || !strings.Contains(err.Error(), w.op.pin(t)) {
+		t.Fatalf("a crossed registry: %v", err)
+	}
+	if show.Len() != 0 {
+		t.Fatalf("the person was asked to sign before the refusal: %q", show.String())
+	}
+}
+
+// rotateTeamKeyAtRegistry rotates domain/name's team key at registryURL from
+// expected to next, signed by the namespace controller, through the Python
+// awid client, whose request the registry's rotate route accepts. (The Go
+// client's RotateTeamKey sends no expected_team_did_key, which the route now
+// requires; that is reported, not changed here.)
+func rotateTeamKeyAtRegistry(t *testing.T, stack realStack, registryURL, domain, name, expected, next string, controller ed25519.PrivateKey) {
+	t.Helper()
+	project, err := filepath.Abs("../../../../../awid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const script = `
+import asyncio, sys
+from awid.registry import RegistryClient
+url, domain, name, expected, nxt, seed = sys.argv[1:7]
+async def main():
+    client = RegistryClient(registry_url=url)
+    await client.rotate_team_key(domain, name, expected_team_did_key=expected, new_team_did_key=nxt, namespace_controller_signing_key=bytes.fromhex(seed))
+asyncio.run(main())
+`
+	command := exec.Command("uv", "run", "--offline", "--frozen", "--project", project, "python", "-c", script,
+		registryURL, domain, name, expected, next, hex.EncodeToString(controller.Seed()))
+	command.Env = append(os.Environ(), "SSL_CERT_FILE="+stack.RegistryCAFile)
+	if out, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("rotate %s/%s's key: %v: %s", domain, name, err, out)
 	}
 }

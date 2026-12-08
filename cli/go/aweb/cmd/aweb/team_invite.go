@@ -43,6 +43,10 @@ const teamInvitationPrefix = "aweb_team_invitation_v1_"
 // teamInvitationMaxBytes bounds the invitation a join reads.
 const teamInvitationMaxBytes = 4096
 
+// afterTeamJoinInstall runs between a join's install and its final read of
+// the installed certificate; a test sets it to change the team there.
+var afterTeamJoinInstall func()
+
 type teamInviteRequest struct {
 	// Recipient is the person's did:aw, with HumanDomain, or their address.
 	Recipient   string
@@ -332,11 +336,14 @@ func executeTeamJoin(ctx context.Context, p *personSelection, encoded string, re
 	if err != nil {
 		return teamJoinOutput{}, err
 	}
-	if err := checkMembershipActive(ctx, resolver, invitation, domain, team); err != nil {
-		return teamJoinOutput{}, err
+	if afterTeamJoinInstall != nil {
+		afterTeamJoinInstall()
 	}
 	record, err := awconfig.LoadHumanRecord(personDomain, invitation.MemberDIDAW)
 	if err != nil {
+		return teamJoinOutput{}, err
+	}
+	if err := checkJoinedCertificateCurrent(ctx, resolver, invitation, domain, record); err != nil {
 		return teamJoinOutput{}, err
 	}
 	status := "joined"
@@ -349,9 +356,41 @@ func executeTeamJoin(ctx context.Context, p *personSelection, encoded string, re
 	}, nil
 }
 
+// checkJoinedCertificateCurrent is join's final success decision: the exact
+// certificate installed in the person's record must be current at the
+// team's registry, which the team namespace's record must allow, under the
+// team's current key and unrevoked (RegistryClient.CheckCurrentTeamCertificate,
+// as install-cert decides). A status of active alone means only not revoked:
+// a certificate under a rotated-out team key still answers it.
+func checkJoinedCertificateCurrent(ctx context.Context, resolver awid.TXTResolver, invitation teamInvitation, domain string, record *awconfig.HumanRecord) error {
+	dir, err := awconfig.HumanRecordDir(record.Domain, record.StableID)
+	if err != nil {
+		return err
+	}
+	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(dir, invitation.TeamID)
+	if err != nil {
+		return fmt.Errorf("read the installed certificate of %s: %w", invitation.TeamID, err)
+	}
+	if cert.CertificateID != invitation.CertificateID {
+		return refuse("certificate_conflict", "the person's record holds certificate %s of %s, not the invited %s", cert.CertificateID, invitation.TeamID, invitation.CertificateID)
+	}
+	if _, err := registrysel.CheckPin(ctx, resolver, domain, invitation.RegistryURL); err != nil {
+		return err
+	}
+	registry, err := registrysel.Client(resolver, invitation.RegistryURL)
+	if err != nil {
+		return err
+	}
+	if err := registry.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: invitation.RegistryURL, Certificate: cert}); err != nil {
+		return currentCertificateRefusal(err)
+	}
+	return nil
+}
+
 // checkMembershipActive reads the certificate's status at the team's
 // registry, which the team namespace's record must allow, and requires it
-// active.
+// active. It is join's check before install, so a revoked certificate is
+// never installed; the final decision is checkJoinedCertificateCurrent.
 func checkMembershipActive(ctx context.Context, resolver awid.TXTResolver, invitation teamInvitation, domain, team string) error {
 	if _, err := registrysel.CheckPin(ctx, resolver, domain, invitation.RegistryURL); err != nil {
 		return err
