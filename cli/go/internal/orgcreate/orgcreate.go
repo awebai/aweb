@@ -459,6 +459,9 @@ func Create(ctx context.Context, o Options) (Result, error) {
 		}
 	}
 	answer, err := op.finish(ctx, client, authority, keys, result)
+	// Even a lost-answer result carries the original public leaf already
+	// retained during this invocation, so recovery can compare exact bytes.
+	answer.FounderChain = s.Chain
 	if err != nil {
 		var conflict *awid.RegistryError
 		if errors.As(err, &conflict) && conflict.StatusCode == 409 {

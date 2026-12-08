@@ -96,3 +96,104 @@ func TestOrgFounderCustodyIsExcludedFromGit(t *testing.T) {
 		t.Fatalf("private keys offered to git add: %s", status)
 	}
 }
+
+func TestOrgFounderGitCaseSpelling(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	parent := t.TempDir()
+	repo := filepath.Join(parent, "CaseRepo")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(parent, "caserepo")
+	info, err := os.Stat(other)
+	actual, e := os.Stat(repo)
+	if err != nil || e != nil || !os.SameFile(info, actual) {
+		t.Skip("filesystem distinguishes letter case")
+	}
+	if raw, err := exec.Command("git", "init", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, raw)
+	}
+	bin := filepath.Join(t.TempDir(), "aw")
+	buildAwBinary(t, ctx, bin)
+	cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--json")
+	cmd.Dir = other
+	configureHumanInitWithoutTerminal(cmd)
+	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "PWD="+other, "AW_NO_UPDATE_CHECK=1")
+	if raw, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("case-spelled preparation: %v %s", err, raw)
+	}
+	for _, name := range []string{"controller.key", "founder.key", "admin.key", "founder.json", "founder.lock"} {
+		if err := exec.Command("git", "-C", repo, "check-ignore", "--quiet", "--", filepath.Join(".aweb-founder", "acme.example", name)).Run(); err != nil {
+			t.Fatalf("case-spelled custody not ignored: %s", name)
+		}
+	}
+	status, _ := exec.Command("git", "-C", repo, "status", "--porcelain", "--untracked-files=all").Output()
+	if strings.Contains(string(status), ".aweb-founder") {
+		t.Fatalf("custody exposed: %s", status)
+	}
+}
+
+func TestOrgFounderGitUnavailableIsNotOutsideGit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	bin := filepath.Join(t.TempDir(), "aw")
+	buildAwBinary(t, ctx, bin)
+	repo := t.TempDir()
+	if raw, err := exec.Command("git", "init", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, raw)
+	}
+	noGit := t.TempDir()
+	run := func(dir string) (string, error) {
+		cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--json")
+		cmd.Dir = dir
+		configureHumanInitWithoutTerminal(cmd)
+		cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "PATH="+noGit, "AW_NO_UPDATE_CHECK=1", "GIT_DIR=", "GIT_WORK_TREE=", "GIT_COMMON_DIR=")
+		raw, err := cmd.CombinedOutput()
+		return string(raw), err
+	}
+	raw, err := run(repo)
+	if err == nil || !strings.Contains(raw, "Git exclusion") {
+		t.Fatalf("unavailable repository discovery: %v %s", err, raw)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".aweb-founder")); !os.IsNotExist(err) {
+		t.Fatalf("unavailable Git created custody: %v", err)
+	}
+	outside := t.TempDir()
+	raw, err = run(outside)
+	if err != nil || !strings.Contains(raw, `"code":"dns_pending"`) {
+		t.Fatalf("positive outside-Git neighbour needs Git: %v %s", err, raw)
+	}
+}
+
+func TestOrgFounderGitLogicalParentDoesNotExposeCustody(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	repo := t.TempDir()
+	if raw, err := exec.Command("git", "init", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, raw)
+	}
+	alias := filepath.Join(t.TempDir(), "logical-repo")
+	if err := os.Symlink(repo, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	bin := filepath.Join(t.TempDir(), "aw")
+	buildAwBinary(t, ctx, bin)
+	cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--json")
+	cmd.Dir = alias
+	configureHumanInitWithoutTerminal(cmd)
+	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "PWD="+alias, "AW_NO_UPDATE_CHECK=1")
+	// The path owner may refuse a symlinked custody parent; either way no
+	// custody or lock file may be offered to Git.
+	_, _ = cmd.CombinedOutput()
+	status, err := exec.Command("git", "-C", repo, "status", "--porcelain", "--untracked-files=all").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(status), ".aweb-founder") {
+		t.Fatalf("logical parent exposed custody or lock: %s", status)
+	}
+	if err := exec.Command("git", "-C", repo, "check-ignore", "--quiet", "--", ".aweb-founder/acme.example/founder.lock").Run(); err != nil {
+		t.Fatal("logical home exclusion was not established")
+	}
+}
