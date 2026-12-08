@@ -596,22 +596,22 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if err != nil {
 		return result, err
 	}
-	for _, member := range roster {
-		if member.CertificateID != s.AdminCertificate.CertificateID || member.MemberDIDKey != s.FounderDID || member.MemberDIDAW != s.FounderID {
-			return result, refuse("admin_team_already_in_use", "The initial admin team already admits another member; no additional first admin was created.")
-		}
-	}
 	registered, err := c.GetTeamCertificateStatus(ctx, s.Registry, s.Domain, "admin", s.AdminCertificate.CertificateID)
+	if err != nil && !absent(err) {
+		return result, err
+	}
 	if absent(err) {
-		// The fixed founder alias is registry-unique while active. Racing
-		// fresh homes cannot install two different first-founder originals.
+		registered = nil
+	}
+	if err := op.checkAdminAdmission(registered, roster); err != nil {
+		return result, err
+	}
+	if registered == nil {
+		// Only an absent original needs the competing-first-founder ceiling.
+		// A live original is reverified below; ordinary later admins are allowed.
 		if err := c.RegisterCertificate(ctx, s.Registry, s.Domain, "admin", s.AdminCertificate, keys[2]); err != nil {
 			return result, err
 		}
-	} else if err != nil {
-		return result, err
-	} else if registered.TeamDIDKey != s.AdminDID || registered.Status != "active" {
-		return result, refuse("admin_membership_not_current", "The original admin membership is no longer current; it was not recreated.")
 	}
 	if err := op.currentMembership(ctx, c, keys[1]); err != nil {
 		return result, err
@@ -820,4 +820,23 @@ func (op *operation) currentMembership(ctx context.Context, c *awid.RegistryClie
 		return refuse("admin_certificate_conflict", "The registered admin certificate differs from the retained original; it was not replaced.")
 	}
 	return c.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: s.Registry, Certificate: cert})
+}
+
+// checkAdminAdmission protects initial admission, without freezing the team's
+// future roster. A current original is still freshly verified with its exact
+// signature/subject and status by currentMembership before any success.
+func (op *operation) checkAdminAdmission(original *awid.TeamCertificateStatus, roster []awid.RegistryCertificate) error {
+	s := op.state
+	if original != nil {
+		if original.TeamID != "admin:"+s.Domain || original.TeamDIDKey != s.AdminDID || original.Status != "active" {
+			return refuse("admin_membership_not_current", "The original admin membership is no longer current; it was not recreated.")
+		}
+		return nil
+	}
+	for _, member := range roster {
+		if member.CertificateID != s.AdminCertificate.CertificateID || member.MemberDIDKey != s.FounderDID || member.MemberDIDAW != s.FounderID {
+			return refuse("admin_team_already_in_use", "The initial admin team already admits another member; no additional first admin was created.")
+		}
+	}
+	return nil
 }

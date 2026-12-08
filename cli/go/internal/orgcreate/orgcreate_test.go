@@ -246,3 +246,27 @@ func TestFounderArtifactsUseSeparateAuthorities(t *testing.T) {
 		t.Fatal("changed subject admitted")
 	}
 }
+
+func TestInitialAdmissionDoesNotFreezeCompletedAdminRoster(t *testing.T) {
+	o := options(t)
+	if _, err := Prepare(o); err != nil {
+		t.Fatal(err)
+	}
+	s := setup(t, o)
+	op := &operation{state: s}
+	original := awid.RegistryCertificate{CertificateID: s.AdminCertificate.CertificateID, MemberDIDKey: s.FounderDID, MemberDIDAW: s.FounderID}
+	later := awid.RegistryCertificate{CertificateID: "ordinary-later-certificate", MemberDIDKey: "ordinary-other-key", MemberDIDAW: "ordinary-other-id", Alias: "second-admin"}
+	active := awid.TeamCertificateStatus{TeamID: "admin:" + s.Domain, TeamDIDKey: s.AdminDID, Status: "active"}
+	for _, roster := range [][]awid.RegistryCertificate{{original}, {original, later}} {
+		if err := op.checkAdminAdmission(&active, roster); err != nil {
+			t.Fatalf("live original with ordinary later admin refused: %v", err)
+		}
+	}
+	if err := op.checkAdminAdmission(nil, nil); err != nil {
+		t.Fatalf("empty initial roster refused: %v", err)
+	}
+	code(t, op.checkAdminAdmission(nil, []awid.RegistryCertificate{later}), "admin_team_already_in_use")
+	for _, changed := range []awid.TeamCertificateStatus{{TeamID: active.TeamID, TeamDIDKey: active.TeamDIDKey, Status: "revoked"}, {TeamID: active.TeamID, TeamDIDKey: "other-key", Status: "active"}, {TeamID: "other:" + s.Domain, TeamDIDKey: active.TeamDIDKey, Status: "active"}} {
+		code(t, op.checkAdminAdmission(&changed, []awid.RegistryCertificate{original, later}), "admin_membership_not_current")
+	}
+}
