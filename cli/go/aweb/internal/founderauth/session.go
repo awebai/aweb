@@ -111,6 +111,20 @@ func (p *Profile) Close() {
 func (p *Profile) Home() string { return p.store.Home.Root }
 func (p *Profile) ID() string   { return p.state.ID }
 func (p *Profile) Key() string  { return p.state.Key }
+
+// Chain is a copy of the profile's retained person chain: the issued one for
+// an owned-key person, the verified current one for an existing subject.
+func (p *Profile) Chain() map[string]any {
+	raw, err := json.Marshal(p.state.Chain)
+	if err != nil {
+		return nil
+	}
+	var chain map[string]any
+	if json.Unmarshal(raw, &chain) != nil {
+		return nil
+	}
+	return chain
+}
 func (p *Profile) SessionID() string {
 	if p.state.Session == nil {
 		return ""

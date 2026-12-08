@@ -31,6 +31,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -169,16 +170,41 @@ func founderHomeSelection(cmd *cobra.Command) error {
 }
 
 func newTeamJoinCmd() *cobra.Command {
-	var human, humanDomain string
+	var human, humanDomain, address, name string
+	var hosted bool
+	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "join",
 		Short: "Join a team you were invited to, with the ID you hold",
 		Long: "Join a team you were invited to, with the ID you hold.\n\n" +
 			"Reads the invitation from stdin. As the self-held person --human and\n" +
 			"--human-domain select, reads your certificate at the team's registry, installs\n" +
-			"it into your record on this machine, and shows your membership." + humanSigningHelp,
+			"it into your record on this machine, and shows your membership.\n\n" +
+			"With --hosted, the invitation is a hosted team's invitation sent to your\n" +
+			"email address (--address). You sign in with the emailed code, read on stdin\n" +
+			"after the invitation. With --human and --human-domain you join with that\n" +
+			"existing ID, signing through its own custody; without them the service\n" +
+			"issues you a new ID first. --name is your name in the team when the\n" +
+			"invitation leaves it to you." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if hosted {
+				var person *personSelection
+				if strings.TrimSpace(human) != "" || strings.TrimSpace(humanDomain) != "" {
+					selected, err := selectPerson(cmd, human, humanDomain)
+					if err != nil {
+						return err
+					}
+					if err := personAtTerminal(selected); err != nil {
+						return err
+					}
+					person = selected
+				}
+				return runHostedJoin(cmd, person, address, name, timeout)
+			}
+			if address != "" || name != "" {
+				return usage("--address and --name apply only with --hosted")
+			}
 			person, err := selectPerson(cmd, human, humanDomain)
 			if err != nil {
 				return err
@@ -200,6 +226,10 @@ func newTeamJoinCmd() *cobra.Command {
 		},
 	}
 	addPersonFlags(cmd, &human, &humanDomain, "Join")
+	cmd.Flags().BoolVar(&hosted, "hosted", false, "Join a hosted team's invitation sent to your email address")
+	cmd.Flags().StringVar(&address, "address", "", "With --hosted: the email address the invitation was sent to")
+	cmd.Flags().StringVar(&name, "name", "", "With --hosted: your name in the team, when the invitation leaves it to you")
+	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "With --hosted: how long to wait for sign-in and admission")
 	return cmd
 }
 
