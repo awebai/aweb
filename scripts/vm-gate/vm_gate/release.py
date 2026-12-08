@@ -302,7 +302,9 @@ def gate_tree(repo, cloud_sha):
 
 
 def require_founder_selector(repo, cloud_sha):
-    """Read the one supported optional founder selector without executing Cloud source."""
+    """Read the founder selector without executing Cloud source. Two forms are supported: founder optional, as
+    SELECTABLE = (*STAGES, 'founder'), or founder a default stage, as SELECTABLE = STAGES with 'founder' in the
+    literal STAGES. Either way the diagnostic selects exactly image and founder."""
     tree = gate_tree(repo, cloud_sha)
     stages = gate_constant(tree, "STAGES", cloud_sha)
     if (
@@ -322,6 +324,10 @@ def require_founder_selector(repo, cloud_sha):
     if others or len(writes) != 1 or len(assignments) != 1:
         raise Refused("founder SELECTABLE must have one module-level binding")
     value = assignments[0].value
+    if isinstance(value, ast.Name) and value.id == "STAGES":
+        if "founder" not in stages:
+            raise Refused("founder SELECTABLE = STAGES needs 'founder' in STAGES")
+        return
     if not (
         isinstance(value, ast.Tuple)
         and len(value.elts) == 2
@@ -331,7 +337,9 @@ def require_founder_selector(repo, cloud_sha):
         and isinstance(value.elts[1], ast.Constant)
         and value.elts[1].value == "founder"
     ):
-        raise Refused("founder SELECTABLE must be (*STAGES, 'founder')")
+        raise Refused(
+            "founder SELECTABLE must be (*STAGES, 'founder'), or STAGES with founder in it"
+        )
 
 
 def installed_pair_row(repo, cloud_sha):

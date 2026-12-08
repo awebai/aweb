@@ -8,9 +8,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from vm_gate import project
+from vm_gate import project, release
 from vm_gate.cli import main
-from vm_gate.errors import Infrastructure
+from vm_gate.errors import Infrastructure, Refused
 from test_config import hashes
 from test_release import PRE_JOURNEY_GATE, CloudFixture, commit, journey_gate
 from test_source import git
@@ -1869,6 +1869,28 @@ class ProjectJob(CloudFixture, unittest.TestCase):
             code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
             self.assertEqual(code, 2, receipt)
         self.assertEqual(self.calls, [])
+
+    def test_founder_as_a_default_stage_is_read_as_a_selectable_founder(self):
+        """Cloud 76ecac75's form: founder in the default STAGES, SELECTABLE = STAGES and INSTALLED_PAIR_ROW, read
+        from source; the diagnostic still runs exactly image and founder."""
+        head, extra = self.founder_inputs(selector="")
+        text = (self.cloud / "scripts/gate.py").read_text()
+        text = text.replace(
+            'STAGES = ("checks", "storage", "image", "journeys")\n',
+            'STAGES = ("checks", "storage", "image", "journeys", "founder")\nSELECTABLE = STAGES\n'
+            'INSTALLED_PAIR_ROW = "founder"\n',
+        )
+        (self.cloud / "scripts/gate.py").write_text(text)
+        git(self.cloud, "add", ".")
+        git(self.cloud, "commit", "-qm", "founder is a default stage")
+        head = git(self.cloud, "rev-parse", "HEAD")
+        release.require_founder_selector(self.cloud, head)
+        self.assertEqual(release.installed_pair_row(self.cloud, head), "founder")
+
+    def test_selectable_stages_without_a_default_founder_is_still_refused(self):
+        head, _ = self.founder_inputs(selector="SELECTABLE = STAGES\n")
+        with self.assertRaises(Refused):
+            release.require_founder_selector(self.cloud, head)
 
     def test_founder_diagnostic_keeps_native_refusal_and_infrastructure_outcomes(self):
         head, extra = self.founder_inputs()
