@@ -41,9 +41,8 @@ import (
 
 // mailboxVerifier obtains the verifier's signed statement that the key of
 // request completed an email check of the invitation's recipient. The
-// command has none until the public verifier interface exists; until then a
-// verified-email enrolment keeps its request and refuses
-// mailbox_verifier_unavailable.
+// command's is the client for the public verifier interface
+// (interfaceVerifier).
 type mailboxVerifier interface {
 	Statement(ctx context.Context, inv idInvitation, person *personSelection, request []byte) ([]byte, error)
 }
@@ -57,6 +56,10 @@ type idEnrollInput struct {
 	Person   *personSelection
 	Registry string
 	Resolver awid.TXTResolver
+	// ReadCode reads the code the verifier mailed, at the person's terminal.
+	ReadCode func(question string) (string, error)
+	// Verifier, when set, replaces the client for the public verifier
+	// interface.
 	Verifier mailboxVerifier
 	Client   *http.Client
 }
@@ -110,6 +113,7 @@ func newIDEnrollCommand() *cobra.Command {
 			personAt(person)
 			out, err := executeIDEnroll(cmd.Context(), idEnrollInput{
 				ReadInvitation: awid.TerminalTextPrompt(),
+				ReadCode:       awid.TerminalTextPrompt(),
 				Human:          human,
 				Person:         person,
 				Registry:       registry,
@@ -283,10 +287,11 @@ func checkEnrolledCurrent(ctx context.Context, resolver awid.TXTResolver, domain
 // obtainStatement asks the invitation's verifier for a statement about the
 // exact request, and keeps it beside the request for a resumed enrolment.
 func obtainStatement(ctx context.Context, in idEnrollInput, inv idInvitation, p *personSelection, requests awconfig.IDRequestFileStore, requestID string, raw []byte) ([]byte, error) {
-	if in.Verifier == nil {
-		return nil, verifierUnavailable(inv, "cannot be reached by this client")
+	verifier := in.Verifier
+	if verifier == nil {
+		verifier = &interfaceVerifier{readCode: in.ReadCode, resolver: in.Resolver}
 	}
-	statement, err := in.Verifier.Statement(ctx, inv, p, raw)
+	statement, err := verifier.Statement(ctx, inv, p, raw)
 	if err != nil {
 		return nil, err
 	}
