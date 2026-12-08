@@ -12,6 +12,7 @@ from test_server_local import Suite
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ("channel-core", "channel", "pi-extension")
+INSTALLED_PACKAGES = ("channel-core", "channel", "channel-standing", "pi-extension")
 
 
 class LocalNodePreparation(unittest.TestCase):
@@ -32,7 +33,7 @@ class LocalNodePreparation(unittest.TestCase):
             + "test-server:\n\t@node suite.cjs server\n"
             + "test-awid:\n\t@node suite.cjs registry\n"
         )
-        for index, name in enumerate(PACKAGES):
+        for index, name in enumerate(INSTALLED_PACKAGES):
             package = root / "packages" / name
             package.mkdir(parents=True)
             manifest = {
@@ -53,7 +54,8 @@ class LocalNodePreparation(unittest.TestCase):
             )
             prerequisites = "".join(
                 f"fs.readFileSync('../{prior}/dist/index.js');\n"
-                for prior in PACKAGES[:index]
+                for prior in PACKAGES
+                if prior in INSTALLED_PACKAGES[:index]
             )
             (package / "build.cjs").write_text(
                 "const fs=require('node:fs');\n"
@@ -97,12 +99,12 @@ class LocalNodePreparation(unittest.TestCase):
         root = self.fixture()
         locks = {
             name: (root / "packages" / name / "package-lock.json").read_bytes()
-            for name in PACKAGES
+            for name in INSTALLED_PACKAGES
         }
         result = self.run_suites(root=root, suite=Suite.ALL)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((root / "suite-ran").read_text(), "server\nregistry\n")
-        for name in PACKAGES:
+        for name in INSTALLED_PACKAGES:
             self.assertEqual(
                 (root / "packages" / name / "package-lock.json").read_bytes(),
                 locks[name],
