@@ -23,6 +23,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -185,9 +186,16 @@ func formatTeamJoin(v any) string {
 		verb, out.TeamID, out.Alias, out.MemberDIDAW, out.MemberDIDKey, out.MemberDomain, out.Membership)
 }
 
-// executeTeamInvite resolves the person the request names at their own
-// issuer, then signs and registers their certificate as add-member does.
+// executeTeamInvite is the invitation from the standing home that holds the
+// team key (homeTeamController).
 func executeTeamInvite(ctx context.Context, home standinghome.Home, request teamInviteRequest, resolver awid.TXTResolver) (teamInviteOutput, error) {
+	return inviteToTeam(ctx, request, resolver, homeTeamController(home, request.Registry, "team invite", resolver))
+}
+
+// inviteToTeam resolves the person the request names at their own issuer,
+// then signs and registers their certificate as add-member does, with the
+// controller source selects for the team.
+func inviteToTeam(ctx context.Context, request teamInviteRequest, resolver awid.TXTResolver, source teamControllerSource) (teamInviteOutput, error) {
 	recipient := strings.TrimSpace(request.Recipient)
 	if strings.Contains(recipient, "@") && !strings.HasPrefix(recipient, "did:") {
 		return teamInviteOutput{}, refuse("email_invitation_unavailable", "inviting %s by email needs the verified-email binding that is not available yet (aweb-adyx.11.1.4); invite the person by their did:aw with --human-domain, or by their address", recipient)
@@ -199,10 +207,11 @@ func executeTeamInvite(ctx context.Context, home standinghome.Home, request team
 	teamID := awid.BuildTeamID(domain, team)
 	// The team key and the team's registry are checked first: a home that
 	// cannot sign reads nothing about the person.
-	controller, err := selectTeamController(ctx, home, domain, team, request.Registry, "team invite", resolver)
+	controller, lookupKey, closeController, err := source(ctx, domain, team)
 	if err != nil {
 		return teamInviteOutput{}, err
 	}
+	defer closeController()
 
 	var person invitedPerson
 	alias, address := strings.TrimSpace(request.Name), ""
@@ -233,9 +242,12 @@ func executeTeamInvite(ctx context.Context, home standinghome.Home, request team
 		return teamInviteOutput{}, err
 	}
 
-	added, err := executeTeamAddMember(ctx, home, teamAddMemberRequest{
-		Team: team, Namespace: domain, DID: person.didKey, DIDAW: person.id, Name: alias, Address: address, Global: true, Registry: request.Registry,
-	}, resolver)
+	selected := func(context.Context, string, string) (teamController, ed25519.PrivateKey, func(), error) {
+		return controller, lookupKey, func() {}, nil
+	}
+	added, err := addTeamMember(ctx, teamAddMemberRequest{
+		Team: team, Namespace: domain, DID: person.didKey, DIDAW: person.id, Name: alias, Address: address, Global: true,
+	}, resolver, selected)
 	if err != nil {
 		return teamInviteOutput{}, err
 	}
