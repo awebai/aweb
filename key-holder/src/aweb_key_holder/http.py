@@ -1,5 +1,6 @@
 """Identity-signed holder operations. No pages, passkeys, mail or signer RPC."""
 
+import json
 import logging
 import sqlite3
 from contextlib import asynccontextmanager
@@ -43,6 +44,9 @@ def create_app(holder):
             "identity_key_mismatch",
             "registration_count_mismatch",
             "certificate_mismatch",
+            "address_invalid",
+            "request_binding_mismatch",
+            "policy_requires_comparison",
         }:
             status = 400
         elif code in {
@@ -66,10 +70,17 @@ def create_app(holder):
             "fresh_enrollment_required",
             "enrollment_expired",
             "attestation_assessment_unavailable",
+            "invitation_consumed",
+            "request_conflict",
+            "policy_not_comparison",
         }:
             status = 409
-        elif code == "enrollment_unknown":
+        elif code in {"enrollment_unknown", "invitation_unknown"}:
             status = 404
+        elif code in {"invitation_void", "invitation_expired"}:
+            status = 410
+        elif code.startswith("mailbox_"):
+            status = 403
         elif code in {
             "approver_not_active",
             "person_retired",
@@ -77,6 +88,8 @@ def create_app(holder):
             "bootstrap_closed",
             "operation_not_served",
             "approval_not_configured",
+            "human_approval_required",
+            "not_the_inviter",
         }:
             status = 403
         else:
@@ -175,6 +188,53 @@ def create_app(holder):
         if value != {}:
             raise Refused("request_invalid")
         result = await holder.activate(person, caller=caller, chain=chain)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/issuance-invitations")
+    async def issuance_invitation(request: Request):
+        caller, value, chain = await input_for(request)
+        await holder.admit(caller, chain)
+        status, result = await holder.create_invitation(caller, value, chain=chain)
+        return JSONResponse(
+            result, status_code=status, headers={"Cache-Control": "no-store"}
+        )
+
+    @app.get("/v1/issuance-invitations/{invitation_id}")
+    async def issuance_invitation_show(invitation_id: str, request: Request):
+        caller = await authenticate(request, origin=holder.origin)
+        if caller.body:
+            raise Refused("request_invalid")
+        try:
+            header = request.headers.get("X-AWID-ID-Chain", "")
+            bundle = decode_id_chain_header(header) if header else {"certificates": []}
+        except IDCertificateError as error:
+            raise Refused("identity_chain_required") from error
+        await holder.admit(caller, bundle["certificates"])
+        result = await holder.show_invitation(caller, invitation_id)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/issuance-invitations/{invitation_id}/request")
+    async def issuance_request(invitation_id: str, request: Request):
+        # Unauthenticated by design: the body carries Bob's own signed request,
+        # which proves his key, and under verified_email the verifier's
+        # statement bound to it.
+        raw = await request.body()
+        if len(raw) > 64 * 1024:
+            raise Refused("request_invalid")
+        try:
+            value = json.loads(raw)
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+            raise Refused("request_invalid") from error
+        status, result = await holder.submit_request(invitation_id, value)
+        return JSONResponse(
+            result, status_code=status, headers={"Cache-Control": "no-store"}
+        )
+
+    @app.post("/v1/issuance-invitations/{invitation_id}/approve")
+    async def issuance_approve(invitation_id: str, request: Request):
+        caller, value, chain = await input_for(request)
+        await holder.admit(caller, chain)
+        result = await holder.approve_request(caller, invitation_id, value, chain=chain)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     return app
