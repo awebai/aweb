@@ -497,6 +497,35 @@ def pair_environment(pair, pair_dir=GUEST_PAIR):
     ]
 
 
+def pair_candidate_command(pair, invocation, pair_dir=GUEST_PAIR):
+    """The aweb candidate gate's command with an admitted pair: the guest recheck, then the four pins and the
+    pair's directory the gate's installed-journeys lane reads, then INVOCATION."""
+    pins = [
+        *pair_environment(pair, pair_dir),
+        f"AWEB_GATE_PAIR_ARCHIVE_SHA256={pair['archive']['sha256']}",
+        f"AWEB_GATE_PAIR_INSTALLER_SHA256={pair['installer']['sha256']}",
+    ]
+    exports = "".join(f"export {Q(setting)}\n" for setting in pins)
+    return f"{pair_recheck(pair, pair_dir)}{exports}{invocation}"
+
+
+def pair_record(pair):
+    """What a receipt keeps of an admitted pair: its identity, never where the operator held it."""
+    return {key: value for key, value in pair.items() if key != "directory"}
+
+
+class PairExecutor(Executor):
+    """The guest executor with an admitted installed pair placed, read-only, before the gate."""
+
+    def __init__(self, config, directory, source, command, provider, *, pair):
+        super().__init__(config, directory, source, command, provider)
+        self.pair = pair
+
+    def prepare(self, server, timeout):
+        super().prepare(server, timeout)
+        place_pair(self, self.pair)
+
+
 def pair_source_bundle(repo, pair, out):
     """The pair's own source for the guest: its receipt's commit as refs/heads/pair-source, refused before boot
     unless REPO (the operator's aweb repository) holds that commit and its framework/ tree is the receipt's

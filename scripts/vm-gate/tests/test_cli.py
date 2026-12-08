@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 from vm_gate.cli import main
+from vm_gate.errors import Refused
 from test_source import GitFixture
 from test_config import hashes
 
@@ -171,3 +172,138 @@ class CliTests(GitFixture, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CandidatePairTests(CliTests):
+    """The ordinary aweb candidate route on merak carries an admitted installed pair: admitted before any
+    machine, placed read-only and rechecked in the guest, its four pins given to the gate."""
+
+    def setUp(self):
+        super().setUp()
+        from test_installed_pair import write_pair
+
+        config = json.loads(self.config.read_text())
+        config["merak"] = {
+            "platform": "linux/amd64",
+            "manifest": str(self.manifest),
+            "release_timeout_seconds": 14400,
+        }
+        self.config.write_text(json.dumps(config))
+        self.pair = self.root / "pair"
+        self.pin = write_pair(self.pair)
+        self.runs = []
+
+    def run_factory(self, **kwargs):
+        self.runs.append(kwargs)
+        return SimpleNamespace(run=lambda: {"exit": 0, "infrastructure": None})
+
+    def run_with(self, *extra):
+        out = io.StringIO()
+        status = main(
+            [
+                "--config",
+                str(self.config),
+                "run",
+                "--repo",
+                str(self.repo),
+                "--sha",
+                self.sha,
+                *extra,
+            ],
+            factory=self.run_factory,
+            out=out,
+        )
+        return status, json.loads(out.getvalue())
+
+    def test_the_admitted_pair_is_placed_rechecked_and_given_to_the_gate(self):
+        from vm_gate import release
+
+        status, result = self.run_with(
+            "--target",
+            "merak",
+            "--pair",
+            str(self.pair),
+            "--pair-receipt-sha256",
+            self.pin,
+        )
+        self.assertEqual(status, 0, result)
+        command = self.runs[0]["command"]
+        self.assertTrue(command.endswith("make candidate-gate"))
+        for name in (
+            "DIR",
+            "RECEIPT_SHA256",
+            "EXECUTABLE_SHA256",
+            "ARCHIVE_SHA256",
+            "INSTALLER_SHA256",
+        ):
+            self.assertIn(f"AWEB_GATE_PAIR_{name}=", command)
+        self.assertLess(command.index("sha256sum -c"), command.index("export"))
+        executor = self.runs[0]["executor_factory"]
+        self.assertIs(executor.func, release.PairExecutor)
+        self.assertNotIn("directory", result["installed_pair"])
+        self.assertEqual(result["installed_pair"]["receipt"]["sha256"], self.pin)
+
+    def test_without_a_pair_the_route_is_unchanged(self):
+        status, _ = self.run_with("--target", "merak")
+        self.assertEqual(status, 0)
+        self.assertEqual(self.runs[0]["command"], "make candidate-gate")
+        self.assertNotIn("executor_factory", self.runs[0])
+
+    def test_a_partial_wrong_or_misplaced_pair_is_refused_before_any_machine(self):
+        for extra in (
+            ("--target", "merak", "--pair", str(self.pair)),
+            ("--target", "merak", "--pair-receipt-sha256", self.pin),
+            (
+                "--target",
+                "merak",
+                "--pair",
+                str(self.pair),
+                "--pair-receipt-sha256",
+                "0" * 64,
+            ),
+            (
+                "--target",
+                "hetzner",
+                "--pair",
+                str(self.pair),
+                "--pair-receipt-sha256",
+                self.pin,
+            ),
+            (
+                "--target",
+                "merak",
+                "--command",
+                "make test-cli",
+                "--pair",
+                str(self.pair),
+                "--pair-receipt-sha256",
+                self.pin,
+            ),
+        ):
+            status, result = self.run_with(*extra)
+            self.assertEqual(status, Refused.exit_code, extra)
+            self.assertEqual(result["infrastructure"], Refused.classification, extra)
+        self.assertEqual(self.runs, [])
+
+    def test_the_pair_executor_places_the_pair_after_the_ordinary_preparation(self):
+        from unittest.mock import patch as patched
+        from vm_gate import release
+        from vm_gate.executor import Executor
+        from test_installed_pair import PairTransport
+
+        admitted = release.admit_pair(self.pair, self.pin, "linux/amd64")
+        transport = PairTransport()
+        executor = release.PairExecutor(
+            {}, self.root, {}, "make candidate-gate", None, pair=admitted
+        )
+        executor.run = lambda command, name=None: transport.commands.append(command)
+        executor.upload = lambda source, target, **kw: transport.copies.append(
+            (source, target)
+        )
+        with patched.object(Executor, "prepare", lambda self, server, timeout: None):
+            executor.prepare({}, 30)
+        self.assertIn("chmod 0555 /opt/vm-gate/release-files/pair", transport.commands)
+        self.assertEqual(
+            sorted(Path(t).name for _, t in transport.copies),
+            sorted(name for name, _, _ in release.pair_files(admitted)),
+        )

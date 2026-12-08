@@ -3,12 +3,13 @@
 import argparse
 import json
 import os
+from functools import partial
 from pathlib import Path
 import sys
 import time
 import uuid
 
-from . import aweb, harness
+from . import aweb, harness, release
 from .admission import aweb_requirements
 from .config import load, select_manifest, select_target
 from .errors import Infrastructure, Refused
@@ -70,6 +71,7 @@ def main(argv=None, *, factory=None, out=None):
     out = out or sys.stdout
     directory = None
     sha = None
+    pair = None
     try:
         args = parser().parse_args(argv)
         if args.action == "run" and (args.project or args.receipt):
@@ -86,12 +88,12 @@ def main(argv=None, *, factory=None, out=None):
             or args.aweb_source
             or args.steps
             or args.sink_repo
-            or args.pair
-            or args.pair_receipt_sha256
         ):
             raise Refused(
-                "--diagnostic, --machine, --files, --image, --aweb-source, --steps, --sink-repo and --pair need --project"
+                "--diagnostic, --machine, --files, --image, --aweb-source, --steps and --sink-repo need --project"
             )
+        if args.action == "run" and bool(args.pair) != bool(args.pair_receipt_sha256):
+            raise Refused("--pair and --pair-receipt-sha256 go together")
         if not args.config:
             raise Refused("external --config or VM_GATE_CONFIG is required")
         if os.geteuid() == 0:
@@ -131,6 +133,18 @@ def main(argv=None, *, factory=None, out=None):
                 invocation = aweb.command(
                     stages=args.stages, focused=args.command, intent=args.intent
                 )
+                if args.pair:
+                    # The installed-journeys lane's pair: admitted here, before any machine, against the guest's
+                    # declared platform; placed read-only and rechecked in the guest before the gate.
+                    if args.target != "merak" or args.command:
+                        raise Refused(
+                            "--pair goes to the candidate gate's stages on the merak target"
+                        )
+                    platform, _ = release.check_machine("merak", config)
+                    pair = release.admit_pair(
+                        Path(args.pair), args.pair_receipt_sha256, platform
+                    )
+                    invocation = release.pair_candidate_command(pair, invocation)
                 observed = config["manifest"]["observed"]
                 intent = args.intent
             else:
@@ -154,6 +168,9 @@ def main(argv=None, *, factory=None, out=None):
             run_id = None
             source = None
             invocation = None
+        extra = {}
+        if pair is not None:
+            extra["executor_factory"] = partial(release.PairExecutor, pair=pair)
         runtime = (factory or default_factory)(
             config=config,
             directory=directory,
@@ -161,9 +178,12 @@ def main(argv=None, *, factory=None, out=None):
             command=invocation,
             args=args,
             run_id=run_id,
+            **extra,
         )
         with handling():
             result = getattr(runtime, args.action)()
+        if pair is not None:
+            result["installed_pair"] = release.pair_record(pair)
         if directory is not None:
             write_summary(directory, result)
         if result.get("spend", {}).get("warn"):
