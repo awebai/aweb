@@ -11,15 +11,26 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Each with a command its recipe must run: a target kept by name with its
-# recipe emptied is as missing as a removed one.
+# Each with the commands its recipe must run: a target kept by name with a
+# guard dropped from its recipe is as missing as a removed one. The network
+# guards skip unless AWEB_TEST_DOCKER_NETWORK=1 enables them.
 REQUIRED = {
-    "test-channel-core-process-guard": "",
-    "test-tmux-guard": "",
-    "test-e2e-controls": "scripts/test_candidate_network.py",
-    "test-federation-authority-e2e": "scripts/e2e-federation-authority.sh",
-    "test-native-federation-e2e": "scripts/e2e/native_federation.py",
-    "e2e-folio-wakes-native": "FOLIO_WAKES_NATIVE_ONLY=1 bash scripts/e2e-folio-wakes.sh",
+    "test-channel-core-process-guard": ("npm run test:process-guard",),
+    "test-tmux-guard": ("./scripts/test-tmux-guard.sh",),
+    "test-e2e-controls": (
+        "python3 scripts/test_controller_key_absence_guard.py",
+        "python3 scripts/test_oss_user_journey.py",
+        "AWEB_TEST_DOCKER_NETWORK=1 python3 scripts/test_candidate_network.py",
+        " ComposeNetworkTests",
+        " ComposeExitStatusTests",
+        " ComposeTimeoutTests",
+        " NetworkLinkGuardDockerTests",
+    ),
+    "test-federation-authority-e2e": ("./scripts/e2e-federation-authority.sh",),
+    "test-native-federation-e2e": ("python3 scripts/e2e/native_federation.py",),
+    "e2e-folio-wakes-native": (
+        "FOLIO_WAKES_NATIVE_ONLY=1 bash scripts/e2e-folio-wakes.sh",
+    ),
 }
 # The released aw's lanes, by the target that runs each.
 FROZEN = (
@@ -104,18 +115,19 @@ class IntegrationSelectionTests(unittest.TestCase):
                 self.assertEqual(rows["integration"], "FAILED")
                 self.assertEqual(rows["integration/test-oci-exact-publish"], "PASSED")
 
-    def test_each_required_target_runs_its_command(self):
-        for target, command in REQUIRED.items():
-            with self.subTest(target=target):
-                dry = subprocess.run(
-                    ["make", "-n", target],
-                    cwd=ROOT,
-                    capture_output=True,
-                    text=True,
-                    timeout=20,
-                )
-                self.assertEqual(dry.returncode, 0, dry.stderr)
-                self.assertIn(command, dry.stdout)
+    def test_each_required_target_runs_its_commands(self):
+        for target, commands in REQUIRED.items():
+            dry = subprocess.run(
+                ["make", "-n", target],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            for command in commands:
+                with self.subTest(target=target, command=command):
+                    self.assertIn(command, dry.stdout)
 
 
 if __name__ == "__main__":
