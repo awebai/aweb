@@ -1,0 +1,962 @@
+"""Controls for founder_journey.py's judgements, on answers in the shape aw org prepare/create --json prints at
+aweb 9f12d80b (internal/orgcreate Result, finish_command from CommandName: the installed aweb front). Run: python3 -B controls_founder_checks.py"""
+
+import copy
+import json
+import unittest
+
+import founder_journey as fj
+
+DOMAIN = "awebai.org"
+REGISTRY = "https://api.awdid.org"
+CERT = {
+    "version": 1,
+    "certificate_id": "cert-1",
+    "team_id": "admin:awebai.org",
+    "team_did_key": "did:key:zA",
+    "member_did_key": "did:key:zF",
+    "member_did_aw": "did:aw:F",
+    "alias": "founder",
+    "identity_scope": "global",
+    "issued_at": "2026-12-08T00:00:00Z",
+    "signature": "sig",
+}
+PREPARED = {
+    "status": "pending",
+    "code": "dns_pending",
+    "message": "Publish this exact TXT record",
+    "domain": DOMAIN,
+    "founder_id": "did:aw:F",
+    "founder_key": "did:key:zF",
+    "admin_team_id": "admin:awebai.org",
+    "registry_url": REGISTRY,
+    "dns": {
+        "name": "_awid.awebai.org",
+        "value": f"awid=v1; controller=did:key:zC; registry={REGISTRY};",
+    },
+    "finish_command": "aweb org create --root-domain awebai.org NAME --home '/w/homes/main'",
+    "proof_requested": False,
+    "creation_grade": "unproved",
+    "admin_certificate": CERT,
+    "organisation": {"v": 1, "domain": DOMAIN, "signature": "o"},
+}
+CREATED = {
+    **copy.deepcopy(PREPARED),
+    "status": "created",
+    "code": "organisation_ready",
+    "name": "founders",
+    "finish_command": "aweb org create --root-domain awebai.org founders --home '/w/homes/main'",
+    "founder_chain": {"leaf": "L"},
+}
+
+
+class Answer(unittest.TestCase):
+    def test_the_expected_status_code_exit_and_proof_pass(self):
+        fj.check_answer(PREPARED, 0, fj.Expect(0, "pending", "dns_pending"), REGISTRY)
+        fj.check_answer(
+            CREATED, 0, fj.Expect(0, "created", "organisation_ready"), REGISTRY
+        )
+        refused = {
+            **PREPARED,
+            "status": "pending",
+            "code": "proof_unavailable",
+            "proof_requested": True,
+        }
+        fj.check_answer(
+            refused,
+            2,
+            fj.Expect("nonzero", "pending", "proof_unavailable", proof=True),
+            REGISTRY,
+        )
+
+    def test_each_departure_is_refused(self):
+        cases = [
+            (PREPARED, 1, fj.Expect(0, "pending", "dns_pending")),
+            (PREPARED, 0, fj.Expect("nonzero", "pending", "dns_pending")),
+            (
+                {**PREPARED, "status": "created"},
+                0,
+                fj.Expect(0, "pending", "dns_pending"),
+            ),
+            ({**PREPARED, "code": "x"}, 0, fj.Expect(0, "pending", "dns_pending")),
+            (
+                {**PREPARED, "proof_requested": True},
+                0,
+                fj.Expect(0, "pending", "dns_pending"),
+            ),
+            (
+                {**PREPARED, "creation_grade": "proved"},
+                0,
+                fj.Expect(0, "pending", "dns_pending"),
+            ),
+            (
+                {**PREPARED, "domain": "other.org"},
+                0,
+                fj.Expect(0, "pending", "dns_pending"),
+            ),
+            (
+                {**PREPARED, "registry_url": "https://registry.founder.test"},
+                0,
+                fj.Expect(0, "pending", "dns_pending"),
+            ),
+            (
+                {
+                    **PREPARED,
+                    "dns": {
+                        "name": "_awid.awebai.org",
+                        "value": "awid=v1; controller=did:key:zC;",
+                    },
+                },
+                0,
+                fj.Expect(0, "pending", "dns_pending"),
+            ),
+            (
+                {**PREPARED, "dns": {**PREPARED["dns"], "name": "awebai.org"}},
+                0,
+                fj.Expect(0, "pending", "dns_pending"),
+            ),
+            (
+                {"error": {"code": "usage"}},
+                2,
+                fj.Expect("nonzero", "pending", "proof_unavailable", proof=True),
+            ),
+        ]
+        for answer, exit_code, expect in cases:
+            with self.subTest(
+                answer={k: answer.get(k) for k in ("status", "code", "domain")},
+                exit=exit_code,
+            ):
+                with self.assertRaises(fj.Unexpected):
+                    fj.check_answer(answer, exit_code, expect, REGISTRY)
+
+
+class Originals(unittest.TestCase):
+    def test_a_completion_keeps_every_original(self):
+        fj.check_originals(PREPARED, CREATED, fj.ORIGINAL)
+
+    def test_a_changed_original_is_refused(self):
+        for key, value in [
+            ("founder_id", "did:aw:G"),
+            ("founder_key", "did:key:zG"),
+            ("admin_certificate", {**CERT, "certificate_id": "cert-2"}),
+            ("organisation", {"v": 1, "domain": DOMAIN, "signature": "p"}),
+            (
+                "dns",
+                {
+                    **PREPARED["dns"],
+                    "value": "awid=v1; controller=did:key:zX; registry=r;",
+                },
+            ),
+        ]:
+            with self.subTest(key=key), self.assertRaises(fj.Unexpected):
+                fj.check_originals(PREPARED, {**CREATED, key: value}, fj.ORIGINAL)
+
+    def test_a_failed_answer_s_chain_must_be_the_completion_s(self):
+        fj.check_chain({**PREPARED, "status": "failed"}, CREATED, required=False)
+        for required in (False, True):
+            fj.check_chain(
+                {**PREPARED, "status": "failed", "founder_chain": {"leaf": "L"}},
+                CREATED,
+                required,
+            )
+            with self.subTest(required=required), self.assertRaises(fj.Unexpected):
+                fj.check_chain(
+                    {**PREPARED, "status": "failed", "founder_chain": {"leaf": "M"}},
+                    CREATED,
+                    required,
+                )
+
+    def test_once_the_chain_was_issued_a_failed_answer_must_carry_it(self):
+        with self.assertRaises(fj.Unexpected):
+            fj.check_chain({**PREPARED, "status": "failed"}, CREATED, required=True)
+
+
+class Finish(unittest.TestCase):
+    def test_the_finish_command_becomes_argv_with_the_name(self):
+        self.assertEqual(
+            fj.finish_argv(PREPARED, "founders"),
+            [
+                "aweb",
+                "org",
+                "create",
+                "--root-domain",
+                "awebai.org",
+                "founders",
+                "--home",
+                "/w/homes/main",
+            ],
+        )
+        proof = {
+            **PREPARED,
+            "finish_command": PREPARED["finish_command"] + " --prove-human",
+        }
+        self.assertEqual(fj.finish_argv(proof, "founders")[-1], "--prove-human")
+        self.assertEqual(fj.finish_argv(CREATED, "founders")[5], "founders")
+
+    def test_a_finish_command_of_any_other_shape_is_refused(self):
+        for command in [
+            "aweb org create --root-domain other.org NAME --home '/w/homes/main'",
+            "aweb org create --root-domain awebai.org NAME",
+            "aweb org create --root-domain awebai.org NAME --home '/w/homes/main' --registry x",
+            "sh -c 'aweb org create'",
+            "aweb org create --root-domain awebai.org NAME --home /w/x NAME",
+            "aweb org create --root-domain awebai.org other --home '/w/homes/main'",
+            "aw org create --root-domain awebai.org NAME --home '/w/homes/main'",
+        ]:
+            with self.subTest(command=command), self.assertRaises(fj.Unexpected):
+                fj.finish_argv({**PREPARED, "finish_command": command}, "founders")
+
+
+class Reader(unittest.TestCase):
+    def verdict(self, answer, mode):
+        return {
+            "verified": True,
+            "mode": mode,
+            "domain": DOMAIN,
+            "registry_url": answer["registry_url"],
+            "founder_id": answer["founder_id"],
+            "founder_key": answer["founder_key"],
+            "admin_team_id": "admin:awebai.org",
+        }
+
+    def test_a_verdict_for_this_answer_passes(self):
+        fj.check_reader(self.verdict(CREATED, "current"), 0, CREATED, "current")
+        fj.check_reader(self.verdict(PREPARED, "absent"), 0, PREPARED, "absent")
+
+    def test_any_other_verdict_is_refused(self):
+        good = self.verdict(CREATED, "current")
+        for verdict, exit_code in [
+            (good, 1),
+            ({**good, "verified": False}, 0),
+            ({**good, "mode": "absent"}, 0),
+            ({**good, "founder_id": "did:aw:G"}, 0),
+            ({**good, "registry_url": "x"}, 0),
+            ({**good, "extra": 1}, 0),
+            (None, 0),
+        ]:
+            with (
+                self.subTest(verdict=verdict, exit=exit_code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_reader(verdict, exit_code, CREATED, "current")
+
+
+class Roster(unittest.TestCase):
+    ROW = {
+        "domain": DOMAIN,
+        "name": "admin",
+        "team_did_key": "did:key:zA",
+        "certificate_id": "cert-1",
+        "member_did_key": "did:key:zF",
+        "member_did_aw": "did:aw:F",
+        "alias": "founder",
+        "identity_scope": "global",
+    }
+
+    def test_exactly_the_original_first_admin_passes(self):
+        fj.check_roster([self.ROW], CREATED)
+
+    def test_another_count_or_coordinate_is_refused(self):
+        cases = [[], [self.ROW, {**self.ROW, "certificate_id": "cert-2"}]]
+        cases += [[{**self.ROW, key: "x"}] for key in self.ROW]
+        for rows in cases:
+            with self.subTest(rows=rows), self.assertRaises(fj.Unexpected):
+                fj.check_roster(rows, CREATED)
+
+
+class LossRecord(unittest.TestCase):
+    LINE = {
+        "time": "2026-12-08T00:00:00Z",
+        "method": "POST",
+        "path": "/v1/did",
+        "status": 200,
+        "body_sha256": "0" * 64,
+        "body_length": 10,
+    }
+
+    def test_one_lost_success_of_the_designated_write_passes(self):
+        fj.check_loss([self.LINE], ("POST", "/v1/did"))
+
+    def test_none_two_or_another_write_is_refused(self):
+        for lines in (
+            [],
+            [self.LINE, self.LINE],
+            [{**self.LINE, "path": "/v1/namespaces"}],
+            [{**self.LINE, "status": 409}],
+            [{**self.LINE, "method": "PATCH"}],
+        ):
+            with self.subTest(lines=lines), self.assertRaises(fj.Unexpected):
+                fj.check_loss(lines, ("POST", "/v1/did"))
+
+
+class Cases(unittest.TestCase):
+    def test_the_six_lost_writes_are_the_sdk_s_exact_writes(self):
+        self.assertEqual(
+            [fj.CASES[f"l{i}"]["loss"] for i in range(1, 7)],
+            [
+                ("POST", "/v1/namespaces"),
+                ("POST", "/v1/did"),
+                ("POST", "/v1/id-certificates/register"),
+                ("POST", "/v1/namespaces/awebai.org/teams"),
+                ("POST", "/v1/namespaces/awebai.org/teams/admin/certificates"),
+                ("PATCH", "/v1/namespaces/awebai.org"),
+            ],
+        )
+
+    def test_each_world_has_its_origin(self):
+        self.assertEqual(fj.CASES["w4"]["origin"], "https://registry.founder.test")
+        for name in ("w1", "w2", "w3", *(f"l{i}" for i in range(1, 7))):
+            self.assertEqual(fj.CASES[name]["origin"], "https://api.awdid.org")
+        self.assertEqual(
+            {name for name, case in fj.CASES.items() if case.get("loss")},
+            {f"l{i}" for i in range(1, 7)},
+        )
+
+    def test_the_chain_is_issued_after_the_namespace_and_before_every_later_write(self):
+        self.assertEqual(
+            [fj.CASES[f"l{i}"]["chain"] for i in range(1, 7)],
+            [False, True, True, True, True, True],
+        )
+
+
+LATER = {
+    "domain": DOMAIN,
+    "name": "admin",
+    "team_did_key": "did:key:zA",
+    "certificate_id": "cert-9",
+    "member_did_key": "did:key:zL",
+    "member_did_aw": "",
+    "alias": "later-admin-agent",
+    "identity_scope": "local",
+}
+
+
+class LaterAdmin(unittest.TestCase):
+    def test_a_local_create_reports_its_key_and_home(self):
+        fj.check_local_create(
+            {
+                "status": "created",
+                "did_key": "did:key:zL",
+                "identity_home": "/w/homes/later-agent",
+            },
+            0,
+            "/w/homes/later-agent",
+        )
+        for answer, exit_code in [
+            (
+                {"status": "created", "did_key": "did:key:zL", "identity_home": "/w/x"},
+                0,
+            ),
+            (
+                {
+                    "status": "exists",
+                    "did_key": "did:key:zL",
+                    "identity_home": "/w/homes/later-agent",
+                },
+                0,
+            ),
+            (
+                {
+                    "status": "created",
+                    "did_key": "zL",
+                    "identity_home": "/w/homes/later-agent",
+                },
+                0,
+            ),
+            (
+                {
+                    "status": "created",
+                    "did_key": "did:key:zL",
+                    "identity_home": "/w/homes/later-agent",
+                },
+                1,
+            ),
+        ]:
+            with (
+                self.subTest(answer=answer, exit=exit_code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_local_create(answer, exit_code, "/w/homes/later-agent")
+
+    def test_the_admission_names_the_member_the_team_and_a_certificate(self):
+        added = {
+            "status": "added",
+            "member": "did:key:zL",
+            "team_id": "admin:awebai.org",
+            "certificate_id": "cert-9",
+        }
+        self.assertEqual(fj.check_added(added, 0, "did:key:zL"), "cert-9")
+        for change, exit_code in [
+            ({"status": "pending"}, 0),
+            ({"member": "did:key:zX"}, 0),
+            ({"team_id": "admin:other.org"}, 0),
+            ({"certificate_id": ""}, 0),
+            ({}, 1),
+        ]:
+            with (
+                self.subTest(change=change, exit=exit_code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_added({**added, **change}, exit_code, "did:key:zL")
+
+    def test_the_revocation_names_the_original_certificate(self):
+        revoked = {
+            "status": "revoked",
+            "team_id": "admin:awebai.org",
+            "certificate_id": "cert-1",
+        }
+        fj.check_revoked(revoked, 0, "cert-1")
+        for change, exit_code in [
+            ({"status": "removed"}, 0),
+            ({"certificate_id": "cert-9"}, 0),
+            ({"team_id": "admin:other.org"}, 0),
+            ({}, 1),
+        ]:
+            with (
+                self.subTest(change=change, exit=exit_code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_revoked({**revoked, **change}, exit_code, "cert-1")
+
+    def test_the_roster_with_a_later_member_and_after_the_original_is_revoked(self):
+        fj.check_roster([Roster.ROW, LATER], CREATED, others=[LATER])
+        fj.check_roster([LATER, Roster.ROW], CREATED, others=[LATER])
+        fj.check_roster([LATER], CREATED, others=[LATER], original=False)
+        for rows, original in [
+            ([Roster.ROW], True),
+            ([Roster.ROW, LATER], False),
+            ([LATER, LATER], False),
+            ([Roster.ROW, {**LATER, "alias": "founder"}], True),
+        ]:
+            with (
+                self.subTest(rows=rows, original=original),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_roster(rows, CREATED, others=[LATER], original=original)
+
+    REVOKED = (
+        "current_certificate_revoked: certificate cert-1 of admin:awebai.org was revoked at "
+        "2026-12-08T01:00:00Z; ask the team's owner for a current certificate\n"
+    )
+
+    def test_a_reader_that_must_refuse_passes_only_on_the_original_certificate_s_revocation(
+        self,
+    ):
+        fj.check_reader(None, 1, CREATED, "refused", self.REVOKED)
+
+    def test_any_other_refusal_or_failure_is_not_the_revocation(self):
+        cases = [
+            (None, 125, "docker: Error response from daemon\n"),
+            (None, 127, ""),
+            (None, 1, ""),
+            ({"verified": True}, 1, self.REVOKED),
+            ({"verified": True}, 0, ""),
+            (None, 2, self.REVOKED),
+            (
+                None,
+                1,
+                "read certificate cert-1 of admin:awebai.org at https://api.awdid.org: dial tcp: refused; "
+                "retry when the registry is available\n",
+            ),
+            (None, 1, self.REVOKED.replace("cert-1", "cert-9")),
+            (None, 1, self.REVOKED.replace("admin:awebai.org", "admin:other.org")),
+        ]
+        for verdict, exit_code, stderr in cases:
+            with (
+                self.subTest(exit=exit_code, stderr=stderr[:40], verdict=verdict),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_reader(verdict, exit_code, CREATED, "refused", stderr)
+
+
+class Installed(unittest.TestCase):
+    DIGEST = "1b606b34153475fbd8b35e9c002120342499b71dc73394419a17fe2383fdfbac"
+
+    def test_the_installed_binary_on_path_is_the_receipt_s_executable(self):
+        fj.check_installed(
+            f"{fj.INSTALLED}/aweb\n{self.DIGEST}  {fj.INSTALLED}/aweb\n", 0, self.DIGEST
+        )
+
+    def test_the_pair_installs_inside_the_run_s_own_private_mount(self):
+        # aweb-release-pair refuses a destination whose controlling directory another user can write (world run
+        # w1 at f17f9396: /tmp, mode 1777). /w is the run's own 0700 bind mount.
+        self.assertTrue(fj.INSTALLED.startswith("/w/"), fj.INSTALLED)
+        self.assertEqual(fj.INSTALLED.count("/"), 2, fj.INSTALLED)
+
+    def test_another_binary_digest_or_failure_is_refused(self):
+        for stdout, exit_code in [
+            (f"/usr/local/bin/aweb\n{self.DIGEST}  /usr/local/bin/aweb\n", 0),
+            (f"{fj.INSTALLED}/aweb\n{'0' * 64}  {fj.INSTALLED}/aweb\n", 0),
+            (f"{fj.INSTALLED}/aweb\n{self.DIGEST}  {fj.INSTALLED}/aweb\n", 1),
+            ("", 1),
+        ]:
+            with (
+                self.subTest(stdout=stdout[:30], exit=exit_code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_installed(stdout, exit_code, self.DIGEST)
+
+
+class Joined(unittest.TestCase):
+    """The joined assembly's judges (Install aafb0879, AW Tests 4e5e720b): J1's canonical-consumer join, J2's
+    retained-other selection."""
+
+    def test_the_founder_invitation_is_install_s_dto_encoded_as_specified(self):
+        import base64
+
+        line = fj.founder_invitation(CREATED)
+        self.assertTrue(
+            line.startswith("aweb_team_invitation_v1_") and line.endswith("\n")
+        )
+        body = line[len("aweb_team_invitation_v1_") : -1]
+        self.assertNotIn("=", body)
+        decoded = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        self.assertEqual(
+            decoded,
+            {
+                "v": 1,
+                "team_id": "admin:awebai.org",
+                "registry_url": REGISTRY,
+                "certificate_id": "cert-1",
+                "member_did_aw": "did:aw:F",
+                "member_domain": "awebai.org",
+            },
+        )
+
+    def joined(self, **change):
+        answer = {
+            "status": "already_joined",
+            "team_id": "admin:awebai.org",
+            "alias": "founder",
+            "certificate_id": "cert-1",
+            "member_did_aw": "did:aw:F",
+            "member_did_key": "did:key:zF",
+            "member_domain": "awebai.org",
+            "membership": "active",
+        }
+        answer.update(change)
+        return answer
+
+    def test_the_selected_founder_is_already_joined_with_her_original_membership(self):
+        fj.check_founder_joined(
+            self.joined(), 0, "Sign as did:aw:F to signature 1: register\n", CREATED
+        )
+
+    def test_any_other_join_answer_or_missing_signature_description_is_refused(self):
+        signed = "Sign as did:aw:F to signature 1: x\n"
+        for change, exit_code, stderr in [
+            ({}, 2, signed),
+            ({"status": "joined"}, 0, signed),
+            ({"membership": "pending"}, 0, signed),
+            ({"alias": "bob"}, 0, signed),
+            ({"certificate_id": "cert-9"}, 0, signed),
+            ({"member_did_key": "did:key:zX"}, 0, signed),
+            ({"extra": 1}, 0, signed),
+            ({}, 0, ""),
+            ({}, 0, "Sign as did:aw:G to signature 1: x\n"),
+        ]:
+            with (
+                self.subTest(change=change, exit=exit_code, stderr=stderr[:20]),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_founder_joined(
+                    self.joined(**change), exit_code, stderr, CREATED
+                )
+
+    def test_the_second_founding_keeps_the_first_selected(self):
+        second = {
+            **CREATED,
+            "domain": "second-org.test",
+            "selection": {
+                "status": "retained_other",
+                "did_aw": "did:aw:F",
+                "domain": "awebai.org",
+                "message": "Run aweb auth select to change it",
+            },
+        }
+        second["message"] = "Organisation created. Run aweb auth select to change it"
+        fj.check_retained_other(second, CREATED)
+        for change in (
+            {"status": "replaced"},
+            {"did_aw": "did:aw:G"},
+            {"domain": "second-org.test"},
+            {"message": "nothing actionable"},
+            {"path": "/w/homes/main"},
+        ):
+            with self.subTest(change=change), self.assertRaises(fj.Unexpected):
+                fj.check_retained_other(
+                    {**second, "selection": {**second["selection"], **change}}, CREATED
+                )
+        with self.assertRaises(fj.Unexpected):
+            fj.check_retained_other(
+                {k: v for k, v in second.items() if k != "selection"}, CREATED
+            )
+        with self.assertRaises(fj.Unexpected):
+            fj.check_retained_other(
+                {**second, "message": "Organisation created."}, CREATED
+            )
+
+
+class Outside(unittest.TestCase):
+    """J3: the outside person's enrolment in namespace X and his join to admin:awebai.org (AW Tests f1d3dcb5)."""
+
+    X = "bob-issuer.test"
+
+    def test_the_enrolment_answers_are_judged_in_order(self):
+        bob = fj.check_human_prepared(
+            {
+                "status": "prepared",
+                "id": "did:aw:B",
+                "did_key": "did:key:zB",
+                "domain": self.X,
+                "registry_url": "",
+                "registered_at": "",
+            },
+            0,
+            self.X,
+        )
+        self.assertEqual(bob, ("did:aw:B", "did:key:zB"))
+        request = {
+            "request_id": "r-1",
+            "invitation_id": "i-1",
+            "id": "did:aw:B",
+            "kind": "human",
+            "fingerprint": "AB12",
+        }
+        self.assertEqual(
+            fj.check_parent_request(request, 0, "did:aw:B", "i-1"), ("r-1", "AB12")
+        )
+        fj.check_received(
+            {"request_id": "r-1", "fingerprint": "AB12"}, 0, ("r-1", "AB12")
+        )
+        fj.check_imported(
+            {
+                "request_id": "r-1",
+                "id": "did:aw:B",
+                "registration": "registered",
+                "registered_at": "2026-12-08T00:00:00Z",
+            },
+            0,
+            "r-1",
+            "did:aw:B",
+        )
+
+    def test_a_wrong_enrolment_answer_is_refused(self):
+        with self.assertRaises(fj.Unexpected):
+            fj.check_human_prepared(
+                {
+                    "status": "existing",
+                    "id": "did:aw:B",
+                    "did_key": "did:key:zB",
+                    "domain": self.X,
+                },
+                0,
+                self.X,
+            )
+        with self.assertRaises(fj.Unexpected):
+            fj.check_human_prepared(
+                {
+                    "status": "prepared",
+                    "id": "did:aw:B",
+                    "did_key": "did:key:zB",
+                    "domain": "other.test",
+                },
+                0,
+                self.X,
+            )
+        with self.assertRaises(fj.Unexpected):
+            fj.check_parent_request(
+                {
+                    "request_id": "r-1",
+                    "invitation_id": "i-2",
+                    "id": "did:aw:B",
+                    "kind": "human",
+                    "fingerprint": "AB12",
+                },
+                0,
+                "did:aw:B",
+                "i-1",
+            )
+        with self.assertRaises(fj.Unexpected):
+            fj.check_received(
+                {"request_id": "r-1", "fingerprint": "AB13"}, 0, ("r-1", "AB12")
+            )
+        with self.assertRaises(fj.Unexpected):
+            fj.check_imported(
+                {
+                    "request_id": "r-1",
+                    "id": "did:aw:B",
+                    "registration": "pending",
+                    "registered_at": "t",
+                },
+                0,
+                "r-1",
+                "did:aw:B",
+            )
+        with self.assertRaises(fj.Unexpected):
+            fj.check_imported(
+                {
+                    "request_id": "r-1",
+                    "id": "did:aw:B",
+                    "registration": "registered",
+                    "registered_at": "t",
+                },
+                1,
+                "r-1",
+                "did:aw:B",
+            )
+
+    def bob(self, **change):
+        answer = {
+            "status": "joined",
+            "team_id": "admin:awebai.org",
+            "alias": "bob",
+            "certificate_id": "cert-B",
+            "member_did_aw": "did:aw:B",
+            "member_did_key": "did:key:zB",
+            "member_domain": self.X,
+            "membership": "active",
+        }
+        answer.update(change)
+        return answer
+
+    def test_bob_joins_then_is_already_joined(self):
+        signed = "Sign as did:aw:B to signature 1: x\n"
+        args = ("did:aw:B", "did:key:zB", self.X, "cert-B")
+        fj.check_person_joined(self.bob(), 0, signed, "joined", *args)
+        fj.check_person_joined(
+            self.bob(status="already_joined"), 0, signed, "already_joined", *args
+        )
+        at_terminal = "Unlock human did:aw:B for team join.\nSign as did:aw:B to signature 1: certificate\n"
+        fj.check_person_joined(self.bob(), 0, at_terminal, "joined", *args)
+        with self.assertRaises(fj.Unexpected):
+            fj.check_person_joined(
+                self.bob(),
+                0,
+                "Unlock human did:aw:B. Sign as did:aw:B to signature 1: x\n",
+                "joined",
+                *args,
+            )
+        for change, exit_code, stderr in [
+            ({}, 1, signed),
+            ({"status": "already_joined"}, 0, signed),
+            ({"alias": "founder"}, 0, signed),
+            ({"member_domain": "awebai.org"}, 0, signed),
+            ({"certificate_id": "cert-X"}, 0, signed),
+            ({"membership": "pending"}, 0, signed),
+            ({}, 0, ""),
+        ]:
+            with (
+                self.subTest(change=change, exit=exit_code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_person_joined(
+                    self.bob(**change), exit_code, stderr, "joined", *args
+                )
+
+    def test_the_founder_home_invites_bob_with_his_own_keys(self):
+        invited = {
+            "status": "invited",
+            "team_id": "admin:awebai.org",
+            "alias": "bob",
+            "member_did_aw": "did:aw:B",
+            "member_did_key": "did:key:zB",
+            "member_domain": self.X,
+            "certificate_id": "cert-B",
+            "invitation": "aweb_team_invitation_v1_abc",
+        }
+        self.assertEqual(
+            fj.check_invited(invited, 0, "did:aw:B", "did:key:zB", self.X), "cert-B"
+        )
+        for change in (
+            {"status": "joined"},
+            {"alias": "carol"},
+            {"member_did_key": "did:key:zC"},
+            {"member_domain": "awebai.org"},
+            {"certificate_id": ""},
+            {"invitation": "other"},
+            {"team_id": "crew:awebai.org"},
+        ):
+            with self.subTest(change=change), self.assertRaises(fj.Unexpected):
+                fj.check_invited(
+                    {**invited, **change}, 0, "did:aw:B", "did:key:zB", self.X
+                )
+        with self.assertRaises(fj.Unexpected):
+            fj.check_invited(invited, 1, "did:aw:B", "did:key:zB", self.X)
+
+    def test_a_coded_refusal_is_exit_2_one_error_object_and_nothing_else(self):
+        line = '{"error":{"code":"member_mismatch","message":"that invitation is for another person"}}\n'
+        fj.check_coded_refusal(line, 2, "", "member_mismatch")
+        for stdout, exit_code, stderr in [
+            (line, 1, ""),
+            (line, 0, ""),
+            (line, 2, "Sign as did:aw:C to signature 1"),
+            (line.replace("member_mismatch", "error"), 2, ""),
+            (line + line, 2, ""),
+            ("", 2, ""),
+            (
+                '{"error":{"code":"member_mismatch","message":"m"},"status":"joined"}',
+                2,
+                "",
+            ),
+        ]:
+            with (
+                self.subTest(stdout=stdout[:40], exit=exit_code, stderr=stderr),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_coded_refusal(stdout, exit_code, stderr, "member_mismatch")
+
+    def test_bob_s_roster_row_is_global_with_his_keys(self):
+        self.assertEqual(
+            fj.person_row(CREATED, "cert-B", "did:aw:B", "did:key:zB"),
+            {
+                "domain": DOMAIN,
+                "name": "admin",
+                "team_did_key": "did:key:zA",
+                "certificate_id": "cert-B",
+                "member_did_key": "did:key:zB",
+                "member_did_aw": "did:aw:B",
+                "alias": "bob",
+                "identity_scope": "global",
+            },
+        )
+
+
+class SecondDomain(unittest.TestCase):
+    """J2's second founding is judged against its own domain, given explicitly; awebai.org stays the default."""
+
+    D2 = "second-org.test"
+
+    def answer(self, domain):
+        return {
+            **copy.deepcopy(PREPARED),
+            "domain": domain,
+            "dns": {
+                "name": f"_awid.{domain}",
+                "value": f"awid=v1; controller=did:key:zC; registry={REGISTRY};",
+            },
+            "finish_command": f"aweb org create --root-domain {domain} NAME --home '/w/homes/second'",
+        }
+
+    def test_an_answer_is_judged_for_the_domain_given(self):
+        fj.check_answer(
+            self.answer(self.D2),
+            0,
+            fj.Expect(0, "pending", "dns_pending"),
+            REGISTRY,
+            self.D2,
+        )
+        with self.assertRaises(fj.Unexpected):
+            fj.check_answer(
+                self.answer(self.D2),
+                0,
+                fj.Expect(0, "pending", "dns_pending"),
+                REGISTRY,
+            )
+        with self.assertRaises(fj.Unexpected):
+            fj.check_answer(
+                self.answer(DOMAIN),
+                0,
+                fj.Expect(0, "pending", "dns_pending"),
+                REGISTRY,
+                self.D2,
+            )
+
+    def test_the_finish_command_is_for_the_domain_given(self):
+        self.assertEqual(
+            fj.finish_argv(self.answer(self.D2), "second", self.D2),
+            [
+                "aweb",
+                "org",
+                "create",
+                "--root-domain",
+                self.D2,
+                "second",
+                "--home",
+                "/w/homes/second",
+            ],
+        )
+        with self.assertRaises(fj.Unexpected):
+            fj.finish_argv(self.answer(self.D2), "second")
+
+    def test_the_reader_verdict_is_for_the_domain_given(self):
+        answer = self.answer(self.D2)
+        verdict = {
+            "verified": True,
+            "mode": "current",
+            "domain": self.D2,
+            "registry_url": REGISTRY,
+            "founder_id": answer["founder_id"],
+            "founder_key": answer["founder_key"],
+            "admin_team_id": answer["admin_team_id"],
+        }
+        fj.check_reader(verdict, 0, answer, "current", domain=self.D2)
+        with self.assertRaises(fj.Unexpected):
+            fj.check_reader(verdict, 0, answer, "current")
+
+
+class SelectedCustody(unittest.TestCase):
+    """J1's neighbour: an unprotected selected custody refuses with its own cause and never falls back to the
+    keychain (aweb 43f9beac person_custody.go:77-79, localcustody/path.go:29-30, errors.go reportCLIError,
+    main.go exit 2)."""
+
+    CAUSE = (
+        "custody_not_private: Founder custody must be accessible only to its owner; fix the selected file or "
+        "directory permissions."
+    )
+
+    def refusal(self, message=None):
+        message = (
+            message
+            or f"--human signs as did:aw:F through the selected custody: open: {self.CAUSE}"
+        )
+        return json.dumps(
+            {"error": {"code": "error", "message": message}}
+        ) + "\n", message + "\n"
+
+    def test_the_unprotected_custody_refuses_with_its_cause(self):
+        stdout, stderr = self.refusal()
+        fj.check_selected_custody_refused(stdout, 2, stderr, "did:aw:F")
+
+    def test_any_other_failure_is_not_that_refusal(self):
+        stdout, stderr = self.refusal()
+        other_person = self.refusal(
+            f"--human signs as did:aw:G through the selected custody: {self.CAUSE}"
+        )
+        other_cause = self.refusal(
+            "--human signs as did:aw:F through the selected custody: other"
+        )
+        keychain = self.refusal(
+            f"--human signs as did:aw:F: no terminal here {self.CAUSE}"
+        )
+        wrapped = self.refusal(
+            f"--human signs as did:aw:F through the selected custody: no terminal here; {self.CAUSE}"
+        )
+        coded = (
+            json.dumps(
+                {"error": {"code": "member_mismatch", "message": stderr.strip()}}
+            )
+            + "\n",
+            stderr,
+        )
+        cases = [
+            ("exit 1", stdout, 1, stderr),
+            ("exit 0", stdout, 0, stderr),
+            ("stderr empty", stdout, 2, ""),
+            ("another person", *other_person[:1], 2, other_person[1]),
+            ("another cause", *other_cause[:1], 2, other_cause[1]),
+            ("a keychain attempt", *keychain[:1], 2, keychain[1]),
+            ("a signature", stdout, 2, stderr + "Sign as did:aw:F to signature 1: x\n"),
+            ("another code", *coded[:1], 2, coded[1]),
+            ("two answers", stdout + stdout, 2, stderr),
+            ("no answer", "", 2, stderr),
+            ("stderr differs", stdout, 2, "something else\n"),
+            ("a terminal requirement inside", *wrapped[:1], 2, wrapped[1]),
+        ]
+        for label, out, code, err in cases:
+            with self.subTest(label), self.assertRaises(fj.Unexpected):
+                fj.check_selected_custody_refused(out, code, err, "did:aw:F")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -24,7 +24,7 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "mailbox"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dialogue  # noqa: E402
 
 D = "alice-org.test"
@@ -354,7 +354,7 @@ class Case:
                 "--pull",
                 "never",
                 "--label",
-                "aweb.b7.antares=dispatch",
+                f"aweb.installed.project={self.project}",
                 *self.j.network(),
                 "-v",
                 f"{self.j.fs / mount}:/{mount}",
@@ -378,7 +378,7 @@ class Case:
                     "--pull",
                     "never",
                     "--label",
-                    "aweb.b7.antares=dispatch",
+                    f"aweb.installed.project={self.project}",
                     "--network",
                     "none",
                     "--user",
@@ -418,7 +418,7 @@ class Case:
                 "--name",
                 container,
                 "--label",
-                "aweb.b7.antares=dispatch",
+                f"aweb.installed.project={self.project}",
                 *self.j.network(),
                 "--network-alias",
                 alias,
@@ -577,7 +577,7 @@ class Case:
             "--pull",
             "never",
             "--label",
-            "aweb.b7.antares=dispatch",
+            f"aweb.installed.project={self.project}",
             *self.j.network(),
             "--entrypoint",
             "python",

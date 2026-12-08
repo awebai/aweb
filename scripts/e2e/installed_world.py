@@ -32,6 +32,7 @@ from pathlib import Path
 import secrets
 import string
 import subprocess
+import sys
 import time
 from urllib.parse import urlsplit
 
@@ -675,3 +676,22 @@ def publish(
         raise WorldFailed(
             f"the resolver did not restart (exit {restarted.returncode}): {tail(restarted.stderr)}"
         )
+
+
+def main(argv: list[str], run=subprocess.run) -> int:
+    """A held world's changes from a case's process, one call each:
+    publish|replace WORK NAME VALUE, roster WORK DOMAIN OUT."""
+    if len(argv) == 4 and argv[0] in ("publish", "replace"):
+        publish(Path(argv[1]), argv[2], argv[3], run=run, replace=argv[0] == "replace")
+        return 0
+    if len(argv) == 4 and argv[0] == "roster":
+        rows = roster(Path(argv[1]), argv[2], run=run)
+        Path(argv[3]).write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+        return 0
+    raise SystemExit(
+        "usage: installed_world.py publish|replace WORK NAME VALUE | roster WORK DOMAIN OUT"
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

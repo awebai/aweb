@@ -1,4 +1,4 @@
-"""One founder case's journey in its own up founder world (founder_world.py), judged step by step.
+"""One founder case's journey in its own held world (scripts/e2e/installed_world.py), judged step by step.
 
     founder_journey.py WORK CASE ARCHIVE INSTALLER RECEIPT READ
 
@@ -12,7 +12,7 @@ the one expected answer, the run CA and founder-read. Each call's argv, exit, st
 WORK/calls, numbered in order. The first unexpected result stops the journey: WORK/journey.json names its step and
 why, and nothing after it runs. A call is bounded (CALL_TIMEOUT): its argv is kept before it starts, and one that
 cannot launch or does not answer in time is kept as such, with whatever output it gave, and stops the journey; the
-verdict is written on every path, and the world's teardown stays with founder.sh. No call is repeated except where a case specifies the same command again, and that
+verdict is written on every path, and the world's teardown stays with the world's owner, the lane. No call is repeated except where a case specifies the same command again, and that
 is its own numbered step.
 
 The answers are aweb 9f12d80b's (internal/orgcreate Result, printed once by internal/foundercli WriteAnswer for the
@@ -84,7 +84,8 @@ JOINED_NAMESPACES = [DOMAIN, SECOND_DOMAIN, PERSON_DOMAIN]
 # The person role: the reviewed E5 person image (its own user and HOME, dbus and gnome-keyring for a Secret Service
 # keychain), with the candidate pair installed into that user's own home; its terminals are driven by the reviewed
 # E5 adapter's terminal() and json_answer(), imported at its reviewed bytes (gate/e5p/src, bed0114b), never copied.
-PERSON_IMAGE = "sha256:4f5c7cf2665d633207f75303f3e28ef56e897238fe8ae4eb571e39a71d087007"
+# The person image is built by the lane from installed/person.Dockerfile and named by its id, read once at start.
+PERSON_IMAGE_ENV = "INSTALLED_PERSON_IMAGE"
 PERSON_INSTALLED = "/home/person/aweb-pair"
 PERSON_BUS = "unix:path=/tmp/joined-person-bus"
 PERSON_RUNTIME = "/tmp/joined-person-runtime"
@@ -92,7 +93,9 @@ PERSON_RUNTIME = "/tmp/joined-person-runtime"
 # that already holds one (aweb id_human.go:103-122, refuseQuietSecondHuman). Hers is inside the person user's own
 # home, 0700; the session bus and the Secret Service are shared, their entries keyed by each person's did:aw.
 SECOND_PERSON_HOME = "/home/person/carol"
-ADAPTER = HERE.parent / "e5p" / "src" / "e5-person-pty.py"
+ADAPTER = HERE / "e5-person-pty.py"
+# The world a case runs in, held by the lane (scripts/e2e/installed_world.py).
+WORLD = HERE.parent / "installed_world.py"
 ADAPTER_SHA256 = "bed0114bbfa7afb7a6c9a84739d75c2b1eca0471abafcd760446c54d4f95d4db"
 # The issuer of the person's namespace: its own root identity home and user home in the CLI container.
 ISSUER_HOME = "HOME=/w/issuer"
@@ -847,6 +850,11 @@ class Journey:
         self.step = 0
         self.cli = f"{self.state['project']}-cli"
         self.user = f"{os.getuid()}:{os.getgid()}"
+        self.person_image = os.environ.get(PERSON_IMAGE_ENV, "")
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", self.person_image):
+            raise Unexpected(
+                f"{PERSON_IMAGE_ENV} {self.person_image!r} is not one image id"
+            )
 
     def network(self) -> list[str]:
         return [
@@ -964,7 +972,7 @@ class Journey:
             "--name",
             self.cli,
             "--label",
-            "aweb.b7.antares=dispatch",
+            f"aweb.installed.project={self.state['project']}",
             *self.network(),
             "-e",
             "HOME=/w/user",
@@ -1060,7 +1068,7 @@ class Journey:
             "--pull",
             "never",
             "--label",
-            "aweb.b7.antares=dispatch",
+            f"aweb.installed.project={self.state['project']}",
             *self.network(),
             "-v",
             f"{self.read}:/usr/local/bin/founder-read:ro",
@@ -1081,21 +1089,12 @@ class Journey:
         check_reader(verdict, result.returncode, answer, mode, result.stderr, domain)
 
     def world(self, name: str, *args: str) -> subprocess.CompletedProcess:
-        servers = os.environ["B7_SERVERS_SOURCE"]
-        argv = [
-            "uv",
-            "run",
-            "--project",
-            servers,
-            "--frozen",
-            "python",
-            str(HERE / "founder_world.py"),
-            *args,
-        ]
+        """One change to the held world (installed_world.py's command line), as one recorded call."""
+        argv = [sys.executable, str(WORLD), *args]
         result = self.call(name, argv)
         if result.returncode:
             raise Unexpected(
-                f"{name}: founder_world {args[0]} exited {result.returncode}: {result.stderr.strip()}"
+                f"{name}: installed_world {args[0]} exited {result.returncode}: {result.stderr.strip()}"
             )
         return result
 
@@ -1108,9 +1107,11 @@ class Journey:
             answer["dns"]["value"],
         )
 
-    def roster(self, answer: dict, others=(), original: bool = True) -> None:
+    def roster(
+        self, answer: dict, others=(), original: bool = True, domain: str = DOMAIN
+    ) -> None:
         out = self.calls / f"{self.step + 1:02d}-roster.json"
-        self.world("roster", "roster", str(self.work), str(out))
+        self.world("roster", "roster", str(self.work), domain, str(out))
         check_roster(
             json.loads(out.read_text(encoding="utf-8")), answer, others, original
         )
@@ -1576,7 +1577,7 @@ class Journey:
             "--name",
             self.person,
             "--label",
-            "aweb.b7.antares=dispatch",
+            f"aweb.installed.project={self.state['project']}",
             *network,
             "-e",
             f"PATH={PERSON_INSTALLED}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -1590,7 +1591,7 @@ class Journey:
             "/exchange",
             "--entrypoint",
             "sleep",
-            PERSON_IMAGE,
+            self.person_image,
             "infinity",
         ]
         if self.call("person-start", argv).returncode:

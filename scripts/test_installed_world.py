@@ -529,6 +529,55 @@ class Roster(unittest.TestCase):
             world.roster_rows("domain,name\nawebai.org,admin\n")
 
 
+class CommandLine(unittest.TestCase):
+    """The journey reaches a held world through this file's command line, as one recorded call per change."""
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp()) / "world"
+        self.docker = Docker(roster=Roster.ROWS)
+        world.up(
+            self.work, AWID, CLI, ORIGIN, NAMESPACES, run=self.docker, clock=Clock()
+        )
+
+    def test_publish_and_replace_change_the_zone(self):
+        self.assertEqual(
+            world.main(
+                ["publish", str(self.work), "_awid.awebai.org", "v=awid1 a"],
+                run=self.docker,
+            ),
+            0,
+        )
+        self.assertEqual(
+            world.main(
+                ["replace", str(self.work), "_awid.awebai.org", "v=awid1 b"],
+                run=self.docker,
+            ),
+            0,
+        )
+        zone = (self.work / "world" / "dns" / "awebai.org.db").read_text()
+        self.assertIn('"v=awid1 b"', zone)
+        self.assertNotIn('"v=awid1 a"', zone)
+
+    def test_roster_writes_one_domain_s_rows(self):
+        out = self.work.parent / "roster.json"
+        self.assertEqual(
+            world.main(
+                ["roster", str(self.work), "awebai.org", str(out)], run=self.docker
+            ),
+            0,
+        )
+        self.assertEqual(json.loads(out.read_text())[0]["alias"], "founder")
+
+    def test_anything_else_is_a_usage_error(self):
+        for argv in (
+            ["publish", str(self.work), "_awid.awebai.org"],
+            ["down", str(self.work)],
+            [],
+        ):
+            with self.assertRaises(SystemExit):
+                world.main(argv, run=self.docker)
+
+
 class Clock:
     """A virtual monotonic clock: every sleep advances it, so deadlines are reached without waiting."""
 
