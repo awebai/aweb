@@ -236,6 +236,9 @@ func (p *Profile) current(ctx context.Context, c *awid.RegistryClient, status *a
 // and subject-signed registration. It grants no team membership.
 func (p *Profile) Enroll(ctx context.Context) (IdentityResult, error) {
 	result := IdentityResult{Status: "pending", ID: p.state.ID, Key: p.state.Key, Domain: p.state.IssuerDomain, Registry: p.state.Registry, CreationGrade: "unproved"}
+	if err := p.requireOwnedKey(); err != nil {
+		return result, err
+	}
 	if err := p.prepareRequest(ctx); err != nil {
 		return result, err
 	}
@@ -345,6 +348,9 @@ func (p *Profile) Selection() personlocal.Selection {
 }
 
 func (p *Profile) Choose(ctx context.Context) error {
+	if err := p.requireOwnedKey(); err != nil {
+		return err
+	}
 	if err := p.CurrentIdentity(ctx); err != nil {
 		return err
 	}
