@@ -75,14 +75,15 @@ type DIDMapping struct {
 }
 
 type RegistryNamespace struct {
-	Delegation            map[string]any `json:"delegation,omitempty"`
-	NamespaceID           string         `json:"namespace_id"`
-	Domain                string         `json:"domain"`
-	ControllerDID         string         `json:"controller_did,omitempty"`
-	VerificationStatus    string         `json:"verification_status"`
-	DefaultDeliveryOrigin string         `json:"default_delivery_origin,omitempty"`
-	LastVerifiedAt        string         `json:"last_verified_at,omitempty"`
-	CreatedAt             string         `json:"created_at"`
+	OrganisationRecord    json.RawMessage `json:"organisation_record,omitempty"`
+	Delegation            map[string]any  `json:"delegation,omitempty"`
+	NamespaceID           string          `json:"namespace_id"`
+	Domain                string          `json:"domain"`
+	ControllerDID         string          `json:"controller_did,omitempty"`
+	VerificationStatus    string          `json:"verification_status"`
+	DefaultDeliveryOrigin string          `json:"default_delivery_origin,omitempty"`
+	LastVerifiedAt        string          `json:"last_verified_at,omitempty"`
+	CreatedAt             string          `json:"created_at"`
 }
 
 type RegistryDelivery struct {
