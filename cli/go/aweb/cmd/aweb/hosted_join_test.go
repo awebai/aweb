@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -58,5 +60,34 @@ func TestHostedJoinRefusesBeforeAnyServiceCall(t *testing.T) {
 		if strings.Contains(out+err.Error(), "aw_inv_hostedJoinFixtureBearer") {
 			t.Errorf("%s: the invitation's bearer was printed", name)
 		}
+	}
+}
+
+// A new-ID join that resumes reopens its pinned person's sign-in and never
+// makes another: with that sign-in gone it refuses, and no replacement
+// person or key is created.
+func TestHostedJoinResumeNeverReplacesThePinnedNewPerson(t *testing.T) {
+	home := hostedJoinHome(t)
+	token := hostedToken(t, "https://app.example.test/api")
+	gone := filepath.Join(home, "gone-sign-in")
+	join, err := openHostedJoin(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := join.Pin(hostedJoinContext{Origin: "https://app.example.test", Address: "bob@example.com", Branch: "new",
+		Subject: &hostedJoinSubject{ID: "did:aw:bobOriginal", Key: "did:key:z6MkbobOriginal", Domain: "aweb.ai", Custody: gone}}); err != nil {
+		t.Fatal(err)
+	}
+	join.Close()
+
+	if out, err := runJoin(t, token+"\n", "--hosted", "--address", "bob@example.com"); err == nil {
+		t.Fatalf("a resume with its sign-in gone joined: %s", out)
+	}
+	if _, err := os.Stat(gone); !os.IsNotExist(err) {
+		t.Fatalf("the resume recreated the pinned sign-in: %v", err)
+	}
+	signIns, _ := filepath.Glob(filepath.Join(home, ".config", "aw", "founder-auth", "*", "signing.key"))
+	if len(signIns) != 0 {
+		t.Fatalf("the resume created a replacement person: %v", signIns)
 	}
 }
