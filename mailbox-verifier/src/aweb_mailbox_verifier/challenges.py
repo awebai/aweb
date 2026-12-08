@@ -198,17 +198,19 @@ class Verifier:
                     raise Refused(404, "challenge_unknown")
                 if key != row["subject_key"]:
                     raise possession_unproved()
+                correct = hmac.compare_digest(
+                    row["code_hash"], _code_hash(challenge_id, code)
+                )
+                if row["state"] == "consumed" and correct:
+                    # The original bytes, to the same key with the same
+                    # code: nothing is signed, so no limit applies.
+                    return bytes(row["statement"])
                 values = {"address": row["address"], "subject_key": key}
                 scope, window, limit = WRONG_CODE_LIMIT
                 self._counted(db, "wrong_code", scope, values, window, limit, at)
                 if row["state"] == "exhausted":
                     raise Refused(410, "attempts_exhausted")
-                correct = hmac.compare_digest(
-                    row["code_hash"], _code_hash(challenge_id, code)
-                )
                 if row["state"] == "consumed":
-                    if correct:
-                        return bytes(row["statement"])
                     self._wrong(db, row, at)
                     db.commit()
                     raise Refused(409, "code_wrong", attempts_left=0)

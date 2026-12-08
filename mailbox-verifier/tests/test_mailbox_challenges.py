@@ -286,3 +286,26 @@ async def test_a_relay_that_refuses_the_mail_leaves_no_challenge(world):
         world_relay.relay = working
     assert (answer.status_code, answer.json()) == (503, {"code": "unavailable"})
     assert world.store.challenge_count() == 0
+
+
+async def test_a_spent_wrong_code_budget_still_returns_the_original_but_signs_nothing_new(
+    world,
+):
+    bob = await subject()
+    challenge = (await start(world, bob)).json()["challenge_id"]
+    code = world.inbox.code("bob@example.com")
+    original = await complete(world, bob, challenge, code)
+    assert original.status_code == 200
+    wrong = "1" * 12 if code != "1" * 12 else "2" * 12
+    for _ in range(10):
+        answer = await complete(world, bob, challenge, wrong)
+        assert answer.status_code == 409
+    throttled = await complete(world, bob, challenge, wrong)
+    assert throttled.status_code == 429
+
+    replay = await complete(world, bob, challenge, code)
+    assert replay.status_code == 200 and replay.content == original.content
+
+    fresh = (await start(world, bob)).json()["challenge_id"]
+    refused = await complete(world, bob, fresh, world.inbox.code("bob@example.com"))
+    assert refused.status_code == 429 and refused.json()["code"] == "throttled"
