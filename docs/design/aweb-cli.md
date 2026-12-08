@@ -2231,10 +2231,28 @@ member_domain, certificate_id, invitation}`. The invitation
 (`aweb_team_invitation_v1_` and base64url JSON `{v, team_id, registry_url,
 certificate_id, member_did_aw, member_domain}`) carries no authority: the
 registered certificate is the membership. A recipient with `@` that is not a
-DID is refused as `email_invitation_unavailable`, with nothing read or signed.
-The email-addressed invitation that a person without an ID returns to needs
-the verified-email binding of aweb-adyx.11.1.4. That is remaining work, not
-this path.
+DID is refused as `email_invitation_unavailable`, with nothing read or signed,
+unless `--hosted` is given. Outside a hosted team, the email-addressed
+invitation that a person without an ID returns to needs an admission-scoped
+mailbox binding that is not decided.
+
+`aweb team invite <email> --hosted --service S --team T [--name A]
+[--admission-team M] --human ID --human-domain D [--json]` invites an email
+address into an ordinary team T that a hosted service holds. With
+`--hosted` the recipient has no domain, so `--human` and `--human-domain`
+select the inviting person, through their keychain or selected custody. They
+sign once, with their membership of M (T's organisation's admin team by
+default): its certificate and their chain, in the existing member request
+authentication, to `POST S/v1/organisations/member-invitations` with the
+closed body `{team: T's bare name, address (trimmed and lowercased),
+alias_hint?}`. Before anything is sent, M's team server record must verify
+and name exactly S. The answer must be a person's global invitation to T
+whose `aw_inv_v1_` token names S. Answer: `{status: "invited", invite_id,
+team_id, address, alias_hint?, expires_at, invitation}`; the invitation is
+given to the person privately, who accepts it with `aweb team join --hosted`.
+The service keeps only the token's digest and does not mint a second
+invitation for an outstanding one (`invitation_already_outstanding`), so the
+client never retries a mint.
 
 An own-domain founding's admin team is invited into from its founder home:
 `aweb team invite <did:aw> --human-domain D --name A --team admin:<domain>
