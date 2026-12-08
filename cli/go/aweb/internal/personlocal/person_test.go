@@ -167,6 +167,64 @@ func TestSelectedPersonRefusesAnUnprotectedReference(t *testing.T) {
 	if _, err := Selected(); err == nil {
 		t.Fatal("a readable-by-others reference chose a signing principal")
 	}
+	if err := Choose(selection); err == nil {
+		t.Fatal("explicit selection replaced an unprotected file")
+	}
+}
+
+func TestExplicitSelectionRepairsOnlyInvalidProtectedReferences(t *testing.T) {
+	for _, kind := range []string{"missing_id", "truncated", "unknown_field", "duplicate_id"} {
+		t.Run(kind, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", root)
+			original := Selection{Version: 1, Kind: "hosted", ID: "did:aw:original", Home: filepath.Join(root, "login"), Domain: "example.test", Registry: "https://registry.example.test"}
+			if err := Select(original); err != nil {
+				t.Fatal(err)
+			}
+			store, err := selectionStore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, err := store.Path()
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "missing_id":
+				raw = bytes.Replace(raw, []byte(`,"did_aw":"did:aw:original"`), nil, 1)
+			case "truncated":
+				raw = raw[:len(raw)-1]
+			case "unknown_field":
+				raw = append(raw[:len(raw)-1], []byte(`,"unknown":true}`)...)
+			case "duplicate_id":
+				raw = append(raw[:len(raw)-1], []byte(`,"did_aw":"did:aw:other"}`)...)
+			}
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := Select(original); err == nil || !strings.Contains(err.Error(), "selected_person_invalid") || !strings.Contains(err.Error(), "auth select") {
+				t.Errorf("automatic repair: %v", err)
+			}
+			kept, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(raw, kept) {
+				t.Fatal("automatic selection replaced invalid reference")
+			}
+			if err := Choose(original); err != nil {
+				t.Fatal("explicit verified repair:", err)
+			}
+			selected, err := Selected()
+			if err != nil || selected != original {
+				t.Fatalf("original reference not repaired: %+v %v", selected, err)
+			}
+		})
+	}
 }
 
 func TestSelectionRequiresExplicitMatchingPersonAndAnExplicitSwitch(t *testing.T) {

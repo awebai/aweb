@@ -35,9 +35,21 @@ type Selection struct {
 	ID       string `json:"did_aw"`
 }
 
-type SelectionError struct{ Code, Message string }
+type SelectionError struct {
+	Code, Message string
+	Cause         error
+}
 
-func (e *SelectionError) Error() string { return e.Code + ": " + e.Message }
+func (e *SelectionError) Error() string {
+	if e.Cause != nil {
+		return e.Code + ": " + e.Message + ": " + e.Cause.Error()
+	}
+	return e.Code + ": " + e.Message
+}
+func (e *SelectionError) Unwrap() error { return e.Cause }
+func invalidSelection(cause error) error {
+	return &SelectionError{Code: "selected_person_invalid", Message: "The retained person reference is invalid. Run auth select with the original ADDRESS or founder home to verify and select that person again.", Cause: cause}
+}
 
 // CheckSelection joins custody to the explicitly named person before opening
 // any private key or making a registry request.
@@ -98,13 +110,20 @@ func selectPerson(s Selection, replace bool) error {
 		}
 		current, err := Selected()
 		if err != nil {
-			return err
-		}
-		if current == s {
-			return nil
-		}
-		if !replace {
-			return &SelectionError{Code: "selected_person_conflict", Message: fmt.Sprintf("The selected person remains %s in %s. The new identity is retained; use auth select with its ADDRESS or original founder home to switch explicitly.", current.ID, current.Domain)}
+			var invalid *SelectionError
+			if !replace || !errors.As(err, &invalid) || invalid.Code != "selected_person_invalid" {
+				return err
+			}
+			// Explicit Choose already verified its named original. Only a
+			// protected malformed reference is replaceable; I/O and custody
+			// errors still refuse. No key, journal or issued record is reset.
+		} else {
+			if current == s {
+				return nil
+			}
+			if !replace {
+				return &SelectionError{Code: "selected_person_conflict", Message: fmt.Sprintf("The selected person remains %s in %s. The new identity is retained; use auth select with its ADDRESS or original founder home to switch explicitly.", current.ID, current.Domain)}
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -141,14 +160,17 @@ func Selected() (Selection, error) {
 		}
 		return s, err
 	}
+	if _, err := awid.DecodeJSONObject(raw); err != nil {
+		return s, invalidSelection(err)
+	}
 	d := json.NewDecoder(strings.NewReader(string(raw)))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&s); err != nil {
-		return s, err
+		return s, invalidSelection(err)
 	}
 	var extra any
 	if err := d.Decode(&extra); err != io.EOF || !s.valid() {
-		return s, fmt.Errorf("invalid selected-person reference; select the original person again")
+		return s, invalidSelection(nil)
 	}
 	return s, nil
 }

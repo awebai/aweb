@@ -51,7 +51,7 @@ from pathlib import Path
 # --derive rather than editing by hand.
 HOSTED_ENDPOINT_BASELINE = {
     # Approved founder email-code operator interface (aweb-adyx.11.1.3,
-    # d092ec9a/edbfac52; docs/design/aweb-cli.md, "Native email-code custody").
+    # d092ec9a/edbfac52; docs/design/aweb-cli.md, "Hosted sign-in inputs and custody").
     # Bare-key v2 requests start/complete only a scoped key-bound account
     # session. Public CSR/response and current-registry proofs stay separate;
     # no private Cloud account/storage schema is imported by the client.
