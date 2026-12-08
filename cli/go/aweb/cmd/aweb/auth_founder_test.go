@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,12 +38,15 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 			const attempt = "AbCdefghijklmnop_QRSTUVWXYZ0123-4"
 			const session = "session_abcdefghijklmnopQRSTUV012"
 			const inputCode = "68195342"
+			var fixtureMu sync.Mutex
 			starts, completes, prepares := 0, 0, 0
 			var origin, originalKey string
 			sessionBody := func() map[string]any {
 				return map[string]any{"session": map[string]any{"session_id": session, "account_id": "c520bcc9-7fdb-4407-ab8e-465cb2b07058", "scopes": []string{"cli.org_create", "cli.person_bind", "cli.person_issue"}, "audience": origin, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "idle_expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, "person": nil}
 			}
 			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fixtureMu.Lock()
+				defer fixtureMu.Unlock()
 				raw, _ := io.ReadAll(r.Body)
 				parts := strings.Fields(r.Header.Get("Authorization"))
 				if len(parts) != 3 || parts[0] != "DIDKey" {
@@ -108,7 +112,9 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 				}
 			}))
 			defer peer.Close()
+			fixtureMu.Lock()
 			origin = peer.URL
+			fixtureMu.Unlock()
 			run := func(input string) (map[string]any, string, string) {
 				cmd := exec.Command(binary, "auth", "login", "alice@example.test", "--service", origin, "--auth-home", profile, "--json")
 				cmd.Dir = userHome
@@ -151,8 +157,11 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(saved), inputCode) || starts != 1 || completes != 1 || prepares != 2 {
-				t.Fatalf("lost original or retained code: starts=%d completes=%d prepares=%d", starts, completes, prepares)
+			fixtureMu.Lock()
+			gotStarts, gotCompletes, gotPrepares := starts, completes, prepares
+			fixtureMu.Unlock()
+			if strings.Contains(string(saved), inputCode) || gotStarts != 1 || gotCompletes != 1 || gotPrepares != 2 {
+				t.Fatalf("lost original or retained code: starts=%d completes=%d prepares=%d", gotStarts, gotCompletes, gotPrepares)
 			}
 		})
 	}
