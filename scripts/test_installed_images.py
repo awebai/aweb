@@ -218,3 +218,44 @@ class CommittedRecipes(unittest.TestCase):
         images.build_all(self.repo, self.out, run=self.runner())
         for name in ("awid", "server", "person", "operator"):
             self.assertTrue((self.out / f"{name}.build.log").exists(), name)
+
+
+class Deadline(unittest.TestCase):
+    """The images share the lane's deadline: each call gets no more than what is left, and none starts after it."""
+
+    class Clock:
+        def __init__(self, now):
+            self.now = now
+
+        def monotonic(self):
+            return self.now
+
+    def test_every_call_is_bounded_by_what_is_left_of_the_lane(self):
+        docker = Docker()
+        timeouts = []
+
+        def run(argv, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            return docker(argv, **kwargs)
+
+        images.build_all(
+            Path("/repo"),
+            Path(tempfile.mkdtemp()) / "images",
+            run=run,
+            deadline=100,
+            clock=self.Clock(30),
+        )
+        self.assertTrue(timeouts)
+        self.assertTrue(all(timeout <= 70 for timeout in timeouts))
+
+    def test_nothing_starts_once_the_deadline_has_passed(self):
+        docker = Docker()
+        with self.assertRaises(images.BuildFailed):
+            images.build_all(
+                Path("/repo"),
+                Path(tempfile.mkdtemp()) / "images",
+                run=docker,
+                deadline=100,
+                clock=self.Clock(100),
+            )
+        self.assertEqual(docker.calls, [])

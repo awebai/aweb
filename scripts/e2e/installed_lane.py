@@ -2,7 +2,7 @@
 """The installed-journeys lane: the candidate's admitted release pair, installed as a customer installs it, through
 every required case, each in its own fresh world.
 
-    installed_lane.py PAIR_DIR OUT
+    installed_lane.py PAIR_DIR OUT EVIDENCE
 
 PAIR_DIR holds the admitted pair: the archive, aweb-release-pair and build-receipt.json. Their sha256 pins come
 from AWEB_GATE_PAIR_ARCHIVE_SHA256, AWEB_GATE_PAIR_INSTALLER_SHA256 and AWEB_GATE_PAIR_RECEIPT_SHA256, the
@@ -10,14 +10,19 @@ receipt must name AWEB_GATE_PAIR_EXECUTABLE_SHA256, and nothing runs unless all 
 tree (installed_images.py). Then each case in REQUIRED_CASES, in order and one at a time, gets a fresh world
 (installed_world.held) shaped by its CASES entry, and its journey (installed/founder_journey.py) runs against it.
 
-A case's row is PASSED only when its journey passed and its world was taken down cleanly. A case that fails does
-not stop the lane; a world that could not be taken down does, and every case after it is NOT-RUN. OUT/rows.json
-holds the rows; OUT/lane.json the pair's pins, the images record, the rows and the verdict. The lane passes only
-when every required case has exactly one PASSED row. Each case's world and journey evidence is under OUT/cases/CASE;
-its private directory is removed with the world's own files after teardown, and is never part of the evidence.
+OUT (on the gate's bind root, where the worlds' mounts are) holds each case's runtime under OUT/cases/CASE: its
+world, private directory, CLI file system and records. After the case's world is down, only its public record is
+copied to EVIDENCE/cases/CASE (PUBLIC_CASE_FILES, PUBLIC_CASE_DIRECTORIES and the person's command answers), and
+then its whole runtime directory is removed and its absence checked.
+
+A case's row is PASSED only when its journey passed, its world's own teardown reported no error, and its runtime
+was removed. A case that fails does not stop the lane; a cleanup that is not established (teardown not run, any
+teardown error, a runtime that could not be removed) does, and every case after it is NOT-RUN. The whole lane is
+bounded by LANE_DEADLINE: a case starts only with CASE_MINIMUM left and its journey gets no more than what is left.
+EVIDENCE/rows.json is rewritten after every case; EVIDENCE/lane.json holds the verdict, the rows, the pair's
+identity and the images record. The lane passes only when every required case has exactly one PASSED row.
 """
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -35,7 +40,7 @@ import installed_images  # noqa: E402
 import installed_world  # noqa: E402
 
 sys.path.insert(0, str(HERE.parent))
-from stage_installed_pair import PairRefused, admitted_pair  # noqa: E402
+from stage_installed_pair import PairRefused, admitted_pair, manifest  # noqa: E402
 
 REQUIRED_CASES = [
     "w1",
@@ -54,6 +59,17 @@ REQUIRED_CASES = [
     "a",
 ]
 JOURNEY_TIMEOUT = 3600
+# The whole lane, its images and every case, ends within LANE_DEADLINE seconds, inside the gate run's own limit;
+# a case starts only with CASE_MINIMUM left. Each world's teardown keeps its own bounds (installed_world).
+LANE_DEADLINE = 10800
+CASE_MINIMUM = 600
+# What of a case is public evidence: its verdict, its world's state (which holds no secret) and teardown, its
+# recorded calls, a lost-answer record, and the person's command answers (EXCHANGE_ANSWERS) for independent
+# judging. Never its world directory (TLS keys), private directory (env-files, the signer), the rest of its CLI file
+# system (homes, custody, invitations) or the resolved Compose overlay.
+PUBLIC_CASE_FILES = ("journey.json", "state.json", "teardown.json")
+PUBLIC_CASE_DIRECTORIES = ("calls", "loss")
+EXCHANGE_ANSWERS = "*.out"
 
 
 def world_shape(case: str, built: dict) -> dict:
@@ -67,20 +83,63 @@ def world_shape(case: str, built: dict) -> dict:
     }
 
 
+def publish_case(work: Path, kept: Path) -> None:
+    kept.mkdir(parents=True)
+    for name in PUBLIC_CASE_FILES:
+        if (work / name).is_file():
+            shutil.copyfile(work / name, kept / name)
+    for name in PUBLIC_CASE_DIRECTORIES:
+        if (work / name).is_dir():
+            shutil.copytree(work / name, kept / name, symlinks=False)
+    exchange = work / "fs" / "exchange"
+    answers = sorted(exchange.glob(EXCHANGE_ANSWERS)) if exchange.is_dir() else []
+    if answers:
+        (kept / "exchange").mkdir()
+        for answer in answers:
+            shutil.copyfile(answer, kept / "exchange" / answer.name)
+
+
+def publish_images(images: Path, kept: Path) -> None:
+    """The images record and every build's whole output (installed_images), whatever the builds' outcome."""
+    if not images.is_dir():
+        return
+    kept.mkdir(parents=True, exist_ok=True)
+    for path in sorted([*images.glob("*.build.log"), *images.glob("images.json")]):
+        shutil.copyfile(path, kept / path.name)
+
+
+def remove_runtime(work: Path) -> list[str]:
+    """The case's whole runtime directory removed, and its absence read back."""
+    try:
+        if work.exists():
+            shutil.rmtree(work)
+    except OSError as error:
+        return [f"the case's runtime was not removed: {type(error).__name__}: {error}"]
+    return [f"the case's runtime {work} still exists"] if work.exists() else []
+
+
 def run_case(
     case: str,
     pair: dict,
     built: dict,
     out: Path,
+    evidence: Path,
     run=subprocess.run,
     held=installed_world.held,
     clock=time,
+    timeout: float = JOURNEY_TIMEOUT,
 ) -> tuple[dict, bool]:
-    """One case's row, and whether its world was taken down cleanly."""
+    """One case's row, and whether its cleanup is established (its world's teardown reported no error and its
+    runtime is gone). The case's own failure and its cleanup's are kept apart in the row."""
     work = out / "cases" / case
     began = clock.monotonic()
-    row = {"case": case, "status": "FAILED", "seconds": None, "reason": None}
-    clean = True
+    row = {
+        "case": case,
+        "status": "FAILED",
+        "seconds": None,
+        "reason": None,
+        "cleanup": [],
+    }
     awid = built["images"]["awid"]["image_id"]
     environment = {
         **os.environ,
@@ -88,8 +147,9 @@ def run_case(
         "FOUNDER_OPERATOR_IMAGE": built["images"]["operator"]["image_id"],
         "DOCKER_CLI_HINTS": "false",
     }
+    outcome = {}
     try:
-        with held(work, awid, awid, **world_shape(case, built)):
+        with held(work, awid, awid, outcome=outcome, **world_shape(case, built)):
             journey = run(
                 [
                     sys.executable,
@@ -102,7 +162,7 @@ def run_case(
                     built["founder_read"]["path"],
                 ],
                 env=environment,
-                timeout=JOURNEY_TIMEOUT,
+                timeout=timeout,
             )
             verdict = (
                 json.loads((work / "journey.json").read_text(encoding="utf-8"))
@@ -119,78 +179,97 @@ def run_case(
                 row["reason"] = (verdict or {}).get(
                     "reason"
                 ) or f"the journey exited {journey.returncode}"
-    except installed_world.WorldFailed as failed:
-        teardown = work / "teardown.json"
-        clean = not (
-            teardown.exists()
-            and json.loads(teardown.read_text(encoding="utf-8"))["errors"]
+    except subprocess.TimeoutExpired:
+        row["reason"] = (
+            f"the journey did not finish within {timeout:.0f}s; its effect is unknown"
         )
-        row["status"], row["reason"] = "FAILED", str(failed)
     except (
         Exception
-    ) as error:  # the row records it; teardown already ran in held's finally
-        row["reason"] = f"{type(error).__name__}: {error}"
-        notes = getattr(error, "__notes__", [])
-        clean = not any(note.startswith("world teardown:") for note in notes)
-    finally:
-        row["seconds"] = round(clock.monotonic() - began, 3)
-        if (work / "private").exists():
-            shutil.rmtree(work / "private", ignore_errors=True)
-    return row, clean
+    ) as error:  # the world's teardown already ran in held; its outcome is read below
+        row["reason"] = row["reason"] or f"{type(error).__name__}: {error}"
+    teardown = outcome.get("teardown")
+    row["cleanup"] = (
+        list(teardown)
+        if teardown is not None
+        else ["the world's teardown was not established"]
+    )
+    try:
+        publish_case(work, evidence / "cases" / case)
+    except Exception as error:
+        row["status"] = "FAILED"
+        row["reason"] = (
+            row["reason"]
+            or f"the case's public record was not kept: {type(error).__name__}: {error}"
+        )
+    row["cleanup"] += remove_runtime(work)
+    if row["cleanup"]:
+        row["status"] = "FAILED"
+    row["seconds"] = round(clock.monotonic() - began, 3)
+    return row, not row["cleanup"]
 
 
-# What of a case is public evidence: its verdict, its world's state (no secret is ever in it) and teardown, its
-# recorded calls and a lost-answer record. Never its world directory (TLS keys), private directory (env-files, the
-# signer), CLI file system (homes, custody, the exchange) or the resolved Compose overlay.
-PUBLIC_CASE_FILES = ("journey.json", "state.json", "teardown.json")
-PUBLIC_CASE_DIRECTORIES = ("calls", "loss")
-
-
-def publish_evidence(out: Path, evidence: Path) -> None:
-    evidence.mkdir(parents=True)
-    for name in ("lane.json", "rows.json"):
-        if (out / name).exists():
-            shutil.copyfile(out / name, evidence / name)
-    for case in sorted((out / "cases").iterdir()) if (out / "cases").exists() else []:
-        kept = evidence / "cases" / case.name
-        kept.mkdir(parents=True)
-        for name in PUBLIC_CASE_FILES:
-            if (case / name).is_file():
-                shutil.copyfile(case / name, kept / name)
-        for name in PUBLIC_CASE_DIRECTORIES:
-            if (case / name).is_dir():
-                shutil.copytree(case / name, kept / name, symlinks=False)
+def write(path: Path, record) -> None:
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
 
 def lane(
     pair_dir: Path,
     repo: Path,
     out: Path,
+    evidence: Path,
     run=subprocess.run,
     held=installed_world.held,
     build=installed_images.build_all,
     clock=time,
     environ=os.environ,
 ) -> int:
+    deadline = clock.monotonic() + LANE_DEADLINE
     out.mkdir(parents=True)
+    evidence.mkdir(parents=True, exist_ok=True)
     pair = admitted_pair(pair_dir, environ)
-    built = build(repo, out / "images", run=run)
+    try:
+        built = build(repo, out / "images", run=run, deadline=deadline, clock=clock)
+    finally:
+        publish_images(out / "images", evidence / "images")
     rows, stopped = [], None
     for case in REQUIRED_CASES:
+        left = deadline - clock.monotonic()
         if stopped:
             rows.append(
                 {
                     "case": case,
                     "status": "NOT-RUN",
                     "seconds": 0,
-                    "reason": f"teardown of {stopped} failed",
+                    "reason": f"the cleanup of {stopped} is not established",
+                    "cleanup": [],
                 }
             )
-            continue
-        row, clean = run_case(case, pair, built, out, run=run, held=held, clock=clock)
-        rows.append(row)
-        if not clean:
-            stopped = case
+        elif left < CASE_MINIMUM:
+            rows.append(
+                {
+                    "case": case,
+                    "status": "NOT-RUN",
+                    "seconds": 0,
+                    "reason": f"the lane's {LANE_DEADLINE}s deadline leaves {max(left, 0):.0f}s",
+                    "cleanup": [],
+                }
+            )
+        else:
+            row, clean = run_case(
+                case,
+                pair,
+                built,
+                out,
+                evidence,
+                run=run,
+                held=held,
+                clock=clock,
+                timeout=min(JOURNEY_TIMEOUT, left),
+            )
+            rows.append(row)
+            if not clean:
+                stopped = case
+        write(evidence / "rows.json", rows)
     passed = [r["case"] for r in rows if r["status"] == "PASSED"]
     verdict = (
         "PASSED"
@@ -198,24 +277,15 @@ def lane(
         and len(passed) == len(REQUIRED_CASES)
         else "FAILED"
     )
-    (out / "rows.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
-    (out / "lane.json").write_text(
-        json.dumps(
-            {
-                "verdict": verdict,
-                "required": REQUIRED_CASES,
-                "rows": rows,
-                "pair": {
-                    "pins": pair["pins"],
-                    "version": pair["version"],
-                    "source_revision": pair["source_revision"],
-                },
-                "images": built,
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+    write(
+        evidence / "lane.json",
+        {
+            "verdict": verdict,
+            "required": REQUIRED_CASES,
+            "rows": rows,
+            "pair": manifest(pair),
+            "images": built,
+        },
     )
     print(
         f"installed-journeys {verdict}: {len(passed)}/{len(REQUIRED_CASES)} required cases passed"
@@ -224,31 +294,21 @@ def lane(
 
 
 def main(argv: list[str], environ=os.environ, **seams) -> int:
-    """PAIR_DIR OUT EVIDENCE: the lane in OUT (on the gate's bind root, where its worlds' mounts are), then its public
-    record copied to EVIDENCE whatever the outcome. A lane that cannot start records why as a FAILED verdict."""
+    """PAIR_DIR OUT EVIDENCE. A lane that cannot start (a pair off its pins, a failed build) leaves a FAILED
+    verdict with its reason in EVIDENCE."""
     if len(argv) != 3:
         raise SystemExit("usage: installed_lane.py PAIR_DIR OUT EVIDENCE")
     pair_dir, out, evidence = (Path(a).resolve() for a in argv)
     try:
-        return lane(pair_dir, HERE.parents[1], out, environ=environ, **seams)
+        return lane(pair_dir, HERE.parents[1], out, evidence, environ=environ, **seams)
     except (PairRefused, installed_images.BuildFailed) as refused:
-        out.mkdir(parents=True, exist_ok=True)
-        (out / "lane.json").write_text(
-            json.dumps(
-                {
-                    "verdict": "FAILED",
-                    "required": REQUIRED_CASES,
-                    "reason": str(refused),
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
+        evidence.mkdir(parents=True, exist_ok=True)
+        write(
+            evidence / "lane.json",
+            {"verdict": "FAILED", "required": REQUIRED_CASES, "reason": str(refused)},
         )
         print(f"installed-journeys FAILED: {refused}")
         return 1
-    finally:
-        publish_evidence(out, evidence)
 
 
 if __name__ == "__main__":

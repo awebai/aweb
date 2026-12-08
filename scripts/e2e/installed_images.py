@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 HERE = Path(__file__).resolve().parent
 PLATFORM = "linux/amd64"
@@ -136,7 +137,24 @@ def export(repo: Path, commit: str, paths: list[str], into: Path, run) -> None:
     )
 
 
-def build_all(repo: Path, out: Path, run=subprocess.run) -> dict:
+def bounded(run, deadline, clock):
+    """RUN with every call's timeout cut to what is left before DEADLINE; no call starts once it has passed."""
+    if deadline is None:
+        return run
+
+    def call(argv, timeout, **kwargs):
+        left = deadline - clock.monotonic()
+        if left <= 0:
+            raise BuildFailed(f"the lane's deadline passed before {argv[:2]}")
+        return run(argv, timeout=min(timeout, left), **kwargs)
+
+    return call
+
+
+def build_all(
+    repo: Path, out: Path, run=subprocess.run, deadline: float | None = None, clock=time
+) -> dict:
+    run = bounded(run, deadline, clock)
     out.mkdir(parents=True)
     commit = checked(
         run,
