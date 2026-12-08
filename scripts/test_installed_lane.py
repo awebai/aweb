@@ -289,6 +289,23 @@ class Evidence(Base):
         self.assertEqual(self.rows()["w2"]["status"], "NOT-RUN")
 
 
+class Removal(Base):
+    def test_a_removal_that_leaves_the_runtime_in_place_is_read_back_as_a_cleanup_failure(
+        self,
+    ):
+        work = Path(tempfile.mkdtemp()) / "case"
+        (work / "private").mkdir(parents=True)
+        original = lane.shutil.rmtree
+        lane.shutil.rmtree = lambda path: None
+        try:
+            errors = lane.remove_runtime(work)
+        finally:
+            lane.shutil.rmtree = original
+        self.assertEqual(errors, [f"the case's runtime {work} still exists"])
+        self.assertEqual(lane.remove_runtime(work), [])
+        self.assertFalse(work.exists())
+
+
 class BuildRecord(Base):
     def test_the_images_record_and_every_build_log_reach_the_evidence_even_when_a_build_fails(
         self,
