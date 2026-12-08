@@ -147,3 +147,34 @@ func TestTeamInviteFounderHomeIsItsOwnSource(t *testing.T) {
 		})
 	}
 }
+
+// The founder home's retained admin key is authority only while it is the
+// team's current key: after the namespace controller rotates admin:<domain>
+// to another key, the invite is refused at registration, and no invitation
+// is answered.
+func TestFounderHomeInviteIsRefusedAfterTheAdminKeyRotates(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	resolver := w.stack.TXTResolver()
+	teamID := awid.BuildTeamID(w.domain, "admin")
+	authority, err := orgcreate.OpenFounderTeamAuthority(w.home, teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained := didOf(authority.Key)
+	authority.Close()
+	controller, err := orgcreate.LoadProtectedKey(filepath.Join(w.home, "controller.key"))
+	if err != nil {
+		t.Fatalf("the founding's controller key: %v", err)
+	}
+	rotateTeamKeyAtRegistry(t, w.stack, w.pin, w.domain, "admin", retained, didOf(newKey(t)), controller)
+
+	invited, err := inviteToTeam(ctx, teamInviteRequest{
+		Recipient: w.person.Person.StableID, HumanDomain: w.person.Domain, Team: teamID, Name: "bob",
+	}, resolver, founderTeamController(w.home, resolver))
+	if err == nil || !strings.Contains(err.Error(), "register certificate") || !strings.Contains(err.Error(), "403") ||
+		invited.Invitation != "" || invited.CertificateID != "" {
+		t.Fatalf("invite with the rotated-out admin key: %+v, %v; want the registry's refusal of the registration and no invitation", invited, err)
+	}
+}
