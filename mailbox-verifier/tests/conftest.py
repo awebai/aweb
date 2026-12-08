@@ -22,7 +22,7 @@ from aweb_mailbox_verifier.http import create_app
 from aweb_mailbox_verifier.mail import SMTPRelay
 from aweb_mailbox_verifier.store import Store
 
-BASE_URL = "https://verifier.example/api"
+BASE_URL = "https://verifier.example/verify"
 ISSUER = "https://holder.example.com"
 
 
@@ -157,7 +157,7 @@ async def signed(
     return await client.post(path, content=raw, headers=headers)
 
 
-START = "/api/v1/mailbox-challenges"
+START = "/verify/v1/mailbox-challenges"
 
 
 async def start(world, bob, *, address="Bob@Example.com", issuer=ISSUER, as_=None):

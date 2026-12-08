@@ -189,7 +189,7 @@ func newMailboxVerifier(t *testing.T) *selfHostedVerifier {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v.BaseURL = "http://" + listener.Addr().String() + "/api"
+	v.BaseURL = "http://" + listener.Addr().String() + "/verify"
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func (v *selfHostedVerifier) serve(t *testing.T) {
 // launch starts the verifier without waiting for it to answer.
 func (v *selfHostedVerifier) launch(t *testing.T) {
 	t.Helper()
-	host, port, err := net.SplitHostPort(strings.TrimSuffix(strings.TrimPrefix(v.BaseURL, "http://"), "/api"))
+	host, port, err := net.SplitHostPort(strings.TrimSuffix(strings.TrimPrefix(v.BaseURL, "http://"), "/verify"))
 	if err != nil {
 		t.Fatal(err)
 	}
