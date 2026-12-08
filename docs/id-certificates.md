@@ -1296,11 +1296,15 @@ start is. Another key cannot complete. A correct
 code consumes the challenge and answers 200 with the statement's wire form.
 Its `audience` is the challenge's issuer, `verified_at` is when the code was
 consumed, and it lives at most 24 hours. A completed challenge answers the
-same statement bytes again to the same key with the same code, even after the
-statement has expired. A verifier that has issued no statement within 24
-hours of the correct code never issues one, and the completion answers 410
-`challenge_expired`; the client then starts a new challenge for the same
-request.
+same statement bytes again to the same key with the same code, at least until
+the statement's `expires_at`. A verifier may keep them longer. Once it no
+longer keeps the original bytes, it answers 404 `challenge_unknown`, and it
+never signs a statement again for a completed challenge. A verifier that
+cannot read its record now answers 503 `unavailable`. A verifier that has
+issued no statement within 24 hours of the correct code never issues one,
+and the completion answers 410 `challenge_expired`. On 404
+`challenge_unknown` or 410 `challenge_expired` the client starts a new
+challenge for the same request.
 
 **Limits.** Each challenge allows 5 tries, and the fifth wrong code consumes
 it. Each pair of address and subject key allows 10 wrong codes per 24 hours,
@@ -1320,7 +1324,7 @@ account sign-in or any other mail it sends.
 | 400 | `malformed` | the body or path is not the closed shape |
 | 400 | `request_invalid` | the request is not a valid human issue request, or the address or issuer does not normalise |
 | 401 | `possession_unproved` | the start or completion is not signed by the request's subject key |
-| 404 | `challenge_unknown` | no such challenge |
+| 404 | `challenge_unknown` | no such challenge, or a completed challenge whose statement the verifier no longer keeps |
 | 409 | `code_wrong` | wrong code; also carries `attempts_left` |
 | 410 | `challenge_expired` | the challenge expired before a correct code, or 24 hours after its correct code with no statement issued |
 | 410 | `attempts_exhausted` | the fifth wrong code consumed the challenge |
