@@ -4904,12 +4904,25 @@ def org_proof_requested_refused():
     publish_txt(prepared["dns"]["name"], prepared["dns"]["value"])
     answers = []
     for argv in ([*finish, "--prove-human"], finish):
+        # Until DNS serves the record, the command answers the supported pending state, exit 0, keeping the proof
+        # request and registering nothing; only that is waited out. Any other answer is judged as it stands.
         deadline = time.monotonic() + 30
         while True:
             result = aweb("--json", *argv, cwd=cwd, timeout=120)
             refused = json.loads(result.stdout)
             if refused.get("code") != "dns_pending":
                 break
+            pending = (
+                refused.get("status"),
+                refused.get("proof_requested"),
+                refused.get("creation_grade"),
+            )
+            if result.returncode != 0 or pending != ("pending", True, "unproved"):
+                raise AssertionError(
+                    f"{' '.join(argv[:2])} awaiting DNS exited {result.returncode} with {refused}"
+                )
+            if registry_get(f"/v1/namespaces/{domain}") is not None:
+                raise AssertionError("a create awaiting DNS registered the namespace")
             if time.monotonic() > deadline:
                 raise AssertionError(f"DNS never served the record: {refused}")
             time.sleep(0.5)
