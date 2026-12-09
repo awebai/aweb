@@ -353,7 +353,7 @@ func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, t
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
 		return connectOutput{}, err
 	}
-	if err := checkPersonCurrent(ctx, resolver, personDomain, membership.identityRegistry, selected); err != nil {
+	if err := custody.checkCurrent(ctx, resolver, personDomain, membership.identityRegistry, selected); err != nil {
 		return connectOutput{}, err
 	}
 	session, err := custody.session(p, selected)

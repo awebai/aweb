@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -99,6 +100,11 @@ type Profile struct {
 	// for an owned-key profile.
 	sign   awid.InteractiveSigner
 	unlock func()
+	// client and status are the command's one reader of the registry, so
+	// its checks share a status answer while that is fresh.
+	readerMu sync.Mutex
+	client   *awid.RegistryClient
+	status   *awid.IDStatusClient
 }
 
 func (p *Profile) Close() {

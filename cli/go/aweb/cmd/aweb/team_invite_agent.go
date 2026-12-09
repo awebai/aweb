@@ -139,7 +139,7 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
 		return none, err
 	}
-	if err := checkPersonCurrent(ctx, resolver, personDomain, membership.identityRegistry, selected); err != nil {
+	if err := custody.checkCurrent(ctx, resolver, personDomain, membership.identityRegistry, selected); err != nil {
 		return none, err
 	}
 	session, err := custody.session(p, selected)

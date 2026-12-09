@@ -228,7 +228,7 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
 		return hostedTeamCreateOutput{}, err
 	}
-	if err := checkPersonCurrent(ctx, resolver, personDomain, membership.pin, selected); err != nil {
+	if err := custody.checkCurrent(ctx, resolver, personDomain, membership.pin, selected); err != nil {
 		return hostedTeamCreateOutput{}, err
 	}
 	teamID := awid.BuildTeamID(membership.domain, req.Name)

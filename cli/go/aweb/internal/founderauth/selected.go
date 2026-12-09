@@ -69,7 +69,11 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string, 
 			p.Close()
 		}
 	}
-	signer := PersonSigner{ID: p.ID(), DIDKey: p.Key(), Domain: p.state.IssuerDomain, Registry: p.state.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: close}
+	_, status, err := p.reader()
+	if err != nil {
+		return fail(err)
+	}
+	signer := PersonSigner{Status: status, ID: p.ID(), DIDKey: p.Key(), Domain: p.state.IssuerDomain, Registry: p.state.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: close}
 	signer.Sign = func(raw []byte, description string) (string, []byte, error) {
 		keyMu.Lock()
 		ended := closed || ctx.Err() != nil
@@ -78,13 +82,14 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string, 
 			return "", nil, fmt.Errorf("the selected-person command has ended")
 		}
 		// Open validated and retained this immutable original. Recheck its
-		// public current evidence without rewriting profile state: Close may
-		// release its home while this read is waiting.
-		c, status, err := p.registry(ctx)
+		// public current evidence, the command's while it is fresh, without
+		// rewriting profile state: Close may release its home while a read
+		// is waiting.
+		_, status, err := p.registry(ctx)
 		if err != nil {
 			return "", nil, err
 		}
-		if err := p.current(ctx, c, status); err != nil {
+		if err := p.current(ctx, status); err != nil {
 			return "", nil, err
 		}
 		if _, err := personlocal.MatchRecord(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, p.state.Chain); err != nil {

@@ -24,6 +24,9 @@ type PersonSigner struct {
 	Chain                                   map[string]any
 	Sign                                    awid.InteractiveSigner
 	Close                                   func()
+	// Status reads the person's registry status for the whole command, so
+	// its checks and signatures share one answer while that is fresh.
+	Status *awid.IDStatusClient
 }
 
 // ErrNoSelection identifies a missing selected-person directory or reference.
@@ -270,8 +273,9 @@ func Publish(id, domain, key, pin, path string, chain map[string]any, receipt ma
 }
 
 // CheckCurrent is the original human/head/key requirement used by selected
-// founder signers. All trust is independently acquired from the pinned owner.
-func CheckCurrent(ctx context.Context, c *awid.RegistryClient, status *awid.IDStatusClient, id, key, domain, pin string, chain map[string]any) error {
+// founder signers. All trust is independently acquired from the pinned owner:
+// the one status answer gives the ID's current key, certificate and validity.
+func CheckCurrent(ctx context.Context, status *awid.IDStatusClient, id, key, domain string, chain map[string]any) error {
 	subject := awid.IDChainSubject{ID: id, DIDKey: key}
 	evidence := status.IDChainEvidence(ctx, chain, subject, domain)
 	verdict := awid.CheckIDChain(chain, subject, evidence, domain)
@@ -295,13 +299,6 @@ func CheckCurrent(ctx context.Context, c *awid.RegistryClient, status *awid.IDSt
 	}
 	if head != want {
 		return fmt.Errorf("the identity has a different current certificate; no original was replaced")
-	}
-	resolution, err := c.ResolveKeyAt(ctx, pin, id)
-	if err != nil {
-		return err
-	}
-	if resolution.CurrentDIDKey != key {
-		return fmt.Errorf("the current identity key differs; email cannot recover or replace the original key")
 	}
 	return nil
 }

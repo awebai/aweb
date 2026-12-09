@@ -37,12 +37,15 @@ type completionPeer struct {
 	options          orgcreate.Options
 	chain            map[string]any
 	status           map[string]any
+	statuses         map[string]map[string]any
 	certificate      *awid.TeamCertificate
 	record           map[string]any
 	act              awid.TeamKeyActRecord
 	dir, domain, pin string
 	mutate           func() error
 	mutated          bool
+	// statusReads and keyReads count the reads of the person's status and key.
+	statusReads, keyReads atomic.Int32
 }
 type completionRoute struct {
 	target    *url.URL
@@ -87,7 +90,7 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 	subject := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{3}, 32))
 	admin := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{13}, 32))
 	t.Cleanup(func() { clear(controller); clear(subject); clear(admin) })
-	f := &completionPeer{domain: "example.com", pin: "https://registry.example.test", chain: map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": []any{vectors.Certificates["alice"].Signed}}, status: vectors.Statuses["normal"]}
+	f := &completionPeer{domain: "example.com", pin: "https://registry.example.test", chain: map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": []any{vectors.Certificates["alice"].Signed}}, status: vectors.Statuses["normal"], statuses: vectors.Statuses}
 	if hosted {
 		f.domain = "acme.example.com"
 	}
@@ -228,6 +231,7 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 	path := r.URL.Path
 	switch {
 	case path == "/v1/id-certificates/status":
+		f.statusReads.Add(1)
 		var request struct {
 			Domain string `json:"domain"`
 		}
@@ -247,6 +251,7 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 			answer = status
 		}
 	case strings.HasPrefix(path, "/v1/did/"):
+		f.keyReads.Add(1)
 		answer = map[string]any{"did_aw": f.p.ID(), "current_did_key": f.p.Key()}
 	case strings.HasPrefix(path, "/api/v1/cli/sessions/") && strings.Contains(path, "/organizations/"):
 		answer = map[string]any{"domain": f.domain, "state": "active", "registry_origin": f.pin, "namespace": map[string]any{"controller_did": f.act.SignerDIDKey, "epoch": 1}, "admin_team_id": "admin:" + f.domain, "first_admin": map[string]any{"did_aw": f.p.ID()}}
@@ -467,6 +472,63 @@ func TestSelectedPersonUsesTheCommandResolverForOpenAndEverySignature(t *testing
 				t.Fatal("signed after command close")
 			}
 		})
+	}
+}
+
+// One command reads its person's registry status once, however many times
+// they sign, while that answer is at most 60 seconds old. Past that it reads
+// again, so a person revoked or rotated meanwhile no longer signs.
+func TestSelectedPersonSignaturesShareOneStatusForSixtySeconds(t *testing.T) {
+	for _, hosted := range []bool{false, true} {
+		for _, change := range []string{"none", "alice-revoked-now", "alice-rotated"} {
+			t.Run(fmt.Sprintf("hosted_%v/%s", hosted, change), func(t *testing.T) {
+				f := newCompletionPeerAt(t, false, true)
+				if hosted {
+					if _, err := f.p.Enroll(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				} else if _, err := orgcreate.Create(t.Context(), f.options); err != nil {
+					t.Fatal(err)
+				}
+				id, domain, resolver := f.p.ID(), f.p.state.IssuerDomain, f.p.options.Resolver
+				f.p.Close()
+				f.statusReads.Store(0)
+				f.keyReads.Store(0)
+				person, err := OpenSelectedPerson(t.Context(), id, domain, resolver)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer person.Close()
+				opened := time.Now().Unix()
+				sign := func() error {
+					_, _, err := person.Sign([]byte("act"), "share the command's status")
+					return err
+				}
+				for range 3 {
+					if err := sign(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if status, keys := f.statusReads.Load(), f.keyReads.Load(); status != 1 || keys != 0 {
+					t.Fatalf("one open and three signatures read the status %d times and the key %d times, want 1 and 0", status, keys)
+				}
+
+				if change != "none" {
+					f.status = f.statuses[change]
+				}
+				if person.Status == nil {
+					t.Fatal("the command shares no status")
+				}
+				person.Status.Now = func() int64 { return opened + 62 }
+				err = sign()
+				if reads := f.statusReads.Load(); reads != 2 {
+					t.Fatalf("a signature past 60 seconds left %d status reads, want 2", reads)
+				}
+				if (err == nil) != (change == "none") {
+					t.Fatalf("%s, signed past 60 seconds: %v", change, err)
+				}
+			})
+		}
 	}
 }
 

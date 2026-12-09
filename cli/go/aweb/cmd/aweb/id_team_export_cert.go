@@ -155,7 +155,7 @@ func fetchPersonCertificate(ctx context.Context, p *personSelection, request mem
 	if pin == "" {
 		return nil, usage("human %s records no registry, so its membership cannot be read", record.StableID)
 	}
-	if err := checkPersonCurrent(ctx, resolver, personDomain, pin, selected); err != nil {
+	if err := custody.checkCurrent(ctx, resolver, personDomain, pin, selected); err != nil {
 		return nil, err
 	}
 	given := request.registry
@@ -200,11 +200,17 @@ func fetchPersonCertificate(ctx context.Context, p *personSelection, request mem
 // checkPersonCurrent verifies the person's installed chain as a current
 // human's at pin, under the person's own domain's _awid record.
 func checkPersonCurrent(ctx context.Context, resolver awid.TXTResolver, personDomain, pin string, selected *humanParent) error {
-	record := selected.record
 	status, err := pinnedStatus(ctx, resolver, personDomain, pin)
 	if err != nil {
 		return err
 	}
+	return checkPersonStatus(ctx, status, personDomain, pin, selected)
+}
+
+// checkPersonStatus is checkPersonCurrent with the status read at pin by
+// status.
+func checkPersonStatus(ctx context.Context, status *awid.IDStatusClient, personDomain, pin string, selected *humanParent) error {
+	record := selected.record
 	subject := awid.IDChainSubject{ID: record.StableID, DIDKey: record.DIDKey}
 	verdict := awid.VerifyIDChain(selected.chain, subject, status.IDChainEvidence(ctx, selected.chain, subject, personDomain), personDomain)
 	if verdict.IdentityValid == nil || !*verdict.IdentityValid {

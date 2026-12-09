@@ -49,30 +49,37 @@ func OpenFounderPerson(ctx context.Context, home, domain string, resolver awid.T
 	if !s.Completed || s.Chain == nil || did(key) != s.FounderDID || awid.ComputeStableID(key.Public().(ed25519.PublicKey)) != s.FounderID {
 		return fail(fmt.Errorf("the original founder identity is incomplete or its key changed; resume the original founding"))
 	}
+	// The command's one reader of the registry, so its checks share a status
+	// answer while that is fresh.
+	c := awid.NewAWIDRegistryClient(nil, resolver)
+	if s.RegistryTrusted {
+		if err := c.TrustRegistryOrigin(s.Registry); err != nil {
+			return fail(err)
+		}
+	}
+	status := awid.NewIDStatusClient(c, resolver)
+	status.Authority = func(ctx context.Context, domain string) (awid.DomainAuthority, error) {
+		if domain != s.Domain {
+			return awid.DomainAuthority{}, fmt.Errorf("unexpected selected-person namespace")
+		}
+		return registryselection.CheckPin(ctx, resolver, domain, s.Registry)
+	}
+	status.Route = func(ctx context.Context, domain string) (string, error) {
+		if _, err := status.Authority(ctx, domain); err != nil {
+			return "", err
+		}
+		return s.Registry, nil
+	}
 	current := func() error {
-		// A person's current validity survives ordinary namespace key history;
-		// founding's stronger original-admin/controller checks are not imposed on
-		// later personal actions. The identity verifier checks those epochs.
-		c := awid.NewAWIDRegistryClient(nil, resolver)
-		if s.RegistryTrusted {
-			if err := c.TrustRegistryOrigin(s.Registry); err != nil {
-				return err
-			}
+		// The namespace's _awid record is checked against the pinned registry
+		// every time. A person's current validity survives ordinary namespace
+		// key history; founding's stronger original-admin/controller checks are
+		// not imposed on later personal actions. The identity verifier checks
+		// those epochs.
+		if _, err := status.Authority(ctx, s.Domain); err != nil {
+			return err
 		}
-		status := awid.NewIDStatusClient(c, resolver)
-		status.Authority = func(ctx context.Context, domain string) (awid.DomainAuthority, error) {
-			if domain != s.Domain {
-				return awid.DomainAuthority{}, fmt.Errorf("unexpected selected-person namespace")
-			}
-			return registryselection.CheckPin(ctx, resolver, domain, s.Registry)
-		}
-		status.Route = func(ctx context.Context, domain string) (string, error) {
-			if _, err := status.Authority(ctx, domain); err != nil {
-				return "", err
-			}
-			return s.Registry, nil
-		}
-		if err := personlocal.CheckCurrent(ctx, c, status, s.FounderID, s.FounderDID, s.Domain, s.Registry, s.Chain); err != nil {
+		if err := personlocal.CheckCurrent(ctx, status, s.FounderID, s.FounderDID, s.Domain, s.Chain); err != nil {
 			return err
 		}
 		_, err := personlocal.MatchRecord(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Chain)
@@ -89,7 +96,7 @@ func OpenFounderPerson(ctx context.Context, home, domain string, resolver awid.T
 	if err != nil {
 		return fail(err)
 	}
-	out := personlocal.PersonSigner{ID: s.FounderID, DIDKey: s.FounderDID, Domain: s.Domain, Registry: s.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: close}
+	out := personlocal.PersonSigner{Status: status, ID: s.FounderID, DIDKey: s.FounderDID, Domain: s.Domain, Registry: s.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: close}
 	out.Sign = func(raw []byte, description string) (string, []byte, error) {
 		keyMu.Lock()
 		ended := closed || ctx.Err() != nil

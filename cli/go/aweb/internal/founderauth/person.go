@@ -42,10 +42,38 @@ func (p *Profile) sessionPath(tail string) (string, error) {
 	}
 	return "/api/v1/cli/sessions/" + p.state.Session.ID + tail, nil
 }
+
+// registry checks the issuer domain's _awid record against the pinned
+// registry, every time, and returns the command's reader of that registry.
 func (p *Profile) registry(ctx context.Context) (*awid.RegistryClient, *awid.IDStatusClient, error) {
 	authority, err := registryselection.CheckPin(ctx, p.options.Resolver, p.state.IssuerDomain, p.state.Registry)
 	if err != nil {
 		return nil, nil, err
+	}
+	c, status, err := p.reader()
+	if err != nil {
+		return nil, nil, err
+	}
+	// Inherited DNS must resolve through the actual delegated-child owner.
+	if _, err := c.IDNamespaceController(ctx, p.state.IssuerDomain, p.state.Registry, authority); err != nil {
+		return nil, nil, err
+	}
+	return c, status, nil
+}
+
+// forgetStatus drops what the command has read, so the next check reads the
+// registry after a write of its own.
+func (p *Profile) forgetStatus() {
+	p.readerMu.Lock()
+	defer p.readerMu.Unlock()
+	p.client, p.status = nil, nil
+}
+
+func (p *Profile) reader() (*awid.RegistryClient, *awid.IDStatusClient, error) {
+	p.readerMu.Lock()
+	defer p.readerMu.Unlock()
+	if p.status != nil {
+		return p.client, p.status, nil
 	}
 	c := p.options.RegistryClient
 	if c == nil {
@@ -67,10 +95,7 @@ func (p *Profile) registry(ctx context.Context) (*awid.RegistryClient, *awid.IDS
 		}
 		return p.state.Registry, nil
 	}
-	// Inherited DNS must resolve through the actual delegated-child owner.
-	if _, err := c.IDNamespaceController(ctx, p.state.IssuerDomain, p.state.Registry, authority); err != nil {
-		return nil, nil, err
-	}
+	p.client, p.status = c, status
 	return c, status, nil
 }
 func (p *Profile) checkRequest() (awid.IDCertificateRequestView, error) {
@@ -222,14 +247,14 @@ func (p *Profile) CurrentIdentity(ctx context.Context) error {
 	if err := p.acceptResponse(p.state.Response); err != nil {
 		return err
 	}
-	c, status, err := p.registry(ctx)
+	_, status, err := p.registry(ctx)
 	if err != nil {
 		return err
 	}
-	return p.current(ctx, c, status)
+	return p.current(ctx, status)
 }
-func (p *Profile) current(ctx context.Context, c *awid.RegistryClient, status *awid.IDStatusClient) error {
-	return personlocal.CheckCurrent(ctx, c, status, p.state.ID, p.state.Key, p.state.IssuerDomain, p.state.Registry, p.state.Chain)
+func (p *Profile) current(ctx context.Context, status *awid.IDStatusClient) error {
+	return personlocal.CheckCurrent(ctx, status, p.state.ID, p.state.Key, p.state.IssuerDomain, p.state.Chain)
 }
 
 // Enroll finishes the narrow first-account producer with original artifacts
@@ -252,7 +277,7 @@ func (p *Profile) Enroll(ctx context.Context) (IdentityResult, error) {
 	if err != nil {
 		return result, err
 	}
-	err = p.current(ctx, c, status)
+	err = p.current(ctx, status)
 	if errors.Is(err, personlocal.ErrUnregistered) {
 		if p.state.Registered {
 			return result, fmt.Errorf("the previously registered original is no longer current; no replacement was attempted")
@@ -298,11 +323,12 @@ func (p *Profile) Enroll(ctx context.Context) (IdentityResult, error) {
 			return result, e
 		}
 		// Discard the pre-registration status cache before the final current read.
-		c, status, e = p.registry(ctx)
+		p.forgetStatus()
+		_, status, e = p.registry(ctx)
 		if e != nil {
 			return result, e
 		}
-		err = p.current(ctx, c, status)
+		err = p.current(ctx, status)
 	}
 	if err != nil {
 		return result, err

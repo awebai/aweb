@@ -93,6 +93,16 @@ func openPersonCustody(ctx context.Context, p *personSelection, resolver awid.TX
 	return &personCustody{selected: &signer}, nil
 }
 
+// checkCurrent is checkPersonCurrent for this custody's person. A selected
+// custody pinned to the same registry has read the person's status for this
+// command already, and that answer is used while it is fresh.
+func (c *personCustody) checkCurrent(ctx context.Context, resolver awid.TXTResolver, personDomain, pin string, selected *humanParent) error {
+	if c.selected != nil && c.selected.Domain == personDomain && c.selected.Registry == pin {
+		return checkPersonStatus(ctx, c.selected.Status, personDomain, pin, selected)
+	}
+	return checkPersonCurrent(ctx, resolver, personDomain, pin, selected)
+}
+
 // session is the command's signing session for the person as selected: the
 // keychain session, or the selected custody's signer, which must hold the
 // selected record's key and canonical record directory.
