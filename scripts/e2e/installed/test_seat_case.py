@@ -6,6 +6,7 @@ Run: python3 -B test_seat_case.py"""
 import copy
 import hashlib
 import json
+import shlex
 import unittest
 
 import seat_case as sc
@@ -267,6 +268,53 @@ class NoTeamKey(unittest.TestCase):
         for where in ("the seat home", "the machine home"):
             with self.subTest(where=where), self.assertRaises(sc.Refused):
                 sc.check_holds_no_team_key(["signing.key", "team-keys"], where)
+
+
+class Maintenance(unittest.TestCase):
+    def test_staging_starts_no_git_maintenance_that_could_repack_the_tree_later(self):
+        import os
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        repo = Path(__file__).resolve().parents[3]
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        with tempfile.TemporaryDirectory() as root:
+            trace = Path(root) / "trace2"
+            with mock.patch.dict(os.environ, {"GIT_TRACE2": str(trace)}):
+                sc.staged_tree(
+                    repo, revision, Path(root) / "k8-seat", TEAM, "/home/machine"
+                )
+            commands = []
+            for line in trace.read_text().splitlines():
+                parts = line.split(None, 3)
+                if len(parts) < 4 or not (
+                    parts[2] == "start" or parts[2].startswith("child_start")
+                ):
+                    continue
+                argv = shlex.split(parts[3])
+                while argv and not argv[0].endswith("git"):
+                    argv.pop(0)
+                argv = argv[1:]
+                while argv[:1] == ["-c"]:
+                    argv = argv[2:]
+                commands.append(argv[0] if argv else "")
+            self.assertIn("commit", commands)
+            self.assertEqual(
+                [
+                    c
+                    for c in commands
+                    if c in {"maintenance", "repack", "gc", "pack-objects"}
+                ],
+                [],
+            )
 
 
 HOME = "/home/machine/oats/deployment/agents/seat/instances/seat-1"

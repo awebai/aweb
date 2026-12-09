@@ -53,9 +53,15 @@ def sha256(data: bytes) -> str:
 
 
 def git(*argv: str, cwd: Path) -> str:
+    """Git with no automatic maintenance: a commit would otherwise start a detached repack that rewrites the
+    staged repository while it is opened or copied (maintenance.auto; gc.auto for gits before maintenance)."""
     return subprocess.run(
         [
             "git",
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
             "-c",
             "user.name=installed journeys",
             "-c",
