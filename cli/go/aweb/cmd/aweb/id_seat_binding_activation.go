@@ -22,7 +22,7 @@ import (
 // admission. Read locally first: the owner's receipt is a closed admit
 // answer with a current status naming exactly this Admission, and the bound
 // team-key home's kept record (read without its signing key) is that same
-// original attempt and commitment. Then, after the machine, team and seat
+// original attempt and commitment; a hand-off has no such home to read. Then, after the machine, team and seat
 // reads, the seat's own exact fetch of the registered certificate must be
 // those bytes. Nothing is written, installed or granted.
 
@@ -80,6 +80,12 @@ func readActivation(b seatBinding, seat seatBindingSeat, a seatBindingAdmission)
 	}
 	if b.Team.Admission == "hosted" {
 		return readHostedActivation(b, seat, a, receipt)
+	}
+	if b.Team.Admission == "handoff" {
+		return readHandoffActivation(b, seat, a, receipt)
+	}
+	if a.Intent != nil {
+		return seatBindingMismatch("the admission names an admit intent, which only a hand-off's admission carries")
 	}
 	if _, err := standinghome.Resolve("", &b.Team.AdmissionHome); err != nil {
 		return seatBindingMismatch("the bound team-key home %s cannot be read: %v", b.Team.AdmissionHome, err)
@@ -159,4 +165,32 @@ func fetchUnavailable(err error) bool {
 	var transport *url.Error
 	var network net.Error
 	return errors.As(err, &transport) || errors.As(err, &network)
+}
+
+// readHandoffActivation is before_activation's local precondition for a
+// hand-off. It names no admitter, and whoever holds the team key keeps its
+// record on its own computer, so nothing of that is read. The receipt is
+// bound to this start's own attempt instead: the admit intent the seat
+// handed off, at its digest, is this binding's admit of this seat to the
+// bound team, and the receipt answers exactly that attempt and intent. The
+// seat's own fetch, after the network reads, is the proof of admission.
+func readHandoffActivation(b seatBinding, seat seatBindingSeat, a seatBindingAdmission, receipt guardedAdmitOutput) error {
+	if a.Intent == nil {
+		return seatBindingMismatch("a hand-off's admission must name the admit intent the seat handed off")
+	}
+	intent, err := readSeatBindingEffect(a.Intent.Path, "admit")
+	if err != nil {
+		return seatBindingMismatch("the handed-off admit intent cannot be read as one: %v", err)
+	}
+	args := intent.arguments
+	registry, _ := args["registry_url"].(string)
+	if intent.intent != a.Intent.SHA256 || intent.binding.BindingID != b.BindingID || intent.seat.DIDKey != seat.DIDKey ||
+		args["team"] != b.Team.Name || args["namespace"] != b.Team.Namespace || args["did"] != seat.DIDKey ||
+		!awid.SameRegistryOrigin(registry, b.Team.RegistryURL) {
+		return seatBindingMismatch("the handed-off admit intent is not binding %s's admit of the seat %s to %s", b.BindingID, seat.DIDKey, b.Team.ID)
+	}
+	if receipt.AttemptKey != intent.attemptKey || receipt.IntentSHA256 != a.Intent.SHA256 {
+		return seatBindingMismatch("the owner receipt does not answer the admit intent this seat handed off")
+	}
+	return nil
 }

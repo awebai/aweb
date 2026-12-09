@@ -129,6 +129,18 @@ func TestSeatBindingBeforeActivation(t *testing.T) {
 				changed := rewriteReceipt(t, receipt, func(a map[string]any) { a["admission"] = other["admission"] })
 				return activationCheck(t, binding, key, changed, other)
 			},
+			"an admission naming an admit intent, which only a hand-off carries": func(t *testing.T) string {
+				raw, err := os.ReadFile(activationCheck(t, binding, key, receipt, answer))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var input map[string]any
+				if err := json.Unmarshal(raw, &input); err != nil {
+					t.Fatal(err)
+				}
+				input["admission"].(map[string]any)["intent"] = map[string]any{"path": receipt, "sha256": fileSHA256(t, receipt)}
+				return writeSeatBindingJSON(t, input)
+			},
 			"a team-key home that keeps no such admission": func(t *testing.T) string {
 				moved := map[string]any{}
 				for k, v := range binding {

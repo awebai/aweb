@@ -1146,7 +1146,12 @@ test("a hand-off team's seat hands its admit request to the admitter and takes i
   const answer = readFileSync(join(w.settings.team_admission_handoff, `${binding.binding_id}.admit-answer.json`), "utf8");
   assert.equal(readFileSync(join(dir, "07-result.json"), "utf8"), answer);
   assert.equal(w.frames.at(-1).steps.admit.state, "done");
-  assert.deepEqual(JSON.parse(readFileSync(join(dir, "08-intent.json"))).prior.owner_receipt, { path: join(dir, "07-result.json"), sha256: sha(answer) });
+  const prior = JSON.parse(readFileSync(join(dir, "08-intent.json"))).prior;
+  assert.deepEqual(prior.owner_receipt, { path: join(dir, "07-result.json"), sha256: sha(answer) });
+  // The Admission names the admit intent the seat handed off, which binds its receipt to this attempt.
+  assert.deepEqual(prior.intent, { path: join(dir, ADMIT_INTENT), sha256: sha(intent) });
+  const activation = w.calls.find((a) => a.includes("preflight") && JSON.parse(readFileSync(a[a.indexOf("--expected-binding-file") + 1])).stage === "before_activation");
+  assert.deepEqual(JSON.parse(readFileSync(activation[activation.indexOf("--expected-binding-file") + 1])).admission.intent, prior.intent);
 });
 
 test("with no answer while the hook still has room, the hand-off stops with admit intended and its request handed off", (t) => {

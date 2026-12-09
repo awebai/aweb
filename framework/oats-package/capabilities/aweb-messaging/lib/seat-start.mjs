@@ -370,7 +370,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       const resultPath = writeDurable(refs.dir, basename(refs.result(step)), done.kept);
       receipt = withStep(receipt, step, { state: "done", attempt_key: attemptKey, intent, result: { path: resultPath, sha256: sha256(done.kept) } });
       publish(receipt);
-      return { ok: true, json: done.json, result: { path: resultPath, sha256: sha256(done.kept) } };
+      return { ok: true, json: done.json, intent, result: { path: resultPath, sha256: sha256(done.kept) } };
     };
     const M = binding.issuer.identity_home;
 
@@ -488,7 +488,9 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
 
     // The Admission: admit's commitment, with its kept stdout as the owner's receipt.
     const { team_id, registry_url, member_did_key, certificate_id, certificate_sha256 } = admitted.json.admission;
-    const admission = { team_id, registry_url, member_did_key, certificate_id, certificate_sha256, owner_receipt: admitted.result };
+    // A hand-off's Admission also names the admit intent it handed off: its receipt has no admitter's
+    // record on this computer to be checked against, so the intent binds it to this attempt.
+    const admission = { team_id, registry_url, member_did_key, certificate_id, certificate_sha256, owner_receipt: admitted.result, ...(handoff ? { intent: admitted.intent } : {}) };
     const activatable = before("activation", `The seat was issued its certificate by the machine and admitted to the team; it has not installed its team certificate. ${ISSUED_PARTIAL}`, { admission });
     if (!activatable.ok) return activatable;
 

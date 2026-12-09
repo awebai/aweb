@@ -199,10 +199,12 @@ once a second while the hook has room. With none in time it stops with
 `seat_admission_unanswered`, admit `intended` and its request handed off.
 
 The answer is read as the controller's admission is (operation `admit`),
-and its exact bytes are the owner's receipt. The answer is not authority on
-its own: the check before activation reads it as one closed answer of this
-binding, attempt and intent, and then makes the seat's own fetch of the
-certificate at the bound registry. That certificate must verify under the
+and its exact bytes are the owner's receipt. The Admission the steps after
+it continue also names `intent`, the admit intent that was handed off. The
+answer is not authority on its own: the check before activation reads it as
+one closed answer of this binding, answering that intent's attempt and
+digest, and then makes the seat's own fetch of the certificate at the bound
+registry. That certificate must verify under the
 team's current key, be active, be of the seat's own key, and be
 local-scope, before anything is installed. No record of the key's holder
 is read.

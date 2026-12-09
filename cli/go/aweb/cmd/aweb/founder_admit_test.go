@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -191,4 +192,79 @@ func TestFounderHomeAdmitsAHandedOffSeat(t *testing.T) {
 			t.Fatalf("the founder home's refusal %q does not say it answers a hand-off", message)
 		}
 	})
+}
+
+// withIntent is before_activation's input for a hand-off: the admission also
+// names the admit intent the seat handed off.
+func withIntent(t *testing.T, check, intent string) string {
+	t.Helper()
+	raw, err := os.ReadFile(check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input map[string]any
+	if err := json.Unmarshal(raw, &input); err != nil {
+		t.Fatal(err)
+	}
+	if intent != "" {
+		input["admission"].(map[string]any)["intent"] = map[string]any{"path": intent, "sha256": fileSHA256(t, intent)}
+	}
+	return writeSeatBindingJSON(t, input)
+}
+
+// TestHandedOffSeatActivatesByItsOwnFetch: before_activation for a hand-off
+// reads no admitter's record. Its proof is the owner's receipt, one closed
+// current admit answer that is this start's own (the admit intent it handed
+// off, by binding, attempt and intent), and the seat's own fetch of that
+// certificate at the bound registry. The founder home is moved away before
+// the check, so nothing of it can be read.
+func TestHandedOffSeatActivatesByItsOwnFetch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	w, f := newFounderSeatWorld(t, ctx)
+	binding, key := w.handedOff(t, "a3b4c5d6-e7f8-4091-a2b3-c4d5e6f70819")
+	intent := w.admitEffect(t, binding, key, admitAttempt)
+	run := w.founderAdmit(t, f.home, key, intent)
+	answer := admitAnswer(t, run)
+	receipt := filepath.Join(canonicalDir(t), "admit-result.json")
+	if err := os.WriteFile(receipt, run.stdout, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.home, f.home+".away"); err != nil {
+		t.Fatal(err)
+	}
+
+	out := w.preflight(t, withIntent(t, activationCheck(t, binding, key, receipt, answer), intent)).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat", "admission")
+	admission := answer["admission"].(map[string]any)
+	if out["stage"] != "before_activation" || !reflect.DeepEqual(out["admission"], map[string]any{"certificate_id": admission["certificate_id"], "certificate_sha256": admission["certificate_sha256"], "verified": true}) {
+		t.Fatalf("answer %v", out)
+	}
+	other := map[string]any{}
+	for k, v := range binding {
+		other[k] = v
+	}
+	other["binding_id"] = "c5d6e7f8-0912-4a3b-84c5-d6e7f8091a2b"
+	for name, input := range map[string]func(t *testing.T) string{
+		"a receipt of another attempt": func(t *testing.T) string {
+			return withIntent(t, activationCheck(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) { a["attempt_key"] = "b4c5d6e7-f809-4a1b-b2c3-d4e5f6071829" }), answer), intent)
+		},
+		"a receipt with another intent": func(t *testing.T) string {
+			return withIntent(t, activationCheck(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) { a["intent_sha256"] = sha256Hex([]byte("another intent")) }), answer), intent)
+		},
+		"a pending receipt": func(t *testing.T) string {
+			return withIntent(t, activationCheck(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) { a["status"], a["registration"] = admissionStatusPending, registrationUnknown }), answer), intent)
+		},
+		"an intent of another binding": func(t *testing.T) string {
+			return withIntent(t, activationCheck(t, binding, key, receipt, answer), w.admitEffect(t, other, key, admitAttempt))
+		},
+		"no intent": func(t *testing.T) string {
+			return withIntent(t, activationCheck(t, binding, key, receipt, answer), "")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireGuardRefusal(t, w.preflight(t, input(t)), codeSeatBindingMismatch, 2)
+		})
+	}
 }

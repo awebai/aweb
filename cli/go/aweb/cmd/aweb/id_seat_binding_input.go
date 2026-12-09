@@ -80,6 +80,9 @@ type seatBindingSeat struct{ DIDKey string }
 type seatBindingAdmission struct {
 	TeamID, RegistryURL, MemberDIDKey, CertificateID, CertificateSHA256 string
 	OwnerReceipt                                                        seatBindingRef
+	// Intent is the admit intent a hand-off's seat handed off, which binds
+	// the receipt to this start's own attempt; only a hand-off names one.
+	Intent *seatBindingRef
 }
 
 type seatBindingIssuer struct {
@@ -326,7 +329,13 @@ func seatBindingInputFrom(object map[string]any) (seatBindingInput, error) {
 
 // seatBindingAdmissionFrom reads before_activation's closed Admission.
 func seatBindingAdmissionFrom(value any) (*seatBindingAdmission, error) {
-	f := newSeatBindingFields(value, "admission", "team_id", "registry_url", "member_did_key", "certificate_id", "certificate_sha256", "owner_receipt")
+	members := []string{"team_id", "registry_url", "member_did_key", "certificate_id", "certificate_sha256", "owner_receipt"}
+	object, _ := value.(map[string]any)
+	_, named := object["intent"]
+	if named {
+		members = append(members, "intent")
+	}
+	f := newSeatBindingFields(value, "admission", members...)
 	a := &seatBindingAdmission{
 		TeamID: f.text("team_id", seatBindingMaxIDBytes), RegistryURL: f.registryURL("registry_url"),
 		MemberDIDKey: f.didKey("member_did_key", false), CertificateID: f.text("certificate_id", seatBindingMaxIDBytes),
@@ -340,6 +349,13 @@ func seatBindingAdmissionFrom(value any) (*seatBindingAdmission, error) {
 		return nil, err
 	}
 	a.OwnerReceipt = receipt
+	if named {
+		intent, err := seatBindingRefFrom(f.object["intent"], "admission.intent")
+		if err != nil {
+			return nil, err
+		}
+		a.Intent = &intent
+	}
 	return a, nil
 }
 
