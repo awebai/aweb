@@ -36,6 +36,14 @@ PACKAGES = (
 )
 
 
+RUN_LABEL = "aweb-candidate-cb88-run"
+
+
+def build_all(*args, **kwargs):
+    kwargs.setdefault("environ", {"AWEB_CANDIDATE_RESOURCE_LABEL": RUN_LABEL})
+    return images.build_all(*args, **kwargs)
+
+
 class Docker:
     """A scripted builder: each build writes its --iidfile; inspect answers ARCH for that id."""
 
@@ -47,6 +55,8 @@ class Docker:
         packages=PACKAGES,
         hang=(),
         remains=False,
+        raises=None,
+        table_bytes=None,
     ):
         self.calls, self.arch, self.fail, self.wrong_id, self.built = (
             [],
@@ -56,6 +66,7 @@ class Docker:
             0,
         )
         self.packages, self.hang, self.remains = packages, hang, remains
+        self.raises, self.table_bytes = raises or {}, table_bytes
         self.created, self.owner, self.owned_at_create = None, None, None
 
     def __call__(self, argv, **kwargs):
@@ -85,6 +96,8 @@ class Docker:
             iid = argv[-1]
             shown = "sha256:" + "f" * 64 if self.wrong_id else iid
             return subprocess.CompletedProcess(argv, 0, f"{shown} {self.arch}\n", "")
+        if argv[0] == "docker" and argv[1] in self.raises:
+            raise self.raises[argv[1]]
         if any(argv[:2] == ["docker", verb] for verb in self.hang):
             raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"), b"part", b"")
         if argv[:2] == ["docker", "create"]:
@@ -92,7 +105,10 @@ class Docker:
             self.owned_at_create = self.owner is not None and self.owner.exists()
             return subprocess.CompletedProcess(argv, 0, "c0ffee\n", "")
         if argv[:2] == ["docker", "cp"]:
-            Path(argv[-1]).write_text(self.packages, encoding="utf-8")
+            if self.table_bytes is not None:
+                Path(argv[-1]).write_bytes(self.table_bytes)
+            else:
+                Path(argv[-1]).write_text(self.packages, encoding="utf-8")
             return subprocess.CompletedProcess(argv, 0, "", "")
         if argv[:3] == ["docker", "ps", "-a"]:
             shown = f"{self.created}\n" if self.remains and self.created else ""
@@ -112,7 +128,7 @@ class Build(unittest.TestCase):
         self,
     ):
         docker = Docker()
-        record = images.build_all(Path("/repo"), self.out, run=docker)
+        record = build_all(Path("/repo"), self.out, run=docker)
         self.assertEqual(record["commit"], COMMIT)
         self.assertEqual(
             sorted(record["images"]), ["awid", "operator", "person", "server"]
@@ -140,7 +156,7 @@ class Build(unittest.TestCase):
 
     def test_the_reader_is_built_from_the_committed_tree_for_linux_amd64(self):
         docker = Docker()
-        record = images.build_all(Path("/repo"), self.out, run=docker)
+        record = build_all(Path("/repo"), self.out, run=docker)
         go = next(c for c in docker.calls if c[0] == "go")
         self.assertIn("./aweb/cmd/founder-read", go)
         self.assertRegex(record["founder_read"]["sha256"], r"^[0-9a-f]{64}$")
@@ -152,9 +168,9 @@ class Build(unittest.TestCase):
 
     def test_a_build_whose_image_is_not_linux_amd64_or_not_its_own_id_is_refused(self):
         with self.assertRaises(images.BuildFailed):
-            images.build_all(Path("/repo"), self.out, run=Docker(arch="linux/arm64"))
+            build_all(Path("/repo"), self.out, run=Docker(arch="linux/arm64"))
         with self.assertRaises(images.BuildFailed):
-            images.build_all(
+            build_all(
                 Path(tempfile.mkdtemp()) / "x",
                 Path(tempfile.mkdtemp()) / "y",
                 run=Docker(wrong_id=True),
@@ -162,9 +178,7 @@ class Build(unittest.TestCase):
 
     def test_a_failed_build_stops_the_lane_with_its_name(self):
         with self.assertRaises(images.BuildFailed) as raised:
-            images.build_all(
-                Path("/repo"), self.out, run=Docker(fail=("server/Dockerfile",))
-            )
+            build_all(Path("/repo"), self.out, run=Docker(fail=("server/Dockerfile",)))
         self.assertIn("server", str(raised.exception))
 
     def test_the_person_image_s_whole_package_table_is_read_from_that_image_and_kept(
@@ -172,7 +186,7 @@ class Build(unittest.TestCase):
     ):
         docker = Docker()
         docker.owner = self.out / "person-packages.owner.json"
-        record = images.build_all(Path("/repo"), self.out, run=docker)
+        record = build_all(Path("/repo"), self.out, run=docker)
         self.assertTrue(docker.owned_at_create)
         person = record["images"]["person"]
         kept = self.out / "person-packages.tsv"
@@ -188,12 +202,12 @@ class Build(unittest.TestCase):
         self.assertEqual(create[-1], person["image_id"])
         self.assertEqual(create[create.index("--platform") + 1], "linux/amd64")
         self.assertEqual(create[create.index("--network") + 1], "none")
-        name, label = (
-            create[create.index("--name") + 1],
-            create[create.index("--label") + 1],
-        )
+        name = create[create.index("--name") + 1]
+        labels = [create[i + 1] for i, a in enumerate(create) if a == "--label"]
+        label = f"aweb.installed.reader={name}"
+        self.assertEqual(labels, [f"aweb.candidate-gate={RUN_LABEL}", label])
         owner = json.loads((self.out / "person-packages.owner.json").read_text())
-        self.assertEqual(owner, {"name": name, "label": label})
+        self.assertEqual(owner, {"name": name, "labels": labels})
         verbs = [
             c[1]
             for c in docker.calls
@@ -229,7 +243,7 @@ class Build(unittest.TestCase):
             with self.subTest(case=case):
                 out = Path(tempfile.mkdtemp()) / "images"
                 with self.assertRaises(images.BuildFailed) as raised:
-                    images.build_all(Path("/repo"), out, run=docker)
+                    build_all(Path("/repo"), out, run=docker)
                 self.assertIn("person", str(raised.exception))
                 verbs = [
                     c[1]
@@ -243,14 +257,63 @@ class Build(unittest.TestCase):
                 self.assertFalse((out / "images.json").exists())
                 self.assertTrue((out / "person-packages.owner.json").exists())
 
+    def test_an_unexpected_client_or_file_failure_still_removes_the_reader(self):
+        cases = {
+            "a broken copy": Docker(raises={"cp": OSError("broken pipe")}),
+            "an undecodable table": Docker(table_bytes=b"dbus\t\xff\xfe\tamd64\n"),
+            "a broken create": Docker(raises={"create": OSError("connection reset")}),
+        }
+        for case, docker in cases.items():
+            with self.subTest(case=case):
+                out = Path(tempfile.mkdtemp()) / "images"
+                with self.assertRaises(images.BuildFailed) as raised:
+                    build_all(Path("/repo"), out, run=docker)
+                self.assertIn("person", str(raised.exception))
+                verbs = [
+                    c[1]
+                    for c in docker.calls
+                    if c[:2] in (["docker", "rm"], ["docker", "ps"])
+                ]
+                self.assertEqual(verbs, ["rm", "ps"])
+
+    def test_removal_and_absence_are_each_attempted_when_the_other_fails(self):
+        for case, raises, unknown in (
+            ("a broken removal", {"rm": OSError("rm broke")}, False),
+            ("a broken absence readback", {"ps": OSError("ps broke")}, True),
+        ):
+            with self.subTest(case=case):
+                docker = Docker(raises=raises)
+                out = Path(tempfile.mkdtemp()) / "images"
+                if unknown:
+                    with self.assertRaises(images.BuildFailed) as raised:
+                        build_all(Path("/repo"), out, run=docker)
+                    self.assertIn("absence is unknown", str(raised.exception))
+                else:
+                    build_all(Path("/repo"), out, run=docker)
+                self.assertEqual(
+                    [
+                        c[1]
+                        for c in docker.calls
+                        if c[:2] in (["docker", "rm"], ["docker", "ps"])
+                    ],
+                    ["rm", "ps"],
+                )
+
+    def test_a_reader_with_no_surviving_cleanup_owner_is_never_created(self):
+        docker = Docker()
+        with self.assertRaises(images.BuildFailed) as raised:
+            build_all(Path("/repo"), self.out, run=docker, environ={})
+        self.assertIn("AWEB_CANDIDATE_RESOURCE_LABEL", str(raised.exception))
+        self.assertFalse(any(c[:2] == ["docker", "create"] for c in docker.calls))
+
     def test_a_reader_still_present_after_removal_fails_the_lane(self):
         with self.assertRaises(images.BuildFailed) as raised:
-            images.build_all(Path("/repo"), self.out, run=Docker(remains=True))
+            build_all(Path("/repo"), self.out, run=Docker(remains=True))
         self.assertIn("remains", str(raised.exception))
 
     def test_a_later_build_failure_keeps_the_person_package_table(self):
         with self.assertRaises(images.BuildFailed):
-            images.build_all(
+            build_all(
                 Path("/repo"),
                 self.out,
                 run=Docker(fail=(str(self.out / "operator" / "Dockerfile"),)),
@@ -282,9 +345,9 @@ class Build(unittest.TestCase):
         self.assertIn("FROM docker.io/library/ubuntu@sha256:", recipe)
 
     def test_the_output_directory_is_made_once(self):
-        images.build_all(Path("/repo"), self.out, run=Docker())
+        build_all(Path("/repo"), self.out, run=Docker())
         with self.assertRaises(FileExistsError):
-            images.build_all(Path("/repo"), self.out, run=Docker())
+            build_all(Path("/repo"), self.out, run=Docker())
 
 
 if __name__ == "__main__":
@@ -351,7 +414,7 @@ class CommittedRecipes(unittest.TestCase):
     def test_a_drifted_working_recipe_is_never_built_and_the_record_names_the_committed_one(
         self,
     ):
-        record = images.build_all(self.repo, self.out, run=self.runner())
+        record = build_all(self.repo, self.out, run=self.runner())
         self.assertEqual(self.built["person"], "FROM committed-person.Dockerfile\n")
         self.assertEqual(self.built["operator"], "FROM committed-operator.Dockerfile\n")
         tree = subprocess.run(
@@ -365,7 +428,7 @@ class CommittedRecipes(unittest.TestCase):
         self.assertEqual(record["images"]["person"]["recipe_sha256"], committed)
 
     def test_each_build_keeps_its_whole_output(self):
-        images.build_all(self.repo, self.out, run=self.runner())
+        build_all(self.repo, self.out, run=self.runner())
         for name in ("awid", "server", "person", "operator"):
             self.assertTrue((self.out / f"{name}.build.log").exists(), name)
 
@@ -388,7 +451,7 @@ class Deadline(unittest.TestCase):
             timeouts.append(kwargs["timeout"])
             return docker(argv, **kwargs)
 
-        images.build_all(
+        build_all(
             Path("/repo"),
             Path(tempfile.mkdtemp()) / "images",
             run=run,
@@ -401,7 +464,7 @@ class Deadline(unittest.TestCase):
     def test_nothing_starts_once_the_deadline_has_passed(self):
         docker = Docker()
         with self.assertRaises(images.BuildFailed):
-            images.build_all(
+            build_all(
                 Path("/repo"),
                 Path(tempfile.mkdtemp()) / "images",
                 run=docker,
@@ -431,7 +494,7 @@ class TimedOutBuild(unittest.TestCase):
 
         out = Path(tempfile.mkdtemp()) / "images"
         with self.assertRaises(images.BuildFailed) as raised:
-            images.build_all(Path("/repo"), out, run=run)
+            build_all(Path("/repo"), out, run=run)
         self.assertIn("server", str(raised.exception))
         log = (out / "server.build.log").read_text()
         self.assertIn("step 3/9 partial out", log)

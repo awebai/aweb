@@ -269,7 +269,14 @@ def lane(
     evidence.mkdir(parents=True, exist_ok=True)
     pair = admitted_pair(pair_dir, environ)
     try:
-        built = build(repo, out / "images", run=run, deadline=deadline, clock=clock)
+        built = build(
+            repo,
+            out / "images",
+            run=run,
+            deadline=deadline,
+            clock=clock,
+            environ=environ,
+        )
     finally:
         publish_images(out / "images", evidence / "images")
     rows, stopped = [], None

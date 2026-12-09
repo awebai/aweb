@@ -144,7 +144,7 @@ class Clock:
         return self.now
 
 
-def build(repo, out, run, deadline=None, clock=None):
+def build(repo, out, run, deadline=None, clock=None, environ=None):
     return BUILT
 
 
@@ -314,7 +314,7 @@ class BuildRecord(Base):
     def test_the_images_record_and_every_build_log_reach_the_evidence_even_when_a_build_fails(
         self,
     ):
-        def failing(repo, out, run, deadline=None, clock=None):
+        def failing(repo, out, run, deadline=None, clock=None, environ=None):
             out.mkdir(parents=True)
             (out / "awid.build.log").write_text("argv: []\nexit: 0\n", encoding="utf-8")
             (out / "server.build.log").write_text(
@@ -342,6 +342,62 @@ class BuildRecord(Base):
             json.loads((self.evidence / "lane.json").read_text())["reason"],
         )
 
+    def test_the_lane_hands_its_environment_to_the_image_builds(self):
+        seen = []
+
+        def capturing(repo, out, run, deadline=None, clock=None, environ=None):
+            seen.append(environ)
+            return build(repo, out, run, deadline, clock)
+
+        with redirect_stdout(io.StringIO()):
+            lane.main(
+                [str(self.pair_dir), str(self.out), str(self.evidence)],
+                environ=self.environ,
+                run=Journeys(),
+                held=World(),
+                build=capturing,
+                clock=Clock(),
+            )
+        self.assertEqual(seen, [self.environ])
+
+    def test_an_unexpected_reader_failure_still_leaves_the_lane_s_failed_verdict(self):
+        from test_installed_images import RUN_LABEL, Docker as ImageDocker
+
+        engine = ImageDocker(raises={"cp": OSError("broken pipe")})
+
+        def reading(repo, out, run, deadline=None, clock=None, environ=None):
+            return lane.installed_images.build_all(
+                repo,
+                out,
+                run=engine,
+                environ={"AWEB_CANDIDATE_RESOURCE_LABEL": RUN_LABEL},
+            )
+
+        with redirect_stdout(io.StringIO()):
+            code = lane.main(
+                [str(self.pair_dir), str(self.out), str(self.evidence)],
+                environ=self.environ,
+                run=Journeys(),
+                held=World(),
+                build=reading,
+                clock=Clock(),
+            )
+        self.assertEqual(code, 1)
+        verdict = json.loads((self.evidence / "lane.json").read_text())
+        self.assertEqual(verdict["verdict"], "FAILED")
+        self.assertIn("person", verdict["reason"])
+        self.assertEqual(
+            [
+                c[1]
+                for c in engine.calls
+                if c[:2] in (["docker", "rm"], ["docker", "ps"])
+            ],
+            ["rm", "ps"],
+        )
+        self.assertTrue(
+            (self.evidence / "images" / "person-packages.owner.json").exists()
+        )
+
     def test_the_person_package_table_and_its_reader_logs_reach_the_evidence_when_a_later_build_fails(
         self,
     ):
@@ -354,7 +410,7 @@ class BuildRecord(Base):
             "person-packages.absence.log",
         )
 
-        def failing(repo, out, run, deadline=None, clock=None):
+        def failing(repo, out, run, deadline=None, clock=None, environ=None):
             out.mkdir(parents=True)
             for name in reader:
                 (out / name).write_text(name, encoding="utf-8")

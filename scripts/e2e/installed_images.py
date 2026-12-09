@@ -200,34 +200,33 @@ def package_table(text: str) -> list[list[str]]:
     return rows
 
 
-def person_packages(image_id: str, out: Path, run) -> dict:
+def person_packages(image_id: str, out: Path, run, environ) -> dict:
     """The person image's installed-package table, copied from a container of exactly that image that is created
-    and never started. Its name and label are recorded before it exists; whatever happens, it is removed and its
-    absence read back by label, within the lane's same budget, so a failed or timed-out read leaves nothing behind
-    or says that its absence is unknown."""
+    and never started. It carries the gate run's own label (AWEB_CANDIDATE_RESOURCE_LABEL), so the gate's cleanup
+    removes it even if this process cannot, and a private label of its own; both are recorded before it exists.
+    Whatever happens once its ownership is recorded, its removal and its absence are each attempted, within the
+    lane's same budget, and a failure that is not the read's own becomes the lane's failure."""
+    run_label = environ.get("AWEB_CANDIDATE_RESOURCE_LABEL", "")
+    if not run_label:
+        raise BuildFailed(
+            "AWEB_CANDIDATE_RESOURCE_LABEL is unset: the person package reader would have no surviving cleanup"
+            " owner, so it is not created"
+        )
     name = "aweb-installed-person-packages-" + secrets.token_hex(6)
-    label = f"aweb.installed.reader={name}"
+    reader = f"aweb.installed.reader={name}"
+    labels = [f"aweb.candidate-gate={run_label}", reader]
     (out / "person-packages.owner.json").write_text(
-        json.dumps({"name": name, "label": label}) + "\n", encoding="utf-8"
+        json.dumps({"name": name, "labels": labels}) + "\n", encoding="utf-8"
     )
     kept = out / "person-packages.tsv"
     failure, record = None, None
     try:
+        create = ["docker", "create", "--name", name]
+        for label in labels:
+            create += ["--label", label]
         checked(
             run,
-            [
-                "docker",
-                "create",
-                "--name",
-                name,
-                "--label",
-                label,
-                "--platform",
-                PLATFORM,
-                "--network",
-                "none",
-                image_id,
-            ],
+            [*create, "--platform", PLATFORM, "--network", "none", image_id],
             "the person package reader's create",
             timeout=READER_TIMEOUT,
             log=out / "person-packages.create.log",
@@ -247,7 +246,12 @@ def person_packages(image_id: str, out: Path, run) -> dict:
         }
     except BuildFailed as failed:
         failure = failed
-    left = reader_removed(name, label, out, run)
+    except Exception as error:
+        failure = BuildFailed(
+            f"the person package read failed: {type(error).__name__}: {error}"
+        )
+        failure.__cause__ = error
+    left = reader_removed(name, reader, out, run)
     if failure is not None:
         raise BuildFailed(f"{failure}; {left}" if left else str(failure)) from failure
     if left:
@@ -256,7 +260,8 @@ def person_packages(image_id: str, out: Path, run) -> dict:
 
 
 def reader_removed(name: str, label: str, out: Path, run) -> str | None:
-    """None once the reader is gone by its label, else why its absence is not established."""
+    """None once the reader is gone by its label, else why its absence is not established. The removal and the
+    absence readback are each attempted whatever the other did."""
     try:
         checked(
             run,
@@ -265,7 +270,7 @@ def reader_removed(name: str, label: str, out: Path, run) -> str | None:
             timeout=READER_TIMEOUT,
             log=out / "person-packages.rm.log",
         )
-    except BuildFailed:
+    except Exception:
         pass
     try:
         shown = checked(
@@ -283,7 +288,7 @@ def reader_removed(name: str, label: str, out: Path, run) -> str | None:
             timeout=READER_TIMEOUT,
             log=out / "person-packages.absence.log",
         ).stdout.split()
-    except BuildFailed as failed:
+    except Exception as failed:
         return f"the person package reader {name}'s absence is unknown: {failed}"
     return (
         f"the person package reader {name} remains after its removal" if shown else None
@@ -291,7 +296,12 @@ def reader_removed(name: str, label: str, out: Path, run) -> str | None:
 
 
 def build_all(
-    repo: Path, out: Path, run=subprocess.run, deadline: float | None = None, clock=time
+    repo: Path,
+    out: Path,
+    run=subprocess.run,
+    deadline: float | None = None,
+    clock=time,
+    environ=os.environ,
 ) -> dict:
     run = bounded(run, deadline, clock)
     out.mkdir(parents=True)
@@ -326,7 +336,9 @@ def build_all(
         "server": build("server", source / "server" / "Dockerfile", source, out, run),
         "person": build("person", person / "Dockerfile", person, out, run),
     }
-    built["person"]["packages"] = person_packages(built["person"]["image_id"], out, run)
+    built["person"]["packages"] = person_packages(
+        built["person"]["image_id"], out, run, environ
+    )
     built |= {
         "operator": build(
             "operator",
