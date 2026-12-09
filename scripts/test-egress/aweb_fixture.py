@@ -5,10 +5,17 @@ The Go caller owns namespace and team keys and registers all state through
 the real HTTP routes. This process supplies sockets, storage and an
 authoritative DNS zone. One JSON line announces readiness; stdin EOF, or a
 stop signal, closes the services and drops only this fixture's database.
+
+One stack can serve many tests in turn. Each line the caller writes to stdin
+is a lease: a JSON object of the settings that belong to one test (LEASED),
+which replaces the previous test's and is answered with a JSON line. A lease
+carries its own domains, controllers and request receipts, and a full rate
+limit allowance; an empty one, {}, ends the test's.
 """
 
 import asyncio
 import base64
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 import hashlib
 import json
@@ -46,12 +53,18 @@ from starlette.routing import Mount
 import uvicorn
 
 
-def record_requests(app: FastAPI, destination: Path, service: str) -> None:
-    """Record actual request outcomes, without credentials or request bodies."""
+def record_requests(
+    app: FastAPI, destination: Callable[[], Path | None], service: str
+) -> None:
+    """Record actual request outcomes, without credentials or request bodies,
+    in the file destination names when each request is answered."""
 
     @app.middleware("http")
     async def record(request, call_next):
         response = await call_next(request)
+        receipts = destination()
+        if receipts is None:
+            return response
         event = {
             "service": service,
             "method": request.method,
@@ -75,7 +88,7 @@ def record_requests(app: FastAPI, destination: Path, service: str) -> None:
                             standing, sort_keys=True, separators=(",", ":")
                         ).encode()
                     ).hexdigest()
-        with destination.open("a") as output:
+        with receipts.open("a") as output:
             output.write(json.dumps(event) + "\n")
         return response
 
@@ -190,6 +203,52 @@ def write_zone_files(directory: Path, answers) -> None:
             f"@ IN NS ns.{domain}.\nns IN A 127.0.0.1\n" + "".join(records)
         )
         os.replace(staged, path)
+
+
+# The settings a lease carries. Every other setting belongs to the stack.
+LEASED = {
+    "AW_COMMAND_DOMAIN",
+    "AW_COMMAND_CONTROLLER",
+    "AW_COMMAND_DNS_REGISTRY",
+    "AW_COMMAND_DNS_RECORD_FILE",
+    "AW_COMMAND_TEAM_REGISTRY_DOMAIN",
+    "AW_COMMAND_TEAM_REGISTRY_CONTROLLER",
+    "AW_COMMAND_HTTP_RECEIPTS",
+}
+
+
+def awid_answers(settings: Mapping[str, str], team_registry_url: str) -> dict:
+    """The zone's _awid records for the domains settings name.
+
+    AW_COMMAND_DNS_RECORD_FILE, when set, is a test's file holding the _awid
+    value it published, as an operator publishes DNS once the controller is
+    prepared: each query is answered with the file's current value, and with
+    no record while the file is absent or empty. Otherwise the record is
+    fixed: AW_COMMAND_CONTROLLER, and AW_COMMAND_DNS_REGISTRY, when set, as
+    its explicit registry field; unset, the record names none.
+    """
+    if record_file := settings.get("AW_COMMAND_DNS_RECORD_FILE"):
+
+        def published(_queries: int) -> list[str]:
+            try:
+                value = Path(record_file).read_text().strip()
+            except FileNotFoundError:
+                return []
+            return [f'"{value}"'] if value else []
+
+        answer = published
+    else:
+        record = f"awid=v1; controller={settings['AW_COMMAND_CONTROLLER']};"
+        if dns_registry := settings.get("AW_COMMAND_DNS_REGISTRY"):
+            record += f" registry={dns_registry};"
+        answer = [f'"{record}"']
+    answers = {("_awid." + settings["AW_COMMAND_DOMAIN"], "TXT"): answer}
+    if team_domain := settings.get("AW_COMMAND_TEAM_REGISTRY_DOMAIN"):
+        team_controller = settings["AW_COMMAND_TEAM_REGISTRY_CONTROLLER"]
+        answers[("_awid." + team_domain, "TXT")] = [
+            f'"awid=v1; controller={team_controller}; registry={team_registry_url};"'
+        ]
+    return answers
 
 
 # The second registry's host name (AW_COMMAND_TEAM_REGISTRY_DOMAIN), which
@@ -359,34 +418,7 @@ async def main(stop: asyncio.Event) -> None:
         server_url = server_origin + server_mount
         domain = os.environ["AW_COMMAND_DOMAIN"]
         # Real DNS packets pass through the production domain verifier.
-        # AW_COMMAND_DNS_RECORD_FILE, when set, is a test's file holding the
-        # _awid value it published, as an operator publishes DNS once the
-        # controller is prepared: each query is answered with the file's
-        # current value, and with no record while the file is absent or
-        # empty. Otherwise the record is fixed at start: AW_COMMAND_CONTROLLER,
-        # and AW_COMMAND_DNS_REGISTRY, when set, as its explicit registry
-        # field; unset, the record names none.
-        if record_file:
-
-            def published(_queries: int) -> list[str]:
-                try:
-                    value = Path(record_file).read_text().strip()
-                except FileNotFoundError:
-                    return []
-                return [f'"{value}"'] if value else []
-
-            answer = published
-        else:
-            record = f"awid=v1; controller={os.environ['AW_COMMAND_CONTROLLER']};"
-            if dns_registry := os.environ.get("AW_COMMAND_DNS_REGISTRY"):
-                record += f" registry={dns_registry};"
-            answer = [f'"{record}"']
-        answers = {("_awid." + domain, "TXT"): answer}
-        if team_domain:
-            team_controller = os.environ["AW_COMMAND_TEAM_REGISTRY_CONTROLLER"]
-            answers[("_awid." + team_domain, "TXT")] = [
-                f'"awid=v1; controller={team_controller}; registry={team_registry_url};"'
-            ]
+        answers = awid_answers(os.environ, team_registry_url)
         zone = DnsServer(answers)
         await zone.start()
         resources.callback(zone.close)
@@ -441,8 +473,14 @@ async def main(stop: asyncio.Event) -> None:
             registry.app.state.standing_signer = StandingSigner(
                 registry_url, seed, did_key_from_signing_key(seed)
             )
-        if receipts := os.environ.get("AW_COMMAND_HTTP_RECEIPTS"):
-            record_requests(registry.app, Path(receipts), "registry")
+        receipts = os.environ.get("AW_COMMAND_HTTP_RECEIPTS", "")
+        recorded = bool(receipts)
+
+        def receipts_file() -> Path | None:
+            return Path(receipts) if receipts else None
+
+        if recorded:
+            record_requests(registry.app, receipts_file, "registry")
         if destination := os.environ.get("AW_COMMAND_CERTIFICATE_DESTINATION"):
             fail_after_certificate_registration(
                 registry.app,
@@ -453,6 +491,7 @@ async def main(stop: asyncio.Event) -> None:
             )
         if os.environ.get("AW_COMMAND_ID_CERTIFICATE_REFUSAL") == "true":
             refuse_first_id_certificate_registration(registry.app)
+        registry_apps = [registry.app]
         await serve_fixture_app(
             registry.app,
             sock=registry_sock,
@@ -471,8 +510,9 @@ async def main(stop: asyncio.Event) -> None:
             team_registry.app.state.standing_signer = StandingSigner(
                 team_registry_url, team_seed, did_key_from_signing_key(team_seed)
             )
-            if receipts:
-                record_requests(team_registry.app, Path(receipts), "team_registry")
+            if recorded:
+                record_requests(team_registry.app, receipts_file, "team_registry")
+            registry_apps.append(team_registry.app)
             await serve_fixture_app(
                 team_registry.app,
                 sock=team_registry_sock,
@@ -559,8 +599,8 @@ async def main(stop: asyncio.Event) -> None:
                 await asyncio.gather(*feed_tasks, return_exceptions=True)
 
             resources.push_async_callback(stop_feed)
-        if receipts:
-            record_requests(server.app, Path(receipts), "server")
+        if recorded:
+            record_requests(server.app, receipts_file, "server")
         if os.environ.get("AW_COMMAND_GRANT_REVOKE_RESPONSE_LOSS") == "true":
             lose_first_grant_revoke_response(server.app)
         served = server.app
@@ -595,20 +635,48 @@ async def main(stop: asyncio.Event) -> None:
             ),
             flush=True,
         )
-        await until_input_closes_or(stop)
+
+        def lease(line: bytes) -> None:
+            nonlocal receipts
+            settings = json.loads(line)
+            if unknown := settings.keys() - LEASED:
+                raise RuntimeError(f"A lease cannot set {sorted(unknown)}")
+            if settings.get("AW_COMMAND_TEAM_REGISTRY_DOMAIN") and not team_domain:
+                raise RuntimeError("This stack has no second registry to lease")
+            if settings.get("AW_COMMAND_HTTP_RECEIPTS") and not recorded:
+                raise RuntimeError("This stack records no receipts to lease")
+            zone.records = awid_answers(settings, team_registry_url) if settings else {}
+            receipts = settings.get("AW_COMMAND_HTTP_RECEIPTS", "")
+            for app in registry_apps:
+                app.state.rate_limiter = MemoryFixedWindowRateLimiter()
+            print(
+                json.dumps({"leased": settings.get("AW_COMMAND_DOMAIN", "")}),
+                flush=True,
+            )
+
+        await until_input_closes_or(stop, lease)
 
 
-async def until_input_closes_or(stop: asyncio.Event) -> None:
-    """Return at stdin EOF or once stop is set, reading stdin without a
-    thread that shutdown would wait on."""
+async def until_input_closes_or(
+    stop: asyncio.Event, lease: Callable[[bytes], None]
+) -> None:
+    """Give each stdin line to lease, and return at stdin EOF or once stop is
+    set, reading stdin without a thread that shutdown would wait on."""
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
     transport, _ = await loop.connect_read_pipe(
         lambda: asyncio.StreamReaderProtocol(reader), sys.stdin
     )
-    waits = {asyncio.create_task(reader.read()), asyncio.create_task(stop.wait())}
+
+    async def take_leases() -> None:
+        while line := await reader.readline():
+            lease(line)
+
+    waits = {asyncio.create_task(take_leases()), asyncio.create_task(stop.wait())}
     try:
-        await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        for wait in done:
+            wait.result()
     finally:
         for wait in waits:
             wait.cancel()

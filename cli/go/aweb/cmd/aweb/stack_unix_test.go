@@ -4,7 +4,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -29,9 +28,7 @@ import (
 func TestRealStackDropsItsDatabaseWhenItsGroupIsSignalled(t *testing.T) {
 	for _, signal := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT} {
 		t.Run(signal.String(), func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-			defer cancel()
-			stack := startStackProcess(t, stackProcessEnv(t, ctx, "")...)
+			stack := startStackProcess(t, stackProcessEnv(t, "")...)
 			ready := stack.readiness(t)
 			if !strings.HasPrefix(ready.Database, "aw_command_") || !stackDatabaseExists(t, ready.Database) {
 				t.Fatalf("readiness names database %q, which does not exist", ready.Database)
@@ -61,11 +58,9 @@ func TestRealStackDropsADatabaseCommittedAsItIsSignalled(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-			defer cancel()
 			relay := startPGRelay(t)
 			relay.holdCreate(c.creates)
-			env := stackProcessEnv(t, ctx, relay.port)
+			env := stackProcessEnv(t, relay.port)
 			if c.creates == 2 {
 				env = append(env,
 					"AW_COMMAND_STANDING=true",
@@ -113,11 +108,9 @@ func TestRealStackFinishesItsDropWhenSignalledDuringCleanup(t *testing.T) {
 	}
 	for _, s := range starts {
 		t.Run(s.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-			defer cancel()
 			relay := startPGRelay(t)
 			relay.watchDrop()
-			stack := startStackProcess(t, stackProcessEnv(t, ctx, relay.port)...)
+			stack := startStackProcess(t, stackProcessEnv(t, relay.port)...)
 			ready := stack.readiness(t)
 			lock := lockDatabaseRow(t, ready.Database)
 			s.start(t, stack)
@@ -137,13 +130,13 @@ func TestRealStackFinishesItsDropWhenSignalledDuringCleanup(t *testing.T) {
 
 // stackProcessEnv is the fixture's environment: its own Redis, a fresh
 // domain and, when pgPort is set, PostgreSQL through the relay at that port.
-func stackProcessEnv(t *testing.T, ctx context.Context, pgPort string) []string {
+func stackProcessEnv(t *testing.T, pgPort string) []string {
 	t.Helper()
 	if os.Getenv("PGHOST") == "" {
 		t.Fatal("PGHOST must name the host PostgreSQL for the real AWID stack")
 	}
 	env := []string{
-		"REDIS_URL=" + privateRedis(t, ctx),
+		"REDIS_URL=" + privateRedis(t),
 		"AW_COMMAND_DOMAIN=" + freshDomain(t),
 		"AW_COMMAND_CONTROLLER=" + didOf(newKey(t)),
 		"AW_COMMAND_DNS_REGISTRY=",
@@ -167,7 +160,7 @@ type stackProcess struct {
 
 func startStackProcess(t *testing.T, env ...string) *stackProcess {
 	t.Helper()
-	command := fixtureCommand(t)
+	command := fixtureCommand()
 	command.Env = append(os.Environ(), env...)
 	command.Stderr = os.Stderr
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
