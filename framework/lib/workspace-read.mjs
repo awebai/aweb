@@ -129,7 +129,7 @@ export function standalonePackages(catalog) {
   let id = "oats.framework";
   const file = officialCatalogFile();
   try { const alias = officialCapabilityAliases()["oats.core"]; id = (typeof alias === "string" ? alias : alias?.package) ?? id; } catch { /* the catalog is diagnosed below */ }
-  const version = standaloneCatalogVersion(catalog?.[id]?.ref);
+  const version = catalog?.[id]?.version ?? standaloneCatalogVersion(catalog?.[id]?.ref);
   if (version) return { packages: { [id]: version }, problems: [] };
   const why = catalog?.[id] ? `its ref ${JSON.stringify(catalog[id].ref)} carries no version` : `it has no entry ${JSON.stringify(id)}`;
   return { packages: {}, problems: [{ code: "E_PACKAGE_MISSING", id, reason: "no-catalog", catalog: file, path: `/packages/${id}`, message: `the catalog has no package providing oats.core (OATS_PACKAGE_CATALOG=${file}): ${why}; standalone spawns will be refused until it does` }] };

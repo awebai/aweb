@@ -535,7 +535,9 @@ async function observeOrganisation(ref, remote) {
     const items = await atCommit(remote, member, commit, "enumerate", () => enumerateRepo(remote, member, key, commit));
     return items.capabilities.map((c) => c.name);
   };
-  const workspace = await organisationWorkspace(readOrganisation(readFileSync(path), path), path, { keyOf: (member) => refKey(remote, member), capabilitiesOf });
+  const { packages: builtin, problems } = standalonePackages(officialPackageCatalog());
+  if (problems.length) throw fail(problems[0].code, problems[0].message, problems[0]);
+  const workspace = await organisationWorkspace(readOrganisation(readFileSync(path), path), path, { keyOf: (member) => refKey(remote, member), capabilitiesOf, builtin });
   checkedWorkspace(workspace, remote, []); // the definition's reader judged it
   const { key, url } = remote.parseRepoRef(ref);
   return { key, url, ref, commit: null, workspace, observedAt: new Date().toISOString() };

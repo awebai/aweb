@@ -8,6 +8,8 @@ import { parseOrgDefinition } from "./org-definition.mjs";
 import { memberNameOf } from "./teams.mjs";
 
 export const ORG_FILE = "aweb-org.yaml";
+/** The capability that makes an agent a member of its team. */
+export const MESSAGING = "aweb.messaging";
 
 const invalid = (path, message, details) => {
   const all = { path, ...details };
@@ -26,10 +28,14 @@ export function readOrganisation(bytes, path) {
  * The workspace value of `definition`, the file at `path`. Its members are the repositories the file lists,
  * for the organisation or for a team. A soul's teams are those that offer it from what they may offer: the
  * organisation's repositories, a package, or the team's own repositories. A default capability comes from the
- * first of the organisation's repositories that has it, else from a package. `keyOf(ref)` is a repository's key,
+ * first of the organisation's repositories that has it, else from a package. Every soul's messaging is
+ * MESSAGING, from `builtin`, the kernel's own package requests, whose versions the file cannot change. `keyOf(ref)` is a repository's key,
  * `capabilitiesOf(ref)` the names of the capabilities in it (asked only when the file names defaults).
  */
-export async function organisationWorkspace(definition, path, { keyOf, capabilitiesOf }) {
+export async function organisationWorkspace(definition, path, { keyOf, capabilitiesOf, builtin }) {
+  for (const { id } of definition.packages) {
+    if (Object.hasOwn(builtin, id)) throw invalid(path, `${path}: packages: ${id} comes with aweb; remove it`, { package: id });
+  }
   const members = new Map();
   for (const ref of [...definition.repositories, ...definition.teams.flatMap((team) => team.repositories)]) members.set(keyOf(ref), ref);
   // Souls are keyed by their repository's last name (lib/teams.mjs teamKeyOf): two alike would be one.
@@ -57,9 +63,9 @@ export async function organisationWorkspace(definition, path, { keyOf, capabilit
     name: definition.organization,
     organisation: definition.organization,
     members: [...members.values()],
-    packages: Object.fromEntries(definition.packages.map(({ id, version }) => [id, version])),
+    packages: { ...Object.fromEntries(definition.packages.map(({ id, version }) => [id, version])), ...builtin },
     teams: Object.fromEntries(definition.teams.map((team) => [team.name, { team: team.teamId }])),
     souls: Object.fromEntries([...offers].map(([key, teams]) => [key, { teams, ...(teams.length === 1 ? { default: teams[0] } : {}) }])),
-    defaults: { capabilities },
+    defaults: { messaging: { [MESSAGING]: { from: "package" } }, capabilities },
   };
 }

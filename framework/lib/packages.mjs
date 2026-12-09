@@ -245,8 +245,10 @@ function refPattern(catalogRef) {
   return { prefix: m[1], vee: m[2] === "v" };
 }
 
-/** Recompose a catalog ref for a requested version, keeping the catalog's tag convention. */
+/** Recompose a catalog ref for a requested version, keeping the catalog's tag convention. An entry that
+ *  states its own `version` is pinned: that version is exactly its `ref` (the aweb pair's own commit). */
 function catalogRefFor(entry, requested) {
+  if (typeof entry.version === "string" && versionOf(requested) === versionOf(entry.version)) return entry.ref;
   const pat = refPattern(entry.ref || "");
   const bare = versionOf(requested);
   if (!pat) return requested; // catalog ref carries no version tail — the request is the ref
