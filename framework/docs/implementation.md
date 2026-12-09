@@ -610,6 +610,12 @@ call site passes to `memoAtCommit`, or to `atCommit` in `workspace.mjs`) and
 adding it to `test/parsed-cache.test.mjs`; `test/read-path-scale.test.mjs` pins the member
 scaling by call count.
 
+`lib/org-definition.mjs` is the one reader of an organisation's
+`aweb-org.yaml`. `parseOrgDefinition(bytes)` takes the file's content and
+returns either its definition, every field present and every list in the
+file's order, or the problems that refuse it, each with its place in the
+file. It reads no disk, network or registry.
+
 `lib/org-source-read.mjs` is a private, write-free reader for a caller that
 checks an organisation's sources without starting anything. One JSON request
 on stdin names repository sources, package ids and versions, and optionally a
