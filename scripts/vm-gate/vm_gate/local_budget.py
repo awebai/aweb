@@ -280,3 +280,179 @@ BLOCK = 4096
 def allocated(nbytes, entries):
     """An upper bound on what NBYTES in ENTRIES files take: each rounded up to a block, plus a block per entry."""
     return ((nbytes + BLOCK * entries + BLOCK - 1) // BLOCK) * BLOCK + BLOCK * entries
+
+
+SPEC_INTEGERS = (
+    "sectors",
+    "backing_max",
+    "reserve",
+    "start_floor",
+    "floor",
+    "drop",
+    "allowance",
+)
+# The result kept outside the image whatever happens inside it.
+EMERGENCY_MAX = 1_000_000
+
+
+def validate_spec(config):
+    """The config's local_budget section: exact integers, absolute paths, the image's backing maximum plus the
+    result outside it within the host allowance, and the run's state root and ledger inside the mount."""
+    spec = config.get("local_budget")
+    if not isinstance(spec, dict):
+        raise Refused("--local-budget needs the config's local_budget section")
+    for key in SPEC_INTEGERS:
+        if type(spec.get(key)) is not int or spec[key] < 0:
+            raise Refused(f"local_budget.{key} must be a non-negative integer")
+    for key in ("image", "mount", "volume", "emergency"):
+        if not isinstance(spec.get(key), str) or not Path(spec[key]).is_absolute():
+            raise Refused(f"local_budget.{key} must be an absolute path")
+    if type(spec.get("interval")) not in {int, float} or spec["interval"] <= 0:
+        raise Refused("local_budget.interval must be positive")
+    if spec["sectors"] * 512 > spec["backing_max"]:
+        raise Refused("local_budget.backing_max is under the image's own sectors")
+    if spec["backing_max"] + EMERGENCY_MAX > spec["allowance"]:
+        raise Refused(
+            "the image's backing maximum and its outside result exceed the allowance"
+        )
+    mount = Path(spec["mount"])
+    for name in ("state_root", "ledger"):
+        if not Path(config[name]).is_relative_to(mount):
+            raise Refused(f"{name} must be inside the local budget image's mount")
+    if Path(spec["emergency"]).is_relative_to(mount):
+        raise Refused("local_budget.emergency must be outside the image")
+    return spec
+
+
+def bounded_run(
+    argv,
+    *,
+    factory,
+    out,
+    parse,
+    inner,
+    load=None,
+    pressure_cls=Pressure,
+    image_cls=Image,
+    environ=os.environ,
+):
+    """One focused Merak branch command run under a local budget: refused before any write unless the route and
+    the config's local_budget fit; then the observer from before the image exists, the image attached and the
+    baseline taken again, the ordinary run (INNER, without --local-budget) inside it with its TMPDIR there, and
+    on every path the image detached and a small result written outside it and printed."""
+    import io
+    import json
+
+    from .config import load as load_config
+    from .signals import handling
+
+    load = load or load_config
+
+    def finish(result):
+        text = json.dumps(result, indent=2) + "\n"
+        print(text, end="", file=out)
+        return int(result.get("exit", 70))
+
+    try:
+        args = parse().parse_args(argv)
+        if (
+            args.action != "run"
+            or args.target != "merak"
+            or not args.command
+            or args.stages
+            or args.intent != "branch"
+            or args.pair
+            or args.project
+        ):
+            raise Refused(
+                "--local-budget is only for one focused --command branch run on the merak target"
+            )
+        config = load(args.config, Path(args.repo).resolve())
+        spec = validate_spec(config)
+    except Refused as exc:
+        return finish(
+            {
+                "exit": exc.exit_code,
+                "infrastructure": exc.classification,
+                "error": str(exc),
+            }
+        )
+
+    pressure = pressure_cls(
+        spec["volume"],
+        start_floor=spec["start_floor"],
+        floor=spec["floor"],
+        drop=spec["drop"],
+        interval=spec["interval"],
+    )
+    image = image_cls(
+        spec["image"],
+        spec["mount"],
+        sectors=spec["sectors"],
+        backing_max=spec["backing_max"],
+        reserve=spec["reserve"],
+    )
+    result = None
+    with handling():
+        try:
+            pressure.begin()
+            pressure.start_thread()
+            with guarding(pressure, image):
+                tmp = Path(spec["mount"]) / "tmp"
+                tmp.mkdir(mode=0o700, exist_ok=True)
+                environ["TMPDIR"] = str(tmp)
+                buffer = io.StringIO()
+                try:
+                    inner(
+                        [arg for arg in argv if arg != "--local-budget"],
+                        factory=factory,
+                        out=buffer,
+                    )
+                    result = json.loads(buffer.getvalue())
+                except BaseException as exc:  # noqa: BLE001 -- a full image or a stop still leaves a result
+                    image.release_reserve()
+                    result = {
+                        "exit": 70,
+                        "infrastructure": "infrastructure",
+                        "error": f"the bounded run failed inside its image ({type(exc).__name__}: {exc})"[
+                            :500
+                        ],
+                    }
+        except Refused as exc:
+            result = {
+                "exit": exc.exit_code,
+                "infrastructure": exc.classification,
+                "error": str(exc),
+            }
+        except BaseException as exc:  # noqa: BLE001 -- recorded; the image is already detached
+            result = {
+                "exit": 70,
+                "infrastructure": "infrastructure",
+                "error": type(exc).__name__,
+            }
+        finally:
+            pressure.close()
+    try:
+        end = free_bytes(spec["volume"])
+    except OSError:
+        end = None
+    backing = Path(spec["image"])
+    result["local_budget"] = {
+        "start_free": pressure.start,
+        "end_free": end,
+        "samples": len(pressure.samples),
+        "lowest_sampled_free": min(
+            (value for _, value in pressure.samples), default=None
+        ),
+        "stopped": pressure.reason,
+        "image": str(backing),
+        "image_backing_bytes": backing.stat().st_size if backing.exists() else None,
+        "note": "free-space values are 10 s samples, not a measured peak",
+    }
+    if pressure.reason:
+        result["evidence"] = {"complete": False, "reason": pressure.reason}
+        if result.get("exit") == 0:
+            result.update(exit=70, infrastructure="infrastructure")
+    text = json.dumps(result, indent=2)[:EMERGENCY_MAX]
+    Path(spec["emergency"]).write_text(text + "\n")
+    return finish(result)

@@ -51,6 +51,8 @@ def parser():
     # aweb-cloud's installed client pair: its directory and its receipt's pinned sha256.
     run.add_argument("--pair")
     run.add_argument("--pair-receipt-sha256")
+    # One focused Merak branch command whose local writes are bounded (local_budget.bounded_run).
+    run.add_argument("--local-budget", action="store_true")
     harness.add_cli(sub)
     snap = sub.add_parser("snapshot")
     snap.add_argument("--sha", required=True)
@@ -67,6 +69,18 @@ def default_factory(*args, **kwargs):
 
 
 def main(argv=None, *, factory=None, out=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--local-budget" in argv:
+        from .local_budget import bounded_run
+
+        os.umask(0o077)
+        return bounded_run(
+            argv, factory=factory, out=out or sys.stdout, parse=parser, inner=_main
+        )
+    return _main(argv, factory=factory, out=out)
+
+
+def _main(argv=None, *, factory=None, out=None):
     os.umask(0o077)
     out = out or sys.stdout
     directory = None

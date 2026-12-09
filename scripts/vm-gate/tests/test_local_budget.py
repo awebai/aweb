@@ -5,6 +5,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
+from contextlib import contextmanager
 import unittest
 from pathlib import Path
 
@@ -213,3 +215,176 @@ class RealImageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BoundedRunTests(unittest.TestCase):
+    """bounded_run: refusals before any write, the observer before the image, the run's TMPDIR inside the image,
+    and a small result outside the image whatever happens inside."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.mount = self.root / "mount"
+        self.events = []
+        self.spec = {
+            "image": str(self.root / "diag.dmg"),
+            "mount": str(self.mount),
+            "sectors": 2048,
+            "backing_max": 2048 * 512 + 4096,
+            "reserve": 0,
+            "volume": "/System/Volumes/Data",
+            "start_floor": 90 * GB,
+            "floor": 85 * GB,
+            "drop": 3 * GB,
+            "interval": 10,
+            "allowance": 2 * GB,
+            "emergency": str(self.root / "emergency.json"),
+        }
+        self.config = {
+            "state_root": str(self.mount / "state"),
+            "ledger": str(self.mount / "ledger/ledger.tsv"),
+            "local_budget": self.spec,
+        }
+
+    def argv(self, *extra):
+        return [
+            "--config",
+            "/cfg.json",
+            "run",
+            "--repo",
+            str(self.root),
+            "--sha",
+            "a" * 40,
+            "--target",
+            "merak",
+            "--local-budget",
+            *extra,
+        ]
+
+    def seams(self, inner=None, begin_error=None):
+        events = self.events
+
+        class Pressure:
+            def __init__(self, volume, **kwargs):
+                self.reason, self.samples = None, [(0, 95 * GB)]
+                self.start = None
+
+            def begin(self):
+                events.append("begin")
+                if begin_error:
+                    raise begin_error
+                self.start = 95 * GB
+
+            def start_thread(self):
+                events.append("thread")
+
+            def rebase(self):
+                events.append("rebase")
+
+            def close(self):
+                events.append("close")
+
+            stopped = threading.Event()
+
+        mount = self.mount
+
+        class Image:
+            def __init__(self, path, mount_path, **kwargs):
+                self.path = Path(path)
+
+            @contextmanager
+            def attached(self):
+                events.append("create")
+                mount.mkdir(exist_ok=True)
+                try:
+                    yield mount
+                finally:
+                    events.append("detach")
+
+            def release_reserve(self):
+                events.append("release")
+
+        def default_inner(argv, factory=None, out=None):
+            events.append(("inner", tuple(argv), os.environ.get("TMPDIR")))
+            print('{"exit": 0, "infrastructure": null}', file=out)
+            return 0
+
+        return {
+            "inner": inner or default_inner,
+            "load": lambda path, repo: self.config,
+            "pressure_cls": Pressure,
+            "image_cls": Image,
+        }
+
+    def run_bounded(self, argv, **seams):
+        import io
+        import json
+
+        out = io.StringIO()
+        code = local_budget.bounded_run(
+            argv, factory=None, out=out, parse=cli_parser, **seams
+        )
+        return code, json.loads(out.getvalue())
+
+    def test_a_route_other_than_a_focused_merak_branch_command_is_refused_before_any_write(
+        self,
+    ):
+        for extra in (
+            [],
+            ["--stages", "static"],
+            ["--command", "true", "--intent", "train"],
+        ):
+            with self.subTest(extra=extra):
+                self.events.clear()
+                code, result = self.run_bounded(self.argv(*extra), **self.seams())
+                self.assertNotEqual(code, 0)
+                self.assertEqual(self.events, [])
+                self.assertFalse((self.root / "emergency.json").exists())
+
+    def test_state_outside_the_image_is_refused(self):
+        self.config["state_root"] = str(self.root / "elsewhere")
+        code, result = self.run_bounded(self.argv("--command", "true"), **self.seams())
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.events, [])
+
+    def test_the_observer_starts_before_the_image_and_the_run_writes_inside_it(self):
+        code, result = self.run_bounded(self.argv("--command", "true"), **self.seams())
+        self.assertEqual(code, 0)
+        names = [e if isinstance(e, str) else e[0] for e in self.events]
+        self.assertEqual(
+            names, ["begin", "thread", "create", "rebase", "inner", "detach", "close"]
+        )
+        inner = next(e for e in self.events if not isinstance(e, str))
+        self.assertNotIn("--local-budget", inner[1])
+        self.assertEqual(inner[2], str(self.mount / "tmp"))
+        self.assertIn("local_budget", result)
+        self.assertTrue((self.root / "emergency.json").exists())
+
+    def test_a_refused_start_creates_no_image(self):
+        from vm_gate.errors import Refused as R
+
+        code, result = self.run_bounded(
+            self.argv("--command", "true"),
+            **self.seams(begin_error=R("under the floor")),
+        )
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("create", self.events)
+        self.assertIn("close", self.events)
+
+    def test_a_full_image_still_leaves_a_result_outside_it_and_detaches(self):
+        def inner(argv, factory=None, out=None):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        code, result = self.run_bounded(
+            self.argv("--command", "true"), **self.seams(inner)
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("release", self.events)
+        self.assertEqual(self.events[-2:], ["detach", "close"])
+        self.assertIn("OSError", result["error"])
+        self.assertTrue((self.root / "emergency.json").exists())
+
+
+def cli_parser():
+    from vm_gate.cli import parser
+
+    return parser()
