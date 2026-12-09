@@ -998,6 +998,8 @@ class Journey:
         sha256 and length, whole or partial; its stderr is kept as text. TIMEOUT bounds a call made inside another
         bounded one (case m's terminal answers) by what is left of that one's budget."""
         timeout = CALL_TIMEOUT if timeout is None else timeout
+        # Not locked: K8's spawn thread takes its number before its request can appear, and the main thread's
+        # next numbered call waits for that request, so no two calls share a number.
         self.step += 1
         stem = self.calls / f"{self.step:02d}-{name}"
         stem.with_suffix(".argv.json").write_text(
@@ -2667,7 +2669,7 @@ class Journey:
             target=lambda: spawned.update(result=seat.spawn()), daemon=True
         )
         running.start()
-        request_name = self.handed_off(seat, handoff, running)
+        request_name = self.handed_off(seat, handoff, running, spawned)
         raw = seat.read("k8-request", f"{handoff}/{request_name}")
         holder = self.fs / "handoff"
         holder.mkdir(mode=0o700, exist_ok=True)
@@ -2701,6 +2703,13 @@ class Journey:
         seat_case.check_started(
             seat.results(home), admission, request["binding_id"], team_id
         )
+        # The team key stays with the founder: neither the seat's home nor the machine's holds one.
+        seat_case.check_holds_no_team_key(
+            seat.names("k8-seat-home", f"{home}/{seat_case.SEAT_HOME}"), "the seat home"
+        )
+        seat_case.check_holds_no_team_key(
+            seat.names("k8-machine-home", MACHINE_HOME), "the machine home"
+        )
         founder = self.fs / "homes" / "main"
         if not (founder / "admissions" / f"{request['binding_id']}.json").is_file():
             raise Unexpected("the founder home keeps no admission for the seat")
@@ -2723,9 +2732,12 @@ class Journey:
             encoding="utf-8",
         )
 
-    def handed_off(self, seat, handoff: str, running: threading.Thread) -> str:
+    def handed_off(
+        self, seat, handoff: str, running: threading.Thread, spawned: dict
+    ) -> str:
         """The name of the admit request the seat start hands off, once it is in HANDOFF; the start must still be
-        running. Its directory is listed each second, outside the numbered calls."""
+        running. Its directory is listed each second, outside the numbered calls. If the start ends first, the
+        journey stops with the end of what it printed."""
         deadline = time.monotonic() + seat_case.SPAWN_TIMEOUT
         while time.monotonic() < deadline and running.is_alive():
             listed = subprocess.run(
@@ -2737,7 +2749,14 @@ class Journey:
             if len(names) > 1:
                 raise Unexpected(f"the seat start handed off {names}, not one request")
             time.sleep(1)
-        raise Unexpected("the seat start handed off no admit request while it ran")
+        running.join(1)
+        result = spawned.get("result")
+        tail = (
+            f"exit {result.returncode}: {result.stdout.strip()[-600:]} {result.stderr.strip()[-600:]}"
+            if result
+            else "still running at the deadline"
+        )
+        raise Unexpected(f"the seat start handed off no admit request ({tail})")
 
     def founder_admits(self, request: dict, name: str) -> subprocess.CompletedProcess:
         """The founder home's guarded admission of the handed-off request, with no terminal; run again on the same
@@ -3127,7 +3146,7 @@ class Journey:
             self.person = f"{self.state['project']}-person"
             self.exchange = self.fs / "exchange"
             self.exchange.mkdir()
-            # Shared by the person role (its own user) and the issuer (the host user) only.
+            # Shared by the person role and the machine role (each its own user) and the issuer (the host user).
             self.exchange.chmod(0o777)
             for directory in ("cwd-second", "issuer"):
                 (self.fs / directory).mkdir(mode=0o700)

@@ -16,6 +16,7 @@ NN-result.json names)."""
 
 import hashlib
 import json
+import stat
 import subprocess
 from pathlib import Path
 
@@ -254,6 +255,10 @@ class Seat:
             raise Refused(f"the spawn made the instance homes {homes}, not one")
         return f"{self.deployment}/agents/{SOUL}/instances/{homes[0]}"
 
+    def names(self, name: str, path: str) -> list[str]:
+        """The entries of the directory PATH, hidden ones included."""
+        return self.ok(name, self.exec("ls", "-A", path)).split()
+
     def results(self, home: str) -> dict:
         """Every step's result file the seat start kept, by name; a missing one is absent."""
         files = {}
@@ -341,6 +346,12 @@ def check_admitted(answer: dict, exit_code: int, request: dict, team_id: str) ->
     return admission
 
 
+def check_holds_no_team_key(names: list[str], where: str) -> None:
+    """A home on the machine, listed by NAMES, holds no team-keys: the team key stays with the founder."""
+    if "team-keys" in names:
+        raise Refused(f"{where} holds team-keys: {names}")
+
+
 def check_started(files: dict, admission: dict, binding_id: str, team_id: str) -> None:
     """The seat start's kept results: one for every step; the admit's is the settled admission handed back; the
     certificate step installed exactly that certificate for this binding."""
@@ -381,4 +392,16 @@ def staged_tree(repo: Path, revision: str, root: Path, team_id: str, home: str) 
         package["commit"],
         team_id,
     )
+    readable(root)
     return package
+
+
+def readable(root: Path) -> None:
+    """ROOT and everything under it readable by every user, directories searchable: the machine user copies it as
+    another uid, and the process umask that made it is not known. Owner bits are kept (git objects stay
+    read-only); links are left alone."""
+    for entry in [root, *root.rglob("*")]:
+        mode = entry.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            continue
+        entry.chmod(stat.S_IMODE(mode) | (0o055 if stat.S_ISDIR(mode) else 0o044))

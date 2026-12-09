@@ -223,5 +223,51 @@ class Package(unittest.TestCase):
             )
 
 
+class Umask(unittest.TestCase):
+    def test_the_staged_tree_is_readable_by_the_machine_user_whatever_the_umask(self):
+        import os
+        import stat
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parents[3]
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        with tempfile.TemporaryDirectory() as root:
+            staged = Path(root) / "k8-seat"
+            previous = os.umask(0o077)
+            try:
+                sc.staged_tree(repo, revision, staged, TEAM, "/home/machine")
+            finally:
+                os.umask(previous)
+            entries = [staged, *staged.rglob("*")]
+            self.assertGreater(len(entries), 10)
+            for entry in entries:
+                mode = entry.lstat().st_mode
+                if stat.S_ISLNK(mode):
+                    continue
+                with self.subTest(entry=str(entry.relative_to(root))):
+                    self.assertTrue(mode & stat.S_IROTH)
+                    if stat.S_ISDIR(mode):
+                        self.assertTrue(mode & stat.S_IXOTH)
+
+
+class NoTeamKey(unittest.TestCase):
+    def test_a_home_holding_a_team_key_is_refused(self):
+        sc.check_holds_no_team_key(
+            ["cert.json", "signing.key", "admissions"], "the seat home"
+        )
+        sc.check_holds_no_team_key([], "the machine home")
+        for where in ("the seat home", "the machine home"):
+            with self.subTest(where=where), self.assertRaises(sc.Refused):
+                sc.check_holds_no_team_key(["signing.key", "team-keys"], where)
+
+
 if __name__ == "__main__":
     unittest.main()
