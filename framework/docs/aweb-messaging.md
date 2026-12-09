@@ -194,11 +194,21 @@ key, the instance's name and the bound registry, with the membership
 reference. The start then writes that intent's exact bytes to
 `<team_admission_handoff>/<binding_id>.admit.json`, at mode 0600, and runs
 no admission itself. The key's holder runs the guarded admission with that
-file as its expected binding file, where the key is, and writes its exact
-output to `<binding_id>.admit-answer.json` beside it, under a temporary
-name at mode 0600, then renamed into place. The start looks for that answer
-once a second while the hook has room. With none in time it stops with
-`seat_admission_unanswered`, admit `intended` and its request handed off.
+file as its expected binding file, where the key is, and writes the
+command's stdout (not its stderr) to `<binding_id>.admit-answer.json` beside
+it, under a temporary name at mode 0600, then renamed into place. The start
+looks for that answer once a second while the hook has room. With none in
+time it stops with `seat_admission_unanswered`, admit `intended` and its
+request handed off.
+
+The start reads the answer file once and does not run the admission again.
+A `pending` answer stops it with `seat_admission_pending`, and a
+`seat_binding_unavailable` refusal (the founding busy, or its lock held)
+stops it with that code. So the key's holder writes the answer only once it
+is settled: `admitted`, `recovered`, `already_admitted`, a not-current
+registration, or any other refusal. On `pending` or `seat_binding_unavailable`
+it runs the same request file again, which continues the same attempt from
+its kept record, and writes the answer when that run settles.
 
 The answer is read as the controller's admission is (operation `admit`),
 and its exact bytes are the owner's receipt. The Admission the steps after
