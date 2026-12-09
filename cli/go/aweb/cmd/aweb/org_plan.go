@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -35,24 +34,10 @@ func runOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, a
 	if err != nil {
 		return err
 	}
-	if asJSON {
-		status := "unchanged"
-		if len(plan.changes) > 0 {
-			status = "changes"
-		}
-		return json.NewEncoder(out).Encode(map[string]any{"status": status, "organization": definition.Organization, "registry_url": plan.registryURL, "changes": plan.changes})
-	}
 	if len(plan.changes) == 0 {
-		_, err := fmt.Fprintln(out, "The registry holds what aweb-org.yaml says. There is nothing to apply.")
-		return err
+		return plan.write(out, asJSON, "unchanged", "The registry holds what aweb-org.yaml says. There is nothing to apply.")
 	}
-	for _, change := range plan.changes {
-		if _, err := fmt.Fprintln(out, change); err != nil {
-			return err
-		}
-	}
-	_, err = fmt.Fprintf(out, "%s, not applied yet. Apply them with aweb org apply.\n", counted(len(plan.changes), "change"))
-	return err
+	return plan.write(out, asJSON, "changes", counted(len(plan.changes), "change")+", not applied yet. Apply them with aweb org apply.")
 }
 
 // validOrgDefinition is the working directory's definition. It prints the
@@ -71,8 +56,9 @@ func validOrgDefinition(ctx context.Context, out io.Writer, asJSON bool) (*orgDe
 // orgPlan is a definition beside the organisation's signed record.
 type orgPlan struct {
 	registryURL string
-	controller  string
 	client      *awid.RegistryClient
+	// current is the record the registry holds.
+	current map[string]any
 	// record is the record that holds the definition, with no commit.
 	record map[string]any
 	// changes are what applying the record would change, one line each.
@@ -145,7 +131,7 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 		"v": 1, "domain": domain, "issuer": registryURL, "definition_commit": nil, "teams": teams,
 		"every_agent_answers_to_a_person": definition.EveryAgentAnswersToAPerson, "admin_team_id": current["admin_team_id"],
 	}
-	return &orgPlan{registryURL: registryURL, controller: authority.ControllerDID, client: client, record: record, changes: orgChanges(current, record)}, nil
+	return &orgPlan{registryURL: registryURL, client: client, current: current, record: record, changes: orgChanges(current, record)}, nil
 }
 
 func registryHasNo(err error) bool {

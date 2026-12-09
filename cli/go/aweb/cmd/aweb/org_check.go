@@ -31,6 +31,8 @@ type orgDefinition struct {
 	Packages                   []json.RawMessage `json:"packages"`
 	DefaultCapabilities        []string          `json:"defaultCapabilities"`
 	Teams                      []orgTeam         `json:"teams"`
+	// source is the file's content.
+	source []byte
 }
 
 type orgTeam struct {
@@ -154,6 +156,9 @@ func readOrgDefinition(ctx context.Context) (*orgDefinition, []orgProblem, error
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil || answer.Valid != (answer.Definition != nil) || answer.Valid != (len(answer.Problems) == 0) {
 		return nil, nil, refuse("definition_reader_failed", "the framework's answer about %s is malformed", orgDefinitionFile)
+	}
+	if answer.Definition != nil {
+		answer.Definition.source = source
 	}
 	return answer.Definition, answer.Problems, nil
 }
