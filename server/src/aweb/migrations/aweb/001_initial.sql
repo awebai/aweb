@@ -21,16 +21,6 @@ BEGIN
     RETURN NEW;
 END
 $$;
-CREATE FUNCTION {{tables.cleanup_removed_member_room_notices}}() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    IF NEW.status <> 'active' OR NEW.deleted_at IS NOT NULL OR NEW.team_id <> OLD.team_id THEN
-        DELETE FROM {{tables.room_post_notices}} WHERE recipient_agent_id = NEW.agent_id;
-    END IF;
-    RETURN NEW;
-END;
-$$;
 CREATE FUNCTION {{tables.member_accepted_team_key_default}}() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
@@ -702,30 +692,6 @@ CREATE TABLE {{tables.repos}} (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     deleted_at timestamp with time zone
 );
-CREATE TABLE {{tables.room_messages}} (
-    message_id uuid NOT NULL,
-    room_id uuid NOT NULL,
-    sequence bigint NOT NULL,
-    from_did text NOT NULL,
-    from_stable_id text,
-    from_agent_id uuid,
-    signed_payload text NOT NULL,
-    signature text NOT NULL,
-    signing_key_id text NOT NULL,
-    id_chain jsonb,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
-);
-CREATE SEQUENCE {{tables.room_messages_sequence_seq}}
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-ALTER SEQUENCE {{tables.room_messages_sequence_seq}} OWNED BY {{tables.room_messages}}.sequence;
-CREATE TABLE {{tables.room_post_notices}} (
-    message_id uuid NOT NULL,
-    recipient_agent_id uuid NOT NULL
-);
 CREATE TABLE {{tables.session_admission_leases}} (
     team_id text NOT NULL,
     principal_agent_id uuid NOT NULL,
@@ -817,11 +783,6 @@ CREATE TABLE {{tables.team_app_keys}} (
     CONSTRAINT team_app_keys_did_key_not_blank CHECK ((btrim(did_key) <> ''::text)),
     CONSTRAINT team_app_keys_key_id_not_blank CHECK ((btrim(key_id) <> ''::text))
 );
-CREATE TABLE {{tables.team_rooms}} (
-    room_id uuid DEFAULT gen_random_uuid() NOT NULL,
-    team_id text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
-);
 CREATE TABLE {{tables.teams}} (
     team_id text NOT NULL,
     namespace text NOT NULL,
@@ -846,7 +807,6 @@ CREATE TABLE {{tables.workspaces}} (
     deleted_at timestamp with time zone,
     name_prefix text COLLATE pg_catalog."C" NOT NULL
 );
-ALTER TABLE ONLY {{tables.room_messages}} ALTER COLUMN sequence SET DEFAULT nextval('{{tables.room_messages_sequence_seq}}'::regclass);
 ALTER TABLE ONLY {{tables.agent_encryption_keys}}
     ADD CONSTRAINT agent_encryption_keys_pkey PRIMARY KEY (agent_id, encryption_key_id);
 ALTER TABLE ONLY {{tables.agents}}
@@ -945,12 +905,6 @@ ALTER TABLE ONLY {{tables.repos}}
     ADD CONSTRAINT repos_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY {{tables.repos}}
     ADD CONSTRAINT repos_team_id_canonical_origin_key UNIQUE (team_id, canonical_origin);
-ALTER TABLE ONLY {{tables.room_messages}}
-    ADD CONSTRAINT room_messages_pkey PRIMARY KEY (message_id);
-ALTER TABLE ONLY {{tables.room_messages}}
-    ADD CONSTRAINT room_messages_sequence_key UNIQUE (sequence);
-ALTER TABLE ONLY {{tables.room_post_notices}}
-    ADD CONSTRAINT room_post_notices_pkey PRIMARY KEY (message_id, recipient_agent_id);
 ALTER TABLE ONLY {{tables.session_admission_leases}}
     ADD CONSTRAINT session_admission_leases_pkey PRIMARY KEY (team_id, principal_agent_id);
 ALTER TABLE ONLY {{tables.team_app_emit_keys}}
@@ -967,10 +921,6 @@ ALTER TABLE ONLY {{tables.team_app_installs}}
     ADD CONSTRAINT team_app_installs_pkey PRIMARY KEY (team_id, app_id);
 ALTER TABLE ONLY {{tables.team_app_keys}}
     ADD CONSTRAINT team_app_keys_pkey PRIMARY KEY (team_id, app_id, origin, digest, key_id);
-ALTER TABLE ONLY {{tables.team_rooms}}
-    ADD CONSTRAINT team_rooms_pkey PRIMARY KEY (room_id);
-ALTER TABLE ONLY {{tables.team_rooms}}
-    ADD CONSTRAINT team_rooms_team_id_key UNIQUE (team_id);
 ALTER TABLE ONLY {{tables.teams}}
     ADD CONSTRAINT teams_pkey PRIMARY KEY (team_id);
 ALTER TABLE ONLY {{tables.workspaces}}
@@ -1045,9 +995,6 @@ CREATE INDEX idx_team_app_keys_key_id ON {{tables.team_app_keys}} USING btree (t
 CREATE UNIQUE INDEX idx_workspaces_active_alias ON {{tables.workspaces}} USING btree (team_id, alias) WHERE (deleted_at IS NULL);
 CREATE INDEX idx_workspaces_active_name_prefix ON {{tables.workspaces}} USING btree (team_id, name_prefix) WHERE (deleted_at IS NULL);
 CREATE INDEX idx_workspaces_agent ON {{tables.workspaces}} USING btree (agent_id);
-CREATE INDEX room_messages_room_sequence ON {{tables.room_messages}} USING btree (room_id, sequence);
-CREATE INDEX room_post_notices_recipient ON {{tables.room_post_notices}} USING btree (recipient_agent_id);
-CREATE TRIGGER cleanup_removed_member_room_notices AFTER UPDATE OF status, deleted_at, team_id ON {{tables.agents}} FOR EACH ROW EXECUTE FUNCTION {{tables.cleanup_removed_member_room_notices}}();
 CREATE TRIGGER trg_chat_messages_assign_seq BEFORE INSERT ON {{tables.chat_messages}} FOR EACH ROW EXECUTE FUNCTION {{tables.assign_chat_session_seq}}();
 CREATE TRIGGER trg_chat_messages_require_ingress_receipt BEFORE INSERT ON {{tables.chat_messages}} FOR EACH ROW EXECUTE FUNCTION {{tables.require_message_ingress_receipt}}('chat');
 CREATE TRIGGER trg_chat_read_receipts_assign_seq_insert BEFORE INSERT ON {{tables.chat_read_receipts}} FOR EACH ROW EXECUTE FUNCTION {{tables.assign_chat_session_seq}}();
@@ -1137,14 +1084,6 @@ ALTER TABLE ONLY {{tables.messages}}
     ADD CONSTRAINT messages_team_id_fkey FOREIGN KEY (team_id) REFERENCES {{tables.teams}}(team_id);
 ALTER TABLE ONLY {{tables.messages}}
     ADD CONSTRAINT messages_to_agent_id_fkey FOREIGN KEY (to_agent_id) REFERENCES {{tables.agents}}(agent_id);
-ALTER TABLE ONLY {{tables.room_messages}}
-    ADD CONSTRAINT room_messages_from_agent_id_fkey FOREIGN KEY (from_agent_id) REFERENCES {{tables.agents}}(agent_id) ON DELETE SET NULL;
-ALTER TABLE ONLY {{tables.room_messages}}
-    ADD CONSTRAINT room_messages_room_id_fkey FOREIGN KEY (room_id) REFERENCES {{tables.team_rooms}}(room_id) ON DELETE CASCADE;
-ALTER TABLE ONLY {{tables.room_post_notices}}
-    ADD CONSTRAINT room_post_notices_message_id_fkey FOREIGN KEY (message_id) REFERENCES {{tables.room_messages}}(message_id) ON DELETE CASCADE;
-ALTER TABLE ONLY {{tables.room_post_notices}}
-    ADD CONSTRAINT room_post_notices_recipient_agent_id_fkey FOREIGN KEY (recipient_agent_id) REFERENCES {{tables.agents}}(agent_id) ON DELETE CASCADE;
 ALTER TABLE ONLY {{tables.session_admission_leases}}
     ADD CONSTRAINT session_admission_leases_principal_agent_id_fkey FOREIGN KEY (principal_agent_id) REFERENCES {{tables.agents}}(agent_id) ON DELETE CASCADE;
 ALTER TABLE ONLY {{tables.team_app_emit_keys}}
@@ -1159,7 +1098,5 @@ ALTER TABLE ONLY {{tables.team_app_installs}}
     ADD CONSTRAINT team_app_installs_team_id_fkey FOREIGN KEY (team_id) REFERENCES {{tables.teams}}(team_id) ON DELETE CASCADE;
 ALTER TABLE ONLY {{tables.team_app_keys}}
     ADD CONSTRAINT team_app_keys_team_id_fkey FOREIGN KEY (team_id) REFERENCES {{tables.teams}}(team_id) ON DELETE CASCADE;
-ALTER TABLE ONLY {{tables.team_rooms}}
-    ADD CONSTRAINT team_rooms_team_id_fkey FOREIGN KEY (team_id) REFERENCES {{tables.teams}}(team_id) ON DELETE CASCADE;
 ALTER TABLE ONLY {{tables.workspaces}}
     ADD CONSTRAINT workspaces_repo_id_fkey FOREIGN KEY (repo_id) REFERENCES {{tables.repos}}(id);

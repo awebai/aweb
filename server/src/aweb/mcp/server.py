@@ -30,7 +30,6 @@ from aweb.mcp.registration import (
     contacts,
     identity,
     mail,
-    room,
 )
 from aweb.mcp.registration.dependencies import ToolDependencies
 from aweb.mcp.signing import (
@@ -172,7 +171,6 @@ def register_tools(
         public_origin=public_origin,
     )
     identity.register_tools(mcp, dependencies)
-    room.register_tools(mcp, dependencies)
     mail.register_tools(mcp, dependencies)
     agents.register_tools(mcp, dependencies)
     chat.register_tools(mcp, dependencies)

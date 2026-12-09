@@ -1478,17 +1478,11 @@ def test_route_grant_scope_declarations_are_known_and_reviewable():
     expected = [
         ("GET", "/v1/agents", GRANT_SCOPE_ANY),
         ("GET", "/v1/events/stream", "events.read"),
-        ("GET", "/v1/room", "chat.read"),
-        ("GET", "/v1/room/messages", "chat.read"),
-        ("GET", "/v1/room/messages/{message_id}", "chat.read"),
-        ("GET", "/v1/room/notices", "chat.read"),
         ("GET", "/v1/workspaces", "coord.read"),
         ("GET", "/v1/workspaces/online", "coord.read"),
         ("GET", "/v1/workspaces/team", "coord.read"),
         ("PATCH", "/v1/workspaces/{workspace_id}", "presence.write"),
         ("POST", "/v1/agents/heartbeat", "presence.write"),
-        ("POST", "/v1/room/messages", "chat.send"),
-        ("POST", "/v1/room/notices/{message_id}/ack", "chat.read"),
         ("POST", "/v1/workspaces/heartbeat", "presence.write"),
     ]
     assert all(scope in known for _, _, scope in table)

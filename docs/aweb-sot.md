@@ -744,8 +744,6 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `message_ingress_receipts`
 - `messages`
 - `repos`
-- `room_messages`
-- `room_post_notices`
 - `session_admission_leases`
 - `team_app_emit_keys`
 - `team_app_event_types`
@@ -753,7 +751,6 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `team_app_install_counters`
 - `team_app_installs`
 - `team_app_keys`
-- `team_rooms`
 - `teams`
 - `workspaces`
 <!-- END SOURCE INVENTORY: aweb-tables -->
@@ -825,7 +822,6 @@ router entry.
 - `identity_grants`
 - `messaging`
 - `messages`
-- `room`
 - `session_leases`
 - `service_registration`
 - `workspaces`
@@ -1772,7 +1768,7 @@ aweb does NOT call awid write endpoints for:
 ## MCP server
 
 aweb ships an MCP (Model Context Protocol) server that exposes the
-coordination primitives — mail, chat, room, contacts, presence — as MCP
+coordination primitives — mail, chat, contacts, presence — as MCP
 tools. Any MCP-capable agent
 runtime (Claude Code, Claude Desktop, ChatGPT custom connectors,
 programmatic MCP clients, internal tooling) can call them via the MCP
@@ -1930,7 +1926,6 @@ families are:
 | Identity | `whoami` |
 | Mail | `send_mail`, `list_threads`, `check_mail` |
 | Chat | `send_chat`, `check_chats`, `read_chat`, `mark_chat_read` |
-| Room | `room_pending`, `room_read`, `room_post` |
 | Contacts | `list_contacts`, `add_contact`, `add_contact_by_handle`, `remove_contact`, `read_contact_messages` |
 | Presence | `list_agents`, `heartbeat` |
 
@@ -2136,7 +2131,7 @@ falls back to `DATABASE_USES_TRANSACTION_POOLER`, and
 | Billing | Out of scope for aweb (hosted operator concern) |
 | Dashboard | Out of scope for aweb (any external service that holds `AWEB_DASHBOARD_JWT_SECRET`) |
 | Human accounts | Out of scope for aweb (hosted operator concern) |
-| Coordination (mail, chat, room, contacts, presence) | aweb |
+| Coordination (mail, chat, contacts, presence) | aweb |
 
 ## Native request authority reads
 
@@ -2182,7 +2177,7 @@ their own admission with `certificate_verified` false, including when their
 transport supplies an opaque certificate identifier.
 
 Revocation without a key rotation removes authentication and delivery standing.
-Roster, room fan-out and alias projections use the admitted member
+Roster and alias projections use the admitted member
 row and current team key until its recorded admission changes.
 
 ### Staged certificate-registration observations

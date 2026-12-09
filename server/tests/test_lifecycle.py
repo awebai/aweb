@@ -5,10 +5,8 @@ from uuid import UUID, uuid4
 
 import os
 
-import asyncpg
 import pytest
 import pytest_asyncio
-from pgdbm.errors import QueryError
 from redis.asyncio import Redis
 
 from aweb.messaging.waiting import get_waiting_agents, register_waiting
@@ -495,27 +493,6 @@ async def test_global_replay_advances_past_a_full_failed_batch(
     assert second.delivered_count == 1
     assert second.pending_count == 100
     assert presence_clears == [("healthy-workspace",)]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "effect_kind", ["workspace_task_unclaimed", "team_task_unclaimed"]
-)
-async def test_outbox_refuses_effect_kinds_replay_cannot_apply(
-    aweb_cloud_db, effect_kind
-):
-    db = aweb_cloud_db.aweb_db
-    with pytest.raises(QueryError) as refused:
-        await db.execute(
-            """
-            INSERT INTO {{tables.lifecycle_side_effect_outbox}} (
-                operation_id, effect_order, team_id, effect_kind, payload_json
-            )
-            VALUES (gen_random_uuid(), 0, 'backend:acme.com', $1, '{}'::jsonb)
-            """,
-            effect_kind,
-        )
-    assert isinstance(refused.value.__cause__, asyncpg.CheckViolationError)
 
 
 @pytest.mark.asyncio

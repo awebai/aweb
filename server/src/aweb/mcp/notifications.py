@@ -1,4 +1,4 @@
-"""Shared, non-consuming next-call mail/chat/room nudges for MCP factories."""
+"""Shared, non-consuming next-call mail/chat nudges for MCP factories."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from uuid import UUID
 from mcp.types import CallToolResult, TextContent
 
 from aweb.mcp.auth import get_auth, primary_auth_did
-from aweb.mcp.tools.room import room_notice_count
 from aweb.member_team_key import current_member_sql
 from aweb.messaging.mail_attribution import incoming_mail_sql
 
@@ -26,7 +25,7 @@ async def append_pending_nudge(result: Any, db_infra: Any) -> Any:
     structured dict, and (content, structuredContent) return shapes. Existing
     content, structured data, error state and metadata retain their wire form.
     Unavailable count components are omitted; no known pending work returns the
-    input itself. Room authority/counts come from the shared room-read adapter.
+    input itself.
     This is an active-call hint, never an idle wake or a delivery receipt.
     """
     if isinstance(result, CallToolResult) and result.isError:
@@ -90,15 +89,6 @@ async def append_pending_nudge(result: Any, db_infra: Any) -> Any:
         logger.exception("MCP pending message count lookup failed")
         mail = chat = None
 
-    room = None
-    try:
-        room = await room_notice_count(db_infra)
-        if room is not None and (type(room) is not int or room < 0):
-            raise ValueError("Invalid pending room post count")
-    except Exception:
-        logger.exception("MCP room notice count lookup failed")
-        room = None
-
     pending = []
     instructions = []
     if mail:
@@ -110,27 +100,20 @@ async def append_pending_nudge(result: Any, db_infra: Any) -> Any:
             "Read chats with check_chats and read_chat, "
             "then mark them read with mark_chat_read."
         )
-    if room:
-        pending.append(f"{room} new team room post{'s' if room != 1 else ''}")
-        instructions.append("Read the room with room_read.")
     if not pending:
         return result
     if len(pending) == 1:
         waiting = pending[0]
         if mail:
             instructions = [f"Read {'it' if mail == 1 else 'them'} with check_mail."]
-        elif chat:
+        else:
             pronoun = "it" if chat == 1 else "them"
             instructions = [
                 f"Read {pronoun} with check_chats and read_chat, "
                 f"then mark {pronoun} read with mark_chat_read."
             ]
     else:
-        waiting = (
-            ", ".join(pending[:-1])
-            + (", and " if len(pending) > 2 else " and ")
-            + pending[-1]
-        )
+        waiting = " and ".join(pending)
     text = f"[aweb] You have {waiting}. {' '.join(instructions)}"
     nudge = TextContent(type="text", text=text)
     if isinstance(result, CallToolResult):

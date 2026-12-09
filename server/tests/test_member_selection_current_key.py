@@ -216,48 +216,6 @@ async def test_trusted_proxy_does_not_restore_superseded_actor(pinning):
 
 
 @pytest.mark.asyncio
-async def test_room_rechecks_current_membership_after_request_authentication(pinning):
-    from aweb.messaging.room import room_metadata
-    from aweb.service_errors import ForbiddenError
-    from aweb.team_auth_deps import get_team_identity
-    from starlette.requests import Request
-    from test_messages_http import _signed_team_headers
-
-    env = pinning
-    member = _new_member("roomactor")
-    certificate = _certificate(env.team_sk, env.team_did, member, "room-before")
-    assert (await _connect(env, member, certificate)).status_code == 200
-    headers = _signed_team_headers(member[0], member[1], TEAM, certificate)
-    request = Request(
-        {
-            "type": "http",
-            "method": "GET",
-            "path": "/v1/room",
-            "headers": [
-                (name.lower().encode(), value.encode())
-                for name, value in headers.items()
-            ],
-            "app": env.app,
-        }
-    )
-    actor = await get_team_identity(request, env.infra)
-    before = await room_metadata(env.infra, actor)
-    assert before["team_id"] == TEAM
-
-    next_sk, next_did = await _change_key(env)
-    with pytest.raises(ForbiddenError) as refused:
-        await room_metadata(env.infra, actor)
-    assert refused.value.detail == "Room requires current team membership"
-    assert (
-        await _connect(
-            env, member, _certificate(next_sk, next_did, member, "room-after")
-        )
-    ).status_code == 200
-    after = await room_metadata(env.infra, actor)
-    assert after["room_id"] == before["room_id"]
-
-
-@pytest.mark.asyncio
 async def test_public_native_actor_lock_requires_current_member_under_real_rotation(
     pinning,
 ):

@@ -6,8 +6,7 @@ the only source of truth. Each key is the predicate the stream's snapshot
 query filters on:
 
 - ``did:{did}``: mail and chat addressed to an identity DID;
-- ``agent:{agent_id}``: control signals and app events for one agent;
-- ``team-room:{team_id}``: room notices of one team.
+- ``agent:{agent_id}``: control signals and app events for one agent.
 
 Writers record wakes with ``record_agent_wake`` inside an ``agent_wake_scope``
 opened by the owner of the outermost transaction. The scope hands them to the
@@ -46,11 +45,10 @@ HUB_READ_TIMEOUT_SECONDS = 0.05
 HUB_PING_INTERVAL_SECONDS = 15.0
 HUB_RECONNECT_MAX_SECONDS = 5.0
 
-WAKE_KINDS = frozenset({"mail", "chat", "control", "app", "room"})
+WAKE_KINDS = frozenset({"mail", "chat", "control", "app"})
 _KINDS_BY_KEY_TYPE = {
     "did": ("mail", "chat"),
     "agent": ("control", "app"),
-    "team-room": ("room",),
 }
 
 
@@ -62,11 +60,6 @@ def did_wake_key(did: str) -> str:
 def agent_wake_key(agent_id: str) -> str:
     """Name the local actor wake stream for the given agent ID."""
     return f"agent:{agent_id}"
-
-
-def team_room_wake_key(team_id: str) -> str:
-    """Name the shared room notification stream for the given native team."""
-    return f"team-room:{team_id}"
 
 
 def wake_kinds_for_key(key: str) -> tuple[str, ...]:

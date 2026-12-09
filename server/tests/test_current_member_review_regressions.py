@@ -321,27 +321,6 @@ async def test_workspace_rosters_follow_readmission_after_team_key_rotation(pinn
 
 
 @pytest.mark.asyncio
-async def test_room_membership_refusal_keeps_the_released_client_sentence(pinning):
-    env = pinning
-    actor = await _admit(env, "roomarchivedactor", global_identity=True)
-    neighbor = await _admit(env, "roomcurrentactor")
-    path = "/v1/room/messages"
-    before = await _http(env, actor, "GET", path)
-    assert before.status_code == 200, before.text
-
-    await _archive_global_member(env, actor)
-
-    refused = await _http(env, actor, "GET", path)
-    assert refused.status_code == 403, refused.text
-    assert refused.json() == {
-        "detail": "Room requires current team membership",
-        "reason": "team_membership_not_current",
-    }
-    allowed = await _http(env, neighbor, "GET", path)
-    assert allowed.status_code == 200, allowed.text
-
-
-@pytest.mark.asyncio
 async def test_certificate_acceptance_refuses_http_if_the_checked_key_rotates(
     pinning, monkeypatch
 ):
