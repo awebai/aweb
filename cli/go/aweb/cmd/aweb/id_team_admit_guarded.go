@@ -17,6 +17,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -113,8 +114,10 @@ func admitEffectArguments(value any) (map[string]any, error) {
 	return map[string]any{"team": team, "namespace": namespace, "did": did, "name": name, "registry_url": registry}, nil
 }
 
-// runGuardedAdmit is `id team add-member --did K --local --expected-binding-file F`.
-func runGuardedAdmit(cmd *cobra.Command, file string, request teamAddMemberRequest) error {
+// runGuardedAdmit is `id team add-member --did K --local --expected-binding-file F`,
+// in the binding's bound team-key home, or, with --founder-home H, in the
+// own-domain founding's home that answers the binding's hand-off.
+func runGuardedAdmit(cmd *cobra.Command, file, founderHome string, request teamAddMemberRequest) error {
 	if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
 		return usage("--expected-binding-file answers only as JSON: pass --json")
 	}
@@ -135,11 +138,11 @@ func runGuardedAdmit(cmd *cobra.Command, file string, request teamAddMemberReque
 		(request.Registry != "" && request.Registry != a["registry_url"]) {
 		return seatBindingMismatch("--team, --namespace, --did, --name and --registry are not the effect's arguments")
 	}
-	home, err := selectedHome(cmd)
+	keeper, err := guardedAdmissionKeeper(cmd, founderHome, effect.binding)
 	if err != nil {
 		return err
 	}
-	out, err := executeGuardedAdmit(cmd.Context(), home, effect, teamServiceResolver)
+	out, err := executeGuardedAdmit(cmd.Context(), keeper, effect, teamServiceResolver)
 	if err != nil {
 		return err
 	}
@@ -151,30 +154,168 @@ func runGuardedAdmit(cmd *cobra.Command, file string, request teamAddMemberReque
 	return err
 }
 
-func executeGuardedAdmit(ctx context.Context, home standinghome.Home, effect seatBindingEffect, resolver awid.TXTResolver) (guardedAdmitOutput, error) {
-	b, a := effect.binding, effect.arguments
+// guardedAdmissionKeeper is the keeper of b's admission the command selects:
+// with --founder-home, the founding's home, which answers only a hand-off;
+// otherwise the selected standing home, which must be b's bound team-key
+// home.
+func guardedAdmissionKeeper(cmd *cobra.Command, founderHome string, b seatBinding) (admissionKeeper, error) {
 	if b.Team.Admission == "hosted" {
-		return guardedAdmitOutput{}, seatBindingMismatch("this binding uses its hosted invitation; a local team key cannot admit it")
+		return admissionKeeper{}, seatBindingMismatch("this binding uses its hosted invitation; a local team key cannot admit it")
+	}
+	if cmd.Flags().Changed("founder-home") {
+		if err := founderHomeSelection(cmd); err != nil {
+			return admissionKeeper{}, err
+		}
+		if b.Team.Admission != "handoff" {
+			return admissionKeeper{}, seatBindingMismatch("--founder-home answers only a hand-off; this binding's admission is its bound team-key home's, %s: run add-member there without --founder-home", b.Team.AdmissionHome)
+		}
+		return founderAdmissionKeeper(founderHome), nil
+	}
+	if b.Team.Admission == "handoff" {
+		return admissionKeeper{}, seatBindingMismatch("this binding hands its admission off to the holder of team %s's key: run add-member with --founder-home and the founding's home that holds it", b.Team.ID)
+	}
+	home, err := selectedHome(cmd)
+	if err != nil {
+		return admissionKeeper{}, err
 	}
 	bound, err := standinghome.Resolve("", &b.Team.AdmissionHome)
 	if err != nil || bound.Root != home.Root {
-		return guardedAdmitOutput{}, seatBindingMismatch("the admission is the bound team-key home's, in %s, not %s's", b.Team.AdmissionHome, home.Root)
+		return admissionKeeper{}, seatBindingMismatch("the admission is the bound team-key home's, in %s, not %s's", b.Team.AdmissionHome, home.Root)
 	}
+	return homeAdmissionKeeper(home), nil
+}
+
+// admissionKeeper keeps a binding's guarded admission in root and holds the
+// team key that signs it: a standing home bound as the binding's team-key
+// home, or an own-domain founding's home answering the binding's hand-off.
+type admissionKeeper struct {
+	root string
+	// issuer opens the team key, checked as the key the registry pins for
+	// the bound team at the bound registry and as teamDIDKey; release
+	// closes it.
+	issuer func(ctx context.Context, b seatBinding, teamDIDKey string, resolver awid.TXTResolver) (teamMembershipIssuer, func(), error)
+	// signing runs keep under the keeper's lock, the issuer still its own.
+	signing func(b seatBinding, issuer teamMembershipIssuer, keep func() error) error
+	// registered marks the kept record registered after the admission's
+	// POST, while the issuer is open.
+	registered func(record *admissionRecord) error
+	// recovered marks the kept record registered in a recovery, which
+	// opens no key.
+	recovered func(record *admissionRecord) error
+}
+
+// homeAdmissionKeeper is the bound team-key home T: its records and its
+// team key under T's home lock.
+func homeAdmissionKeeper(home standinghome.Home) admissionKeeper {
+	mark := func(record *admissionRecord) error { return markAdmissionRegistered(home, record) }
+	return admissionKeeper{
+		root: home.Root,
+		issuer: func(ctx context.Context, b seatBinding, teamDIDKey string, resolver awid.TXTResolver) (teamMembershipIssuer, func(), error) {
+			controller, err := selectTeamController(ctx, home, b.Team.Namespace, b.Team.Name, b.Team.RegistryURL, "add-member", resolver)
+			if err != nil {
+				return teamMembershipIssuer{}, nil, seatBindingMismatch("team %s's controller in %s: %v", b.Team.ID, home.Root, err)
+			}
+			if !awid.SameRegistryOrigin(controller.pin, b.Team.RegistryURL) {
+				return teamMembershipIssuer{}, nil, seatBindingMismatch("%s selects team %s at %s, not the bound %s", home.Root, b.Team.ID, controller.pin, b.Team.RegistryURL)
+			}
+			heldKey := awid.ComputeDIDKey(controller.key.Public().(ed25519.PublicKey))
+			if heldKey != teamDIDKey {
+				return teamMembershipIssuer{}, nil, seatBindingMismatch("%s holds team key %s, not team %s's current key %s", home.Root, heldKey, b.Team.ID, teamDIDKey)
+			}
+			return teamMembershipIssuer{TeamID: b.Team.ID, Key: controller.key, Registry: controller.registry, RegistryURL: controller.pin}, func() {}, nil
+		},
+		signing: func(b seatBinding, issuer teamMembershipIssuer, keep func() error) error {
+			err := withHomeLock(home, func() error {
+				current, err := standinghome.LoadTeamKey(home.Root, b.Team.Namespace, b.Team.Name)
+				if err != nil || !current.Equal(issuer.Key) {
+					return seatBindingMismatch("%s's team key for %s changed while this admission was checked", home.Root, b.Team.ID)
+				}
+				state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return seatBindingMismatch("%s's team records cannot be read: %v", home.Root, err)
+				}
+				pin, err := teamRegistry(home, state, b.Team.ID, b.Team.Namespace, b.Team.RegistryURL)
+				if err != nil || !awid.SameRegistryOrigin(pin, issuer.RegistryURL) {
+					return seatBindingMismatch("%s's registry for %s changed while this admission was checked", home.Root, b.Team.ID)
+				}
+				return keep()
+			})
+			if errors.Is(err, awconfig.ErrLockUnavailable) {
+				return seatBindingUnavailable("%s is held by another run; retry the same F once it ends", home.Root)
+			}
+			return err
+		},
+		registered: mark,
+		recovered:  mark,
+	}
+}
+
+// founderAdmissionKeeper is an own-domain founding's home H answering a
+// hand-off: its records in H, and its admin team's key, which only
+// founderTeamAuthority opens. The founder lock is held from the key's
+// opening to its release, so the pin and key checks, the signature, the
+// kept record and its POST are all under it. A recovery holds the same lock
+// without the key.
+func founderAdmissionKeeper(home string) admissionKeeper {
+	return admissionKeeper{
+		root: home,
+		issuer: func(ctx context.Context, b seatBinding, teamDIDKey string, resolver awid.TXTResolver) (teamMembershipIssuer, func(), error) {
+			authority, err := founderTeamAuthority(home, resolver)(ctx, b.Team.Namespace, b.Team.Name)
+			if err != nil {
+				return teamMembershipIssuer{}, nil, founderAdmissionRefusal(home, err)
+			}
+			if !awid.SameRegistryOrigin(authority.team.pin, b.Team.RegistryURL) {
+				authority.close()
+				return teamMembershipIssuer{}, nil, seatBindingMismatch("founder home %s's team %s is at %s, not the bound %s", home, b.Team.ID, authority.team.pin, b.Team.RegistryURL)
+			}
+			heldKey := awid.ComputeDIDKey(authority.key.Public().(ed25519.PublicKey))
+			if heldKey != teamDIDKey {
+				authority.close()
+				return teamMembershipIssuer{}, nil, seatBindingMismatch("founder home %s holds team key %s, not team %s's current key %s", home, heldKey, b.Team.ID, teamDIDKey)
+			}
+			return teamMembershipIssuer{TeamID: b.Team.ID, Key: authority.key, Registry: authority.team.registry, RegistryURL: authority.team.pin}, authority.close, nil
+		},
+		signing:    func(_ seatBinding, _ teamMembershipIssuer, keep func() error) error { return keep() },
+		registered: func(record *admissionRecord) error { return markKeptRegistered(home, record) },
+		recovered: func(record *admissionRecord) error {
+			team, err := orgcreate.LockFounderTeam(home, record.TeamID)
+			if err != nil {
+				return founderAdmissionRefusal(home, err)
+			}
+			defer team.Close()
+			return markKeptRegistered(home, record)
+		},
+	}
+}
+
+// founderAdmissionRefusal is the guarded refusal of a founder home that
+// cannot answer: another run holding its lock is retried; anything else is
+// not this binding's admitter.
+func founderAdmissionRefusal(home string, err error) error {
+	var refused *orgcreate.Error
+	if errors.As(err, &refused) && refused.Code == "founding_in_progress" {
+		return seatBindingUnavailable("founder home %s is held by another run; retry the same F once it ends", home)
+	}
+	return seatBindingMismatch("founder home %s cannot admit this seat: %v", home, err)
+}
+
+func executeGuardedAdmit(ctx context.Context, keeper admissionKeeper, effect seatBindingEffect, resolver awid.TXTResolver) (guardedAdmitOutput, error) {
+	b, a := effect.binding, effect.arguments
 	if a["team"] != b.Team.Name || a["namespace"] != b.Team.Namespace || a["did"] != effect.seat.DIDKey || a["registry_url"] != b.Team.RegistryURL {
 		return guardedAdmitOutput{}, seatBindingMismatch("the admission is of the seat %s to the bound team %s at %s", effect.seat.DIDKey, b.Team.ID, b.Team.RegistryURL)
 	}
 	// One run of this binding's admission at a time, for its whole run, the
 	// POST included.
-	lock, err := awconfig.TryLockExclusive(admissionLockPath(home.Root, b.BindingID))
+	lock, err := awconfig.TryLockExclusive(admissionLockPath(keeper.root, b.BindingID))
 	if errors.Is(err, awconfig.ErrLockUnavailable) {
-		return guardedAdmitOutput{}, seatBindingUnavailable("another run of binding %s's admission holds %s; retry the same F once it ends", b.BindingID, home.Root)
+		return guardedAdmitOutput{}, seatBindingUnavailable("another run of binding %s's admission holds %s; retry the same F once it ends", b.BindingID, keeper.root)
 	}
 	if err != nil {
 		return guardedAdmitOutput{}, seatBindingUnavailable("lock binding %s's admission: %v", b.BindingID, err)
 	}
 	defer lock.Close()
 
-	record, err := readAdmissionRecord(home.Root, b.BindingID)
+	record, err := readAdmissionRecord(keeper.root, b.BindingID)
 	if err != nil {
 		return guardedAdmitOutput{}, err
 	}
@@ -185,15 +326,15 @@ func executeGuardedAdmit(ctx context.Context, home standinghome.Home, effect sea
 		if err := record.boundTo(effect); err != nil {
 			return guardedAdmitOutput{}, err
 		}
-		return recoverAdmission(ctx, home, effect, record, resolver)
+		return recoverAdmission(ctx, keeper, effect, record, resolver)
 	}
-	return admitSeat(ctx, home, effect, resolver)
+	return admitSeat(ctx, keeper, effect, resolver)
 }
 
 // admitSeat makes the binding's one admission: before_admission's checks,
-// the held team key checked current, then, under T's home lock, the
+// the held team key checked current, then, under the keeper's lock, the
 // certificate signed once and kept before its only POST.
-func admitSeat(ctx context.Context, home standinghome.Home, effect seatBindingEffect, resolver awid.TXTResolver) (guardedAdmitOutput, error) {
+func admitSeat(ctx context.Context, keeper admissionKeeper, effect seatBindingEffect, resolver awid.TXTResolver) (guardedAdmitOutput, error) {
 	b, a := effect.binding, effect.arguments
 	issued, err := readIssuedSeat(b, effect.seat)
 	if err != nil {
@@ -214,45 +355,26 @@ func admitSeat(ctx context.Context, home standinghome.Home, effect seatBindingEf
 	if _, err := checkIssuedSeat(ctx, b, issued, resolver); err != nil {
 		return guardedAdmitOutput{}, err
 	}
-	controller, err := selectTeamController(ctx, home, b.Team.Namespace, b.Team.Name, b.Team.RegistryURL, "add-member", resolver)
+	issuer, release, err := keeper.issuer(ctx, b, membership.TeamDIDKey, resolver)
 	if err != nil {
-		return guardedAdmitOutput{}, seatBindingMismatch("team %s's controller in %s: %v", b.Team.ID, home.Root, err)
+		return guardedAdmitOutput{}, err
 	}
-	if !awid.SameRegistryOrigin(controller.pin, b.Team.RegistryURL) {
-		return guardedAdmitOutput{}, seatBindingMismatch("%s selects team %s at %s, not the bound %s", home.Root, b.Team.ID, controller.pin, b.Team.RegistryURL)
-	}
-	heldKey := awid.ComputeDIDKey(controller.key.Public().(ed25519.PublicKey))
-	if heldKey != membership.TeamDIDKey {
-		return guardedAdmitOutput{}, seatBindingMismatch("%s holds team key %s, not team %s's current key %s", home.Root, heldKey, b.Team.ID, membership.TeamDIDKey)
-	}
+	defer release()
 	if afterGuardedAdmitChecks != nil {
 		afterGuardedAdmitChecks()
 	}
 
-	issuer := teamMembershipIssuer{TeamID: b.Team.ID, Key: controller.key, Registry: controller.registry, RegistryURL: controller.pin}
 	var record *admissionRecord
-	if err := withHomeLock(home, func() error {
-		kept, err := readAdmissionRecord(home.Root, b.BindingID)
+	if err := keeper.signing(b, issuer, func() error {
+		kept, err := readAdmissionRecord(keeper.root, b.BindingID)
 		if err != nil {
 			return err
 		}
 		if kept != nil {
 			return seatBindingMismatch("binding %s's admission was kept by attempt %s while this one was checked", b.BindingID, kept.AttemptKey)
 		}
-		if err := refuseOtherAdmission(home.Root, b.BindingID, b.Team.ID, effect.seat.DIDKey); err != nil {
+		if err := refuseOtherAdmission(keeper.root, b.BindingID, b.Team.ID, effect.seat.DIDKey); err != nil {
 			return err
-		}
-		current, err := standinghome.LoadTeamKey(home.Root, b.Team.Namespace, b.Team.Name)
-		if err != nil || !current.Equal(controller.key) {
-			return seatBindingMismatch("%s's team key for %s changed while this admission was checked", home.Root, b.Team.ID)
-		}
-		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return seatBindingMismatch("%s's team records cannot be read: %v", home.Root, err)
-		}
-		pin, err := teamRegistry(home, state, b.Team.ID, b.Team.Namespace, b.Team.RegistryURL)
-		if err != nil || !awid.SameRegistryOrigin(pin, controller.pin) {
-			return seatBindingMismatch("%s's registry for %s changed while this admission was checked", home.Root, b.Team.ID)
 		}
 		cert, err := issuer.sign(awid.TeamCertificateFields{MemberDIDKey: effect.seat.DIDKey, Alias: a["name"].(string), IdentityScope: awid.IdentityModeLocal})
 		if err != nil {
@@ -265,16 +387,13 @@ func admitSeat(ctx context.Context, home standinghome.Home, effect seatBindingEf
 		sum := sha256.Sum256(encoded)
 		record = &admissionRecord{
 			Version: admissionRecordVersion, BindingID: b.BindingID, AttemptKey: effect.attemptKey, IntentSHA256: effect.intent,
-			TeamID: b.Team.ID, RegistryURL: controller.pin, MemberDIDKey: effect.seat.DIDKey, Alias: a["name"].(string),
+			TeamID: b.Team.ID, RegistryURL: issuer.RegistryURL, MemberDIDKey: effect.seat.DIDKey, Alias: a["name"].(string),
 			TeamDIDKey: cert.TeamDIDKey, CertificateID: cert.CertificateID,
 			Certificate: base64.RawURLEncoding.EncodeToString(encoded), CertificateSHA256: hex.EncodeToString(sum[:]),
 			State: admissionSigned,
 		}
-		return writeAdmissionRecord(home.Root, record)
+		return writeAdmissionRecord(keeper.root, record)
 	}); err != nil {
-		if errors.Is(err, awconfig.ErrLockUnavailable) {
-			return guardedAdmitOutput{}, seatBindingUnavailable("%s is held by another run; retry the same F once it ends", home.Root)
-		}
 		return guardedAdmitOutput{}, err
 	}
 	if err := stopAt(afterGuardedAdmitRetained); err != nil {
@@ -292,7 +411,7 @@ func admitSeat(ctx context.Context, home standinghome.Home, effect seatBindingEf
 	if err := stopAt(afterGuardedAdmitPosted); err != nil {
 		return guardedAdmitOutput{}, err
 	}
-	if err := markAdmissionRegistered(home, record); err != nil {
+	if err := keeper.registered(record); err != nil {
 		return guardedAdmitOutput{}, err
 	}
 	// The registered certificate is answered as current only once the
@@ -310,7 +429,7 @@ func admitSeat(ctx context.Context, home standinghome.Home, effect seatBindingEf
 // recoverAdmission answers a kept admission from the team's record of that
 // exact certificate, without the team's signing key: it never signs or
 // posts again.
-func recoverAdmission(ctx context.Context, home standinghome.Home, effect seatBindingEffect, record *admissionRecord, resolver awid.TXTResolver) (guardedAdmitOutput, error) {
+func recoverAdmission(ctx context.Context, keeper admissionKeeper, effect seatBindingEffect, record *admissionRecord, resolver awid.TXTResolver) (guardedAdmitOutput, error) {
 	cert, err := record.certificate()
 	if err != nil {
 		return guardedAdmitOutput{}, err
@@ -325,7 +444,7 @@ func recoverAdmission(ctx context.Context, home standinghome.Home, effect seatBi
 		if record.State == admissionRegistered {
 			return admissionAnswer(effect, record, admissionStatusAlready, registrationCurrent), nil
 		}
-		if err := markAdmissionRegistered(home, record); err != nil {
+		if err := keeper.recovered(record); err != nil {
 			return guardedAdmitOutput{}, err
 		}
 		return admissionAnswer(effect, record, admissionStatusRecovered, registrationCurrent), nil
@@ -511,24 +630,29 @@ func writeAdmissionRecord(root string, r *admissionRecord) error {
 // markAdmissionRegistered records, under T's home lock, that the kept
 // certificate is registered; nothing else in the record changes.
 func markAdmissionRegistered(home standinghome.Home, record *admissionRecord) error {
-	err := withHomeLock(home, func() error {
-		kept, err := readAdmissionRecord(home.Root, record.BindingID)
-		if err != nil {
-			return err
-		}
-		if kept == nil || !sameCommitment(kept, record) {
-			return seatBindingMismatch("binding %s's kept admission changed", record.BindingID)
-		}
-		kept.State = admissionRegistered
-		return writeAdmissionRecord(home.Root, kept)
-	})
+	err := withHomeLock(home, func() error { return markKeptRegistered(home.Root, record) })
 	if errors.Is(err, awconfig.ErrLockUnavailable) {
 		return seatBindingUnavailable("%s is held by another run; retry the same F once it ends", home.Root)
 	}
-	if err == nil {
-		record.State = admissionRegistered
-	}
 	return err
+}
+
+// markKeptRegistered records, under the keeper's lock its caller holds, that
+// root's kept certificate is registered; nothing else in the record changes.
+func markKeptRegistered(root string, record *admissionRecord) error {
+	kept, err := readAdmissionRecord(root, record.BindingID)
+	if err != nil {
+		return err
+	}
+	if kept == nil || !sameCommitment(kept, record) {
+		return seatBindingMismatch("binding %s's kept admission changed", record.BindingID)
+	}
+	kept.State = admissionRegistered
+	if err := writeAdmissionRecord(root, kept); err != nil {
+		return err
+	}
+	record.State = admissionRegistered
+	return nil
 }
 
 // refuseOtherAdmission refuses when root keeps another binding's admission

@@ -216,7 +216,7 @@ func TestSeatBindingPreflightRefusesTheKnownRegistrySplit(t *testing.T) {
 			Person:   person.Person.StableID,
 			Team:     seatBindingTeam{ID: op.teamID, Namespace: op.domain, Name: "crew", RegistryURL: pin, ReaderHome: op.member(t, ctx), ServiceOrigin: op.origin, APIBase: op.base},
 		},
-		handback: person.memberHandback(t, ctx, pin, op.domain, added.CertificateID),
+		handback: person.memberHandback(t, ctx, pin, op.domain, "crew", added.CertificateID),
 	}
 	if awid.SameRegistryOrigin(w.binding.Issuer.RegistryURL, w.binding.Team.RegistryURL) {
 		t.Fatalf("the issuer's registry %s is the team's", w.binding.Issuer.RegistryURL)

@@ -92,7 +92,8 @@ type seatBindingDelivery struct{ Mode, RuntimeOwner, PrimaryIdentityHome string 
 
 type seatBindingTeam struct {
 	ID, Namespace, Name, RegistryURL, ReaderHome, AdmissionHome, ServiceOrigin, APIBase string
-	// Admission is controller for released bindings; hosted has no local T.
+	// Admission is controller for released bindings; hosted has no local T;
+	// handoff names no admitter, and the holder of the team key answers it.
 	Admission string
 	Delivery  seatBindingDelivery
 }
@@ -561,13 +562,18 @@ func seatBindingFrom(value any, where string, candidate bool) (seatBinding, erro
 		ServiceOrigin: team.text("service_origin", seatBindingMaxURLBytes), APIBase: team.text("api_base", seatBindingMaxURLBytes),
 	}
 	if selectedAdmission {
-		b.Team.Admission = team.oneOf("admission", "controller", "hosted")
+		b.Team.Admission = team.oneOf("admission", "controller", "hosted", "handoff")
 	}
-	if b.Team.Admission == "hosted" {
+	switch b.Team.Admission {
+	case "hosted":
 		if teamObject["admission_home"] != nil {
 			team.refuse("admission_home", "must be null for hosted admission: the team key stays with its service")
 		}
-	} else {
+	case "handoff":
+		if teamObject["admission_home"] != nil {
+			team.refuse("admission_home", "must be null for a hand-off admission: the binding names no admitter")
+		}
+	default:
 		b.Team.AdmissionHome = team.path("admission_home")
 	}
 	if team.err == nil {
