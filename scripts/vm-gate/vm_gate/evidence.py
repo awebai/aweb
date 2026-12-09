@@ -19,8 +19,19 @@ def budget_number(value):
         return value
 
 
-def collect_archive(archive, sha, destination):
+def collect_archive(archive, sha, destination, guard=None):
+    """Expand ARCHIVE into DESTINATION. With GUARD (a run under a local budget), the members' declared sizes and
+    entries must fit before anything is written, host pressure is checked on every chunk (a stop keeps what is
+    already written), and each member's actual bytes must equal its declared size."""
     destination = Path(destination).resolve()
+    if guard is not None:
+        with tarfile.open(archive) as t:
+            members = t.getmembers()
+        guard.require(
+            sum(item.size for item in members if item.isfile()),
+            len(members) + 1,
+            "the evidence expansion",
+        )
     destination.mkdir(parents=True, exist_ok=True, mode=0o700)
     stages = []
     targets = []
@@ -45,9 +56,19 @@ def collect_archive(archive, sha, destination):
                 continue
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             source = t.extractfile(item)
+            written = 0
             with target.open("wb") as output:
                 while chunk := source.read(1024 * 1024):
+                    if guard is not None:
+                        guard.check()
                     output.write(chunk)
+                    written += len(chunk)
+            if guard is not None and written != item.size:
+                from .local_budget import LocalBudgetExceeded
+
+                raise LocalBudgetExceeded(
+                    f"evidence member {item.name} wrote {written} bytes, not its declared {item.size}"
+                )
             gate_run = (
                 len(rel.parts) == 3
                 and rel.parts[0] == "tmp"

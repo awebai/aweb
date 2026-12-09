@@ -161,3 +161,73 @@ class EvidenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BudgetedCollect(unittest.TestCase):
+    """With a local budget guard, expansion is refused before any write when the declared members cannot fit,
+    stops on host pressure with the partial files kept, and counts each member's actual bytes."""
+
+    class Guard:
+        def __init__(self, room, stop_after=None):
+            self.room, self.stop_after, self.chunks = room, stop_after, 0
+            self.stopped = False
+
+        def require(self, nbytes, entries, what):
+            from vm_gate.local_budget import LocalBudgetExceeded, allocated
+
+            if allocated(nbytes, entries) > self.room:
+                raise LocalBudgetExceeded(f"{what} does not fit")
+
+        def check(self):
+            from vm_gate.local_budget import PressureStop
+
+            self.chunks += 1
+            if self.stop_after is not None and self.chunks > self.stop_after:
+                self.stopped = True
+                raise PressureStop("scripted pressure")
+
+    def archive(self, files):
+        import io
+        import tarfile
+        import tempfile
+
+        path = Path(tempfile.mkdtemp()) / "evidence.tar.gz"
+        with tarfile.open(path, "w:gz") as t:
+            for name, data in files.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                t.addfile(info, io.BytesIO(data))
+        return path
+
+    def test_members_that_cannot_fit_are_refused_before_any_write(self):
+        import tempfile
+        from vm_gate.local_budget import LocalBudgetExceeded
+
+        path = self.archive({"var/log/a": b"x" * 10000, "var/log/b": b"y" * 10000})
+        destination = Path(tempfile.mkdtemp()) / "evidence"
+        with self.assertRaises(LocalBudgetExceeded):
+            collect_archive(path, "a" * 40, destination, guard=self.Guard(room=8192))
+        self.assertFalse(destination.exists())
+
+    def test_pressure_during_expansion_stops_and_keeps_the_partial_files(self):
+        import tempfile
+        from vm_gate.local_budget import PressureStop
+
+        path = self.archive(
+            {"var/log/a": b"x" * (3 * 1024 * 1024), "var/log/b": b"y" * 100}
+        )
+        destination = Path(tempfile.mkdtemp()) / "evidence"
+        with self.assertRaises(PressureStop):
+            collect_archive(
+                path, "a" * 40, destination, guard=self.Guard(room=10**9, stop_after=1)
+            )
+        self.assertTrue((destination / "var/log/a").exists())
+        self.assertFalse((destination / "var/log/b").exists())
+
+    def test_a_guarded_expansion_that_fits_is_complete(self):
+        import tempfile
+
+        path = self.archive({"var/log/a": b"x" * 5000})
+        destination = Path(tempfile.mkdtemp()) / "evidence"
+        collect_archive(path, "a" * 40, destination, guard=self.Guard(room=10**9))
+        self.assertEqual((destination / "var/log/a").read_bytes(), b"x" * 5000)
