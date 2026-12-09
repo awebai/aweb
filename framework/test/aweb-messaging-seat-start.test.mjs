@@ -29,7 +29,7 @@ const EFFECT_STEPS = ["create", "invite", "request", "receive", "approve", "impo
 const OPERATION = { certificate: "fetch" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-function world(t, { hosted = false, handoff = false, personRead = false } = {}) {
+function world(t, { hosted = false, handoff = false, founder = false, personRead = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aweb-seat-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "agents", "dev", "instances", "dev-1");
@@ -57,6 +57,11 @@ function world(t, { hosted = false, handoff = false, personRead = false } = {}) 
     delete settings.team_admission_home;
     settings.team_admission_handoff = join(root, "handoff");
     mkdirSync(settings.team_admission_handoff, { mode: 0o700 });
+  }
+  // A team whose key this operator's founder home holds admits from it.
+  if (founder) {
+    delete settings.team_admission_home;
+    settings.team_founder_home = join(root, "founder");
   }
   // With no reader home, the bound person reads the team.
   if (personRead) delete settings.team_reader_home;
@@ -879,7 +884,7 @@ const pendingOf = (w, f, bytes, fields = {}) => w.printed({
 
 test("with no reader home the team is read as the bound person, and the binding names no reader home", (t) => {
   const w = world(t, { hosted: true, personRead: true });
-  startSeat({ env: w.env, run: w.run, publish: w.publish });
+  startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() });
   assert.deepEqual(w.calls[0], [w.client.path, "id", "team", "show-server", "--team", "crew", "--namespace", "acme.com", "--human", "did:aw:person", "--human-domain", "acme.com", "--json"]);
   assert.equal(w.frames[0].binding.team.reader_home, null);
 });
@@ -1175,6 +1180,29 @@ test("a hand-off team's seat hands its admit request to the admitter and takes i
   assert.deepEqual(prior.intent, { path: join(dir, ADMIT_INTENT), sha256: sha(intent) });
   const activation = w.calls.find((a) => a.includes("preflight") && JSON.parse(readFileSync(a[a.indexOf("--expected-binding-file") + 1])).stage === "before_activation");
   assert.deepEqual(JSON.parse(readFileSync(activation[activation.indexOf("--expected-binding-file") + 1])).admission.intent, prior.intent);
+});
+
+test("a founder's own team admits its seat from the founder home: the start runs the hand-off's admission itself", (t) => {
+  const w = world(t, { founder: true });
+  completed(startSeat({ env: w.env, run: w.run, publish: w.publish }));
+  assert.deepEqual(w.calls.map(subcommand), ORDER);
+  const { binding } = w.frames[0];
+  assert.deepEqual([binding.team.admission, binding.team.admission_home], ["handoff", null]);
+  const dir = join(w.home, ".aweb-seat-binding-v1");
+  const admit = w.calls.find((a) => a.includes("add-member"));
+  assert.deepEqual(admit, [w.settings.client_path, "id", "team", "add-member", "--team", "crew", "--namespace", "acme.com", "--did", SEAT_KEY, "--name", "dev-1", "--local", "--expected-binding-file", join(dir, ADMIT_INTENT), "--founder-home", w.settings.team_founder_home, "--json"]);
+  const intent = readFileSync(join(dir, ADMIT_INTENT));
+  assert.deepEqual(Object.keys(JSON.parse(intent).evidence), ["seat_chain", "membership"]);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "08-intent.json"))).prior.intent, { path: join(dir, ADMIT_INTENT), sha256: sha(intent) });
+});
+
+test("a founder home another run holds leaves admit intended, and it is not run again", (t) => {
+  const w = world(t, { founder: true });
+  w.answers.admit = () => ({ status: 1, json: { error: { code: "seat_binding_unavailable", message: "held by another run" } } });
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
+  assert.equal(answer.code, "seat_binding_unavailable");
+  assert.equal(w.calls.filter((a) => a.includes("add-member")).length, 1);
+  assert.equal(w.frames.at(-1).steps.admit.state, "intended");
 });
 
 test("only a hand-off's admit request carries evidence", (t) => {

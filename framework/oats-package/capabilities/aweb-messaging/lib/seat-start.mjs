@@ -302,7 +302,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
 
   const seatHome = join(home, SEAT_HOME);
   const hosted = s.hosted_invitation_file !== undefined;
-  const handoff = s.team_admission_handoff;
+  const handoff = s.team_admission_handoff, founder = s.team_founder_home;
   const candidate = {
     binding_id: randomUUID(),
     client: { path: s.client_path, sha256: s.client_sha256, edition: "standing", integration_contract: 1 },
@@ -314,7 +314,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     team: {
       id: team.id, namespace: team.namespace, name: team.name, registry_url: shown.json.registry_url,
       reader_home: s.team_reader_home ?? null,
-      ...(hosted ? { admission: "hosted", admission_home: null } : handoff ? { admission: "handoff", admission_home: null } : { admission_home: s.team_admission_home }),
+      ...(hosted ? { admission: "hosted", admission_home: null } : handoff || founder ? { admission: "handoff", admission_home: null } : { admission_home: s.team_admission_home }),
       service_origin: origin, api_base: shown.json.server_url,
       delivery: { mode: "session", runtime_owner: "external-session", primary_identity_home: seatHome },
     },
@@ -467,12 +467,13 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
         operation: "accept", seat, args: acceptArgs, withMembership: true, limitMs: ACCEPT_TIMEOUT_MS, replays: true, read: acceptedSeat(binding, seat),
         argv: (f) => ["--identity-home", seatHome, "id", "team", "accept-invitation", "--team", acceptArgs.team, "--namespace", acceptArgs.namespace, "--name", acceptArgs.name, "--service", acceptArgs.api_base, "--invitation-file", invitation, "--expected-binding-file", f, "--json"],
       });
-    } else if (handoff) {
+    } else if (handoff || founder) {
       // admit, by the key's holder elsewhere: the request is the admit effect's input, handed off
       // under the binding's name; the holder runs the guarded admission where the key is and writes
-      // its exact stdout beside it. The start waits for it while the hook has room.
+      // its exact stdout beside it. The start waits for it while the hook has room. A founder home on
+      // this computer is that holder, and the start runs its guarded admission of the same input.
       const request = `${binding.binding_id}.admit.json`;
-      const reply = join(handoff, `${binding.binding_id}.admit-answer.json`);
+      const reply = handoff && join(handoff, `${binding.binding_id}.admit-answer.json`);
       const admitArgs = { team: binding.team.name, namespace: binding.team.namespace, did: seat.did_key, name: alias, registry_url: binding.team.registry_url };
       // The holder is on another computer and reads nothing on this one: the request carries the
       // seat's installed chain, as an ID chain header, and the person's hand-back, both public, inside
@@ -485,7 +486,8 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       };
       admitted = effect("admit", {
         seat, args: admitArgs, withMembership: true, evidence, read: admittedSeat(binding, seat, "admit"),
-        dispatch: (input) => {
+        argv: (f) => ["id", "team", "add-member", "--team", admitArgs.team, "--namespace", admitArgs.namespace, "--did", admitArgs.did, "--name", admitArgs.name, "--local", "--expected-binding-file", f, "--founder-home", founder, "--json"],
+        dispatch: founder ? undefined : (input) => {
           writeDurable(handoff, request, input);
           while (!delivered(reply)) {
             if (!leaves(INVITATION_POLL_MS)) return refuse("seat_admission_unanswered", `no admission answered the admit request ${join(handoff, request)} at ${reply} while the spawn hook had room`);
@@ -512,7 +514,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     const { team_id, registry_url, member_did_key, certificate_id, certificate_sha256 } = admitted.json.admission;
     // A hand-off's Admission also names the admit intent it handed off: its receipt has no admitter's
     // record on this computer to be checked against, so the intent binds it to this attempt.
-    const admission = { team_id, registry_url, member_did_key, certificate_id, certificate_sha256, owner_receipt: admitted.result, ...(handoff ? { intent: admitted.intent } : {}) };
+    const admission = { team_id, registry_url, member_did_key, certificate_id, certificate_sha256, owner_receipt: admitted.result, ...(handoff || founder ? { intent: admitted.intent } : {}) };
     const activatable = before("activation", `The seat was issued its certificate by the machine and admitted to the team; it has not installed its team certificate. ${ISSUED_PARTIAL}`, { admission });
     if (!activatable.ok) return activatable;
 
