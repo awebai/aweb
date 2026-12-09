@@ -53,13 +53,13 @@ func newSeatBindingMembershipWorld(t *testing.T, ctx context.Context) seatBindin
 				ReaderHome: op.member(t, ctx), ServiceOrigin: op.origin, APIBase: op.base,
 			},
 		},
-		handback: person.memberHandback(t, ctx, op.pin(t), op.domain, added.CertificateID),
+		handback: person.memberHandback(t, ctx, op.pin(t), op.domain, "crew", added.CertificateID),
 	}
 }
 
-// memberHandback is the person's certificate as their own member read of it
-// returns it, through the person's signing session.
-func (w personWorld) memberHandback(t *testing.T, ctx context.Context, pin, domain, certificateID string) awid.MembershipHandback {
+// memberHandback is the person's certificate of team in domain as their own
+// member read of it returns it, through the person's signing session.
+func (w personWorld) memberHandback(t *testing.T, ctx context.Context, pin, domain, team, certificateID string) awid.MembershipHandback {
 	t.Helper()
 	registry, err := registrysel.Client(w.Resolver, pin)
 	if err != nil {
@@ -67,7 +67,7 @@ func (w personWorld) memberHandback(t *testing.T, ctx context.Context, pin, doma
 	}
 	session := newHumanSigningSession(w.Person, w.Keychain, func(string) ([]byte, error) { return []byte(personPassphrase), nil }, &bytes.Buffer{})
 	defer session.close()
-	cert, header, err := registry.FetchTeamCertificateHeaderWithSigner(ctx, pin, domain, "crew", certificateID, w.Person.DIDKey, session.sign)
+	cert, header, err := registry.FetchTeamCertificateHeaderWithSigner(ctx, pin, domain, team, certificateID, w.Person.DIDKey, session.sign)
 	if err != nil {
 		t.Fatalf("the person's member read: %v", err)
 	}
