@@ -2243,9 +2243,8 @@ address into an ordinary team T that a hosted service holds. With
 select the inviting person, through their keychain or selected custody. They
 sign once, with their membership of M (T's organisation's admin team by
 default): its certificate and their chain, in the existing member request
-authentication, to `POST S/v1/organisations/member-invitations` with the
-closed body `{team: T's bare name, address (trimmed and lowercased),
-alias_hint?}`. Before anything is sent, M's team server record must verify
+authentication, in the member-invitation mint below with the closed body
+`{team: T's bare name, address (trimmed and lowercased), alias_hint?}`. Before anything is sent, M's team server record must verify
 and name exactly S. The answer must be a person's global invitation to T
 whose `aw_inv_v1_` token names S. Answer: `{status: "invited", invite_id,
 team_id, address, alias_hint?, expires_at, invitation}`; the invitation is
@@ -2318,18 +2317,78 @@ first-person sign-in and enrollment). The intent (service, address, existing
 or new ID, and the chosen ID and key) is pinned per invitation before
 sign-in, in a file named by the token's digest; a resume with any of them
 changed refuses as `join_subject_changed`. The session inspects the
-invitation (`POST /api/v1/cli/sessions/{session}/team-invitations/inspect`,
-body `{token}`) and accepts it (`.../accept`) with the person's closed
-acceptance: `{token, subject_id, subject_did_key, subject_id_chain,
-identity_scope: "global", name}`, under the additive scope `cli.team_accept`.
-The session's request signature is the proof of the key. The name is the
-one the invitation fixes, else `--name`. The same bytes are sent again while
-the admission is `unsettled`. An admitted certificate is read back active
-and installed as the fixed-person join does. Answer: `{identity: {status:
-"registered" | "pending", id, did_key, domain}, admission: {status: "joined"
-| "already_joined" | "pending" | "refused", code?, team_id, alias?,
-certificate_id?, membership?}}`. A registered identity is kept when the
-admission is pending or refused.
+invitation and accepts it with the person's closed acceptance, through the
+inspect and accept operations below, under the additive scope
+`cli.team_accept`. The session's request signature is the proof of the key.
+The name is the one the invitation fixes, else `--name`. The same bytes are
+sent again while the admission is `unsettled`. An admitted certificate is
+read back active and installed as the fixed-person join does. Answer:
+`{identity: {status: "registered" | "pending", id, did_key, domain},
+admission: {status: "joined" | "already_joined" | "pending" | "refused",
+code?, team_id, alias?, certificate_id?, membership?}}`. A registered
+identity is kept when the admission is pending or refused.
+
+The hosted invitation and join reach the team's hosted service through a
+deliberate operator interface. Its operations are listed here, and each one
+is a hosted endpoint instance added to the private-boundary baseline
+(`scripts/check-private-boundary.py`). Like section 3.2's fixed-subject
+targets and section 3.7's team creation, they carry public identity and team
+proofs and never a hosted account schema. Implementing them is an operator
+responsibility; their presence in the native client does not establish
+service support.
+
+S is the hosted service's API base: its origin with the `/api` mount, such as
+`https://host/api`. The invitation's `aw_inv_v1_` token names S, and join
+refuses a token whose base is not such a mount (`hostedJoinOrigin`). Below
+the origin every path starts with `/api/v1/`, so at S each target is S
+followed by `/v1/`.
+
+- **Mint.** `POST /api/v1/organisations/member-invitations` at S
+  (`awid.Client.PostAgentInvitation`, `MemberInvitationMint`).
+  - **Signing:** the existing member request authentication of the inviter's
+    membership of M, meaning its team certificate, their ID chain, and the
+    signed payload over the exact method, path and body.
+  - **Body:** the closed body above.
+  - **Answer:** a 200 is `{invite_id, team_id, subject_kind: "person",
+    identity_scope: "global", alias_hint, expires_at, token}`. Any other
+    status is a refusal, whose `code` the client reports, for example
+    `invitation_already_outstanding`.
+  - **Composition:** the client composes the target from a selected base as
+    it does for every invitation target. A base ending in `/api` takes
+    `/v1/organisations/member-invitations`, and any other base takes the
+    whole path (`TestMemberInvitationMintIsATeamAuthenticatedPost` covers
+    both).
+  - **Delivery:** one attempt, with no redirect, cookie authority or retry.
+- **Inspect.** `POST /api/v1/cli/sessions/{session_id}/team-invitations/inspect`
+  at S's origin, in the person's signed-in session (`founderauth`,
+  `InspectTeamInvitation`).
+  - **Signing:** as every session request is signed, by the session's
+    person.
+  - **Body:** `{token}`, the complete original token.
+  - **Answer:** `{invite_id, team_id, server_url, alias_hint, expires_at,
+    status}`, given only to a session whose account verified the invited
+    address.
+- **Accept.** `POST /api/v1/cli/sessions/{session_id}/team-invitations/accept`
+  at S's origin, in the same session (`AcceptTeamInvitation`).
+  - **Body:** the closed acceptance `{token, subject_id, subject_did_key,
+    subject_id_chain, identity_scope: "global", name}`.
+  - **Answer:** `{status: "unsettled" | "admitted", invite_id, admission_id,
+    certificate_id, team_id, server_url, subject_id, subject_did_key,
+    identity_scope, name, team_cert, certificate_status,
+    retry_after_seconds}`.
+  - **Checks:** the client takes an admitted answer only when it names the
+    inspected invitation, its team and name, and this session's person, as a
+    global membership with `certificate_status` active. It still reads the
+    certificate back at the registry before it reports the person joined.
+- **List and revoke, named but never sent by the client.** These matter when
+  a mint's result is unknown, or when an outstanding invitation blocks a new
+  one. The client's message then names the collection's list,
+  `GET /api/v1/organisations/member-invitations`, and its revoke,
+  `DELETE /api/v1/organisations/member-invitations/{invite_id}`, each made
+  as the same person.
+
+The session these operations run in is the sign-in session described in
+"Founding an organisation", with the `cli.team_accept` scope added.
 
 A person whose own registry is not the team's uses the team they joined as
 the cross-issuer member does (`docs/team-auth-envelope-v2.md`, "Ordinary
