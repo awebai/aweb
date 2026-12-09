@@ -27,7 +27,7 @@ BUILT = {
     "commit": "c" * 40,
     "images": {
         name: {"image_id": f"sha256:{n:064x}"}
-        for n, name in enumerate(("awid", "server", "person", "operator"), 1)
+        for n, name in enumerate(("awid", "server", "person", "operator", "machine"), 1)
     },
     "founder_read": {"path": "/out/founder-read", "sha256": "f" * 64},
 }
@@ -220,6 +220,10 @@ class Lane(Base):
         self.assertEqual(
             journeys.environment["INSTALLED_PERSON_IMAGE"],
             BUILT["images"]["person"]["image_id"],
+        )
+        self.assertEqual(
+            journeys.environment["INSTALLED_MACHINE_IMAGE"],
+            BUILT["images"]["machine"]["image_id"],
         )
 
     def test_a_failed_journey_fails_its_row_and_the_lane_but_the_next_cases_run(self):

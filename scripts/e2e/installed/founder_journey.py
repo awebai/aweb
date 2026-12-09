@@ -93,8 +93,13 @@ PERSON_RUNTIME = "/tmp/joined-person-runtime"
 # that already holds one (aweb id_human.go:103-122, refuseQuietSecondHuman). Hers is inside the person user's own
 # home, 0700; the session bus and the Secret Service are shared, their entries keyed by each person's did:aw.
 SECOND_PERSON_HOME = "/home/person/carol"
-# The machine a person adds: its own identity home in the person's container, beside their installed pair.
-MACHINE_HOME = "/home/person/machine"
+# The machine a person adds is its own computer: the machine image's user, with the pair installed into its own home
+# and its identity home beside it, on that container's own storage. Only request and response files cross the
+# exchange directory; the machine's key never does.
+MACHINE_IMAGE_ENV = "INSTALLED_MACHINE_IMAGE"
+MACHINE_USER_HOME = "/home/machine"
+MACHINE_INSTALLED = f"{MACHINE_USER_HOME}/aweb-pair"
+MACHINE_HOME = f"{MACHINE_USER_HOME}/identity"
 ADAPTER = HERE / "e5-person-pty.py"
 # The world a case runs in, held by the lane (scripts/e2e/installed_world.py).
 WORLD = HERE.parent / "installed_world.py"
@@ -1666,6 +1671,107 @@ class Journey:
             *argv,
         ]
 
+    def install_pair(self, role: str, container: str, installed: str) -> None:
+        """ROLE's container gets the release pair through its installer into INSTALLED, in the user's own home;
+        the aweb on PATH is that one, its bytes are the receipt's and its version names the receipt's."""
+        result = self.call(
+            f"{role}-install",
+            [
+                "docker",
+                "exec",
+                container,
+                "/pair/aweb-release-pair",
+                "install",
+                "/pair/archive.tar.gz",
+                installed,
+                self.bundle_sha256,
+            ],
+        )
+        if result.returncode:
+            raise Unexpected(
+                f"the release pair did not install for the {role}: {result.stderr.strip()}"
+            )
+        located = self.call(
+            f"{role}-installed",
+            ["docker", "exec", container, "sh", "-c", f"command -v {CLI}"],
+        )
+        path = located.stdout.strip()
+        if located.returncode or path != f"{installed}/{CLI}":
+            raise Unexpected(
+                f"the {role}'s aweb on PATH is {path!r}, not the installed {installed}/{CLI}"
+            )
+        # The images have no sha256sum: the installed bytes are read out and digested here.
+        read = self.call(
+            f"{role}-installed-sha256",
+            ["docker", "exec", container, "cat", path],
+            binary=True,
+        )
+        digest = hashlib.sha256(read.stdout).hexdigest()
+        if read.returncode or digest != self.executable_sha256:
+            raise Unexpected(
+                f"the {role}'s installed aweb read exited {read.returncode} with digest {digest}, not "
+                f"the receipt's {self.executable_sha256}: {read.stderr.decode('utf-8', 'replace')}"
+            )
+        result = self.call(
+            f"{role}-installed-version",
+            ["docker", "exec", container, path, "version", "--json"],
+        )
+        check_version(result.stdout, result.returncode, self.version, self.revision)
+
+    def machine_exec(self, *argv: str) -> list[str]:
+        return ["docker", "exec", "-it", "-w", "/exchange", self.machine, *argv]
+
+    def start_machine(self) -> None:
+        """The machine role: the machine image as its own user, on the world's network with the run CA, sharing
+        only the exchange directory with the person and the issuer; the pair installed with its installer into the
+        user's own home and verified by its bytes; no identity yet."""
+        network = self.network()
+        user = network.index("--user")
+        del network[user : user + 2]
+        argv = [
+            "docker",
+            "run",
+            "-d",
+            "--pull",
+            "never",
+            "--name",
+            self.machine,
+            "--label",
+            f"aweb.installed.project={self.state['project']}",
+            *network,
+            "-e",
+            f"PATH={MACHINE_INSTALLED}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "-v",
+            f"{self.archive}:/pair/archive.tar.gz:ro",
+            "-v",
+            f"{self.installer}:/pair/aweb-release-pair:ro",
+            "-v",
+            f"{self.exchange}:/exchange",
+            "--workdir",
+            "/exchange",
+            "--entrypoint",
+            "sleep",
+            self.machine_image,
+            "infinity",
+        ]
+        if self.call("machine-start", argv).returncode:
+            raise Unexpected("the machine role did not start")
+        self.install_pair("machine", self.machine, MACHINE_INSTALLED)
+        fresh = self.call(
+            "machine-fresh",
+            [
+                "docker",
+                "exec",
+                self.machine,
+                "sh",
+                "-eu",
+                "-c",
+                f'test "$(id -u)" != 0; test "$HOME" = {MACHINE_USER_HOME}; test ! -e {MACHINE_HOME}',
+            ],
+        )
+        if fresh.returncode:
+            raise Unexpected(f"machine-fresh exited {fresh.returncode}")
+
     def start_person(self) -> None:
         """The person role: the E5 person image as its own user, on the world's network with the run CA, sharing
         only the exchange directory with the issuer; the pair installed with its installer into the user's own home
@@ -1702,49 +1808,7 @@ class Journey:
         ]
         if self.call("person-start", argv).returncode:
             raise Unexpected("the person role did not start")
-        result = self.call(
-            "person-install",
-            [
-                "docker",
-                "exec",
-                self.person,
-                "/pair/aweb-release-pair",
-                "install",
-                "/pair/archive.tar.gz",
-                PERSON_INSTALLED,
-                self.bundle_sha256,
-            ],
-        )
-        if result.returncode:
-            raise Unexpected(
-                f"the release pair did not install for the person: {result.stderr.strip()}"
-            )
-        located = self.call(
-            "person-installed",
-            ["docker", "exec", self.person, "sh", "-c", f"command -v {CLI}"],
-        )
-        path = located.stdout.strip()
-        if located.returncode or path != f"{PERSON_INSTALLED}/{CLI}":
-            raise Unexpected(
-                f"the person's aweb on PATH is {path!r}, not the installed {PERSON_INSTALLED}/{CLI}"
-            )
-        # The image has no sha256sum: the installed bytes are read out and digested here.
-        read = self.call(
-            "person-installed-sha256",
-            ["docker", "exec", self.person, "cat", path],
-            binary=True,
-        )
-        digest = hashlib.sha256(read.stdout).hexdigest()
-        if read.returncode or digest != self.executable_sha256:
-            raise Unexpected(
-                f"the person's installed aweb read exited {read.returncode} with digest {digest}, not "
-                f"the receipt's {self.executable_sha256}: {read.stderr.decode('utf-8', 'replace')}"
-            )
-        result = self.call(
-            "person-installed-version",
-            ["docker", "exec", self.person, path, "version", "--json"],
-        )
-        check_version(result.stdout, result.returncode, self.version, self.revision)
+        self.install_pair("person", self.person, PERSON_INSTALLED)
         setup = [
             (
                 "person-fresh",
@@ -2398,9 +2462,7 @@ class Journey:
         (the fingerprint the machine was given, then one unlock), and the machine's import; its did:aw."""
 
         def machine_cli(*argv: str) -> list[str]:
-            return self.person_exec(
-                CLI, "--identity-home", MACHINE_HOME, *argv, home=self.homes[person]
-            )
+            return self.machine_exec(CLI, "--identity-home", MACHINE_HOME, *argv)
 
         def person_cli(*argv: str) -> list[str]:
             return self.person_exec(
@@ -2724,6 +2786,7 @@ class Journey:
             first["founder_id"],
         )
         # K7: Bob adds his machine, signing for it once.
+        self.start_machine()
         self.add_machine(bob, PERSON_DOMAIN)
 
     def m(self) -> None:
@@ -2869,6 +2932,13 @@ class Journey:
             for directory in ("cwd-second", "issuer"):
                 (self.fs / directory).mkdir(mode=0o700)
             self.passphrases, self.homes = {}, {}
+        if self.case == "k":
+            self.machine = f"{self.state['project']}-machine"
+            self.machine_image = os.environ.get(MACHINE_IMAGE_ENV, "")
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", self.machine_image):
+                raise Unexpected(
+                    f"{MACHINE_IMAGE_ENV} {self.machine_image!r} is not one image id"
+                )
         self.start()
         getattr(self, self.case if not CASES[self.case]["loss"] else "lost")()
 

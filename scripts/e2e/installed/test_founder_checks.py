@@ -1120,7 +1120,8 @@ class Machine(unittest.TestCase):
         journey.passphrases = {"did:aw:B": "pw"}
         journey.homes = {"did:aw:B": None}
         calls = []
-        journey.person_exec = lambda *argv, home=None: list(argv)
+        journey.person_exec = lambda *argv, home=None: ["PERSON", *argv]
+        journey.machine_exec = lambda *argv: ["MACHINE", *argv]
 
         def at_terminal(name, argv, prompts=(), succeed=True):
             calls.append(
@@ -1172,8 +1173,9 @@ class Machine(unittest.TestCase):
             ],
         )
         by = {c["name"]: c for c in calls}
-        machine = ["aweb", "--identity-home", self.HOME]
+        machine = ["MACHINE", "aweb", "--identity-home", self.HOME]
         person = [
+            "PERSON",
             "aweb",
             "id",
             "child",
@@ -1264,6 +1266,13 @@ class Machine(unittest.TestCase):
         self.assertRegex("Passphrase for that human key: ", approve[1][1])
         self.assertEqual(approve[1][2], "pw")
 
+    def test_the_machine_is_its_own_computer_and_its_key_is_never_shared(self):
+        """The machine's home is on the machine container's own storage: not under the exchange directory the
+        person and the issuer share, and not under the person's home."""
+        self.assertTrue(self.HOME.startswith(fj.MACHINE_USER_HOME + "/"))
+        for shared in ("/exchange", "/w/exchange", "/home/person"):
+            self.assertFalse(self.HOME.startswith(shared), shared)
+
     def test_a_wrong_answer_at_any_step_stops_the_machine_step(self):
         for name, change in [
             ("machine-create", {"status": "resumed"}),
@@ -1278,6 +1287,79 @@ class Machine(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(fj.Unexpected):
                 journey.add_machine("did:aw:B", fj.PERSON_DOMAIN)
 
+    def test_the_machine_starts_as_its_own_user_with_the_pair_installed_and_verified(
+        self,
+    ):
+        import hashlib
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        journey = fj.Journey.__new__(fj.Journey)
+        journey.state = {
+            "project": "p",
+            "network": "n",
+            "dns_ip": "10.0.0.2",
+            "ca_pem": "/ca.pem",
+        }
+        journey.user = "501:20"
+        journey.machine = "p-machine"
+        journey.machine_image = "sha256:" + "m" * 64
+        journey.archive, journey.installer = Path("/a.tar.gz"), Path("/installer")
+        journey.exchange = Path(tempfile.mkdtemp())
+        journey.bundle_sha256 = "b" * 64
+        installed = b"\x7fELF aweb"
+        journey.executable_sha256 = hashlib.sha256(installed).hexdigest()
+        journey.version, journey.revision = "1.0.0", "r" * 40
+        calls = []
+
+        def call(name, argv, stdin=None, binary=False, timeout=None):
+            calls.append((name, argv))
+            out = ""
+            if name == "machine-installed":
+                out = f"{fj.MACHINE_INSTALLED}/{fj.CLI}\n"
+            if name == "machine-installed-sha256":
+                out = installed
+            if name == "machine-installed-version":
+                out = json.dumps(
+                    {
+                        "version": "1.0.0",
+                        "commit": "r" * 40,
+                        "commit_repo": fj.COMMIT_REPO,
+                        "built": "x",
+                    }
+                )
+            return subprocess.CompletedProcess(argv, 0, out, "")
+
+        journey.call = call
+        journey.start_machine()
+        by = dict(calls)
+        self.assertEqual(
+            [n for n, _ in calls],
+            [
+                "machine-start",
+                "machine-install",
+                "machine-installed",
+                "machine-installed-sha256",
+                "machine-installed-version",
+                "machine-fresh",
+            ],
+        )
+        start = by["machine-start"]
+        self.assertEqual(start[-2:], [journey.machine_image, "infinity"])
+        self.assertNotIn("--user", start)
+        self.assertIn(f"{journey.exchange}:/exchange", start)
+        self.assertIn("aweb.installed.project=p", start)
+        self.assertFalse(any(a.endswith(":" + fj.MACHINE_USER_HOME) for a in start))
+        self.assertEqual(
+            by["machine-install"][-3:],
+            ["/pair/archive.tar.gz", fj.MACHINE_INSTALLED, journey.bundle_sha256],
+        )
+        self.assertEqual(
+            journey.machine_exec("aweb", "id"),
+            ["docker", "exec", "-it", "-w", "/exchange", "p-machine", "aweb", "id"],
+        )
+
     def test_case_k_ends_with_bob_adding_his_machine(self):
         import ast
         import inspect
@@ -1290,3 +1372,30 @@ class Machine(unittest.TestCase):
         self.assertIsNotNone(call)
         self.assertEqual(getattr(call.func, "attr", None), "add_machine")
         self.assertEqual([ast.unparse(a) for a in call.args], ["bob", "PERSON_DOMAIN"])
+        before = body[-2]
+        self.assertEqual(ast.unparse(before), "self.start_machine()")
+
+    def test_case_k_names_its_machine_and_reads_the_machine_image(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        journey = fj.Journey.__new__(fj.Journey)
+        journey.case, journey.state = "k", {"project": "p"}
+        journey.fs = Path(tempfile.mkdtemp())
+        journey.adapter = lambda: None
+        journey.start = lambda: None
+        journey.k = lambda: None
+        image = "sha256:" + "a" * 64
+        with mock.patch.dict(os.environ, {fj.MACHINE_IMAGE_ENV: image}):
+            journey.run()
+        self.assertEqual((journey.machine, journey.machine_image), ("p-machine", image))
+        for bad in ("", "latest"):
+            with (
+                self.subTest(image=bad),
+                mock.patch.dict(os.environ, {fj.MACHINE_IMAGE_ENV: bad}),
+                self.assertRaises(fj.Unexpected),
+            ):
+                journey.fs = Path(tempfile.mkdtemp())
+                journey.run()

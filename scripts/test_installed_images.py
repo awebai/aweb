@@ -20,6 +20,7 @@ RECIPES = (
     "server/Dockerfile",
     "scripts/e2e/installed/person.Dockerfile",
     "scripts/e2e/installed/operator.Dockerfile",
+    "scripts/e2e/installed/machine.Dockerfile",
 )
 
 # The person image's whole installed-package table, as its recipe writes it with dpkg-query.
@@ -131,10 +132,11 @@ class Build(unittest.TestCase):
         record = build_all(Path("/repo"), self.out, run=docker)
         self.assertEqual(record["commit"], COMMIT)
         self.assertEqual(
-            sorted(record["images"]), ["awid", "operator", "person", "server"]
+            sorted(record["images"]),
+            ["awid", "machine", "operator", "person", "server"],
         )
         builds = [c for c in docker.calls if c[:2] == ["docker", "build"]]
-        self.assertEqual(len(builds), 4)
+        self.assertEqual(len(builds), 5)
         for name, entry in record["images"].items():
             self.assertRegex(entry["image_id"], r"^sha256:[0-9a-f]{64}$")
             self.assertEqual(entry["platform"], "linux/amd64")
@@ -148,6 +150,17 @@ class Build(unittest.TestCase):
         )
         self.assertIn(f"PYTHON_IMAGE={images.PYTHON_IMAGE}", operator)
         self.assertIn(f"UV_IMAGE={images.UV_IMAGE}", operator)
+        machine = next(
+            c for c in builds if str(self.out / "machine" / "Dockerfile") in c
+        )
+        self.assertEqual(machine[-1], str(self.out / "machine"))
+        for arg in (
+            f"NODE_IMAGE={images.MACHINE_NODE_IMAGE}",
+            f"UV_IMAGE={images.MACHINE_UV_IMAGE}",
+            f"HERMES_SOURCE_SHA={images.HERMES_SOURCE_SHA}",
+            f"HERMES_PYTHON={images.HERMES_PYTHON}",
+        ):
+            self.assertIn(arg, machine)
         for build in builds:
             self.assertIn("linux/amd64", build)
         archive = next(c for c in docker.calls if "archive" in c)
@@ -354,6 +367,20 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class HermesPins(unittest.TestCase):
+    """The machine's Hermes is the one the Hermes stage runs: the Makefile's HERMES_SOURCE_SHA and the stage
+    image's Python, so the repository pins Hermes in one place."""
+
+    def test_the_machine_s_hermes_is_the_makefile_s_and_the_stage_s(self):
+        root = Path(__file__).resolve().parents[1]
+        makefile = (root / "Makefile").read_text(encoding="utf-8")
+        self.assertIn(f"HERMES_SOURCE_SHA := {images.HERMES_SOURCE_SHA}\n", makefile)
+        stage = (root / "scripts" / "e2e" / "user_paths_hermes.Dockerfile").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(f"ARG HERMES_PYTHON={images.HERMES_PYTHON}\n", stage)
+
+
 class CommittedRecipes(unittest.TestCase):
     """Every recipe and context comes from the committed export: a working-tree change to a recipe is never
     built, and the record names each recipe's digest and the source tree."""
@@ -362,7 +389,7 @@ class CommittedRecipes(unittest.TestCase):
         self.repo = Path(tempfile.mkdtemp()) / "repo"
         recipes = self.repo / "scripts" / "e2e" / "installed"
         recipes.mkdir(parents=True)
-        for name in ("person.Dockerfile", "operator.Dockerfile"):
+        for name in ("person.Dockerfile", "operator.Dockerfile", "machine.Dockerfile"):
             (recipes / name).write_text(f"FROM committed-{name}\n", encoding="utf-8")
         for recipe in ("awid/Dockerfile.release", "server/Dockerfile"):
             (self.repo / recipe).parent.mkdir(parents=True, exist_ok=True)
@@ -386,7 +413,7 @@ class CommittedRecipes(unittest.TestCase):
             subprocess.run(
                 ["git", "-C", str(self.repo), *argv], check=True, capture_output=True
             )
-        for name in ("person.Dockerfile", "operator.Dockerfile"):
+        for name in ("person.Dockerfile", "operator.Dockerfile", "machine.Dockerfile"):
             (recipes / name).write_text("FROM uncommitted\n", encoding="utf-8")
         self.out = Path(tempfile.mkdtemp()) / "images"
 
@@ -417,6 +444,7 @@ class CommittedRecipes(unittest.TestCase):
         record = build_all(self.repo, self.out, run=self.runner())
         self.assertEqual(self.built["person"], "FROM committed-person.Dockerfile\n")
         self.assertEqual(self.built["operator"], "FROM committed-operator.Dockerfile\n")
+        self.assertEqual(self.built["machine"], "FROM committed-machine.Dockerfile\n")
         tree = subprocess.run(
             ["git", "-C", str(self.repo), "rev-parse", "HEAD^{tree}"],
             capture_output=True,
@@ -429,7 +457,7 @@ class CommittedRecipes(unittest.TestCase):
 
     def test_each_build_keeps_its_whole_output(self):
         build_all(self.repo, self.out, run=self.runner())
-        for name in ("awid", "server", "person", "operator"):
+        for name in ("awid", "server", "person", "operator", "machine"):
             self.assertTrue((self.out / f"{name}.build.log").exists(), name)
 
 

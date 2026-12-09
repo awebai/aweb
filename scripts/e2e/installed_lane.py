@@ -167,6 +167,7 @@ def run_case(
     environment = {
         **os.environ,
         "INSTALLED_PERSON_IMAGE": built["images"]["person"]["image_id"],
+        "INSTALLED_MACHINE_IMAGE": built["images"]["machine"]["image_id"],
         "FOUNDER_OPERATOR_IMAGE": built["images"]["operator"]["image_id"],
         "DOCKER_CLI_HINTS": "false",
     }

@@ -9,6 +9,8 @@ working tree. Built for linux/amd64, each by its source-owned recipe:
 - server: server/Dockerfile, the stock aweb server (case K);
 - person: installed/person.Dockerfile, the person role's Secret Service and session bus;
 - operator: installed/operator.Dockerfile over the export's awid, key-holder and mailbox-verifier (case m);
+- machine: installed/machine.Dockerfile, the computer a person adds: node for the pair's framework and Hermes,
+  which answers the started agent's mail (case k);
 and founder-read (cli/go/aweb/cmd/founder-read), the independent reader, with Go.
 
 Each image is named by the id its own build wrote (--iidfile), read back from the engine as that id and
@@ -36,6 +38,16 @@ PYTHON_IMAGE = (
     "@sha256:97983fa8cc88343512862c62307159a82261c3528dc025f79e5a3f7af43e50b4"
 )
 UV_IMAGE = "ghcr.io/astral-sh/uv:0.9.22@sha256:1ffe3dc06d4a9a2116279620f21dd1fdb7e3c2b2ca80095010bde524c61dfabd"
+# The machine image's bases: the framework container's node (framework/container/agent/Dockerfile), and the uv
+# the Hermes stage installs Hermes with (scripts/e2e/user_paths_hermes.Dockerfile), by its index digest.
+MACHINE_NODE_IMAGE = (
+    "node:22-bookworm-slim"
+    "@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d"
+)
+MACHINE_UV_IMAGE = "ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e597550000edbe78fdc2594d5cd8de1a217f504c"
+# Hermes as the Hermes stage runs it: the Makefile's HERMES_SOURCE_SHA on the stage image's Python.
+HERMES_SOURCE_SHA = "3b421578588243f920886e6fe79a6faa87ea026e"
+HERMES_PYTHON = "3.14.6"
 IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
 BUILD_TIMEOUT = 1800
 
@@ -331,6 +343,12 @@ def build_all(
         source / "scripts" / "e2e" / "installed" / "person.Dockerfile",
         person / "Dockerfile",
     )
+    machine = out / "machine"
+    machine.mkdir()
+    shutil.copyfile(
+        source / "scripts" / "e2e" / "installed" / "machine.Dockerfile",
+        machine / "Dockerfile",
+    )
     built = {
         "awid": build("awid", source / "awid" / "Dockerfile.release", source, out, run),
         "server": build("server", source / "server" / "Dockerfile", source, out, run),
@@ -347,6 +365,19 @@ def build_all(
             out,
             run,
             build_args=(f"PYTHON_IMAGE={PYTHON_IMAGE}", f"UV_IMAGE={UV_IMAGE}"),
+        ),
+        "machine": build(
+            "machine",
+            machine / "Dockerfile",
+            machine,
+            out,
+            run,
+            build_args=(
+                f"NODE_IMAGE={MACHINE_NODE_IMAGE}",
+                f"UV_IMAGE={MACHINE_UV_IMAGE}",
+                f"HERMES_SOURCE_SHA={HERMES_SOURCE_SHA}",
+                f"HERMES_PYTHON={HERMES_PYTHON}",
+            ),
         ),
     }
     reader = out / "founder-read"
