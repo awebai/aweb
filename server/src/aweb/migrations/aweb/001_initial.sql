@@ -268,51 +268,6 @@ CREATE TABLE {{tables.app_installation_verifications}} (
     created_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
     CONSTRAINT app_installation_verifications_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'complete'::text])))
 );
-CREATE TABLE {{tables.app_registry_apps}} (
-    app_id text NOT NULL,
-    origin text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT app_registry_apps_app_id_not_blank CHECK ((btrim(app_id) <> ''::text)),
-    CONSTRAINT app_registry_apps_origin_not_blank CHECK ((btrim(origin) <> ''::text))
-);
-CREATE TABLE {{tables.app_registry_emit_keys}} (
-    app_id text NOT NULL,
-    origin text NOT NULL,
-    digest text NOT NULL,
-    key_id text NOT NULL,
-    did_key text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    revoked_at timestamp with time zone,
-    CONSTRAINT app_registry_emit_keys_did_key_not_blank CHECK ((btrim(did_key) <> ''::text)),
-    CONSTRAINT app_registry_emit_keys_key_id_not_blank CHECK ((btrim(key_id) <> ''::text))
-);
-CREATE TABLE {{tables.app_registry_entries}} (
-    app_id text NOT NULL,
-    origin text NOT NULL,
-    digest text NOT NULL,
-    app_version text NOT NULL,
-    manifest_version integer NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT app_registry_entries_app_id_not_blank CHECK ((btrim(app_id) <> ''::text)),
-    CONSTRAINT app_registry_entries_app_version_not_blank CHECK ((btrim(app_version) <> ''::text)),
-    CONSTRAINT app_registry_entries_digest_sha256 CHECK ((digest ~ '^sha256:[0-9a-f]{64}$'::text)),
-    CONSTRAINT app_registry_entries_manifest_version_positive CHECK ((manifest_version > 0)),
-    CONSTRAINT app_registry_entries_origin_not_blank CHECK ((btrim(origin) <> ''::text))
-);
-CREATE TABLE {{tables.app_registry_event_types}} (
-    app_id text NOT NULL,
-    origin text NOT NULL,
-    digest text NOT NULL,
-    event_type text NOT NULL,
-    default_delivery_intent text DEFAULT 'ambient'::text NOT NULL,
-    description text DEFAULT ''::text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT app_registry_event_types_default_delivery_intent_check CHECK ((default_delivery_intent = ANY (ARRAY['wake'::text, 'steer'::text, 'ambient'::text]))),
-    CONSTRAINT app_registry_event_types_event_not_blank CHECK ((btrim(event_type) <> ''::text))
-);
 CREATE TABLE {{tables.audit_log}} (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     team_id text NOT NULL,
@@ -908,16 +863,6 @@ ALTER TABLE ONLY {{tables.app_installation_requests}}
     ADD CONSTRAINT app_installation_requests_pkey PRIMARY KEY (request_id);
 ALTER TABLE ONLY {{tables.app_installation_verifications}}
     ADD CONSTRAINT app_installation_verifications_pkey PRIMARY KEY (job_id);
-ALTER TABLE ONLY {{tables.app_registry_apps}}
-    ADD CONSTRAINT app_registry_apps_app_id_origin_key UNIQUE (app_id, origin);
-ALTER TABLE ONLY {{tables.app_registry_apps}}
-    ADD CONSTRAINT app_registry_apps_pkey PRIMARY KEY (app_id, origin);
-ALTER TABLE ONLY {{tables.app_registry_emit_keys}}
-    ADD CONSTRAINT app_registry_emit_keys_pkey PRIMARY KEY (app_id, origin, digest, key_id);
-ALTER TABLE ONLY {{tables.app_registry_entries}}
-    ADD CONSTRAINT app_registry_entries_pkey PRIMARY KEY (app_id, origin, digest);
-ALTER TABLE ONLY {{tables.app_registry_event_types}}
-    ADD CONSTRAINT app_registry_event_types_pkey PRIMARY KEY (app_id, origin, digest, event_type);
 ALTER TABLE ONLY {{tables.audit_log}}
     ADD CONSTRAINT audit_log_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY {{tables.chat_message_reads}}
@@ -1049,8 +994,6 @@ CREATE INDEX idx_app_events_team_type_resource ON {{tables.app_events}} USING bt
 CREATE INDEX idx_app_hook_bindings_active ON {{tables.app_hook_bindings}} USING btree (team_id, catalog_id, catalog_version, hook, kind) WHERE (state = 'active'::text);
 CREATE INDEX idx_app_hook_bindings_app ON {{tables.app_hook_bindings}} USING btree (team_id, app_id, catalog_id, catalog_version, hook);
 CREATE UNIQUE INDEX idx_app_hook_bindings_declaration ON {{tables.app_hook_bindings}} USING btree (team_id, app_id, digest, COALESCE(installation_id, ''::text), COALESCE(generation, (0)::bigint), kind, catalog_id, catalog_version, hook, COALESCE(tool, ''::text)) WHERE (state = ANY (ARRAY['pending'::text, 'active'::text]));
-CREATE UNIQUE INDEX idx_app_registry_emit_keys_active_did ON {{tables.app_registry_emit_keys}} USING btree (app_id, origin, digest, did_key) WHERE (revoked_at IS NULL);
-CREATE INDEX idx_app_registry_entries_origin_digest ON {{tables.app_registry_entries}} USING btree (origin, digest);
 CREATE INDEX idx_chat_message_reads_participant ON {{tables.chat_message_reads}} USING btree (session_id, did);
 CREATE INDEX idx_chat_messages_content_mode ON {{tables.chat_messages}} USING btree (content_mode, created_at);
 CREATE INDEX idx_chat_messages_session ON {{tables.chat_messages}} USING btree (session_id, created_at);
@@ -1125,19 +1068,11 @@ ALTER TABLE ONLY {{tables.app_event_subscriptions}}
 ALTER TABLE ONLY {{tables.app_events}}
     ADD CONSTRAINT app_events_team_id_fkey FOREIGN KEY (team_id) REFERENCES {{tables.teams}}(team_id) ON DELETE CASCADE;
 ALTER TABLE ONLY {{tables.app_hook_bindings}}
-    ADD CONSTRAINT app_hook_bindings_app_id_origin_digest_fkey FOREIGN KEY (app_id, origin, digest) REFERENCES {{tables.app_registry_entries}}(app_id, origin, digest);
-ALTER TABLE ONLY {{tables.app_hook_bindings}}
     ADD CONSTRAINT app_hook_bindings_team_id_fkey FOREIGN KEY (team_id) REFERENCES {{tables.teams}}(team_id) ON DELETE CASCADE;
 ALTER TABLE ONLY {{tables.app_installation_requests}}
     ADD CONSTRAINT app_installation_requests_team_id_fkey FOREIGN KEY (team_id) REFERENCES {{tables.teams}}(team_id) ON DELETE CASCADE;
 ALTER TABLE ONLY {{tables.app_installation_verifications}}
     ADD CONSTRAINT app_installation_verifications_team_id_fkey FOREIGN KEY (team_id) REFERENCES {{tables.teams}}(team_id) ON DELETE CASCADE;
-ALTER TABLE ONLY {{tables.app_registry_emit_keys}}
-    ADD CONSTRAINT app_registry_emit_keys_app_id_origin_digest_fkey FOREIGN KEY (app_id, origin, digest) REFERENCES {{tables.app_registry_entries}}(app_id, origin, digest);
-ALTER TABLE ONLY {{tables.app_registry_entries}}
-    ADD CONSTRAINT app_registry_entries_app_id_origin_fkey FOREIGN KEY (app_id, origin) REFERENCES {{tables.app_registry_apps}}(app_id, origin);
-ALTER TABLE ONLY {{tables.app_registry_event_types}}
-    ADD CONSTRAINT app_registry_event_types_app_id_origin_digest_fkey FOREIGN KEY (app_id, origin, digest) REFERENCES {{tables.app_registry_entries}}(app_id, origin, digest);
 ALTER TABLE ONLY {{tables.chat_message_reads}}
     ADD CONSTRAINT chat_message_reads_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES {{tables.agents}}(agent_id);
 ALTER TABLE ONLY {{tables.chat_message_reads}}
@@ -1213,23 +1148,15 @@ ALTER TABLE ONLY {{tables.room_post_notices}}
 ALTER TABLE ONLY {{tables.session_admission_leases}}
     ADD CONSTRAINT session_admission_leases_principal_agent_id_fkey FOREIGN KEY (principal_agent_id) REFERENCES {{tables.agents}}(agent_id) ON DELETE CASCADE;
 ALTER TABLE ONLY {{tables.team_app_emit_keys}}
-    ADD CONSTRAINT team_app_emit_keys_app_id_origin_digest_fkey FOREIGN KEY (app_id, origin, digest) REFERENCES {{tables.app_registry_entries}}(app_id, origin, digest);
-ALTER TABLE ONLY {{tables.team_app_emit_keys}}
     ADD CONSTRAINT team_app_emit_keys_team_id_fkey FOREIGN KEY (team_id) REFERENCES {{tables.teams}}(team_id) ON DELETE CASCADE;
-ALTER TABLE ONLY {{tables.team_app_event_types}}
-    ADD CONSTRAINT team_app_event_types_app_id_origin_digest_fkey FOREIGN KEY (app_id, origin, digest) REFERENCES {{tables.app_registry_entries}}(app_id, origin, digest);
 ALTER TABLE ONLY {{tables.team_app_event_types}}
     ADD CONSTRAINT team_app_event_types_team_id_fkey FOREIGN KEY (team_id) REFERENCES {{tables.teams}}(team_id) ON DELETE CASCADE;
 ALTER TABLE ONLY {{tables.team_app_install_admins}}
     ADD CONSTRAINT team_app_install_admins_team_id_fkey FOREIGN KEY (team_id) REFERENCES {{tables.teams}}(team_id) ON DELETE CASCADE;
 ALTER TABLE ONLY {{tables.team_app_installs}}
-    ADD CONSTRAINT team_app_installs_app_id_origin_digest_fkey FOREIGN KEY (app_id, origin, digest) REFERENCES {{tables.app_registry_entries}}(app_id, origin, digest);
-ALTER TABLE ONLY {{tables.team_app_installs}}
     ADD CONSTRAINT team_app_installs_installed_by_agent_id_fkey FOREIGN KEY (installed_by_agent_id) REFERENCES {{tables.agents}}(agent_id) ON DELETE SET NULL;
 ALTER TABLE ONLY {{tables.team_app_installs}}
     ADD CONSTRAINT team_app_installs_team_id_fkey FOREIGN KEY (team_id) REFERENCES {{tables.teams}}(team_id) ON DELETE CASCADE;
-ALTER TABLE ONLY {{tables.team_app_keys}}
-    ADD CONSTRAINT team_app_keys_app_id_origin_digest_fkey FOREIGN KEY (app_id, origin, digest) REFERENCES {{tables.app_registry_entries}}(app_id, origin, digest);
 ALTER TABLE ONLY {{tables.team_app_keys}}
     ADD CONSTRAINT team_app_keys_team_id_fkey FOREIGN KEY (team_id) REFERENCES {{tables.teams}}(team_id) ON DELETE CASCADE;
 ALTER TABLE ONLY {{tables.team_rooms}}

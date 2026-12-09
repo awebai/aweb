@@ -103,11 +103,6 @@ async def test_stored_manifest_that_is_no_longer_interpretable_does_not_crash_ma
     data = b'{"manifest_version":999}'
     digest = "sha256:" + hashlib.sha256(data).hexdigest()
     await db.execute(
-        "INSERT INTO {{tables.app_registry_entries}} (app_id,origin,digest,app_version,manifest_version) VALUES ('fixture',$1,$2,'1.0.0',2)",
-        evidence.origin,
-        digest,
-    )
-    await db.execute(
         "UPDATE {{tables.team_app_installs}} SET digest=$1,manifest_bytes=$2",
         digest,
         data,
