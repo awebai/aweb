@@ -190,7 +190,7 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		return none, err
 	}
 	defer join.Close()
-	options := founderauth.Options{Origin: origin, Address: address, Resolver: teamServiceResolver}
+	options := founderauth.Options{Origin: origin, Address: address, Resolver: teamServiceResolver, Show: cmd.ErrOrStderr()}
 
 	var profile *founderauth.Profile
 	if person != nil {
@@ -258,7 +258,7 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		}
 		defer profile.Close()
 		if err := join.Pin(hostedJoinContext{Origin: origin, Address: address, Branch: "new",
-			Subject: &hostedJoinSubject{ID: profile.ID(), Key: profile.Key(), Domain: profile.Domain(), Custody: profile.Home()}}); err != nil {
+			Subject: &hostedJoinSubject{ID: profile.ID(), Key: profile.Key(), Custody: profile.Home()}}); err != nil {
 			return none, err
 		}
 		if err := profile.LoginSession(ctx, readCode); err != nil {

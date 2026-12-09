@@ -3,12 +3,14 @@
 package founderauth
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +29,7 @@ func testOptions(t *testing.T, origin string) Options {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Options{Origin: origin, Address: "alice@example.test", Home: filepath.Join(home, "login")}
+	return Options{Origin: origin, Address: "alice@example.test", Home: filepath.Join(home, "login"), IssuerDomain: "aweb.ai"}
 }
 
 func TestIssuanceRefusalsExplainTheCustodyLimit(t *testing.T) {
@@ -105,7 +107,7 @@ func TestEmailSessionRecoversLostAnswerWithoutRetainingCode(t *testing.T) {
 				t.Error("start lost original address/scopes")
 			}
 			w.WriteHeader(202)
-			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8})
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
 		case "POST /api/v1/cli/sign-in/complete":
 			complete++
 			var body map[string]string
@@ -189,7 +191,7 @@ func TestEmailSessionRefusesCrossedAudienceAndIdentity(t *testing.T) {
 				checkSigned(t, r, origin)
 				if strings.HasSuffix(r.URL.Path, "/start") {
 					w.WriteHeader(202)
-					json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8})
+					json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
 					return
 				}
 				got := answer(origin)
@@ -312,5 +314,68 @@ func TestTeamAcceptIsAnAdditiveScopeNotADefault(t *testing.T) {
 	if p, err := Open(o); err == nil {
 		p.Close()
 		t.Fatal("a repeated scope was accepted")
+	}
+}
+
+// A new sign-in learns the issuer domain, where the service issues people's
+// IDs, from the service's start answer, before the code is asked for, and
+// keeps it for the person's later commands. A service that names none is
+// refused before any code is asked for.
+func TestSignInLearnsTheIssuerDomainFromTheService(t *testing.T) {
+	for _, named := range []any{"pilot.example", nil} {
+		t.Run(fmt.Sprint(named), func(t *testing.T) {
+			var origin string
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				checkSigned(t, r, origin)
+				switch r.Method + " " + r.URL.Path {
+				case "POST /api/v1/cli/sign-in/start":
+					w.WriteHeader(202)
+					json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": named})
+				case "POST /api/v1/cli/sign-in/complete":
+					json.NewEncoder(w).Encode(answer(origin))
+				default:
+					t.Errorf("unexpected operation: %s %s", r.Method, r.URL)
+					w.WriteHeader(500)
+				}
+			}))
+			defer peer.Close()
+			origin = peer.URL
+			o := testOptions(t, origin)
+			o.Client = peer.Client()
+			o.IssuerDomain = ""
+			var shown bytes.Buffer
+			o.Show = &shown
+			p, err := Open(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			asked := false
+			// Entering the code confirms the domain, so it is shown first.
+			err = p.LoginSession(t.Context(), func(context.Context) (string, error) {
+				asked = true
+				if !strings.Contains(shown.String(), "under pilot.example") {
+					t.Errorf("the code was asked for before the issuer domain was shown: %q", shown.String())
+				}
+				return "68195342", nil
+			})
+			p.Close()
+			if named == nil {
+				if !isCode(err, "issuer_domain_unavailable") || asked {
+					t.Fatalf("a service naming no issuer domain: %v, code asked %v", err, asked)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := OpenExisting(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer again.Close()
+			if again.Domain() != named {
+				t.Fatalf("the person's issuer domain is %q, want the service's %q", again.Domain(), named)
+			}
+		})
 	}
 }

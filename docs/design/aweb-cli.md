@@ -1403,6 +1403,19 @@ Hosted sign-in inputs and custody:
   ORIGIN` explicitly pins the modern identity registry, and `--auth-home DIR`
   selects an existing protected sign-in home or the home to prepare. The default
   is a per-service/address directory under the user's `.config/aw/founder-auth`.
+- The issuer domain, the namespace under which the hosted service issues
+  people's IDs and creates organisations (`<name>.<issuer domain>`), is the
+  service's, not the client's: a new sign-in takes it from the `issuer_domain`
+  of the service's `POST /api/v1/cli/sign-in/start` answer, keeps it with
+  the sign-in and shows it to the person before asking for the code. Entering
+  the code confirms it; nothing is signed or issued under it before that. An
+  answer naming none refuses as
+  `issuer_domain_unavailable`, one that is not a canonical domain name as
+  `issuer_domain_invalid`, and a later answer naming another domain than the
+  sign-in's own as `issuer_domain_changed`. The service only chooses the
+  domain: its `_awid` record must name the registry, and the issued chain must
+  verify under the domain's namespace controller, as before. A join with an
+  existing ID keeps that ID's own domain.
 - The account session is scoped, expiring, revocable and bound to the local
   subject key. Its identifier is not a bearer credential. Retain the original
   attempt, subject, CSR and signed response through interrupted calls. Report
