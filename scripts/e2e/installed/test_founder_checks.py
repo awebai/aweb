@@ -1160,7 +1160,9 @@ class Machine(unittest.TestCase):
 
     def test_the_person_adds_their_machine_in_order_with_one_signature(self):
         journey, calls = self.journey(self.answers())
-        self.assertEqual(journey.add_machine("did:aw:B", fj.PERSON_DOMAIN), "did:aw:M")
+        machine, enrollment = journey.add_machine("did:aw:B", fj.PERSON_DOMAIN)
+        self.assertEqual(machine, "did:aw:M")
+        self.assertEqual(enrollment, self.answers()["machine-import"])
         self.assertEqual(
             [c["name"] for c in calls],
             [
@@ -1360,20 +1362,21 @@ class Machine(unittest.TestCase):
             ["docker", "exec", "-it", "-w", "/exchange", "p-machine", "aweb", "id"],
         )
 
-    def test_case_k_ends_with_bob_adding_his_machine(self):
+    def test_case_k_ends_with_bob_adding_his_machine_then_starting_his_team_agent(self):
         import ast
         import inspect
         import textwrap
 
         tree = ast.parse(textwrap.dedent(inspect.getsource(fj.Journey.k)))
         body = tree.body[0].body
-        last = body[-1]
-        call = last.value if isinstance(last, ast.Expr) else None
-        self.assertIsNotNone(call)
-        self.assertEqual(getattr(call.func, "attr", None), "add_machine")
-        self.assertEqual([ast.unparse(a) for a in call.args], ["bob", "PERSON_DOMAIN"])
-        before = body[-2]
-        self.assertEqual(ast.unparse(before), "self.start_machine()")
+        self.assertEqual(
+            [ast.unparse(statement) for statement in body[-3:]],
+            [
+                "self.start_machine()",
+                "machine, enrollment = self.add_machine(bob, PERSON_DOMAIN)",
+                "self.start_seat(bob, certificate, machine, enrollment)",
+            ],
+        )
 
     def test_case_k_names_its_machine_and_reads_the_machine_image(self):
         import os
