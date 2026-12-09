@@ -247,6 +247,34 @@ func TestSelectedFounderJoinsThroughTheirRetainedCustody(t *testing.T) {
 	}
 }
 
+// An export that names no person and no certificate is the selected person's,
+// of the certificate they hold here for the team: the founder exports their
+// admin membership with no terminal, and is told their founder home. A team
+// they hold no certificate of, and no selection, are refused with no file.
+func TestSelectedFounderExportsTheirMembershipUnnamed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	selection, _ := selectedFounder(t, w)
+	p := noKeychain(t, "", "", &bytes.Buffer{})
+	certificate, person, err := selectedExport(p, w.domain, "admin", "")
+	if err != nil || person == nil || *person != (exportedPerson{ID: selection.ID, Domain: selection.Domain, RegistryURL: selection.Registry, FounderHome: w.home}) {
+		t.Fatalf("the selected founder: %+v, %v", person, err)
+	}
+	path := filepath.Join(canonicalDir(t), "membership.json")
+	out, err := executeTeamExportCert(ctx, p, w.domain, "admin", certificate, "", path, w.stack.TXTResolver(), exportWrite)
+	if err != nil || out.Status != "exported" || out.CertificateID == "" || out.TeamID != "admin:"+w.domain {
+		t.Fatalf("the founder's export: %+v, %v", out, err)
+	}
+	if _, _, err := selectedExport(p, w.domain, "product", ""); err == nil || !strings.Contains(err.Error(), "holds no certificate for product:"+w.domain) {
+		t.Fatalf("a team the founder is not in: %v", err)
+	}
+	t.Setenv("HOME", canonicalDir(t))
+	if _, _, err := selectedExport(p, w.domain, "admin", ""); !errors.Is(err, personlocal.ErrNoSelection) {
+		t.Fatalf("with no selected person: %v", err)
+	}
+}
+
 // Selected custody that cannot open refuses: the command never falls back to
 // the keychain for the person the selection names.
 func TestSelectedCustodyRefusesWithoutTheKeychain(t *testing.T) {

@@ -126,7 +126,8 @@ func newTeamFetchCertCmd() *cobra.Command {
 			"their own membership certificate, signing at a terminal, and installs it into\n" +
 			"their record on this machine; no home is selected or written. With --export\n" +
 			"FILE as well, it is written to the new FILE as a membership artifact instead,\n" +
-			"and nothing is installed." + humanSigningHelp,
+			"and nothing is installed. An export that names no person reads as the selected\n" +
+			"person, and without --cert-id takes the certificate they hold here for the team." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("expected-binding-file") {
@@ -142,11 +143,18 @@ func newTeamFetchCertCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				var selected *exportedPerson
+				if !cmd.Flags().Changed("human") && !cmd.Flags().Changed("human-domain") {
+					if certificateID, selected, err = selectedExport(person, namespace, team, certificateID); err != nil {
+						return err
+					}
+				}
 				write := func(path string, data []byte) error { return atomicfile.WriteExclusive(path, data, 0o644) }
 				out, err := executeTeamExportCert(cmd.Context(), person, namespace, team, certificateID, registry, export, &awid.NetTXTResolver{}, write)
 				if err != nil {
 					return err
 				}
+				out.Person = selected
 				return printOutput(cmd, out, formatTeamExportCert)
 			}
 			if personRequested(cmd) {
