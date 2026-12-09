@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -118,6 +119,18 @@ func checkActivationCertificate(ctx context.Context, b seatBinding, seat issuedS
 		}
 		return seatBindingMismatch("certificate %s of %s is not current for the seat: %v", a.CertificateID, a.TeamID, err)
 	}
+	if r := checkAdmittedCertificate(cert, a, awid.ComputeDIDKey(seat.self.key.Public().(ed25519.PublicKey))); r != nil {
+		return r
+	}
+	return nil
+}
+
+// checkAdmittedCertificate is what the seat's fetched certificate must be,
+// whichever admitter signed it: the Admission's bytes, of its team, to the
+// seat's own key (compared to the key itself, not only to the Admission),
+// and local-scope, naming no did:aw and no address. The seat's did:aw is
+// bound by its verified chain, whose leaf is that key.
+func checkAdmittedCertificate(cert *awid.TeamCertificate, a seatBindingAdmission, seatDIDKey string) *refusal {
 	encoded, err := awid.EncodeTeamCertificateFile(cert)
 	if err != nil {
 		return seatBindingMismatch("the fetched certificate %s cannot be encoded: %v", a.CertificateID, err)
@@ -125,6 +138,12 @@ func checkActivationCertificate(ctx context.Context, b seatBinding, seat issuedS
 	sum := sha256.Sum256(encoded)
 	if hex.EncodeToString(sum[:]) != a.CertificateSHA256 || cert.CertificateID != a.CertificateID || cert.Team != a.TeamID || cert.MemberDIDKey != a.MemberDIDKey {
 		return seatBindingMismatch("the registered certificate %s is not the admission's bytes", a.CertificateID)
+	}
+	if cert.MemberDIDKey != seatDIDKey {
+		return seatBindingMismatch("the registered certificate %s is of %s, not the seat's key %s", a.CertificateID, cert.MemberDIDKey, seatDIDKey)
+	}
+	if cert.IdentityScope != awid.IdentityModeLocal || cert.MemberDIDAW != "" || cert.MemberAddress != "" {
+		return seatBindingMismatch("the registered certificate %s is not a local-scope membership: a seat's certificate names no did:aw and no address", a.CertificateID)
 	}
 	return nil
 }

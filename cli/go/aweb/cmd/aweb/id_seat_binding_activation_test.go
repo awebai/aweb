@@ -275,3 +275,57 @@ func TestGuardedFetchContextChangedUnderTheLock(t *testing.T) {
 		})
 	}
 }
+
+// TestActivationCertificateIsTheSeatsLocalMembership is the check after the
+// seat's own fetch, whichever admitter signed: the registered certificate
+// is the Admission's bytes, of the bound team, to the seat's own key, and
+// local-scope, so it names no did:aw and no address. The seat's did:aw is
+// bound by its verified chain, never by the certificate.
+func TestActivationCertificateIsTheSeatsLocalMembership(t *testing.T) {
+	_, teamKey, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seatPub, _, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPub, _, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seat, other := awid.ComputeDIDKey(seatPub), awid.ComputeDIDKey(otherPub)
+	const team = "admin:founder.test"
+	signed := func(fields awid.TeamCertificateFields) (*awid.TeamCertificate, seatBindingAdmission) {
+		fields.Team, fields.Alias = team, "seat"
+		cert, err := awid.SignTeamCertificate(teamKey, fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := awid.EncodeTeamCertificateFile(cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The Admission names the certificate it is given, so only the property under test differs.
+		return cert, seatBindingAdmission{TeamID: team, MemberDIDKey: cert.MemberDIDKey, CertificateID: cert.CertificateID, CertificateSHA256: sha256Hex(encoded)}
+	}
+
+	cert, a := signed(awid.TeamCertificateFields{MemberDIDKey: seat, IdentityScope: awid.IdentityModeLocal})
+	if err := checkAdmittedCertificate(cert, a, seat); err != nil {
+		t.Fatalf("the seat's local-scope membership: %v", err)
+	}
+	for name, fields := range map[string]awid.TeamCertificateFields{
+		"a certificate naming a did:aw":    {MemberDIDKey: seat, MemberDIDAW: "did:aw:seat", IdentityScope: awid.IdentityModeLocal},
+		"a certificate naming an address":  {MemberDIDKey: seat, MemberAddress: "founder.test/seat", IdentityScope: awid.IdentityModeLocal},
+		"a certificate of global scope":    {MemberDIDKey: seat, MemberDIDAW: "did:aw:seat", MemberAddress: "founder.test/seat", IdentityScope: awid.IdentityModeGlobal},
+		"a certificate naming another key": {MemberDIDKey: other, IdentityScope: awid.IdentityModeLocal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cert, a := signed(fields)
+			err := checkAdmittedCertificate(cert, a, seat)
+			if err == nil || err.code != codeSeatBindingMismatch || err.exit != 2 {
+				t.Fatalf("refusal %v", err)
+			}
+		})
+	}
+}
