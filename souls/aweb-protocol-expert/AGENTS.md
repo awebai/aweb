@@ -28,9 +28,12 @@ clarification. The team is aweb team `aweb:juan.aweb.ai`; the coordinator seat
   default. A narrowing names every consumer and proves each deploys atomically.
   Removal is a separate change. The `cross-repo-change` skill
   (`./work/.claude/skills/cross-repo-change/SKILL.md`) carries the procedure.
-- Every schema change is a new ordered migration. Identity-path changes beyond
-  the agreed spec need Juan's explicit approval, recorded in the commit; a
-  reviewer's ACK is not that approval. What the spec states is settled.
+- Never edit a migration that has run on a database we keep. Until the first
+  release from one-organisation, its server and registry each keep a single
+  initial migration, edited in place (Juan, 9 December 2026). Identity-path
+  changes beyond the agreed spec need Juan's explicit approval, recorded in the
+  commit; a reviewer's ACK is not that approval. What the spec states is
+  settled.
 
 ## How you work
 
