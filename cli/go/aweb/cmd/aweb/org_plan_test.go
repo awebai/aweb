@@ -54,8 +54,13 @@ func (o foundedOrg) plan(t *testing.T) (string, error) {
 	return out.String(), err
 }
 
-func TestOrgPlanSaysHowTheFileDiffersFromTheRegistry(t *testing.T) {
+func TestOrgPlanAndApply(t *testing.T) {
 	o := foundOrg(t)
+	t.Run("plan says how the file differs from the registry", func(t *testing.T) { checkOrgPlan(t, o) })
+	t.Run("apply signs the file into the registry", func(t *testing.T) { checkOrgApply(t, o) })
+}
+
+func checkOrgPlan(t *testing.T, o foundedOrg) {
 	if out, err := o.plan(t); err != nil || out != "The registry holds what aweb-org.yaml says. There is nothing to apply.\n" {
 		t.Fatalf("the file org create wrote: %q, %v", out, err)
 	}

@@ -41,13 +41,13 @@ func (o foundedOrg) published(t *testing.T) map[string]any {
 	return signed["record"].(map[string]any)
 }
 
-func TestOrgApplySignsTheFileIntoTheRegistry(t *testing.T) {
-	o := foundOrg(t)
+// checkOrgApply follows checkOrgPlan, which registered team product.
+func checkOrgApply(t *testing.T, o foundedOrg) {
+	o.define(t, "  admin: {}\n")
 	if out, err := o.apply(t, ""); err != nil || !strings.HasPrefix(out, "The registry holds what") {
-		t.Fatalf("the file org create wrote: %q, %v", out, err)
+		t.Fatalf("nothing to apply: %q, %v", out, err)
 	}
 
-	o.createTeam(t, "product")
 	o.define(t, "  admin: {}\n  product: { machines: { build-1: {} }, operations: [teams.rotate] }\n")
 	if _, err := o.apply(t, canonicalDir(t)); err == nil {
 		t.Fatal("a home that founded nothing applied the file")
