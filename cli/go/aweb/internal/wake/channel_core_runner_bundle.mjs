@@ -11850,11 +11850,6 @@ async function main() {
           status({ binding_id: msg.binding_id, error: lastError });
           continue;
         }
-        if ((type2 === "actionable_room_post" || type2 === "room_post") && !capabilities.scopes.has("chat.read")) {
-          lastError = "grant lacks chat.read";
-          status({ binding_id: msg.binding_id, error: lastError });
-          continue;
-        }
       }
       const queue = queues.get(msg.binding_id);
       if (!queue) {
