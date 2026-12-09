@@ -110,6 +110,8 @@ ADMIT_RUNS = 3
 # K10: Bob reads his inbox for the agent's reply at most this many times, this many seconds apart.
 REPLY_READS = 6
 REPLY_INTERVAL = 20
+# K10: seconds the gateway has to report its stream connected before Bob sends.
+GATEWAY_CONNECT = 120
 REPO_ROOT = HERE.parents[2]
 ADAPTER = HERE / "e5-person-pty.py"
 # The world a case runs in, held by the lane (scripts/e2e/installed_world.py).
@@ -2757,7 +2759,9 @@ class Journey:
         README says. Bob mails the seat by its alias at his terminal; the gateway receives it and, with no model
         credentials, Hermes answers with its own missing-provider text through aweb. Bob's inbox, read at his
         terminal at most REPLY_READS times, must then hold exactly one verified reply from the seat in the same
-        conversation. The gateway is stopped whatever happens."""
+        conversation. Bob sends only once Hermes reports the platform's stream connected (gateway_state.json), so a
+        slow start is not read as no reply, and a gateway that exits first stops the journey with its output. The
+        gateway is stopped whatever happens, recording whether it was still running and how it ended."""
         staged = seat_case.stage_platform(
             REPO_ROOT, self.revision, self.exchange / "k10-platform"
         )
@@ -2773,6 +2777,7 @@ class Journey:
         alias, seat_did = request["alias"], request["seat"]
         seat.start_gateway(hermes_home)
         try:
+            connected = seat.wait_connected(hermes_home, GATEWAY_CONNECT)
             answer, terminal = self.person_command(
                 "k10-bob-send",
                 bob,
@@ -2823,7 +2828,9 @@ class Journey:
             )
         finally:
             gateway = seat.stop_gateway(hermes_home)
-            (self.work / "k10-gateway.out").write_text(gateway, encoding="utf-8")
+            (self.work / "k10-gateway.json").write_text(
+                json.dumps(gateway, indent=2) + "\n", encoding="utf-8"
+            )
         (self.work / "k10.json").write_text(
             json.dumps(
                 dict(
@@ -2833,6 +2840,7 @@ class Journey:
                     platform=staged,
                     sent=sent,
                     conversation_id=conversation,
+                    connected=connected,
                     reply=reply,
                 ),
                 indent=2,

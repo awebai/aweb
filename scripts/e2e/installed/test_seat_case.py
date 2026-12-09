@@ -471,6 +471,34 @@ class Reply(unittest.TestCase):
             sc.check_replied(inbox(reply()), 1, CONVERSATION, SENT, ALIAS, SEAT)
 
 
+class Gateway(unittest.TestCase):
+    def test_the_stream_is_connected_only_when_the_platform_s_state_says_so(self):
+        connected = {
+            "gateway_state": "running",
+            "platforms": {"aweb_standing": {"state": "connected"}},
+        }
+        self.assertTrue(sc.stream_connected(connected))
+        for state in (
+            {},
+            {"platforms": {}},
+            {"platforms": {"aweb_standing": {"state": "retrying"}}},
+            {"platforms": {"aweb": {"state": "connected"}}},
+            {"platforms": {"aweb_standing": "connected"}},
+        ):
+            with self.subTest(state=state):
+                self.assertFalse(sc.stream_connected(state))
+
+    def test_the_stop_report_says_whether_it_ran_and_how_it_ended(self):
+        self.assertEqual(
+            sc.stop_report("running\nexit 143\n--- output\nlast lines\n"),
+            dict(running_at_stop=True, exit=143, output="last lines\n"),
+        )
+        self.assertEqual(
+            sc.stop_report("exited\nexit none\n--- output\n"),
+            dict(running_at_stop=False, exit=None, output=""),
+        )
+
+
 class Platform(unittest.TestCase):
     def test_the_platform_is_the_source_s_plugin_and_license_committed_and_readable(
         self,
