@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/idexchange"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -218,7 +221,7 @@ func TestFounderHomeRefusesEvidenceThatIsNotThisSeats(t *testing.T) {
 		{"a binding naming another machine key", codeSeatBindingMismatch, "was issued by the key", func(r map[string]any) {
 			r["binding"].(map[string]any)["issuer"].(map[string]any)["did_key"] = didOf(newKey(t))
 		}},
-		{"a binding naming another person", codeSeatBindingMismatch, "does not verify at key", func(r map[string]any) {
+		{"a binding naming another person", codeSeatBindingMismatch, "not an agent directly under the bound person", func(r map[string]any) {
 			r["binding"].(map[string]any)["person"] = w.binding.Issuer.ID
 		}},
 		{"a hand-back that is not the request's", codeSeatBindingInput, "input.evidence.membership's sha256 is not input.membership.sha256", func(r map[string]any) {
@@ -250,6 +253,138 @@ func TestFounderHomeRefusesEvidenceThatIsNotThisSeats(t *testing.T) {
 	})
 	if record, err := readAdmissionRecord(f.home, bindingID); err != nil || record != nil {
 		t.Fatalf("a refused admission was kept: %+v, %v", record, err)
+	}
+}
+
+// idHolder is an identity with its key and its current chain.
+type idHolder struct {
+	id, didKey string
+	key        ed25519.PrivateKey
+	chain      map[string]any
+}
+
+// issues signs childID as parent's agent with the certificate primitive
+// itself, as a member's altered client could: aweb's own invitations make
+// no such child.
+func (w seatBindingMembershipWorld) issues(t *testing.T, ctx context.Context, parent idHolder, childID string) map[string]any {
+	t.Helper()
+	pin, domain := w.binding.Issuer.RegistryURL, w.binding.Issuer.Domain
+	registry, err := registrysel.Client(w.person.Resolver, pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := idexchange.StatusAt(registry, w.person.Resolver, pin).IDChainEvidence(ctx, parent.chain, awid.IDChainSubject{ID: parent.id, DIDKey: parent.didKey}, domain)
+	chain, err := awid.IssueIDChild(awconfig.IDIssuanceFileStore{Dir: filepath.Join(canonicalDir(t), "issuance")}, awid.IDChild{
+		ID: childID, Domain: domain, Parent: map[string]any{"kind": "identity", "id": parent.id}, Kind: "agent",
+	}, parent.chain["certificates"].([]any), evidence, awid.KeySigner(parent.key), time.Now())
+	if err != nil {
+		t.Fatalf("%s issues %s: %v", parent.id, childID, err)
+	}
+	return chain
+}
+
+// registeredUnder is a new registered agent that parent issued.
+func (w seatBindingMembershipWorld) registeredUnder(t *testing.T, ctx context.Context, parent idHolder) idHolder {
+	t.Helper()
+	pin, key := w.binding.Issuer.RegistryURL, newKey(t)
+	child := idHolder{id: awid.ComputeStableID(key.Public().(ed25519.PublicKey)), didKey: didOf(key), key: key}
+	registry, err := registrysel.Client(w.person.Resolver, pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.RegisterIdentity(ctx, pin, child.didKey, child.id, key); err != nil {
+		t.Fatalf("register %s: %v", child.id, err)
+	}
+	child.chain = w.issues(t, ctx, parent, child.id)
+	if _, err := registry.RegisterIDCertificateAt(ctx, pin, child.chain, awid.KeySigner(key), nil, nil); err != nil {
+		t.Fatalf("register %s's certificate: %v", child.id, err)
+	}
+	return child
+}
+
+// machineHolder is the bound machine.
+func (w seatBindingMembershipWorld) machineHolder(t *testing.T) idHolder {
+	t.Helper()
+	chain, err := standinghome.LoadInstalledChain(w.machine.Root)
+	if err != nil || chain == nil {
+		t.Fatalf("the machine's chain: %v", err)
+	}
+	key, err := awid.LoadSigningKey(filepath.Join(w.machine.Root, "signing.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return idHolder{id: w.binding.Issuer.ID, didKey: didOf(key), key: key, chain: chain}
+}
+
+// personHolder is the bound person.
+func (w seatBindingMembershipWorld) personHolder(t *testing.T) idHolder {
+	t.Helper()
+	person := w.person.Person
+	dir, err := awconfig.HumanRecordDir(w.person.Domain, person.StableID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := awconfig.LoadInstalledIDChain(dir)
+	if err != nil || installed == nil {
+		t.Fatalf("the person's chain: %v", err)
+	}
+	blob, err := w.person.Keychain.LoadHumanKey(person.StableID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := awid.ImportHumanKeyBackup(blob, []byte(personPassphrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return idHolder{id: person.StableID, didKey: person.DIDKey, key: key, chain: installed.Bundle}
+}
+
+// TestFounderHomeAdmitsOnlyFromAMachineDirectlyUnderThePerson: a seat with a
+// valid chain to the bound person is refused unless the identity that issued
+// it is an agent directly under that person, and nothing is kept.
+func TestFounderHomeAdmitsOnlyFromAMachineDirectlyUnderThePerson(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	w, f := newFounderSeatWorld(t, ctx)
+	binding, key := w.handedOff(t, "091a2b3c-4d5e-4f60-b718-293a4b5c6d7e")
+	request := w.admitEffect(t, binding, key, admitAttempt)
+
+	cases := []struct {
+		name, bindingID string
+		issuer          idHolder
+		seat            string
+	}{
+		{"a machine under another agent", "1a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9", w.registeredUnder(t, ctx, w.machineHolder(t)), didOf(newKey(t))},
+		{"the person, with no machine", "2b3c4d5e-6f70-4182-93a4-b5c6d7e8f90a", w.personHolder(t), didOf(newKey(t))},
+	}
+	files := make([]string, len(cases))
+	for i, c := range cases {
+		header, err := awid.EncodeIDChainHeader(w.issues(t, ctx, c.issuer, c.seat))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[i] = rewrittenRequest(t, request, func(r map[string]any) {
+			r["seat"].(map[string]any)["did_key"] = c.seat
+			r["call"].(map[string]any)["arguments"].(map[string]any)["did"] = c.seat
+			r["binding"].(map[string]any)["binding_id"] = c.bindingID
+			issuer := r["binding"].(map[string]any)["issuer"].(map[string]any)
+			issuer["id"], issuer["did_key"] = c.issuer.id, c.issuer.didKey
+			r["evidence"].(map[string]any)["seat_chain"] = header
+		})
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			refused := w.founderAdmit(t, f.home, c.seat, files[i])
+			requireGuardRefusal(t, refused, codeSeatBindingMismatch, 2)
+			if message, _ := refused.refusal(t)["message"].(string); !strings.Contains(message, "not an agent directly under the bound person") {
+				t.Fatalf("refusal %q does not say the machine is not directly under the person", message)
+			}
+			if record, err := readAdmissionRecord(f.home, c.bindingID); err != nil || record != nil {
+				t.Fatalf("a refused admission was kept: %+v, %v", record, err)
+			}
+		})
 	}
 }
 

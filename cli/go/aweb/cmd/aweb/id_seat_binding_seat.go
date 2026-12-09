@@ -26,8 +26,8 @@ type issuedSeat struct {
 
 // seatChain is a seat's ID chain, read against its binding before any
 // network read: its leaf is the seat's local key in the issuer's domain,
-// directly under the bound machine, issued by the bound machine key when the
-// binding names one. Its bundle is public: the seat's home holds it, and a
+// directly under the bound machine, an agent directly under the bound person,
+// and issued by the bound machine key when the binding names one. Its bundle is public: the seat's home holds it, and a
 // seat hands it off with an admission it does not make itself.
 type seatChain struct {
 	bundle map[string]any
@@ -46,6 +46,15 @@ func readSeatChain(b seatBinding, seat seatBindingSeat, bundle map[string]any) (
 	}
 	if leaf.Parent().ID() != b.Issuer.ID {
 		return seatChain{}, seatBindingMismatch("seat %s's immediate parent is %s, not the bound machine %s", seat.DIDKey, leaf.Parent().ID(), b.Issuer.ID)
+	}
+	// The machine's certificate is the one above the seat's.
+	certificates := chain.Certificates()
+	machine := awid.IDCertificateView{}
+	if len(certificates) > 1 {
+		machine = certificates[len(certificates)-2]
+	}
+	if machine.ID() != b.Issuer.ID || machine.Kind() != awid.IDCertificateKindAgent || machine.Parent().ID() != b.Person {
+		return seatChain{}, seatBindingMismatch("seat %s's issuer %s is not an agent directly under the bound person %s", seat.DIDKey, b.Issuer.ID, b.Person)
 	}
 	if b.Issuer.DIDKey != "" && leaf.IssuerKey() != b.Issuer.DIDKey {
 		return seatChain{}, seatBindingMismatch("seat %s was issued by the key %s, not the bound machine key %s", seat.DIDKey, leaf.IssuerKey(), b.Issuer.DIDKey)
