@@ -585,6 +585,8 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
     refuse_overlapping_network(work, state, run)
     for directory in ("world", "world/dns", "world/tls", "world/front"):
         (work / directory).mkdir(mode=0o700)
+    # The resolver's zones are public test data that CoreDNS, which runs as its own non-root user, reads at /zones.
+    os.chmod(work / "world" / "dns", 0o755)
     private = work / "private"
     private.mkdir(mode=0o700)
     certificates(
@@ -597,11 +599,15 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
         datetime.datetime.now(datetime.timezone.utc),
     )
     for zone in state["zones"].values():
-        (work / "world" / "dns" / f"{zone['name']}.db").write_text(
-            zone_text(zone), encoding="utf-8"
+        write(
+            work / "world" / "dns" / f"{zone['name']}.db",
+            zone_text(zone).encode("utf-8"),
+            0o644,
         )
-    (work / "world" / "dns" / "Corefile").write_text(
-        corefile(state["zones"]), encoding="utf-8"
+    write(
+        work / "world" / "dns" / "Corefile",
+        corefile(state["zones"]).encode("utf-8"),
+        0o644,
     )
     (work / "world" / "front" / "Caddyfile").write_text(
         caddyfile(

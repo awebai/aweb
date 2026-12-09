@@ -286,6 +286,23 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(docker.probes, 3)
         self.assertEqual(stat.S_IMODE((self.work / "private").stat().st_mode), 0o700)
 
+    def test_the_resolver_can_read_its_zones_as_its_own_non_root_user(self):
+        """CoreDNS runs as a non-root user and reads WORK/world/dns, mounted as /zones; the zones are public test
+        data, while the run's private material stays owner-only."""
+        self.up(Docker())
+        dns = self.work / "world" / "dns"
+        self.assertEqual(stat.S_IMODE(dns.stat().st_mode), 0o755)
+        files = sorted(dns.iterdir())
+        self.assertIn(dns / "Corefile", files)
+        self.assertTrue(any(f.suffix == ".db" for f in files))
+        for path in files:
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644, path.name)
+        self.assertEqual(stat.S_IMODE((self.work / "private").stat().st_mode), 0o700)
+        self.assertEqual(
+            stat.S_IMODE((self.work / "world" / "tls" / "server.key").stat().st_mode),
+            0o600,
+        )
+
     def test_the_captured_smtp_server_starts_only_when_asked(self):
         docker = Docker()
         self.up(docker, smtp=True)
