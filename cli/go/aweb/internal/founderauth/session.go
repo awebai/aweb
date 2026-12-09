@@ -48,8 +48,8 @@ type Options struct {
 	RegistryClient         *awid.RegistryClient
 	Scopes                 []string
 	Client                 *http.Client
-	// Show is where a sign-in tells the person what entering their code
-	// confirms; nil is stderr.
+	// Show is where a sign-in tells the person the domain their ID is under;
+	// nil is stderr.
 	Show io.Writer
 }
 type Session struct {
@@ -608,15 +608,14 @@ func (p *Profile) learnIssuerDomain(named *string) error {
 	return nil
 }
 
-// showIssuerDomain shows the person the domain their ID is issued under,
-// which entering their code confirms; nothing is signed or issued under it
-// before that.
+// showIssuerDomain shows the person the domain their ID is under, before
+// anything is signed or issued under it.
 func (p *Profile) showIssuerDomain() error {
 	show := p.options.Show
 	if show == nil {
 		show = os.Stderr
 	}
-	_, err := fmt.Fprintf(show, "Signing in at %s: your ID is under %s. Entering the code confirms this.\n", p.state.Origin, p.state.IssuerDomain)
+	_, err := fmt.Fprintf(show, "Signing in at %s: your ID is under %s.\n", p.state.Origin, p.state.IssuerDomain)
 	return err
 }
 func (p *Profile) Logout(ctx context.Context) error {

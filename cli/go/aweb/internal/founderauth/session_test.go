@@ -350,7 +350,7 @@ func TestSignInLearnsTheIssuerDomainFromTheService(t *testing.T) {
 				t.Fatal(err)
 			}
 			asked := false
-			// Entering the code confirms the domain, so it is shown first.
+			// The domain is shown before the code is asked for.
 			err = p.LoginSession(t.Context(), func(context.Context) (string, error) {
 				asked = true
 				if !strings.Contains(shown.String(), "under pilot.example") {

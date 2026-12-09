@@ -1407,9 +1407,8 @@ Hosted sign-in inputs and custody:
   people's IDs and creates organisations (`<name>.<issuer domain>`), is the
   service's, not the client's: a new sign-in takes it from the `issuer_domain`
   of the service's `POST /api/v1/cli/sign-in/start` answer, keeps it with
-  the sign-in and shows it to the person before asking for the code. Entering
-  the code confirms it; nothing is signed or issued under it before that. An
-  answer naming none refuses as
+  the sign-in and shows it to the person before asking for the code, so before
+  anything is signed or issued under it. An answer naming none refuses as
   `issuer_domain_unavailable`, one that is not a canonical domain name as
   `issuer_domain_invalid`, and a later answer naming another domain than the
   sign-in's own as `issuer_domain_changed`. The service only chooses the
