@@ -1,0 +1,157 @@
+//go:build unix
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+)
+
+// orgClient is the installed aweb beside the repository's own framework, and
+// the directory its commands run in.
+type orgClient struct {
+	aweb, path, dir string
+	framework       frameworkbundle.Framework
+}
+
+func newOrgClient(t *testing.T) orgClient {
+	t.Helper()
+	release := frameworktest.Dir(t)
+	root := filepath.Join(release, "framework")
+	source, err := filepath.Abs("../../../../../framework")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{frameworkbundle.LauncherName, "package.json", "package-catalog.json", "bin", "lib", "packages/record", "packages/client", "node_modules/yaml", "node_modules/croner"} {
+		copyTree(t, filepath.Join(source, name), filepath.Join(root, name))
+	}
+	if err := os.Chmod(filepath.Join(root, frameworkbundle.LauncherName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := frameworkbundle.Digest(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	framework := frameworkbundle.Framework{Binding: frameworktest.Binding(digest),
+		Launcher: filepath.Join(root, frameworkbundle.LauncherName), Node: frameworktest.Node(t, release)}
+	return orgClient{aweb: buildBoundAweb(t, t.Context(), release, framework.Binding),
+		path: filepath.Dir(framework.Node), dir: canonicalDir(t), framework: framework}
+}
+
+func copyTree(t *testing.T, from, to string) {
+	t.Helper()
+	err := filepath.WalkDir(from, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(to, relative)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, raw, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (c orgClient) write(t *testing.T, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(c.dir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (c orgClient) run(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	command := exec.CommandContext(t.Context(), c.aweb, args...)
+	command.Dir = c.dir
+	command.Env = []string{"PATH=" + c.path, "HOME=" + t.TempDir()}
+	var out, errOut bytes.Buffer
+	command.Stdout, command.Stderr = &out, &errOut
+	err := command.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatal(err)
+	}
+	return command.ProcessState.ExitCode(), out.String(), errOut.String()
+}
+
+func TestOrgCheckSaysWhatTheFileDeclaresOrWhatIsWrongAndWhere(t *testing.T) {
+	c := newOrgClient(t)
+
+	code, out, errOut := c.run(t, "org", "check")
+	if code != 2 || out != "" || !strings.Contains(errOut, "no aweb-org.yaml here") {
+		t.Fatalf("no file: exit %d, %q, %q", code, out, errOut)
+	}
+
+	c.write(t, "aweb-org.yaml", string(orgcreate.Definition("Acme", "acme.com")))
+	code, out, errOut = c.run(t, "org", "check")
+	if code != 0 || out != "aweb-org.yaml is valid: acme.com, 1 team (admin).\n" || errOut != "" {
+		t.Fatalf("the file org create writes: exit %d, %q, %q", code, out, errOut)
+	}
+	code, out, errOut = c.run(t, "org", "check", "--json")
+	var valid map[string]any
+	if err := json.Unmarshal([]byte(out), &valid); err != nil || code != 0 || errOut != "" {
+		t.Fatalf("valid --json: exit %d, %q, %q, %v", code, out, errOut, err)
+	}
+	if valid["status"] != "valid" || valid["organization"] != "acme.com" || len(valid["teams"].([]any)) != 1 {
+		t.Fatalf("valid --json: %s", out)
+	}
+
+	c.write(t, "aweb-org.yaml", "organization: acme.com\nteams:\n  admin: { souls: [engineer] }\n")
+	if code, out, _ = c.run(t, "org", "check"); code != 0 || !strings.Contains(out, "\nNot checked: the souls") {
+		t.Fatalf("souls it did not read: exit %d, %q", code, out)
+	}
+
+	c.write(t, "aweb-org.yaml", "organization: acme.com\npeople: []\nteams:\n  admin: {}\n  Product: {}\n")
+	code, out, errOut = c.run(t, "org", "check")
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if code != 2 || errOut != "" || len(lines) != 3 || !strings.HasPrefix(lines[0], "aweb-org.yaml:2  people is not a field here.") ||
+		!strings.HasPrefix(lines[1], `aweb-org.yaml:5  "Product" is not a team's name`) || lines[2] != "2 problems. Nothing was changed." {
+		t.Fatalf("invalid: exit %d, %q, %q", code, out, errOut)
+	}
+	code, out, _ = c.run(t, "org", "check", "--json")
+	var invalid struct {
+		Status   string
+		Problems []orgProblem
+	}
+	if err := json.Unmarshal([]byte(out), &invalid); err != nil || code != 2 || invalid.Status != "invalid" || len(invalid.Problems) != 2 || invalid.Problems[1].Pointer != "/teams/Product" {
+		t.Fatalf("invalid --json: exit %d, %q, %v", code, out, err)
+	}
+}
+
+// The framework is proved before it reads the file: a changed one never runs.
+func TestOrgCheckRefusesAChangedFramework(t *testing.T) {
+	c := newOrgClient(t)
+	c.write(t, "aweb-org.yaml", string(orgcreate.Definition("Acme", "acme.com")))
+	reader := filepath.Join(filepath.Dir(c.framework.Launcher), "lib", "org-definition.mjs")
+	if err := os.WriteFile(reader, []byte("export function parseOrgDefinition() { return {valid: true, definition: {}, problems: []}; }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := c.run(t, "org", "check", "--json")
+	if code != 2 || !strings.Contains(out, `"code":"framework_refused"`) {
+		t.Fatalf("exit %d, %q, %q", code, out, errOut)
+	}
+}
