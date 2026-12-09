@@ -8,6 +8,7 @@ and a teardown that leaves anything of the project behind is a failure.
 """
 
 import datetime
+import ipaddress
 import json
 import stat
 import subprocess
@@ -167,13 +168,33 @@ class Renderers(unittest.TestCase):
         self.assertIn("tls /tls/server.pem /tls/server.key", caddyfile)
         self.assertIn("reverse_proxy registry:8010", caddyfile)
 
+    def test_no_container_can_be_given_a_fixed_address_dynamically(self):
+        """Compose starts the world in parallel: a container without a fixed address takes one from the overlay's
+        dynamic range, so every fixed address must be a distinct usable address of the pool's subnet outside it."""
+        overlay = world.overlay(NAMESPACES, Path("/run/private/standing.pem"))
+        (pool,) = overlay["networks"]["services"]["ipam"]["config"]
+        self.assertEqual(sorted(pool), ["ip_range", "subnet"])
+        subnet = ipaddress.ip_network(pool["subnet"])
+        dynamic = ipaddress.ip_network(pool["ip_range"])
+        self.assertTrue(dynamic.subnet_of(subnet))
+        fixed = [
+            ipaddress.ip_address(a)
+            for a in (world.DNS_IP, world.FRONT_IP, world.SMTP_IP)
+        ]
+        self.assertEqual(len(set(fixed)), 3)
+        gateway = next(subnet.hosts())
+        for address in fixed:
+            self.assertIn(address, set(subnet.hosts()))
+            self.assertNotEqual(address, gateway)
+            self.assertNotIn(address, dynamic)
+
     def test_the_overlay_pins_the_network_and_gives_the_registry_its_namespaces_and_signer(
         self,
     ):
         overlay = world.overlay(NAMESPACES, Path("/run/private/standing.pem"))
         self.assertEqual(
             overlay["networks"]["services"]["ipam"]["config"],
-            [{"subnet": world.SUBNET}],
+            [{"subnet": world.SUBNET, "ip_range": world.DYNAMIC_RANGE}],
         )
         registry = overlay["services"]["registry"]
         self.assertEqual(

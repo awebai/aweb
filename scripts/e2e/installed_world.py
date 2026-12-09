@@ -46,6 +46,9 @@ REPO = Path(__file__).resolve().parents[2]
 COMPOSE_TEST = REPO / "deploy" / "team" / "compose.test.yaml"
 SUBNET = "10.243.17.0/24"
 DNS_IP, FRONT_IP, SMTP_IP = (str(ipaddress.ip_network(SUBNET)[n]) for n in (2, 3, 4))
+# Where Docker gives addresses to the world's containers that have no fixed one. Compose starts them in parallel,
+# so without this range one of them can take a fixed address before its own container claims it.
+DYNAMIC_RANGE = "10.243.17.128/25"
 SIGNER_IN_REGISTRY = "/run/aweb-test/standing.pem"
 # Case K's aweb server: the candidate's server/Dockerfile image at its own origin in the awebai.org namespace, behind
 # the same front, with its own PostgreSQL and Redis. Member standing stays at the server's default, off.
@@ -398,7 +401,11 @@ def standing_signer(private: Path) -> Path:
 
 def overlay(namespaces: list[str], signer: Path) -> dict:
     return {
-        "networks": {"services": {"ipam": {"config": [{"subnet": SUBNET}]}}},
+        "networks": {
+            "services": {
+                "ipam": {"config": [{"subnet": SUBNET, "ip_range": DYNAMIC_RANGE}]}
+            }
+        },
         "services": {
             "registry": {
                 "environment": {
