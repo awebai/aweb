@@ -12,7 +12,7 @@
  */
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { recordLocalInput } from "./local-inputs.mjs";
 import { resolvedDeployment } from "./resolved-deployment.mjs";
 import { parseConfigData } from "./config-data.mjs";
@@ -23,7 +23,8 @@ import { manifestContractProblems, locatedContractWarnings } from "./capability-
 import YAML from "yaml";
 import { BY_TEAM_REMOVED, TEAM_MEMBERSHIP_MOVED, soulsReplacement } from "./teams.mjs";
 import { currentRepoKey, sameRepo } from "./repo-moves.mjs";
-import { ORG_FILE, organisationWorkspace, readOrganisation } from "./organisation.mjs";
+import { ORG_FILE } from "./deployment-path.mjs";
+import { organisationWorkspace, readOrganisation, refuseBeside } from "./organisation.mjs";
 
 /* ───────────────────────────── errors ─────────────────────────────────── */
 
@@ -455,12 +456,15 @@ export function loadLocal(dir) {
   let current = resolve(dir);
   const visited = [], legacy = [];
   for (;;) {
-    // An organisation's directory is a deployment whose workspace is its aweb-org.yaml (observeWorkspace).
+    // An organisation's directory is a deployment whose workspace is its aweb-org.yaml. Only this says so:
+    // `organisation` is what observeWorkspace reads the file for, and no file of anyone's can carry it.
     const organisation = join(current, ORG_FILE);
     if (existsSync(organisation)) {
+      const beside = join(current, "oats-local.yaml");
+      if (existsSync(beside)) throw refuseBeside(organisation, beside);
       resolvedDeployment(current);
       recordLocalInput(organisation, readFileSync(organisation));
-      return { path: organisation, local: { schemaVersion: 2, workspace: pathToFileURL(current).href } };
+      return { path: organisation, local: { schemaVersion: 2, workspace: pathToFileURL(current).href, organisation: current } };
     }
     recordLocalInput(organisation, null);
     const candidate = join(current, "oats-local.yaml");
@@ -500,11 +504,11 @@ export function loadMachineLaunchConfigs(file) {
   return { path: file, configs: read.value["launch-configs"] };
 }
 
-/** Observe the workspace host: → { key, url, commit, workspace, observedAt }. */
-export async function observeWorkspace(ref, { at, remote: injected, remoteOptions } = {}) {
+/** Observe the workspace host: → { key, url, commit, workspace, observedAt }. `organisation` (loadLocal's) is
+ *  the directory whose aweb-org.yaml is read instead. */
+export async function observeWorkspace(ref, { at, organisation, remote: injected, remoteOptions } = {}) {
   const remote = remoteOf({ remote: injected, remoteOptions });
-  const organisation = await observeOrganisation(ref, remote);
-  if (organisation) return organisation;
+  if (organisation) return observeOrganisation(ref, organisation, remote);
   const obs = await remote.observeRemote(ref, { at });
   const path = "oats-workspace.yaml";
   const origin = { kind: "workspace", repoKey: obs.key, commit: obs.commit, path };
@@ -521,12 +525,9 @@ export async function observeWorkspace(ref, { at, remote: injected, remoteOption
   return { key: obs.key, url: obs.url, ref, commit: obs.commit, workspace: read.value, observedAt: obs.observedAt };
 }
 
-/** observeWorkspace for `ref` naming a directory that holds an aweb-org.yaml, which is read from disk and so
- *  has no commit; null for any other ref. */
-async function observeOrganisation(ref, remote) {
-  if (typeof ref !== "string" || !ref.startsWith("file://")) return null;
-  const path = join(fileURLToPath(ref), ORG_FILE);
-  if (!existsSync(path)) return null;
+/** observeWorkspace of the aweb-org.yaml in `dir`, which is read from disk and so has no commit. */
+async function observeOrganisation(ref, dir, remote) {
+  const path = join(dir, ORG_FILE);
   const capabilitiesOf = async (member) => {
     let commit;
     try { ({ commit } = await remote.observeRemote(member)); }
@@ -858,7 +859,7 @@ export async function discoverWorkspace(ref, { at, local, lock = null, remote: i
   prefetchMembers(remote, ref, at);
   let wsObs;
   // The host cannot be observed: nothing will adopt the prefetches, so none still queued may run its git.
-  try { wsObs = await observeWorkspace(ref, { at, remote }); }
+  try { wsObs = await observeWorkspace(ref, { at, organisation: local?.organisation, remote }); }
   catch (e) { remote.abandonPrefetches?.(); throw e; }
   const workspace = wsObs.workspace;
   const problems = [];

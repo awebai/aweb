@@ -10,7 +10,7 @@ import { packageRepo } from "./helpers/package-repo.mjs";
 import { spawnSync } from "node:child_process";
 
 /** A bare repository of souls and capabilities, with no oats file in it. */
-function repository(base, name, { souls = [], capabilities = [] }) {
+function repository(base, name, { souls = [], capabilities = [], files = {} }) {
   const bare = join(base, "repos", `${name}.git`), seed = join(base, "seeds", name);
   mkdirSync(bare, { recursive: true }); mkdirSync(seed, { recursive: true });
   git(bare, "init", "-q", "--bare");
@@ -21,6 +21,7 @@ function repository(base, name, { souls = [], capabilities = [] }) {
     write(`souls/${soul}/AGENTS.md`, `# ${soul}\n`);
   }
   for (const id of capabilities) write(`capabilities/${id}/oats.json`, JSON.stringify({ capability: id, version: "0.0.0", description: id, compatibility: { oats: ">=0.24.0" } }));
+  for (const [rel, text] of Object.entries(files)) write(rel, text);
   write("README.md", name);
   git(seed, "add", "-A"); git(seed, "commit", "-qm", "souls"); git(seed, "push", "-q", bare, "HEAD:main");
   git(bare, "symbolic-ref", "HEAD", "refs/heads/main");
@@ -69,6 +70,11 @@ test("a team's own repository is that team's: no other team can offer its souls"
   const own = repository(org.base, "design", { souls: ["designer"] });
   org.write(`organization: acme.example\nteams:\n  design: { repositories: [${own.ref}], souls: [designer] }\n  product: { souls: [designer] }\n`);
   assert.equal(org.spawn("designer", "--team", "product").error.code, "E_TEAM_NOT_ELIGIBLE");
+  org.write(`organization: acme.example\nteams:\n  design: { repositories: [${own.ref}], souls: [designer] }\n  product: { souls: [design/designer] }\n`);
+  const { error } = org.spawn("designer", "--team", "product");
+  assert.equal(error.code, "E_ORG_INVALID");
+  assert.match(error.message, /design\/designer/);
+  org.write(`organization: acme.example\nteams:\n  design: { repositories: [${own.ref}], souls: [design/designer] }\n  product: {}\n`);
   assert.equal(org.spawn("designer", "--team", "design").meta.defaultTeam.team, "design:acme.example");
 });
 
@@ -101,9 +107,46 @@ test("a malformed file is refused with its line, and nothing is made", (t) => {
   assert.equal(existsSync(join(org.dir, "agents")), false);
 });
 
+test("a repository's own membership file never chooses an organisation's file", (t) => {
+  const org = organisation(t);
+  const other = repository(org.base, "other", { souls: ["intruder"] });
+  org.write(`organization: acme.example\nrepositories: [${other.ref}]\nteams:\n  product: { souls: [intruder] }\n`);
+  const named = repository(org.base, "named", { files: { "oats-membership.yaml": `schemaVersion: 2\nworkspace: ${pathToFileURL(org.dir).href}\n` } });
+  const dir = join(org.base, "elsewhere");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "oats-local.yaml"), `schemaVersion: 2\nworkspace: ${named.ref}\n`);
+  mkdirSync(join(dir, "agents"));
+  const r = spawnSync(process.execPath, [CLI, "spawn", "intruder", "--no-launch", "--harness", "claude", "--json"], { cwd: dir, env: org.env, encoding: "utf8" });
+  const answer = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(answer.ok, false, r.stdout);
+  assert.equal(existsSync(join(dir, "agents", "intruder")), false);
+});
+
 test("only aweb-org.yaml admits a repository without its backlink: an oats-workspace.yaml member still needs one", (t) => {
   const fx = v2Deployment({ t });
   fx.commit({ "oats-membership.yaml": null });
-  const r = fx.cli(["spawn", "dev", "--no-launch", "--harness", "claude", "--json"]);
-  assert.equal(r.json().ok, false, r.stdout);
+  assert.equal(fx.cli(["spawn", "dev", "--no-launch", "--harness", "claude", "--json"]).json().error.code, "E_SOUL_UNKNOWN");
+  const claims = v2Deployment({ t, name: "claims", workspace: { organisation: "acme.example" } });
+  assert.equal(claims.cli(["spawn", "dev", "--no-launch", "--harness", "claude", "--json"]).json().error.code, "E_WORKSPACE_SCHEMA");
+});
+
+test("an oats-local.yaml cannot say it is an organisation's, nor stand beside aweb-org.yaml", (t) => {
+  const fx = v2Deployment({ t, local: { organisation: "/anywhere" } });
+  assert.equal(fx.cli(["spawn", "dev", "--no-launch", "--harness", "claude", "--json"]).json().error.code, "E_WORKSPACE_SCHEMA");
+  const org = organisation(t, "organization: acme.example\nteams:\n  admin: {}\n");
+  writeFileSync(join(org.dir, "oats-local.yaml"), "schemaVersion: 2\nworkspace: git:example.com/acme/agents\n");
+  const { error } = org.spawn("helper", "--team", "admin");
+  assert.equal(error.code, "E_ORG_INVALID");
+  assert.match(error.message, /oats-local\.yaml/);
+});
+
+test("a home an organisation's directory holds can be inspected", (t) => {
+  const org = organisation(t);
+  const souls = repository(org.base, "souls", { souls: ["helper"] });
+  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  product: { souls: [helper] }\n`);
+  const { home } = org.spawn("helper", "--team", "product");
+  for (const verb of ["inspect", "readiness"]) {
+    const r = spawnSync(process.execPath, [CLI, verb, "--home", home, "--json"], { cwd: home, env: org.env, encoding: "utf8" });
+    assert.equal(JSON.parse(r.stdout).ok, true, r.stdout);
+  }
 });
