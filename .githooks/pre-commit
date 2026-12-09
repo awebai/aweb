@@ -15,6 +15,24 @@ go=()
 while IFS= read -r file; do go+=("$file"); done < <(
   git diff --cached --name-only --diff-filter=ACMR -- 'cli/go/*.go'
 )
+# Concluding a merge formats only what the merge itself wrote: a file whose
+# staged content equals a merged parent's arrived as that branch has it and is
+# left alone, so the merge carries no change that branch was not reviewed for.
+if merge_heads="$(cat "$(git rev-parse --git-path MERGE_HEAD)" 2>/dev/null)"; then
+  written() {
+    local file="$1" head
+    for head in $merge_heads; do
+      git diff --cached --quiet "$head" -- "$file" && return 1
+    done
+    return 0
+  }
+  kept=()
+  for file in ${python[@]+"${python[@]}"}; do written "$file" && kept+=("$file"); done
+  python=(${kept[@]+"${kept[@]}"})
+  kept=()
+  for file in ${go[@]+"${go[@]}"}; do written "$file" && kept+=("$file"); done
+  go=(${kept[@]+"${kept[@]}"})
+fi
 files=(${python[@]+"${python[@]}"} ${go[@]+"${go[@]}"})
 [[ ${#files[@]} -gt 0 ]] || exit 0
 partial="$(git diff --name-only -- "${files[@]}")"
