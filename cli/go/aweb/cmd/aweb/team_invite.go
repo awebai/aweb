@@ -31,6 +31,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -103,19 +104,48 @@ func newTeamCommand() *cobra.Command {
 
 func newTeamInviteCmd() *cobra.Command {
 	var request teamInviteRequest
-	var founderHome string
+	var founderHome, human, service, admissionTeam string
+	var hosted bool
 	cmd := &cobra.Command{
-		Use:   "invite <did:aw | domain/name>",
+		Use:   "invite <did:aw | domain/name | email>",
 		Short: "Invite a person, by the ID they hold, into one team",
 		Long: "Invite a person, by the ID they hold, into one team.\n\n" +
 			"Run in the home that holds the team's key. The person is named by their did:aw\n" +
 			"with --human-domain, the domain that issued it, or by their address. Their\n" +
 			"current key is read at their own issuer, and the team's certificate for that ID\n" +
 			"is registered at the team's registry. Give the printed invitation to the person;\n" +
-			"they accept it with `aweb team join`.",
+			"they accept it with `aweb team join`.\n\n" +
+			"With --hosted, the recipient is an email address and the team is one a hosted\n" +
+			"service (--service, its API base) holds. You invite as the person --human and\n" +
+			"--human-domain select, signing with your membership of --admission-team (the\n" +
+			"organisation's admin team by default). The service mints the invitation; give\n" +
+			"it to the person privately; they accept it with `aweb team join --hosted`.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			request.Recipient = args[0]
+			if hosted {
+				if founderHome != "" || request.Registry != "" {
+					return usage("--hosted invites through the team's service; give no --founder-home or --registry")
+				}
+				if strings.TrimSpace(human) == "" {
+					return usage("--hosted invites as a person: give --human and --human-domain")
+				}
+				p, err := selectPerson(cmd, human, request.HumanDomain)
+				if err != nil {
+					return err
+				}
+				if err := personAtTerminal(p); err != nil {
+					return err
+				}
+				out, err := executeHostedInvite(cmd.Context(), p, hostedInviteRequest{Address: request.Recipient, Team: request.Team, Name: request.Name, Service: service, AdmissionTeam: admissionTeam}, teamServiceResolver)
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatHostedInvite)
+			}
+			if human != "" || service != "" || admissionTeam != "" {
+				return usage("--human, --service and --admission-team apply only with --hosted")
+			}
 			// An email recipient is refused before any home is selected.
 			if err := checkInviteRecipient(request.Recipient); err != nil {
 				return err
@@ -146,6 +176,10 @@ func newTeamInviteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.Name, "name", "", "The person's name in the team (an address's name by default)")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
 	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Invite into an own-domain founding's admin team with the key its founder home retained")
+	cmd.Flags().BoolVar(&hosted, "hosted", false, "Invite an email address into a team a hosted service holds")
+	cmd.Flags().StringVar(&human, "human", "", "With --hosted: your did:aw, the inviting person (with --human-domain, your domain)")
+	cmd.Flags().StringVar(&service, "service", "", "With --hosted: the team's service API base")
+	cmd.Flags().StringVar(&admissionTeam, "admission-team", "", "With --hosted: your team holding the organisation's admission authority (its admin team by default)")
 	return cmd
 }
 
@@ -169,16 +203,45 @@ func founderHomeSelection(cmd *cobra.Command) error {
 }
 
 func newTeamJoinCmd() *cobra.Command {
-	var human, humanDomain string
+	var human, humanDomain, address, name string
+	var hostedFlags hostedJoinFlags
+	var hosted bool
+	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "join",
 		Short: "Join a team you were invited to, with the ID you hold",
 		Long: "Join a team you were invited to, with the ID you hold.\n\n" +
 			"Reads the invitation from stdin. As the self-held person --human and\n" +
 			"--human-domain select, reads your certificate at the team's registry, installs\n" +
-			"it into your record on this machine, and shows your membership." + humanSigningHelp,
+			"it into your record on this machine, and shows your membership.\n\n" +
+			"With --hosted, the invitation is a hosted team's invitation sent to your\n" +
+			"email address (--address). You sign in with the emailed code, read on stdin\n" +
+			"after the invitation. With --human and --human-domain you join with that\n" +
+			"existing ID, signing through its own custody; without them the service\n" +
+			"issues you a new ID first. --name is your name in the team when the\n" +
+			"invitation leaves it to you." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if hosted {
+				var person *personSelection
+				if (strings.TrimSpace(human) != "" || strings.TrimSpace(humanDomain) != "") && (hostedFlags.Registry != "" || hostedFlags.AuthHome != "") {
+					return usage("--registry and --auth-home choose a new ID's sign-in; give them without --human")
+				}
+				if strings.TrimSpace(human) != "" || strings.TrimSpace(humanDomain) != "" {
+					selected, err := selectPerson(cmd, human, humanDomain)
+					if err != nil {
+						return err
+					}
+					if err := personAtTerminal(selected); err != nil {
+						return err
+					}
+					person = selected
+				}
+				return runHostedJoin(cmd, person, address, name, hostedFlags, timeout)
+			}
+			if address != "" || name != "" || hostedFlags != (hostedJoinFlags{}) {
+				return usage("--address, --name, --service, --registry and --auth-home apply only with --hosted")
+			}
 			person, err := selectPerson(cmd, human, humanDomain)
 			if err != nil {
 				return err
@@ -200,6 +263,13 @@ func newTeamJoinCmd() *cobra.Command {
 		},
 	}
 	addPersonFlags(cmd, &human, &humanDomain, "Join")
+	cmd.Flags().BoolVar(&hosted, "hosted", false, "Join a hosted team's invitation sent to your email address")
+	cmd.Flags().StringVar(&address, "address", "", "With --hosted: the email address the invitation was sent to")
+	cmd.Flags().StringVar(&name, "name", "", "With --hosted: your name in the team, when the invitation leaves it to you")
+	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "With --hosted: how long to wait for sign-in and admission")
+	cmd.Flags().StringVar(&hostedFlags.Service, "service", "", "With --hosted: the hosted service, which must be the invitation's")
+	cmd.Flags().StringVar(&hostedFlags.Registry, "registry", "", "With --hosted and no --human: the registry a new ID is enrolled at")
+	cmd.Flags().StringVar(&hostedFlags.AuthHome, "auth-home", "", "With --hosted and no --human: the protected sign-in home of the new ID")
 	return cmd
 }
 

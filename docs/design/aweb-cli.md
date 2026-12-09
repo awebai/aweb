@@ -2231,10 +2231,28 @@ member_domain, certificate_id, invitation}`. The invitation
 (`aweb_team_invitation_v1_` and base64url JSON `{v, team_id, registry_url,
 certificate_id, member_did_aw, member_domain}`) carries no authority: the
 registered certificate is the membership. A recipient with `@` that is not a
-DID is refused as `email_invitation_unavailable`, with nothing read or signed.
-The email-addressed invitation that a person without an ID returns to needs
-the verified-email binding of aweb-adyx.11.1.4. That is remaining work, not
-this path.
+DID is refused as `email_invitation_unavailable`, with nothing read or signed,
+unless `--hosted` is given. Outside a hosted team, the email-addressed
+invitation that a person without an ID returns to needs an admission-scoped
+mailbox binding that is not decided.
+
+`aweb team invite <email> --hosted --service S --team T [--name A]
+[--admission-team M] --human ID --human-domain D [--json]` invites an email
+address into an ordinary team T that a hosted service holds. With
+`--hosted` the recipient has no domain, so `--human` and `--human-domain`
+select the inviting person, through their keychain or selected custody. They
+sign once, with their membership of M (T's organisation's admin team by
+default): its certificate and their chain, in the existing member request
+authentication, to `POST S/v1/organisations/member-invitations` with the
+closed body `{team: T's bare name, address (trimmed and lowercased),
+alias_hint?}`. Before anything is sent, M's team server record must verify
+and name exactly S. The answer must be a person's global invitation to T
+whose `aw_inv_v1_` token names S. Answer: `{status: "invited", invite_id,
+team_id, address, alias_hint?, expires_at, invitation}`; the invitation is
+given to the person privately, who accepts it with `aweb team join --hosted`.
+The service keeps only the token's digest and does not mint a second
+invitation for an outstanding one (`invitation_already_outstanding`), so the
+client never retries a mint.
 
 An own-domain founding's admin team is invited into from its founder home:
 `aweb team invite <did:aw> --human-domain D --name A --team admin:<domain>
@@ -2284,8 +2302,34 @@ refused `team_key_not_current`. Answer:
 `{status: "joined" | "already_joined", team_id, alias, certificate_id,
 member_did_aw, member_did_key, member_domain, membership: "active"}`. A status
 other than active is refused as `membership_not_active`. A hosted `aw_inv_`
-token is refused as `invitation_unsupported` until the hosted person lane is
-carried.
+token is refused as `invitation_unsupported` without `--hosted`.
+
+`aweb team join --hosted --address A [--human ID --human-domain D] [--name N]
+[--timeout T] [--json]` joins a hosted team's invitation sent to address A.
+The `aw_inv_v1_` invitation is read from stdin as one line, then the
+emailed sign-in code from the same input; neither is put in argv or
+written to disk. The service is the invitation's API base without its
+`/api` mount. With `--human` and `--human-domain`, the existing person signs
+in through their own custody: the session is opened for their ID and
+current key with no key generated (`founderauth.OpenSubject`), every session
+request is signed by that custody, and the account is bound to them through
+`person/bind`. Without them, the service issues a new ID first (the
+first-person sign-in and enrollment). The intent (service, address, existing
+or new ID, and the chosen ID and key) is pinned per invitation before
+sign-in, in a file named by the token's digest; a resume with any of them
+changed refuses as `join_subject_changed`. The session inspects the
+invitation (`POST /api/v1/cli/sessions/{session}/team-invitations/inspect`,
+body `{token}`) and accepts it (`.../accept`) with the person's closed
+acceptance: `{token, subject_id, subject_did_key, subject_id_chain,
+identity_scope: "global", name}`, under the additive scope `cli.team_accept`.
+The session's request signature is the proof of the key. The name is the
+one the invitation fixes, else `--name`. The same bytes are sent again while
+the admission is `unsettled`. An admitted certificate is read back active
+and installed as the fixed-person join does. Answer: `{identity: {status:
+"registered" | "pending", id, did_key, domain}, admission: {status: "joined"
+| "already_joined" | "pending" | "refused", code?, team_id, alias?,
+certificate_id?, membership?}}`. A registered identity is kept when the
+admission is pending or refused.
 
 A person whose own registry is not the team's uses the team they joined as
 the cross-issuer member does (`docs/team-auth-envelope-v2.md`, "Ordinary

@@ -20,6 +20,9 @@ const (
 	AgentInvitationMint AgentInvitationOperation = iota + 1
 	AgentInvitationInspect
 	AgentInvitationAccept
+	// MemberInvitationMint is a hosted team's address invitation of a
+	// person, minted by a holder of the team's admission authority.
+	MemberInvitationMint
 )
 
 // AgentInvitationHTTPResponse is bounded transport data, NOT a verified
@@ -71,6 +74,8 @@ func (c *Client) PostAgentInvitation(ctx context.Context, operation AgentInvitat
 		path = "/api/v1/spawn/agent-invitations/inspect"
 	case AgentInvitationAccept:
 		path = "/api/v1/spawn/agent-invitations/accept"
+	case MemberInvitationMint:
+		path = "/api/v1/organisations/member-invitations"
 	default:
 		return nil, errors.New("select a supported agent invitation operation")
 	}
@@ -79,7 +84,7 @@ func (c *Client) PostAgentInvitation(ctx context.Context, operation AgentInvitat
 	}
 	status, data, err := c.postOnce(ctx, path, body, func(req *http.Request) error {
 		switch operation {
-		case AgentInvitationMint:
+		case AgentInvitationMint, MemberInvitationMint:
 			if c.grantID != "" || (len(c.signingKey) != ed25519.PrivateKeySize && c.interactiveSigner == nil) || c.teamCertificateHeader() == "" {
 				return errors.New("mint requires the starter's identity key and team certificate; select its admitted home")
 			}

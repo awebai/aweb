@@ -360,3 +360,85 @@ func TestMintCarriesTheSelectedStarterChainOnlyInTheHeader(t *testing.T) {
 		})
 	}
 }
+
+// A person accepts an address invitation with their own registered chain:
+// always global, under one final name, with the same closed shape as the
+// fixed-subject accept.
+func TestPersonAcceptIsTheClosedGlobalAcceptOfTheSelectedPerson(t *testing.T) {
+	_, person := preparedFixture(t, false)
+	leaf := person.Leaf()
+	subject := awid.IDChainSubject{ID: leaf.ID(), DIDKey: "did:key:z6MkpersonCurrentKeyAfterAnyRotation"}
+	token := tokenFixture(t, 0)
+	r, err := BuildPersonAccept(subject, person, token, " Bob_1 ")
+	if err != nil || r.Operation() != awid.AgentInvitationAccept {
+		t.Fatalf("a person's acceptance was refused: %v", err)
+	}
+	got := fields(t, r, "token", "subject_id", "subject_did_key", "subject_id_chain", "identity_scope", "name")
+	for key, want := range map[string]string{"token": token.Encoded(), "subject_id": subject.ID, "subject_did_key": subject.DIDKey, "identity_scope": "global", "name": "bob_1"} {
+		encoded, _ := json.Marshal(want)
+		if !bytes.Equal(got[key], encoded) {
+			t.Fatalf("person accept changed %s: %s", key, got[key])
+		}
+	}
+	chain, _ := json.Marshal(person.Bundle())
+	if !bytes.Equal(got["subject_id_chain"], chain) {
+		t.Fatal("person accept substituted the person's chain")
+	}
+
+	other := subject
+	other.ID = "did:aw:someoneElse"
+	if r, err := BuildPersonAccept(other, person, token, "bob"); err == nil || r.Operation() != 0 {
+		t.Fatal("an ID the chain does not certify was accepted")
+	}
+	local := awid.IDChainSubject{ID: subject.DIDKey, DIDKey: subject.DIDKey}
+	if _, err := BuildPersonAccept(local, person, token, "bob"); err == nil {
+		t.Fatal("a local subject was accepted as a person")
+	}
+	if _, err := BuildPersonAccept(subject, person, token, "-bob"); err == nil {
+		t.Fatal("an invalid name was accepted")
+	}
+	if _, err := BuildPersonAccept(subject, person, tokenFixture(t, 300), "bob"); err == nil {
+		t.Fatal("an oversized token was accepted")
+	}
+}
+
+// A hosted team's address invitation: the bare team name in the inviter's
+// organisation, the normalised address, an optional fixed name and an
+// optional lifetime; nothing else.
+func TestMemberInvitationIsTheClosedAddressMint(t *testing.T) {
+	seconds := uint64(3600)
+	r, err := BuildMemberInvitation("builders:acme.aweb.ai", " Bob@Example.COM ", " Bob_1 ", &seconds)
+	if err != nil || r.Operation() != awid.MemberInvitationMint {
+		t.Fatalf("a valid address invitation was refused: %v", err)
+	}
+	got := fields(t, r, "team", "address", "alias_hint", "expires_in_seconds")
+	for key, want := range map[string]string{"team": `"builders"`, "address": `"bob@example.com"`, "alias_hint": `"Bob_1"`, "expires_in_seconds": "3600"} {
+		if string(got[key]) != want {
+			t.Errorf("%s is %s, want %s", key, got[key], want)
+		}
+	}
+	r, err = BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields(t, r, "team", "address")
+
+	tooLong := uint64(2592001)
+	for name, build := range map[string]func() (Request, error){
+		"not a team id": func() (Request, error) { return BuildMemberInvitation("builders", "bob@example.com", "", nil) },
+		"admin team": func() (Request, error) {
+			return BuildMemberInvitation("admin:acme.aweb.ai", "bob@example.com", "", nil)
+		},
+		"not an address": func() (Request, error) { return BuildMemberInvitation("builders:acme.aweb.ai", "bob", "", nil) },
+		"bad name": func() (Request, error) {
+			return BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "-bob", nil)
+		},
+		"long lifetime": func() (Request, error) {
+			return BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "", &tooLong)
+		},
+	} {
+		if r, err := build(); err == nil || r.Operation() != 0 {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
