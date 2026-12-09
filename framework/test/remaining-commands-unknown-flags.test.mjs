@@ -172,7 +172,7 @@ test("each command's defined flags are read: one smoke case per command", async 
   const update = d.fx.cli(["update", "--check", "--yes", "--dir", d.elsewhere]);
   assert.equal(update.status, 1, update.stdout + update.stderr);
   assert.doesNotMatch(update.stderr, /unknown flag|unexpected argument/);
-  assert.match(update.stderr, /^oats: no oats-local\.yaml found walking up from /);
+  assert.match(update.stderr, /^oats: no aweb-org\.yaml or oats-local\.yaml found walking up from /);
 });
 
 test("the declaration's row fields, by the check: an optional argument, a flag of two words, a row's own answers", () => {

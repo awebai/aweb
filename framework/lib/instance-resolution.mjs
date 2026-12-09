@@ -298,7 +298,7 @@ export async function liveTeams(home, meta, { remoteOptions, remote } = {}) {
     const found = loadLocal(deployment);
     if (!found.path || resolvePath(dirname(found.path)) !== resolvePath(deployment)) return recorded("no-deployment");
     const standalone = typeof found.local.standalone === "string" && found.local.standalone;
-    const wsObs = standalone ? null : await observeWorkspace(found.local.workspace, { remoteOptions, remote });
+    const wsObs = standalone ? null : await observeWorkspace(found.local.workspace, { organisation: found.local.organisation, remoteOptions, remote });
     const t = homeTeams(teamModel(wsObs?.workspace ?? null, found.local, { workspaceKey: wsObs?.key ?? null }), key, meta);
     return { ...t, source: "live" };
   } catch (e) {
