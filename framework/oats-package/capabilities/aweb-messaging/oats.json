@@ -70,7 +70,7 @@
     },
     "team_reader_home": {
       "hostOnly": true,
-      "description": "Absolute path of the home authorized to read the team's signed server record."
+      "description": "Optional. Absolute path of the home authorized to read the team's signed server record; without it, the bound person reads the record as a member of the team, through their selected sign-in."
     },
     "team_admission_home": {
       "hostOnly": true,

@@ -98,7 +98,11 @@ type seatBindingTeam struct {
 	// Admission is controller for released bindings; hosted has no local T;
 	// handoff names no admitter, and the holder of the team key answers it.
 	Admission string
-	Delivery  seatBindingDelivery
+	// ReaderPerson and ReaderDomain are the team's reader when the binding
+	// names no reader home: the bound person, at the issuer's domain, which
+	// the person's chain is held to.
+	ReaderPerson, ReaderDomain string
+	Delivery                   seatBindingDelivery
 }
 
 type seatBinding struct {
@@ -574,8 +578,13 @@ func seatBindingFrom(value any, where string, candidate bool) (seatBinding, erro
 	team := newSeatBindingFields(f.object["team"], where+".team", teamMembers...)
 	b.Team = seatBindingTeam{
 		ID: team.text("id", seatBindingMaxIDBytes), Namespace: team.domain("namespace"), Name: team.text("name", seatBindingMaxNameBytes),
-		RegistryURL: team.registryURL("registry_url"), ReaderHome: team.path("reader_home"), Admission: "controller",
+		RegistryURL: team.registryURL("registry_url"), Admission: "controller",
 		ServiceOrigin: team.text("service_origin", seatBindingMaxURLBytes), APIBase: team.text("api_base", seatBindingMaxURLBytes),
+	}
+	if teamObject["reader_home"] == nil {
+		b.Team.ReaderPerson, b.Team.ReaderDomain = b.Person, b.Issuer.Domain
+	} else {
+		b.Team.ReaderHome = team.path("reader_home")
 	}
 	if selectedAdmission {
 		b.Team.Admission = team.oneOf("admission", "controller", "hosted", "handoff")

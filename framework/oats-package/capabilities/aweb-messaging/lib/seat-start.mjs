@@ -281,9 +281,14 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
   // Every run of the client goes through here, so none runs without its bytes checked first.
   const native = (what, args, timeoutMs = NATIVE_TIMEOUT_MS) => clientChanged(s) ?? nativeAnswer(what, run([s.client_path, ...args], { timeoutMs }));
 
-  const shown = native("team server record", ["--identity-home", s.team_reader_home, "id", "team", "show-server", "--team", team.name, "--namespace", team.namespace, "--json"]);
+  // The team is read from its reader home, or, with none, by the bound person as a member, at the
+  // enrollment's domain, which the person's chain is held to.
+  const reader = s.team_reader_home !== undefined
+    ? ["--identity-home", s.team_reader_home, "id", "team", "show-server", "--team", team.name, "--namespace", team.namespace]
+    : ["id", "team", "show-server", "--team", team.name, "--namespace", team.namespace, "--human", s.enrollment_person, "--human-domain", s.enrollment_domain];
+  const shown = native("team server record", [...reader, "--json"]);
   if (!shown.ok) return shown;
-  if (shown.json.team_id !== team.id) return refuse("seat_team_mismatch", `the reader home's server record is for ${shown.json.team_id}, not ${team.id}`);
+  if (shown.json.team_id !== team.id) return refuse("seat_team_mismatch", `the team reader's server record is for ${shown.json.team_id}, not ${team.id}`);
   let origin;
   try { origin = new URL(shown.json.server_url).origin; } catch { return refuse("seat_team_mismatch", `the team's server record names no valid service (${shown.json.server_url})`); }
 
@@ -300,7 +305,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     enrollment: { path: s.enrollment_result, sha256: s.enrollment_result_sha256 },
     team: {
       id: team.id, namespace: team.namespace, name: team.name, registry_url: shown.json.registry_url,
-      reader_home: s.team_reader_home,
+      reader_home: s.team_reader_home ?? null,
       ...(hosted ? { admission: "hosted", admission_home: null } : handoff ? { admission: "handoff", admission_home: null } : { admission_home: s.team_admission_home }),
       service_origin: origin, api_base: shown.json.server_url,
       delivery: { mode: "session", runtime_owner: "external-session", primary_identity_home: seatHome },

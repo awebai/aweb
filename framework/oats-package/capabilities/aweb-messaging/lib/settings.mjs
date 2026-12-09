@@ -6,20 +6,21 @@
 // admits the seat by one route: its key owner's home (`team_admission_home`); for a hosted team
 // whose key stays with the service, the service's invitation file (`hosted_invitation_file`); or,
 // for a team whose key is held on another computer, the private directory through which the seat
-// hands its admit request to that key's holder (`team_admission_handoff`).
+// hands its admit request to that key's holder (`team_admission_handoff`). The team is read from
+// `team_reader_home` when it is set; without it, the bound person reads it as a member.
 
 const PATHS = [
   "enrollment_identity_home",
   "enrollment_result",
   "client_path",
-  "team_reader_home",
   "membership_handback",
 ];
+const OPTIONAL_PATHS = ["team_reader_home"];
 const ROUTES = ["team_admission_home", "hosted_invitation_file", "team_admission_handoff"];
 const DIGESTS = ["enrollment_result_sha256", "client_sha256", "membership_handback_sha256"];
 const TEXTS = ["enrollment_id", "enrollment_domain", "enrollment_registry_url", "enrollment_person"];
 
-export const HOST_SETTINGS = new Set([...PATHS, ...ROUTES, ...DIGESTS, ...TEXTS]);
+export const HOST_SETTINGS = new Set([...PATHS, ...OPTIONAL_PATHS, ...ROUTES, ...DIGESTS, ...TEXTS]);
 
 const refuse = (code, message) => ({ ok: false, code, message });
 
@@ -43,7 +44,8 @@ export function readHostSettings(settings, origins) {
   if (notHost.length) {
     return refuse("seat_settings_not_host", `${notHost.join(", ")} must come from this deployment's oats-local.yaml, and did not`);
   }
-  for (const k of [...PATHS, ...routes]) if (!cleanAbsolute(given[k])) return refuse("seat_settings_invalid", `${k} must be an absolute, clean path`);
+  const optional = OPTIONAL_PATHS.filter((k) => given[k] !== undefined);
+  for (const k of [...PATHS, ...optional, ...routes]) if (!cleanAbsolute(given[k])) return refuse("seat_settings_invalid", `${k} must be an absolute, clean path`);
   for (const k of DIGESTS) if (typeof given[k] !== "string" || !/^[0-9a-f]{64}$/.test(given[k])) return refuse("seat_settings_invalid", `${k} must be a SHA-256 digest in 64 lowercase hex digits`);
   for (const k of TEXTS) if (typeof given[k] !== "string" || !given[k].trim()) return refuse("seat_settings_invalid", `${k} must be non-empty text`);
   return { ok: true, settings: given };

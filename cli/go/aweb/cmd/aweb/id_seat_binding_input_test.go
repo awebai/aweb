@@ -107,6 +107,22 @@ func TestReadSeatBindingInputAcceptsAResolveWithAnOpenMachineKey(t *testing.T) {
 	}
 }
 
+// A binding with no reader home is read by its bound person, at the domain
+// the person's chain is held to: the issuer's.
+func TestReadSeatBindingInputReadsTheTeamAsThePersonWithoutAReaderHome(t *testing.T) {
+	v := seatBindingTestCreate(t)
+	binding := v["binding"].(map[string]any)
+	binding["team"].(map[string]any)["reader_home"] = nil
+	input, err := readSeatBindingInput(writeSeatBindingJSON(t, v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	team := input.binding.Team
+	if team.ReaderHome != "" || team.ReaderPerson != binding["person"] || team.ReaderDomain != binding["issuer"].(map[string]any)["domain"] {
+		t.Fatalf("parsed team %+v", team)
+	}
+}
+
 func TestReadSeatBindingInputAcceptsABeforeCreateCheckWithItsMembership(t *testing.T) {
 	value := seatBindingTestCreate(t)
 	input, err := readSeatBindingInput(writeSeatBindingJSON(t, value))

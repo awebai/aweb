@@ -27,7 +27,7 @@ const EFFECT_STEPS = ["create", "invite", "request", "receive", "approve", "impo
 const OPERATION = { certificate: "fetch" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-function world(t, { hosted = false, handoff = false } = {}) {
+function world(t, { hosted = false, handoff = false, personRead = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aweb-seat-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "agents", "dev", "instances", "dev-1");
@@ -56,6 +56,8 @@ function world(t, { hosted = false, handoff = false } = {}) {
     settings.team_admission_handoff = join(root, "handoff");
     mkdirSync(settings.team_admission_handoff, { mode: 0o700 });
   }
+  // With no reader home, the bound person reads the team.
+  if (personRead) delete settings.team_reader_home;
   const origins = Object.fromEntries(Object.keys(settings).map((k) => [`/${k}`, { kind: "host", at: "oats-local.yaml" }]));
   const env = {
     OATS_INSTANCE: "dev-1", OATS_INSTANCE_HOME: home, OATS_SOUL_ID: "acme/dev", OATS_DEFAULT_TEAM_ID: "crew:acme.com",
@@ -866,6 +868,13 @@ const accepts = (w) => w.calls.filter((a) => a.includes("accept-invitation"));
 const pendingOf = (w, f, bytes, fields = {}) => w.printed({
   surface: f.surface, mode: "effect", operation: "accept", binding_id: f.binding.binding_id, attempt_key: f.call.attempt_key, intent_sha256: sha(bytes),
   status: "pending", registration: "unknown", reason: "unsettled", result: { invite_id: "inv-h", admission_id: "adm-h", certificate_id: "cert-1" }, retry_after_seconds: 5, ...fields,
+});
+
+test("with no reader home the team is read as the bound person, and the binding names no reader home", (t) => {
+  const w = world(t, { hosted: true, personRead: true });
+  startSeat({ env: w.env, run: w.run, publish: w.publish });
+  assert.deepEqual(w.calls[0], [w.client.path, "id", "team", "show-server", "--team", "crew", "--namespace", "acme.com", "--human", "did:aw:person", "--human-domain", "acme.com", "--json"]);
+  assert.equal(w.frames[0].binding.team.reader_home, null);
 });
 
 test("a hosted team's seat accepts the service's invitation from its own home, as admit with operation accept, and the start completes", (t) => {

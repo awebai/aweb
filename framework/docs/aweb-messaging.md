@@ -23,7 +23,7 @@ checks again that each value's origin (`OATS_SETTINGS_ORIGINS`) is `host`.
 | `enrollment_person` | The person the machine answers to |
 | `enrollment_result`, `enrollment_result_sha256` | The retained enrollment result and the digest of its exact bytes. Only its bytes are checked: the machine's home, id, domain, registry and person come from the settings above, and nothing yet compares them with the result's contents |
 | `client_path`, `client_sha256` | The client executable and the digest of its bytes, checked before every run |
-| `team_reader_home` | The home authorized to read the team's signed server record |
+| `team_reader_home` | Optional. The home authorized to read the team's signed server record. Without it, the bound person (`enrollment_person` at `enrollment_domain`) reads it as a member of the team, through their selected sign-in |
 | `team_admission_home` | The team key owner's home that admits a seat. It is never inferred from the machine |
 | `hosted_invitation_file` | For a hosted team, whose key stays with the service: where the seat's invitation arrives during the start. Set it in place of `team_admission_home` |
 | `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file` and `team_admission_handoff`, or none, is refused |
@@ -41,8 +41,10 @@ order:
 1. It checks the host settings, the team, and the bytes of the client, the
    enrollment result and the membership artifact.
 2. It reads the team's server record with `id team show-server` from
-   `team_reader_home`. The record's `server_url` becomes the binding's
-   `api_base` exactly as returned.
+   `team_reader_home`, or, with none set, as the bound person
+   (`--human`, `--human-domain`), and the binding's `reader_home` is then
+   `null`. The record's `server_url` becomes the binding's `api_base`
+   exactly as returned.
 3. It writes the expected binding under
    `<home>/.aweb-seat-binding-v1/` (mode 0700, every file synced and renamed
    into place) and runs `id seat-binding preflight` in mode `resolve`. The

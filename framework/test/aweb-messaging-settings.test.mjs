@@ -95,6 +95,11 @@ test("a hosted set, with the invitation file and no admission home, is read as i
   assert.deepEqual(readHostSettings(hosted, hostOrigins(hosted)), { ok: true, settings: hosted });
 });
 
+test("a set with no reader home is read as it is: the bound person reads the team", () => {
+  const { team_reader_home: _reader, ...personRead } = hosted;
+  assert.deepEqual(readHostSettings(personRead, hostOrigins(personRead)), { ok: true, settings: personRead });
+});
+
 test("a set that names both admission routes refuses", () => {
   const both = { ...complete, hosted_invitation_file: hosted.hosted_invitation_file };
   const answer = readHostSettings(both, hostOrigins(both));
