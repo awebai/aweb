@@ -40,6 +40,9 @@ SOUL = "seat"
 LAUNCH = "no-harness"
 SURFACE = {"name": "standing-seat-binding", "version": 1}
 SETTLED = {"admitted", "recovered", "already_admitted"}
+# The Hermes platform for a standing seat, in the pair's source; Hermes itself, in the machine image.
+PLATFORM = "packages/hermes-aweb-platform-standing"
+HERMES = "/opt/hermes/.venv/bin/hermes"
 # The kernel's hook has 120 s; the spawn around it, its sync and its readback get more.
 SPAWN_TIMEOUT = 300
 
@@ -261,6 +264,65 @@ class Seat:
             raise Refused(f"the spawn made the instance homes {homes}, not one")
         return f"{self.deployment}/agents/{SOUL}/instances/{homes[0]}"
 
+    def hermes(
+        self, name: str, hermes_home: str, *argv: str, environment: tuple[str, ...] = ()
+    ) -> str:
+        """Hermes as the machine user, in its own HERMES_HOME."""
+        command = [
+            "env",
+            f"HERMES_HOME={hermes_home}",
+            "HERMES_SKIP_UPDATE_CHECK=1",
+            *environment,
+            HERMES,
+            *argv,
+        ]
+        return self.ok(name, self.exec(*command))
+
+    def install_platform(
+        self, hermes_home: str, repository: str, seat_home: str
+    ) -> None:
+        """The standing platform installed from the git repository REPOSITORY, as its README says, for the seat
+        home SEAT_HOME through the pair's aweb, with strict team access."""
+        self.hermes(
+            "hermes-plugin-install",
+            hermes_home,
+            "plugins",
+            "install",
+            f"file://{repository}",
+            "--enable",
+            environment=("AWEB_STANDING_PLATFORM_ENABLED=true",),
+        )
+        for key, value in (
+            ("AWEB_STANDING_PLATFORM_ENABLED", "true"),
+            ("AWEB_STANDING_IDENTITY_HOME", seat_home),
+            ("AWEB_STANDING_CLIENT", self.aweb),
+            ("AWEB_STANDING_ALLOW_ALL_USERS", "false"),
+            ("AWEB_STANDING_ALLOWED_USERS", ""),
+            ("AWEB_STANDING_ALLOW_TEAM", "true"),
+        ):
+            self.hermes(
+                f"hermes-config-{key}", hermes_home, "config", "set", key, value
+            )
+
+    def start_gateway(self, hermes_home: str) -> None:
+        """`hermes gateway run`, detached, its output in HERMES_HOME/gateway.out and its pid in gateway.pid."""
+        script = (
+            'cd "$1" && HERMES_HOME="$1" HERMES_SKIP_UPDATE_CHECK=1 nohup "$2" gateway run'
+            ' > gateway.out 2>&1 < /dev/null & echo $! > "$1/gateway.pid"'
+        )
+        self.ok(
+            "hermes-gateway-start",
+            self.exec("sh", "-eu", "-c", script, "sh", hermes_home, HERMES),
+        )
+
+    def stop_gateway(self, hermes_home: str) -> str:
+        """The gateway stopped; the end of what it printed."""
+        script = 'kill "$(cat "$1/gateway.pid")" 2>/dev/null || true; sleep 2; tail -c 4000 "$1/gateway.out" || true'
+        return self.ok(
+            "hermes-gateway-stop",
+            self.exec("sh", "-u", "-c", script, "sh", hermes_home),
+        )
+
     def wake_status(self, home: str) -> dict:
         """The installed client's own read of HOME's wake registration and readiness."""
         return json.loads(
@@ -359,6 +421,99 @@ def check_admitted(answer: dict, exit_code: int, request: dict, team_id: str) ->
             f"the admission exited {exit_code} with {answer}; expected {request['seat']} admitted to {team_id}"
         )
     return admission
+
+
+def stage_platform(repo: Path, revision: str, dest: Path) -> dict:
+    """The Hermes standing platform at REVISION of REPO as a git repository at DEST, as its README installs it: the
+    plugin directory and the repository LICENSE, committed, readable by every user. Its commit, and the source
+    tree it was checked against (every file of the plugin at REVISION, byte for byte)."""
+    dest.mkdir(parents=True)
+    archive = subprocess.run(
+        ["git", "archive", f"{revision}:{PLATFORM}"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    ).stdout
+    subprocess.run(["tar", "-x", "-C", str(dest)], input=archive, check=True)
+    (dest / "LICENSE").write_bytes(
+        subprocess.run(
+            ["git", "show", f"{revision}:LICENSE"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        ).stdout
+    )
+    git("init", "-q", cwd=dest)
+    git("add", "-A", cwd=dest)
+    git("commit", "-qm", f"{PLATFORM} at {revision}", cwd=dest)
+    source = git("ls-tree", "-r", f"{revision}:{PLATFORM}", cwd=repo)
+    staged = "\n".join(
+        line
+        for line in git("ls-tree", "-r", "HEAD", cwd=dest).splitlines()
+        if not line.endswith("\tLICENSE")
+    )
+    if staged != source:
+        raise Refused(f"the staged platform is not {revision}'s {PLATFORM}")
+    readable(dest)
+    return dict(
+        commit=git("rev-parse", "HEAD", cwd=dest),
+        source_tree=git("rev-parse", f"{revision}:{PLATFORM}", cwd=repo),
+    )
+
+
+def check_delivered(answer: dict, exit_code: int, seat_did: str) -> tuple[str, str]:
+    """A person's `mail send` to the seat: delivered to the seat's own key. Its message and conversation ids."""
+    if (
+        exit_code != 0
+        or answer.get("status") != "delivered"
+        or answer.get("recipient_did") != seat_did
+        or not answer.get("message_id")
+        or not answer.get("conversation_id")
+    ):
+        raise Refused(
+            f"the mail to the seat exited {exit_code} with {answer}; expected delivered to {seat_did}"
+        )
+    return answer["message_id"], answer["conversation_id"]
+
+
+def answers_in(answer: dict, conversation_id: str, sent_id: str) -> list[dict]:
+    return [
+        m
+        for m in answer.get("messages") or []
+        if isinstance(m, dict)
+        and m.get("conversation_id") == conversation_id
+        and m.get("message_id") != sent_id
+    ]
+
+
+def replied(answer: dict, conversation_id: str, sent_id: str) -> bool:
+    """Whether an inbox read holds any other message in the conversation SENT_ID started."""
+    return bool(answers_in(answer, conversation_id, sent_id))
+
+
+def check_replied(
+    answer: dict,
+    exit_code: int,
+    conversation_id: str,
+    sent_id: str,
+    alias: str,
+    seat_did: str,
+) -> dict:
+    """The person's inbox after the seat's runtime handled their mail: one reply in that conversation, from the
+    seat's alias and own key, verified, with a body. The wording is the runtime's and is not judged. The reply."""
+    found = answers_in(answer, conversation_id, sent_id)
+    if (
+        exit_code != 0
+        or len(found) != 1
+        or found[0].get("from_alias") != alias
+        or found[0].get("from_did") != seat_did
+        or found[0].get("verification_status") != "verified"
+        or not str(found[0].get("body") or "").strip()
+    ):
+        raise Refused(
+            f"the inbox exited {exit_code} with {found or answer}; expected one verified reply from {alias}"
+        )
+    return found[0]
 
 
 def check_holds_no_team_key(names: list[str], where: str) -> None:

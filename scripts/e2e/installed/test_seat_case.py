@@ -394,5 +394,134 @@ class Wake(unittest.TestCase):
                 sc.check_registered(result, status, HOME, TEAM)
 
 
+SENT, CONVERSATION = (
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+)
+
+
+def delivered() -> dict:
+    return {
+        "status": "delivered",
+        "message_id": SENT,
+        "conversation_id": CONVERSATION,
+        "recipient_did": SEAT,
+        "recipient_stable_id": "",
+        "delivered_at": "2026-12-09T10:00:00Z",
+    }
+
+
+def inbox(*messages) -> dict:
+    return {"messages": list(messages), "has_more": False}
+
+
+def reply(**change) -> dict:
+    return {
+        "message_id": "33333333-3333-4333-8333-333333333333",
+        "conversation_id": CONVERSATION,
+        "from_alias": ALIAS,
+        "from_did": SEAT,
+        "subject": "Re: Hello agent",
+        "body": "No inference provider is configured.",
+        "verification_status": "verified",
+        **change,
+    }
+
+
+class Reply(unittest.TestCase):
+    def test_bob_s_mail_is_delivered_to_the_seat_s_own_key(self):
+        self.assertEqual(sc.check_delivered(delivered(), 0, SEAT), (SENT, CONVERSATION))
+        for change in (
+            lambda a: a.update(status="queued"),
+            lambda a: a.update(recipient_did="did:key:z6MkOther"),
+            lambda a: a.pop("conversation_id"),
+            lambda a: a.pop("message_id"),
+        ):
+            answer = delivered()
+            change(answer)
+            with self.assertRaises(sc.Refused):
+                sc.check_delivered(answer, 0, SEAT)
+        with self.assertRaises(sc.Refused):
+            sc.check_delivered(delivered(), 1, SEAT)
+
+    def test_a_reply_is_any_other_message_in_the_conversation(self):
+        self.assertFalse(sc.replied(inbox(), CONVERSATION, SENT))
+        self.assertFalse(sc.replied(inbox(reply(message_id=SENT)), CONVERSATION, SENT))
+        self.assertFalse(
+            sc.replied(inbox(reply(conversation_id="other")), CONVERSATION, SENT)
+        )
+        self.assertTrue(sc.replied(inbox(reply()), CONVERSATION, SENT))
+
+    def test_the_seat_replies_once_in_the_same_conversation_verified(self):
+        self.assertEqual(
+            sc.check_replied(inbox(reply()), 0, CONVERSATION, SENT, ALIAS, SEAT),
+            reply(),
+        )
+        for answer in (
+            inbox(),
+            inbox(reply(), reply(message_id="44444444-4444-4444-8444-444444444444")),
+            inbox(reply(from_alias="founder")),
+            inbox(reply(from_did="did:key:z6MkOther")),
+            inbox(reply(verification_status="unverified")),
+            inbox(reply(body="  ")),
+        ):
+            with self.subTest(answer=answer), self.assertRaises(sc.Refused):
+                sc.check_replied(answer, 0, CONVERSATION, SENT, ALIAS, SEAT)
+        with self.assertRaises(sc.Refused):
+            sc.check_replied(inbox(reply()), 1, CONVERSATION, SENT, ALIAS, SEAT)
+
+
+class Platform(unittest.TestCase):
+    def test_the_platform_is_the_source_s_plugin_and_license_committed_and_readable(
+        self,
+    ):
+        import os
+        import stat
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parents[3]
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        with tempfile.TemporaryDirectory() as root:
+            dest = Path(root) / "platform"
+            previous = os.umask(0o077)
+            try:
+                staged = sc.stage_platform(repo, revision, dest)
+            finally:
+                os.umask(previous)
+            self.assertEqual(
+                (dest / "plugin.yaml").read_bytes(),
+                subprocess.run(
+                    ["git", "show", f"{revision}:{sc.PLATFORM}/plugin.yaml"],
+                    cwd=repo,
+                    check=True,
+                    capture_output=True,
+                ).stdout,
+            )
+            self.assertTrue((dest / "LICENSE").is_file())
+            self.assertEqual(
+                staged["source_tree"],
+                subprocess.run(
+                    ["git", "rev-parse", f"{revision}:{sc.PLATFORM}"],
+                    cwd=repo,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip(),
+            )
+            self.assertTrue(staged["commit"])
+            self.assertTrue(
+                dest.stat().st_mode & stat.S_IROTH
+                and (dest / "plugin.yaml").stat().st_mode & stat.S_IROTH
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1362,7 +1362,7 @@ class Machine(unittest.TestCase):
             ["docker", "exec", "-it", "-w", "/exchange", "p-machine", "aweb", "id"],
         )
 
-    def test_case_k_ends_with_bob_adding_his_machine_starting_his_team_agent_and_its_wake(
+    def test_case_k_ends_with_bob_s_machine_his_team_agent_its_wake_and_its_reply(
         self,
     ):
         import ast
@@ -1372,12 +1372,13 @@ class Machine(unittest.TestCase):
         tree = ast.parse(textwrap.dedent(inspect.getsource(fj.Journey.k)))
         body = tree.body[0].body
         self.assertEqual(
-            [ast.unparse(statement) for statement in body[-4:]],
+            [ast.unparse(statement) for statement in body[-5:]],
             [
                 "self.start_machine()",
                 "machine, enrollment = self.add_machine(bob, PERSON_DOMAIN)",
-                "seat, home = self.start_seat(bob, certificate, machine, enrollment)",
+                "seat, home, request = self.start_seat(bob, certificate, machine, enrollment)",
                 "self.wake_registered(seat, home)",
+                "self.agent_replies(bob, seat, home, request)",
             ],
         )
 
