@@ -43,6 +43,21 @@ func selectionNames(id, domain string) (bool, error) {
 	return selection.ID == id && selection.Domain == domain, nil
 }
 
+// keychainAtTerminal is the terminal requirement of p's keychain custody.
+// When the retained selection is the same ID at another domain, the refusal
+// names that domain: --human-domain is the domain of the person's ID, and
+// the selected custody signs for exactly that one.
+func keychainAtTerminal(p *personSelection, id string) error {
+	err := p.Terminal()
+	if err == nil {
+		return nil
+	}
+	if selection, e := personlocal.Selected(); e == nil && selection.ID == id {
+		return fmt.Errorf("--human signs as %s: %w; the selected sign-in signs as %s with --human-domain %s, the domain of that ID", id, err, id, selection.Domain)
+	}
+	return fmt.Errorf("--human signs as %s: %w", id, err)
+}
+
 // personAtTerminal is the terminal requirement of p's custody: the keychain
 // needs a person at a terminal; a selected custody needs none.
 func personAtTerminal(p *personSelection) error {
@@ -54,10 +69,7 @@ func personAtTerminal(p *personSelection) error {
 	if named {
 		return nil
 	}
-	if err := p.Terminal(); err != nil {
-		return fmt.Errorf("--human signs as %s: %w", id, err)
-	}
-	return nil
+	return keychainAtTerminal(p, id)
 }
 
 // openPersonCustody opens p's custody for the command, reading DNS through
@@ -69,8 +81,8 @@ func openPersonCustody(ctx context.Context, p *personSelection, resolver awid.TX
 		return nil, err
 	}
 	if !named {
-		if err := p.Terminal(); err != nil {
-			return nil, fmt.Errorf("--human signs as %s: %w", id, err)
+		if err := keychainAtTerminal(p, id); err != nil {
+			return nil, err
 		}
 		return &personCustody{}, nil
 	}
