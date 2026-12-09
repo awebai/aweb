@@ -12,7 +12,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, renameSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, renameSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, INVITATION_POLL_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, PENDING_RETRY_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
@@ -27,7 +27,7 @@ const EFFECT_STEPS = ["create", "invite", "request", "receive", "approve", "impo
 const OPERATION = { certificate: "fetch" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-function world(t, { hosted = false } = {}) {
+function world(t, { hosted = false, handoff = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aweb-seat-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "agents", "dev", "instances", "dev-1");
@@ -49,6 +49,12 @@ function world(t, { hosted = false } = {}) {
   if (hosted) {
     delete settings.team_admission_home;
     settings.hosted_invitation_file = join(root, "invitation");
+  }
+  // A team whose key is held elsewhere admits by hand-off: a private directory in place of the owner's home.
+  if (handoff) {
+    delete settings.team_admission_home;
+    settings.team_admission_handoff = join(root, "handoff");
+    mkdirSync(settings.team_admission_handoff, { mode: 0o700 });
   }
   const origins = Object.fromEntries(Object.keys(settings).map((k) => [`/${k}`, { kind: "host", at: "oats-local.yaml" }]));
   const env = {
@@ -1102,4 +1108,71 @@ test("a hosted accept is done only with its whole Admission: a certificate id an
     assert.equal(w.frames.at(-1).steps.admit.state, "intended", what);
     assert.ok(!w.calls.some((a) => a.includes("fetch-cert")), what);
   }
+});
+
+// The hand-off admission: the seat's admit request goes to the admitter through a private
+// directory, and the admitter's guarded admission answers there; whoever holds the key elsewhere.
+const HANDOFF_ORDER = ORDER.filter((sub) => sub !== "id team add-member");
+const ADMIT_INTENT = "07-intent.json";
+// The admitter: it reads the request the seat handed off and writes the guarded admission's stdout.
+const admitter = (w, answer = (f, bytes) => w.answers.admit(f, bytes)) => {
+  const dir = w.settings.team_admission_handoff;
+  const request = readdirSync(dir).find((n) => n.endsWith(".admit.json"));
+  if (!request) return false;
+  const bytes = readFileSync(join(dir, request));
+  const reply = join(dir, request.replace(/\.admit\.json$/, ".admit-answer.json"));
+  writeFileSync(`${reply}.part`, answer(JSON.parse(bytes), bytes).stdout, { mode: 0o600 });
+  renameSync(`${reply}.part`, reply);
+  return true;
+};
+
+test("a hand-off team's seat hands its admit request to the admitter and takes its guarded admission as admit, and the start completes", (t) => {
+  const w = world(t, { handoff: true });
+  const c = clocked((c) => { if (c.sleeps.length === 2) admitter(w); });
+  completed(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }));
+  assert.deepEqual(w.calls.map(subcommand), HANDOFF_ORDER, "the seat runs no admission itself");
+  assert.deepEqual(c.sleeps, [INVITATION_POLL_MS, INVITATION_POLL_MS]);
+
+  const { binding } = w.frames[0];
+  assert.equal(binding.team.admission, "handoff");
+  assert.equal(binding.team.admission_home, null);
+  const dir = join(w.home, ".aweb-seat-binding-v1");
+  const intent = readFileSync(join(dir, ADMIT_INTENT));
+  // The request is the admit effect's input, byte for byte, named by the binding.
+  assert.deepEqual(readFileSync(join(w.settings.team_admission_handoff, `${binding.binding_id}.admit.json`)), intent);
+  assert.equal(statSync(join(w.settings.team_admission_handoff, `${binding.binding_id}.admit.json`)).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(intent).call.operation, "admit");
+  // The admitter's answer is the owner's receipt, which the steps after it continue.
+  const answer = readFileSync(join(w.settings.team_admission_handoff, `${binding.binding_id}.admit-answer.json`), "utf8");
+  assert.equal(readFileSync(join(dir, "07-result.json"), "utf8"), answer);
+  assert.equal(w.frames.at(-1).steps.admit.state, "done");
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "08-intent.json"))).prior.owner_receipt, { path: join(dir, "07-result.json"), sha256: sha(answer) });
+});
+
+test("with no answer while the hook still has room, the hand-off stops with admit intended and its request handed off", (t) => {
+  const w = world(t, { handoff: true });
+  const c = clocked();
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
+  assert.equal(answer.code, "seat_admission_unanswered");
+  assert.match(answer.message, new RegExp(w.settings.team_admission_handoff));
+  assert.match(answer.message, /admit stays intended/);
+  assert.equal(w.frames.at(-1).steps.admit.state, "intended");
+  assert.equal(readdirSync(w.settings.team_admission_handoff).filter((n) => n.endsWith(".admit.json")).length, 1);
+});
+
+test("a hand-off answer that is not this attempt's admission is not taken as done", (t) => {
+  const w = world(t, { handoff: true });
+  const other = (f, bytes) => w.printed({ ...w.answers.admit(f, bytes).json, attempt_key: "another" });
+  const c = clocked((c) => { if (c.sleeps.length === 1) admitter(w, other); });
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
+  assert.equal(answer.code, "seat_native_unreadable");
+  assert.equal(w.frames.at(-1).steps.admit.state, "intended");
+});
+
+test("a hand-off directory open to others refuses before any call", (t) => {
+  const w = world(t, { handoff: true });
+  chmodSync(w.settings.team_admission_handoff, 0o755);
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() });
+  assert.equal(answer.code, "seat_settings_invalid");
+  assert.equal(w.calls.length, 0);
 });

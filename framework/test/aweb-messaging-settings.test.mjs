@@ -27,8 +27,17 @@ const hostOrigins = (settings) => Object.fromEntries(Object.keys(settings).map((
 const { team_admission_home: _owner, ...hosted0 } = complete;
 const hosted = { ...hosted0, hosted_invitation_file: "/srv/machine/invitation" };
 
-test("the host settings are exactly the binding's machine facts, with either admission route", () => {
-  assert.deepEqual([...HOST_SETTINGS].sort(), [...Object.keys(complete), "hosted_invitation_file"].sort());
+test("the host settings are exactly the binding's machine facts, with any one admission route", () => {
+  assert.deepEqual([...HOST_SETTINGS].sort(), [...Object.keys(complete), "hosted_invitation_file", "team_admission_handoff"].sort());
+});
+
+test("a team whose key is held elsewhere admits by its hand-off directory, as the one route", () => {
+  const handoff = { ...hosted0, team_admission_handoff: "/srv/machine/handoff" };
+  assert.deepEqual(readHostSettings(handoff, hostOrigins(handoff)), { ok: true, settings: handoff });
+  for (const other of [{ team_admission_home: "/srv/owner" }, { hosted_invitation_file: "/srv/machine/invitation" }]) {
+    const both = { ...handoff, ...other };
+    assert.equal(readHostSettings(both, hostOrigins(both)).code, "seat_settings_invalid");
+  }
 });
 
 test("a complete set from the host is read as it is", () => {

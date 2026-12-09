@@ -3,8 +3,10 @@
 // the seat, and the person's membership artifact. Each is a host setting (manifest `hostOnly`),
 // so only the deployment's own oats-local.yaml may set it; the hook checks that again from
 // OATS_SETTINGS_ORIGINS, and uses the set only when it is complete (seat-binding r4 §2). A team
-// admits the seat by one route: its key owner's home (`team_admission_home`), or, for a hosted
-// team whose key stays with the service, the service's invitation file (`hosted_invitation_file`).
+// admits the seat by one route: its key owner's home (`team_admission_home`); for a hosted team
+// whose key stays with the service, the service's invitation file (`hosted_invitation_file`); or,
+// for a team whose key is held on another computer, the private directory through which the seat
+// hands its admit request to that key's holder (`team_admission_handoff`).
 
 const PATHS = [
   "enrollment_identity_home",
@@ -13,7 +15,7 @@ const PATHS = [
   "team_reader_home",
   "membership_handback",
 ];
-const ROUTES = ["team_admission_home", "hosted_invitation_file"];
+const ROUTES = ["team_admission_home", "hosted_invitation_file", "team_admission_handoff"];
 const DIGESTS = ["enrollment_result_sha256", "client_sha256", "membership_handback_sha256"];
 const TEXTS = ["enrollment_id", "enrollment_domain", "enrollment_registry_url", "enrollment_person"];
 
@@ -31,8 +33,8 @@ export function readHostSettings(settings, origins) {
   const unknown = Object.keys(given).filter((k) => !HOST_SETTINGS.has(k)).sort();
   if (unknown.length) return refuse("seat_settings_invalid", `aweb.messaging has no setting ${unknown.join(", ")}`);
   const routes = ROUTES.filter((k) => given[k] !== undefined);
-  if (routes.length > 1) return refuse("seat_settings_invalid", `the team admits by one route: set ${ROUTES.join(" or ")}, not both`);
-  const required = [...PATHS, ...DIGESTS, ...TEXTS, ...(routes.length ? routes : [ROUTES.join(" or ")])];
+  if (routes.length > 1) return refuse("seat_settings_invalid", `the team admits by one route: set one of ${ROUTES.join(", ")}`);
+  const required = [...PATHS, ...DIGESTS, ...TEXTS, ...(routes.length ? routes : [`one of ${ROUTES.join(", ")}`])];
   const missing = required.filter((k) => given[k] === undefined).sort();
   if (missing.length) {
     return refuse("seat_settings_incomplete", `the seat binding needs every host setting; missing ${missing.join(", ")}. Record each with: oats settings set aweb.messaging <key> <value>`);

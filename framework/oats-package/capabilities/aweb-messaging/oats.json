@@ -74,11 +74,15 @@
     },
     "team_admission_home": {
       "hostOnly": true,
-      "description": "Absolute path of the team key owner's home that admits a seat (O4); never inferred from the machine. Set it, or hosted_invitation_file, not both."
+      "description": "Absolute path of the team key owner's home that admits a seat (O4); never inferred from the machine. Set one of team_admission_home, hosted_invitation_file and team_admission_handoff."
     },
     "hosted_invitation_file": {
       "hostOnly": true,
-      "description": "For a hosted team whose key stays with the service: absolute path where the seat's invitation arrives during the start, a regular 0600 file the client accepts. Set it, or team_admission_home, not both."
+      "description": "For a hosted team whose key stays with the service: absolute path where the seat's invitation arrives during the start, a regular 0600 file the client accepts. Set one of team_admission_home, hosted_invitation_file and team_admission_handoff."
+    },
+    "team_admission_handoff": {
+      "hostOnly": true,
+      "description": "For a team whose key is held on another computer: absolute path of a private directory (0700, this operator's) where the start hands the seat's admit request to that key's holder, and where the holder's guarded admission answers. Set one of team_admission_home, hosted_invitation_file and team_admission_handoff."
     },
     "membership_handback": {
       "hostOnly": true,

@@ -25,7 +25,8 @@ checks again that each value's origin (`OATS_SETTINGS_ORIGINS`) is `host`.
 | `client_path`, `client_sha256` | The client executable and the digest of its bytes, checked before every run |
 | `team_reader_home` | The home authorized to read the team's signed server record |
 | `team_admission_home` | The team key owner's home that admits a seat. It is never inferred from the machine |
-| `hosted_invitation_file` | For a hosted team, whose key stays with the service: where the seat's invitation arrives during the start. Set it in place of `team_admission_home`; a set with both, or neither, is refused |
+| `hosted_invitation_file` | For a hosted team, whose key stays with the service: where the seat's invitation arrives during the start. Set it in place of `team_admission_home` |
+| `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file` and `team_admission_handoff`, or none, is refused |
 | `membership_handback`, `membership_handback_sha256` | The person's public membership artifact (G5) and its digest |
 
 The team is the soul's default team: `OATS_DEFAULT_TEAM_ID`, as
@@ -178,6 +179,34 @@ a run ended by its limit, stops the start with admit `intended`: the client
 keeps the original request for the same intent. None of these halts makes a
 new attempt, and a later spawn is not a continuation of this one.
 
+### A team whose key is held elsewhere
+
+A team's key may be held on another computer: a founder's home, or later
+a service that holds it. With `team_admission_handoff` set, the binding's
+team names `admission: "handoff"` and `admission_home: null`. The binding
+names nothing about who admits.
+
+After the check before admission, admit is published `intended` as for a
+controller, with the same intent: the bound team, the namespace, the seat's
+key, the instance's name and the bound registry, with the membership
+reference. The start then writes that intent's exact bytes to
+`<team_admission_handoff>/<binding_id>.admit.json`, at mode 0600, and runs
+no admission itself. The key's holder runs the guarded admission with that
+file as its expected binding file, where the key is, and writes its exact
+output to `<binding_id>.admit-answer.json` beside it, under a temporary
+name at mode 0600, then renamed into place. The start looks for that answer
+once a second while the hook has room. With none in time it stops with
+`seat_admission_unanswered`, admit `intended` and its request handed off.
+
+The answer is read as the controller's admission is (operation `admit`),
+and its exact bytes are the owner's receipt. The answer is not authority on
+its own: the check before activation reads it as one closed answer of this
+binding, attempt and intent, and then makes the seat's own fetch of the
+certificate at the bound registry. That certificate must verify under the
+team's current key, be active, be of the seat's own key, and be
+local-scope, before anything is installed. No record of the key's holder
+is read.
+
 Each native run has a limit: every guarded effect 75 s, past the create's
 own 60-second deadline for its checks, except a hosted accept, 30 s, so that
 a pending accept can run again inside the hook; every other run 30 s. The hook
@@ -198,8 +227,8 @@ codes are:
   `seat_soul_unresolved`;
 - `seat_binding_changed`, `seat_receipt_too_large`,
   `seat_artifacts_unsafe`, `seat_native_unreadable`;
-- `seat_admission_invitation_required`, `seat_admission_pending`,
-  `seat_admission_not_current`;
+- `seat_admission_invitation_required`, `seat_admission_unanswered`,
+  `seat_admission_pending`, `seat_admission_not_current`;
 - `seat_start_out_of_time`.
 
 ## Retire

@@ -10,7 +10,10 @@
 // that runs them all is complete. A hosted team, whose key stays with the service, admits the seat
 // by the seat's own accept of the invitation the service minted for its key (coordinator dc08bf04,
 // 25d6d123): the start waits within the hook for that invitation, and runs the same accept again
-// while the service answers it pending.
+// while the service answers it pending. A team whose key is held on another computer admits the
+// seat by hand-off (coordinator a5ac1c53, f9fc5e44): the start hands the admit effect's input to
+// that key's holder through a private directory and waits within the hook for its guarded
+// admission's answer there. The start never assumes who that holder is.
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { performance } from "node:perf_hooks";
@@ -89,6 +92,13 @@ export function checkLocal(settings, env) {
   if (changed) return changed;
   for (const [path, digest] of [["enrollment_result", "enrollment_result_sha256"], ["membership_handback", "membership_handback_sha256"]]) {
     if (fileDigest(s[path]) !== s[digest]) return refuse("seat_settings_mismatch", `${path} ${s[path]} does not hold the bytes ${digest} pins`);
+  }
+  if (s.team_admission_handoff !== undefined) {
+    // The hand-off directory carries the seat's admit request and its admission: this operator's own, closed to others.
+    const st = lstatSync(s.team_admission_handoff, { throwIfNoEntry: false });
+    if (!st?.isDirectory() || st.uid !== process.getuid() || (st.mode & 0o077) !== 0) {
+      return refuse("seat_settings_invalid", `team_admission_handoff ${s.team_admission_handoff} must be a real directory this operator owns, closed to others`);
+    }
   }
   return { ok: true, settings: s, team };
 }
@@ -229,10 +239,10 @@ function approvedResponse(answer) {
   return { kept: out.slice(0, -1) };
 }
 
-/** Whether the hosted invitation has arrived: a regular file, not a link, at 0600. Its bytes are
- *  a bearer token: only the client reads them, and makes the owner and no-follow checks of its own
- *  read. */
-function invitationArrived(path) {
+/** Whether a delivered file has arrived: a regular file, not a link, at 0600. The hosted
+ *  invitation is one, whose bytes are a bearer token: only the client reads them, and makes the
+ *  owner and no-follow checks of its own read. The hand-off's answer is another. */
+function delivered(path) {
   const st = lstatSync(path, { throwIfNoEntry: false });
   return Boolean(st?.isFile() && (st.mode & 0o777) === 0o600);
 }
@@ -279,6 +289,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
 
   const seatHome = join(home, SEAT_HOME);
   const hosted = s.hosted_invitation_file !== undefined;
+  const handoff = s.team_admission_handoff;
   const candidate = {
     binding_id: randomUUID(),
     client: { path: s.client_path, sha256: s.client_sha256, edition: "standing", integration_contract: 1 },
@@ -290,7 +301,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     team: {
       id: team.id, namespace: team.namespace, name: team.name, registry_url: shown.json.registry_url,
       reader_home: s.team_reader_home,
-      ...(hosted ? { admission: "hosted", admission_home: null } : { admission_home: s.team_admission_home }),
+      ...(hosted ? { admission: "hosted", admission_home: null } : handoff ? { admission: "handoff", admission_home: null } : { admission_home: s.team_admission_home }),
       service_origin: origin, api_base: shown.json.server_url,
       delivery: { mode: "session", runtime_owner: "external-session", primary_identity_home: seatHome },
     },
@@ -330,7 +341,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     // answer to the bytes kept as the step's result, or says why it is not one, or that it is
     // pending. An effect that `replays` runs the same intent again after a pending answer's wait,
     // while a whole run still fits; any other pending answer stops it.
-    const effect = (step, { operation = step, seat, args, prior = null, withMembership = false, limitMs = EFFECT_TIMEOUT_MS, replays = false, argv, read }) => {
+    const effect = (step, { operation = step, seat, args, prior = null, withMembership = false, limitMs = EFFECT_TIMEOUT_MS, replays = false, argv, dispatch, read }) => {
       const early = outOfTime(`before ${step}`, limitMs, step === "create" ? "Create was not run, and no seat exists." : `${step} was not run.`);
       if (early) return early;
       const attemptKey = randomUUID();
@@ -347,7 +358,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       for (;;) {
         // A wait may overrun: the budget is read again before each run after one.
         if (done?.pending && !leaves(limitMs)) return stays(done.pending.refusal);
-        const answer = native(`seat ${step}`, argv(intentPath), limitMs);
+        const answer = dispatch ? dispatch(input) : native(`seat ${step}`, argv(intentPath), limitMs);
         if (!answer.ok) return stays(answer);
         done = read(answer, { bindingId: binding.binding_id, attemptKey, intentSha256: intent.sha256 });
         if (!done.pending) break;
@@ -430,7 +441,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       // delivers it to the invitation file within the hook. The start waits for it while an accept
       // still fits; until then admit is not started and nothing is dispatched.
       const invitation = s.hosted_invitation_file;
-      while (!invitationArrived(invitation)) {
+      while (!delivered(invitation)) {
         if (!leaves(INVITATION_POLL_MS + ACCEPT_TIMEOUT_MS)) {
           return refuse("seat_admission_invitation_required", `no invitation for ${seat.did_key} arrived at ${invitation} while an accept still fit in the spawn hook: admit was not started, and nothing was dispatched. ${ISSUED_PARTIAL}`);
         }
@@ -442,6 +453,27 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       admitted = effect("admit", {
         operation: "accept", seat, args: acceptArgs, withMembership: true, limitMs: ACCEPT_TIMEOUT_MS, replays: true, read: acceptedSeat(binding, seat),
         argv: (f) => ["--identity-home", seatHome, "id", "team", "accept-invitation", "--team", acceptArgs.team, "--namespace", acceptArgs.namespace, "--name", acceptArgs.name, "--service", acceptArgs.api_base, "--invitation-file", invitation, "--expected-binding-file", f, "--json"],
+      });
+    } else if (handoff) {
+      // admit, by the key's holder elsewhere: the request is the admit effect's input, handed off
+      // under the binding's name; the holder runs the guarded admission where the key is and writes
+      // its exact stdout beside it. The start waits for it while the hook has room.
+      const request = `${binding.binding_id}.admit.json`;
+      const reply = join(handoff, `${binding.binding_id}.admit-answer.json`);
+      const admitArgs = { team: binding.team.name, namespace: binding.team.namespace, did: seat.did_key, name: alias, registry_url: binding.team.registry_url };
+      admitted = effect("admit", {
+        seat, args: admitArgs, withMembership: true, read: admittedSeat(binding, seat, "admit"),
+        dispatch: (input) => {
+          writeDurable(handoff, request, input);
+          while (!delivered(reply)) {
+            if (!leaves(INVITATION_POLL_MS)) return refuse("seat_admission_unanswered", `no admission answered the admit request ${join(handoff, request)} at ${reply} while the spawn hook had room`);
+            sleep(INVITATION_POLL_MS);
+          }
+          const stdout = readFileSync(reply, "utf8");
+          let json;
+          try { json = JSON.parse(stdout); } catch { return refuse("seat_native_unreadable", `the admission at ${reply} is not one JSON answer`); }
+          return nativeAnswer(`the admission at ${reply}`, { status: 0, json, stdout });
+        },
       });
     } else {
       // admit, in the team key's home: the seat's key, to the bound team, under the instance's name.
