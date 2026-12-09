@@ -612,24 +612,10 @@ scaling by call count.
 
 `lib/org-definition.mjs` is the one reader of an organisation's
 `aweb-org.yaml`. `parseOrgDefinition(bytes)` takes the file's content and
-returns either its definition, every field present and every list in the
-file's order, or the problems that refuse it, each with its place in the
-file. It reads no disk, network or registry.
-
-`lib/org-source-read.mjs` is a private, write-free reader for a caller that
-checks an organisation's sources without starting anything. One JSON request
-on stdin names repository sources, package ids and versions, and optionally a
-deployment, and one JSON answer goes to stdout. It runs one offline,
-read-only session: it never fetches, and it never writes to the cache or the
-deployment. Each requested repository is read by startup's own `discoverRepo`
-at the head this host last observed, under the ref startup would use: its
-deployment's `standalone:` or `workspace:` ref, or a member's ref as the
-workspace lists it (`memberRef`). The deployment's `oats-local.yaml` is read
-exactly, with no walk and no record as a local input. Each requested package
-is read from the deployment's lock, and only when a verification of its pinned
-tree is recorded. Each soul's capability choices are answered one by one by
-`resolveCapabilityChoice`. A read that fails is a typed row; a cancelled read
-ends the answer. Its wire contract is the caller's, not a public interface.
+returns either its definition, with every field present, or the problems that
+refuse it, each with its place in the file. It reads no disk, network or
+registry. The launcher's private `org-definition` command runs it for
+`aweb org check`.
 
 ## Tests and gates
 
