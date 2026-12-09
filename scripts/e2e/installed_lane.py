@@ -21,6 +21,9 @@ teardown error, a runtime that could not be removed) does, and every case after 
 bounded by LANE_DEADLINE: a case starts only with CASE_MINIMUM left and its journey gets no more than what is left.
 EVIDENCE/rows.json is rewritten after every case; EVIDENCE/lane.json holds the verdict, the rows, the pair's
 identity and the images record. The lane passes only when every required case has exactly one PASSED row.
+
+AWEB_GATE_INSTALLED_CASE (installed_cases.py) runs one required case alone. Its row decides the exit, every other
+case is NOT-SELECTED, and the verdict is SELECTED-PASSED or FAILED with the case under "selected": never PASSED.
 """
 
 import json
@@ -36,29 +39,13 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "installed"))
 
 import founder_journey  # noqa: E402
+from installed_cases import REQUIRED_CASES, SelectionRefused, selected_case  # noqa: E402
 import installed_images  # noqa: E402
 import installed_world  # noqa: E402
 
 sys.path.insert(0, str(HERE.parent))
 from stage_installed_pair import PairRefused, admitted_pair, manifest  # noqa: E402
 
-REQUIRED_CASES = [
-    "w1",
-    "w2",
-    "w3",
-    "w4",
-    "l1",
-    "l2",
-    "l3",
-    "l4",
-    "l5",
-    "l6",
-    "j",
-    "m",
-    "k",
-    "a",
-    "c",
-]
 JOURNEY_TIMEOUT = 3600
 # The whole lane, its images and every case, ends within LANE_DEADLINE seconds, inside the gate run's own limit;
 # a case starts only with CASE_MINIMUM left. Each world's teardown keeps its own bounds (installed_world).
@@ -267,6 +254,7 @@ def lane(
     clock=time,
     environ=os.environ,
 ) -> int:
+    selected = selected_case(environ)
     deadline = clock.monotonic() + LANE_DEADLINE
     out.mkdir(parents=True)
     evidence.mkdir(parents=True, exist_ok=True)
@@ -286,7 +274,17 @@ def lane(
     finish = deadline - TEARDOWN_RESERVE
     for case in REQUIRED_CASES:
         left = finish - clock.monotonic()
-        if stopped:
+        if selected and case != selected:
+            rows.append(
+                {
+                    "case": case,
+                    "status": "NOT-SELECTED",
+                    "seconds": 0,
+                    "reason": f"case {selected} was selected alone",
+                    "cleanup": [],
+                }
+            )
+        elif stopped:
             rows.append(
                 {
                     "case": case,
@@ -335,37 +333,46 @@ def lane(
                 )
         write(evidence / "rows.json", rows)
     passed = [r["case"] for r in rows if r["status"] == "PASSED"]
-    verdict = (
-        "PASSED"
-        if sorted(passed) == sorted(REQUIRED_CASES)
-        and len(passed) == len(REQUIRED_CASES)
-        else "FAILED"
-    )
+    expected = [selected] if selected else REQUIRED_CASES
+    verdict = "FAILED"
+    if sorted(passed) == sorted(expected):
+        verdict = "SELECTED-PASSED" if selected else "PASSED"
     write(
         evidence / "lane.json",
         {
             "verdict": verdict,
             "required": REQUIRED_CASES,
+            **({"selected": selected} if selected else {}),
             "rows": rows,
             "pair": manifest(pair),
             "images": built,
         },
     )
-    print(
-        f"installed-journeys {verdict}: {len(passed)}/{len(REQUIRED_CASES)} required cases passed"
-    )
-    return 0 if verdict == "PASSED" else 1
+    if selected:
+        print(
+            f"installed-journeys {verdict}: case {selected} alone; "
+            f"{len(REQUIRED_CASES) - 1} required cases not selected"
+        )
+    else:
+        print(
+            f"installed-journeys {verdict}: {len(passed)}/{len(REQUIRED_CASES)} required cases passed"
+        )
+    return 1 if verdict == "FAILED" else 0
 
 
 def main(argv: list[str], environ=os.environ, **seams) -> int:
-    """PAIR_DIR OUT EVIDENCE. A lane that cannot start (a pair off its pins, a failed build) leaves a FAILED
+    """PAIR_DIR OUT EVIDENCE. A lane that cannot start (an unknown case, a pair off its pins, a failed build) leaves a FAILED
     verdict with its reason in EVIDENCE."""
     if len(argv) != 3:
         raise SystemExit("usage: installed_lane.py PAIR_DIR OUT EVIDENCE")
     pair_dir, out, evidence = (Path(a).resolve() for a in argv)
     try:
         return lane(pair_dir, HERE.parents[1], out, evidence, environ=environ, **seams)
-    except (PairRefused, installed_images.BuildFailed) as refused:
+    except (
+        SelectionRefused,
+        PairRefused,
+        installed_images.BuildFailed,
+    ) as refused:
         evidence.mkdir(parents=True, exist_ok=True)
         write(
             evidence / "lane.json",

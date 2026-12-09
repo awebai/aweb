@@ -145,6 +145,16 @@ gate_setting() {
   printf -v "$name" '%s' "$value"
   [[ "$value" == "$default" ]] || external_inputs+="$name=$value"$'\n'
 }
+# One installed case alone (installed_cases.py), while its journey step is worked on. It is a gate input, so its
+# pass is never reused for the whole lane, and stage_note marks every row and verdict the run records.
+stage_note=""
+if [[ -n "${AWEB_GATE_INSTALLED_CASE+set}" ]]; then
+  [[ "$REQUESTED" == installed-journeys ]] \
+    || refuse "AWEB_GATE_INSTALLED_CASE runs one installed case: request installed-journeys alone"
+  python3 "$ROOT/scripts/e2e/installed_cases.py" || refuse "AWEB_GATE_INSTALLED_CASE names no installed case"
+  external_inputs+="INSTALLED_CASE=$AWEB_GATE_INSTALLED_CASE"$'\n'
+  stage_note="case $AWEB_GATE_INSTALLED_CASE alone; not the installed lane"
+fi
 # The budget (GATE_CPUS, GATE_MEMORY_MIB, else the Docker engine's own size)
 # sizes the run. It is not a gate input: a pass at one size is the same pass at
 # another, so it stays out of the key and goes into the run's evidence.
@@ -221,7 +231,7 @@ for stage in $REQUESTED; do
   fi
 done
 if [[ -z "$pending" ]]; then
-  printf 'gate: tree %s passed %s; no stages run\n' "$TREE" "$REQUESTED"
+  printf 'gate: tree %s passed %s; no stages run%s\n' "$TREE" "$REQUESTED" "${stage_note:+ ($stage_note)}"
   exit 0
 fi
 
@@ -496,6 +506,9 @@ run_lane() {
       -v "$installed_pair:$installed_pair:ro"
     )
   fi
+  if [[ "$lane" == installed-journeys && -n "${AWEB_GATE_INSTALLED_CASE:-}" ]]; then
+    pair_args+=(-e AWEB_GATE_INSTALLED_CASE="$AWEB_GATE_INSTALLED_CASE")
+  fi
   printf 'runner\t%s\n' "$name" >> "$LOG_DIR/owned-resources.tsv"
   mark_gate lane "$lane" begin
   docker run --rm --init \
@@ -661,8 +674,8 @@ if [[ "$status" -ne 0 ]]; then
   printf 'candidate gate FAILED; logs: %s\n' "$LOG_DIR" | tee -a "$LOG_DIR/wrapper-verdict.log" >&2
   exit "$status"
 fi
-printf 'candidate gate PASSED at %s; logs: %s\n' \
-  "$SOURCE_SHA" "$LOG_DIR" | tee -a "$LOG_DIR/wrapper-verdict.log"
+printf 'candidate gate PASSED at %s; logs: %s%s\n' \
+  "$SOURCE_SHA" "$LOG_DIR" "${stage_note:+ ($stage_note)}" | tee -a "$LOG_DIR/wrapper-verdict.log"
 
 }
 

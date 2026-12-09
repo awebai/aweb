@@ -845,3 +845,69 @@ class CleanupBound(Base):
         self.assertIn("completion is unknown", row["reason"])
         self.assertTrue((self.evidence / "lane.json").exists())
         self.assertFalse((self.out / "cases" / "w1").exists())
+
+
+class SelectedCase(Base):
+    """AWEB_GATE_INSTALLED_CASE runs one case alone: its row decides the exit, the others are NOT-SELECTED, and
+    nothing it leaves reads as the lane passing."""
+
+    def run_selected(self, case, world=None, journeys=None):
+        self.environ["AWEB_GATE_INSTALLED_CASE"] = case
+        self.journeys = journeys or Journeys()
+        self.built = []
+        printed = io.StringIO()
+        with redirect_stdout(printed):
+            code = lane.main(
+                [str(self.pair_dir), str(self.out), str(self.evidence)],
+                environ=self.environ,
+                run=self.journeys,
+                held=world or World(),
+                build=lambda *a, **k: self.built.append(1) or BUILT,
+                clock=Clock(),
+            )
+        self.record = json.loads((self.evidence / "lane.json").read_text())
+        return code, printed.getvalue()
+
+    def test_only_the_selected_case_runs_and_its_pass_is_not_the_lanes(self):
+        code, printed = self.run_selected("k")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.journeys.cases, ["k"])
+        rows = self.rows()
+        self.assertEqual(list(rows), lane.REQUIRED_CASES)
+        self.assertEqual(rows["k"]["status"], "PASSED")
+        for case in lane.REQUIRED_CASES:
+            if case != "k":
+                self.assertEqual(rows[case]["status"], "NOT-SELECTED", case)
+        self.assertEqual(self.record["verdict"], "SELECTED-PASSED")
+        self.assertEqual(self.record["selected"], "k")
+        self.assertEqual(self.record["rows"], list(rows.values()))
+        self.assertNotIn("installed-journeys PASSED", printed)
+        self.assertIn("case k alone", printed)
+
+    def test_the_selected_cases_failure_is_the_exit(self):
+        code, _ = self.run_selected("k", journeys=Journeys(fails={"k"}))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.rows()["k"]["status"], "FAILED")
+        self.assertEqual(self.record["verdict"], "FAILED")
+        self.assertEqual(self.record["selected"], "k")
+
+    def test_a_teardown_failure_of_the_selected_case_is_not_a_pass(self):
+        code, _ = self.run_selected("k", world=World(teardown_fails={"k"}))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.record["verdict"], "FAILED")
+        self.assertEqual(self.rows()["c"]["status"], "NOT-SELECTED")
+
+    def test_an_unknown_or_empty_case_is_refused_before_any_build(self):
+        for case in ("", "z", "k c", "K"):
+            with self.subTest(case=case):
+                code, _ = self.run_selected(case)
+                self.assertEqual(code, 1)
+                self.assertEqual((self.built, self.journeys.cases), ([], []))
+                self.assertEqual(self.record["verdict"], "FAILED")
+                self.assertIn("AWEB_GATE_INSTALLED_CASE", self.record["reason"])
+
+    def test_without_a_selection_the_record_names_none(self):
+        self.assertEqual(self.run_lane(World(), Journeys()), 0)
+        record = json.loads((self.evidence / "lane.json").read_text())
+        self.assertNotIn("selected", record)
+        self.assertEqual(record["verdict"], "PASSED")

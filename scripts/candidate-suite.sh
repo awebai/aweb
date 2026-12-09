@@ -33,12 +33,12 @@ run_step() {
   mark_suite step "$stage/$target" begin
   if "$@"; then
     mark_suite step "$stage/$target" end "exit=0"
-    target_result "$target" PASSED "$((SECONDS-started))"
+    target_result "$target" PASSED "$((SECONDS-started))" "${step_note:-}"
   else
     status=$?
     mark_suite step "$stage/$target" end "exit=$status"
     if [[ "$stage_status" == 0 ]]; then stage_status=$status; fi
-    target_result "$target" FAILED "$((SECONDS-started))" "exit $status"
+    target_result "$target" FAILED "$((SECONDS-started))" "exit $status${step_note:+; $step_note}"
   fi
 }
 
@@ -127,7 +127,10 @@ checks() {
 user-paths() {
   run e2e-user-paths
 }
+# One case alone (installed_cases.py) says so on its target's row and its stage's.
+installed_note="${AWEB_GATE_INSTALLED_CASE:+case $AWEB_GATE_INSTALLED_CASE alone; not the installed lane}"
 installed-journeys() {
+  local step_note="$installed_note"
   run e2e-installed-journeys
 }
 unit() {
@@ -223,6 +226,7 @@ for stage in $all_stages; do
     coverage="$(cat "$log_dir/user-paths/coverage-summary.txt")"
     printf 'user-paths coverage: %s\n' "$coverage"
   fi
+  if [[ "$stage" == installed-journeys ]]; then coverage="$installed_note"; fi
   printf '%s\t%s\t%s.log\t%ss\t%s\n' "$stage" "$result" "$stage" "$((SECONDS-started))" "$coverage" >> "$summary"
   # The wrapper records a passed stage in the ledger when it reads this line.
   printf 'candidate stage-verdict: %s %s\n' "$stage" "$result"
