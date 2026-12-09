@@ -9,6 +9,12 @@
     "description"
   ],
   "$defs": {
+    "CapabilityFile": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A file of the capability: a relative path that stays inside it (no leading / or ~, no drive letter, no .. segment, not the capability's own directory such as . or ./, no NUL).",
+      "pattern": "^(?![/\\\\~])(?![A-Za-z]:[/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))(?!(?:\\.[/\\\\]*)+$)[^\\u0000]+$"
+    },
     "HelperInjection": {
       "deprecated": true,
       "description": "Tolerated and ignored: accepted so existing manifests validate; it changes nothing. Omit it.",
@@ -81,6 +87,34 @@
     },
     "inject": {
       "type": "string"
+    },
+    "workBriefing": {
+      "type": "object",
+      "description": "The work briefing this capability carries: the instance-boundary block and one block per work mode, which close every composed AGENTS.md (oats.core carries them by default). Each path is relative and inside the capability, and its file must be in the capability's copy. A soul composes the briefing of the one resolved capability that declares it (two refuse the soul: E_WORK_BRIEFING_CONFLICT); with none it composes no briefing (warning no-work-briefing). The blocks keep their sources kernel:instance-boundary and work-mode:<mode>. Kernels before it ignore this key at run time and compose their own copy.",
+      "required": ["boundary", "modes"],
+      "properties": {
+        "boundary": { "$ref": "#/$defs/CapabilityFile" },
+        "modes": {
+          "type": "object",
+          "description": "One file per work mode the kernel knows; every mode is required and no other is accepted.",
+          "required": ["attached", "checkout", "directory", "workspace", "worktree"],
+          "properties": {
+            "attached": { "$ref": "#/$defs/CapabilityFile" },
+            "checkout": { "$ref": "#/$defs/CapabilityFile" },
+            "directory": { "$ref": "#/$defs/CapabilityFile" },
+            "workspace": { "$ref": "#/$defs/CapabilityFile" },
+            "worktree": { "$ref": "#/$defs/CapabilityFile" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "requiresLayers": {
+      "type": "array",
+      "description": "The layer slots a soul must fill to compose this capability. A soul that names it with one of them empty is refused (E_CAPABILITY_LAYER_MISSING); a workspace default is left out for such a soul, with the warning threads-default-omitted. Only kernels from 0.71.0 enforce it, so a manifest that declares it must declare a compatibility.oats that admits no older kernel; the kernel refuses one that does.",
+      "items": { "enum": ["knowledge", "messaging", "tasks"] },
+      "uniqueItems": true
     },
     "helperInjection": {"$ref":"#/$defs/HelperInjection","deprecated":true,"description":"Tolerated and ignored (accepted so existing manifests validate; changes nothing). Omit it."},
     "environment": {
@@ -481,5 +515,12 @@
     }
   },
   "dependentRequired": { "sandboxDomains": ["layer"] },
+  "dependentSchemas": {
+    "requiresLayers": {
+      "description": "Only kernels from 0.71.0 enforce requiresLayers: a manifest that declares it declares compatibility.oats (which the kernel holds to admit no older kernel).",
+      "required": ["compatibility"],
+      "properties": { "compatibility": { "required": ["oats"] } }
+    }
+  },
   "additionalProperties": false
 }

@@ -20,6 +20,9 @@ const (
 	AgentInvitationMint AgentInvitationOperation = iota + 1
 	AgentInvitationInspect
 	AgentInvitationAccept
+	// MemberInvitationMint is a hosted team's address invitation of a
+	// person, minted by a holder of the team's admission authority.
+	MemberInvitationMint
 )
 
 // AgentInvitationHTTPResponse is bounded transport data, NOT a verified
@@ -71,15 +74,59 @@ func (c *Client) PostAgentInvitation(ctx context.Context, operation AgentInvitat
 		path = "/api/v1/spawn/agent-invitations/inspect"
 	case AgentInvitationAccept:
 		path = "/api/v1/spawn/agent-invitations/accept"
+	case MemberInvitationMint:
+		path = "/api/v1/organisations/member-invitations"
 	default:
 		return nil, errors.New("select a supported agent invitation operation")
 	}
 	if len(body) > MaxResponseSize || !json.Valid(body) {
 		return nil, errors.New("supply a bounded JSON invitation request")
 	}
+	status, data, err := c.postOnce(ctx, path, body, func(req *http.Request) error {
+		switch operation {
+		case AgentInvitationMint, MemberInvitationMint:
+			if c.grantID != "" || (len(c.signingKey) != ed25519.PrivateKeySize && c.interactiveSigner == nil) || c.teamCertificateHeader() == "" {
+				return errors.New("mint requires the starter's identity key and team certificate; select its admitted home")
+			}
+			if err := c.signRequest(req, body); err != nil {
+				return invitationRequestError(ctx, err, "could not sign the invitation request; check the starter's current team authority")
+			}
+		case AgentInvitationAccept:
+			if c.grantID != "" || len(c.signingKey) != ed25519.PrivateKeySize || c.did == "" {
+				return errors.New("accept requires the prepared subject's identity key; select its original home")
+			}
+			for name, value := range onboardingDIDKeyHeaders(req.Method, req.URL.Path, body, c.signingKey) {
+				req.Header.Set(name, value)
+			}
+		}
+		return nil
+	}, postOnceMessages{
+		base:     "select an HTTP(S) invitation API base without credentials, query or fragment",
+		request:  "select a valid invitation API base and request context",
+		send:     "invitation request has no confirmed result; reconcile the original invitation before retrying",
+		response: "invitation response is unusable; reconcile the original invitation before retrying",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &AgentInvitationHTTPResponse{status: status, body: func() []byte { return data }}, nil
+}
+
+// postOnceMessages are a caller's own fixed diagnostics for postOnce's
+// failures, which never carry a raw cause.
+type postOnceMessages struct {
+	base, request, send, response string
+}
+
+// postOnce makes ONE POST of body to path on the client's selected API base,
+// authorized by authorize: no redirect is followed, no cookie jar adds
+// session authority beside the signer, and nothing is retried. path starts
+// with /api, which the base's own /api mount replaces. It returns the status
+// and the bounded body.
+func (c *Client) postOnce(ctx context.Context, path string, body []byte, authorize func(*http.Request) error, messages postOnceMessages) (int, []byte, error) {
 	base, err := url.Parse(c.baseURL)
 	if err != nil || (base.Scheme != "https" && base.Scheme != "http") || base.Host == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" || base.Opaque != "" {
-		return nil, errors.New("select an HTTP(S) invitation API base without credentials, query or fragment")
+		return 0, nil, errors.New(messages.base)
 	}
 	selected := strings.TrimRight(c.baseURL, "/")
 	if strings.HasSuffix(selected, "/api") {
@@ -87,26 +134,13 @@ func (c *Client) PostAgentInvitation(ctx context.Context, operation AgentInvitat
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, selected+path, bytes.NewReader(body))
 	if err != nil {
-		return nil, errors.New("select a valid invitation API base and request context")
+		return 0, nil, errors.New(messages.request)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	setUserAgent(req, c.userAgent)
-	switch operation {
-	case AgentInvitationMint:
-		if c.grantID != "" || (len(c.signingKey) != ed25519.PrivateKeySize && c.interactiveSigner == nil) || c.teamCertificateHeader() == "" {
-			return nil, errors.New("mint requires the starter's identity key and team certificate; select its admitted home")
-		}
-		if err := c.signRequest(req, body); err != nil {
-			return nil, invitationRequestError(ctx, err, "could not sign the invitation request; check the starter's current team authority")
-		}
-	case AgentInvitationAccept:
-		if c.grantID != "" || len(c.signingKey) != ed25519.PrivateKeySize || c.did == "" {
-			return nil, errors.New("accept requires the prepared subject's identity key; select its original home")
-		}
-		for name, value := range onboardingDIDKeyHeaders(req.Method, req.URL.Path, body, c.signingKey) {
-			req.Header.Set(name, value)
-		}
+	if err := authorize(req); err != nil {
+		return 0, nil, err
 	}
 	// A supplied client's cookie jar must not add session authority beside the
 	// selected signer (or to the anonymous bearer-only inspection). Keep its
@@ -115,14 +149,14 @@ func (c *Client) PostAgentInvitation(ctx context.Context, operation AgentInvitat
 	client.Jar = nil
 	resp, err := DoNoRedirectWithTimeout(&client, req, APITimeout())
 	if err != nil {
-		return nil, invitationRequestError(ctx, err, "invitation request has no confirmed result; reconcile the original invitation before retrying")
+		return 0, nil, invitationRequestError(ctx, err, messages.send)
 	}
 	defer resp.Body.Close()
 	data, err := ReadAllBounded(resp.Body, MaxResponseSize)
 	if err != nil {
-		return nil, invitationRequestError(ctx, err, "invitation response is unusable; reconcile the original invitation before retrying")
+		return 0, nil, invitationRequestError(ctx, err, messages.response)
 	}
-	return &AgentInvitationHTTPResponse{status: resp.StatusCode, body: func() []byte { return data }}, nil
+	return resp.StatusCode, data, nil
 }
 
 // Transport, parser, signer and service errors may reflect a token. Keep only

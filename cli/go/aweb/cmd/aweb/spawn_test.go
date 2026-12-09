@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,23 +20,73 @@ import (
 	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 )
 
-// recordingFramework is a bound framework whose launcher hands each command
-// to an OATS stand-in that records its arguments, one per line, and its
-// stdin, writes a line to each stream and exits 7.
-func recordingFramework(t *testing.T) (frameworkbundle.Framework, string) {
+// recordingOats is an OATS stand-in that records its arguments, one per
+// line, its stdin, its working directory and AWEB_SPAWN_TEST, writes a line to
+// each stream and exits 7.
+func recordingOats(t *testing.T) (oats, record string) {
 	t.Helper()
-	record := filepath.Join(t.TempDir(), "record")
-	oats := filepath.Join(t.TempDir(), "oats")
+	record = filepath.Join(t.TempDir(), "record")
+	oats = filepath.Join(t.TempDir(), "oats")
 	script := "#!/bin/sh\n" +
 		"printf '%s\\n' \"$@\" > '" + record + "'\n" +
-		"cat > '" + record + ".stdin'\n" +
+		"/bin/cat > '" + record + ".stdin'\n" +
+		"pwd -P > '" + record + ".cwd'\n" +
+		"printf '%s' \"$AWEB_SPAWN_TEST\" > '" + record + ".env'\n" +
 		"echo framework-out\n" +
 		"echo framework-err >&2\n" +
 		"exit 7\n"
 	if err := os.WriteFile(oats, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	return oats, record
+}
+
+// recordingFramework is a bound framework whose launcher hands each command
+// to recordingOats.
+func recordingFramework(t *testing.T) (frameworkbundle.Framework, string) {
+	t.Helper()
+	oats, record := recordingOats(t)
 	return frameworktest.Write(t, oats), record
+}
+
+// testHostNode is the host's node, by its real path.
+func testHostNode(t *testing.T) string {
+	t.Helper()
+	found, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatalf("the host has no node: %v", err)
+	}
+	real, err := filepath.EvalSymlinks(found)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real
+}
+
+// handedOff runs the production aweb as a subprocess, bound to a release
+// whose framework runs oats, with a node on PATH, in cwd, with env beside
+// PATH and HOME and stdin as its input. It returns aweb's exit status and
+// what it wrote to each stream.
+func handedOff(t *testing.T, oats, cwd, stdin string, env []string, args ...string) (int, string, string) {
+	t.Helper()
+	aweb, _ := releaseLayout(t, t.Context(), oats)
+	s := installedSpawn{dir: frameworktest.Dir(t), hostNode: testHostNode(t)}
+	node, _ := s.node(t, "bin", "", 0o755)
+	run := exec.CommandContext(t.Context(), aweb, args...)
+	run.Dir = cwd
+	run.Env = append([]string{"PATH=" + filepath.Dir(node), "HOME=" + t.TempDir()}, env...)
+	run.Stdin = strings.NewReader(stdin)
+	var out, errOut bytes.Buffer
+	run.Stdout, run.Stderr = &out, &errOut
+	err := run.Run()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode(), out.String(), errOut.String()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return 0, out.String(), errOut.String()
 }
 
 // useFramework makes the foreground framework commands run framework.
@@ -57,26 +108,40 @@ func recordedArgs(t *testing.T, record string) []string {
 
 // The spec's spelling (product spec §9) reaches the framework's spawn with
 // every argument as given: --team names the framework's team, never the
-// root's AWID team id, and --json is the framework's own.
+// root's AWID team id, and --json is the framework's own. The framework runs
+// in aweb's working directory and environment, reads its input and writes to
+// its streams, and its exit status is the command's.
 func TestSpawnHandsEveryArgumentToTheFramework(t *testing.T) {
-	framework, record := recordingFramework(t)
-	useFramework(t, framework)
-	var out, errOut bytes.Buffer
+	oats, record := recordingOats(t)
+	cwd, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	code := runCLI([]string{"spawn", "oats-kernel-expert", "--team", "product", "--json", "look into issue 42"}, &out, &errOut)
+	code, out, errOut := handedOff(t, oats, cwd, "the task text\n", []string{"AWEB_SPAWN_TEST=kept"},
+		"spawn", "oats-kernel-expert", "--team", "product", "--json", "look into issue 42")
 
 	want := []string{"spawn", "oats-kernel-expert", "--team", "product", "--json", "look into issue 42"}
 	if got := recordedArgs(t, record); !reflect.DeepEqual(got, want) {
 		t.Fatalf("framework argv = %q, want %q", got, want)
 	}
 	if code != 7 {
-		t.Fatalf("exit = %d, want the framework's 7", code)
+		t.Fatalf("exit = %d, want the framework's 7; stderr %q", code, errOut)
 	}
-	if out.String() != "framework-out\n" {
-		t.Fatalf("stdout = %q, want the framework's own", out.String())
+	if out != "framework-out\n" {
+		t.Fatalf("stdout = %q, want the framework's own", out)
 	}
-	if errOut.String() != "framework-err\n" {
-		t.Fatalf("stderr = %q, want the framework's own", errOut.String())
+	if errOut != "framework-err\n" {
+		t.Fatalf("stderr = %q, want the framework's own", errOut)
+	}
+	if got := strings.TrimSpace(string(mustRead(t, record+".cwd"))); got != cwd {
+		t.Fatalf("framework cwd = %q, want aweb's %q", got, cwd)
+	}
+	if got := string(mustRead(t, record+".env")); got != "kept" {
+		t.Fatalf("framework AWEB_SPAWN_TEST = %q, want aweb's", got)
+	}
+	if got := string(mustRead(t, record+".stdin")); got != "the task text\n" {
+		t.Fatalf("framework stdin = %q, want aweb's", got)
 	}
 }
 
@@ -85,11 +150,9 @@ func TestSpawnExitsZeroWhenTheFrameworkDoes(t *testing.T) {
 	if err := os.WriteFile(oats, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	useFramework(t, frameworktest.Write(t, oats))
-	var out, errOut bytes.Buffer
 
-	if code := runCLI([]string{"spawn", "oats-kernel-expert"}, &out, &errOut); code != 0 {
-		t.Fatalf("exit = %d, want 0; stderr %q", code, errOut.String())
+	if code, _, errOut := handedOff(t, oats, t.TempDir(), "", nil, "spawn", "oats-kernel-expert"); code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr %q", code, errOut)
 	}
 }
 
@@ -152,11 +215,9 @@ func TestAwebJSONBeforeSpawnIsTheFrameworksToo(t *testing.T) {
 		{[]string{"--json", "spawn"}, []string{"spawn", "--json"}},
 		{[]string{"--json=false", "spawn", "oats-kernel-expert"}, []string{"spawn", "oats-kernel-expert"}},
 	} {
-		framework, record := recordingFramework(t)
-		useFramework(t, framework)
-		var out, errOut bytes.Buffer
+		oats, record := recordingOats(t)
 
-		runCLI(tc.args, &out, &errOut)
+		handedOff(t, oats, t.TempDir(), "", nil, tc.args...)
 
 		if got := recordedArgs(t, record); !reflect.DeepEqual(got, tc.want) {
 			t.Fatalf("%q: framework argv = %q, want %q", tc.args, got, tc.want)
@@ -174,14 +235,7 @@ func TestAwebJSONBeforeSpawnReachesTheKernelsSpawn(t *testing.T) {
 		t.Fatal(err)
 	}
 	aweb, _ := releaseLayout(t, t.Context(), kernel)
-	s := installedSpawn{dir: frameworktest.Dir(t)}
-	found, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatalf("the host has no node: %v", err)
-	}
-	if s.hostNode, err = filepath.EvalSymlinks(found); err != nil {
-		t.Fatal(err)
-	}
+	s := installedSpawn{dir: frameworktest.Dir(t), hostNode: testHostNode(t)}
 	node, _ := s.node(t, "bin", "", 0o755)
 
 	run := exec.CommandContext(t.Context(), aweb, "--json", "spawn", "probe", "--preview")
@@ -235,15 +289,6 @@ func TestSpawnRefusesAwebTeamOrIdentityHomeBeforeIt(t *testing.T) {
 	}
 }
 
-func mustRead(t *testing.T, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
-}
-
 // installedSpawn is a bound release whose framework records what it is asked
 // to run, and a protected directory to put interpreters and PATH entries in.
 type installedSpawn struct {
@@ -256,15 +301,7 @@ func newInstalledSpawn(t *testing.T) installedSpawn {
 	oats := filepath.Join(t.TempDir(), "oats")
 	writeFileMode(t, oats, "#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+record+"'\n/bin/cat > '"+record+".stdin'\n", 0o755)
 	aweb, _ := releaseLayout(t, t.Context(), oats)
-	found, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatalf("the host has no node: %v", err)
-	}
-	hostNode, err := filepath.EvalSymlinks(found)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return installedSpawn{aweb: aweb, record: record, dir: frameworktest.Dir(t), hostNode: hostNode}
+	return installedSpawn{aweb: aweb, record: record, dir: frameworktest.Dir(t), hostNode: testHostNode(t)}
 }
 
 // node writes dir/name/node, an interpreter that appends the path it was run
@@ -452,52 +489,26 @@ func TestHelpListsSpawnAsACommand(t *testing.T) {
 	}
 }
 
-// The spawn command cobra runs hands the framework its arguments as given.
-func TestTheSpawnCommandRunsTheFramework(t *testing.T) {
-	framework, record := recordingFramework(t)
-	useFramework(t, framework)
-	var out, errOut bytes.Buffer
-	root := newRootCommand(&out, &errOut)
-	root.SetArgs([]string{"spawn", "oats-kernel-expert", "--team", "product"})
-
-	err := root.Execute()
-
-	var retained *retainedResult
-	if !errors.As(err, &retained) || retained.exit != 7 {
-		t.Fatalf("Execute = %v, want the framework's exit 7", err)
-	}
-	if got, want := recordedArgs(t, record), []string{"spawn", "oats-kernel-expert", "--team", "product"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("framework argv = %q, want %q", got, want)
-	}
+// signalled is how a handed-off spawn ended: its exit status, or the signal
+// that ended it as a shell sees it, and everything it printed.
+type signalled struct {
+	code    int
+	signal  syscall.Signal
+	pid     int
+	printed string
 }
 
-// signalledSpawn runs `aweb spawn` from a bound release whose framework is
-// launcher, with a node on PATH, in a process group of its own as a
-// terminal's foreground job is. Once the framework prints "ready" it sends
-// sig to the whole group, as a person's Ctrl-C does; with sig 0 it sends
-// nothing. It returns aweb's exit status and everything it printed.
-func signalledSpawn(t *testing.T, launcher string, sig syscall.Signal) (int, string) {
-	t.Helper()
-	code, printed, _ := spawnSignalled(t, launcher, "", sig, true)
-	return code, printed
-}
-
-// spawnSignalled is signalledSpawn, sending sig to aweb's process alone
-// when group is false, and with interpreter as the node on PATH's script
-// after its --version answer when it is not empty. It reports whether a
-// signal ended aweb itself, and reads the output to its end: everything the
-// framework printed, whoever is still running.
-func spawnSignalled(t *testing.T, launcher, interpreter string, sig syscall.Signal, group bool) (int, string, bool) {
+// spawnSignalled runs `aweb spawn` as a subprocess from a bound release whose
+// framework is launcher, with a node on PATH, in a process group of its own as
+// a terminal's foreground job is. When interpreter is not empty it is the node
+// on PATH's script after its --version answer. Once the framework prints
+// "ready" it sends sig to the whole group when group is true, as a person's
+// Ctrl-C does, or to aweb's pid alone; with sig 0 it sends nothing. It reads
+// the output to its end.
+func spawnSignalled(t *testing.T, launcher, interpreter string, sig syscall.Signal, group bool) signalled {
 	t.Helper()
 	aweb, _ := releaseLayoutLauncher(t, t.Context(), launcher)
-	s := installedSpawn{dir: frameworktest.Dir(t)}
-	found, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatalf("the host has no node: %v", err)
-	}
-	if s.hostNode, err = filepath.EvalSymlinks(found); err != nil {
-		t.Fatal(err)
-	}
+	s := installedSpawn{dir: frameworktest.Dir(t), hostNode: testHostNode(t)}
 	node, _ := s.node(t, "bin", "", 0o755)
 	if interpreter != "" {
 		writeFileMode(t, node, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v22.13.0; exit 0; fi\n"+interpreter, 0o755)
@@ -528,69 +539,110 @@ func spawnSignalled(t *testing.T, launcher, interpreter string, sig syscall.Sign
 			}
 		}
 	}
+	ended := signalled{pid: run.Process.Pid}
 	err = run.Wait()
+	ended.printed = printed.String()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		if status := exitErr.Sys().(syscall.WaitStatus); status.Signaled() {
-			if group {
-				t.Fatalf("aweb itself was ended by %v; printed %q", status.Signal(), printed.String())
-			}
-			return 0, printed.String(), true
+			ended.signal = status.Signal()
+			return ended
 		}
-		return exitErr.ExitCode(), printed.String(), false
+		ended.code = exitErr.ExitCode()
+		return ended
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	return 0, printed.String(), false
+	return ended
 }
 
-// The framework writes to aweb's own stdout itself: what it prints reaches
-// the person even once aweb is gone.
-func TestSpawnFrameworkOutputDoesNotPassThroughAweb(t *testing.T) {
-	_, printed, awebEnded := spawnSignalled(t, `console.log("ready");
-setTimeout(() => { console.log("still here"); process.exit(0); }, 500);
-`, "", syscall.SIGKILL, false)
+// aweb hands its process to the framework: the framework is the command's
+// own process, and what it prints reaches aweb's stdout directly while it
+// runs, with nothing of aweb's left to relay it.
+func TestSpawnHandsItsProcessToTheFramework(t *testing.T) {
+	ended := spawnSignalled(t, `console.log("pid " + process.pid);
+`, "", 0, false)
 
-	if !awebEnded {
-		t.Fatal("aweb was not ended by the SIGKILL sent to it")
+	if ended.code != 0 || ended.signal != 0 {
+		t.Fatalf("ended %+v, want exit 0", ended)
 	}
-	if !strings.Contains(printed, "still here") {
-		t.Fatalf("printed %q; the framework's output after aweb ended was lost", printed)
+	if want := fmt.Sprintf("pid %d\n", ended.pid); ended.printed != want {
+		t.Fatalf("printed %q, want %q: the framework is not aweb's own process", ended.printed, want)
 	}
 }
 
-// A person's Ctrl-C reaches the framework, which cleans up and ends: aweb
-// waits for it, delivers what it prints and ends with its status.
+// A person's Ctrl-C reaches the framework, which cleans up and ends: its
+// cleanup output and its exit status are the command's.
 func TestSpawnLetsTheFrameworkHandleAnInterrupt(t *testing.T) {
-	code, printed := signalledSpawn(t, `process.on("SIGINT", () => setTimeout(() => { console.log("cleaned up"); process.exit(7); }, 300));
+	ended := spawnSignalled(t, `process.on("SIGINT", () => setTimeout(() => { console.log("cleaned up"); process.exit(7); }, 300));
 console.log("ready");
 setInterval(() => {}, 1000);
-`, syscall.SIGINT)
+`, "", syscall.SIGINT, true)
 
-	if code != 7 || !strings.Contains(printed, "cleaned up") {
-		t.Fatalf("exit = %d, printed %q; want the framework's 7 and its cleanup line", code, printed)
+	if ended.code != 7 || !strings.Contains(ended.printed, "cleaned up") {
+		t.Fatalf("ended %+v; want the framework's 7 and its cleanup line", ended)
 	}
 }
 
-// A framework that does not handle an interrupt is ended by it, as a shell
-// reports: 128 + SIGINT. aweb's own handling is not inherited.
-func TestSpawnReportsAFrameworkEndedByAnInterrupt(t *testing.T) {
-	code, printed := signalledSpawn(t, `console.log("ready");
-setInterval(() => {}, 1000);
-`, syscall.SIGINT)
+// A person's Ctrl-\ reaches the framework the same way.
+func TestSpawnLetsTheFrameworkHandleAQuit(t *testing.T) {
+	ended := spawnSignalled(t, "", "trap 'echo quit handled; exit 3' QUIT\necho ready\nwhile :; do /bin/sleep 1 & wait $!; done\n", syscall.SIGQUIT, true)
 
-	if code != 128+int(syscall.SIGINT) {
-		t.Fatalf("exit = %d, printed %q; want 128+SIGINT", code, printed)
+	if ended.code != 3 || !strings.Contains(ended.printed, "quit handled") {
+		t.Fatalf("ended %+v; want the framework's 3 and its quit line", ended)
+	}
+}
+
+// A framework that does not handle an interrupt is ended by it, and the
+// command's caller sees that signal itself: aweb's own handling is not
+// inherited.
+func TestSpawnReportsAFrameworkEndedByAnInterrupt(t *testing.T) {
+	ended := spawnSignalled(t, `console.log("ready");
+setInterval(() => {}, 1000);
+`, "", syscall.SIGINT, true)
+
+	if ended.signal != syscall.SIGINT {
+		t.Fatalf("ended %+v, want an end by SIGINT", ended)
 	}
 }
 
 func TestSpawnReportsAFrameworkEndedBySIGKILL(t *testing.T) {
-	code, printed := signalledSpawn(t, `process.kill(process.pid, "SIGKILL");
-`, 0)
+	ended := spawnSignalled(t, `process.kill(process.pid, "SIGKILL");
+`, "", 0, false)
 
-	if code != 128+int(syscall.SIGKILL) {
-		t.Fatalf("exit = %d, printed %q; want 137", code, printed)
+	if ended.signal != syscall.SIGKILL {
+		t.Fatalf("ended %+v, want an end by SIGKILL", ended)
+	}
+}
+
+// terminationCounter is a framework that counts the terminations it receives,
+// cleans up for 500 ms after the first and ends with 5, printing the count.
+const terminationCounter = `let terminations = 0;
+process.on("SIGTERM", () => {
+  if (++terminations === 1) setTimeout(() => { console.log("terminations " + terminations); process.exit(5); }, 500);
+});
+console.log("ready");
+setInterval(() => {}, 1000);
+`
+
+// A termination sent to the command's pid alone, as `kill <pid>` does,
+// reaches the framework once, and its cleanup completes.
+func TestSpawnHandsTheFrameworkOneTerminationSentToItsPid(t *testing.T) {
+	ended := spawnSignalled(t, terminationCounter, "", syscall.SIGTERM, false)
+
+	if ended.code != 5 || !strings.Contains(ended.printed, "terminations 1\n") {
+		t.Fatalf("ended %+v; want the framework's 5 after one termination", ended)
+	}
+}
+
+// A termination sent to the command's whole process group, as a supervisor
+// or job control does, reaches the framework once too.
+func TestSpawnHandsTheFrameworkOneTerminationSentToItsGroup(t *testing.T) {
+	ended := spawnSignalled(t, terminationCounter, "", syscall.SIGTERM, true)
+
+	if ended.code != 5 || !strings.Contains(ended.printed, "terminations 1\n") {
+		t.Fatalf("ended %+v; want the framework's 5 after one termination", ended)
 	}
 }
 
@@ -610,12 +662,12 @@ func TestSpawnReadsOnlyItsOwnFlagsForItsRefusal(t *testing.T) {
 }
 
 // The framework's process starts with an interrupt's default disposition,
-// whatever aweb does with its own copy: a process that handles nothing is
+// whatever aweb did with its own copy: a process that handles nothing is
 // ended by Ctrl-C.
 func TestSpawnLeavesTheFrameworkAnInterruptsDefault(t *testing.T) {
-	code, printed, _ := spawnSignalled(t, "", "echo ready\nexec /bin/sleep 30\n", syscall.SIGINT, true)
+	ended := spawnSignalled(t, "", "echo ready\nexec /bin/sleep 30\n", syscall.SIGINT, true)
 
-	if code != 128+int(syscall.SIGINT) {
-		t.Fatalf("exit = %d, printed %q; want 128+SIGINT", code, printed)
+	if ended.signal != syscall.SIGINT {
+		t.Fatalf("ended %+v, want an end by SIGINT", ended)
 	}
 }

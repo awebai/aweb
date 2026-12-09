@@ -167,6 +167,10 @@ const OPERATIONAL_CAPABILITIES = [
     // oats.core declares `upgrade` (#1549), which only 0.68.0's `oats instance upgrade` runs.
     compatibility: ">=0.49.0",
     executable: { hooks: { spawn: "bin/oats-core.mjs spawn", launch: "bin/oats-core.mjs launch", upgrade: "bin/oats-core.mjs upgrade" }, launchPreview: true, files: ["bin/claude-turn.mjs", "bin/claude-waiting-message.mjs", "bin/claude-waiting.sh", "bin/oats-core.mjs"] },
+    // The work briefing every instance closes its AGENTS.md with, which a kernel since it composes from
+    // the capability that declares it (design record 2026-12-07, section 1); kernels before it ignore
+    // the key and compose their own copy of the same text, so the range stays.
+    workBriefing: { boundary: "injects/instance-boundary.md", modes: { attached: "injects/work-attached.md", checkout: "injects/work-checkout.md", directory: "injects/work-directory.md", workspace: "injects/work-workspace.md", worktree: "injects/work-worktree.md" } },
   },
   { slug: "oats-setup", names: ["oats-setup-model", "oats-onboarding", "oats-setup-expert", "oats-host-delivery", "oats-agent-permissions", "oats-git-setup", "oats-workspace-config", "oats-teams", "oats-package-pins", "oats-automations", "oats-upgrade"], injection: "injects/setup.md", compatibility: ">=0.30.0" },
   // 0.40.0: `oats instance attention`, which the skills use to ask the desk's human.
@@ -176,13 +180,17 @@ const OPERATIONAL_CAPABILITIES = [
   { slug: "oats-coordination-setup", names: ["coordination-best-practices", "adapt-to-the-organisation", "design-the-roster", "set-landing-rules", "review-the-setup"], injection: "injects/coordination-setup.md", compatibility: ">=0.30.0" },
 ];
 export function checkOperationalCapabilities(packageRoot) {
-  for (const { slug, names, injection, compatibility, executable } of OPERATIONAL_CAPABILITIES) {
+  for (const { slug, names, injection, compatibility, executable, workBriefing } of OPERATIONAL_CAPABILITIES) {
     const root = join(packageRoot, "capabilities", slug);
     const cap = JSON.parse(readFileSync(join(root, "oats.json"), "utf8"));
     assert.ok(validateCapability(cap), `${slug}: ${JSON.stringify(validateCapability.errors)}`);
     // helperInjection may be present and is ignored since 0.26 (it served the removed
     // captured path's helper composition); nothing else is optional.
-    assert.deepEqual(Object.keys(cap).filter((key) => key !== "helperInjection").sort(), ["capability", "version", "description", "compatibility", "requires", "skills", ...(injection ? ["inject"] : []), ...(executable ? ["hooks", "launchPreview"] : [])].sort());
+    assert.deepEqual(Object.keys(cap).filter((key) => key !== "helperInjection").sort(), ["capability", "version", "description", "compatibility", "requires", "skills", ...(injection ? ["inject"] : []), ...(executable ? ["hooks", "launchPreview"] : []), ...(workBriefing ? ["workBriefing"] : [])].sort());
+    if (workBriefing) {
+      assert.deepEqual(cap.workBriefing, workBriefing, `${slug}: the work briefing, one file per work mode`);
+      for (const file of [workBriefing.boundary, ...Object.values(workBriefing.modes)]) assert.ok(lstatSync(join(root, file)).isFile(), `${slug}: ${file} must be a contained regular file`);
+    }
     assert.equal(cap.capability, slug.replace("oats-", "oats."));
     assert.match(cap.version, /^\d+\.\d+\.\d+$/);
     assert.deepEqual(cap.compatibility, { oats: compatibility }); // the kernel surface these skills (and oats.core's emitter) use
@@ -193,7 +201,7 @@ export function checkOperationalCapabilities(packageRoot) {
       assert.equal(cap.launchPreview, executable.launchPreview, `${slug}: the launch hook is preview-aware`);
       for (const file of executable.files) assert.ok(lstatSync(join(root, file)).isFile(), `${slug}: ${file} must be a contained regular file`);
     }
-    assert.deepEqual(treeFiles(root), ["oats.json", ...names.map(name => `skills/${name}/SKILL.md`), ...(injection ? [injection] : []), ...(executable ? executable.files : [])].sort());
+    assert.deepEqual(treeFiles(root), ["oats.json", ...names.map(name => `skills/${name}/SKILL.md`), ...(injection ? [injection] : []), ...(executable ? executable.files : []), ...(workBriefing ? [workBriefing.boundary, ...Object.values(workBriefing.modes)] : [])].sort());
     for (const name of names) {
       const file = join(root, "skills", name, "SKILL.md"), text = readFileSync(file, "utf8");
       assert.ok(lstatSync(file).isFile(), `skill must be a contained regular file: ${name}`);

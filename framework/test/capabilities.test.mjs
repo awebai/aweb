@@ -14,6 +14,8 @@ import { inertHarnessPath } from "./helpers/runtime-stub.mjs";
 import { DISPOSABLE_HOME_ACCEPTED, DISPOSABLE_HOME_REFUSED, disposableHomeRefusal } from "./helpers/disposable-home.mjs";
 import { capabilityFiles, setProcessEnvironment, soulFiles, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
+import { withCoreDefault } from "./helpers/briefing-core.mjs";
+import { materializePrepared } from "../lib/instance-resolution.mjs";
 import { killAndReap } from "./helpers/host-fixture.mjs";
 
 const CLI = resolve(new URL("../bin/oats.mjs", import.meta.url).pathname);
@@ -418,7 +420,7 @@ test("hook environment is rejected outside the spawn event", async (t) => {
 });
 
 test("workspace mode links work to the deployment and records no branch", async (t) => {
-  const fx = v2(t, { souls: { coord: { soul: { work: "workspace" } } } });
+  const fx = withCoreDefault(v2(t, { souls: { coord: { soul: { work: "workspace" } } } }));
   process.env.PATH = fakeHarnesses(fx.base);
   const res = await fx.spawn("coord", { instance: "coord-1", work: "workspace" });
   assert.equal(res.work, "workspace");
@@ -685,7 +687,9 @@ test("operational commands are gated by active instance metadata; doctor exposes
   // Operator coverage and Git support report on their own lines; this pins the oats.core note.
   assert.deepEqual(doctor.information.filter((l) => !l.startsWith("operator-coverage-unknown:") && !l.startsWith("git-version:")), ["soul dev has no oats.core capability (the workspace default); it gets no OATS operating instructions"]);
   assert.doesNotMatch(doctor.composedInstructions, /You run on OATS/);
-  assert.ok(doctor.instructionBlocks.some((b) => b.source === "kernel:instance-boundary"));
+  // Nor a work briefing: oats.core carries it, and doctor warns that this soul composes none.
+  assert.equal(doctor.instructionBlocks.some((b) => b.source === "kernel:instance-boundary"), false);
+  assert.deepEqual(doctor.warnings.filter((w) => w.code === "no-work-briefing").map((w) => w.message), ["dev composes no instance-boundary or work-mode briefing"]);
   // The module's inject is part of what doctor shows, as it is of what a spawned home carries.
   assert.match(doctor.composedInstructions, /Ops instructions/);
   assert.deepEqual(doctor.instructionBlocks.filter((b) => b.source === "capability:acme.ops").map((b) => [b.file, b.content]), [[".oats/modules/acme.ops/inject.md", "## Ops instructions"]]);
@@ -2867,14 +2871,19 @@ const SETTLE_IN_WORK = /cd work\/? once|and stay there|where you live|Start in `
 const flat = (t) => t.replace(/\s+/g, " ");
 
 /** A workspace soul's composed instructions for one work mode (and kind), exactly as a
- *  prepared spawn composes them. */
+ *  prepared spawn composes them: the kernel's half, then materialize (each inject, then the work
+ *  briefing of the capability that carries it) into a scratch home. */
 async function composedFor(fx, mode, kind) {
   const { prepared } = await fx.prepare("dev");
-  return flat(composeInstanceAgentsMd(join(fx.root, "dev", "soul"), fx.dep, "dev", mode, kind, prepared).text);
+  const soulDir = join(fx.root, "dev", "soul");
+  const composition = composeInstanceAgentsMd(soulDir, fx.dep, "dev", mode, kind, prepared);
+  const home = mkdtempSync(join(fx.base, "composed-"));
+  await fx.inEnv(() => materializePrepared({ ...prepared, soulAgentsMd: composition.body, workBriefing: composition.workBriefing, soulDir }, home));
+  return flat(readFileSync(join(home, "AGENTS.md"), "utf8"));
 }
 
 test("every work mode's generated instructions carry the home/work boundary (maintainer contract)", async (t) => {
-  const fx = v2(t);
+  const fx = withCoreDefault(v2(t));
   for (const mode of ["worktree", "checkout", "attached", "workspace"]) {
     const text = await composedFor(fx, mode);
     for (const must of BOUNDARY_MUST_SAY) {
@@ -2896,7 +2905,7 @@ test("every work mode's generated instructions carry the home/work boundary (mai
 });
 
 test("the boundary does not contradict a read-only workspace instance (reviewer-focus-c6e3680)", async (t) => {
-  const fx = v2(t);
+  const fx = withCoreDefault(v2(t));
   const text = await composedFor(fx, "workspace");
   // Workspace `work` is the deployment scope, not a repo, and it is read-only.
   assert.ok(text.includes(flat("never edit or commit there, and NEVER change a member clone's Git state")), "the mode's read-only rule survives");
@@ -2911,7 +2920,7 @@ test("a REAL spawned package soul gets the boundary and keeps its own report pat
   // require writing a report to a temp file before delivering it, so a boundary forbidding
   // output outside work/ would contradict the very agent the package ships.
   const pkg = packageRepo({ id: "acme.dev", souls: { reviewer: { soul: { knowledge: "none" }, agents: "# reviewer\n\nWrite the report to a temp file first, then deliver it to your spawner.\n" } } });
-  const fx = v2(t, { workspace: { packages: { "acme.dev": `${pkg.ref}@v1.0.0` } } });
+  const fx = withCoreDefault(v2(t, { workspace: { packages: { "acme.dev": `${pkg.ref}@v1.0.0` } } }));
   t.after(pkg.cleanup);
   const env = { PATH: fakeHarnesses(fx.base) };
   assert.equal(fx.cli(["sync", "--json"], { env }).status, 0);
@@ -2935,7 +2944,7 @@ test("a REAL spawned package soul gets the boundary and keeps its own report pat
 // Notes and checkpoint proposals come from the oats.okf capability. An instance
 // without it has neither, and a capability service agent has its knowledge layer
 // SUPPRESSED by design — the shipped reviewer is told in its own soul not to
-// write notes/ and not to run any harvest. So the kernel-composed blocks must
+// write notes/ and not to run any harvest. So the boundary and work-mode blocks must
 // stay knowledge-provider-neutral: prescribing that protocol unconditionally
 // tells those instances to use machinery they do not have, or that their own
 // instructions forbid (reviewer-focus-b512782).
@@ -2947,7 +2956,8 @@ const KNOWLEDGE_PROTOCOL = /notes\/|okf harvest|oats spawn oats\.okf\/knowledge-
 test("kernel-composed blocks never prescribe a knowledge protocol they cannot guarantee (reviewer-focus-b512782)", async (t) => {
   // No oats.okf capability anywhere in this deployment (knowledge: none): whatever
   // these blocks say, no notes/ dir is scaffolded and no `oats okf harvest` exists.
-  const fx = v2(t);
+  // oats.core (a workspace default here) carries the boundary and mode blocks.
+  const fx = withCoreDefault(v2(t));
   for (const mode of ["worktree", "checkout", "attached", "workspace"]) {
     for (const kind of [undefined, "capability"]) {
       const text = await composedFor(fx, mode, kind);
@@ -2955,7 +2965,7 @@ test("kernel-composed blocks never prescribe a knowledge protocol they cannot gu
         assert.ok(text.includes(flat(must)), `${mode}/${kind}: must say ${JSON.stringify(must)}`);
       }
       assert.doesNotMatch(text, KNOWLEDGE_PROTOCOL,
-        `${mode}/${kind}: kernel blocks must not prescribe notes//harvest — no knowledge layer is composed here`);
+        `${mode}/${kind}: the boundary and work-mode blocks must not prescribe notes//harvest — no knowledge layer is composed here`);
       assert.doesNotMatch(text, SETTLE_IN_WORK, `${mode}/${kind}`);
     }
   }
@@ -2965,6 +2975,7 @@ test("with the knowledge layer active, ONE block owns the protocol (reviewer-foc
   // The REAL oats.okf bound to the knowledge slot (test/helpers/okf-v2.mjs), and a
   // persistent soul spawned in every work mode.
   const f = okfFixture(t, { spawnSource: false });
+  withCoreDefault(f.fx); // oats.core carries the boundary the last assertion reads
   const spawn = (mode, ...extra) => f.cli(["spawn", "source", "--purpose", mode, "--work", mode, "--harness", "pi", "--no-launch", "--json", ...extra]);
   const owner = spawn("checkout", "--repo", f.fx.member);
   const homes = {
@@ -3122,7 +3133,7 @@ test("no shipped instructional surface teaches settling in the work tree (mainta
       else if (filter(e.name)) surfaces.push(p);
     }
   };
-  walk(join(pkg, "injects"), (n) => n.endsWith(".md"));
+  walk(join(pkg, "oats-package", "capabilities", "oats-core", "injects"), (n) => n.endsWith(".md"));
   walk(join(pkg, "docs"), (n) => n.endsWith(".md"));
   walk(join(pkg, "skills"), (n) => n === "SKILL.md");
   walk(join(pkg, "capabilities"), (n) => n.endsWith(".md"));

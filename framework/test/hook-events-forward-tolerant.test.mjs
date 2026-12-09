@@ -22,6 +22,7 @@ import { inspectData } from "../packages/client/inspect-contract.mjs";
 import { readinessData } from "../packages/client/readiness-contract.mjs";
 import { previewData } from "../packages/client/spawn-preview-contract.mjs";
 import { spawnCreationReceipt } from "../packages/client/spawn-apply-contract.mjs";
+import { briefingCore, withBriefingCore } from "./helpers/briefing-core.mjs";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "oats-hook-events-")));
 const session = "h";
@@ -162,7 +163,8 @@ test("doctor: the deployment's warnings without --soul, the soul's with it, in J
   assert.deepEqual(all.warnings, [...memberWarnings, packageWarning], "every member capability discovery lists, then every locked package's");
   assert.equal(all.information.some((l) => l.startsWith("hook-events-unchecked")), false, all.information.join("\n"));
   const soul = JSON.parse(ok(fx.cli(["doctor", "--soul", "dev", "--json"])).stdout);
-  assert.deepEqual(soul.warnings, memberWarnings);
+  // dev composes no oats.core, so no work briefing: the resolution's own warning follows the capabilities'.
+  assert.deepEqual(soul.warnings, [...memberWarnings, { code: "no-work-briefing", message: "dev composes no instance-boundary or work-mode briefing" }]);
   const text = ok(fx.cli(["doctor"])).stdout;
   for (const w of [...memberWarnings, packageWarning]) assert.ok(text.includes(`warning  hook-event-unsupported  ${w.message}`), text);
 });
@@ -186,7 +188,8 @@ test("spawn --preview and the spawn warn, and the Desktop reads both; the unknow
   const preview = json(["spawn", "dev", "--dir", fx.dep, "--agents-root", root(), "--preview", "--purpose", "fut"]);
   // No OATS tmux server runs for this fixture: the preview says whose PATH its lookup read, after the capabilities' warnings.
   const noServer = "the harness lookup: the pane's environment is not established until a spawn starts the OATS tmux server (none runs); read instead: this process's PATH";
-  assert.deepEqual(preview.warnings, [...memberWarnings.map((w) => w.message), noServer], "the preview's warnings are strings");
+  // dev composes no oats.core: the resolution's no-work-briefing warning comes after the capabilities' warnings.
+  assert.deepEqual(preview.warnings, [...memberWarnings.map((w) => w.message), "no-work-briefing: dev composes no instance-boundary or work-mode briefing", noServer], "the preview's warnings are strings");
   assert.ok(previewData(preview, target), "the Desktop's preview reader tolerates them");
   const previewText = ok(fx.cli(["spawn", "dev", "--preview", "--purpose", "fut"])).stdout;
   for (const w of memberWarnings) assert.ok(previewText.includes(`WARNING: ${w.message}`), previewText);
@@ -262,8 +265,9 @@ test("doctor keeps what the cache can answer: a partial cache, and a standalone 
 test("spawn warnings stay inside the Desktop receipt's bounds, and a same-key replay carries them", (t) => {
   const long = "e".repeat(5000);
   const events = Object.fromEntries([long, ...Array.from({ length: 39 }, (_, i) => `future-${String(i).padStart(2, "0")}`)].map((e) => [e, "bin/mark.mjs"]));
-  const many = v2Deployment({ souls: { dev: { soul: { capabilities: { "acme.many": { from: "here" } } } } },
-    capabilities: { "acme.many": { manifest: { hooks: events }, files: { "bin/mark.mjs": mark } } },
+  // dev names the fixture oats.core, which carries the work briefing: the only warnings are acme.many's, which this test counts.
+  const many = v2Deployment({ souls: { dev: { soul: withBriefingCore({ capabilities: { "acme.many": { from: "here" } } }) } },
+    capabilities: { "acme.many": { manifest: { hooks: events }, files: { "bin/mark.mjs": mark } }, ...briefingCore() },
     local: { "launch-configs": { polite: { harness: "claude", executable: join(binDir, "polite") } } } });
   t.after(() => many.cleanup());
   ok(many.cli(["sync", "--json"]));

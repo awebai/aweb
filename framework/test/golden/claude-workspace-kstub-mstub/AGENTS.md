@@ -19,7 +19,7 @@ Your working state for this instance is `STATE.md` and `notes/`.
 You are reachable over the stub broker named in `$GOLDEN_BROKER_ENDPOINT`.
 <!-- /oats:capability:golden.messaging -->
 
-<!-- oats:kernel:instance-boundary src=<kernel>/injects/instance-boundary.md -->
+<!-- oats:kernel:instance-boundary src=<base>/deployment/agents/dev/instances/dev-claude-workspace-kstub-mstub/.oats/modules/oats.core/injects/instance-boundary.md -->
 ## Your two directories
 
 **IMPORTANT: ALWAYS FOLLOW THESE INSTRUCTIONS FOR WORKING**, here and in your
@@ -50,7 +50,7 @@ mode grants it.
 - Reports and scratch files go where your task and tooling direct.
 <!-- /oats:kernel:instance-boundary -->
 
-<!-- oats:work-mode:workspace src=<kernel>/injects/work-workspace.md -->
+<!-- oats:work-mode:workspace src=<base>/deployment/agents/dev/instances/dev-claude-workspace-kstub-mstub/.oats/modules/oats.core/injects/work-workspace.md -->
 ## Work mode: workspace
 
 Your `./work` is the **whole workspace**, not one repository: every member

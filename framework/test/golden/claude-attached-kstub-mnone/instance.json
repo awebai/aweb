@@ -49,6 +49,19 @@
         "spawn"
       ],
       "trusted": true
+    },
+    {
+      "id": "oats.core",
+      "origin": "member:local/<base>/remotes/ws.git@<sha>",
+      "level": "<base>/deployment/agents/dev/instances/dev-claude-attached-kstub-mnone",
+      "settings": {},
+      "settingsOrigins": {},
+      "provenance": [
+        "member local/<base>/remotes/ws.git @ <commit12>"
+      ],
+      "skills": [],
+      "hooks": [],
+      "trusted": true
     }
   ],
   "skills": [
@@ -64,11 +77,13 @@
     },
     {
       "source": "kernel:instance-boundary",
-      "file": "<kernel>/injects/instance-boundary.md"
+      "file": "<base>/deployment/agents/dev/instances/dev-claude-attached-kstub-mnone/.oats/modules/oats.core/injects/instance-boundary.md",
+      "capability": "oats.core"
     },
     {
       "source": "work-mode:attached",
-      "file": "<kernel>/injects/work-attached.md"
+      "file": "<base>/deployment/agents/dev/instances/dev-claude-attached-kstub-mnone/.oats/modules/oats.core/injects/work-attached.md",
+      "capability": "oats.core"
     }
   ],
   "composition": {
@@ -98,14 +113,14 @@
       {
         "type": "instruction-block",
         "source": "kernel:instance-boundary",
-        "declared": "<kernel>/injects/instance-boundary.md",
-        "resolved": "<kernel>/injects/instance-boundary.md"
+        "declared": "<base>/deployment/agents/dev/instances/dev-claude-attached-kstub-mnone/.oats/modules/oats.core/injects/instance-boundary.md",
+        "resolved": "<base>/deployment/agents/dev/instances/dev-claude-attached-kstub-mnone/.oats/modules/oats.core/injects/instance-boundary.md"
       },
       {
         "type": "instruction-block",
         "source": "work-mode:attached",
-        "declared": "<kernel>/injects/work-attached.md",
-        "resolved": "<kernel>/injects/work-attached.md"
+        "declared": "<base>/deployment/agents/dev/instances/dev-claude-attached-kstub-mnone/.oats/modules/oats.core/injects/work-attached.md",
+        "resolved": "<base>/deployment/agents/dev/instances/dev-claude-attached-kstub-mnone/.oats/modules/oats.core/injects/work-attached.md"
       }
     ],
     "materialized": {
@@ -123,11 +138,13 @@
         },
         {
           "source": "kernel:instance-boundary",
-          "file": "<kernel>/injects/instance-boundary.md"
+          "file": "<base>/deployment/agents/dev/instances/dev-claude-attached-kstub-mnone/.oats/modules/oats.core/injects/instance-boundary.md",
+          "capability": "oats.core"
         },
         {
           "source": "work-mode:attached",
-          "file": "<kernel>/injects/work-attached.md"
+          "file": "<base>/deployment/agents/dev/instances/dev-claude-attached-kstub-mnone/.oats/modules/oats.core/injects/work-attached.md",
+          "capability": "oats.core"
         }
       ],
       "harnessPackages": [],
@@ -159,6 +176,22 @@
       "hooks": {
         "spawn": "node '<base>/deployment/agents/dev/instances/dev-claude-attached-kstub-mnone/.oats/modules/golden.knowledge/hooks/spawn.mjs'"
       },
+      "requiredHooks": [],
+      "environment": [],
+      "environmentNamespaces": [],
+      "missingRequires": [],
+      "trust": {
+        "trusted": true,
+        "reason": "workspace member"
+      },
+      "executable": false
+    },
+    {
+      "id": "oats.core",
+      "level": "<base>/deployment/agents/dev/instances/dev-claude-attached-kstub-mnone",
+      "settings": {},
+      "settingsOrigins": {},
+      "hooks": {},
       "requiredHooks": [],
       "environment": [],
       "environmentNamespaces": [],
@@ -208,10 +241,21 @@
       "commit": "<sha>",
       "digest": "sha256-0ea8abe5d3d6319899f3608679af80ab815b9321d279f65fefeb715b8fdf0397",
       "materializedAt": "<materializedAt>"
+    },
+    "oats.core": {
+      "from": {
+        "kind": "member",
+        "repoKey": "local/<base>/remotes/ws.git",
+        "commit": "<sha>"
+      },
+      "commit": "<sha>",
+      "digest": "sha256-7ae485bb033c823720868fe1052ae3a1cbb9f738394b562f37b29ab117ce0c9a",
+      "materializedAt": "<materializedAt>"
     }
   },
   "providers": {
-    "golden.knowledge": {}
+    "golden.knowledge": {},
+    "oats.core": {}
   },
   "workspace": {
     "key": "local/<base>/remotes/ws.git",

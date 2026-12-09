@@ -244,6 +244,20 @@ It returns its evidence, or raises.
   `aweb id create --no-address --registry`, reads its key back from the
   registry, and checks that a second create in the same home refuses with
   `identity_exists`, exit 1, and changes nothing.
+- `aweb/org/own-domain-founding` prepares a fresh own domain's founder with
+  `aweb org prepare --root-domain --registry`, offline and without a terminal,
+  and runs its finish command: before DNS serves the published `_awid` record it
+  answers `pending`/`dns_pending` with nothing registered, then
+  `aweb org create --root-domain DOMAIN NAME` creates the organisation with the
+  prepared founder, admin certificate and signed record, the registry holds the
+  namespace under the prepared controller, the starter `aweb-org.yaml` is
+  written in the working directory, and a rerun of the same command verifies
+  the same original, founder chain included.
+- `aweb/org/proof-requested-refused` publishes a prepared founder's record and
+  checks that `aweb org create --prove-human` refuses `proof_unavailable`
+  (`pending`, `proof_requested`, `unproved`), nonzero, with nothing registered,
+  and that the same finish command without the flag keeps the request and
+  refuses the same.
 
 A member's standing home is made through the head's aweb (`seat()`). A team
 owner's home prepares a namespace's controller with

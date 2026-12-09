@@ -20,7 +20,9 @@ import { v2Deployment } from "./helpers/v2-deployment.mjs";
 
 const ROOT = resolve(new URL("..", import.meta.url).pathname);
 const HEADING = "### Extra trees";
-const injectText = (mode) => readFileSync(join(ROOT, "injects", `work-${mode}.md`), "utf8");
+// The work-mode briefings are oats.core's (its workBriefing), composed from the core's copy.
+const BRIEFINGS = join(ROOT, "oats-package", "capabilities", "oats-core", "injects");
+const injectText = (mode) => readFileSync(join(BRIEFINGS, `work-${mode}.md`), "utf8");
 const sectionOf = (text) => {
   const at = text.indexOf(HEADING);
   return at < 0 ? null : text.slice(at);
@@ -276,7 +278,7 @@ test("reworking an existing remote branch as <instance>/<branch> and pushing HEA
 });
 
 test("the instance-boundary block, composed into every instance, defers extra trees to the mode block and no longer says `only there`", () => {
-  const boundary = readFileSync(join(ROOT, "injects", "instance-boundary.md"), "utf8");
+  const boundary = readFileSync(join(BRIEFINGS, "instance-boundary.md"), "utf8");
   const rule = "- **Repository work happens there, or in the extra trees your mode block\n  grants, and nowhere else**: reading, editing, building, testing, git and\n  commits, on repository content. Never from the main checkout or from your\n  home root, beyond what your mode block names.\n";
   assert.ok(boundary.includes(rule), "the boundary rule grants extra trees only through the mode block");
   assert.ok(!boundary.includes("there and only there"), "the old rule, which contradicted the extra-trees paragraph, is gone");

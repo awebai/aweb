@@ -543,7 +543,7 @@ exit "$verdict"
             make.write_text(
                 '#!/bin/sh\nprintf \'%s\\n\' "$1" >> "$CALLS"\n'
                 'case "$1" in _candidate-node-deps) touch node-output;; build) touch cli-output;; '
-                "test-e2e) test -f node-output && test -f cli-output;; esac\n"
+                "_candidate-oats) test -f node-output && test -f cli-output;; esac\n"
             )
             make.chmod(0o755)
             logs = root / "logs"
@@ -565,7 +565,7 @@ exit "$verdict"
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calls = (root / "calls").read_text().splitlines()
             self.assertEqual(calls[:2], ["_candidate-node-deps", "build"])
-            self.assertIn("test-e2e", calls)
+            self.assertIn("_candidate-oats", calls)
             self.assertFalse(any(c.startswith("_candidate-artifact-") for c in calls))
 
 

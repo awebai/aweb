@@ -70,6 +70,17 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	// Tests isolate HOME, but their offline uv runs must keep the parent's
+	// populated cache: a project without a prepared environment builds from it.
+	cache, err := exec.Command("uv", "cache", "dir").Output()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "resolve parent uv cache: %v\n", err)
+		os.Exit(1)
+	}
+	if err := os.Setenv("UV_CACHE_DIR", strings.TrimSpace(string(cache))); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	status := m.Run()
 	if registryTLSDirectory != "" {
 		if err := os.RemoveAll(registryTLSDirectory); err != nil {

@@ -522,13 +522,23 @@ func postConnect(ctx context.Context, base string, signingKey ed25519.PrivateKey
 	}
 	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})
 	if identity != nil {
-		if _, required, err := identity.Statement(ctx, teamRegistry); err != nil {
+		if err := attachConnectIDStanding(ctx, client, identity, teamRegistry); err != nil {
 			return nil, err
-		} else if required {
-			client.SetConnectIDStandingSource(connectIDStanding{identity: identity, teamRegistry: teamRegistry})
 		}
 	}
 	return sendConnect(ctx, client, body)
+}
+
+// attachConnectIDStanding gives client's connect the holder's ID statement
+// alone when identity's registry is not teamRegistry; with the same registry
+// it attaches nothing and makes no request.
+func attachConnectIDStanding(ctx context.Context, client *awid.Client, identity awid.IDStatementSource, teamRegistry string) error {
+	if _, required, err := identity.Statement(ctx, teamRegistry); err != nil {
+		return err
+	} else if required {
+		client.SetConnectIDStandingSource(connectIDStanding{identity: identity, teamRegistry: teamRegistry})
+	}
+	return nil
 }
 
 // sendConnect sends the connect request with client and decodes the answer.

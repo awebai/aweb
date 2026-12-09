@@ -6,6 +6,11 @@
       "name": "dev",
       "description": "Golden fixture developer soul.",
       "work": "checkout",
+      "capabilities": {
+        "oats.core": {
+          "from": "here"
+        }
+      },
       "kind": "persistent",
       "dir": "<base>/deployment/agents/dev",
       "instances": [
@@ -35,16 +40,32 @@
               }
             }
           },
-          "capabilities": [],
+          "capabilities": [
+            {
+              "id": "oats.core",
+              "origin": "member:local/<base>/remotes/ws.git@<sha>",
+              "level": "<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone",
+              "settings": {},
+              "settingsOrigins": {},
+              "provenance": [
+                "member local/<base>/remotes/ws.git @ <commit12>"
+              ],
+              "skills": [],
+              "hooks": [],
+              "trusted": true
+            }
+          ],
           "skills": [],
           "instructions": [
             {
               "source": "kernel:instance-boundary",
-              "file": "<kernel>/injects/instance-boundary.md"
+              "file": "<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone/.oats/modules/oats.core/injects/instance-boundary.md",
+              "capability": "oats.core"
             },
             {
               "source": "work-mode:checkout",
-              "file": "<kernel>/injects/work-checkout.md"
+              "file": "<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone/.oats/modules/oats.core/injects/work-checkout.md",
+              "capability": "oats.core"
             }
           ],
           "composition": {
@@ -52,14 +73,14 @@
               {
                 "type": "instruction-block",
                 "source": "kernel:instance-boundary",
-                "declared": "<kernel>/injects/instance-boundary.md",
-                "resolved": "<kernel>/injects/instance-boundary.md"
+                "declared": "<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone/.oats/modules/oats.core/injects/instance-boundary.md",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone/.oats/modules/oats.core/injects/instance-boundary.md"
               },
               {
                 "type": "instruction-block",
                 "source": "work-mode:checkout",
-                "declared": "<kernel>/injects/work-checkout.md",
-                "resolved": "<kernel>/injects/work-checkout.md"
+                "declared": "<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone/.oats/modules/oats.core/injects/work-checkout.md",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone/.oats/modules/oats.core/injects/work-checkout.md"
               }
             ],
             "materialized": {
@@ -67,11 +88,13 @@
               "instructions": [
                 {
                   "source": "kernel:instance-boundary",
-                  "file": "<kernel>/injects/instance-boundary.md"
+                  "file": "<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone/.oats/modules/oats.core/injects/instance-boundary.md",
+                  "capability": "oats.core"
                 },
                 {
                   "source": "work-mode:checkout",
-                  "file": "<kernel>/injects/work-checkout.md"
+                  "file": "<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone/.oats/modules/oats.core/injects/work-checkout.md",
+                  "capability": "oats.core"
                 }
               ],
               "harnessPackages": [],
@@ -96,7 +119,24 @@
               }
             }
           },
-          "capabilityRuntime": [],
+          "capabilityRuntime": [
+            {
+              "id": "oats.core",
+              "level": "<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone",
+              "settings": {},
+              "settingsOrigins": {},
+              "hooks": {},
+              "requiredHooks": [],
+              "environment": [],
+              "environmentNamespaces": [],
+              "missingRequires": [],
+              "trust": {
+                "trusted": true,
+                "reason": "workspace member"
+              },
+              "executable": false
+            }
+          ],
           "tmux": {
             "session": "oats-golden",
             "window": "dev-pi-checkout-knone-mnone"
@@ -124,8 +164,25 @@
           },
           "command": "OATS_INSTANCE='dev-pi-checkout-knone-mnone' OATS_INSTANCE_HOME='<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone' '<base>/bin/pi' --append-system-prompt '<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone/AGENTS.md' --approve --name 'dev-pi-checkout-knone-mnone' '@TASK.md'",
           "createdAt": "<createdAt>",
-          "modules": {},
-          "providers": {},
+          "modules": [
+            {
+              "name": "oats.core",
+              "from": {
+                "kind": "member",
+                "repoKey": "local/<base>/remotes/ws.git",
+                "commit": "<sha>"
+              },
+              "commit": "<sha>",
+              "current": {
+                "commit": "<sha>",
+                "version": "3.0.0"
+              },
+              "status": "current"
+            }
+          ],
+          "providers": {
+            "oats.core": {}
+          },
           "workspace": {
             "key": "local/<base>/remotes/ws.git",
             "name": "golden",

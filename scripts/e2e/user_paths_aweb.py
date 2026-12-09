@@ -5182,6 +5182,160 @@ def plugin_install_refusals():
     return dict(seat=member, listed=listed, grant=minted["grant_id"], refusals=evidence)
 
 
+def founder_prepared(label):
+    """`aweb org prepare` for a fresh own domain, offline and without a terminal: the pending answer, its finish
+    command as argv with the organisation's name, and the working directory create writes aweb-org.yaml into."""
+    domain = f"{label}-{secrets.token_hex(6)}.test"
+    home = str(WORK / "aweb" / f"{label}-founder")
+    cwd = WORK / "aweb" / f"{label}-cwd"
+    cwd.mkdir(mode=0o700, parents=True)
+    prepared = answer(
+        aweb(
+            "--json",
+            "org",
+            "prepare",
+            "--root-domain",
+            domain,
+            "--registry",
+            REGISTRY,
+            "--home",
+            home,
+            cwd=cwd,
+        ),
+        "aweb org prepare",
+    )
+    if (
+        (prepared["status"], prepared["code"], prepared["registry_url"])
+        != ("pending", "dns_pending", REGISTRY)
+        or prepared["dns"]["name"] != f"_awid.{domain}"
+        or prepared["finish_command"]
+        != f"aweb org create --root-domain {domain} NAME --home '{home}'"
+        or prepared["proof_requested"]
+    ):
+        raise AssertionError(f"org prepare answered {prepared}")
+    finish = shlex.split(prepared["finish_command"])[1:]
+    finish[4] = "founders"
+    return domain, cwd, prepared, finish
+
+
+def org_own_domain_founding():
+    """Alice founds her own domain's organisation through the published TXT. Before DNS serves it, the finish
+    command answers pending with nothing registered; then it creates the organisation with the prepared founder,
+    admin certificate and signed record, writes the starter aweb-org.yaml, and a rerun of the same command verifies
+    the same original."""
+    domain, cwd, prepared, finish = founder_prepared("found")
+    early = answer(aweb("--json", *finish, cwd=cwd), "aweb org create (before DNS)")
+    if (early["status"], early["code"]) != ("pending", "dns_pending"):
+        raise AssertionError(f"org create before DNS answered {early}")
+    if registry_get(f"/v1/namespaces/{domain}") is not None:
+        raise AssertionError("a create before DNS registered the namespace")
+    publish_txt(prepared["dns"]["name"], prepared["dns"]["value"])
+    # CoreDNS reloads within a second; until it serves the record the same command answers pending, exit 0, with
+    # nothing registered. Each answer is checked to be exactly that before the command runs again.
+    deadline, pending = time.monotonic() + 30, 0
+    while True:
+        created = answer(
+            aweb("--json", *finish, cwd=cwd, timeout=120), "aweb org create"
+        )
+        if created["status"] != "pending":
+            break
+        if (
+            created["code"] != "dns_pending"
+            or registry_get(f"/v1/namespaces/{domain}") is not None
+        ):
+            raise AssertionError(f"org create awaiting DNS answered {created}")
+        pending += 1
+        if time.monotonic() > deadline:
+            raise AssertionError(f"DNS never served the record: {created}")
+        time.sleep(0.5)
+    originals = (
+        "founder_id",
+        "founder_key",
+        "admin_team_id",
+        "registry_url",
+        "dns",
+        "admin_certificate",
+        "organisation",
+    )
+    if (created["status"], created["code"]) != ("created", "organisation_ready") or any(
+        created[field] != prepared[field] for field in originals
+    ):
+        raise AssertionError(
+            f"org create answered {created}, not the prepared original"
+        )
+    controller = re.search(
+        r"controller=(did:key:\S+);", prepared["dns"]["value"]
+    ).group(1)
+    namespace = registry_get(f"/v1/namespaces/{domain}")
+    if namespace is None or namespace["controller_did"] != controller:
+        raise AssertionError(f"the registry holds the namespace as {namespace}")
+    definition = (cwd / "aweb-org.yaml").read_text()
+    if (
+        f"organization: {domain}\n" not in definition
+        or "teams:\n  admin: {}\n" not in definition
+    ):
+        raise AssertionError(f"the starter definition is {definition!r}")
+    again = answer(
+        aweb("--json", *finish, cwd=cwd, timeout=120), "aweb org create (rerun)"
+    )
+    if (again["status"], again["code"]) != ("created", "organisation_ready") or any(
+        again[field] != created[field] for field in (*originals, "founder_chain")
+    ):
+        raise AssertionError(f"the rerun answered {again}, not the same original")
+    return dict(
+        prepared=prepared,
+        before_dns=early,
+        answers_awaiting_dns=pending,
+        created=created,
+        namespace=namespace,
+        rerun=again,
+    )
+
+
+def org_proof_requested_refused():
+    """With matching DNS, a create asking for creation proof refuses proof_unavailable (no producer exists) and
+    registers nothing; the same finish command without the flag keeps that request and refuses the same."""
+    domain, cwd, prepared, finish = founder_prepared("proof")
+    publish_txt(prepared["dns"]["name"], prepared["dns"]["value"])
+    answers = []
+    for argv in ([*finish, "--prove-human"], finish):
+        # Until DNS serves the record, the command answers the supported pending state, exit 0, keeping the proof
+        # request and registering nothing; only that is waited out. Any other answer is judged as it stands.
+        deadline = time.monotonic() + 30
+        while True:
+            result = aweb("--json", *argv, cwd=cwd, timeout=120)
+            refused = json.loads(result.stdout)
+            if refused.get("code") != "dns_pending":
+                break
+            pending = (
+                refused.get("status"),
+                refused.get("proof_requested"),
+                refused.get("creation_grade"),
+            )
+            if result.returncode != 0 or pending != ("pending", True, "unproved"):
+                raise AssertionError(
+                    f"{' '.join(argv[:2])} awaiting DNS exited {result.returncode} with {refused}"
+                )
+            if registry_get(f"/v1/namespaces/{domain}") is not None:
+                raise AssertionError("a create awaiting DNS registered the namespace")
+            if time.monotonic() > deadline:
+                raise AssertionError(f"DNS never served the record: {refused}")
+            time.sleep(0.5)
+        if result.returncode == 0 or (
+            refused["status"],
+            refused["code"],
+            refused["proof_requested"],
+            refused["creation_grade"],
+        ) != ("pending", "proof_unavailable", True, "unproved"):
+            raise AssertionError(
+                f"{' '.join(argv[:2])} exited {result.returncode} with {refused}"
+            )
+        if registry_get(f"/v1/namespaces/{domain}") is not None:
+            raise AssertionError("a create refused for proof registered the namespace")
+        answers.append(dict(exit=result.returncode, answer=refused))
+    return dict(prepared=prepared, refusals=answers)
+
+
 CASES = {
     "aweb/version/head-build": head_build,
     "aweb/workspace/connect-and-status": workspace_connect_and_status,
@@ -5229,6 +5383,8 @@ CASES = {
     "aweb/id-grant/mint": id_grant_mint,
     "aweb/id-grant/list-show-revoke": id_grant_list_show_revoke,
     "aweb/plugin/install-refusals": plugin_install_refusals,
+    "aweb/org/own-domain-founding": org_own_domain_founding,
+    "aweb/org/proof-requested-refused": org_proof_requested_refused,
 }
 
 

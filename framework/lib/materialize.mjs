@@ -9,7 +9,8 @@
  *   FULL copies into <home>/.agents/skills/<skill>/ — FLAT, one level deep, where every
  *   harness discovers them (Claude Code through .claude/skills/<skill>/); skill names are
  *   unique across the modules (E_SKILL_DUPLICATE) — compose <home>/AGENTS.md
- *   (soul body + each module's inject, same marker comments as the kernel composer),
+ *   (soul body + each module's inject, then the work briefing's two blocks from the copy of
+ *   the module that carries it, each between its marker comments),
  *   keep the CLAUDE.md / .claude/skills aliases, and record modules + providers in
  *   <home>/instance.json.
  *
@@ -390,13 +391,15 @@ function ensureOatsDir(home) {
  *   lock              oats-lock.json v3 object: package repo/path/commit for from.kind === "package"
  *   catalog           { <id>: { url, ref, path } } for lock entries whose source is "catalog:<id>"
  *   soulAgentsMd      the soul's canonical AGENTS.md text (else read from options.soulDir)
- *   blocks            pre-rendered blocks [{ source, file, content }] placed AFTER the capability injects
- *                     (the kernel's own kernel:… and work-mode:… blocks, composed by core.mjs)
+ *   workBriefing      [{ source, rel, capability }] (lib/work-briefing.mjs workBriefingFiles): the work
+ *                     briefing's blocks, read from that module's copy (`rel` inside it), placed AFTER the
+ *                     capability injects, each block carrying `capability` as provenance
+ *   blocks            pre-rendered blocks [{ source, file, content }] placed after those
  *   now()             ISO timestamp source (tests)
  *
  * The AGENTS.md is the soul's body, then each module's inject in `resolution.instructionOrder`
  * (the soul's listing, then the workspace defaults' order; a module the order omits follows, in
- * module order), then `blocks`. `outcome.blocks` lists every block in that written order.
+ * module order), then the work briefing, then `blocks`. `outcome.blocks` lists every block in that written order.
  *
  * stageMaterialize adds `replace` (complete roots), `staging` (explicit scratch
  * directory), `existingModules` (name → frozen source path), and `instanceJson`
@@ -439,6 +442,12 @@ export async function stageMaterialize(resolution, home, options = {}) {
     };
   });
   const body = soulBody(homeAbs, options);
+  // The work briefing (lib/work-briefing.mjs workBriefingFiles): [{ source, rel, capability }], each file
+  // read from the carrying module's own copy, as an inject is, and placed after every inject.
+  const briefing = options.workBriefing === undefined ? [] : options.workBriefing;
+  if (!Array.isArray(briefing) || briefing.some((b) => !plainObject(b) || typeof b.source !== "string" || typeof b.capability !== "string" || !resolution.modules.some((m) => m.name === b.capability))) {
+    throw fail("E_MATERIALIZE_RESOLUTION", "options.workBriefing entries must be { source, rel, capability } of a resolved module", { workBriefing: options.workBriefing });
+  }
   const instanceFile = join(homeAbs, "instance.json");
   const previous = readInstanceJson(instanceFile);
   const modulesRoot = join(homeAbs, MODULES_DIR);
@@ -498,7 +507,7 @@ export async function stageMaterialize(resolution, home, options = {}) {
     mkdirSync(join(staging, "modules"), { mode: 0o755 });
     mkdirSync(join(staging, "skills"), { mode: 0o755 });
 
-    const moduleRows = [], skillRows = [], capabilityBlocks = [], recorded = {};
+    const moduleRows = [], skillRows = [], capabilityBlocks = [], briefingBlocks = [], recorded = {};
     for (const { module, source, existing } of sources) {
       const stagedModule = join(staging, "modules", module.name);
       const finalModule = join(modulesRoot, module.name);
@@ -559,6 +568,23 @@ export async function stageMaterialize(resolution, home, options = {}) {
         const content = readFileSync(join(stagedModule, ...rel.split("/")), "utf8").trim();
         capabilityBlocks.push({ source: `capability:${module.name}`, file: join(finalModule, ...rel.split("/")), content });
       }
+      const carried = briefing.filter((x) => x.capability === module.name);
+      const briefingFile = (declared) => {
+        const rel = modulePath(declared, module.name, "workBriefing");
+        const abs = join(stagedModule, ...rel.split("/"));
+        let st = null;
+        try { st = lstatSync(abs); } catch {}
+        if (!st || !st.isFile()) throw fail("E_MATERIALIZE_RESOLUTION", `module ${module.name}: workBriefing file ${rel} is missing from the fetched capability`, { module: module.name, path: rel });
+        return { rel, abs };
+      };
+      // The carrying module's copy holds every file its `workBriefing` declares (the boundary and each
+      // mode's), not only the two this home composes: a briefing is checked whole, whichever mode spawns it.
+      const declared = carried.length && plainObject(module.manifest?.workBriefing) ? module.manifest.workBriefing : null;
+      if (declared) for (const rel of [declared.boundary, ...Object.values(plainObject(declared.modes) ? declared.modes : {})]) briefingFile(rel);
+      for (const b of carried) {
+        const { rel, abs } = briefingFile(b.rel);
+        briefingBlocks.push({ source: b.source, file: join(finalModule, ...rel.split("/")), content: readFileSync(abs, "utf8").trim(), capability: module.name });
+      }
 
       const at = now();
       const from = clone(module.from);
@@ -567,7 +593,9 @@ export async function stageMaterialize(resolution, home, options = {}) {
       moduleRows.push({ name: module.name, from, commit: source.commit, digest, files: fetched.files ?? null, bytes: fetched.bytes ?? null, path: finalModule, materializedAt: at });
     }
 
-    const blocks = [...instructionOrdered(resolution, capabilityBlocks), ...(Array.isArray(options.blocks) ? options.blocks : [])];
+    // The briefing keeps its composed order (boundary, then the mode), whatever the modules' order.
+    briefingBlocks.sort((a, b) => briefing.findIndex((x) => x.source === a.source) - briefing.findIndex((x) => x.source === b.source));
+    const blocks = [...instructionOrdered(resolution, capabilityBlocks), ...briefingBlocks, ...(Array.isArray(options.blocks) ? options.blocks : [])];
     for (const b of blocks) {
       if (!plainObject(b) || typeof b.source !== "string" || typeof b.file !== "string" || typeof b.content !== "string") {
         throw fail("E_MATERIALIZE_RESOLUTION", "options.blocks entries must be { source, file, content } strings", { block: b });

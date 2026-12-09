@@ -1,13 +1,9 @@
 package main
 
 import (
-	"context"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -64,7 +60,7 @@ func newSpawnCommand() *cobra.Command {
 		Short:              "Spawn an agent instance through the framework",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runFrameworkCommand(cmd.Context(), "spawn", args, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+			return runFrameworkCommand("spawn", args)
 		},
 	}
 }
@@ -98,7 +94,7 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 	if globals.json {
 		frameworkArgs = withFrameworkJSON(frameworkArgs)
 	}
-	if err := runFrameworkCommand(context.Background(), verb, frameworkArgs, root.InOrStdin(), root.OutOrStdout(), root.ErrOrStderr()); err != nil {
+	if err := runFrameworkCommand(verb, frameworkArgs); err != nil {
 		return 1, true, err
 	}
 	return 0, true, nil
@@ -123,10 +119,14 @@ func frameworkCommandGlobals(args []string) (dispatchGlobals, error) {
 	return parseDispatchGlobals(args[:index])
 }
 
-// runFrameworkCommand proves the foreground framework, then runs its verb
-// with args as given and these streams. The framework's exit status is the
-// command's.
-func runFrameworkCommand(ctx context.Context, verb string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+// runFrameworkCommand proves the foreground framework, then hands aweb's
+// process to it (docs/design/aweb-cli.md section 2.8.1): the proved node
+// replaces aweb and runs the proved launcher with the verb and args as given,
+// in aweb's environment, working directory and terminal streams. Every signal
+// then reaches the framework once, from whoever sends it, and its ending is
+// the command's. It returns only a refusal, before anything runs, or a
+// handoff that failed to start.
+func runFrameworkCommand(verb string, args []string) error {
 	framework, err := foregroundFramework()
 	if err != nil {
 		return refuse(codeFrameworkRefused, "%v", err)
@@ -137,54 +137,9 @@ func runFrameworkCommand(ctx context.Context, verb string, args []string, stdin 
 	if err != nil {
 		return refuse(codeFrameworkRefused, "%v", err)
 	}
-	code, err := runFramework(ctx, interpreter.Path, proof.Launcher, append([]string{verb}, args...), stdin, stdout, stderr)
-	if err != nil {
-		return err
-	}
-	if code != 0 {
-		return &retainedResult{exit: code}
+	argv := append([]string{interpreter.Path, proof.Launcher, verb}, args...)
+	if err := syscall.Exec(interpreter.Path, argv, os.Environ()); err != nil {
+		return fmt.Errorf("start the framework %s: %w", proof.Launcher, err)
 	}
 	return nil
-}
-
-// runFramework runs `node launcher args...` with the given streams and
-// returns its exit status, 128 plus the signal for one a signal ended. An
-// error is a run that did not start or was not waited for.
-func runFramework(ctx context.Context, node, launcher string, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
-	run := exec.CommandContext(ctx, node, append([]string{launcher}, args...)...)
-	run.Stdin = stdin
-	run.Stdout = underlyingFile(stdout)
-	run.Stderr = underlyingFile(stderr)
-	// A person's interrupt or quit reaches the framework itself, in the same
-	// foreground process group. aweb discards its own copy, so it waits for
-	// the framework's cleanup and ending. Caught, not ignored: exec resets a
-	// caught signal to its default in the framework, and an ignored one would
-	// stay ignored there.
-	discarded := make(chan os.Signal, 1)
-	signal.Notify(discarded, os.Interrupt, syscall.SIGQUIT)
-	defer signal.Stop(discarded)
-	err := run.Run()
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			return 128 + int(status.Signal()), nil
-		}
-		return exitErr.ExitCode(), nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	return 0, nil
-}
-
-// underlyingFile is the file aweb's tracked stdout writes to, when it writes
-// to one, so the framework writes there itself and its output never depends
-// on aweb copying it. aweb writes nothing of its own once the framework runs.
-func underlyingFile(w io.Writer) io.Writer {
-	if tracked, ok := w.(*trackedWriter); ok {
-		if file, ok := tracked.w.(*os.File); ok {
-			return file
-		}
-	}
-	return w
 }

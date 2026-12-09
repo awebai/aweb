@@ -25,12 +25,14 @@ import { warningsOf, previewWarningsOf } from '../packages/client/capability-war
 import { v2Deployment, CLI } from './helpers/v2-deployment.mjs';
 import { APPROVED_HOOKS } from '../lib/capability-contract.mjs';
 import { DESKTOP_TERMS } from '../packages/desktop/renderer/desktop-terms.mjs';
+import { briefingCore, withBriefingCore } from './helpers/briefing-core.mjs';
 
 const CAPABILITY = 'acme.tool', SOUL = 'dev', EVENT = 'on-merge';
 let cli = null;
+// The soul names the fixture oats.core, which carries the work briefing: the one warning is the capability's.
 const fx = v2Deployment({
-  souls: { [SOUL]: { soul: { capabilities: { [CAPABILITY]: { from: 'here' } } } } },
-  capabilities: { [CAPABILITY]: { manifest: { hooks: { [EVENT]: './x.sh' } }, files: { 'x.sh': { text: '#!/bin/sh\nexit 0\n', mode: 0o755 } } } },
+  souls: { [SOUL]: { soul: withBriefingCore({ capabilities: { [CAPABILITY]: { from: 'here' } } }) } },
+  capabilities: { [CAPABILITY]: { manifest: { hooks: { [EVENT]: './x.sh' } }, files: { 'x.sh': { text: '#!/bin/sh\nexit 0\n', mode: 0o755 } } }, ...briefingCore() },
 });
 test.after(() => fx.cleanup());
 

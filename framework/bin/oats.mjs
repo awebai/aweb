@@ -273,8 +273,8 @@ async function doctorComposition(ctx, soulName, ws, bail) {
     const pv = await previewWorkspaceSoul(prepared, root);
     cleanups.push(pv.cleanup);
     const { text, blocks, resolved, oatsCoreDeclared } = await composeSoulInstructions({ deployment, prepared, soulDir: pv.soulDir });
-    const { resolutionContractWarnings } = await import("../lib/instance-resolution.mjs");
-    return { text, blocks, resolved, oatsCoreDeclared, warnings: resolutionContractWarnings(prepared.resolution) };
+    const { resolutionContractWarnings, resolutionWarnings } = await import("../lib/instance-resolution.mjs");
+    return { text, blocks, resolved, oatsCoreDeclared, warnings: [...resolutionContractWarnings(prepared.resolution), ...resolutionWarnings(prepared.resolution)] };
   } catch (e) {
     if (e?.code?.startsWith?.("E_")) bail(e.code, e.message, e.details);
     throw e;

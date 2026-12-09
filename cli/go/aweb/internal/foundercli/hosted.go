@@ -1,0 +1,49 @@
+package foundercli
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/spf13/cobra"
+)
+
+func AddHostedOrgFlags(cmd *cobra.Command) {
+	cmd.Flags().String("service", founderauth.DefaultOrigin, "Hosted service of the selected email sign-in")
+	cmd.Flags().String("auth-home", "", "Original protected email sign-in home, checked against the selected person")
+	cmd.Flags().Duration("timeout", 10*time.Minute, "Maximum time to await current organisation and first-admin verification")
+}
+
+func RunHostedCreate(cmd *cobra.Command, slug string) error {
+	asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
+	result := orgcreate.Result{Status: "pending", Name: slug, CreationGrade: "unproved"}
+	write := func(err error) error { return WriteAnswer(cmd, asJSON, result, err) }
+	if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
+		return write(&founderauth.Error{Code: "identity_home_conflict", Message: "--identity-home selects an acting identity. Hosted creation uses the selected person's original auth login ADDRESS instead."})
+	}
+	for _, name := range []string{"home", "controller-key", "founder-key", "admin-key", "founder-id"} {
+		if cmd.Flags().Changed(name) {
+			return fmt.Errorf("--%s is an own-domain input; supply --root-domain DOMAIN explicitly", name)
+		}
+	}
+	proof, _ := cmd.Flags().GetBool("prove-human")
+	budget, _ := cmd.Flags().GetDuration("timeout")
+	if budget <= 0 {
+		return fmt.Errorf("--timeout must be positive; no organisation was instructed")
+	}
+	o, err := authOptions(cmd, "")
+	if err != nil {
+		return write(&founderauth.Error{Code: "sign_in_required", Message: err.Error() + ". Run auth login ADDRESS or auth select ADDRESS for the original hosted person."})
+	}
+	p, err := founderauth.OpenExisting(o)
+	if err != nil {
+		return write(err)
+	}
+	defer p.Close()
+	ctx, cancel := context.WithTimeout(cmd.Context(), budget)
+	defer cancel()
+	result, err = p.WaitOrganisation(ctx, slug, "", proof)
+	return write(err)
+}

@@ -1,0 +1,597 @@
+package main
+
+// `aweb id invite ADDRESS --domain D --issuer URL` is Alice's one
+// authorisation of a person's ID under her organisation's issuer
+// (docs/id-certificates.md, "Human issuance and pending registration";
+// docs/design/aweb-cli.md, "Issue Bob an Acme ID"). Alice, a registered
+// person whose ID is under D, signs one v2 identity request to D's key
+// holder, which checks her standing and fixes the recipient, the domain, the
+// human kind and the verification policy the issuer allows. The answer is a
+// private invitation Alice gives the recipient, who runs `aweb id enroll`.
+// Under the
+// verified-email policy that is all Alice does; under the
+// independent-comparison policy she later compares the bound key's
+// fingerprint with the recipient and approves that exact request with
+// `aweb id invite approve`. An invitation issues one ID and grants no team
+// access.
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/signaturewire"
+	"github.com/spf13/cobra"
+)
+
+const (
+	idInvitePrefix        = "aw_id_invite_v1_"
+	idInviteMaxBytes      = 4096
+	idPolicyVerifiedEmail = "verified_email"
+	idPolicyComparison    = "independent_comparison"
+	issuanceInvitations   = "/v1/issuance-invitations"
+)
+
+// idInvitation is the private invitation Alice gives Bob: aw_id_invite_v1_
+// followed by unpadded base64url of exactly {"v":1,"issuer","invitation_id",
+// "domain","recipient","policy","verifier"}. It names where to enrol and what
+// the issuer fixed; it carries no authority of its own.
+type idInvitation struct {
+	Issuer       string `json:"issuer"`
+	InvitationID string `json:"invitation_id"`
+	Domain       string `json:"domain"`
+	Recipient    string `json:"recipient"`
+	Policy       string `json:"policy"`
+	Verifier     string `json:"verifier,omitempty"`
+	ExpiresAt    string `json:"expires_at,omitempty"`
+}
+
+func (inv idInvitation) code() (string, error) {
+	var verifier any
+	if inv.Verifier != "" {
+		verifier = inv.Verifier
+	}
+	raw, err := awid.CanonicalJSONValue(map[string]any{
+		"v": 1, "issuer": inv.Issuer, "invitation_id": inv.InvitationID, "domain": inv.Domain,
+		"recipient": inv.Recipient, "policy": inv.Policy, "verifier": verifier,
+	})
+	if err != nil {
+		return "", err
+	}
+	return idInvitePrefix + base64.RawURLEncoding.EncodeToString([]byte(raw)), nil
+}
+
+func invalidInvitation(format string, args ...any) *refusal {
+	return refuse("invitation_invalid", "this is not an ID invitation: "+format+"; ask the person who invited you to send it again", args...)
+}
+
+// parseIDInvitation reads an invitation exactly, as one closed JSON object
+// whose issuer is an https origin and whose verifier is an https base URL, an
+// origin with an optional path (http only on a loopback host).
+func parseIDInvitation(text string) (idInvitation, error) {
+	text = strings.TrimSpace(text)
+	if len(text) > idInviteMaxBytes {
+		return idInvitation{}, invalidInvitation("it is longer than %d bytes", idInviteMaxBytes)
+	}
+	encoded, ok := strings.CutPrefix(text, idInvitePrefix)
+	if !ok {
+		return idInvitation{}, invalidInvitation("it does not start with %s", idInvitePrefix)
+	}
+	raw, err := signaturewire.DecodeURLStrict(encoded)
+	if err != nil {
+		return idInvitation{}, invalidInvitation("it is not unpadded base64url")
+	}
+	fields, ok := closedObject(raw, "v", "issuer", "invitation_id", "domain", "recipient", "policy", "verifier")
+	if !ok {
+		return idInvitation{}, invalidInvitation("it is not one JSON object of exactly v, issuer, invitation_id, domain, recipient, policy and verifier")
+	}
+	var version int
+	if err := json.Unmarshal(fields["v"], &version); err != nil || version != 1 {
+		return idInvitation{}, invalidInvitation("its version is not 1")
+	}
+	var inv idInvitation
+	for name, into := range map[string]*string{"issuer": &inv.Issuer, "invitation_id": &inv.InvitationID, "domain": &inv.Domain, "recipient": &inv.Recipient, "policy": &inv.Policy} {
+		if err := json.Unmarshal(fields[name], into); err != nil || *into == "" {
+			return idInvitation{}, invalidInvitation("its %s is not a non-empty string", name)
+		}
+	}
+	if string(fields["verifier"]) != "null" {
+		if err := json.Unmarshal(fields["verifier"], &inv.Verifier); err != nil || inv.Verifier == "" {
+			return idInvitation{}, invalidInvitation("its verifier is neither null nor a base URL")
+		}
+	}
+	switch inv.Policy {
+	case idPolicyVerifiedEmail:
+		if inv.Verifier == "" {
+			return idInvitation{}, invalidInvitation("its verified-email policy names no verifier")
+		}
+	case idPolicyComparison:
+		if inv.Verifier != "" {
+			return idInvitation{}, invalidInvitation("its comparison policy names a verifier")
+		}
+	default:
+		return idInvitation{}, invalidInvitation("its policy %q is not one this client knows", inv.Policy)
+	}
+	if !invitationIDPattern.MatchString(inv.InvitationID) {
+		return idInvitation{}, invalidInvitation("its invitation_id is not an invitation ID")
+	}
+	if inv.Domain != awconfig.NormalizeDomain(inv.Domain) {
+		return idInvitation{}, invalidInvitation("its domain %q is not a normal domain", inv.Domain)
+	}
+	if canonical, err := awid.CanonicalServerOrigin(inv.Issuer); err != nil || canonical != inv.Issuer {
+		return idInvitation{}, invalidInvitation("its issuer %q is not an origin", inv.Issuer)
+	}
+	if inv.Verifier != "" {
+		if canonical, _, err := awid.CanonicalTeamServerURL(inv.Verifier); err != nil || canonical != inv.Verifier {
+			return idInvitation{}, invalidInvitation("its verifier %q is not a base URL", inv.Verifier)
+		}
+	}
+	return inv, nil
+}
+
+func newIDInviteCommand() *cobra.Command {
+	var domain, issuer, policy, verifier, human, humanDomain string
+	cmd := &cobra.Command{
+		Use:   "invite ADDRESS",
+		Short: "Invite a person to an ID under your organisation's domain",
+		Long: "Ask --domain's key holder at --issuer to issue one person's ID, for the mailbox\n" +
+			"ADDRESS. You sign the request as the registered person --human selects (in\n" +
+			"--domain unless --human-domain says otherwise); the holder checks that you are a\n" +
+			"current person of the domain, now and again when it signs.\n\n" +
+			"--policy verified-email (the default) completes when the recipient proves\n" +
+			"control of ADDRESS through the verifier the issuer trusts and their own key:\n" +
+			"nothing more is asked of you. --policy independent-comparison waits for you\n" +
+			"to compare the recipient's key fingerprint with them, by a separate channel,\n" +
+			"and approve that exact request with `aweb id invite approve`. The issuer\n" +
+			"decides which policies it allows; the recipient cannot weaken the one you set.\n\n" +
+			"Give the printed invitation privately to the recipient; they run\n" +
+			"`aweb id enroll`. It expires after 7 days. Issuance grants no team access." + humanSigningHelp,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(humanDomain) == "" {
+				humanDomain = domain
+			}
+			person, err := selectPerson(cmd, human, humanDomain)
+			if err != nil {
+				return err
+			}
+			out, err := executeIDInvite(cmd.Context(), person, idInviteRequest{
+				Address: args[0], Domain: domain, Issuer: issuer, Policy: policy, Verifier: verifier,
+			}, &awid.NetTXTResolver{})
+			if err != nil {
+				return err
+			}
+			return printOutput(cmd, out, formatIDInvite)
+		},
+	}
+	cmd.Flags().StringVar(&domain, "domain", "", "The domain the ID is issued under")
+	cmd.Flags().StringVar(&issuer, "issuer", "", "Origin of the domain's key holder")
+	cmd.Flags().StringVar(&policy, "policy", "verified-email", "verified-email or independent-comparison")
+	cmd.Flags().StringVar(&verifier, "verifier", "", "With verified-email: the base URL of the issuer's trusted verifier, when it trusts more than one")
+	addPersonFlags(cmd, &human, &humanDomain, "Invite")
+	cmd.AddCommand(newIDInviteShowCommand(), newIDInviteApproveCommand())
+	return cmd
+}
+
+type idInviteRequest struct {
+	Address  string
+	Domain   string
+	Issuer   string
+	Policy   string
+	Verifier string
+}
+
+type idInviteOutput struct {
+	Status     string `json:"status"`
+	Invitation string `json:"invitation"`
+	idInvitation
+}
+
+func formatIDInvite(v any) string {
+	out := v.(idInviteOutput)
+	next := "They prove control of that mailbox and their own key; the issuer then signs. Nothing more is asked of you."
+	if out.Policy == idPolicyComparison {
+		next = "When they have enrolled, compare their key's fingerprint with them by a separate channel and run `aweb id invite approve " + out.InvitationID + " --issuer " + out.Issuer + "`."
+	}
+	return fmt.Sprintf("Invited %s to an ID under %s (%s, expires %s).\nGive them this invitation privately; they run `aweb id enroll`:\n\n%s\n\n%s\nIssuance grants no team access.\n",
+		out.Recipient, out.Domain, strings.ReplaceAll(out.Policy, "_", " "), out.ExpiresAt, out.Invitation, next)
+}
+
+var idPolicies = map[string]string{"verified-email": idPolicyVerifiedEmail, "independent-comparison": idPolicyComparison}
+
+// personRequest is a registered person's selection with its current chain,
+// checked current at its registry, and the signing session it signs with:
+// the person's custody (personCustody), their selected custody when the
+// retained selection names exactly them, else their keychain at a terminal.
+type personRequest struct {
+	selected *humanParent
+	session  *humanSigningSession
+	sign     awid.InteractiveSigner
+	chain    awid.IDChain
+	domain   string
+}
+
+func openPersonRequest(ctx context.Context, p *personSelection, resolver awid.TXTResolver, operation string) (*personRequest, error) {
+	id := strings.TrimSpace(p.ID)
+	personDomain := awconfig.NormalizeDomain(p.Domain)
+	if id == "" || personDomain == "" {
+		return nil, usage(personSelectorsRequired)
+	}
+	custody, err := openPersonCustody(ctx, p, resolver)
+	if err != nil {
+		return nil, err
+	}
+	// The session owns the custody once it exists; until then a failure
+	// releases it here.
+	owned := false
+	defer func() {
+		if !owned {
+			custody.close()
+		}
+	}()
+	selected, err := loadHumanParent(personDomain, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPersonCurrent(ctx, resolver, personDomain, selected.record.RegistryURL, selected); err != nil {
+		return nil, err
+	}
+	chain, err := awid.IDChainFromBundle(selected.chain)
+	if err != nil {
+		return nil, err
+	}
+	session, err := custody.session(p, selected)
+	if err != nil {
+		return nil, err
+	}
+	owned = true
+	session.operation = operation
+	session.watchSignals()
+	return &personRequest{selected: selected, session: session, sign: personSigner(session, personDomain, selected), chain: chain, domain: personDomain}, nil
+}
+
+func (r *personRequest) close() { r.session.close() }
+
+// do sends one v2 identity request, signed by the person's current key with
+// their chain, and returns the status and the bounded answer.
+func (r *personRequest) do(ctx context.Context, method string, target *url.URL, body []byte) (int, []byte, error) {
+	record := r.selected.record
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	signature, payload, err := awid.SignRequestCredentialWithSigner(record.DIDKey, r.sign, method, target, "did_aw", record.StableID, timestamp, body, nil, method+" "+target.String())
+	if err != nil {
+		return 0, nil, err
+	}
+	header, err := r.chain.Header()
+	if err != nil {
+		return 0, nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	request.Header.Set("Authorization", "DIDKey "+record.DIDKey+" "+signature)
+	request.Header.Set(awid.HeaderIdentityID, record.StableID)
+	request.Header.Set(awid.HeaderRequestTimestamp, timestamp)
+	request.Header.Set(awid.HeaderSignedPayload, base64.RawURLEncoding.EncodeToString([]byte(payload)))
+	request.Header.Set(awid.HeaderIDChain, header)
+	if len(body) > 0 {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := awid.NewNoRedirectClient().Do(request)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer response.Body.Close()
+	answer, err := awid.ReadAllBounded(response.Body, maxResponseBytes)
+	return response.StatusCode, answer, err
+}
+
+// issuerOrigin is --issuer as a canonical origin.
+func issuerOrigin(issuer string) (string, error) {
+	if strings.TrimSpace(issuer) == "" {
+		return "", usage("--issuer is required: the origin of the domain's key holder")
+	}
+	origin, err := awid.CanonicalServerOrigin(strings.TrimSpace(issuer))
+	if err != nil {
+		return "", usage("--issuer %q is not an origin: %v", issuer, err)
+	}
+	return origin, nil
+}
+
+// holderRefusal is the key holder's refusal body {"error":{"code"[,"message"]}}.
+func holderRefusal(issuer string, status int, answer []byte) error {
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(answer, &body) != nil || body.Error.Code == "" {
+		return refuse("issuer_failed", "%s answered with HTTP %d and no refusal code; nothing is known to be done", issuer, status)
+	}
+	says, ok := holderSays[body.Error.Code]
+	if !ok {
+		says = "the issuer refused"
+	}
+	if body.Error.Message != "" {
+		says += ": " + body.Error.Message
+	}
+	return refuse(body.Error.Code, "%s (%s at %s)", says, body.Error.Code, issuer)
+}
+
+// holderSays tells the person what each issuance refusal means for them.
+var holderSays = map[string]string{
+	"address_invalid":               "the address is not one the issuer can verify",
+	"mailbox_verifier_untrusted":    "the issuer does not trust that email verifier for this domain; use the issuer's or ask its operator",
+	"human_approval_required":       "the issuer requires an approval for adding a person, so it does not take email-verified invitations",
+	"status_unavailable":            "the issuer could not read current standing from the registry; nothing was done, try again",
+	"person_retired":                "the inviting person is no longer a current person of the domain; nothing was signed",
+	"not_the_inviter":               "only the person who made this invitation can see or approve it",
+	"invitation_unknown":            "the issuer holds no such invitation",
+	"invitation_void":               "the invitation is void: another key was presented for it; ask for a new invitation",
+	"invitation_expired":            "the invitation has expired; ask for a new invitation",
+	"invitation_consumed":           "the invitation has already issued an ID for another request",
+	"request_conflict":              "the invitation is bound to another request from this key; use the original",
+	"request_binding_mismatch":      "the request is not for this invitation's domain and parent",
+	"policy_requires_comparison":    "this invitation requires the inviter to compare fingerprints; mailbox evidence cannot replace that",
+	"policy_not_comparison":         "this invitation completes by verified email; there is nothing to approve",
+	"mailbox_verification_required": "this invitation requires mailbox verification through the issuer's verifier",
+}
+
+func executeIDInvite(ctx context.Context, p *personSelection, in idInviteRequest, resolver awid.TXTResolver) (idInviteOutput, error) {
+	domain := awconfig.NormalizeDomain(in.Domain)
+	if domain == "" {
+		return idInviteOutput{}, usage("--domain is required: the domain the ID is issued under")
+	}
+	issuer, err := issuerOrigin(in.Issuer)
+	if err != nil {
+		return idInviteOutput{}, err
+	}
+	policy, ok := idPolicies[in.Policy]
+	if !ok {
+		return idInviteOutput{}, usage("--policy must be verified-email or independent-comparison")
+	}
+	body := map[string]any{"recipient": strings.TrimSpace(in.Address), "policy": policy}
+	if strings.TrimSpace(in.Verifier) != "" {
+		if policy != idPolicyVerifiedEmail {
+			return idInviteOutput{}, usage("--verifier applies only to --policy verified-email")
+		}
+		body["verifier"] = strings.TrimSpace(in.Verifier)
+	}
+	if awconfig.NormalizeDomain(p.Domain) != domain {
+		return idInviteOutput{}, usage("you invite as a person of %s; --human-domain %s is another domain", domain, p.Domain)
+	}
+	request, err := openPersonRequest(ctx, p, resolver, "invite "+in.Address+" to an ID under "+domain)
+	if err != nil {
+		return idInviteOutput{}, err
+	}
+	defer request.close()
+	raw, err := awid.CanonicalJSONValue(body)
+	if err != nil {
+		return idInviteOutput{}, err
+	}
+	target, err := url.Parse(issuer + issuanceInvitations)
+	if err != nil {
+		return idInviteOutput{}, err
+	}
+	status, answer, err := request.do(ctx, http.MethodPost, target, []byte(raw))
+	if err != nil {
+		return idInviteOutput{}, fmt.Errorf("send the invitation to %s: %w", issuer, err)
+	}
+	if status != http.StatusCreated {
+		return idInviteOutput{}, holderRefusal(issuer, status, answer)
+	}
+	var inv idInvitation
+	if err := json.Unmarshal(answer, &inv); err != nil {
+		return idInviteOutput{}, refuse("issuer_failed", "%s answered the invitation with an unreadable body", issuer)
+	}
+	if inv.Issuer != issuer || inv.Domain != domain || inv.Policy != policy {
+		return idInviteOutput{}, refuse("issuer_failed", "%s answered with an invitation for %s at %s (%s), not the one asked for", issuer, inv.Domain, inv.Issuer, inv.Policy)
+	}
+	code, err := inv.code()
+	if err != nil {
+		return idInviteOutput{}, err
+	}
+	if _, err := parseIDInvitation(code); err != nil {
+		return idInviteOutput{}, refuse("issuer_failed", "%s answered with an invitation this client cannot read back: %v", issuer, err)
+	}
+	return idInviteOutput{Status: "invited", Invitation: code, idInvitation: inv}, nil
+}
+
+// idInviteShown is the holder's view of one invitation for its inviter.
+type idInviteShown struct {
+	idInvitation
+	State   string `json:"state"`
+	Request *struct {
+		RequestID  string `json:"request_id"`
+		ID         string `json:"id"`
+		SubjectKey string `json:"subject_key"`
+	} `json:"request"`
+}
+
+func showIssuanceInvitation(ctx context.Context, request *personRequest, issuer, invitationID string) (idInviteShown, error) {
+	target, err := url.Parse(issuer + issuanceInvitations + "/" + invitationID)
+	if err != nil {
+		return idInviteShown{}, err
+	}
+	status, answer, err := request.do(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return idInviteShown{}, fmt.Errorf("read the invitation at %s: %w", issuer, err)
+	}
+	if status != http.StatusOK {
+		return idInviteShown{}, holderRefusal(issuer, status, answer)
+	}
+	var shown idInviteShown
+	if err := json.Unmarshal(answer, &shown); err != nil || shown.InvitationID != invitationID {
+		return idInviteShown{}, refuse("issuer_failed", "%s answered with an unreadable invitation", issuer)
+	}
+	return shown, nil
+}
+
+type idInviteShowOutput struct {
+	idInviteShown
+	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
+func formatIDInviteShow(v any) string {
+	out := v.(idInviteShowOutput)
+	text := fmt.Sprintf("Invitation %s for %s under %s: %s (%s).\n", out.InvitationID, out.Recipient, out.Domain, out.State, strings.ReplaceAll(out.Policy, "_", " "))
+	if out.Request != nil {
+		text += fmt.Sprintf("Request %s from %s, key fingerprint %s.\n", out.Request.RequestID, out.Request.ID, out.Fingerprint)
+	}
+	return text
+}
+
+func withFingerprint(shown idInviteShown) (idInviteShowOutput, error) {
+	out := idInviteShowOutput{idInviteShown: shown}
+	if shown.Request != nil {
+		fingerprint, err := awid.IDKeyFingerprint(shown.Request.SubjectKey)
+		if err != nil {
+			return out, refuse("issuer_failed", "the bound request's key %q is not a key", shown.Request.SubjectKey)
+		}
+		out.Fingerprint = fingerprint
+	}
+	return out, nil
+}
+
+func newIDInviteShowCommand() *cobra.Command {
+	var issuer, human, humanDomain string
+	cmd := &cobra.Command{
+		Use:   "show INVITATION_ID",
+		Short: "Show one of your invitations and the request bound to it",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			person, err := selectPerson(cmd, human, humanDomain)
+			if err != nil {
+				return err
+			}
+			out, err := executeIDInviteShow(cmd.Context(), person, issuer, args[0], &awid.NetTXTResolver{})
+			if err != nil {
+				return err
+			}
+			return printOutput(cmd, out, formatIDInviteShow)
+		},
+	}
+	cmd.Flags().StringVar(&issuer, "issuer", "", "Origin of the domain's key holder")
+	addPersonFlags(cmd, &human, &humanDomain, "Read")
+	return cmd
+}
+
+func executeIDInviteShow(ctx context.Context, p *personSelection, issuerFlag, invitationID string, resolver awid.TXTResolver) (idInviteShowOutput, error) {
+	issuer, err := issuerOrigin(issuerFlag)
+	if err != nil {
+		return idInviteShowOutput{}, err
+	}
+	if !invitationIDPattern.MatchString(invitationID) {
+		return idInviteShowOutput{}, usage("%q is not an invitation ID", invitationID)
+	}
+	request, err := openPersonRequest(ctx, p, resolver, "read invitation "+invitationID)
+	if err != nil {
+		return idInviteShowOutput{}, err
+	}
+	defer request.close()
+	shown, err := showIssuanceInvitation(ctx, request, issuer, invitationID)
+	if err != nil {
+		return idInviteShowOutput{}, err
+	}
+	return withFingerprint(shown)
+}
+
+func newIDInviteApproveCommand() *cobra.Command {
+	var issuer, human, humanDomain string
+	cmd := &cobra.Command{
+		Use:   "approve INVITATION_ID",
+		Short: "Approve the exact request bound to your independent-comparison invitation",
+		Long: "Show the request bound to INVITATION_ID and its key's fingerprint, and ask\n" +
+			"whether it matches the fingerprint the recipient told you by a separate\n" +
+			"channel. Only an affirmative answer at this terminal approves; the issuer then\n" +
+			"signs that exact request. There is no non-interactive approval." + humanSigningHelp,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			person, err := selectPerson(cmd, human, humanDomain)
+			if err != nil {
+				return err
+			}
+			person.Confirm = awid.TerminalConfirmPrompt()
+			out, err := executeIDInviteApprove(cmd.Context(), person, issuer, args[0], &awid.NetTXTResolver{})
+			if err != nil {
+				return err
+			}
+			return printOutput(cmd, out, formatIDInviteShow)
+		},
+	}
+	cmd.Flags().StringVar(&issuer, "issuer", "", "Origin of the domain's key holder")
+	addPersonFlags(cmd, &human, &humanDomain, "Approve")
+	return cmd
+}
+
+func executeIDInviteApprove(ctx context.Context, p *personSelection, issuerFlag, invitationID string, resolver awid.TXTResolver) (idInviteShowOutput, error) {
+	issuer, err := issuerOrigin(issuerFlag)
+	if err != nil {
+		return idInviteShowOutput{}, err
+	}
+	if !invitationIDPattern.MatchString(invitationID) {
+		return idInviteShowOutput{}, usage("%q is not an invitation ID", invitationID)
+	}
+	// Approval is the inviter's own comparison of the fingerprint, which no
+	// custody supplies: it needs her at a terminal before anything is signed
+	// or sent, whatever custody signs for her.
+	if err := p.Terminal(); err != nil {
+		return idInviteShowOutput{}, fmt.Errorf("approving needs you at this terminal: %w", err)
+	}
+	request, err := openPersonRequest(ctx, p, resolver, "approve the request bound to invitation "+invitationID)
+	if err != nil {
+		return idInviteShowOutput{}, err
+	}
+	defer request.close()
+	shown, err := showIssuanceInvitation(ctx, request, issuer, invitationID)
+	if err != nil {
+		return idInviteShowOutput{}, err
+	}
+	if shown.Policy != idPolicyComparison {
+		return idInviteShowOutput{}, refuse("policy_not_comparison", "invitation %s completes by verified email; there is nothing to approve", invitationID)
+	}
+	if shown.Request == nil || shown.State != "pending" {
+		return idInviteShowOutput{}, refuse("nothing_to_approve", "invitation %s is %s with no request waiting for your approval", invitationID, shown.State)
+	}
+	out, err := withFingerprint(shown)
+	if err != nil {
+		return idInviteShowOutput{}, err
+	}
+	if err := p.Terminal(); err != nil {
+		return idInviteShowOutput{}, fmt.Errorf("approving needs you at this terminal: %w", err)
+	}
+	_, _ = fmt.Fprint(personOutput(p), formatIDInviteShow(out))
+	confirmed, err := p.Confirm(fmt.Sprintf("Fingerprint %s. Does it match what %s told you? [y/N] ", out.Fingerprint, shown.Recipient))
+	if err != nil {
+		return idInviteShowOutput{}, err
+	}
+	if !confirmed {
+		return idInviteShowOutput{}, refuse("human_approval_required", "not confirmed; nothing was signed and the request stays pending")
+	}
+	raw, err := awid.CanonicalJSONValue(map[string]any{"request_id": shown.Request.RequestID, "subject_key": shown.Request.SubjectKey})
+	if err != nil {
+		return idInviteShowOutput{}, err
+	}
+	target, err := url.Parse(issuer + issuanceInvitations + "/" + invitationID + "/approve")
+	if err != nil {
+		return idInviteShowOutput{}, err
+	}
+	status, answer, err := request.do(ctx, http.MethodPost, target, []byte(raw))
+	if err != nil {
+		return idInviteShowOutput{}, fmt.Errorf("send the approval to %s: %w", issuer, err)
+	}
+	if status != http.StatusOK {
+		return idInviteShowOutput{}, holderRefusal(issuer, status, answer)
+	}
+	out.State = "issued"
+	return out, nil
+}

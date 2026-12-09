@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { resetKernelNode } from "../lib/stable-node.mjs";
 import { CLI, v2Deployment, git, insideFixture, writeFixtureExecutable } from "./helpers/v2-deployment.mjs";
+import { briefingCore, briefingText, WORK_BRIEFING } from "./helpers/briefing-core.mjs";
 import { runFaulted, startGated } from "./helpers/fs-gate-preload.mjs";
 import { recordLaunch } from "./helpers/recorded-tmux-server.mjs";
 import { contentDigest } from "../lib/remote.mjs";
@@ -54,20 +55,30 @@ else {
   }
   return files;
 }
+/** oats.core as a package of its own (acme.core, at core-package/ of the fixture's repo) that carries only
+ *  the work briefing (test/helpers/briefing-core.mjs), so every composed AGENTS.md closes with it. The
+ *  fixture locks it once, at its first commit, and no upgrade here moves it. */
+const CORE_PACKAGE = {
+  "core-package/oats-package.json": { json: { package: "acme.core", version: "1.0.0", capabilities: ["capabilities/oats.core"] } },
+  "core-package/capabilities/oats.core/oats.json": { json: { capability: "oats.core", ...briefingCore()["oats.core"].manifest, description: "Fixture core: the work briefing alone" } },
+  ...Object.fromEntries(Object.entries(briefingCore()["oats.core"].files).map(([rel, text]) => ["core-package/capabilities/oats.core/" + rel, text])),
+};
 function lock(fx, version) {
   const commit = git(fx.member, "rev-parse", "HEAD");
   const capabilities = json(join(fx.member, "oats-package/oats-package.json")).capabilities.map(p => p.split("/").at(-1));
   const entry = { source: `git:${fx.key}@main`, url: fx.ref, path: "oats-package", version, commit, integrity: contentDigest(join(fx.member, "oats-package")), capabilities };
-  writeLock(fx.dep, { lockfileVersion: 3, packages: { "acme.pkg": entry } });
+  fx.coreEntry ??= existsSync(join(fx.member, "core-package")) ? { source: `git:${fx.key}@main`, url: fx.ref, path: "core-package", version: "1.0.0", commit, integrity: contentDigest(join(fx.member, "core-package")), capabilities: ["oats.core"] } : null;
+  writeLock(fx.dep, { lockfileVersion: 3, packages: { "acme.pkg": entry, ...(fx.coreEntry ? { "acme.core": fx.coreEntry } : {}) } });
   return entry;
 }
 async function fixture(t, { names = ["acme.one"], oldMode = "adopt", nextMode = "adopt", memberModule = false, oldLaunch = false, nextLaunch = false, workMode = "directory" } = {}) {
   const fx = v2Deployment({ t,
-    souls: { dev: { soul: { work: workMode, capabilities: Object.fromEntries([["oats.core", "off"], ...names.map(n => [n, { from: "package" }]), ...(memberModule ? [["local.style", { from: "here" }]] : [])]) }, skills: { "soul-guide": { text: "Keep this recorded soul skill." } } } },
-    files: pkg("1.0.0", oldMode, names, oldLaunch),
+    // oats.core, a member fixture that carries only the work briefing, closes every composed AGENTS.md.
+    souls: { dev: { soul: { work: workMode, capabilities: Object.fromEntries([["oats.core", { from: "package" }], ...names.map(n => [n, { from: "package" }]), ...(memberModule ? [["local.style", { from: "here" }]] : [])]) }, skills: { "soul-guide": { text: "Keep this recorded soul skill." } } } },
+    files: { ...pkg("1.0.0", oldMode, names, oldLaunch), ...CORE_PACKAGE },
     capabilities: memberModule ? { "local.style": { manifest: { inject: "inject.md" }, files: { "inject.md": "Recorded member instructions." } } } : {},
   });
-  fx.commit({ "oats-workspace.yaml": { yaml: { schemaVersion: 2, name: "fixture", members: [fx.ref], defaults: { knowledge: "none", messaging: "none", tasks: "none" }, packages: { "acme.pkg": `git:${fx.key}@main` } } } });
+  fx.commit({ "oats-workspace.yaml": { yaml: { schemaVersion: 2, name: "fixture", members: [fx.ref], defaults: { knowledge: "none", messaging: "none", tasks: "none" }, packages: { "acme.pkg": `git:${fx.key}@main`, "acme.core": `git:${fx.key}@main` } } } });
   const old = lock(fx, "1.0.0");
   // The in-process spawn looks the harness up on the fixture's PATH (fx.spawn), whose inert `pi`
   // comes first, so the home records a harness inside the fixture, never one of this machine.
@@ -161,7 +172,7 @@ test("package upgrade acceptance: with a poisoned node first on PATH, the upgrad
   assert.ok(existsSync(join(home, "adopt-acme.one")), "the upgrade hook ran");
 });
 
-test("package upgrade acceptance: the recomposed AGENTS.md keeps the home's recorded capability order and puts the kernel's blocks last", async t => {
+test("package upgrade acceptance: the recomposed AGENTS.md keeps the home's recorded capability order and puts the work briefing last", async t => {
   // The soul lists acme.two before acme.one; name order is the reverse.
   const f = await fixture(t, { names: ["acme.two", "acme.one"] }); const { fx, home } = f;
   const markers = h => [...readFileSync(join(h, "AGENTS.md"), "utf8").matchAll(/^<!-- oats:(\S+) src=/gm)].map(m => m[1]);
@@ -181,10 +192,34 @@ test("package upgrade acceptance: the recomposed AGENTS.md keeps the home's reco
   assert.deepEqual(after.instructions.map(b => b.source), order, "instance.json instructions");
   assert.deepEqual(after.composition.materialized.instructions.map(b => b.source), order);
   assert.deepEqual(after.composition.expected.filter(r => r.type === "instruction-block").map(r => r.source), order, "composition.expected");
-  assert.deepEqual(Object.keys(after.modules), ["acme.one", "acme.two"], "modules keep name order");
+  assert.deepEqual(Object.keys(after.modules), ["acme.one", "acme.two", "oats.core"], "modules keep name order");
   // A fresh spawn at the lock composes in the soul's order.
   const fresh = await fx.spawn("dev", { name: "fresh", noLaunch: true });
   assert.deepEqual(markers(fresh.home), ["capability:acme.two", "capability:acme.one", ...kernel]);
+});
+
+test("acceptance D: an upgrade whose oats.core carries no work briefing is refused in its plan (E_CORE_BRIEFING_MISSING); the home is left as it was", async t => {
+  // oats.core from a package: 1.0.0 carries the work briefing, 2.0.0 (a core from before it did) does not.
+  const core = (version, briefing) => ({
+    "oats-package/oats-package.json": { json: { package: "acme.pkg", version, capabilities: ["capabilities/oats.core"] } },
+    "oats-package/capabilities/oats.core/oats.json": { json: { capability: "oats.core", version, description: "Fixture core", ...(briefing ? { workBriefing: WORK_BRIEFING } : {}) } },
+    ...(briefing ? Object.fromEntries([WORK_BRIEFING.boundary, ...Object.values(WORK_BRIEFING.modes)].map(rel => ["oats-package/capabilities/oats.core/" + rel, briefingText(rel)])) : {}),
+  });
+  const fx = v2Deployment({ t, souls: { dev: { soul: { work: "directory", capabilities: { "oats.core": { from: "package" } } } } }, files: core("1.0.0", true) });
+  fx.commit({ "oats-workspace.yaml": { yaml: { schemaVersion: 2, name: "fixture", members: [fx.ref], defaults: { knowledge: "none", messaging: "none", tasks: "none" }, packages: { "acme.pkg": `git:${fx.key}@main` } } } });
+  lock(fx, "1.0.0");
+  const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
+  assert.deepEqual(json(join(home, "instance.json")).instructions.map(b => [b.source, b.capability]), [["kernel:instance-boundary", "oats.core"], ["work-mode:directory", "oats.core"]]);
+  const before = composed(home);
+  fx.commit(core("2.0.0", false)); lock(fx, "2.0.0");
+  const message = /^oats\.core 2\.0\.0 \(acme\.pkg 2\.0\.0\) carries no work briefing, and OATS \S+ no longer composes one itself\. Pin oats\.framework \S+ or later in oats-workspace\.yaml and run oats sync; or turn oats\.core off for the souls that should run without one\.$/;
+  await assert.rejects(fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions })), e => e.code === "E_CORE_BRIEFING_MISSING" && message.test(e.message));
+  const r = fx.cli(["instance", "upgrade", "seat", "--plan", "--json"]);
+  assert.notEqual(r.status, 0, r.stdout);
+  const error = JSON.parse(r.stdout).error;
+  assert.equal(error.code, "E_CORE_BRIEFING_MISSING");
+  assert.match(error.message, message);
+  assert.deepEqual(composed(home), before, "the plan refused: the home's bytes and record are as they were");
 });
 
 test("package upgrade acceptance: refusal and stale plans leave composed bytes alone", async t => {

@@ -19,10 +19,10 @@
 import { existsSync, readFileSync, readdirSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, join, resolve as resolvePath, dirname, relative, isAbsolute, sep } from "node:path";
 import { loadLocal, observeWorkspace } from "./workspace.mjs";
-import { resolveSoul, kernelCompatibility, packageRef } from "./resolve.mjs";
+import { assertComposable, resolveSoul, kernelCompatibility, packageRef } from "./resolve.mjs";
 import { BY_TEAM_REMOVED, homeTeams, isRemovedTeamKeys, isTeamRefusal, memberNameOf, recordedTeams, reportRows, soulKeyOf, soulTeams, teamKeyOf, teamModel } from "./teams.mjs";
 import { LOCAL_FILE, launchLayers, nearestSoulKeys } from "./launch-preference.mjs";
-import { APPROVED_HOOKS, declaredSettings, locatedContractWarnings } from "./capability-contract.mjs";
+import { APPROVED_HOOKS, CONTRACT_WARNING_LINES, CONTRACT_WARNING_TEXT, declaredSettings, locatedContractWarnings } from "./capability-contract.mjs";
 import { materialize, moduleSkills, MODULES_DIR, plannedModuleSkills, SKILLS_DIR } from "./materialize.mjs";
 import { contentDigest, createReadSession, fetchRemoteTree } from "./remote.mjs";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
@@ -582,8 +582,12 @@ export async function soulSpawnability(local, discovery, lock, soulEntry, { remo
   const disabled = disabledEntry(local, soulEntry);
   if (disabled !== null) return { spawnable: false, problem: { code: "E_SOUL_DISABLED", message: `disabled on this machine (oats-local.yaml souls.disabled: ${disabled})` }, capabilities: null };
   let resolution;
-  try { resolution = await resolveSoul(discovery, soulEntry, { local, lock, spawn: {}, remoteOptions, remote }); }
-  catch (e) { if (typeof e?.code === "string" && e.code.startsWith("E_")) return { spawnable: false, problem: { code: e.code, message: e.message }, capabilities: null }; throw e; }
+  // The composition check too (assertComposable): a spawn of the soul would meet its refusals, which
+  // resolving the soul no longer raises (a home's start resolves it as well).
+  try {
+    resolution = await resolveSoul(discovery, soulEntry, { local, lock, spawn: {}, remoteOptions, remote });
+    assertComposable(resolution.modules, { soul: soulEntry.name });
+  } catch (e) { if (typeof e?.code === "string" && e.code.startsWith("E_")) return { spawnable: false, problem: { code: e.code, message: e.message }, capabilities: null }; throw e; }
   return { spawnable: true, problem: null, capabilities: composedCapabilities(resolution) };
 }
 
@@ -607,6 +611,11 @@ export async function prepareInstance(contextDir, soulName, { spawn = {}, remote
   const disabled = disabledEntry(local, soulEntry);
   if (disabled !== null) throw err("E_SOUL_DISABLED", `soul ${qualifiedSoulName(soulEntry)} is disabled on this machine (oats-local.yaml souls.disabled: ${disabled}) — remove it from that list to spawn it here`, { name: soulEntry.name, qualifiedName: qualifiedSoulName(soulEntry), entry: disabled });
   const resolution = await resolveSoul(discovery, soulEntry, { local, lock, spawn, remoteOptions, remote });
+  // A soul prepared as a spawn prepares it is held to what composing it refuses (assertComposable:
+  // E_CAPABILITY_LAYER_MISSING, E_WORK_BRIEFING_CONFLICT, E_CORE_BRIEFING_MISSING), so preview, inspect --soul,
+  // doctor --soul and readiness --soul say what the spawn would. A home's start reads its soul through
+  // resolveSoul alone (homeSandboxSource), and is never refused by them.
+  assertComposable(resolution.modules, { soul: soulEntry.name });
   // The launch layers a new selection reads (feature launch-preference): souls.launch, the soul's own launch,
   // and, from this read of the workspace, the keys of souls.launch that name no soul it offers.
   const launch = launchLayers({ definition: soulEntry.definition, entry: soulEntry, key: soulKeyOf(soulEntry), local, offered: soulsOffered(discovery) });
@@ -653,10 +662,11 @@ export async function prepareFirstProviding(contextDir, provides, { remoteOption
 
 
 /** Materialize a prepared resolution into `home`. Called by spawnInstance after
- *  the home directory exists and before the harness is launched. `prepared.blocks`
- *  (the kernel's blocks) close the AGENTS.md, after the capability injects. */
+ *  the home directory exists and before the harness is launched. `prepared.workBriefing`
+ *  (the composition's: lib/work-briefing.mjs workBriefingFiles) follows the capability injects;
+ *  `prepared.blocks`, already rendered, close the AGENTS.md. */
 export async function materializePrepared(prepared, home) {
-  return materialize(prepared.resolution, home, { lock: prepared.lock, remoteOptions: prepared.remoteOptions, soulAgentsMd: prepared.soulAgentsMd, soulDir: prepared.soulDir, blocks: prepared.blocks });
+  return materialize(prepared.resolution, home, { lock: prepared.lock, remoteOptions: prepared.remoteOptions, soulAgentsMd: prepared.soulAgentsMd, soulDir: prepared.soulDir, blocks: prepared.blocks, workBriefing: prepared.workBriefing });
 }
 /** The capability skills materializePrepared would copy, named before anything is fetched (the spawn preview). */
 export async function plannedPreparedSkills(prepared) {
@@ -707,6 +717,26 @@ export function toCapabilityRows(resolution, home, { moduleDirs = {} } = {}) {
 export function resolutionContractWarnings(resolution) {
   return [...(resolution?.modules || [])].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).flatMap((m) => locatedContractWarnings(m.manifest,
     m.from?.kind === "package" ? `package:${m.from.package}:${m.dir}/oats.json` : `${m.from?.repoKey}:${m.dir}/oats.json`));
+}
+
+/** What a resolution says about its composition (lib/resolve.mjs `warnings`): a workspace default left
+ *  out for a layer it needs (`threads-default-omitted`), a soul that composes no work briefing
+ *  (`no-work-briefing`). → [{ code, message, capability?, layer? }]; [] for a resolution without them. */
+export function resolutionWarnings(resolution) {
+  return Array.isArray(resolution?.warnings) ? resolution.warnings.map((w) => ({ ...w })) : [];
+}
+/** The same as a spawn and its preview carry them, among their other warning strings: `<code>: <message>`,
+ *  within the bounds the capability warnings keep (lib/capability-contract.mjs contractWarningMessages):
+ *  each clipped to CONTRACT_WARNING_TEXT characters, and at most CONTRACT_WARNING_LINES lines, the last
+ *  then naming how many more. So with the others a receipt stays inside what the clients read (at most 512
+ *  strings of at most 4096 characters, packages/client/spawn-apply-contract.mjs) however many defaults a
+ *  workspace leaves out; `oats doctor --soul` lists every one, whole. */
+export function resolutionWarningMessages(resolution) {
+  const lines = resolutionWarnings(resolution).map((w) => `${w.code}: ${w.message}`);
+  const clip = (text) => (text.length > CONTRACT_WARNING_TEXT ? `${text.slice(0, CONTRACT_WARNING_TEXT - 1)}…` : text);
+  const shown = lines.length > CONTRACT_WARNING_LINES ? lines.slice(0, CONTRACT_WARNING_LINES - 1) : lines;
+  const more = lines.length - shown.length;
+  return [...shown.map(clip), ...(more ? [`${more} more composition warnings are not shown (oats doctor --soul lists every one)`] : [])];
 }
 
 /** The hooks a row carries: the events this kernel runs. An unknown event (a newer

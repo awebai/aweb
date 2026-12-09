@@ -28,6 +28,9 @@ function packagedProvider(t) {
   writeLock(fx.dep, { lockfileVersion: 3, packages: { "acme.pkg": { source: `git:${fx.key}@main`, url: fx.ref, path: "oats-package", version: "1.0.0", commit: git(fx.member, "rev-parse", "HEAD"), integrity: contentDigest(join(fx.member, "oats-package")), capabilities: [FAKE_CAPABILITY] } } });
   return fx;
 }
+// dev composes no oats.core (it turns it off, or the fixture has none): every spawn and preview of it warns
+// that it composes no work briefing, first, as the resolution's own warning.
+const NO_BRIEFING = "no-work-briefing: dev composes no instance-boundary or work-mode briefing";
 const preview = (fx, extra = [], env = {}) => fx.cli(["spawn", "dev", "--name", "seat", "--backend", "fake", "--launch-config", "claude", "--preview", "--json", ...extra], { env });
 const homeOf = (fx) => join(fx.root, "dev", "instances", "seat");
 const nothingCreated = (fx) => {
@@ -41,7 +44,7 @@ test("a spawn preview on a session provider asks the provider's check with the p
   const clean = preview(fx);
   assert.equal(clean.status, 0, clean.stderr);
   const doc = clean.json();
-  assert.deepEqual([doc.ok, doc.result.preflight.status, doc.result.warnings ?? null], [true, "complete", null], JSON.stringify(doc).slice(0, 600));
+  assert.deepEqual([doc.ok, doc.result.preflight.status, doc.result.warnings ?? null], [true, "complete", [NO_BRIEFING]], JSON.stringify(doc).slice(0, 600));
   const asked = fx.verbs("check");
   assert.equal(asked.length, 1);
   const { home, soul, launch } = asked[0].request.input;
@@ -118,7 +121,7 @@ test("a preview that cannot ask says so and goes on: a provider in a member modu
   member.control(REFUSES);
   const told = preview(member);
   assert.equal(told.status, 0, told.stderr);
-  assert.deepEqual(told.json().result.warnings, ["acme.fake's session provider fake was not asked whether it can take this launch (a provider in a member module runs only from a spawned home): the spawn asks it before any hook runs, and refuses what it refuses"]);
+  assert.deepEqual(told.json().result.warnings, [NO_BRIEFING, "acme.fake's session provider fake was not asked whether it can take this launch (a provider in a member module runs only from a spawned home): the spawn asks it before any hook runs, and refuses what it refuses"]);
   assert.equal(told.json().result.preflight.status, "complete");
   assert.deepEqual(member.verbs(), []);
 
@@ -229,10 +232,10 @@ test("a ready check's warnings are in the spawn preview's warnings, verbatim and
   assert.equal(previewed.status, 0, previewed.stderr);
   const doc = previewed.json();
   assert.deepEqual([doc.ok, doc.result.preflight.status], [true, "complete"]);
-  assert.deepEqual(doc.result.warnings, WARNS.map(relayed));
+  assert.deepEqual(doc.result.warnings, [NO_BRIEFING, ...WARNS.map(relayed)]);
   // An older reader: the clients' reader of a preview's warnings (which drops an entry that is no
   // string) keeps each, with its text.
-  assert.deepEqual(previewWarningsOf(doc.result.warnings), WARNS.map(relayed));
+  assert.deepEqual(previewWarningsOf(doc.result.warnings), [NO_BRIEFING, ...WARNS.map(relayed)]);
   nothingCreated(fx);
   // The preview a person reads prints them.
   const text = fx.cli(["spawn", "dev", "--name", "seat", "--backend", "fake", "--launch-config", "claude", "--preview"]);
@@ -247,7 +250,7 @@ test("a ready check's warnings are in the spawn preview's warnings, verbatim and
   // session provider, with or without a warning.
   const applied = fx.cli(["spawn", "dev", "--name", "seat", "--backend", "fake", "--launch-config", "claude", "--expect-decision", doc.result.decision.revision, "--idempotency-key", "a".repeat(64), "--json"]).json();
   assert.equal(applied.ok, true, JSON.stringify(applied).slice(0, 600));
-  assert.deepEqual(applied.result.warnings, WARNS.map(relayed), "the apply's answer");
+  assert.deepEqual(applied.result.warnings, [NO_BRIEFING, ...WARNS.map(relayed)], "the apply's answer");
   assert.ok(applied.result.warnings.length <= 512 && applied.result.warnings.every((w) => typeof w === "string" && w.length <= 4096));
   const home = applied.result.home;
 

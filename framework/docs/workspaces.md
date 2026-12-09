@@ -621,9 +621,16 @@ is `E_TEAM_UNKNOWN`, a declared one the soul is not offered is
 `E_TEAM_NOT_ELIGIBLE` (`details.offered` lists the soul's teams), both before
 anything is written. The home records the choice (`instance.json`
 `teamChoice`), and its live team reads keep to it: a choice no longer offered
-answers no teams and no default, never the soul's default instead. Whether
-the person may act in that team is the messaging provider's to check, at
-spawn. Capabilities compose
+answers no teams and no default, never the soul's default instead. Such a
+home has no messaging, and its reports say why: `oats inspect --home` names
+the lost choice (`teamChoiceLost`: the label and the refusal's code), and
+readiness fails with `team-choice-lost`, whose remedy is to start a new
+instance in a team the soul is offered. A confirmed spawn binds the choice
+(the decision's `effective.team`), so an apply or an idempotency-key replay
+with another team, or without the one previewed, is refused. Whether the
+person may act in that team is the messaging provider's to check, at spawn.
+`teamChoice` only narrows the soul's teams here: no reader treats it as proof
+of membership or of a person's choice. Capabilities compose
 from the workspace defaults and the soul only, the same for everyone. **A
 label never gates, restricts, changes trust or partitions the knowledge
 store.**

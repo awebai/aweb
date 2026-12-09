@@ -12,6 +12,7 @@ import {
 } from "../lib/resolve.mjs";
 // Secondary exports (fromOfVia, KERNEL_VERSION, kernelCompatibility) are reached through the namespace.
 import * as resolveLib from "../lib/resolve.mjs";
+import { REQUIRES_LAYERS_SINCE } from "../lib/capability-contract.mjs";
 
 /* ───────────────────────────── identities ─────────────────────────────── */
 
@@ -101,7 +102,7 @@ const M = {
   altOkf: manifest("nw-notes", { layer: "knowledge", skills: ["skills/notes"] }),
   chat: manifest("nw-chat", { layer: "messaging", skills: ["skills/chat"] }),
   // Package-tier manifests (read over the remote from oats-package/)
-  core: manifest("oats.core", { version: "1.1.3", skills: ["skills/oats-operate"], inject: "injects/oats.md" }),
+  core: manifest("oats.core", { version: "1.1.3", skills: ["skills/oats-operate"], inject: "injects/oats.md", workBriefing: { boundary: "injects/instance-boundary.md", modes: { attached: "injects/work-attached.md", checkout: "injects/work-checkout.md", directory: "injects/work-directory.md", workspace: "injects/work-workspace.md", worktree: "injects/work-worktree.md" } } }),
   okf: manifest("oats.okf", { version: "2.1.3", layer: "knowledge", skills: ["skills/okf"], inject: "injects/okf.md", commands: { validate: "bin/okf.mjs validate" } }),
   lint: manifest("nw-lint", { version: "0.4.0", skills: ["skills/lint"], commands: { lint: "bin/nw-lint.mjs" } }),
   deploy: manifest("nw-deploy", { version: "0.4.0", skills: ["skills/deploy"], commands: { deploy: "bin/nw-deploy.mjs" } }),
@@ -242,6 +243,8 @@ const rejectsCode = async (promise, code, check) => {
 };
 
 const opts = (extra = {}) => ({ lock: lockV3(), catalog, remote: fakeRemote(remoteRepos()), ...extra });
+/** A soul resolved, then held to the composition check (assertComposable) as composing it is: what a spawn meets. */
+const composes = async (d, name, o) => { const r = await resolveSoul(d, findSoul(d, name), o); return resolveLib.assertComposable(r.modules, { soul: name, kernel: o.kernel }); };
 
 /* ───────────────────────────── happy path ─────────────────────────────── */
 
@@ -1010,7 +1013,12 @@ test("L6: declRevision and payloadRevision are fingerprinted apart; revision = h
 // decl/revision: re-pinned for 0.30 — resolution.soul lost `team` (and the fixture manifest its ignored `team`);
 // the test proves those are the ONLY moves (re-inserting them gives the pre-0.30 decl ce27f0e0fa837d02d037d752).
 // payload: unchanged since amendment K.
-const PIN_TEAMS = { decl: "36e5f09b512a15d6400d8062", payload: "a1b3a13c66f57295da2e910f", revision: "b65e3332f322c8eece145568" };
+// decl/revision: re-pinned again for 0.71 (the core carries the work briefing): the ONLY move is the fixture
+// oats.core's manifest gaining `workBriefing` (M.core), which every resolution now needs; with that key
+// removed and the briefing check skipped, this test and the compat one below give their previous pins
+// (decl 36e5f09b512a15d6400d8062 here, which the test below re-derives; 49eda34b0f18f97f06b40ffc and
+// 36e5f09b… below).
+const PIN_TEAMS = { decl: "e58e55729af23c712398c401", payload: "a1b3a13c66f57295da2e910f", revision: "6b659d7f5a968f3f7c4d25ca" };
 const teamsWorkspace = () => {
   const ws = workspaceFile();
   ws.teams = { ...ws.teams, engineering: { description: "Platform + data", team: "aweb:example.oss" }, cloud: { description: "hosted", team: "aweb:example.cloud" } };
@@ -1028,7 +1036,10 @@ test("composition, declRevision and the payload do not move with a soul's teams 
   // Re-inserting what 0.30 dropped — the soul's `team`, and the fixture manifest's `team` (a key the kernel
   // now ignores) — gives back the pre-0.30 pin: nothing else moved.
   const { name, repoKey, commit, path } = r.soul;
-  const modules = r.modules.map((m) => (m.name === "nw-release-tooling" ? { ...m, manifest: { capability: m.manifest.capability, version: m.manifest.version, description: m.manifest.description, team: "engineering", ...m.manifest } } : m));
+  // Taking away what 0.71 added — the fixture oats.core's `workBriefing` — gives back the 0.30 pin.
+  const before071 = r.modules.map((m) => { if (m.name !== "oats.core") return m; const { workBriefing, ...manifest } = m.manifest; void workBriefing; return { ...m, manifest }; });
+  assert.equal(revisionOf({ resolutionApi: 1, soul: { name, repoKey, commit, path }, modules: before071, slots: r.slots, skills: r.skills, injects: r.injects }), "36e5f09b512a15d6400d8062");
+  const modules = before071.map((m) => (m.name === "nw-release-tooling" ? { ...m, manifest: { capability: m.manifest.capability, version: m.manifest.version, description: m.manifest.description, team: "engineering", ...m.manifest } } : m));
   assert.equal(revisionOf({ resolutionApi: 1, soul: { name, repoKey, commit, team: "engineering", path }, modules, slots: r.slots, skills: r.skills, injects: r.injects }), "ce27f0e0fa837d02d037d752");
   const local = { schemaVersion: 2, workspace: R.agents, teams: { mine: { team: "aweb:me.x" } }, defaultTeam: "mine" };
   const dt = discovery({ workspace: { ...teamsWorkspace(), defaultTeam: "cloud", localTeams: true, souls: { "agents/release-manager": { default: "engineering", teams: ["engineering", "cloud"] } } } });
@@ -1116,8 +1127,11 @@ const compatSpawn = { providers: { "nw-tasks": { mode: "solo" } } };
 test("compat (#1719): with no tasks: payload and no committedOnly setting, a tasks-slot soul and a messaging soul resolve byte-identically to main", async () => {
   // Pinned FROM MAIN: computed on origin/main 232467e0f80b (before the tasks: payload and committedOnly existed)
   // with exactly this fixture, and compared as JSON text so key order counts too. Do not re-pin to make a change pass.
-  const PLANNER = '{"payloads":{"nw-chat":{"private":"per-host","channels":["northwind-eng"]},"nw-house-style":{},"nw-tasks":{"list":"planning","mode":"solo","nested":{"a":1,"b":2}},"oats.core":{},"oats.okf":{}},"payloadOrigins":{"nw-chat":{"/channels":{"kind":"soul","at":"soul.yaml#/messaging"},"/private":{"kind":"host","at":"oats-local.yaml#/settings/nw-chat"}},"nw-house-style":{},"nw-tasks":{"/list":{"kind":"soul","at":"soul.yaml#/tasks"},"/nested/a":{"kind":"soul","at":"soul.yaml#/tasks"},"/nested/b":{"kind":"host","at":"oats-local.yaml#/settings/nw-tasks"},"/mode":{"kind":"spawn","at":"--provider nw-tasks"}},"oats.core":{},"oats.okf":{}},"declRevision":"49eda34b0f18f97f06b40ffc","payloadRevision":"c530becaa19a8a810b7388ec","revision":"66324da0ac12e886de9739d4"}';
-  const RELEASE_MANAGER = '{"payloads":{"nw-chat":{"private":"per-human","channels":["northwind-eng"]},"nw-deploy":{},"nw-house-style":{},"nw-release-tooling":{},"oats.core":{},"oats.okf":{"owns":"release-manager","reads":["platform-engineer"]}},"payloadOrigins":{"nw-chat":{"/private":{"kind":"workspace","at":"oats-workspace.yaml#/messaging"},"/channels":{"kind":"soul","at":"soul.yaml#/messaging"}},"nw-deploy":{},"nw-house-style":{},"nw-release-tooling":{},"oats.core":{},"oats.okf":{"/owns":{"kind":"soul","at":"soul.yaml#/knowledge"},"/reads":{"kind":"soul","at":"soul.yaml#/knowledge"}}},"declRevision":"36e5f09b512a15d6400d8062","payloadRevision":"a1b3a13c66f57295da2e910f","revision":"b65e3332f322c8eece145568"}';
+  // The one re-pin since (0.71, the work briefing): only the declRevision and revision moved, because the fixture
+  // oats.core now declares `workBriefing`; without that key (and the check that needs it) they are main's
+  // 49eda34b0f18f97f06b40ffc / 66324da0ac12e886de9739d4 and 36e5f09b512a15d6400d8062 / b65e3332f322c8eece145568.
+  const PLANNER = '{"payloads":{"nw-chat":{"private":"per-host","channels":["northwind-eng"]},"nw-house-style":{},"nw-tasks":{"list":"planning","mode":"solo","nested":{"a":1,"b":2}},"oats.core":{},"oats.okf":{}},"payloadOrigins":{"nw-chat":{"/channels":{"kind":"soul","at":"soul.yaml#/messaging"},"/private":{"kind":"host","at":"oats-local.yaml#/settings/nw-chat"}},"nw-house-style":{},"nw-tasks":{"/list":{"kind":"soul","at":"soul.yaml#/tasks"},"/nested/a":{"kind":"soul","at":"soul.yaml#/tasks"},"/nested/b":{"kind":"host","at":"oats-local.yaml#/settings/nw-tasks"},"/mode":{"kind":"spawn","at":"--provider nw-tasks"}},"oats.core":{},"oats.okf":{}},"declRevision":"2cb672bf6207d38acb733e96","payloadRevision":"c530becaa19a8a810b7388ec","revision":"9ce03c2e094f758e64256fea"}';
+  const RELEASE_MANAGER = '{"payloads":{"nw-chat":{"private":"per-human","channels":["northwind-eng"]},"nw-deploy":{},"nw-house-style":{},"nw-release-tooling":{},"oats.core":{},"oats.okf":{"owns":"release-manager","reads":["platform-engineer"]}},"payloadOrigins":{"nw-chat":{"/private":{"kind":"workspace","at":"oats-workspace.yaml#/messaging"},"/channels":{"kind":"soul","at":"soul.yaml#/messaging"}},"nw-deploy":{},"nw-house-style":{},"nw-release-tooling":{},"oats.core":{},"oats.okf":{"/owns":{"kind":"soul","at":"soul.yaml#/knowledge"},"/reads":{"kind":"soul","at":"soul.yaml#/knowledge"}}},"declRevision":"e58e55729af23c712398c401","payloadRevision":"a1b3a13c66f57295da2e910f","revision":"6b659d7f5a968f3f7c4d25ca"}';
   const d = tasksDiscovery();
   assert.equal(JSON.stringify(pick(await resolveSoul(d, findSoul(d, "planner"), opts({ local: compatLocal, spawn: compatSpawn })))), PLANNER);
   assert.equal(JSON.stringify(pick(await resolveSoul(d, findSoul(d, "release-manager"), opts()))), RELEASE_MANAGER);
@@ -1314,4 +1328,96 @@ test("resolveSoul takes a kept package module's repo key only after a slot none 
   assert.equal(r.modules.some((m) => m.name === "oats.okf"), false);
   const kept = discovery({ workspace: workspace(), souls: { reader: soulDef("reader") } });
   await rejectsCode(resolveSoul(kept, findSoul(kept, "reader"), opts({ remote: refusing() })), "E_REPO_REF");
+});
+
+/* ───────────────────────── requiresLayers (design record 2026-12-07, section 2) ───────────── */
+
+test("requiresLayers: a workspace default whose layer is empty is left out with threads-default-omitted (and what it filled empties too); a filled slot composes it; a soul that names it with the slot empty resolves with it, and composing it refuses", async () => {
+  const floor = REQUIRES_LAYERS_SINCE;
+  const needs = (capability, layers, extra = {}) => manifest(capability, { compatibility: { oats: `>=${floor}` }, requiresLayers: layers, ...extra });
+  const threads = needs("nw-threads", ["messaging"], { inject: "injects/threads.md" });
+  const tasker = needs("nw-tasker", ["messaging"], { layer: "tasks" });      // fills tasks, needs messaging
+  const planner = needs("nw-planner", ["tasks"]);                            // needs what nw-tasker fills
+  const repos = remoteRepos();
+  Object.assign(repos[K.agents][C.agents], {
+    "capabilities/nw-threads/oats.json": threads, "capabilities/nw-threads/injects/threads.md": "## Threads\n",
+    "capabilities/nw-tasker/oats.json": tasker, "capabilities/nw-planner/oats.json": planner,
+  });
+  const ws = workspaceFile({ defaults: { capabilities: { "oats.core": { from: "package" }, "nw-threads": { from: K.agents }, "nw-tasker": { from: K.agents }, "nw-planner": { from: K.agents } }, knowledge: "none", messaging: "none", tasks: "none" } });
+  const mytasks = manifest("nw-mytasks", { layer: "tasks" });                // the soul's own tasks provider
+  repos[K.agents][C.agents]["capabilities/nw-mytasks/oats.json"] = mytasks;
+  const d = discovery({ workspace: ws, agentsCaps: [threads, tasker, planner, mytasks, M.chat].map((m) => capEntry(K.agents, C.agents, m)), souls: {
+    plain: soulDef("plain"),
+    ownTasks: soulDef("own-tasks", { capabilities: { "nw-mytasks": { from: K.agents } } }),
+    talkative: soulDef("talkative", { capabilities: { "nw-chat": { from: K.agents } } }),
+    named: soulDef("named", { capabilities: { "nw-threads": { from: K.agents } } }),
+    declines: soulDef("declines", { capabilities: { "nw-threads": "off", "nw-tasker": "off", "nw-planner": "off" } }),
+  } });
+  const o = (extra = {}) => opts({ remote: fakeRemote(repos), kernel: floor, ...extra });
+
+  // No messaging: every default that needs it is left out, and nw-planner with them, since the tasks slot nw-tasker filled is empty again.
+  const plain = await resolveSoul(d, findSoul(d, "plain"), o());
+  assert.deepEqual(plain.modules.map((m) => m.name), ["oats.core"]);
+  assert.deepEqual(plain.slots, { knowledge: null, messaging: null, tasks: null });
+  assert.deepEqual(plain.injects.map((i) => i.module), ["oats.core"], "a default left out leaves no inject behind");
+  assert.ok(!("nw-threads" in plain.payloads));
+  assert.deepEqual(plain.warnings.map((w) => [w.code, w.capability, w.layer, w.message]), [
+    ["threads-default-omitted", "nw-tasker", "messaging", "plain has no messaging capability, so the workspace default nw-tasker is left out"],
+    ["threads-default-omitted", "nw-threads", "messaging", "plain has no messaging capability, so the workspace default nw-threads is left out"],
+    ["threads-default-omitted", "nw-planner", "tasks", "plain has no tasks capability, so the workspace default nw-planner is left out"],
+  ]);
+  // A default left out never meets the soul's own capability of its layer: own-tasks keeps its tasks provider
+  // (no E_SLOT_CONFLICT with nw-tasker, which is left out), and that tasks slot keeps nw-planner.
+  const ownTasks = await resolveSoul(d, findSoul(d, "own-tasks"), o());
+  assert.deepEqual(ownTasks.modules.map((m) => m.name), ["nw-mytasks", "nw-planner", "oats.core"]);
+  assert.deepEqual(ownTasks.slots, { knowledge: null, messaging: null, tasks: "nw-mytasks" });
+  assert.deepEqual(ownTasks.warnings.map((w) => [w.code, w.capability]), [["threads-default-omitted", "nw-tasker"], ["threads-default-omitted", "nw-threads"]]);
+  // A filled slot satisfies it, whoever filled it (here the soul's own messaging).
+  const talkative = await resolveSoul(d, findSoul(d, "talkative"), o());
+  assert.deepEqual(talkative.modules.map((m) => m.name), ["nw-chat", "nw-planner", "nw-tasker", "nw-threads", "oats.core"]);
+  assert.deepEqual(talkative.slots, { knowledge: null, messaging: "nw-chat", tasks: "nw-tasker" });
+  assert.deepEqual(talkative.warnings, []);
+  // An explicit choice is diagnosed, never dropped: resolving the soul keeps it (an existing home of the soul
+  // resolves, and starts, with it), and composing the soul refuses it.
+  const named = await resolveSoul(d, findSoul(d, "named"), o());
+  assert.ok(named.modules.some((m) => m.name === "nw-threads"), "kept");
+  assert.deepEqual(named.warnings.filter((w) => w.capability === "nw-threads"), [], "not left out");
+  await rejectsCode(composes(d, "named", o()), "E_CAPABILITY_LAYER_MISSING", (e) => {
+    assert.equal(e.message, "nw-threads needs a messaging capability, and named has messaging: none. Fill the messaging slot, or turn nw-threads off for named.");
+    assert.deepEqual(e.details, { capability: "nw-threads", layer: "messaging", soul: "named" });
+  });
+  // A soul that turns them off has nothing to check.
+  assert.deepEqual((await resolveSoul(d, findSoul(d, "declines"), o())).warnings, []);
+  // The layer rule comes before each capability's own range: a default left out is never judged by it, nor is
+  // one the soul names with its layer empty (composing refuses that one, naming the layer); a composed one
+  // still is (a kernel older than the floor refuses it).
+  assert.deepEqual((await resolveSoul(d, findSoul(d, "plain"), o({ kernel: "0.70.8" }))).modules.map((m) => m.name), ["oats.core"]);
+  await rejectsCode(composes(d, "named", o({ kernel: "0.70.8" })), "E_CAPABILITY_LAYER_MISSING");
+  await rejectsCode(resolveSoul(d, findSoul(d, "talkative"), o({ kernel: "0.70.8" })), "E_CAPABILITY_INCOMPATIBLE");
+});
+
+test("the work briefing: one carrier resolves (no warning); none warns no-work-briefing; two, or oats.core without one, resolve and are refused by composing the soul (E_WORK_BRIEFING_CONFLICT, E_CORE_BRIEFING_MISSING)", async () => {
+  const d0 = discovery();
+  assert.deepEqual((await resolveSoul(d0, findSoul(d0, "release-manager"), opts())).warnings, [], "the framework's oats.core carries it");
+  const d = discovery({ souls: { bare: soulDef("bare", { capabilities: { "oats.core": "off" } }) } });
+  assert.deepEqual((await resolveSoul(d, findSoul(d, "bare"), opts())).warnings, [{ code: "no-work-briefing", message: "bare composes no instance-boundary or work-mode briefing" }]);
+  // A member capability of its own that carries one too.
+  const own = manifest("nw-briefing", { workBriefing: M.core.workBriefing });
+  const repos = remoteRepos(); repos[K.agents][C.agents]["capabilities/nw-briefing/oats.json"] = own;
+  const d2 = discovery({ agentsCaps: [capEntry(K.agents, C.agents, own), capEntry(K.agents, C.agents, M.houseStyle)], souls: {
+    both: soulDef("both", { capabilities: { "nw-briefing": { from: K.agents } } }),
+    own: soulDef("own", { capabilities: { "oats.core": "off", "nw-briefing": { from: K.agents } } }),
+  } });
+  assert.deepEqual((await resolveSoul(d2, findSoul(d2, "both"), opts({ remote: fakeRemote(repos) }))).warnings, [], "resolves, with no warning");
+  await rejectsCode(composes(d2, "both", opts({ remote: fakeRemote(repos) })), "E_WORK_BRIEFING_CONFLICT", (e) => {
+    assert.equal(e.message, "nw-briefing and oats.core both carry the work briefing; a soul composes one. Turn one off in both's soul.yaml.");
+  });
+  assert.deepEqual((await resolveSoul(d2, findSoul(d2, "own"), opts({ remote: fakeRemote(repos) }))).warnings, []);
+  // The framework pinned at a release whose oats.core carries none (a kernel upgraded before its framework pin).
+  const old = remoteRepos(); const { workBriefing, ...oldCore } = M.core; void workBriefing;
+  old[K.framework][C.framework]["oats-package/capabilities/oats-core/oats.json"] = oldCore;
+  assert.deepEqual((await resolveSoul(d0, findSoul(d0, "release-manager"), opts({ remote: fakeRemote(old), kernel: "9.9.9" }))).warnings, [], "resolves, with no warning: composing it refuses");
+  await rejectsCode(composes(d0, "release-manager", opts({ remote: fakeRemote(old), kernel: "9.9.9" })), "E_CORE_BRIEFING_MISSING", (e) => {
+    assert.match(e.message, /^oats\.core 1\.1\.3 \(oats\.framework 1\.1\.3\) carries no work briefing, and OATS 9\.9\.9 no longer composes one itself\. Pin oats\.framework \d+\.\d+\.\d+ or later in oats-workspace\.yaml and run oats sync; or turn oats\.core off for the souls that should run without one\.$/);
+  });
 });

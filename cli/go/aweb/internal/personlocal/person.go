@@ -1,0 +1,404 @@
+// Package personlocal owns the public person/membership directory shared by
+// keychain persons and new protected founder custody. It stores no private key.
+package personlocal
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/localcustody"
+	"github.com/awebai/aw/aweb/internal/pathpreflight"
+	"github.com/awebai/aw/aweb/internal/personmembership"
+)
+
+type PersonSigner struct {
+	ID, Domain, DIDKey, Registry, RecordDir string
+	Chain                                   map[string]any
+	Sign                                    awid.InteractiveSigner
+	Close                                   func()
+}
+
+// ErrNoSelection identifies a missing selected-person directory or reference.
+// Malformed references, custody and I/O failures never carry this sentinel.
+var ErrNoSelection = errors.New("no person is selected; run aweb auth login ADDRESS or finish your own-domain founding first")
+
+type Selection struct {
+	Version  int    `json:"v"`
+	Kind     string `json:"kind"`
+	Home     string `json:"home"`
+	Domain   string `json:"domain"`
+	Origin   string `json:"origin,omitempty"`
+	Address  string `json:"address,omitempty"`
+	Registry string `json:"registry"`
+	ID       string `json:"did_aw"`
+}
+
+// SelectionAdvisory reports a retained default; it carries no custody path.
+type SelectionAdvisory struct {
+	Status  string `json:"status"`
+	ID      string `json:"did_aw"`
+	Domain  string `json:"domain"`
+	Message string `json:"message"`
+}
+
+// SelectForCompletion preserves a different valid selection without changing
+// an independently completed registration or founding into a failed outcome.
+// Invalid references and custody/I/O failures remain errors.
+func SelectForCompletion(s Selection) (*SelectionAdvisory, error) {
+	err := Select(s)
+	var conflict *SelectionError
+	if errors.As(err, &conflict) && conflict.Code == "selected_person_conflict" && conflict.Retained != nil {
+		return conflict.Retained, nil
+	}
+	return nil, err
+}
+
+type SelectionError struct {
+	Code, Message string
+	Cause         error
+	Retained      *SelectionAdvisory
+}
+
+func (e *SelectionError) Error() string {
+	if e.Cause != nil {
+		return e.Code + ": " + e.Message + ": " + e.Cause.Error()
+	}
+	return e.Code + ": " + e.Message
+}
+func (e *SelectionError) Unwrap() error { return e.Cause }
+func invalidSelection(cause error) error {
+	return &SelectionError{Code: "selected_person_invalid", Message: "The retained person reference is invalid. Run auth select with the original ADDRESS or founder home to verify and select that person again.", Cause: cause}
+}
+
+// CheckSelection joins custody to the explicitly named person before opening
+// any private key or making a registry request.
+func CheckSelection(s Selection, id, domain string) error {
+	if id == "" || domain == "" || s.ID != id || s.Domain != domain {
+		return &SelectionError{Code: "selected_person_mismatch", Message: "The retained selection does not name the explicit --human and --human-domain; select that person's original custody before signing."}
+	}
+	return nil
+}
+
+func selectionStore() (awconfig.RecoveryFile, error) {
+	dir, err := awconfig.PathInUserState("selected-person")
+	if err != nil {
+		return awconfig.RecoveryFile{}, err
+	}
+	return awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: dir, Source: awconfig.IdentityHomeFlag}, Name: "selected.json"}, nil
+}
+func (s Selection) valid() bool {
+	return s.Version == 1 && (s.Kind == "hosted" || s.Kind == "founder") && filepath.IsAbs(s.Home) && s.ID != "" && s.Domain != "" && s.Registry != ""
+}
+func Select(s Selection) error {
+	return selectPerson(s, false)
+}
+
+// Choose replaces a selection only for an explicit command whose caller has
+// independently verified the named original person.
+func Choose(s Selection) error { return selectPerson(s, true) }
+
+func selectPerson(s Selection, replace bool) error {
+	if !s.valid() {
+		return fmt.Errorf("invalid selected-person reference")
+	}
+	store, err := selectionStore()
+	if err != nil {
+		return err
+	}
+	if err := pathpreflight.PreflightDir(store.Home.Root, "selected person", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(store.Home.Root, 0700); err != nil {
+		return err
+	}
+	if err := localcustody.Check(store.Home.Root, true); err != nil {
+		return err
+	}
+	lock, err := awconfig.LockExclusive(filepath.Join(store.Home.Root, "selection.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	selectedPath, err := store.Path()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(selectedPath); err == nil {
+		if err := localcustody.Check(selectedPath, false); err != nil {
+			return err
+		}
+		current, err := Selected()
+		if err != nil {
+			var invalid *SelectionError
+			if !replace || !errors.As(err, &invalid) || invalid.Code != "selected_person_invalid" {
+				return err
+			}
+			// Explicit Choose already verified its named original. Only a
+			// protected malformed reference is replaceable; I/O and custody
+			// errors still refuse. No key, journal or issued record is reset.
+		} else {
+			if current == s {
+				return nil
+			}
+			if !replace {
+				message := fmt.Sprintf("The selected person remains %s in %s. Use aweb auth select with the new person's ADDRESS or original founder home to switch explicitly.", current.ID, current.Domain)
+				return &SelectionError{Code: "selected_person_conflict", Message: message, Retained: &SelectionAdvisory{Status: "retained_other", ID: current.ID, Domain: current.Domain, Message: message}}
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	return store.Write(raw)
+}
+func Selected() (Selection, error) {
+	var s Selection
+	store, err := selectionStore()
+	if err != nil {
+		return s, err
+	}
+	if err := localcustody.Check(store.Home.Root, true); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return s, ErrNoSelection
+		}
+		return s, err
+	}
+	file, err := store.Path()
+	if err != nil {
+		return s, err
+	}
+	if err := localcustody.Check(file, false); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return s, ErrNoSelection
+		}
+		return s, err
+	}
+	raw, err := store.ReadBounded(8192)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return s, ErrNoSelection
+		}
+		return s, err
+	}
+	if _, err := awid.DecodeJSONObject(raw); err != nil {
+		return s, invalidSelection(err)
+	}
+	d := json.NewDecoder(strings.NewReader(string(raw)))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&s); err != nil {
+		return s, invalidSelection(err)
+	}
+	var extra any
+	if err := d.Decode(&extra); err != io.EOF || !s.valid() {
+		return s, invalidSelection(nil)
+	}
+	return s, nil
+}
+
+// Publish is called after current registration has been verified by the
+// producer. Existing public identity/chain/receipt and all memberships are
+// preserved; another original is never overwritten.
+func Publish(id, domain, key, pin, path string, chain map[string]any, receipt map[string]any) (string, error) {
+	checked, err := awid.IDChainFromBundle(chain)
+	if err != nil {
+		return "", err
+	}
+	leaf := checked.Leaf()
+	if leaf.ID() != id || leaf.Domain() != domain || leaf.Kind() != awid.IDCertificateKindHuman {
+		return "", fmt.Errorf("public person chain differs from selected identity")
+	}
+	dir, err := awconfig.HumanRecordDir(domain, id)
+	if err != nil {
+		return "", err
+	}
+	if err := pathpreflight.PreflightDir(dir, "public person record", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	lock, err := awconfig.LockExclusive(awconfig.IdentityInvitationsDir(dir) + ".lock")
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	rec, err := awconfig.LoadHumanRecord(domain, id)
+	if err != nil {
+		return "", err
+	}
+	certificate, err := leaf.CertificateID()
+	if err != nil {
+		return "", err
+	}
+	if rec != nil {
+		if rec.DIDKey != key || rec.RegistryURL != pin || rec.CertificateID != certificate || rec.State != awconfig.HumanRegistered {
+			return "", fmt.Errorf("the canonical person record names another original; it was not overwritten")
+		}
+	} else {
+		registeredAt, _ := receipt["registered_at"].(string)
+		rec = &awconfig.HumanRecord{StableID: id, DIDKey: key, Domain: domain, RegistryURL: pin, State: awconfig.HumanRegistered, Path: path, CertificateID: certificate, RegisteredAt: registeredAt}
+	}
+	existing, err := awconfig.LoadInstalledIDChain(dir)
+	if err != nil {
+		return "", err
+	}
+	expectedHeader, err := awid.EncodeIDChainHeader(chain)
+	if err != nil {
+		return "", err
+	}
+	if existing != nil && existing.Header != expectedHeader {
+		return "", fmt.Errorf("the canonical person chain differs; it was not overwritten")
+	}
+	if err := awconfig.SaveInstalledIDChain(dir, chain); err != nil {
+		return "", err
+	}
+	if err := awconfig.SaveHumanRecord(rec); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// CheckCurrent is the original human/head/key requirement used by selected
+// founder signers. All trust is independently acquired from the pinned owner.
+func CheckCurrent(ctx context.Context, c *awid.RegistryClient, status *awid.IDStatusClient, id, key, domain, pin string, chain map[string]any) error {
+	subject := awid.IDChainSubject{ID: id, DIDKey: key}
+	evidence := status.IDChainEvidence(ctx, chain, subject, domain)
+	verdict := awid.CheckIDChain(chain, subject, evidence, domain)
+	if verdict.Refusal == awid.IDRefusalUnregisteredIdentity {
+		return ErrUnregistered
+	}
+	if verdict.IdentityValid == nil || !*verdict.IdentityValid || verdict.Kind == nil || *verdict.Kind != awid.IDCertificateKindHuman {
+		return fmt.Errorf("the original human identity is not currently verified (%s); retain its key and retry when current authority is available", verdict.Refusal)
+	}
+	decoded, err := awid.IDChainFromBundle(chain)
+	if err != nil {
+		return err
+	}
+	want, err := decoded.Leaf().CertificateID()
+	if err != nil {
+		return err
+	}
+	head, err := awid.RegisteredIDHead(evidence, domain, id)
+	if err != nil {
+		return err
+	}
+	if head != want {
+		return fmt.Errorf("the identity has a different current certificate; no original was replaced")
+	}
+	resolution, err := c.ResolveKeyAt(ctx, pin, id)
+	if err != nil {
+		return err
+	}
+	if resolution.CurrentDIDKey != key {
+		return fmt.Errorf("the current identity key differs; email cannot recover or replace the original key")
+	}
+	return nil
+}
+
+var ErrUnregistered = errors.New("the original human certificate is not registered")
+
+// MatchRecord checks the exact public original again after selecting custody.
+func MatchRecord(id, domain, key, pin string, chain map[string]any) (string, error) {
+	rec, err := awconfig.LoadHumanRecord(domain, id)
+	if err != nil {
+		return "", err
+	}
+	checked, err := awid.IDChainFromBundle(chain)
+	if err != nil {
+		return "", err
+	}
+	certificate, err := checked.Leaf().CertificateID()
+	if err != nil {
+		return "", err
+	}
+	if rec == nil || rec.State != awconfig.HumanRegistered || rec.DIDKey != key || rec.RegistryURL != pin || rec.CertificateID != certificate {
+		return "", fmt.Errorf("the selected person's public record changed; select its original custody again")
+	}
+	dir, err := awconfig.HumanRecordDir(domain, id)
+	if err != nil {
+		return "", err
+	}
+	saved, err := awconfig.LoadInstalledIDChain(dir)
+	if err != nil {
+		return "", err
+	}
+	expectedHeader, err := awid.EncodeIDChainHeader(chain)
+	if err != nil {
+		return "", err
+	}
+	if saved == nil || saved.Header != expectedHeader {
+		return "", fmt.Errorf("the selected person's installed chain changed; no signature was used")
+	}
+	return dir, nil
+}
+
+// InstallMembership commits a certificate the founder caller has already
+// independently verified as current. The shared installer rechecks the exact
+// local original under its canonical record lock and makes no network call.
+func InstallMembership(id, domain, key, identityPin, teamPin, expectedTeam string, chain map[string]any, certificate *awid.TeamCertificate) error {
+	dir, err := MatchRecord(id, domain, key, identityPin, chain)
+	if err != nil {
+		return err
+	}
+	if certificate == nil {
+		return fmt.Errorf("the verified admin certificate is absent")
+	}
+	_, _, err = personmembership.Install(personmembership.Request{RecordDir: dir, PersonID: id, PersonDIDKey: key, TeamID: expectedTeam, RegistryURL: teamPin, Certificate: certificate, Unchanged: func() error {
+		_, err := MatchRecord(id, domain, key, identityPin, chain)
+		return err
+	}})
+	var conflict *personmembership.Refusal
+	if errors.As(err, &conflict) && conflict.Code == "certificate_conflict" {
+		return &personmembership.Refusal{Code: conflict.Code, Message: "The canonical person record holds another admin certificate. Keep both originals and inspect that membership; founding never replaces it automatically."}
+	}
+	return err
+}
+
+// CheckInstalledMembership reads the exact canonical original and installed
+// certificate after the caller's final network waits. It never reinstalls or
+// repairs changed state. All network evidence must be acquired before this call.
+func CheckInstalledMembership(id, domain, key, identityPin, teamPin, expectedTeam string, chain map[string]any, certificate *awid.TeamCertificate) error {
+	dir, err := awconfig.HumanRecordDir(domain, id)
+	if err != nil {
+		return err
+	}
+	return personmembership.Lock(dir, func() error {
+		if _, err := MatchRecord(id, domain, key, identityPin, chain); err != nil {
+			return err
+		}
+		if err := personmembership.CheckCertificate(certificate, expectedTeam, id, key); err != nil {
+			return err
+		}
+		state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
+		if err != nil {
+			return err
+		}
+		membership := state.Membership(expectedTeam)
+		if membership == nil || membership.RegistryURL != teamPin || membership.Alias != certificate.Alias {
+			return &personmembership.Refusal{Code: "installed_membership_changed", Message: "The canonical admin membership changed during completion. Keep both originals and inspect the person's membership; no replacement was attempted."}
+		}
+		installed, err := personmembership.Certificate(dir, membership)
+		if err != nil {
+			return err
+		}
+		same, err := personmembership.SameCertificate(installed, certificate)
+		if err != nil {
+			return err
+		}
+		if !same {
+			return &personmembership.Refusal{Code: "installed_membership_changed", Message: "The installed admin certificate changed during completion. Keep both originals and inspect the person's membership; no replacement was attempted."}
+		}
+		return nil
+	})
+}

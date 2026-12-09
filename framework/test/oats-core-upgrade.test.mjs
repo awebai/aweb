@@ -13,6 +13,7 @@ import { v2Deployment, git, writeFixtureExecutable, insideFixture } from "./help
 import { contentDigest } from "../lib/remote.mjs";
 import { writeLock } from "../lib/packages.mjs";
 import { planUpgrade, applyUpgrade } from "../lib/instance-upgrade.mjs";
+import { briefingCore, WORK_BRIEFING } from "./helpers/briefing-core.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const CORE = "oats-package/capabilities/oats-core";
@@ -45,7 +46,18 @@ function releasedCore(base, tag) {
   mkdirSync(out, { recursive: true });
   const archive = execFileSync("git", ["-C", ROOT, "archive", RELEASED[tag], CORE], { maxBuffer: 16 * 1024 * 1024 });
   execFileSync("tar", ["-x", "-C", out], { input: archive });
-  return treeFiles(join(out, CORE));
+  return withWorkBriefing(treeFiles(join(out, CORE)));
+}
+/** A released oats.core, as this kernel can spawn it: a kernel before 0.71.0 composed the instance-boundary
+ *  and work-mode blocks itself, and this one composes them only from a core that carries them
+ *  (E_CORE_BRIEFING_MISSING otherwise). So the release's own bytes, plus the declaration and the six files
+ *  that text came from (test/helpers/briefing-core.mjs): the hooks, settings and meta under test read
+ *  none of them. */
+function withWorkBriefing(files) {
+  const manifest = JSON.parse(files[`${CORE}/oats.json`].text);
+  const { files: briefing } = briefingCore()["oats.core"];
+  return { ...files, [`${CORE}/oats.json`]: { ...files[`${CORE}/oats.json`], text: JSON.stringify({ ...manifest, workBriefing: WORK_BRIEFING }, null, 2) + "\n" },
+    ...Object.fromEntries(Object.entries(briefing).map(([rel, text]) => [`${CORE}/${rel}`, { text }])) };
 }
 function packageFiles(version, core) {
   return { "oats-package/oats-package.json": { json: { package: PKG, version, capabilities: ["capabilities/oats-core"] } }, ...core };

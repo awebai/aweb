@@ -58,12 +58,16 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { oatsError as baseOatsError } from "./errors.mjs";
+import { compareVersions, parseVersion, satisfiesRange } from "./version-range.mjs";
+import { composesNoBriefing, noWorkBriefingWarning, workBriefingOf } from "./work-briefing.mjs";
 import * as defaultRemote from "./remote.mjs";
 import { BY_TEAM_REMOVED, chosenTeam, reportRows, soulTeams, teamKeyOf, teamModel } from "./teams.mjs";
 import { bindRemote, packageProviding, readPackageManifests, validateLock } from "./packages.mjs";
 import { APPROVED_HOOKS, settingValueProblems } from "./capability-contract.mjs";
 import { memberRowByKey } from "./workspace.mjs";
 import { currentRepoKey, sameRepo } from "./repo-moves.mjs";
+
+export { compareVersions, parseVersion, satisfiesRange };
 
 export const RESOLUTION_API = 1;
 export const SLOTS = Object.freeze(["knowledge", "messaging", "tasks"]);
@@ -262,99 +266,6 @@ function remoteOf({ remote, remoteOptions } = {}) {
     if (typeof r?.[name] !== "function") throw new TypeError(`remote must provide ${name}() (module contract §1)`);
   }
   return bindRemote(r, remoteOptions);
-}
-
-/* ───────────────────────────── semver-ish ranges ──────────────────────── */
-
-const VERSION_RE = /^v?(\d+)(?:\.(\d+|x|X|\*))?(?:\.(\d+|x|X|\*))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
-
-/** "v2.1.3-rc.1+build" → { major, minor, patch, prerelease: ["rc", 1] } | null. */
-export function parseVersion(text) {
-  const m = typeof text === "string" && VERSION_RE.exec(text.trim());
-  if (!m) return null;
-  const num = (s) => (s === undefined || /^[xX*]$/.test(s) ? 0 : Number(s));
-  return {
-    major: Number(m[1]), minor: num(m[2]), patch: num(m[3]),
-    prerelease: m[4] ? m[4].split(".").map((p) => (/^\d+$/.test(p) ? Number(p) : p)) : [],
-  };
-}
-/** Two parsed versions (parseVersion) in semver order: negative, zero or positive. */
-export function compareVersions(a, b) {
-  for (const k of ["major", "minor", "patch"]) if (a[k] !== b[k]) return a[k] < b[k] ? -1 : 1;
-  if (a.prerelease.length === 0 && b.prerelease.length === 0) return 0;
-  if (a.prerelease.length === 0) return 1;   // a release outranks any prerelease of the same triple
-  if (b.prerelease.length === 0) return -1;
-  const n = Math.max(a.prerelease.length, b.prerelease.length);
-  for (let i = 0; i < n; i++) {
-    const x = a.prerelease[i], y = b.prerelease[i];
-    if (x === undefined) return -1;
-    if (y === undefined) return 1;
-    if (x === y) continue;
-    if (typeof x === "number" && typeof y === "number") return x < y ? -1 : 1;
-    if (typeof x === "number") return -1;    // numeric identifiers rank below alphanumeric ones
-    if (typeof y === "number") return 1;
-    return x < y ? -1 : 1;
-  }
-  return 0;
-}
-
-const COMPARATOR_RE = /^(>=|<=|>|<|=|\^|~)?(.+)$/;
-/** One comparator → [{ op, version }] (a partial or ^/~ form expands to a lower and upper bound). */
-function expandComparator(token) {
-  if (token === "*" || token === "" || /^[xX]$/.test(token)) return [];
-  const m = COMPARATOR_RE.exec(token);
-  if (!m) return null;
-  const op = m[1] || "";
-  const raw = m[2];
-  const parts = VERSION_RE.exec(raw.replace(/^v/, ""));
-  if (!parts) return null;
-  const v = parseVersion(raw);
-  const hasMinor = parts[2] !== undefined && !/^[xX*]$/.test(parts[2]);
-  const hasPatch = parts[3] !== undefined && !/^[xX*]$/.test(parts[3]);
-  const bump = (major, minor, patch) => ({ major, minor, patch, prerelease: [] });
-  const lower = { op: ">=", version: v };
-  if (op === "^") {
-    const upper = v.major > 0 || !hasMinor ? bump(v.major + 1, 0, 0) : v.minor > 0 || !hasPatch ? bump(0, v.minor + 1, 0) : bump(0, 0, v.patch + 1);
-    return [lower, { op: "<", version: upper }];
-  }
-  if (op === "~") return [lower, { op: "<", version: hasMinor ? bump(v.major, v.minor + 1, 0) : bump(v.major + 1, 0, 0) }];
-  if (op === "" || op === "=") {
-    if (hasMinor && hasPatch) return [{ op: "=", version: v }];
-    return [lower, { op: "<", version: hasMinor ? bump(v.major, v.minor + 1, 0) : bump(v.major + 1, 0, 0) }];
-  }
-  if (!hasMinor || !hasPatch) {
-    // >=1.2 → >=1.2.0 ; <1.2 → <1.2.0 ; >1.2 → >=1.3.0 ; <=1.2 → <1.3.0
-    const next = hasMinor ? bump(v.major, v.minor + 1, 0) : bump(v.major + 1, 0, 0);
-    if (op === ">") return [{ op: ">=", version: next }];
-    if (op === "<=") return [{ op: "<", version: next }];
-  }
-  return [{ op, version: v }];
-}
-const OPS = {
-  ">=": (c) => c >= 0, ">": (c) => c > 0, "<=": (c) => c <= 0, "<": (c) => c < 0, "=": (c) => c === 0,
-};
-
-/**
- * Does `version` satisfy `range`? Supports `>=`, `>`, `<=`, `<`, `=`, `^`, `~`, exact, partial
- * (`1.2`), `*`, whitespace-AND and `||`-OR. No dependency. Throws E_COMPATIBILITY { why: "range" }
- * for an unparseable range and { why: "version" } for an unparseable version.
- */
-export function satisfiesRange(version, range) {
-  const v = parseVersion(version);
-  if (!v) throw fail("E_COMPATIBILITY", `cannot compare ${show(version)}: not a version`, { why: "version", version, range });
-  if (typeof range !== "string") throw fail("E_COMPATIBILITY", `not a version range: ${show(range)}`, { why: "range", range });
-  const alternatives = range.split("||").map((alt) => alt.trim());
-  for (const alt of alternatives) {
-    const tokens = alt.length ? alt.split(/\s+/) : [""];
-    const comparators = [];
-    for (const token of tokens) {
-      const expanded = expandComparator(token);
-      if (expanded === null) throw fail("E_COMPATIBILITY", `not a version range: ${show(range)} (at ${show(token)})`, { why: "range", range, token });
-      comparators.push(...expanded);
-    }
-    if (comparators.every((c) => OPS[c.op](compareVersions(v, c.version)))) return true;
-  }
-  return false;
 }
 
 /** The running kernel's version: a capability's `compatibility.oats` range is checked against it. */
@@ -789,8 +700,43 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
       if (!inject) throw fail(module.from.kind === "package" ? "E_PACKAGE_MANIFEST" : "E_CAPABILITY_MISSING", `${name} declares inject ${show(module.manifest.inject)}, which is not a relative path inside the capability`, { capability: name, inject: module.manifest.inject, why: "unsafe" });
       injects.push({ module: name, path: inject });
     }
+    // The work briefing's files are paths inside the capability, as `inject` is (the manifest contract
+    // checks the shape; the module copy holds the files: lib/materialize.mjs).
+    const briefing = isObject(module.manifest.workBriefing) ? module.manifest.workBriefing : null;
+    for (const [key, rel] of briefing ? [["boundary", briefing.boundary], ...Object.entries(isObject(briefing.modes) ? briefing.modes : {}).map(([mode, p]) => [`modes.${mode}`, p])] : []) {
+      if (!declaredPath(rel)) throw fail(module.from.kind === "package" ? "E_PACKAGE_MANIFEST" : "E_CAPABILITY_MISSING", `${name} declares workBriefing.${key} ${show(rel)}, which is not a relative path inside the capability`, { capability: name, workBriefing: key, path: rel ?? null, why: "unsafe" });
+    }
     modules.push(module);
   }
+
+  // Layers a capability needs (manifest `requiresLayers`; design record 2026-12-07, section 2), judged on
+  // what the soul resolves (a soul's `none`, a team's or the workspace's default: whatever fills a slot). A
+  // workspace default whose required slot is empty is left out, with a warning (the default seam). It runs
+  // before the slots are settled, so a default that is left out never fills a slot or meets another
+  // capability of its layer (E_SLOT_CONFLICT is judged on what is kept); a slot counts as filled while any
+  // kept capability declares its layer. A default left out may have filled a slot another needs, so the
+  // rule runs until nothing changes. Before the kernel-range check: a default left out is never composed.
+  // A capability the soul names itself is never left out: it stays in the resolution, and composing the soul
+  // refuses it (assertComposable: E_CAPABILITY_LAYER_MISSING), so an existing home of the soul still
+  // resolves, and starts, with what it has. (A soul's `none` has already dropped every default of that
+  // layer, above; one of the soul's own that remains is the contradiction the slots below refuse.)
+  const warnings = [];
+  const viaOf = new Map(declared.map((d) => [d.name, d.via]));
+  const filled = (layer) => modules.some((m) => m.layer === layer);
+  const lacksLayer = (m) => requiredLayersOf(m.manifest).find((l) => !filled(l));
+  for (;;) {
+    const omitted = modules.map((m) => ({ m, layer: lacksLayer(m) })).filter((x) => x.layer && viaOf.get(x.m.name) !== "soul");
+    if (!omitted.length) break;
+    for (const { m, layer } of omitted) {
+      modules.splice(modules.indexOf(m), 1);
+      for (let i = skills.length - 1; i >= 0; i--) if (skills[i].module === m.name) skills.splice(i, 1);
+      for (let i = injects.length - 1; i >= 0; i--) if (injects[i].module === m.name) injects.splice(i, 1);
+      warnings.push({ code: "threads-default-omitted", capability: m.name, layer, message: `${soul.name} has no ${layer} capability, so the workspace default ${m.name} is left out` });
+    }
+  }
+  // What the soul names and lacks a layer for: composing refuses it first, with the layer to fill, so its
+  // own kernel range (below) is not what a person is told, and a home's start is not refused by it.
+  const layerless = new Set(modules.filter((m) => lacksLayer(m)).map((m) => m.name));
 
   // Slots: a resolved capability whose manifest has layer X fills slot X; two → conflict. A soul `none` has
   // already emptied the slot of every workspace-default contribution (above); what remains under `none` is
@@ -798,7 +744,6 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   // as a two-module clash.
   const slots = { knowledge: null, messaging: null, tasks: null };
   const slotsFrom = { knowledge: null, messaging: null, tasks: null };
-  const viaOf = new Map(declared.map((d) => [d.name, d.via]));
   for (const m of modules) {
     const via = viaOf.get(m.name);
     const slotDefault = typeof via === "string" && via.startsWith("defaults.") && SLOTS.includes(via.slice("defaults.".length)) ? via.slice("defaults.".length) : null;
@@ -883,6 +828,7 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   // kernel: a package or member capability written for another kernel is refused before anything
   // is composed from it, never discovered at its first hook.
   for (const m of modules) {
+    if (layerless.has(m.name)) continue;
     const c = kernelCompatibility({ ...m.manifest, capability: m.name }, kernel);
     if (c.ok) continue;
     const remedy = m.from.kind === "package"
@@ -900,6 +846,11 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
     const remedy = m.from.kind === "package" ? `pin a release of ${m.from.package} without \`agents:\`, or ${how}` : `in ${m.from.repoKey}: ${how}`;
     throw fail("E_CAPABILITY_AGENTS_REMOVED", `${m.name} declares \`agents:\` (${agents.join(", ") || "…"}); capability-defined agents were removed in OATS 0.29.0 — ${remedy}`, { capability: m.name, agents, from: m.from });
   }
+
+  // The work briefing (design record 2026-12-07, section 1): a warning when no capability carries it. Two
+  // carriers, or oats.core at a version without one, are refused by composing the soul
+  // (assertComposable), never by resolving it: a home's start resolves its soul too.
+  if (composesNoBriefing(modules)) warnings.push(noWorkBriefingWarning(soul.name));
 
   // Compatibility floors (soul.compatibility) are constraints on PACKAGE versions.
   for (const [cap, range] of Object.entries(isObject(definition.compatibility) ? definition.compatibility : {})) {
@@ -939,7 +890,9 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   // then the workspace defaults' file order) is provenance too: reordering a soul's list is no composition change.
   const order = instructionOrder(composedWorkspace, composedSoul, declared).filter((name) => moduleNames.has(name));
   turnedOff.sort((a, b) => byCodepoint(a.name, b.name));
-  return deepFreeze({ ...decl, payloads, payloadOrigins: origins, teams, defaultTeam, teamChoice, slotsFrom, capabilitiesFrom, instructionOrder: order, turnedOff, declRevision, payloadRevision, revision });
+  // `warnings` (what preview, spawn and `doctor --soul` say about the composition: a default left out for
+  // a layer it needs, no work briefing) is provenance too, outside both fingerprints.
+  return deepFreeze({ ...decl, payloads, payloadOrigins: origins, teams, defaultTeam, teamChoice, slotsFrom, capabilitiesFrom, instructionOrder: order, turnedOff, warnings, declRevision, payloadRevision, revision });
 }
 
 /** Where a composed capability came from, as the Desktop names it (`layers.<layer>.from`): the soul's own
@@ -952,6 +905,32 @@ export function fromOfVia(via) {
 
 function layerOf(manifest) {
   return SLOTS.includes(manifest?.layer) ? manifest.layer : null;
+}
+/** The layer slots a manifest needs filled (`requiresLayers`), as the manifest contract admits them. */
+export function requiredLayersOf(manifest) {
+  return Array.isArray(manifest?.requiresLayers) ? manifest.requiresLayers.filter((l) => SLOTS.includes(l)) : [];
+}
+
+/**
+ * The composition check (design record 2026-12-07, sections 1 and 2): what composing a soul refuses and
+ * resolving it does not, over its resolved modules ([{ name, manifest, from }]). A module whose required
+ * layer no module fills → E_CAPABILITY_LAYER_MISSING (resolveSoul has already left out such a default, so
+ * what remains is one the soul names); two carriers of the work briefing → E_WORK_BRIEFING_CONFLICT; oats.core
+ * without one → E_CORE_BRIEFING_MISSING. → the work briefing (lib/work-briefing.mjs workBriefingOf), or null.
+ * Every operation that composes or validates a soul asks it: composing (lib/core.mjs
+ * composeInstanceAgentsMd: spawn, inspect and doctor's composed instructions, instance upgrade), preparing a
+ * soul as a spawn does (lib/instance-resolution.mjs prepareInstance: preview, inspect --soul, doctor --soul,
+ * readiness --soul), soulSpawnability and operator coverage. Starting, restarting or reading an existing
+ * home never does: a home keeps the modules it was composed with.
+ */
+export function assertComposable(modules, { soul, kernel = KERNEL_VERSION }) {
+  const list = Array.isArray(modules) ? modules : [];
+  const filled = new Set(list.map((m) => layerOf(m?.manifest)).filter(Boolean));
+  for (const m of list) {
+    const layer = requiredLayersOf(m?.manifest).find((l) => !filled.has(l));
+    if (layer) throw fail("E_CAPABILITY_LAYER_MISSING", `${m.name} needs a ${layer} capability, and ${soul} has ${layer}: none. Fill the ${layer} slot, or turn ${m.name} off for ${soul}.`, { capability: m.name, layer, soul });
+  }
+  return workBriefingOf(list, { soul, kernel });
 }
 
 /**

@@ -60,7 +60,7 @@ run() {
 # The unit suites. scripts/test-egress/docker.py runs every suite concurrently
 # in its own runner, with its own Postgres and Redis.
 unit_suites() {
-  printf '%s\n' test-server test-awid test-key-holder
+  printf '%s\n' test-server test-awid test-key-holder test-mailbox-verifier
   printf '%s\n' test-cli test-cli-auth-v2 _candidate-unit-channel _candidate-unit-channel-core _candidate-unit-pi
 }
 if [[ "${1:-}" == "--list-unit-suites" ]]; then
@@ -156,12 +156,19 @@ integration() {
   run _candidate-oats
   run _candidate-oats-proof-helpers
   run test-tmux-guard
-  run test-a2a-gateway-e2e
-  run test-channel-integration
-  run test-e2e
-  run test-federation-e2e
-  run cli-e2e
-  run e2e-folio-wakes
+  # The native journeys and the guards they share. The released aw's lanes
+  # (test-a2a-gateway-e2e, test-channel-integration, test-e2e-oss-journey,
+  # test-federation-oss-e2e, cli-e2e, e2e-folio-wakes) pair with the frozen
+  # registry (docs/awid-controller-requests.md, "Rollout and measurement") and
+  # run in main's gate.
+  run test-e2e-controls
+  run test-federation-authority-e2e
+  # A release's built server wheel keeps its federation journey.
+  if [[ -n "${AWEB_CANDIDATE_RELEASE_FILES:-}" ]]; then
+    run test-federation-oss-e2e
+  fi
+  run test-native-federation-e2e
+  run e2e-folio-wakes-native
   run test-npm-exact-publish
   run test-pypi-exact-publish
   run test-oci-exact-publish

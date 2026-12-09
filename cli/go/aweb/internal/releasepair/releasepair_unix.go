@@ -108,12 +108,15 @@ func walk(stage string) ([]entry, error) {
 		if err != nil {
 			return err
 		}
+		// A link is refused as a link before its mode is judged: a link's
+		// own mode means nothing, and Linux always gives it rwxrwxrwx.
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a symbolic link", name)
+		}
 		if unsafeStageMode(info.Mode()) {
 			return fmt.Errorf("%s has unsafe mode %s (setuid, setgid, group write or other write)", name, info.Mode())
 		}
 		switch {
-		case info.Mode()&os.ModeSymlink != 0:
-			return fmt.Errorf("%s is a symbolic link", name)
 		case info.IsDir():
 			entries = append(entries, entry{name: name, path: full, info: info})
 			children, err := readDirNames(full)

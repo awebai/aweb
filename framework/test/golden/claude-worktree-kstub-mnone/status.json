@@ -7,6 +7,9 @@
       "description": "Golden fixture developer soul.",
       "work": "checkout",
       "capabilities": {
+        "oats.core": {
+          "from": "here"
+        },
         "golden.knowledge": {
           "from": "here"
         }
@@ -68,6 +71,19 @@
                 "spawn"
               ],
               "trusted": true
+            },
+            {
+              "id": "oats.core",
+              "origin": "member:local/<base>/remotes/ws.git@<sha>",
+              "level": "<base>/deployment/agents/dev/instances/dev-claude-worktree-kstub-mnone",
+              "settings": {},
+              "settingsOrigins": {},
+              "provenance": [
+                "member local/<base>/remotes/ws.git @ <commit12>"
+              ],
+              "skills": [],
+              "hooks": [],
+              "trusted": true
             }
           ],
           "skills": [
@@ -83,11 +99,13 @@
             },
             {
               "source": "kernel:instance-boundary",
-              "file": "<kernel>/injects/instance-boundary.md"
+              "file": "<base>/deployment/agents/dev/instances/dev-claude-worktree-kstub-mnone/.oats/modules/oats.core/injects/instance-boundary.md",
+              "capability": "oats.core"
             },
             {
               "source": "work-mode:worktree",
-              "file": "<kernel>/injects/work-worktree.md"
+              "file": "<base>/deployment/agents/dev/instances/dev-claude-worktree-kstub-mnone/.oats/modules/oats.core/injects/work-worktree.md",
+              "capability": "oats.core"
             }
           ],
           "composition": {
@@ -117,14 +135,14 @@
               {
                 "type": "instruction-block",
                 "source": "kernel:instance-boundary",
-                "declared": "<kernel>/injects/instance-boundary.md",
-                "resolved": "<kernel>/injects/instance-boundary.md"
+                "declared": "<base>/deployment/agents/dev/instances/dev-claude-worktree-kstub-mnone/.oats/modules/oats.core/injects/instance-boundary.md",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-claude-worktree-kstub-mnone/.oats/modules/oats.core/injects/instance-boundary.md"
               },
               {
                 "type": "instruction-block",
                 "source": "work-mode:worktree",
-                "declared": "<kernel>/injects/work-worktree.md",
-                "resolved": "<kernel>/injects/work-worktree.md"
+                "declared": "<base>/deployment/agents/dev/instances/dev-claude-worktree-kstub-mnone/.oats/modules/oats.core/injects/work-worktree.md",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-claude-worktree-kstub-mnone/.oats/modules/oats.core/injects/work-worktree.md"
               }
             ],
             "materialized": {
@@ -142,11 +160,13 @@
                 },
                 {
                   "source": "kernel:instance-boundary",
-                  "file": "<kernel>/injects/instance-boundary.md"
+                  "file": "<base>/deployment/agents/dev/instances/dev-claude-worktree-kstub-mnone/.oats/modules/oats.core/injects/instance-boundary.md",
+                  "capability": "oats.core"
                 },
                 {
                   "source": "work-mode:worktree",
-                  "file": "<kernel>/injects/work-worktree.md"
+                  "file": "<base>/deployment/agents/dev/instances/dev-claude-worktree-kstub-mnone/.oats/modules/oats.core/injects/work-worktree.md",
+                  "capability": "oats.core"
                 }
               ],
               "harnessPackages": [],
@@ -178,6 +198,22 @@
               "hooks": {
                 "spawn": "node '<base>/deployment/agents/dev/instances/dev-claude-worktree-kstub-mnone/.oats/modules/golden.knowledge/hooks/spawn.mjs'"
               },
+              "requiredHooks": [],
+              "environment": [],
+              "environmentNamespaces": [],
+              "missingRequires": [],
+              "trust": {
+                "trusted": true,
+                "reason": "workspace member"
+              },
+              "executable": false
+            },
+            {
+              "id": "oats.core",
+              "level": "<base>/deployment/agents/dev/instances/dev-claude-worktree-kstub-mnone",
+              "settings": {},
+              "settingsOrigins": {},
+              "hooks": {},
               "requiredHooks": [],
               "environment": [],
               "environmentNamespaces": [],
@@ -230,10 +266,25 @@
                 "version": "1.0.0"
               },
               "status": "current"
+            },
+            {
+              "name": "oats.core",
+              "from": {
+                "kind": "member",
+                "repoKey": "local/<base>/remotes/ws.git",
+                "commit": "<sha>"
+              },
+              "commit": "<sha>",
+              "current": {
+                "commit": "<sha>",
+                "version": "3.0.0"
+              },
+              "status": "current"
             }
           ],
           "providers": {
-            "golden.knowledge": {}
+            "golden.knowledge": {},
+            "oats.core": {}
           },
           "workspace": {
             "key": "local/<base>/remotes/ws.git",

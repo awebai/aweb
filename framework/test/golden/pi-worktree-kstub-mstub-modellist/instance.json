@@ -79,6 +79,19 @@
       "environment": [
         "GOLDEN_BROKER_ENDPOINT"
       ]
+    },
+    {
+      "id": "oats.core",
+      "origin": "member:local/<base>/remotes/ws.git@<sha>",
+      "level": "<base>/deployment/agents/dev/instances/dev-pi-worktree-kstub-mstub-modellist",
+      "settings": {},
+      "settingsOrigins": {},
+      "provenance": [
+        "member local/<base>/remotes/ws.git @ <commit12>"
+      ],
+      "skills": [],
+      "hooks": [],
+      "trusted": true
     }
   ],
   "skills": [
@@ -102,11 +115,13 @@
     },
     {
       "source": "kernel:instance-boundary",
-      "file": "<kernel>/injects/instance-boundary.md"
+      "file": "<base>/deployment/agents/dev/instances/dev-pi-worktree-kstub-mstub-modellist/.oats/modules/oats.core/injects/instance-boundary.md",
+      "capability": "oats.core"
     },
     {
       "source": "work-mode:worktree",
-      "file": "<kernel>/injects/work-worktree.md"
+      "file": "<base>/deployment/agents/dev/instances/dev-pi-worktree-kstub-mstub-modellist/.oats/modules/oats.core/injects/work-worktree.md",
+      "capability": "oats.core"
     }
   ],
   "composition": {
@@ -158,14 +173,14 @@
       {
         "type": "instruction-block",
         "source": "kernel:instance-boundary",
-        "declared": "<kernel>/injects/instance-boundary.md",
-        "resolved": "<kernel>/injects/instance-boundary.md"
+        "declared": "<base>/deployment/agents/dev/instances/dev-pi-worktree-kstub-mstub-modellist/.oats/modules/oats.core/injects/instance-boundary.md",
+        "resolved": "<base>/deployment/agents/dev/instances/dev-pi-worktree-kstub-mstub-modellist/.oats/modules/oats.core/injects/instance-boundary.md"
       },
       {
         "type": "instruction-block",
         "source": "work-mode:worktree",
-        "declared": "<kernel>/injects/work-worktree.md",
-        "resolved": "<kernel>/injects/work-worktree.md"
+        "declared": "<base>/deployment/agents/dev/instances/dev-pi-worktree-kstub-mstub-modellist/.oats/modules/oats.core/injects/work-worktree.md",
+        "resolved": "<base>/deployment/agents/dev/instances/dev-pi-worktree-kstub-mstub-modellist/.oats/modules/oats.core/injects/work-worktree.md"
       }
     ],
     "materialized": {
@@ -192,11 +207,13 @@
         },
         {
           "source": "kernel:instance-boundary",
-          "file": "<kernel>/injects/instance-boundary.md"
+          "file": "<base>/deployment/agents/dev/instances/dev-pi-worktree-kstub-mstub-modellist/.oats/modules/oats.core/injects/instance-boundary.md",
+          "capability": "oats.core"
         },
         {
           "source": "work-mode:worktree",
-          "file": "<kernel>/injects/work-worktree.md"
+          "file": "<base>/deployment/agents/dev/instances/dev-pi-worktree-kstub-mstub-modellist/.oats/modules/oats.core/injects/work-worktree.md",
+          "capability": "oats.core"
         }
       ],
       "harnessPackages": [],
@@ -257,6 +274,22 @@
       "environment": [
         "GOLDEN_BROKER_ENDPOINT"
       ],
+      "environmentNamespaces": [],
+      "missingRequires": [],
+      "trust": {
+        "trusted": true,
+        "reason": "workspace member"
+      },
+      "executable": false
+    },
+    {
+      "id": "oats.core",
+      "level": "<base>/deployment/agents/dev/instances/dev-pi-worktree-kstub-mstub-modellist",
+      "settings": {},
+      "settingsOrigins": {},
+      "hooks": {},
+      "requiredHooks": [],
+      "environment": [],
       "environmentNamespaces": [],
       "missingRequires": [],
       "trust": {
@@ -338,11 +371,22 @@
       "commit": "<sha>",
       "digest": "sha256-6612c401687826703b27c959f1200051346f31a3c3e8dc635f55ddd02f8d7f63",
       "materializedAt": "<materializedAt>"
+    },
+    "oats.core": {
+      "from": {
+        "kind": "member",
+        "repoKey": "local/<base>/remotes/ws.git",
+        "commit": "<sha>"
+      },
+      "commit": "<sha>",
+      "digest": "sha256-7ae485bb033c823720868fe1052ae3a1cbb9f738394b562f37b29ab117ce0c9a",
+      "materializedAt": "<materializedAt>"
     }
   },
   "providers": {
     "golden.knowledge": {},
-    "golden.messaging": {}
+    "golden.messaging": {},
+    "oats.core": {}
   },
   "workspace": {
     "key": "local/<base>/remotes/ws.git",

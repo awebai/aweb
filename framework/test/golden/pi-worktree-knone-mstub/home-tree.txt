@@ -17,6 +17,15 @@
 .oats/modules/golden.messaging/skills/
 .oats/modules/golden.messaging/skills/golden-messaging/
 .oats/modules/golden.messaging/skills/golden-messaging/SKILL.md
+.oats/modules/oats.core/
+.oats/modules/oats.core/injects/
+.oats/modules/oats.core/injects/instance-boundary.md
+.oats/modules/oats.core/injects/work-attached.md
+.oats/modules/oats.core/injects/work-checkout.md
+.oats/modules/oats.core/injects/work-directory.md
+.oats/modules/oats.core/injects/work-workspace.md
+.oats/modules/oats.core/injects/work-worktree.md
+.oats/modules/oats.core/oats.json
 .oats-events.jsonl
 AGENTS.md
 CLAUDE.md -> AGENTS.md
@@ -34,6 +43,15 @@ work/capabilities/golden-messaging/oats.json
 work/capabilities/golden-messaging/skills/
 work/capabilities/golden-messaging/skills/golden-messaging/
 work/capabilities/golden-messaging/skills/golden-messaging/SKILL.md
+work/capabilities/oats-core/
+work/capabilities/oats-core/injects/
+work/capabilities/oats-core/injects/instance-boundary.md
+work/capabilities/oats-core/injects/work-attached.md
+work/capabilities/oats-core/injects/work-checkout.md
+work/capabilities/oats-core/injects/work-directory.md
+work/capabilities/oats-core/injects/work-workspace.md
+work/capabilities/oats-core/injects/work-worktree.md
+work/capabilities/oats-core/oats.json
 work/oats-membership.yaml
 work/oats-workspace.yaml
 work/souls/

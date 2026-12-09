@@ -6,7 +6,7 @@ You are the golden-fixture developer soul.
 
 - Do repository work in `./work`.
 
-<!-- oats:kernel:instance-boundary src=<kernel>/injects/instance-boundary.md -->
+<!-- oats:kernel:instance-boundary src=<base>/deployment/agents/dev/instances/dev-pi-worktree-knone-mnone/.oats/modules/oats.core/injects/instance-boundary.md -->
 ## Your two directories
 
 **IMPORTANT: ALWAYS FOLLOW THESE INSTRUCTIONS FOR WORKING**, here and in your
@@ -37,7 +37,7 @@ mode grants it.
 - Reports and scratch files go where your task and tooling direct.
 <!-- /oats:kernel:instance-boundary -->
 
-<!-- oats:work-mode:worktree src=<kernel>/injects/work-worktree.md -->
+<!-- oats:work-mode:worktree src=<base>/deployment/agents/dev/instances/dev-pi-worktree-knone-mnone/.oats/modules/oats.core/injects/work-worktree.md -->
 ## Work mode: worktree
 
 Your `./work` is a **git worktree on your own branch**, yours alone: build,

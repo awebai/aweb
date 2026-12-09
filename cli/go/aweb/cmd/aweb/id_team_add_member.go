@@ -83,8 +83,40 @@ func newTeamAddMemberCmd() *cobra.Command {
 	return cmd
 }
 
-// executeTeamAddMember signs and registers the certificate request names.
+// executeTeamAddMember signs and registers the certificate request names,
+// with the team key home holds (homeTeamController).
 func executeTeamAddMember(ctx context.Context, home standinghome.Home, request teamAddMemberRequest, resolver awid.TXTResolver) (teamAddMemberOutput, error) {
+	return addTeamMember(ctx, request, resolver, homeTeamController(home, request.Registry, "add-member", resolver))
+}
+
+// teamControllerSource selects the controller for domain/team, and the key
+// that signs member address reads, none when there is none; close releases
+// what it opened.
+type teamControllerSource func(ctx context.Context, domain, team string) (controller teamController, lookupKey ed25519.PrivateKey, close func(), err error)
+
+// homeTeamController is the standing home's source: the team key the home
+// holds and the team's registry it records or explicit names
+// (selectTeamController), and the home's own key for address reads, as aw
+// signs them.
+func homeTeamController(home standinghome.Home, explicit, operation string, resolver awid.TXTResolver) teamControllerSource {
+	return func(ctx context.Context, domain, team string) (teamController, ed25519.PrivateKey, func(), error) {
+		controller, err := selectTeamController(ctx, home, domain, team, explicit, operation, resolver)
+		if err != nil {
+			return teamController{}, nil, nil, err
+		}
+		var lookupKey ed25519.PrivateKey
+		if key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key")); err == nil {
+			lookupKey = key
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return teamController{}, nil, nil, fmt.Errorf("load signing key: %w", err)
+		}
+		return controller, lookupKey, func() {}, nil
+	}
+}
+
+// addTeamMember signs and registers the certificate request names, with the
+// controller source selects for the team.
+func addTeamMember(ctx context.Context, request teamAddMemberRequest, resolver awid.TXTResolver, source teamControllerSource) (teamAddMemberOutput, error) {
 	team := strings.ToLower(strings.TrimSpace(request.Team))
 	domain := awconfig.NormalizeDomain(request.Namespace)
 	member := strings.TrimSpace(request.Member)
@@ -126,18 +158,12 @@ func executeTeamAddMember(ctx context.Context, home standinghome.Home, request t
 	}
 	teamID := awid.BuildTeamID(domain, team)
 
-	controller, err := selectTeamController(ctx, home, domain, team, request.Registry, "add-member", resolver)
+	controller, lookupKey, closeController, err := source(ctx, domain, team)
 	if err != nil {
 		return teamAddMemberOutput{}, err
 	}
+	defer closeController()
 	teamKey, pin, registry := controller.key, controller.pin, controller.registry
-	// aw signs address reads with the home's key when it has one.
-	var lookupKey ed25519.PrivateKey
-	if key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key")); err == nil {
-		lookupKey = key
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return teamAddMemberOutput{}, fmt.Errorf("load signing key: %w", err)
-	}
 
 	if member != "" {
 		memberDomain, memberName, err := parseAddress(member)

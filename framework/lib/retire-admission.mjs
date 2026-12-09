@@ -8,10 +8,11 @@ import { recordsSessionProvider } from "./session-providers.mjs";
 import { providerHomeTrust } from "./home-integrity.mjs";
 import { processLiveness } from "./worktree-hooks.mjs";
 import { lifecycleBusy, oatsError } from "./errors.mjs";
+import { WORK_MODES } from "./work-briefing.mjs";
 
-/** The work modes spawn accepts — also the enum a quarantine cleanup descriptor
+/** The work modes spawn accepts (lib/work-briefing.mjs) — also the enum a quarantine cleanup descriptor
  * must satisfy, so the retry cannot skip Git cleanup on an unrecognised value. */
-export const WORK_MODES = ["worktree", "checkout", "attached", "workspace", "directory"];
+export { WORK_MODES };
 /** The quarantine cleanup-descriptor contract version. Bump when the shape the
  * retry consumes changes, so an older/newer marker fails closed instead of
  * driving a retry that cannot do what it claims.

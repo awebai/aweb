@@ -27,8 +27,7 @@ RUN uv sync --frozen --project server && uv sync --frozen --project awid \
     && make production-awid-sync \
     && cd cli/go && go mod download
 RUN uv build --project server --out-dir /tmp/server-test-build && rm -rf /tmp/server-test-build
-RUN cd packages/channel-core && npm ci --no-audit --no-fund \
-    && cd ../channel && npm ci --no-audit --no-fund \
-    && cd ../pi-extension && npm ci --no-audit --no-fund
+# Every Node package's locked install, from the target that lists them.
+RUN make test-node-deps
 USER root
 ENV UV_OFFLINE=1 GOPROXY=off GOSUMDB=off NPM_CONFIG_OFFLINE=true

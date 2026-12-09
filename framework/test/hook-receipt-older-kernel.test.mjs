@@ -67,6 +67,8 @@ const fixture = (t) => v2Deployment({ souls: { dev: { soul: { work: "directory",
 const homeOf = (fx, name) => join(fx.root, "dev", "instances", name);
 const markerOf = (fx, name) => JSON.parse(readFileSync(join(homeOf(fx, name), ".oats-rollback-incomplete.json"), "utf8"));
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+/** A process as Linux shows it (/proc/<pid>/stat: its state, parent and group), or why it cannot be read. */
+const procStat = (pid) => { try { return readFileSync(`/proc/${pid}/stat`, "utf8").trim(); } catch (e) { return e.code; } };
 const older = (cli, fx, args) => spawnSync(process.execPath, [cli, ...args], { cwd: fx.dep, env: fx.env, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
 const retired = (fx) => existsSync(join(fx.root, "retire.jsonl")) ? readFileSync(join(fx.root, "retire.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
 const row = (marker) => marker.cleanup.capabilityRuntime.find((r) => r.id === "test.rcpt");
@@ -85,10 +87,17 @@ test("T19: a kernel with the receipt killed with frame 1 committed; the predeces
   const hook = Number(readFileSync(join(fx.root, "hook-pid"), "utf8"));
   t.after(() => { try { process.kill(-marker.inProgress.hookPgid, "SIGKILL"); } catch { /* gone */ } });
   assert.equal(alive(hook), true, "fixture premise: the hook's group is alive when the predecessor retires");
+  // And its leader, whose start proves the group is this run's: a group whose leader is gone is never
+  // signalled (terminateRecordedGroup "unverified"), so without it the predecessor rightly leaves the hook.
+  assert.equal(alive(marker.inProgress.hookPgid), true, `fixture premise: the group's leader ${marker.inProgress.hookPgid} is alive when the predecessor retires [${procStat(marker.inProgress.hookPgid)}]`);
 
   const rr = older(cli, fx, ["retire", "dev-19", "--json"]);
   assert.equal(rr.status, 0, rr.stdout + rr.stderr);
-  assert.equal(alive(hook), false, "the predecessor ended the recorded group");
+  // A hook still found here is a running orphan, never one awaiting its reaping: the predecessor reads a
+  // group as ended only once kill(-pgid, 0) fails, and an unreaped zombie still answers that. What the
+  // predecessor said, and the processes as Linux shows them (on Linux /bin/sh forks the hook, so the
+  // group's leader is the shell), name the branch it took.
+  assert.equal(alive(hook), false, `the predecessor ended the recorded group; hook ${hook} [${procStat(hook)}], leader ${marker.inProgress.hookPgid} (recorded start ${marker.inProgress.hookStart}) [${procStat(marker.inProgress.hookPgid)}]; the predecessor's answer: ${rr.stdout}${rr.stderr}`);
   assert.deepEqual(retired(fx), [{ meta: { step: "intended" }, hookAlive: false }], "before its retire hook ran, which it handed frame 1");
   assert.equal(existsSync(join(fx.root, "ledger")), false, "no effect: frame 1 was never acknowledged");
   assert.equal(existsSync(homeOf(fx, "dev-19")), false);

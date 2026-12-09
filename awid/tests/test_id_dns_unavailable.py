@@ -71,6 +71,13 @@ class AuthorityDNS(asyncio.DatagramProtocol):
         self.transport.sendto(answer.to_wire(), peer)
 
 
+# The answering budget of a reachable authority. It shares the event loop
+# with the registry, and a loaded suite runner can delay its answer past a
+# second. Only the timeout condition shortens it, to model an authority that
+# never answers.
+ANSWER_TIMEOUT, ANSWER_LIFETIME = 2, 10
+
+
 @pytest_asyncio.fixture
 async def dns_tree(awid_db_infra, manual_clock, monkeypatch):
     monkeypatch.delenv("AWID_SKIP_DNS_VERIFY", raising=False)
@@ -82,7 +89,7 @@ async def dns_tree(awid_db_infra, manual_clock, monkeypatch):
     resolver = dns.asyncresolver.Resolver(configure=False)
     resolver.nameservers = ["127.0.0.1"]
     resolver.port = channel.get_extra_info("sockname")[1]
-    resolver.timeout, resolver.lifetime = 0.3, 1
+    resolver.timeout, resolver.lifetime = ANSWER_TIMEOUT, ANSWER_LIFETIME
     monkeypatch.setattr(dns.asyncresolver, "default_resolver", resolver)
     redis_url = os.environ.get("AWID_REDIS_URL") or os.environ.get(
         "REDIS_URL", "redis://127.0.0.1:6379/0"
@@ -102,7 +109,8 @@ async def dns_tree(awid_db_infra, manual_clock, monkeypatch):
                     client.app = app
                     tree = Tree(client, manual_clock)
                     # Do not call Tree.root(), which supplies synthetic DNS.
-                    assert (await tree.register_namespace()).status_code == 200
+                    registered = await tree.register_namespace()
+                    assert registered.status_code == 200, registered.text
                     for name in ("alice", "other_human"):
                         await tree.did(name)
                     await tree.enroll("alice", when=at("2026-10-26T00:01:00Z"))
@@ -194,7 +202,10 @@ async def test_dns_outage_is_distinct_on_every_id_endpoint(
         assert response.headers["Retry-After"] == "1"
         world.dns.mode = "valid"
         world.resolver.nameservers = ["127.0.0.1"]
-        world.resolver.timeout, world.resolver.lifetime = 0.3, 1
+        world.resolver.timeout, world.resolver.lifetime = (
+            ANSWER_TIMEOUT,
+            ANSWER_LIFETIME,
+        )
         if operation == "status":
             recovered = await world.tree.client.post(
                 "/v1/id-certificates/status",

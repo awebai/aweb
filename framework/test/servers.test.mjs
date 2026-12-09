@@ -16,6 +16,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { FAILED_SPAWN_BRANCH_LEFT, spawnInstanceAsync } from "../lib/core.mjs";
 import { attachArgv, checkRemoteSupport, hostFeatures, hostSessionViewer, listSnapshots, REMOTE_SNAPSHOT_DIR, resolveRoute, rosterGroups, routeCommand, runRemote, compareSemver, remoteQuote, SERVERS_FILE, snapshotPath, sshArgv, validateServer, writeServers } from "../lib/servers.mjs";
+import { briefingCore, withBriefingCore } from "./helpers/briefing-core.mjs";
 
 const CLI = resolve(new URL("../bin/oats.mjs", import.meta.url).pathname);
 /** This kernel's own features: what a roster relays from a host that runs it (feature server-probe-features). */
@@ -38,7 +39,8 @@ function write(p, c) { mkdirSync(dirname(p), { recursive: true }); writeFileSync
  *  clone. `base` owns it: removed with the test's temp directory. */
 const deployments = [];
 function remoteDeployment(souls = {}) {
-  const fx = v2Deployment({ souls: { dev: { soul: { work: "checkout" }, agents: "You are dev.\n" }, ...souls } });
+  // dev names the fixture oats.core, which carries the work briefing, as a soul composes it: its spawns warn of nothing.
+  const fx = v2Deployment({ souls: { dev: { soul: withBriefingCore({ work: "checkout" }), agents: "You are dev.\n" }, ...souls }, capabilities: briefingCore() });
   deployments.push(fx);
   return fx;
 }

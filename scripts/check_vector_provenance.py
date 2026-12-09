@@ -97,6 +97,10 @@ ROOT_CONSUMERS = {
         "id-certificates-v1.json",
         'filepath.Join("..", "..", "..", "..", "..", "docs", "vectors", "id-certificates-v1.json")',
     ),
+    PurePosixPath("cli/go/aweb/awid/id_certificate_request_test.go"): _consumer(
+        "id-certificates-v1.json",
+        'filepath.Join("..", "..", "..", "..", "docs", "vectors", "id-certificates-v1.json")',
+    ),
     PurePosixPath("awid/tests/test_unowned_team_claim.py"): _consumer(
         "team-control-requests-v1.json",
         'Path(__file__).resolve().parents[2] / "docs" / "vectors"',
@@ -156,6 +160,18 @@ ROOT_CONSUMERS = {
     PurePosixPath("cli/go/cmd/aw/id_human_add_test.go"): _consumer(
         "id-certificates-v1.json",
         '"../../../../docs/vectors/id-certificates-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/cmd/founder-read/main_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/internal/founderauth/completion_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/internal/personlocal/person_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
     ),
     PurePosixPath("cli/go/aweb/internal/frameworkbundle/digest_test.go"): _consumer(
         "framework-bundle-digest-v1.json",

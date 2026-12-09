@@ -128,7 +128,7 @@ export const COMMAND_FLAGS = Object.freeze([
     // A bare key=value after the soul was once read as nothing and the spawn joined nothing: it is a
     // capability setting meant as --provider, never a task.
     operandsProblem: ([soul, task]) => (task !== undefined && SETTING_RE.test(task) ? { code: "E_BAD_ARGS",
-      message: `oats spawn: unexpected argument ${JSON.stringify(task)} after the soul ${JSON.stringify(soul)}: a capability setting is given as --provider <capability> key=value (here: --provider <capability> ${task})` } : undefined),
+      message: `oats spawn: unexpected argument ${JSON.stringify(task)} after the soul ${JSON.stringify(soul)}: a capability setting is given as --provider <capability> key=value (here: --provider <capability> ${task}), and a task of that one word as --task ${JSON.stringify(task)}` } : undefined),
     extra: ([, task, a]) => ({ code: "E_BAD_ARGS", message: `oats spawn: unexpected argument ${JSON.stringify(a)} after the task ${JSON.stringify(task)}: spawn takes one soul and one task` }),
     usage: SPAWN_USAGE },
   // An unknown flag or an argument of sync is refused before anything is read or written (#731).

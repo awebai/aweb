@@ -128,7 +128,7 @@ wheels = [
 
 [[package]]
 name = "aweb"
-version = "1.27.56"
+version = "1.27.57"
 source = { editable = "." }
 dependencies = [
     { name = "asyncpg" },

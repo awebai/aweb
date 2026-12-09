@@ -203,6 +203,7 @@ see the [official catalog](official-catalog.md) for current pins.
 | `status-automation` | the schedule or trigger that made an instance: `automation` (`{kind: "schedule" \| "trigger", id, qualifiedId}` or `null`) in `instance.json`, on the `spawned` event and on `oats status --json` rows; on a remote row only from a host that lists the feature ([Made by an automation](#made-by-an-automation)). A label, never proof. Absent: no `automation` key anywhere | |
 | `settings-set` | `oats settings set <capability> <key> <value>` and `oats settings unset <capability> <key>`: one host setting recorded in the deployment's `oats-local.yaml` by the kernel's own writer and the resolver's own checks, answering `{capability, key, previous, value, effective, changed, file}` ([`oats settings`](#oats-settings)). An operator's command: `E_SETTINGS_OPERATOR_ONLY` inside an instance. Absent: no such command (`E_UNKNOWN_COMMAND`), and a host setting is a hand edit | |
 | `hook-receipt` | a capability's spawn hook may publish its receipt while it runs (`"spawnReceipt": true` in its manifest): frames on fd 3, each acknowledged on fd 4 once it is durably in the home's marker; see [capabilities.md](capabilities.md#commands-and-hooks). A capability that needs it sets its `compatibility.oats` floor to the first kernel that lists it |
+| `spawn-team` | `oats spawn <soul> --team <label>`: one of the soul's teams chosen for the start, its default and only team, bound by the confirmed decision (`effective.team`) and by an idempotency key ([A start's chosen team](workspaces.md#a-souls-default-team-and-its-teams)); `teamChoiceLost` on `oats inspect --home` and the readiness item `team-choice-lost` when the chosen team is no longer offered. Gate on the probe: an older kernel refuses `--team`. A routed spawn with `--team` needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent) | |
 
 Payload-only integers, never in the probe: `onboardApi: 2`, `syncApi: 1`,
 `workspaceStatusApi: 1`, `capabilitiesApi: 1`, the `oats souls` document's
@@ -718,7 +719,8 @@ capabilities}`, each the soul.yaml section as written or `null`.
 with `--instructions`, which takes a soul subject (`--home` is `E_BAD_ARGS`);
 without the flag the key is absent and nothing extra is composed. It is the
 AGENTS.md a spawn of this soul here with no flags would write, produced by
-spawn's own composition — each capability's inject, then the kernel blocks,
+spawn's own composition — each capability's inject, then the work briefing
+(the boundary and work-mode blocks of the capability that carries it),
 materialized into a scratch home outside the deployment and removed. It is
 `{file: null, text, truncated, resolution, body, sources}`. `text` and
 `truncated` follow the 200,000-character cap of `instructions`; `resolution` is
@@ -727,9 +729,13 @@ the resolution revision it was composed at. `body` is the soul's own AGENTS.md,
 block in text order like `instance.instructions.sources`, as `{source, file,
 start, end, truncated}`: `source` is the marker's (`kernel:instance-boundary`,
 `work-mode:<mode>`, `capability:<id>`). `file` is home-relative by design here
-— `.oats/modules/<id>/<inject>` for a capability, `null` for a kernel block —
-while `instance.instructions.sources[].file` is a host path: same key,
-different base. Ranges are `[start, end)` into `text` in JavaScript string
+— `.oats/modules/<id>/<inject>` for a capability's inject, and since OATS
+0.71.0 `.oats/modules/<id>/<file>` for a work-briefing block too (a kernel
+before it answered `null` for those) — while
+`instance.instructions.sources[].file` is a host path: same key, different
+base. A work-briefing block (`kernel:instance-boundary`, `work-mode:<mode>`)
+also carries `capability`, the id of the capability whose briefing it is
+([Work-briefing provenance](#work-briefing-provenance)). Ranges are `[start, end)` into `text` in JavaScript string
 units; `sources` is contiguous with `body` and with each other, with no
 overlaps (each part ends after the blank line that separates it from the
 next). A block's range includes its opening and closing marker lines. Ranges
@@ -1882,6 +1888,43 @@ capabilities | package <id>'s capabilities> were not checked …`, never an
 empty list read as "no warning". Older kernels answer no such `warnings` key
 (inspect, readiness, show, doctor) and refuse the capability instead.
 
+<a id="work-briefing-provenance"></a>
+### Composition warnings and work-briefing provenance (OATS 0.71.0)
+
+Two warnings come from a soul's resolution itself, wherever it resolves. The
+three refusals beside them (`E_WORK_BRIEFING_CONFLICT`,
+`E_CORE_BRIEFING_MISSING`, `E_CAPABILITY_LAYER_MISSING`) are composing's: a
+spawn, its preview, `inspect --soul`, `doctor --soul`, `readiness --soul` and
+`instance upgrade` meet them, and `oats souls` answers such a soul with
+`spawnable: false` and the refusal as its `problem`; a start or a restart of an
+existing home, and `inspect --home`, never do (its sandbox allowances included).
+
+| Code | Further keys | Message |
+|---|---|---|
+| `no-work-briefing` | | `<soul> composes no instance-boundary or work-mode briefing`: no resolved capability declares `workBriefing` (the soul turned `oats.core` off and names none of its own); the spawn goes ahead without the two blocks |
+| `threads-default-omitted` | `capability`, `layer` | `<soul> has no <layer> capability, so the workspace default <capability> is left out`: a workspace default declares `requiresLayers` and the soul's slot is empty, so it is not composed |
+
+`oats spawn --preview` and `oats spawn` answer each as one string in
+`warnings[]`, `<code>: <message>`, within the bounds of the capability
+warnings: each at most 1000 characters, and at most 32 lines, the last then
+`<n> more composition warnings are not shown (oats doctor --soul lists every
+one)`. A same-key replay of a spawn answers
+`no-work-briefing` again, from the instructions the home recorded; it cannot
+answer `threads-default-omitted`, because a default left out leaves nothing in
+the home to read it from. `oats doctor --soul --json` answers each as
+an object, `{code, message}` with the further keys, in its `warnings[]` beside
+the capability warnings above, and its text output prints them as it prints
+those. `oats inspect` does not report them.
+
+A home spawned by OATS 0.71.0 or later records, on each work-briefing block of
+`instance.json` `instructions` and `composition.materialized.instructions`
+(and so `instance.instructions.sources[]` of `inspect --home`), the capability
+that carried it: `{"source": "kernel:instance-boundary", "file": "…", "capability":
+"oats.core"}`. The sources keep their names; `file` keeps its meaning and is
+now the path of the file in the home's module copy, under `.oats/modules/<id>/`.
+A home spawned before has no `capability` key, and reads as it did; treat a
+block without it as before.
+
 `oats doctor --json` reports the Git version and whether it supports partial
 caches in an existing `information[]` line starting `git-version:` (text:
 `INFO: git-version: …`). Git before 2.45 uses the whole-tree fallback; this
@@ -2079,7 +2122,7 @@ the blocking problem `team-unmapped`.
 |---|---|
 | `oats spawn … --preview` | `teams` (unmapped included), `defaultTeam` |
 | `oats inspect --soul` | `teams`, `defaultTeam`, `teamsSource: "live"` |
-| `oats inspect --home` | `teams`, `defaultTeam`, `teamsSource` (`"live"`, or `"recorded"` when the workspace cannot be read; `teams: null` when none was recorded), `recordedDefaultTeam` |
+| `oats inspect --home` | `teams`, `defaultTeam`, `teamsSource` (`"live"`, or `"recorded"` when the workspace cannot be read; `teams: null` when none was recorded), `recordedDefaultTeam`, and `teamChoiceLost` (`{label, code}`) only when a live read finds the start's chosen team no longer offered |
 | `oats readiness` | items under `checks.configured` |
 | `oats souls` rows | `teams`, `defaultTeam` (`null` when they do not resolve) |
 | `oats workspace status` | `workspace.teams` |
@@ -2519,6 +2562,7 @@ problem's own keys.
 | `team-unmapped` | failure if `default`, else warning | `label`, `default`, `at` | a shared team without `team` |
 | `team-label-collision` | warning | `label`, `shared`, `local` (each `{team, description, at}`) | a label in both files |
 | `default-team-changed` | warning | `recorded`, `current` | `--home` with live teams: the default changed since the spawn |
+| `team-choice-lost` | failure | `label`, `refusal` | `--home` with live teams: the team its start chose (`spawn --team`) is no longer offered here (`refusal`: `E_TEAM_NOT_ELIGIBLE` or `E_TEAM_UNKNOWN`); the home has no team, and the remedy (`respawn`) is a new instance in a team the soul is offered. It replaces `default-team-changed` for that home |
 | `E_TEAM_UNKNOWN` | failure | `label`, `at` | a local default no file declares |
 | `E_WORKSPACE_SCHEMA` | failure | `condition: "local-teams-closed"`, `path`, `keys` | `oats-local.yaml` declares `teams` / `defaultTeam` and the workspace does not allow local teams |
 | `team-soul-unknown` | warning | `key`, `at` | a `souls:` key that is no discovered soul's key, or a `<name>/*` pattern that matches none of them; never `"*"` (a typo guard; a pattern's `message` and `fix` are its own) |
@@ -3333,6 +3377,10 @@ model, launchConfig, yolo, backend, childSpawns, relation, providers}`;
 (feature `instance-background`) is there only when the instance will be
 background, so a decision without it keeps the revision it had: an apply
 whose resolved value differs from the preview's is `E_DECISION_STALE`.
+`effective.team` is the start's chosen team (`--team`), there only when one
+was given, in the same way: an apply without the previewed choice, or with
+another, is `E_DECISION_STALE`, and an idempotency key replayed with another
+(or none) is `E_IDEMPOTENCY_CONFLICT`.
 `revision` (24 hex) hashes the decision.
 
 Apply with `oats spawn <soul> … --expect-decision <revision> --json`. Any drift
@@ -3748,6 +3796,9 @@ kernel stage raised as well.
 | `E_PACKAGE_MISSING`, `E_PACKAGE_INTEGRITY`, `E_LOCK_SCHEMA` | | the lock does not provide it (standalone: `{…, standalone: true, reason: "no-catalog", catalog}`) |
 | `E_PACKAGE_INTEGRITY` | `{package, version, commit, expected, actual}` | a composed package's tree at the locked commit does not digest to the lock's `integrity` (`expected`); `actual` is the digest read. Preview and apply, before anything is written ([The integrity check at spawn](packages.md#the-integrity-check-at-spawn)) |
 | `E_SLOT_CONFLICT`, `E_SKILL_DUPLICATE` | | the composition conflicts |
+| `E_WORK_BRIEFING_CONFLICT` | `{capabilities, soul}` | two resolved capabilities declare `workBriefing` (OATS 0.71.0, [capabilities.md](capabilities.md#what-an-instance-receives)) |
+| `E_CORE_BRIEFING_MISSING` | `{capability, version, from, kernel, soul, since}` | `oats.core` resolves at a version that declares no `workBriefing`; `since` is the first `oats.framework` release whose core does. Also `oats instance upgrade --plan` (OATS 0.71.0) |
+| `E_CAPABILITY_LAYER_MISSING` | `{capability, layer, soul}` | a capability the soul names declares `requiresLayers`, and the soul's slot for `layer` is empty (OATS 0.71.0, [capabilities.md](capabilities.md#manifest)) |
 | `E_WORKSPACE_SCHEMA` | `{path, key, reason}` | a removed key or invalid payload |
 | `E_CLONE_MISSING`, `E_CLONE_MISMATCH` | | the member's clone is missing or wrong |
 | `E_CHILD_SPAWNS_DISABLED` | `{parent, policy}` | the parent's policy is off |

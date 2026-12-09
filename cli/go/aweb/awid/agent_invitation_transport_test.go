@@ -322,3 +322,40 @@ func TestAgentInvitationTransportBoundsResponseAndCancellation(t *testing.T) {
 		})
 	}
 }
+
+// A hosted address invitation is minted with the inviter's existing member
+// request authentication, at the organisation's member-invitations route.
+func TestMemberInvitationMintIsATeamAuthenticatedPost(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := testTeamCertificate(t, key, "starter")
+	body := []byte(`{"address":"bob@example.com","team":"builders"}`)
+	for _, mount := range []string{"", "/api"} {
+		var seen int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seen++
+			got, _ := io.ReadAll(r.Body)
+			if r.Method != "POST" || r.URL.Path != "/api/v1/organisations/member-invitations" || string(got) != string(body) {
+				t.Errorf("mint reached %s %s with %s", r.Method, r.URL.Path, got)
+			}
+			wantCert, _ := EncodeTeamCertificateHeader(cert)
+			if r.Header.Get(HeaderTeamCertificate) != wantCert || r.Header.Get(HeaderIDChain) != "retained-inviter-chain" || r.Header.Get(HeaderSignedPayload) == "" {
+				t.Error("the mint did not carry the inviter's member request authentication")
+			}
+			w.WriteHeader(http.StatusOK)
+			io.WriteString(w, `{}`)
+		}))
+		client, err := NewWithCertificate(server.URL+mount, key, cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.idChainHeader = "retained-inviter-chain"
+		answer, err := client.PostAgentInvitation(context.Background(), MemberInvitationMint, body)
+		server.Close()
+		if err != nil || answer.StatusCode() != http.StatusOK || seen != 1 {
+			t.Fatalf("mount %q: %v, %d requests", mount, err, seen)
+		}
+	}
+}

@@ -6,11 +6,11 @@
 // is left in the child's, never in this file's own.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
-import { LOGIN_FALLBACK_WARNING, fixtureBase, inheritedEnv, loginFallbackReason, noLoginShell, oatsSocket } from "./helpers/host-fixture.mjs";
+import { LOGIN_FALLBACK_WARNING, fixtureBase, inheritedEnv, loginFallbackReason, noLoginShell, oatsSocket, fakeProgram, killTmuxServer, waitForExit } from "./helpers/host-fixture.mjs";
 
 const HOST = new URL("./helpers/host-fixture.mjs", import.meta.url).href;
 const CORE = new URL("../lib/core.mjs", import.meta.url).href;
@@ -26,8 +26,7 @@ function inFixture(t, body, { isolated = false } = {}) {
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const dir = join(base, "tmux");
   mkdirSync(join(base, "home"), { recursive: true });
-  writeFileSync(join(base, "driver.mjs"), `import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+  writeFileSync(join(base, "driver.mjs"), `import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 const H = await import(${JSON.stringify(HOST)});
 const base = ${JSON.stringify(base)}, dir = ${JSON.stringify(dir)}, line = H.LOGIN_FALLBACK_WARNING["no-shell"], out = {};
@@ -272,14 +271,9 @@ test("the kernel's own line, from a real start in a session environment, is each
   const { out, stderr } = inFixture(t, `
 const restore = H.isolateSessionEnvironment(base);
 const core = await import(${JSON.stringify(CORE)});
-/** Kill the fixture's server and wait until it has exited: the next call plans a start again. */
-const killServer = () => {
-  const on = (...args) => execFileSync("tmux", ["-S", H.oatsSocket(), ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  const pid = Number(on("display-message", "-p", "#{pid}"));
-  on("kill-server");
-  const gone = () => { try { process.kill(pid, 0); return false; } catch { return true; } };
-  for (let i = 0; !gone() && i < 400; i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-};
+/** Kill the fixture's server and wait until it and its panes have exited: the next call plans a start
+ *  again. A wait that runs out fails here, naming what is still there. */
+const killServer = () => H.killTmuxServer(H.oatsSocket());
 /** What the kernel writes on stderr while it makes sure of the session, held as a test holds it. */
 const heard = (session) => {
   const earlier = process.stderr.write, said = [];
@@ -292,9 +286,9 @@ let e = H.expectLoginFallback(); core.ensureOatsTmuxSession("one", base);
 out.first = ended(e);
 e = H.expectLoginFallback(); core.ensureOatsTmuxSession("two", base);
 out.second = ended(e);
-killServer();
+await killServer();
 out.missingShell = heard("three");
-killServer();
+await killServer();
 delete process.env.OATS_TEST_LOGIN_SHELL;
 out.notHome = heard("four");
 try { restore(); out.restored = true; } catch (err) { out.restored = err.message; }
@@ -304,4 +298,44 @@ try { restore(); out.restored = true; } catch (err) { out.restored = err.message
   assert.deepEqual(out.notHome, [LOGIN_FALLBACK_WARNING["not-home"]]);
   assert.equal(out.restored, true, "the session environment's own check holds: its line came, and its server was there");
   assert.equal(stderr, "");
+});
+
+test("a teardown whose processes outlast its wait stops there, naming them, before the next read; one whose processes exit goes on", async (t) => {
+  const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });
+  t.after(() => sleeper.kill("SIGKILL"));
+  let read = false;
+  // pid 1 is there for every user: kill(1, 0) succeeds as root and answers EPERM otherwise, and neither is ESRCH.
+  await assert.rejects(async () => { await waitForExit([sleeper.pid, 1], "the server and its panes to exit", 200); read = true; },
+    new RegExp(`timed out waiting for the server and its panes to exit: ${sleeper.pid}, 1 still there`));
+  assert.equal(read, false, "the next read never runs");
+  sleeper.kill("SIGKILL");
+  await waitForExit([sleeper.pid], "the server and its panes to exit", 10000);
+  read = true;
+  assert.equal(read, true);
+});
+
+test("a tmux teardown with no server returns; one whose server answers but whose panes cannot be listed fails there, naming why; one whose panes are listed waits for them", async (t) => {
+  const dir = fixtureBase("oats-few-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const live = () => { const p = spawn("sleep", ["30"], { stdio: "ignore" }); t.after(() => p.kill("SIGKILL")); return p; };
+  // A stand-in for tmux: the server is `server`, its panes are what `panes` prints, kill-server ends the server.
+  const tmux = (name, { server, panes }) => fakeProgram(dir, name, `case " $* " in
+  *" display-message "*) echo ${server.pid} ;;
+  *" list-panes "*) ${panes} ;;
+  *" kill-server "*) kill ${server.pid} ;;
+esac`);
+  const socket = join(dir, "oats");
+
+  // No server: every call is recorded and none signals anything; only display-message may be asked.
+  const calls = join(dir, "calls");
+  await killTmuxServer(socket, fakeProgram(dir, "none", `echo "$*" >> '${calls}'\necho 'no server running' >&2\nexit 1`), 500);
+  assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), [`-u -S ${socket} display-message -p #{pid}`], "with no server, the teardown asks only whether one answers");
+
+  const unlisted = live(), pane = live();
+  await assert.rejects(killTmuxServer(socket, tmux("unlisted", { server: unlisted, panes: "echo 'lost server' >&2; exit 1" }), 500),
+    new RegExp(`the tmux server on ${socket} answered \\(pid ${unlisted.pid}\\) but its panes could not be listed: .*lost server`));
+
+  const listed = live();
+  await assert.rejects(killTmuxServer(socket, tmux("listed", { server: listed, panes: `echo ${pane.pid}` }), 500),
+    new RegExp(`timed out waiting for the tmux server on ${socket} and its panes to exit: ${pane.pid} still there`));
 });

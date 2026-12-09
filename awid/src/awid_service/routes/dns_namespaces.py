@@ -275,6 +275,11 @@ class NamespaceUpdateRequest(BaseModel):
     default_delivery_origin: str | None = Field(None, max_length=512)
     organisation_record: dict[str, Any] | None = None
 
+    # Fresh founding must not replace an already-applied organisation. The
+    # closed request and covering body hash make unsupported old servers fail
+    # rather than silently treating this as an unconditional update.
+    organisation_record_create_only: bool = Field(default=False, strict=True)
+
     @field_validator("default_delivery_origin")
     @classmethod
     def validate_default_delivery_origin(cls, value: str | None) -> str | None:
@@ -569,10 +574,16 @@ async def update_namespace(
     db = db_infra.get_manager("aweb")
     domain = _validate_domain(domain)
     present = body.model_fields_set
-    if not present:
+    if not present or not present.intersection(
+        {"default_delivery_origin", "organisation_record"}
+    ):
         raise HTTPException(status_code=422, detail="Namespace update names no field")
     sets_origin = "default_delivery_origin" in present
     sets_record = "organisation_record" in present
+    if body.organisation_record_create_only and not sets_record:
+        raise HTTPException(
+            status_code=422, detail="Create-only needs an organisation record"
+        )
     if sets_record:
         await _require_strict_record_body(request, domain, body.organisation_record)
     caller_did = await _verify_controller_signature(
@@ -594,7 +605,7 @@ async def update_namespace(
     async with db.transaction() as tx:
         existing = await tx.fetch_one(
             """
-            SELECT namespace_id, controller_did, parent_domain, parent_controller_key
+            SELECT namespace_id, controller_did, parent_domain, parent_controller_key, organisation_record
             FROM {{tables.dns_namespaces}}
             WHERE domain = $1 AND deleted_at IS NULL
             FOR UPDATE
@@ -612,6 +623,11 @@ async def update_namespace(
             _verify_record_for_update(
                 request, domain, body.organisation_record, existing["controller_did"]
             )
+            if (
+                body.organisation_record_create_only
+                and existing["organisation_record"] is not None
+            ):
+                raise _coded("organisation_already_founded", 409)
 
         row = await tx.fetch_one(
             """

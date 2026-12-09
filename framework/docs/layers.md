@@ -55,6 +55,10 @@ The official providers are `oats.jira` and `oats.linear`. Messaging is conversat
 - **Operating knowledge.** How to operate and configure OATS is capability
   content: `oats.core` and `oats.setup` from the `oats.framework` package
   ([souls-and-instances.md](souls-and-instances.md#oats-operational-knowledge-is-a-capability)).
-  The kernel writes only the home-versus-work and work-mode briefings.
+  So are the home-versus-work and work-mode briefings: the kernel composes the
+  work briefing of the one capability that declares `workBriefing` (`oats.core`
+  by default), and none when no capability carries one
+  ([capabilities.md](capabilities.md#what-an-instance-receives)). The kernel
+  keeps no instruction text of its own.
 - **Proof of readiness.** A valid manifest or a declared team is not a working
   provider; `oats readiness` asks the provider.
