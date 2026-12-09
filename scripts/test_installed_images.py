@@ -529,3 +529,28 @@ class TimedOutBuild(unittest.TestCase):
         self.assertIn("partial err", log)
         self.assertIn("completion: unknown", log)
         self.assertNotIn("exit:", log)
+
+
+class BaseDefaults(unittest.TestCase):
+    """Each base image an installed Dockerfile builds FROM has a default (no InvalidDefaultArgInFrom warning),
+    and that default is the pin installed_images.py passes, so the two cannot drift apart."""
+
+    def test_each_from_argument_defaults_to_its_pin(self):
+        installed = Path(__file__).resolve().parent / "e2e" / "installed"
+        for name, pins in (
+            (
+                "operator.Dockerfile",
+                {"PYTHON_IMAGE": images.PYTHON_IMAGE, "UV_IMAGE": images.UV_IMAGE},
+            ),
+            (
+                "machine.Dockerfile",
+                {
+                    "NODE_IMAGE": images.MACHINE_NODE_IMAGE,
+                    "UV_IMAGE": images.MACHINE_UV_IMAGE,
+                },
+            ),
+        ):
+            text = (installed / name).read_text(encoding="utf-8")
+            for argument, pin in pins.items():
+                with self.subTest(dockerfile=name, argument=argument):
+                    self.assertIn(f"\nARG {argument}={pin}\n", text)

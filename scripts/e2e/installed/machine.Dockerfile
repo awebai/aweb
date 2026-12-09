@@ -3,8 +3,8 @@
 # the pair's framework and the client's channel runner; Hermes at the Makefile's HERMES_SOURCE_SHA, installed as
 # the user-paths Hermes stage installs it, as the runtime that answers the agent's mail. Nothing here holds an
 # identity; the container is removed with its world. Bases are pinned by digest; Hermes's packages are uv.lock's.
-ARG NODE_IMAGE
-ARG UV_IMAGE
+ARG NODE_IMAGE=node:22-bookworm-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e597550000edbe78fdc2594d5cd8de1a217f504c
 FROM ${UV_IMAGE} AS uv
 FROM ${NODE_IMAGE}
 ARG HERMES_SOURCE_SHA
