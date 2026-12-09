@@ -269,5 +269,82 @@ class NoTeamKey(unittest.TestCase):
                 sc.check_holds_no_team_key(["signing.key", "team-keys"], where)
 
 
+HOME = "/home/machine/oats/deployment/agents/seat/instances/seat-1"
+SEAT_HOME = f"{HOME}/.aweb-standing-seat"
+
+
+def registered() -> dict:
+    return {
+        "status": "registered",
+        "home": HOME,
+        "identity_home": SEAT_HOME,
+        "team_id": TEAM,
+        "delivery": "channel",
+        "runtime_delivery": "external",
+    }
+
+
+def wake_status() -> dict:
+    return {
+        "updated_at": "2026-12-09T10:00:00Z",
+        "state_dir": "/home/machine/.config/aweb-standing/wake",
+        "daemon_running": False,
+        "max_streams": 64,
+        "streams": [],
+        "instances": [
+            {
+                "home": HOME,
+                "identity_home": SEAT_HOME,
+                "delivery": "channel",
+                "phase": "pending",
+                "paused": False,
+                "receive_identities": [
+                    {
+                        "identity_home": SEAT_HOME,
+                        "team_id": TEAM,
+                        "stream_admitted": False,
+                    }
+                ],
+            }
+        ],
+        "readiness": {
+            "home": HOME,
+            "ready": False,
+            "code": "daemon_not_running",
+            "reason": "Start the wake service.",
+        },
+        "control_error": "no standing wake store",
+    }
+
+
+class Wake(unittest.TestCase):
+    def test_the_seat_s_home_is_registered_for_its_own_identity_in_the_team(self):
+        self.assertEqual(
+            sc.check_registered(registered(), wake_status(), HOME, TEAM),
+            wake_status()["instances"][0],
+        )
+        for change in (
+            lambda r, w: r.update(status="pending"),
+            lambda r, w: r.update(home="/elsewhere"),
+            lambda r, w: r.update(identity_home=HOME),
+            lambda r, w: r.update(team_id="admin:other.test"),
+            lambda r, w: w["readiness"].update(code="home_not_registered"),
+            lambda r, w: w["readiness"].update(home="/elsewhere"),
+            lambda r, w: w.update(daemon_running=True),
+            lambda r, w: w.update(instances=[]),
+            lambda r, w: w.update(instances=w["instances"] * 2),
+            lambda r, w: w["instances"][0].update(identity_home=HOME),
+            lambda r, w: w["instances"][0].update(receive_identities=[]),
+            lambda r, w: w["instances"][0]["receive_identities"][0].update(
+                team_id="admin:other.test"
+            ),
+            lambda r, w: w.update(registration_faults=[{"path": "x", "reason": "bad"}]),
+        ):
+            result, status = registered(), wake_status()
+            change(result, status)
+            with self.assertRaises(sc.Refused):
+                sc.check_registered(result, status, HOME, TEAM)
+
+
 if __name__ == "__main__":
     unittest.main()

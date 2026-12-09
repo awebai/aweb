@@ -2583,7 +2583,7 @@ class Journey:
 
     def start_seat(
         self, bob: str, certificate: str, machine: str, enrollment: dict
-    ) -> None:
+    ) -> tuple["seat_case.Seat", str]:
         """K8: Bob's machine starts his team agent with the kernel's own spawn (seat_case.Seat), and the founder,
         on her own computer, admits it by hand-off. Bob exports his membership at his terminal (one unlock); the
         machine reads the admin team with its own home; the seat start hands its admit request to a private
@@ -2730,6 +2730,20 @@ class Journey:
             )
             + "\n",
             encoding="utf-8",
+        )
+        return seat, home
+
+    def wake_registered(self, seat: "seat_case.Seat", home: str) -> None:
+        """K9: the seat's home is registered with the standing wake broker for the seat's own identity in the
+        admin team: the wake step's kept result, and the installed client's `wake status --home` read of it."""
+        result = json.loads(
+            seat.read("k9-wake-result", f"{home}/{seat_case.ARTIFACTS}/10-result.json")
+        )
+        row = seat_case.check_registered(
+            result, seat.wake_status(home), home, f"admin:{DOMAIN}"
+        )
+        (self.work / "k9.json").write_text(
+            json.dumps(dict(result=result, row=row), indent=2) + "\n", encoding="utf-8"
         )
 
     def handed_off(
@@ -3006,7 +3020,9 @@ class Journey:
         self.start_machine()
         machine, enrollment = self.add_machine(bob, PERSON_DOMAIN)
         # K8, "your domain, your servers" step 5: Bob's machine starts his team agent; the founder admits it.
-        self.start_seat(bob, certificate, machine, enrollment)
+        seat, home = self.start_seat(bob, certificate, machine, enrollment)
+        # K9: the seat's home is registered for wakes.
+        self.wake_registered(seat, home)
 
     def m(self) -> None:
         import mailbox_case

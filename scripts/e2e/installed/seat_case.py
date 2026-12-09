@@ -255,6 +255,15 @@ class Seat:
             raise Refused(f"the spawn made the instance homes {homes}, not one")
         return f"{self.deployment}/agents/{SOUL}/instances/{homes[0]}"
 
+    def wake_status(self, home: str) -> dict:
+        """The installed client's own read of HOME's wake registration and readiness."""
+        return json.loads(
+            self.ok(
+                "seat-wake-status",
+                self.exec(self.aweb, "wake", "status", "--home", home, "--json"),
+            )
+        )
+
     def names(self, name: str, path: str) -> list[str]:
         """The entries of the directory PATH, hidden ones included."""
         return self.ok(name, self.exec("ls", "-A", path)).split()
@@ -350,6 +359,42 @@ def check_holds_no_team_key(names: list[str], where: str) -> None:
     """A home on the machine, listed by NAMES, holds no team-keys: the team key stays with the founder."""
     if "team-keys" in names:
         raise Refused(f"{where} holds team-keys: {names}")
+
+
+def check_registered(result: dict, status: dict, home: str, team_id: str) -> dict:
+    """The wake step's result (10-result.json, the guarded `wake register` answer) and the installed client's
+    `wake status --home HOME --json`: HOME is registered for the seat's own identity home in TEAM_ID. No broker
+    runs beside the seat start, so the one verdict is daemon_not_running, and the row is the store's own
+    (aweb wake_status.go, wake_registry.go statusFromStandingStore). The row."""
+    seat_home = f"{home}/{SEAT_HOME}"
+    if (
+        result.get("status") not in {"registered", "already_registered"}
+        or result.get("home") != home
+        or result.get("identity_home") != seat_home
+        or result.get("team_id") != team_id
+    ):
+        raise Refused(
+            f"the wake step answered {result}, not {home} registered for {seat_home} in {team_id}"
+        )
+    readiness = status.get("readiness") or {}
+    rows = [row for row in status.get("instances") or [] if row.get("home") == home]
+    if (
+        status.get("daemon_running") is not False
+        or readiness.get("home") != home
+        or readiness.get("code") != "daemon_not_running"
+        or status.get("registration_faults")
+        or len(rows) != 1
+        or rows[0].get("identity_home") != seat_home
+        or [
+            (r.get("identity_home"), r.get("team_id"))
+            for r in rows[0].get("receive_identities") or []
+        ]
+        != [(seat_home, team_id)]
+    ):
+        raise Refused(
+            f"wake status for {home} is {status}; expected its one registration, for {seat_home} in {team_id}"
+        )
+    return rows[0]
 
 
 def check_started(files: dict, admission: dict, binding_id: str, team_id: str) -> None:
