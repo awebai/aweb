@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 )
@@ -187,8 +189,20 @@ func TestArchiveRefusesAStageThatIsNotThePair(t *testing.T) {
 		{"no framework", func(t *testing.T, stage string) { _ = os.RemoveAll(filepath.Join(stage, "framework")) }, "framework"},
 		{"another entry", func(t *testing.T, stage string) { writeMode(t, filepath.Join(stage, "README"), "x", 0o644) }, "README"},
 		{"a link in the bundle", func(t *testing.T, stage string) {
-			if err := os.Symlink("bin/oats.mjs", filepath.Join(stage, "framework", "link")); err != nil {
+			link := filepath.Join(stage, "framework", "link")
+			if err := os.Symlink("bin/oats.mjs", link); err != nil {
 				t.Fatal(err)
+			}
+			// A link's own mode means nothing, and Linux always gives a link
+			// rwxrwxrwx. Give it that mode where the platform lets a link's
+			// mode be set, so the link is diagnosed as a link on every target.
+			_ = unix.Fchmodat(unix.AT_FDCWD, link, 0o777, unix.AT_SYMLINK_NOFOLLOW)
+			info, err := os.Lstat(link)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm()&0o022 == 0 {
+				t.Fatalf("the link's mode %s lacks the group and other write a Linux link has", info.Mode())
 			}
 		}, "symbolic link"},
 	}
@@ -258,9 +272,10 @@ func holdsBoth(t *testing.T, dir, first, second string) bool {
 	return false
 }
 
-// The vector's case and normalization pairs: where the target cannot hold
-// both names the second exclusive create is refused, never merged; where it
-// can, both are installed and digest to the vector's value.
+// The vector's case and normalization pairs, in an archive of the whole pair:
+// where the target cannot hold both names the second exclusive create is
+// refused, never merged; where it can, every name, both twins included, is
+// installed with its own content and the bundle digests to the vector's value.
 func TestInstallOfANamePairIsRefusedOrHoldsBoth(t *testing.T) {
 	vector := loadVector(t)
 	for _, name := range []string{"case pair", "normalization pair"} {
@@ -301,7 +316,8 @@ func TestInstallOfANamePairIsRefusedOrHoldsBoth(t *testing.T) {
 				paths = append(paths, path)
 			}
 			sort.Strings(paths)
-			headers, contents = append(headers, dir("framework")), append(contents, "")
+			headers = append(headers, &tar.Header{Name: "aweb", Typeflag: tar.TypeReg, Mode: 0o755}, dir("framework"))
+			contents = append(contents, "#!/bin/sh\necho the native executable\n", "")
 			for _, path := range paths {
 				parts := strings.Split(path, "/")
 				for i := 1; i < len(parts); i++ {
@@ -329,6 +345,12 @@ func TestInstallOfANamePairIsRefusedOrHoldsBoth(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			for _, path := range paths {
+				installed, err := os.ReadFile(filepath.Join(dest, "framework", filepath.FromSlash(path)))
+				if err != nil || string(installed) != files[path].ContentUTF8 {
+					t.Fatalf("framework/%s installed as %q (%v), want %q", path, installed, err, files[path].ContentUTF8)
+				}
 			}
 			digest, err := frameworkbundle.Digest(filepath.Join(dest, "framework"))
 			if err != nil || digest != want {

@@ -1,0 +1,354 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/agentinvitation"
+	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+)
+
+// hostedJoinOutput is a hosted address invitation's join: the person's
+// identity and the team admission, reported separately. A registered
+// identity survives a pending or refused admission.
+type hostedJoinOutput struct {
+	Identity  hostedJoinIdentity  `json:"identity"`
+	Admission hostedJoinAdmission `json:"admission"`
+}
+
+type hostedJoinIdentity struct {
+	Status string `json:"status"` // "registered" or "pending"
+	ID     string `json:"id,omitempty"`
+	DIDKey string `json:"did_key,omitempty"`
+	Domain string `json:"domain,omitempty"`
+}
+
+type hostedJoinAdmission struct {
+	Status        string `json:"status"` // "joined", "already_joined", "pending" or "refused"
+	Code          string `json:"code,omitempty"`
+	TeamID        string `json:"team_id,omitempty"`
+	Alias         string `json:"alias,omitempty"`
+	CertificateID string `json:"certificate_id,omitempty"`
+	Membership    string `json:"membership,omitempty"`
+}
+
+// hostedJoinInput reads the private invitation and then the emailed code
+// from one reader, so the code is never prefetched and lost; at a terminal
+// each is read without echo.
+type hostedJoinInput struct {
+	in     io.Reader
+	errOut io.Writer
+	lines  *bufio.Reader
+}
+
+func newHostedJoinInput(in io.Reader, errOut io.Writer) *hostedJoinInput {
+	return &hostedJoinInput{in: in, errOut: errOut, lines: bufio.NewReader(io.LimitReader(in, awid.HostedInvitationTokenInputLimit+256))}
+}
+
+func (h *hostedJoinInput) line(prompt string) (string, error) {
+	if file, ok := h.in.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
+		fmt.Fprint(h.errOut, prompt)
+		raw, err := term.ReadPassword(int(file.Fd()))
+		fmt.Fprintln(h.errOut)
+		defer clear(raw)
+		return strings.TrimSpace(string(raw)), err
+	}
+	line, err := h.lines.ReadString('\n')
+	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
+
+// hostedJoinOrigin is the hosted service's origin from the invitation's API
+// base, which is that origin's /api mount.
+func hostedJoinOrigin(token awid.HostedInvitationToken) (string, error) {
+	base := strings.TrimSuffix(token.ServiceURL(), "/")
+	if !strings.HasSuffix(base, "/api") {
+		return "", usage("the invitation names no hosted service API base")
+	}
+	return awid.CanonicalRegistryServerOrigin(strings.TrimSuffix(base, "/api"))
+}
+
+// runHostedJoin joins the team of a hosted address invitation read from
+// stdin, signed in as address. With person set it is that existing person,
+// signing through their own custody; without, it obtains a new ID from the
+// service. The intent is pinned per invitation before sign-in.
+// hostedJoinFlags are the hosted service a driver names, which must be the
+// invitation's, and, for a new ID only, its registry and sign-in home.
+type hostedJoinFlags struct {
+	Service, Registry, AuthHome string
+}
+
+func runHostedJoin(cmd *cobra.Command, person *personSelection, address, name string, flags hostedJoinFlags, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+	defer cancel()
+	input := newHostedJoinInput(cmd.InOrStdin(), cmd.ErrOrStderr())
+	raw, err := input.line("Paste the team invitation you were sent: ")
+	if err != nil {
+		return usage("supply the team invitation as one line on stdin")
+	}
+	token, err := awid.ParseHostedInvitationToken(raw)
+	clear([]byte(raw))
+	if err != nil {
+		return err
+	}
+	origin, err := hostedJoinOrigin(token)
+	if err != nil {
+		return err
+	}
+	if service := strings.TrimSuffix(strings.TrimSpace(flags.Service), "/"); service != "" {
+		named, err := awid.CanonicalRegistryServerOrigin(strings.TrimSuffix(service, "/api"))
+		if err != nil || named != origin {
+			return usage("--service %s is not the invitation's service %s", flags.Service, origin)
+		}
+	}
+	address = strings.TrimSpace(address)
+	if address == "" {
+		return usage("--address is required: the email address the invitation was sent to")
+	}
+	readCode := func(ctx context.Context) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return input.line("Enter the code from the email: ")
+	}
+	out := hostedJoinOutput{Identity: hostedJoinIdentity{Status: "pending"}, Admission: hostedJoinAdmission{Status: "pending"}}
+	admission, err := admitHosted(ctx, cmd, person, token, origin, address, name, flags, readCode, &out)
+	if err != nil {
+		if out.Identity.Status == "registered" {
+			return hostedJoinRefused(cmd, out, err)
+		}
+		return err
+	}
+	if admission.Status != "admitted" {
+		// The original acceptance stays pending; the same join resumes it.
+		out.Admission.CertificateID = admission.CertificateID
+		if err := printOutput(cmd, out, formatHostedJoin); err != nil {
+			return err
+		}
+		return &retainedResult{exit: 2, message: "admission pending"}
+	}
+
+	// The admission phase has released the invitation, the person's custody
+	// and the hosted sign-in. The registered certificate is the membership:
+	// read it back active at the team's registry and install it, as a
+	// fixed-person join does, through its own custody opening.
+	domain, _, err := awid.ParseTeamID(admission.TeamID)
+	if err != nil {
+		return hostedJoinRefused(cmd, out, err)
+	}
+	registry, err := registrysel.DomainRegistry(ctx, teamServiceResolver, domain, "")
+	if err != nil {
+		return hostedJoinRefused(cmd, out, err)
+	}
+	encoded, err := encodeTeamInvitation(teamInvitation{V: 1, TeamID: admission.TeamID, RegistryURL: registry, CertificateID: admission.CertificateID, MemberDIDAW: out.Identity.ID, MemberDomain: out.Identity.Domain})
+	if err != nil {
+		return hostedJoinRefused(cmd, out, err)
+	}
+	selection := person
+	if selection == nil {
+		selection = &personSelection{ID: out.Identity.ID, Domain: out.Identity.Domain, Show: cmd.ErrOrStderr()}
+		personAt(selection)
+	}
+	joined, err := hostedJoinInstall(ctx, selection, encoded, teamServiceResolver)
+	if err != nil {
+		return hostedJoinRefused(cmd, out, err)
+	}
+	if joined.TeamID != admission.TeamID || joined.CertificateID != admission.CertificateID || joined.Alias != admission.Name {
+		return hostedJoinRefused(cmd, out, refuse("admission_target_mismatch", "the installed membership is not the admitted one"))
+	}
+	out.Admission = hostedJoinAdmission{Status: joined.Status, TeamID: joined.TeamID, Alias: joined.Alias, CertificateID: joined.CertificateID, Membership: joined.Membership}
+	return printOutput(cmd, out, formatHostedJoin)
+}
+
+// hostedJoinInstall installs an admitted certificate: the fixed-person
+// join's own path, which opens the person's custody itself.
+var hostedJoinInstall = executeTeamJoin
+
+// admitHosted is the admission phase of a hosted join. It holds the
+// invitation's join, the person's custody and the hosted sign-in, and
+// releases all of them when it returns: signs in as the pinned person,
+// binds or obtains their ID, inspects the invitation and accepts it with the
+// retained acceptance until the service admits it or ctx ends. out records
+// the identity as soon as it is registered.
+func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelection, token awid.HostedInvitationToken, origin, address, name string, flags hostedJoinFlags, readCode func(context.Context) (string, error), out *hostedJoinOutput) (founderauth.TeamAdmission, error) {
+	var none founderauth.TeamAdmission
+	join, err := openHostedJoin(token.Encoded())
+	if err != nil {
+		return none, err
+	}
+	defer join.Close()
+	options := founderauth.Options{Origin: origin, Address: address, Resolver: teamServiceResolver}
+
+	var profile *founderauth.Profile
+	if person != nil {
+		if pinned := join.Pinned(); pinned != nil && pinned.Branch != "existing" {
+			return none, refuse("join_subject_changed", "this invitation's join was started to obtain a new ID; resume it without --human")
+		}
+		custody, err := openPersonCustody(ctx, person, teamServiceResolver)
+		if err != nil {
+			return none, err
+		}
+		defer custody.close()
+		domain := strings.TrimSpace(person.Domain)
+		selected, err := loadHumanParent(domain, strings.TrimSpace(person.ID))
+		if err != nil {
+			return none, err
+		}
+		record := selected.record
+		if err := join.Pin(hostedJoinContext{Origin: origin, Address: address, Branch: "existing",
+			Subject: &hostedJoinSubject{ID: record.StableID, Key: record.DIDKey, Domain: domain, Custody: selected.dir}}); err != nil {
+			return none, err
+		}
+		session, err := custody.session(person, selected)
+		if err != nil {
+			return none, err
+		}
+		session.operation = "join a team at " + origin
+		session.watchSignals()
+		defer session.close()
+		options.Scopes = []string{"cli.person_bind", "cli.team_accept"}
+		profile, err = founderauth.OpenSubject(options, founderauth.Subject{ID: record.StableID, Key: record.DIDKey, Domain: domain, Chain: selected.chain, Sign: personSigner(session, domain, selected)})
+		if err != nil {
+			return none, err
+		}
+		defer profile.Close()
+		if err := profile.LoginSession(ctx, readCode); err != nil {
+			return none, err
+		}
+		if err := profile.BindSubject(ctx); err != nil {
+			return none, err
+		}
+	} else {
+		options.Scopes = []string{"cli.person_bind", "cli.person_issue", "cli.team_accept"}
+		options.Registry = flags.Registry
+		pinned := join.Pinned()
+		if pinned == nil {
+			// The first command chooses the person: the sign-in's own,
+			// created or reused at its protected home.
+			options.Home = flags.AuthHome
+			profile, err = founderauth.Open(options)
+		} else if pinned.Branch != "new" {
+			return none, refuse("join_subject_changed", "this invitation's join was started with an existing ID; resume it with --human and --human-domain")
+		} else {
+			// A resume reopens the pinned person's sign-in and never makes
+			// another: missing state refuses.
+			if flags.AuthHome != "" {
+				if home, err := filepath.Abs(flags.AuthHome); err != nil || home != pinned.Subject.Custody {
+					return none, refuse("join_subject_changed", "this invitation's join was started at another sign-in home; resume it with its original --auth-home")
+				}
+			}
+			options.Home = pinned.Subject.Custody
+			profile, err = founderauth.OpenExisting(options)
+		}
+		if err != nil {
+			return none, err
+		}
+		defer profile.Close()
+		if err := join.Pin(hostedJoinContext{Origin: origin, Address: address, Branch: "new",
+			Subject: &hostedJoinSubject{ID: profile.ID(), Key: profile.Key(), Domain: profile.Domain(), Custody: profile.Home()}}); err != nil {
+			return none, err
+		}
+		if err := profile.LoginSession(ctx, readCode); err != nil {
+			return none, err
+		}
+		if _, err := profile.WaitEnrollment(ctx, func() {
+			fmt.Fprintln(cmd.ErrOrStderr(), "Waiting for the issuer to finish your new ID…")
+		}); err != nil {
+			return none, err
+		}
+	}
+	out.Identity = hostedJoinIdentity{Status: "registered", ID: profile.ID(), DIDKey: profile.Key(), Domain: profile.Domain()}
+
+	inspect, err := agentinvitation.BuildInspect(token)
+	if err != nil {
+		return none, err
+	}
+	claim, err := profile.InspectTeamInvitation(ctx, inspect.Body())
+	if err != nil {
+		return none, err
+	}
+	out.Admission.TeamID = claim.TeamID
+	if claim.AliasHint != nil {
+		if name != "" && !strings.EqualFold(strings.TrimSpace(name), *claim.AliasHint) {
+			return none, refuse("commitment_mismatch", "the invitation fixes the name %q; --name %q differs", *claim.AliasHint, name)
+		}
+		name = *claim.AliasHint
+	}
+	if strings.TrimSpace(name) == "" {
+		return none, usage("--name is required: this invitation leaves your name in the team to you")
+	}
+	idChain, err := profile.Chain()
+	if err != nil {
+		return none, err
+	}
+	accept, err := agentinvitation.BuildPersonAccept(awid.IDChainSubject{ID: profile.ID(), DIDKey: profile.Key()}, idChain, token, name)
+	if err != nil {
+		return none, err
+	}
+	target := founderauth.TeamAdmissionTarget{InviteID: claim.InviteID, TeamID: claim.TeamID, Name: strings.ToLower(strings.TrimSpace(name))}
+	if err := join.RecordAcceptance(hostedJoinTarget{InviteID: target.InviteID, TeamID: target.TeamID, Name: target.Name}, accept.Body()); err != nil {
+		return none, err
+	}
+	for {
+		admission, err := profile.AcceptTeamInvitation(ctx, accept.Body(), target)
+		if err != nil || admission.Status == "admitted" {
+			return admission, err
+		}
+		wait := time.Duration(max(admission.RetryAfterSeconds, 1)) * time.Second
+		select {
+		case <-ctx.Done():
+			return admission, nil
+		case <-time.After(wait):
+		}
+	}
+}
+
+// hostedJoinRefused reports a refused or failed admission beside the
+// identity it leaves in place, and exits nonzero.
+func hostedJoinRefused(cmd *cobra.Command, out hostedJoinOutput, err error) error {
+	out.Admission.Status = "refused"
+	out.Admission.Code = "admission_failed"
+	var service *founderauth.Error
+	var typed *refusal
+	switch {
+	case errors.As(err, &service):
+		out.Admission.Code = service.Code
+	case errors.As(err, &typed):
+		out.Admission.Code = typed.code
+	}
+	fmt.Fprintln(cmd.ErrOrStderr(), err)
+	if perr := printOutput(cmd, out, formatHostedJoin); perr != nil {
+		return perr
+	}
+	return &retainedResult{exit: 2, message: err.Error()}
+}
+
+func formatHostedJoin(v any) string {
+	out := v.(hostedJoinOutput)
+	var b strings.Builder
+	if out.Identity.Status == "registered" {
+		fmt.Fprintf(&b, "Identity: %s (%s)\n", out.Identity.ID, out.Identity.Domain)
+	}
+	switch out.Admission.Status {
+	case "joined", "already_joined":
+		fmt.Fprintf(&b, "Joined %s as %s (%s)\n", out.Admission.TeamID, out.Admission.Alias, out.Admission.Membership)
+	case "pending":
+		fmt.Fprintf(&b, "Admission to %s is pending; run the same join again to resume it\n", out.Admission.TeamID)
+	default:
+		fmt.Fprintf(&b, "Admission refused: %s\n", out.Admission.Code)
+	}
+	return b.String()
+}

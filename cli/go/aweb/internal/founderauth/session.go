@@ -86,13 +86,19 @@ type state struct {
 	Invitation     *Invitation    `json:"invitation"`
 	Receipt        map[string]any `json:"registration_receipt,omitempty"`
 	IssueSession   string         `json:"issue_session,omitempty"`
+	// Subject marks a profile opened for an existing person (OpenSubject):
+	// it holds no key, and the person's own custody signs.
+	Subject *subjectRef `json:"subject,omitempty"`
 }
 type Profile struct {
 	options Options
 	state   *state
 	store   awconfig.RecoveryFile
 	key     ed25519.PrivateKey
-	unlock  func()
+	// sign is the existing subject's custody, borrowed for the command; nil
+	// for an owned-key profile.
+	sign   awid.InteractiveSigner
+	unlock func()
 }
 
 func (p *Profile) Close() {
@@ -105,6 +111,16 @@ func (p *Profile) Close() {
 func (p *Profile) Home() string { return p.store.Home.Root }
 func (p *Profile) ID() string   { return p.state.ID }
 func (p *Profile) Key() string  { return p.state.Key }
+
+// Domain is the domain of the profile's person: the issuer domain an owned
+// person is enrolled under, or an existing subject's own domain.
+func (p *Profile) Domain() string { return p.state.IssuerDomain }
+
+// Chain is the profile's retained person chain, parsed: the issued one for
+// an owned-key person, the verified current one for an existing subject.
+func (p *Profile) Chain() (awid.IDChain, error) {
+	return awid.IDChainFromBundle(p.state.Chain)
+}
 func (p *Profile) SessionID() string {
 	if p.state.Session == nil {
 		return ""
@@ -168,75 +184,86 @@ func ProfileHome(origin, address string) (string, error) {
 	return awconfig.PathInUserState("founder-auth", hex.EncodeToString(sum[:]))
 }
 
-func Open(o Options) (*Profile, error) {
-	var err error
+// openProfile normalises o, prepares and locks its protected home, and
+// returns the locked profile with no state read. home names the default
+// home when o names none. requested reports an explicit scope request.
+func openProfile(o Options, home func(Options) (string, error)) (p *Profile, requested bool, err error) {
 	if o.Origin == "" {
 		o.Origin = DefaultOrigin
 	}
 	o.Origin, err = awid.CanonicalRegistryServerOrigin(o.Origin)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if o.Registry == "" {
 		o.Registry = orgcreate.DefaultFounderRegistry
 	}
 	o.Registry, err = awid.CanonicalRegistryServerOrigin(o.Registry)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if registryselection.Frozen(o.Registry) {
-		return nil, fmt.Errorf("select a modern registry with --registry; the frozen service cannot enroll this founder")
+		return nil, false, fmt.Errorf("select a modern registry with --registry; the frozen service cannot enroll this founder")
 	}
 	if o.IssuerDomain == "" {
 		o.IssuerDomain = "aweb.ai"
 	}
 	o.Address = strings.TrimSpace(o.Address)
 	if o.Address == "" || strings.ContainsAny(o.Address, "\r\n\x00") {
-		return nil, fmt.Errorf("supply ADDRESS, the email address receiving the sign-in code")
+		return nil, false, fmt.Errorf("supply ADDRESS, the email address receiving the sign-in code")
 	}
-	if len(o.Scopes) == 0 {
-		o.Scopes = append([]string(nil), strings.Fields(DefaultScope)...)
-	} else {
+	// No scope request means the retained selection when one exists, and the
+	// founder default for a new sign-in. Additional session authority is
+	// only ever an explicit request.
+	requested = len(o.Scopes) > 0
+	if requested {
 		o.Scopes = append([]string(nil), o.Scopes...)
+	} else {
+		o.Scopes = append([]string(nil), strings.Fields(DefaultScope)...)
 	}
-	sort.Strings(o.Scopes)
-	allowed := map[string]bool{"cli.org_create": true, "cli.person_bind": true, "cli.person_issue": true}
-	for i, scope := range o.Scopes {
-		if !allowed[scope] || (i > 0 && scope == o.Scopes[i-1]) {
-			return nil, fmt.Errorf("unsupported or repeated hosted CLI scope %q", scope)
-		}
+	if err := checkScopes(o.Scopes); err != nil {
+		return nil, false, err
 	}
 	if o.Home == "" {
-		o.Home, err = ProfileHome(o.Origin, o.Address)
+		o.Home, err = home(o)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	o.Home, err = filepath.Abs(o.Home)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := pathpreflight.PreflightDir(o.Home, "hosted founder custody", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := orgcreate.ProtectCustodyHome(o.Home); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := os.MkdirAll(o.Home, 0700); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := orgcreate.CheckProtectedPath(o.Home, true); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	lockPath := filepath.Join(o.Home, "login.lock")
 	if err := pathpreflight.PreflightFile(lockPath, "hosted founder lock", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	lock, err := awconfig.TryLockExclusive(lockPath)
 	if err != nil {
-		return nil, fmt.Errorf("another invocation owns this retained sign-in; resume it after that invocation finishes: %w", err)
+		return nil, false, fmt.Errorf("another invocation owns this retained sign-in; resume it after that invocation finishes: %w", err)
 	}
-	p := &Profile{options: o, store: awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: o.Home, Source: awconfig.IdentityHomeFlag}, Name: "login.json"}, unlock: func() { lock.Close() }}
+	p = &Profile{options: o, store: awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: o.Home, Source: awconfig.IdentityHomeFlag}, Name: "login.json"}, unlock: func() { lock.Close() }}
+	return p, requested, nil
+}
+
+func Open(o Options) (*Profile, error) {
+	p, requested, err := openProfile(o, func(o Options) (string, error) { return ProfileHome(o.Origin, o.Address) })
+	if err != nil {
+		return nil, err
+	}
+	o = p.options
 	fail := func(err error) (*Profile, error) { p.Close(); return nil, err }
 	raw, err := p.store.ReadBounded(131072)
 	if errors.Is(err, os.ErrNotExist) {
@@ -264,21 +291,11 @@ func Open(o Options) (*Profile, error) {
 	} else if err != nil {
 		return fail(err)
 	} else {
-		if err := orgcreate.CheckProtectedPath(filepath.Join(o.Home, "login.json"), false); err != nil {
-			return fail(err)
-		}
-		if _, err := awid.DecodeJSONObject(raw); err != nil {
-			return fail(fmt.Errorf("retained founder sign-in is malformed: %w", err))
-		}
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.UseNumber()
-		decoder.DisallowUnknownFields()
-		p.state = &state{}
-		if err := decoder.Decode(p.state); err != nil {
+		if err := p.loadState(raw); err != nil {
 			return fail(err)
 		}
 		s := p.state
-		if s.Version != 1 || s.Registry != o.Registry || s.IssuerDomain != o.IssuerDomain || s.Origin != o.Origin || !strings.EqualFold(s.Address, o.Address) || s.KeyPath != filepath.Join(o.Home, "signing.key") {
+		if s.Subject != nil || s.Version != 1 || s.Registry != o.Registry || s.IssuerDomain != o.IssuerDomain || s.Origin != o.Origin || !strings.EqualFold(s.Address, o.Address) || s.KeyPath != filepath.Join(o.Home, "signing.key") {
 			return fail(fmt.Errorf("this protected home retains another sign-in; resume its original origin and address"))
 		}
 		p.key, err = orgcreate.LoadProtectedKey(s.KeyPath)
@@ -288,8 +305,8 @@ func Open(o Options) (*Profile, error) {
 		if awid.ComputeDIDKey(p.key.Public().(ed25519.PublicKey)) != s.Key || awid.ComputeStableID(p.key.Public().(ed25519.PublicKey)) != s.ID {
 			return fail(fmt.Errorf("the retained person key changed; restore its original protected key"))
 		}
-		if !sameScopes(s.Scopes, o.Scopes) {
-			return fail(fmt.Errorf("this pending sign-in retains another scope selection; resume its original scopes"))
+		if err := p.retainedScopes(requested); err != nil {
+			return fail(err)
 		}
 		if s.AccountID != "" && !uuid.MatchString(s.AccountID) {
 			return fail(fmt.Errorf("the retained account selector is invalid; restore the original state"))
@@ -307,6 +324,50 @@ func Open(o Options) (*Profile, error) {
 		}
 	}
 	return p, nil
+}
+
+// checkScopes sorts scopes in place and refuses an unsupported or repeated
+// one. cli.team_accept is requested only by team join.
+func checkScopes(scopes []string) error {
+	sort.Strings(scopes)
+	allowed := map[string]bool{"cli.org_create": true, "cli.person_bind": true, "cli.person_issue": true, "cli.team_accept": true}
+	for i, scope := range scopes {
+		if !allowed[scope] || (i > 0 && scope == scopes[i-1]) {
+			return fmt.Errorf("unsupported or repeated hosted CLI scope %q", scope)
+		}
+	}
+	return nil
+}
+
+// retainedScopes checks the retained scope selection against the open
+// request: no request takes the retained selection, and an explicit one must
+// equal it.
+func (p *Profile) retainedScopes(requested bool) error {
+	if !requested {
+		if err := checkScopes(p.state.Scopes); err != nil {
+			return fmt.Errorf("the retained scope selection is invalid; restore the original state: %w", err)
+		}
+		p.options.Scopes = append([]string(nil), p.state.Scopes...)
+	}
+	if !sameScopes(p.state.Scopes, p.options.Scopes) {
+		return fmt.Errorf("this pending sign-in retains another scope selection; resume its original scopes")
+	}
+	return nil
+}
+
+// loadState decodes the retained login.json, refusing unknown members.
+func (p *Profile) loadState(raw []byte) error {
+	if err := orgcreate.CheckProtectedPath(filepath.Join(p.options.Home, "login.json"), false); err != nil {
+		return err
+	}
+	if _, err := awid.DecodeJSONObject(raw); err != nil {
+		return fmt.Errorf("retained founder sign-in is malformed: %w", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	decoder.DisallowUnknownFields()
+	p.state = &state{}
+	return decoder.Decode(p.state)
 }
 func sameScopes(a, b []string) bool {
 	x := append([]string(nil), a...)
@@ -339,7 +400,13 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 		id = p.state.ID
 	}
 	stamp := time.Now().UTC().Format(time.RFC3339)
-	did, sig, payload, err := awid.SignRequestCredential(p.key, method, target, "did_aw", id, stamp, raw, nil)
+	var did, sig, payload string
+	if p.sign != nil {
+		did = p.state.Key
+		sig, payload, err = awid.SignRequestCredentialWithSigner(did, p.sign, method, target, "did_aw", id, stamp, raw, nil, "hosted session request "+method+" "+path)
+	} else {
+		did, sig, payload, err = awid.SignRequestCredential(p.key, method, target, "did_aw", id, stamp, raw, nil)
+	}
 	if err != nil {
 		return err
 	}

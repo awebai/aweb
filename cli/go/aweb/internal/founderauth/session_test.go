@@ -271,3 +271,46 @@ func TestLogoutSettlesAnAlreadyEndedSession(t *testing.T) {
 		})
 	}
 }
+
+// A profile opened for team join retains the join scope beside the founder
+// scopes. Reopening it for status, logout or a selected-person action names
+// no scopes and uses the retained set; naming another set still refuses.
+func TestReopenUsesTheRetainedScopeSelection(t *testing.T) {
+	o := testOptions(t, "https://cloud.example.test")
+	o.Scopes = []string{"cli.person_bind", "cli.team_accept"}
+	p, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+
+	reopen := o
+	reopen.Scopes = nil
+	p, err = OpenExisting(reopen)
+	if err != nil {
+		t.Fatalf("reopening with no scope request refused the retained selection: %v", err)
+	}
+	if !sameScopes(p.state.Scopes, o.Scopes) {
+		t.Fatalf("reopen changed the retained scopes to %v", p.state.Scopes)
+	}
+	p.Close()
+
+	other := o
+	other.Scopes = strings.Fields(DefaultScope)
+	if p, err := OpenExisting(other); err == nil {
+		p.Close()
+		t.Fatal("an explicit request for another scope set reopened the retained sign-in")
+	}
+}
+
+func TestTeamAcceptIsAnAdditiveScopeNotADefault(t *testing.T) {
+	if strings.Contains(DefaultScope, "cli.team_accept") {
+		t.Fatal("the founder default scopes request team acceptance")
+	}
+	o := testOptions(t, "https://cloud.example.test")
+	o.Scopes = []string{"cli.team_accept", "cli.team_accept"}
+	if p, err := Open(o); err == nil {
+		p.Close()
+		t.Fatal("a repeated scope was accepted")
+	}
+}

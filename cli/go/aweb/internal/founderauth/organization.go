@@ -299,6 +299,9 @@ func (p *Profile) verifyOrganisation(ctx context.Context, coordinates organisati
 // bound original signs the account instruction and its own membership reads.
 func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory string, proveHuman bool) (orgcreate.Result, error) {
 	result := orgcreate.Result{Status: "pending", Name: slug, FounderID: p.ID(), FounderKey: p.Key(), FounderChain: p.state.Chain, Registry: p.state.Registry, CreationGrade: "unproved"}
+	if err := p.requireOwnedKey(); err != nil {
+		return result, err
+	}
 	if !organisationSlug.MatchString(slug) {
 		return result, refusal("slug_invalid", "NAME must be one lowercase DNS label, with letters, digits and hyphens.")
 	}
