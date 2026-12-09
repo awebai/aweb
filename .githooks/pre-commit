@@ -2,12 +2,14 @@
 # Formats staged Python with ruff, at the version server/uv.lock pins, and
 # staged Go under cli/go with gofmt, then stages the result, so style is fixed
 # at commit and never checked later. Enable once per clone with `make setup`.
+# Python under framework/ is left as staged: that tree keeps its own style, and
+# its tests pin the layout of its scripts.
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
 python=()
 while IFS= read -r file; do python+=("$file"); done < <(
-  git diff --cached --name-only --diff-filter=ACMR -- '*.py'
+  git diff --cached --name-only --diff-filter=ACMR -- '*.py' ':!framework/'
 )
 go=()
 while IFS= read -r file; do go+=("$file"); done < <(
