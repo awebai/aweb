@@ -232,6 +232,44 @@ func TestPublicTeamRoutingKeepsAuthorizedMetadataRead(t *testing.T) {
 	}
 }
 
+// A server record that does not verify under the key an authorised member
+// read returns is a routing mismatch, as it is under public routing: the
+// registry answered, and its record disagrees.
+func TestAuthorizedTeamReadRefusesARecordThatDoesNotVerify(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(*publicRoutingPeer, ed25519.PrivateKey, ed25519.PrivateKey)
+	}{
+		{"bad server signature", func(p *publicRoutingPeer, _, _ ed25519.PrivateKey) {
+			p.signature = base64.RawStdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
+		}},
+		{"another team's record", func(p *publicRoutingPeer, _, k ed25519.PrivateKey) {
+			p.record["team_id"] = "other:routing.example"
+			p.signature, _ = awid.SignTeamServerRecord(k, p.record)
+		}},
+		{"a record under another key", func(p *publicRoutingPeer, _, _ ed25519.PrivateKey) {
+			k := newKey(t)
+			p.record["team_did_key"] = didOf(k)
+			p.signature, _ = awid.SignTeamServerRecord(k, p.record)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPublicRoutingPeer(t, func(p *publicRoutingPeer, c, k ed25519.PrivateKey) {
+				p.metadata = true
+				tc.change(p, c, k)
+			})
+			answer := runCommandLine(t, p.resolver, p.home, "id", "team", "show-server", "--team", p.team, "--namespace", p.domain)
+			refused := answer.refusal(t)
+			if refused["code"] != codeTeamRoutingMismatch || p.actReads.Load() != 0 || !strings.Contains(refused["message"].(string), "republish") {
+				t.Fatalf("an authorised read of a record that does not verify: %v, acts %d", refused, p.actReads.Load())
+			}
+			_, err := checkSeatBindingTeam(context.Background(), p.bound(), p.resolver)
+			requireSeatBindingRefusal(t, err, codeSeatBindingMismatch, 2)
+		})
+	}
+}
+
 func TestPublicTeamRoutingKeepsMissingServerClassification(t *testing.T) {
 	p := newPublicRoutingPeer(t, func(p *publicRoutingPeer, _, _ ed25519.PrivateKey) { p.serverStatus = 404 })
 	answer := runCommandLine(t, p.resolver, p.home, "id", "team", "show-server", "--team", p.team, "--namespace", p.domain)

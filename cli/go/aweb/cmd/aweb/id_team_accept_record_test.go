@@ -316,6 +316,15 @@ func TestHostedAcceptActivationRequiresTheOriginalHReceipt(t *testing.T) {
 		})
 	}
 	setReceipt(receipt)
+	t.Run("an admit intent, which only a hand-off's admission carries", func(t *testing.T) {
+		named := a
+		named.Intent = &a.OwnerReceipt
+		err := readActivation(e.binding, e.seat, named)
+		requireSeatBindingRefusal(t, err, codeSeatBindingMismatch, 2)
+		if !strings.Contains(err.Error(), "admit intent") {
+			t.Fatalf("refused for another reason: %v", err)
+		}
+	})
 	if err := os.Remove(mustHostedAcceptPath(t, home.Root, r.meta.BindingID)); err != nil {
 		t.Fatal(err)
 	}

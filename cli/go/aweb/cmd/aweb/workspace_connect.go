@@ -516,7 +516,7 @@ func readTeamServerWith(ctx context.Context, resolver awid.TXTResolver, pin, dom
 		if public {
 			return nil, teamRoutingMismatch(teamID, err)
 		}
-		return nil, fmt.Errorf("team server record for %s does not verify: %w", teamID, err)
+		return nil, withErrorCode(codeTeamRoutingMismatch, fmt.Errorf("team server record for %s does not verify: %w; ask the team operator to republish its signed server record", teamID, err))
 	}
 	return verified, nil
 }

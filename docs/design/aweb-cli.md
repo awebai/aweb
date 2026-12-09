@@ -2717,8 +2717,9 @@ routing proof. Private `GetTeam` remains restricted.
 
 Show-server keeps its argv and successful JSON members, including `team_id`,
 `server_url` and `registry_url`. Contradictory public team/key/signer/record
-proof returns `team_routing_mismatch`; missing or unreadable key authority
-returns `team_routing_unavailable`. Guarded seat callers map those to
+proof returns `team_routing_mismatch`, and so does a server record that does
+not verify under the key an authorised member or controller read returns;
+missing or unreadable key authority returns `team_routing_unavailable`. Guarded seat callers map those to
 `seat_binding_mismatch` (exit 2) and `seat_binding_unavailable` (exit 1).
 The existing missing-server-record classification is unchanged. A refusal
 stops the caller; it cannot select another service or grant admission.
