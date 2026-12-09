@@ -156,10 +156,16 @@ func readSeatBindingInput(path string) (seatBindingInput, error) {
 // readSeatBindingFile reads an expected-binding file under its file policy:
 // its exact bytes, and the one strict JSON object they hold.
 func readSeatBindingFile(path string) ([]byte, map[string]any, error) {
+	return readSeatBindingFileWithin(path, seatBindingInputMaxBytes)
+}
+
+// readSeatBindingFileWithin is readSeatBindingFile with limit as its bound
+// on the file's size.
+func readSeatBindingFileWithin(path string, limit int) ([]byte, map[string]any, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || len(path) > seatBindingMaxPathBytes {
 		return nil, nil, seatBindingInputRefusal("--expected-binding-file must be an absolute, clean path")
 	}
-	raw, err := readSeatBindingFileBytes(path, seatBindingInputMaxBytes)
+	raw, err := readSeatBindingFileBytes(path, limit)
 	if err != nil {
 		return nil, nil, seatBindingInputRefusal("read the expected-binding file: %v", err)
 	}
