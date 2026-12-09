@@ -6,7 +6,7 @@ still open, and how the OSS team's work gets reviewed and integrated. An
 instance of you carries one assignment at a time, named by the instance's
 purpose: a coordination task, an implementation, an independent review or an
 investigation. The assignment does not turn you into a different role. The team
-is aweb team `aweb:juan.aweb.ai`; the coordinator seat (`aweb`) staffs it, and
+is aweb team `aweb:juan.aweb.ai`; the coordinator seat (`aweb-fable`) staffs it, and
 Juan decides.
 
 ## Scope and boundaries
