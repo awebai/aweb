@@ -960,3 +960,38 @@ class SelectedCustody(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PersonJoinPrompts(unittest.TestCase):
+    """A refused join is refused before any custody or signature, so it is never prompted even for a person who
+    has a passphrase; an ordinary join is prompted once to unlock that person's key."""
+
+    def join(self, refusal):
+        import tempfile
+        from pathlib import Path
+
+        journey = fj.Journey.__new__(fj.Journey)
+        journey.exchange = Path(tempfile.mkdtemp())
+        journey.passphrases = {"did:aw:B": "pw"}
+        journey.homes = {"did:aw:B": "/home/person/bob"}
+        journey.person_exec = lambda *argv, home=None: list(argv)
+        seen = {}
+
+        def at_terminal(name, argv, prompts, succeed=True):
+            seen["prompts"], seen["succeed"] = list(prompts), succeed
+            (journey.exchange / f"{name}.out").write_text("{}\n", encoding="utf-8")
+            return {"exit": 2 if refusal else 0, "stdout": ""}
+
+        journey.at_terminal = at_terminal
+        journey.person_join("join", "did:aw:B", "INVITATION", refusal=refusal)
+        return seen
+
+    def test_a_refused_join_expects_no_prompt(self):
+        seen = self.join("member_mismatch")
+        self.assertEqual(seen["prompts"], [])
+        self.assertFalse(seen["succeed"])
+
+    def test_an_ordinary_join_expects_the_unlock_prompt(self):
+        seen = self.join(None)
+        self.assertEqual([p[0] for p in seen["prompts"]], ["unlock"])
+        self.assertTrue(seen["succeed"])

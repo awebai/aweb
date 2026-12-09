@@ -1981,9 +1981,11 @@ class Journey:
             'exec "$0" team join --human "$1" --human-domain "$2" --json < "$3" > "$4"'
         )
         passphrase = self.passphrases[person]
+        # A refused join is refused before any custody or signature, so it is never prompted; a prompt the
+        # client did show would go unanswered and fail the call.
         prompts = (
             [("unlock", re.escape("Passphrase for that human key: "), passphrase)]
-            if passphrase
+            if passphrase and refusal is None
             else []
         )
         result = self.at_terminal(
