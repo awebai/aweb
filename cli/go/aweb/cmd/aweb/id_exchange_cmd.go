@@ -53,7 +53,7 @@ func newIDChildCommand() *cobra.Command {
 		}}, nil
 	}
 
-	var kind, recipient, subjectID string
+	var kind, recipient, subjectID, inviteBinding string
 	var expires time.Duration
 	invite := &cobra.Command{
 		Use:   "invite",
@@ -64,6 +64,9 @@ func newIDChildCommand() *cobra.Command {
 			"An invitation expires after --expires (7 days by default).",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedInvite(cmd, inviteBinding, kind, recipient, expires)
+			}
 			sel, err := issuer(cmd)
 			if err != nil {
 				return err
@@ -78,13 +81,18 @@ func newIDChildCommand() *cobra.Command {
 	invite.Flags().StringVar(&kind, "kind", "", "Kind of the child: agent, or, with --as-root, human or agent")
 	invite.Flags().StringVar(&recipient, "recipient", "", "Your private note of who the invitation is for")
 	invite.Flags().DurationVar(&expires, "expires", 7*24*time.Hour, "How long the invitation stays open")
+	invite.Flags().StringVar(&inviteBinding, "expected-binding-file", "", "A seat binding's invite effect: fix the bound machine's invitation for its seat once")
 	invite.Flags().StringVar(&subjectID, "subject-id", "", "With --human: the registered did:aw of the machine this person signs for")
 
+	var receiveBinding string
 	receive := &cobra.Command{
 		Use:   "receive <request-file|->",
 		Short: "Receive a child's request against one of your invitations",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedReceive(cmd, receiveBinding, args[0])
+			}
 			sel, err := issuer(cmd)
 			if err != nil {
 				return err
@@ -101,6 +109,8 @@ func newIDChildCommand() *cobra.Command {
 		},
 	}
 
+	receive.Flags().StringVar(&receiveBinding, "expected-binding-file", "", "A seat binding's receive effect: keep the seat's request once")
+
 	pending := &cobra.Command{
 		Use:   "pending",
 		Short: "List the requests bound to your invitations",
@@ -110,7 +120,7 @@ func newIDChildCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			listed, err := listIDChildRequests(sel)
+			listed, err := listIDChildRequests(cmd.Context(), sel)
 			if err != nil {
 				return err
 			}
@@ -127,7 +137,7 @@ func newIDChildCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out, err := showIDChildRequest(sel, args[0])
+			out, err := showIDChildRequest(cmd.Context(), sel, args[0])
 			if err != nil {
 				return err
 			}
@@ -135,7 +145,7 @@ func newIDChildCommand() *cobra.Command {
 		},
 	}
 
-	var out string
+	var out, approveBinding string
 	approve := &cobra.Command{
 		Use:   "approve <request-id>",
 		Short: "Sign the certificate for one received request",
@@ -143,6 +153,9 @@ func newIDChildCommand() *cobra.Command {
 			"(--out, or stdout), under this identity's own current verified chain.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedApprove(cmd, approveBinding, args[0], out)
+			}
 			sel, err := issuer(cmd)
 			if err != nil {
 				return err
@@ -155,6 +168,7 @@ func newIDChildCommand() *cobra.Command {
 		},
 	}
 	approve.Flags().StringVar(&out, "out", "-", "Where to write the response (- for stdout)")
+	approve.Flags().StringVar(&approveBinding, "expected-binding-file", "", "A seat binding's approve effect: sign the seat's certificate once, answering its response on stdout")
 
 	refuse := &cobra.Command{
 		Use:   "refuse <request-id>",
@@ -165,7 +179,7 @@ func newIDChildCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := executeIDChildRefuse(sel, args[0]); err != nil {
+			if err := executeIDChildRefuse(cmd.Context(), sel, args[0]); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "Refused %s; nothing was signed.\n", args[0])
@@ -183,7 +197,7 @@ func newIDChildCommand() *cobra.Command {
 func newIDParentCommand() *cobra.Command {
 	parent := &cobra.Command{Use: "parent", Short: "Request and import this identity's certificate from a parent"}
 
-	var invitationID, parentID, requestDomain, out, human, humanDomain string
+	var invitationID, parentID, requestDomain, out, human, humanDomain, requestBinding string
 	var rootParent bool
 	request := &cobra.Command{
 		Use:   "request",
@@ -199,6 +213,9 @@ func newIDParentCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(out) == "" || out == "-" {
 				return usage("--out is required: the file to write the request to")
+			}
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedRequest(cmd, requestBinding, requestDomain, invitationID, parentID, out)
 			}
 			sel, err := childIssuerSelection(cmd, human, humanDomain)
 			if err != nil {
@@ -220,9 +237,10 @@ func newIDParentCommand() *cobra.Command {
 	request.Flags().StringVar(&out, "out", "", "File to write the request to")
 	request.Flags().StringVar(&human, "human", "", "Request as this person (did:aw) prepared on this machine")
 	request.Flags().StringVar(&humanDomain, "human-domain", "", "The person's domain, with --human")
+	request.Flags().StringVar(&requestBinding, "expected-binding-file", "", "A seat binding's request effect: keep the seat's request once and publish only its bytes")
 	request.Flags().BoolVar(&rootParent, "root-parent", false, "The parent is the namespace root: of the person's domain with --human, else of --domain for this home's local seat")
 
-	var importDomain, registry, importHuman, importHumanDomain string
+	var importDomain, registry, importHuman, importHumanDomain, importBinding string
 	importCmd := &cobra.Command{
 		Use:   "import <response-file|->",
 		Short: "Import your parent's response and install your certificate",
@@ -235,6 +253,9 @@ func newIDParentCommand() *cobra.Command {
 			"--registry when the record names none. A retry registers only there." + humanSigningHelp,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedImport(cmd, importBinding, args[0], importDomain, registry)
+			}
 			sel, err := childIssuerSelection(cmd, importHuman, importHumanDomain)
 			if err != nil {
 				return err
@@ -256,6 +277,7 @@ func newIDParentCommand() *cobra.Command {
 	importCmd.Flags().StringVar(&registry, "registry", "", "Registry to check the chain at and pin, on a home that records none")
 	importCmd.Flags().StringVar(&importHuman, "human", "", "Import as this person (did:aw) prepared on this machine")
 	importCmd.Flags().StringVar(&importHumanDomain, "human-domain", "", "The person's domain, with --human")
+	importCmd.Flags().StringVar(&importBinding, "expected-binding-file", "", "A seat binding's import effect: install the seat's response once")
 
 	parent.AddCommand(request, importCmd)
 	return parent

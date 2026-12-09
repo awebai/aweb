@@ -76,6 +76,15 @@ type seatBindingRef struct{ Path, SHA256 string }
 
 type seatBindingSeat struct{ DIDKey string }
 
+// seatBindingAdmission is r4 §3's Admission.
+type seatBindingAdmission struct {
+	TeamID, RegistryURL, MemberDIDKey, CertificateID, CertificateSHA256 string
+	OwnerReceipt                                                        seatBindingRef
+	// Intent is the admit intent a hand-off's seat handed off, which binds
+	// the receipt to this start's own attempt; only a hand-off names one.
+	Intent *seatBindingRef
+}
+
 type seatBindingIssuer struct {
 	IdentityHome, ID, Domain, RegistryURL string
 	// DIDKey is "" only in a resolve's candidate, where it may be null.
@@ -86,7 +95,14 @@ type seatBindingDelivery struct{ Mode, RuntimeOwner, PrimaryIdentityHome string 
 
 type seatBindingTeam struct {
 	ID, Namespace, Name, RegistryURL, ReaderHome, AdmissionHome, ServiceOrigin, APIBase string
-	Delivery                                                                            seatBindingDelivery
+	// Admission is controller for released bindings; hosted has no local T;
+	// handoff names no admitter, and the holder of the team key answers it.
+	Admission string
+	// ReaderPerson and ReaderDomain are the team's reader when the binding
+	// names no reader home: the bound person, at the issuer's domain, which
+	// the person's chain is held to.
+	ReaderPerson, ReaderDomain string
+	Delivery                   seatBindingDelivery
 }
 
 type seatBinding struct {
@@ -110,15 +126,16 @@ type seatBindingInput struct {
 	membership *seatBindingRef
 	// seat is a later stage's seat: the key the seat's guarded create made.
 	seat *seatBindingSeat
+	// admission is before_activation's Admission: the seat's one O4
+	// admission and its owner's receipt.
+	admission *seatBindingAdmission
 	// expected is a resolve's Candidate as the file holds it, which the
 	// resolve answers back as its Binding.
 	expected map[string]any
 }
 
 // The check stages of r4 §3, with the members each carries beside surface,
-// mode, stage and binding. This client checks before_create, before_issue
-// and before_admission; before_activation is recognised and refused before
-// any read.
+// mode, stage and binding. This client checks every stage.
 var seatBindingCheckStages = map[string][]string{
 	"before_create":     {"membership"},
 	"before_issue":      {"seat", "membership"},
@@ -284,18 +301,24 @@ func seatBindingInputFrom(object map[string]any) (seatBindingInput, error) {
 		if err := checkSeatBindingSurface(object["surface"]); err != nil {
 			return seatBindingInput{}, err
 		}
-		if stage == "before_activation" {
-			return seatBindingInput{}, seatBindingInputRefusal("stage %s is not checked by this client", stage)
-		}
 		binding, err := seatBindingFrom(object["binding"], "binding", false)
 		if err != nil {
 			return seatBindingInput{}, err
 		}
-		membership, err := seatBindingRefFrom(object["membership"], "membership")
-		if err != nil {
-			return seatBindingInput{}, err
+		input := seatBindingInput{mode: mode, stage: stage, binding: binding}
+		if stage == "before_activation" {
+			admission, err := seatBindingAdmissionFrom(object["admission"])
+			if err != nil {
+				return seatBindingInput{}, err
+			}
+			input.admission = admission
+		} else {
+			membership, err := seatBindingRefFrom(object["membership"], "membership")
+			if err != nil {
+				return seatBindingInput{}, err
+			}
+			input.membership = &membership
 		}
-		input := seatBindingInput{mode: mode, stage: stage, binding: binding, membership: &membership}
 		if stage != "before_create" {
 			seat := newSeatBindingFields(object["seat"], "seat", "did_key")
 			input.seat = &seatBindingSeat{DIDKey: seat.didKey("did_key", false)}
@@ -306,6 +329,38 @@ func seatBindingInputFrom(object map[string]any) (seatBindingInput, error) {
 		return input, nil
 	}
 	return seatBindingInput{}, seatBindingInputRefusal("mode %q is not resolve or check", object["mode"])
+}
+
+// seatBindingAdmissionFrom reads before_activation's closed Admission.
+func seatBindingAdmissionFrom(value any) (*seatBindingAdmission, error) {
+	members := []string{"team_id", "registry_url", "member_did_key", "certificate_id", "certificate_sha256", "owner_receipt"}
+	object, _ := value.(map[string]any)
+	_, named := object["intent"]
+	if named {
+		members = append(members, "intent")
+	}
+	f := newSeatBindingFields(value, "admission", members...)
+	a := &seatBindingAdmission{
+		TeamID: f.text("team_id", seatBindingMaxIDBytes), RegistryURL: f.registryURL("registry_url"),
+		MemberDIDKey: f.didKey("member_did_key", false), CertificateID: f.text("certificate_id", seatBindingMaxIDBytes),
+		CertificateSHA256: f.hash("certificate_sha256"),
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	receipt, err := seatBindingRefFrom(f.object["owner_receipt"], "admission.owner_receipt")
+	if err != nil {
+		return nil, err
+	}
+	a.OwnerReceipt = receipt
+	if named {
+		intent, err := seatBindingRefFrom(f.object["intent"], "admission.intent")
+		if err != nil {
+			return nil, err
+		}
+		a.Intent = &intent
+	}
+	return a, nil
 }
 
 // closedMembers requires value to be an object holding exactly members.
@@ -514,11 +569,37 @@ func seatBindingFrom(value any, where string, candidate bool) (seatBinding, erro
 	}
 	b.Enrollment = enrollment
 
-	team := newSeatBindingFields(f.object["team"], where+".team", "id", "namespace", "name", "registry_url", "reader_home", "admission_home", "service_origin", "api_base", "delivery")
+	teamMembers := []string{"id", "namespace", "name", "registry_url", "reader_home", "admission_home", "service_origin", "api_base", "delivery"}
+	teamObject, _ := f.object["team"].(map[string]any)
+	_, selectedAdmission := teamObject["admission"]
+	if selectedAdmission {
+		teamMembers = append(teamMembers, "admission")
+	}
+	team := newSeatBindingFields(f.object["team"], where+".team", teamMembers...)
 	b.Team = seatBindingTeam{
 		ID: team.text("id", seatBindingMaxIDBytes), Namespace: team.domain("namespace"), Name: team.text("name", seatBindingMaxNameBytes),
-		RegistryURL: team.registryURL("registry_url"), ReaderHome: team.path("reader_home"), AdmissionHome: team.path("admission_home"),
+		RegistryURL: team.registryURL("registry_url"), Admission: "controller",
 		ServiceOrigin: team.text("service_origin", seatBindingMaxURLBytes), APIBase: team.text("api_base", seatBindingMaxURLBytes),
+	}
+	if teamObject["reader_home"] == nil {
+		b.Team.ReaderPerson, b.Team.ReaderDomain = b.Person, b.Issuer.Domain
+	} else {
+		b.Team.ReaderHome = team.path("reader_home")
+	}
+	if selectedAdmission {
+		b.Team.Admission = team.oneOf("admission", "controller", "hosted", "handoff")
+	}
+	switch b.Team.Admission {
+	case "hosted":
+		if teamObject["admission_home"] != nil {
+			team.refuse("admission_home", "must be null for hosted admission: the team key stays with its service")
+		}
+	case "handoff":
+		if teamObject["admission_home"] != nil {
+			team.refuse("admission_home", "must be null for a hand-off admission: the binding names no admitter")
+		}
+	default:
+		b.Team.AdmissionHome = team.path("admission_home")
 	}
 	if team.err == nil {
 		if name, err := teamName(b.Team.Name); err != nil || name != b.Team.Name {

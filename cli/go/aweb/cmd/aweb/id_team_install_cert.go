@@ -116,7 +116,7 @@ func newTeamInstallCertCmd() *cobra.Command {
 }
 
 func newTeamFetchCertCmd() *cobra.Command {
-	var namespace, team, certificateID, registry, human, humanDomain, export string
+	var namespace, team, certificateID, registry, human, humanDomain, export, fetchBinding string
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "fetch-cert",
@@ -129,6 +129,14 @@ func newTeamFetchCertCmd() *cobra.Command {
 			"and nothing is installed." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("expected-binding-file") {
+				for _, name := range []string{"export", "human", "human-domain"} {
+					if cmd.Flags().Changed(name) {
+						return usage("--%s does not take --expected-binding-file: the guarded fetch is the bound seat's", name)
+					}
+				}
+				return runGuardedFetch(cmd, fetchBinding, team, namespace, certificateID)
+			}
 			if cmd.Flags().Changed("export") {
 				person, err := teamExportSelection(cmd, human, humanDomain, export, force)
 				if err != nil {
@@ -169,6 +177,7 @@ func newTeamFetchCertCmd() *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Namespace domain")
 	cmd.Flags().StringVar(&team, "team", "", "Team name")
 	cmd.Flags().StringVar(&certificateID, "cert-id", "", "Certificate ID to fetch")
+	cmd.Flags().StringVar(&fetchBinding, "expected-binding-file", "", "A seat binding's fetch effect: install the seat's one admitted certificate, after before_activation's checks")
 	cmd.Flags().StringVar(&registry, "registry", "", "With --human, the team's registry, as the team's namespace record allows it")
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing local certificate for the team")
 	addPersonFlags(cmd, &human, &humanDomain, "Fetch")
@@ -370,6 +379,14 @@ var saveAdmittedCertificate = awid.SaveTeamCertificate
 // are read again and must be those that were checked, before the update
 // begins.
 func commitTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, member certificateMember, pin string) (certificateInstallStatus, certificateTarget, error) {
+	return commitExpectedTeamCertificate(home, cert, command, replacement, member, pin, nil)
+}
+
+// commitExpectedTeamCertificate is commitTeamCertificate with expect, when
+// given, checked inside the locked update against the exact file bytes
+// being recorded; with expect, a member or registry that changed under the
+// lock is a seat_binding_mismatch, the guarded install's refusal.
+func commitExpectedTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, member certificateMember, pin string, expect func(encoded []byte) error) (certificateInstallStatus, certificateTarget, error) {
 	encoded, err := awid.EncodeTeamCertificateFile(cert)
 	if err != nil {
 		return "", certificateTarget{}, err
@@ -387,17 +404,35 @@ func commitTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, c
 	if err := awconfig.UpdateCredentials(home.Root, op, func(begin func() error) error {
 		current, err := checkCertificateMember(home, cert)
 		if err != nil {
+			var refused *refusal
+			if expect != nil && errors.As(err, &refused) && refused.code == "member_mismatch" {
+				return seatBindingMismatch("the identity of %s changed while installing; nothing was installed: %s", filepath.ToSlash(home.Root), refused.message)
+			}
 			return err
 		}
 		if current != member {
+			if expect != nil {
+				return seatBindingMismatch("the identity of %s changed while installing; nothing was installed", filepath.ToSlash(home.Root))
+			}
 			return fmt.Errorf("the identity of %s changed while installing; install again", filepath.ToSlash(home.Root))
 		}
 		recheck, err := standinghome.AdmissionRegistry(home, cert.Team)
 		if err != nil {
+			if expect != nil && standinghome.CrossedRegistry(err) {
+				return seatBindingMismatch("the records of %s disagree on %s's registry while installing: %v", filepath.ToSlash(home.Root), cert.Team, err)
+			}
 			return err
 		}
 		if recheck != pin {
+			if expect != nil {
+				return seatBindingMismatch("the registry of %s changed while installing; nothing was installed", filepath.ToSlash(home.Root))
+			}
 			return fmt.Errorf("the registry of %s changed while installing; install again", filepath.ToSlash(home.Root))
+		}
+		if expect != nil {
+			if err := expect(encoded); err != nil {
+				return err
+			}
 		}
 		if status, target, err = homeInstallStatus(home.Root, cert, replacement, command); err != nil {
 			return err

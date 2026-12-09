@@ -12,9 +12,10 @@ import (
 // The read-only seat-binding preflight of r4 §3: one expected-binding file
 // in, the native facts this read verified out, or one refusal. It takes no
 // lock and writes nothing. Keys are read only by the existing owners: the
-// machine's signing key, to check it is the key its record names, and a
-// private team's reader home key, to sign the read of the team's server
-// record. This client answers a resolve and the before_create, before_issue
+// machine's signing key, to check it is the key its record names; for a
+// before_issue or before_admission check, the seat home's signing key, to
+// check it is the key its identity names; and a private team's reader home
+// key, to sign the read of the team's server record. This client answers a resolve and the before_create, before_issue
 // and before_admission checks; the input reader refuses every other stage
 // before any read.
 
@@ -133,9 +134,14 @@ func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, re
 		}
 	}
 	var issued issuedSeat
-	if input.stage == "before_admission" {
+	if input.stage == "before_admission" || input.stage == "before_activation" {
 		var err error
 		if issued, err = readIssuedSeat(b, *input.seat); err != nil {
+			return nil, err
+		}
+	}
+	if input.stage == "before_activation" {
+		if err := readActivation(b, *input.seat, *input.admission); err != nil {
 			return nil, err
 		}
 	}
@@ -159,6 +165,22 @@ func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, re
 		issuer["did_key"] = machine.DIDKey
 		binding["issuer"] = issuer
 		return seatBindingResolveOK{Surface: surface, Mode: "resolve", Binding: binding, Machine: machine, Team: team}, nil
+	}
+	if input.stage == "before_activation" {
+		if !awid.SameRegistryOrigin(machine.RegistryURL, team.RegistryURL) {
+			return nil, seatBindingMismatch("the seat is admitted at its issuer's registry %s, not at team %s's registry %s", machine.RegistryURL, team.ID, team.RegistryURL)
+		}
+		seat, err := checkIssuedSeat(ctx, b, issued, resolver)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkActivationCertificate(ctx, b, issued, *input.admission, resolver); err != nil {
+			return nil, err
+		}
+		return seatBindingActivationCheckOK{
+			Surface: surface, Mode: "check", Stage: input.stage, BindingID: b.BindingID, Machine: machine, Team: team, Seat: seat,
+			Admission: seatBindingActivationFacts{CertificateID: input.admission.CertificateID, CertificateSHA256: input.admission.CertificateSHA256, Verified: true},
+		}, nil
 	}
 	membership, err := checkSeatBindingCreatable(ctx, b, machine, team, *input.membership, resolver)
 	if err != nil {

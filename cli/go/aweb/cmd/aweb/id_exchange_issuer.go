@@ -82,14 +82,14 @@ type childIssuer struct {
 	close     func()
 }
 
-func selectChildIssuer(sel issuerSelection, resolver awid.TXTResolver) (*childIssuer, error) {
+func selectChildIssuer(ctx context.Context, sel issuerSelection, resolver awid.TXTResolver) (*childIssuer, error) {
 	switch {
 	case sel.Root != nil && sel.Person != nil:
 		return nil, usage("--as-root and --human name different issuers; choose one")
 	case sel.Root != nil:
 		return selectRootIssuer(sel.Home, sel.Root, resolver)
 	case sel.Person != nil:
-		return selectPersonIssuer(sel.Person, resolver)
+		return selectPersonIssuer(ctx, sel.Person, resolver)
 	}
 	return selectAgentIssuer(sel.Home, resolver)
 }
@@ -215,10 +215,13 @@ func selectAgentIssuer(home standinghome.Home, resolver awid.TXTResolver) (*chil
 // selectPersonIssuer is aw's --human issuer (cmd/aw/id_child.go:186-205,
 // id_create_parent.go:53-114): a registered person's record and installed
 // chain, as aw's `id human init` and parent import leave them, and their
-// keychain signer. Status comes from the record's registry through
+// signer. A person the retained selection names exactly signs through that
+// selected custody, a hosted sign-in or a founder's original; any other
+// person signs through their keychain, unlocked at the first signature
+// (personCustody). Status comes from the record's registry through
 // registrysel, as every standing read does. The issuer lock is aw's, beside
 // the person's invitations (cmd/aw/id_child.go:696-708).
-func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIssuer, error) {
+func selectPersonIssuer(ctx context.Context, p *personSelection, resolver awid.TXTResolver) (*childIssuer, error) {
 	if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.Domain) == "" {
 		return nil, usage("--human and --human-domain are both required")
 	}
@@ -252,11 +255,21 @@ func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIs
 	if strings.TrimSpace(selected.record.RegistryURL) == "" {
 		return nil, usage("human %s records no registry, so its chain cannot be checked before it issues", selected.record.StableID)
 	}
-	show := p.Show
-	if show == nil {
-		show = os.Stderr
+	custody := &personCustody{}
+	named, err := selectionNames(id, domain)
+	if err != nil {
+		return nil, err
 	}
-	session := newHumanSigningSession(selected.record, p.Keychain, p.Prompt, show)
+	if named {
+		if custody, err = openPersonCustody(ctx, p, resolver); err != nil {
+			return nil, err
+		}
+	}
+	session, err := custody.session(p, selected)
+	if err != nil {
+		custody.close()
+		return nil, err
+	}
 	session.operation = "issue a child as human " + selected.record.StableID
 	session.watchSignals()
 	issuer := &childIssuer{
@@ -280,7 +293,10 @@ func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIs
 			return nil
 		},
 		person: p,
-		close:  session.close,
+		close: func() {
+			session.close()
+			custody.close()
+		},
 	}
 	// The first signature may wait on the passphrase prompt, so the person's
 	// selection is checked again after it, before the signature is used.

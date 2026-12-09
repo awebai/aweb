@@ -33,10 +33,12 @@ func newMailCommand() *cobra.Command {
 // newMailShowCmd is aw's `mail show` (cli/go/cmd/aw/mail.go:952-1040): one
 // exact message by --message-id, or a conversation by --conversation-id,
 // windowed by --limit from its oldest message, read with the team client and
-// decrypted with the home's own keys, printed as aw's InboxResponse. aw's
-// --envelope export is not in this client.
+// decrypted with the home's own keys, printed as aw's InboxResponse. With
+// --envelope, the one exact message is exported for `aweb verify` as aw
+// exports it: its original signed bytes and adjacent ID presentation.
 func newMailShowCmd() *cobra.Command {
 	var messageID, conversationID, human, humanDomain string
+	var envelope bool
 	var limit int
 	cmd := &cobra.Command{
 		Use:   "show",
@@ -50,6 +52,9 @@ func newMailShowCmd() *cobra.Command {
 			if conversationID != "" && messageID != "" {
 				return errors.New("--conversation-id and --message-id are mutually exclusive")
 			}
+			if envelope && messageID == "" {
+				return errors.New("--envelope exports one exact message: pass --message-id")
+			}
 			ctx := commandContext(cmd)
 			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {
@@ -60,6 +65,13 @@ func newMailShowCmd() *cobra.Command {
 				resp, err := c.Message(ctx, messageID)
 				if err != nil {
 					return fmt.Errorf("show message %s: %w", messageID, err)
+				}
+				if envelope {
+					export, err := exportMailEnvelope(resp.Messages, messageID)
+					if err != nil {
+						return err
+					}
+					return json.NewEncoder(cmd.OutOrStdout()).Encode(export)
 				}
 				return printOutput(cmd, resp, formatMailExactMessage)
 			}
@@ -78,6 +90,7 @@ func newMailShowCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&conversationID, "conversation-id", "", "Mail conversation to inspect")
 	cmd.Flags().StringVar(&messageID, "message-id", "", "Exact message to show")
+	cmd.Flags().BoolVar(&envelope, "envelope", false, "With --message-id, export the message's original signed envelope and ID presentation for aweb verify")
 	cmd.Flags().IntVar(&limit, "limit", 200, "For --conversation-id, max messages from the OLDEST end; exact --message-id reads are not windowed")
 	addPersonFlags(cmd, &human, &humanDomain, "Read")
 	return cmd

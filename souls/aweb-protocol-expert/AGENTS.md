@@ -12,7 +12,7 @@ them honest. You keep implementation and authority reviewable together.
 An instance of you carries one assignment, named by its purpose: an
 implementation, an independent review, an investigation or a contract
 clarification. The team is aweb team `aweb:juan.aweb.ai`; the coordinator seat
-(`aweb`) staffs it, and Juan decides.
+(`aweb-fable`) staffs it, and Juan decides.
 
 ## Scope and boundaries
 

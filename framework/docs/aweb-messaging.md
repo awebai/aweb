@@ -1,0 +1,276 @@
+# aweb.messaging
+
+`aweb.messaging` (package `oats.framework`, layer `messaging`) gives an
+instance a seat in its default team through aweb's standing client. The seat
+is bound to this deployment's enrolled machine, the person that machine
+answers to, and the exact team. Every call runs the pinned client
+executable, from the homes the host settings name. Nothing is selected from
+`PATH` or from an ambient identity variable.
+
+The design is `docs/design/oats-machine-identity.md` §4 in the aweb
+repository. The membership input is as `docs/design/aweb-cli.md` (the `id
+seat-binding preflight` row) describes.
+
+## Host settings
+
+Every key is `hostOnly`, set with `oats settings set aweb.messaging <key>
+<value>`, and the spawn uses the set only when it is complete. The hook
+checks again that each value's origin (`OATS_SETTINGS_ORIGINS`) is `host`.
+
+| Key | What it names |
+|---|---|
+| `enrollment_identity_home`, `enrollment_id`, `enrollment_domain`, `enrollment_registry_url` | The enrolled machine identity: the seat's issuer |
+| `enrollment_person` | The person the machine answers to |
+| `enrollment_result`, `enrollment_result_sha256` | The retained enrollment result and the digest of its exact bytes. Only its bytes are checked: the machine's home, id, domain, registry and person come from the settings above, and nothing yet compares them with the result's contents |
+| `client_path`, `client_sha256` | The client executable and the digest of its bytes, checked before every run |
+| `team_reader_home` | Optional. The home authorized to read the team's signed server record. Without it, the bound person (`enrollment_person` at `enrollment_domain`) reads it as a member of the team, through their selected sign-in |
+| `team_admission_home` | The team key owner's home that admits a seat. It is never inferred from the machine |
+| `hosted_invitation_file` | For a hosted team, whose key stays with the service: where the seat's invitation arrives during the start. Set it in place of `team_admission_home` |
+| `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file` and `team_admission_handoff`, or none, is refused |
+| `membership_handback`, `membership_handback_sha256` | The person's public membership artifact (G5) and its digest |
+
+The team is the soul's default team: `OATS_DEFAULT_TEAM_ID`, as
+`<name>:<namespace>`. A soul whose default team has no id is refused
+(`seat_team_unmapped`).
+
+## Spawn
+
+The spawn hook is required and publishes its receipt (`spawnReceipt`). In
+order:
+
+1. It checks the host settings, the team, and the bytes of the client, the
+   enrollment result and the membership artifact.
+2. It reads the team's server record with `id team show-server` from
+   `team_reader_home`, or, with none set, as the bound person
+   (`--human`, `--human-domain`), and the binding's `reader_home` is then
+   `null`. The record's `server_url` becomes the binding's `api_base`
+   exactly as returned.
+3. It writes the expected binding under
+   `<home>/.aweb-seat-binding-v1/` (mode 0700, every file synced and renamed
+   into place) and runs `id seat-binding preflight` in mode `resolve`. The
+   answer may differ from the expected binding only in the machine's key.
+4. It publishes receipt frame 1, `{v: 1, binding, steps}`, with all ten
+   steps `unstarted`. The fully finished receipt is measured first, so it
+   always fits one frame.
+5. It runs the preflight `before_create` check on the fresh seat home and
+   the membership artifact.
+6. It runs each guarded effect in r4's order, from the home the operation
+   belongs to (docs/design/aweb-cli.md, the guarded rows):
+   - create, `id create --local`, from the seat home
+     `<home>/.aweb-standing-seat`;
+   - the preflight `before_issue` check, on the seat at the key create
+     answered;
+   - invite, `id child invite --kind agent`, from the machine's home, for the
+     recipient `seat <binding_id>`, open for 3600 s;
+   - request, `id parent request`, from the seat home, for that invitation.
+     It publishes the request file at the fixed path
+     `<home>/.aweb-seat-binding-v1/03-request.json`;
+   - receive, `id child receive`, from the machine's home, of that request
+     file at its digest;
+   - approve, `id child approve --out -`, from the machine's home. Its
+     answer is the response body and exactly one LF, and the body alone is
+     the response file;
+   - import, `id parent import`, from the seat home, of that response at its
+     digest;
+   - the preflight `before_admission` check, on the issued seat;
+   - admit, `id team add-member --local`, from the team key owner's home
+     (`team_admission_home`): the seat's key, to the bound team at its
+     registry, under the instance's name. For a hosted team, admit is
+     instead the seat's accept of its invitation (see "A hosted team");
+   - the preflight `before_activation` check, on the seat and its
+     Admission: admit's commitment, with admit's kept output as the owner's
+     receipt. It carries no membership;
+   - the certificate step, `id team fetch-cert` (operation `fetch`), from the
+     seat home, of the Admission's certificate, which it continues as its
+     prior;
+   - connect, `workspace connect --team <team id> --service <api_base>`,
+     from the seat home, to the bound team at the bound service. It
+     continues the same Admission;
+   - wake, `wake register --registration-json W`, of the registration file
+     `<home>/.aweb-seat-binding-v1/10-registration.json`. W names the
+     instance home, the seat home as the primary and receiving identity, and
+     the bound delivery (`session`, by `external-session`). It continues the
+     same Admission.
+7. The start is complete, and the spawn goes on.
+
+Each effect's input is its step's intent file, `NN-intent.json`, under the
+artifact directory. That file is the effect with a new attempt key: the
+binding, the seat's key, the operation's arguments, the request or
+Admission it continues and, for create, invite, approve and admit, the
+membership reference. Its exact bytes
+are the attempt's intent. Before an effect runs, its step is published
+`intended` with that attempt and intent. Once the effect answers done for
+exactly this attempt, binding and intent, the answer is kept as
+`NN-result.json` and the step is published `done`. For create, done is
+`created`, `resumed` or `already_exists` with the seat's key. For the others
+it is `done` or `replayed`, and for approve it is the response body. For
+admit, done is `admitted`, `recovered` or `already_admitted` with the
+registration `current`, of this seat to this team at this registry. Its
+exact output is kept as the owner's receipt. For the certificate step,
+done is `installed` or `already_installed`, of the Admission's certificate,
+for the bound team under the instance's name. For connect, done is
+`connected`, to the bound team at the bound service. For wake, done is
+`registered` or `already_registered`, of the instance home with the seat in
+the bound team and the bound delivery; the guarded register never replaces
+another registration of the home.
+
+A start that stops after an effect leaves the seat partial. The spawn
+fails, and its rollback asks retire, which reconciles no started step
+(`seat_steps_unreconciled`). The kernel keeps the instance home,
+quarantined, with the seat in it, until `oats retire` finishes it.
+
+Once an effect is published `intended`, only its done answer moves the
+step. A native refusal, a run ended by its limit, or an answer for another
+attempt, binding or intent leaves it `intended`, and the native owner's
+record of the attempt decides what happened. An admission that answers
+`pending` stops with `seat_admission_pending`: its registration is not known
+yet, and the same intent continues it. One that answers `not_current` stops
+with `seat_admission_not_current`, for the operator. Both leave admit
+`intended`, and neither makes a new attempt. A start whose kernel names no
+instance refuses before any call with `seat_instance_unnamed`.
+
+### A hosted team
+
+A hosted team's key stays with its service, so no home on the machine can
+admit the seat. With `hosted_invitation_file` set, the binding's team names
+`admission: "hosted"` and `admission_home: null`. A controller's binding
+names no `admission`, and its route is the one above.
+
+The service mints the seat's invitation for the key that create answered,
+so it can exist only after create. The deployment's starter delivers it to
+`hosted_invitation_file` within the spawn hook: written under a temporary
+name at mode 0600, then renamed into place. After the check before
+admission, the start waits for a regular file there at mode 0600, looking
+once a second. It never reads, digests or logs the file: its bytes are a
+bearer token, and only the client reads them. While no invitation has
+arrived and one accept still fits in the hook, it keeps waiting. Then it
+stops with `seat_admission_invitation_required`, with admit unstarted and
+nothing dispatched.
+
+Admit is then `id team accept-invitation`, operation `accept`, from the
+seat home: the invitation file, for the bound team at the bound service
+(`--service <api_base>`), under the instance's name. Its intent names the
+team, the namespace, the name, `api_base` and the invitation file's path,
+with the membership reference. The receipt keeps the step `admit`.
+
+The accept's answer is read with its pending and not-current variants
+first; neither carries an Admission.
+- **Pending.** The service took the accept and has not settled it. The
+  answer must be the client's closed variant, with its stamp and exactly
+  these members, each present: registration `unknown`, the reason
+  `unsettled`, `unavailable` or `transport_uncertain`, `result`, either null
+  or exactly the slot's `invite_id`, `admission_id` and `certificate_id`,
+  and `retry_after_seconds`, a whole number or null. Any other pending
+  answer is `seat_native_unreadable`, and the accept is not run again. The start runs the same
+  intent again after that wait, or 2 s when the answer names none, and
+  never sooner than 2 s. The client sends the original request again,
+  which reads the original slot. No new attempt is published, and admit
+  stays `intended` between runs. Once an answer names the slot's ids, every
+  later answer must be of that slot, and the admitted one of its
+  certificate. A wait that would leave less than one accept run stops the
+  start with `seat_admission_pending`, without another run. The budget is
+  read again after each wait, before the run.
+- **Not current.** It stops at once with `seat_admission_not_current`.
+
+Only admitted, recovered or already admitted, with registration `current`
+and the whole Admission of this seat to this team at this registry, is
+done: its `certificate_id` non-empty and its `certificate_sha256` 64
+lowercase hex digits. Its
+exact output is the owner's receipt, as the controller's is. A refusal, or
+a run ended by its limit, stops the start with admit `intended`: the client
+keeps the original request for the same intent. None of these halts makes a
+new attempt, and a later spawn is not a continuation of this one.
+
+### A team whose key is held elsewhere
+
+A team's key may be held on another computer: a founder's home, or later
+a service that holds it. With `team_admission_handoff` set, the binding's
+team names `admission: "handoff"` and `admission_home: null`. The binding
+names nothing about who admits.
+
+After the check before admission, admit is published `intended` as for a
+controller, with the same intent: the bound team, the namespace, the seat's
+key, the instance's name and the bound registry, with the membership
+reference. The start then writes that intent's exact bytes to
+`<team_admission_handoff>/<binding_id>.admit.json`, at mode 0600, and runs
+no admission itself. The key's holder runs the guarded admission with that
+file as its expected binding file, where the key is, and writes the
+command's stdout (not its stderr) to `<binding_id>.admit-answer.json` beside
+it, under a temporary name at mode 0600, then renamed into place. The start
+looks for that answer once a second while the hook has room. With none in
+time it stops with `seat_admission_unanswered`, admit `intended` and its
+request handed off.
+
+The start reads the answer file once and does not run the admission again.
+A `pending` answer stops it with `seat_admission_pending`, and a
+`seat_binding_unavailable` refusal (the founding busy, or its lock held)
+stops it with that code. So the key's holder writes the answer only once it
+is settled: `admitted`, `recovered`, `already_admitted`, a not-current
+registration, or any other refusal. On `pending` or `seat_binding_unavailable`
+it runs the same request file again, which continues the same attempt from
+its kept record, and writes the answer when that run settles.
+
+The answer is read as the controller's admission is (operation `admit`),
+and its exact bytes are the owner's receipt. The Admission the steps after
+it continue also names `intent`, the admit intent that was handed off. The
+answer is not authority on its own: the check before activation reads it as
+one closed answer of this binding, answering that intent's attempt and
+digest, and then makes the seat's own fetch of the certificate at the bound
+registry. That certificate must verify under the
+team's current key, be active, be of the seat's own key, and be
+local-scope, before anything is installed. No record of the key's holder
+is read.
+
+Each native run has a limit: every guarded effect 75 s, past the create's
+own 60-second deadline for its checks, except a hosted accept, 30 s, so that
+a pending accept can run again inside the hook; every other run 30 s. The hook
+has the kernel's 120 s. A run starts only when its limit, and 5 s for the
+receipt and exit after it, is left of those 120 s, measured on a monotonic
+clock. Otherwise the start stops with `seat_start_out_of_time`. For an
+effect, that check runs before its intent is published, and again after the
+kernel acknowledges it. A stop after the acknowledgement leaves the intent
+published and runs no effect. The kernel starts its timer earlier and is
+still the hard limit.
+
+A native refusal is reported with its own code (`seat_binding_input`,
+`seat_binding_mismatch`, `seat_binding_unavailable`). The capability's own
+codes are:
+- `seat_settings_incomplete`, `seat_settings_not_host`,
+  `seat_settings_invalid`, `seat_settings_mismatch`;
+- `seat_client_mismatch`, `seat_team_unmapped`, `seat_team_mismatch`,
+  `seat_soul_unresolved`;
+- `seat_binding_changed`, `seat_receipt_too_large`,
+  `seat_artifacts_unsafe`, `seat_native_unreadable`;
+- `seat_admission_invitation_required`, `seat_admission_unanswered`,
+  `seat_admission_pending`, `seat_admission_not_current`;
+- `seat_start_out_of_time`.
+
+## Retire
+
+Retire reconciles only within the receipt it is handed, and it revokes
+nothing.
+- With no step started and no seat home, there is `nothing-to-delete`.
+- A started step is an incomplete cleanup that keeps the home:
+  `seat_steps_unreconciled`. That includes a completed start: retire does
+  not disconnect the seat or remove its wake registration.
+- So is a seat home the receipt does not account for
+  (`seat_home_unaccounted`), a home moved since its binding
+  (`binding_instance_home_mismatch`), a receipt whose binding names no seat
+  home or another one than this version's fixed `.aweb-standing-seat`
+  (`binding_seat_home_mismatch`), and a receipt it cannot read
+  (`seat_receipt_unreadable`). Retire looks for the seat home only at its
+  fixed path, never at a path the receipt names.
+
+## Readiness
+
+The check answers from local state only. A missing or wrong host setting, a
+changed client or an unmapped team is its own problem, with the status
+`needs-configuration`. A complete configuration is `ready`.
+
+Nothing selects `aweb.messaging` by default.
+
+## Hooks and the interpreter
+
+The kernel runs this capability's hooks as `node <script>`: the node first
+on `PATH` (see capabilities.md, "Commands and hooks"). The capability never
+runs `OATS_CLI_BIN`.

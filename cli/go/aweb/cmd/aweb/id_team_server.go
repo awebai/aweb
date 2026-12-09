@@ -115,12 +115,26 @@ func newTeamSetServerCmd() *cobra.Command {
 }
 
 func newTeamShowServerCmd() *cobra.Command {
-	var namespace string
+	var namespace, human, humanDomain string
 	cmd := &cobra.Command{
 		Use:   "show-server",
 		Short: "Show the team's published service, verified against the team's current key",
-		Args:  cobra.NoArgs,
+		Long: "Show the team's published service, verified against the team's current key.\n\n" +
+			"With --human DID --human-domain D, the self-held person on this machine reads\n" +
+			"the record as a member of the team, at the registry their membership pins.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if personRequested(cmd) {
+				person, err := selectPerson(cmd, human, humanDomain)
+				if err != nil {
+					return err
+				}
+				out, err := executePersonTeamShowServer(cmd.Context(), person, selectedTeam(cmd), namespace, teamServiceResolver)
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatTeamServer)
+			}
 			home, err := inspectingHome(cmd)
 			if err != nil {
 				return err
@@ -133,6 +147,7 @@ func newTeamShowServerCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Namespace domain")
+	addPersonFlags(cmd, &human, &humanDomain, "Read")
 	return cmd
 }
 
@@ -484,6 +499,61 @@ func executeTeamShowServer(ctx context.Context, home standinghome.Home, nameFlag
 		return teamServerOutput{}, err
 	}
 	return teamServerResult("verified", teamID, pin, verified), nil
+}
+
+// executePersonTeamShowServer is show-server for the person p, a member of
+// the team: the team's registry is the one p's installed membership pins,
+// which the team namespace's _awid record must allow, and the team is read
+// at it as its member, through p's custody, so a private team's key is read
+// too. The record is the registry's, verified under the team's current key;
+// no service is asked.
+func executePersonTeamShowServer(ctx context.Context, p *personSelection, nameFlag, namespace string, resolver awid.TXTResolver) (teamServerOutput, error) {
+	name, err := teamName(nameFlag)
+	if err != nil {
+		return teamServerOutput{}, err
+	}
+	domain, err := normalizeNamespaceDomain(namespace)
+	if err != nil {
+		return teamServerOutput{}, err
+	}
+	teamID := awid.BuildTeamID(domain, name)
+	id, personDomain := strings.TrimSpace(p.ID), awconfig.NormalizeDomain(p.Domain)
+	if id == "" || personDomain == "" {
+		return teamServerOutput{}, usage(personSelectorsRequired)
+	}
+	custody, err := openPersonCustody(ctx, p, resolver)
+	if err != nil {
+		return teamServerOutput{}, err
+	}
+	defer custody.close()
+	selected, err := loadHumanParent(personDomain, id)
+	if err != nil {
+		return teamServerOutput{}, err
+	}
+	membership, err := readPersonMembership(selected, teamID)
+	if err != nil {
+		return teamServerOutput{}, err
+	}
+	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
+		return teamServerOutput{}, err
+	}
+	session, err := custody.session(p, selected)
+	if err != nil {
+		return teamServerOutput{}, err
+	}
+	session.operation = "read the server record of " + membership.teamID + " as " + membership.cert.Alias
+	session.watchSignals()
+	defer session.close()
+	read := personTeamRead(membership, selected.record.DIDKey, personSigner(session, personDomain, selected))
+	verified, err := readTeamServerWith(ctx, resolver, membership.pin, membership.domain, membership.team, membership.teamID, read)
+	var missing *teamServerRecordMissing
+	if errors.As(err, &missing) {
+		return teamServerOutput{}, withErrorClassification("team_server_record_missing", err)
+	}
+	if err != nil {
+		return teamServerOutput{}, err
+	}
+	return teamServerResult("verified", membership.teamID, membership.pin, verified), nil
 }
 
 // recordedTeamPin is the registry this home records for teamID: its

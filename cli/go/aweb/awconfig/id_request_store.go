@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/awebai/aw/aweb/awid"
 )
 
 // A requester's outstanding requests, kept in its own records: a prepared
@@ -35,6 +37,17 @@ type IDOutgoingRequest struct {
 	// "registered"; empty for a local child, which registers nothing.
 	Registration string `json:"registration,omitempty"`
 	RegisteredAt string `json:"registered_at,omitempty"`
+	// Effects, when set, names the guarded seat-binding attempt each of
+	// this request's effects was made for, kept in the write that made the
+	// effect.
+	Effects *IDRequestEffects `json:"effects,omitempty"`
+}
+
+// IDRequestEffects are the guarded attempts of an outgoing request's own
+// effects: making the request and importing its response.
+type IDRequestEffects struct {
+	Request *awid.IDEffectStamp `json:"request,omitempty"`
+	Import  *awid.IDEffectStamp `json:"import,omitempty"`
 }
 
 // IdentityRequestsDir is where an identity keeps its outgoing requests.
@@ -95,6 +108,30 @@ func (s IDRequestFileStore) Put(r *IDOutgoingRequest) error {
 		return err
 	}
 	return atomicWriteFile(path, append(data, '\n'))
+}
+
+// Requests lists every outgoing request, ordered by request ID. A record that
+// cannot be read refuses the whole listing.
+func (s IDRequestFileStore) Requests() ([]*IDOutgoingRequest, error) {
+	entries, err := os.ReadDir(s.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return []*IDOutgoingRequest{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := []*IDOutgoingRequest{}
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		r, err := s.Request(entry.Name()[:len(entry.Name())-5])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 // ForInvitation recovers the exact outgoing exchange after an interrupted join.

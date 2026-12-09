@@ -49,11 +49,18 @@ type teamAddMemberOutput struct {
 
 func newTeamAddMemberCmd() *cobra.Command {
 	var request teamAddMemberRequest
+	var admitBinding, founderHome string
 	cmd := &cobra.Command{
 		Use:   "add-member",
 		Short: "Add a member by signing and registering its team certificate",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedAdmit(cmd, admitBinding, founderHome, request)
+			}
+			if cmd.Flags().Changed("founder-home") {
+				return usage("--founder-home answers a seat binding's hand-off: pass the admit effect with --expected-binding-file")
+			}
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
@@ -75,6 +82,8 @@ func newTeamAddMemberCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.DIDAW, "did-aw", "", "Optional stable did:aw when using --did")
 	cmd.Flags().StringVar(&request.Address, "address", "", "Optional member address when using --did --global")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
+	cmd.Flags().StringVar(&admitBinding, "expected-binding-file", "", "A seat binding's admit effect: admit the seat once, keeping its certificate before the only POST")
+	cmd.Flags().StringVar(&founderHome, "founder-home", "", "With --expected-binding-file, answer the binding's hand-off with the admin team key an own-domain founding's home retained")
 	return cmd
 }
 

@@ -415,8 +415,8 @@ func (r namespaceTXT) LookupTXT(ctx context.Context, name string) ([]string, err
 // the private team. A fresh home, neither created nor marked, takes the
 // registry from the namespace's _awid record alone, is refused when it names
 // none or names one that is not a usable registry origin, and is left as it
-// was. A home that records the team's registry but holds no key reads
-// anonymously, and the private team refuses it. (The stack's registry is a
+// was. A home that records the team's registry but holds no key verifies
+// public routing after the private metadata refusal. (The stack's registry is a
 // loopback http origin, which an _awid record may not name, so a fresh
 // home's read at a record-named registry is not exercised here.)
 func TestIDTeamShowServerNeedsNoControllerHome(t *testing.T) {
@@ -455,16 +455,16 @@ func TestIDTeamShowServerNeedsNoControllerHome(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if refused := op.showServer(t, keyless).refusal(t); !strings.Contains(refused["message"].(string), "is private") {
-		t.Fatalf("an anonymous show-server of the private team: %v", refused)
+	if shown := op.showServer(t, keyless).answer(t, serverKeys...); shown["team_id"] != op.teamID || shown["server_url"] != op.base {
+		t.Fatalf("public routing of the private team: %v", shown)
 	}
 }
 
 // A fresh home's show-server reads at the registry the namespace's _awid
 // record names, by its DNS name: the second registry of the cross-issuer
 // stack (team-registry.test), whose domain's record names it. The public
-// team's binding verifies anonymously and the private team's read is
-// refused, at the same registry, and neither run creates the home.
+// team's binding and private team's public routing verify anonymously at
+// the same registry, and neither run creates the home.
 func TestIDTeamShowServerReadsTheRecordNamedRegistryFromAFreshHome(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -509,9 +509,9 @@ func TestIDTeamShowServerReadsTheRecordNamedRegistryFromAFreshHome(t *testing.T)
 	if shown["status"] != "verified" || shown["server_url"] != world.stack.ServerURL || shown["registry_url"] != pin || shown["team_id"] != awid.BuildTeamID(world.idDomain, "open") {
 		t.Fatalf("a fresh home's show-server of the public team: %v", shown)
 	}
-	refused := runCommandLine(t, resolver, fresh, "id", "team", "show-server", "--team", "crew", "--namespace", world.idDomain).refusal(t)
-	if !strings.Contains(refused["message"].(string), "is private") {
-		t.Fatalf("a fresh home's show-server of the private team: %v", refused)
+	shown = runCommandLine(t, resolver, fresh, "id", "team", "show-server", "--team", "crew", "--namespace", world.idDomain).answer(t, serverKeys...)
+	if shown["team_id"] != awid.BuildTeamID(world.idDomain, "crew") || shown["registry_url"] != pin {
+		t.Fatalf("a fresh home's public routing of the private team: %v", shown)
 	}
 	if _, err := os.Stat(fresh); !os.IsNotExist(err) {
 		t.Fatalf("show-server wrote the fresh home %s: %v", fresh, err)
