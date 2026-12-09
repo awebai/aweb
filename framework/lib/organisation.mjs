@@ -7,7 +7,6 @@ import { oatsError } from "./errors.mjs";
 import { parseOrgDefinition } from "./org-definition.mjs";
 import { memberNameOf } from "./teams.mjs";
 
-export const ORG_FILE = "aweb-org.yaml";
 /** The capability that makes an agent a member of its team. */
 export const MESSAGING = "aweb.messaging";
 
@@ -15,6 +14,9 @@ const invalid = (path, message, details) => {
   const all = { path, ...details };
   return Object.assign(oatsError("E_ORG_INVALID", message, all), { details: all });
 };
+
+/** The definition's file at `path` is all that says what its directory is: refused beside an oats-local.yaml. */
+export const refuseBeside = (path, local) => invalid(path, `${path}: ${local} is in the same directory; remove one`, { local });
 
 /** The definition in `bytes`, the file at `path`; refused (E_ORG_INVALID) with every problem it has. */
 export function readOrganisation(bytes, path) {
@@ -46,7 +48,13 @@ export async function organisationWorkspace(definition, path, { keyOf, capabilit
     byName.set(name, key);
   }
   const offers = new Map();
+  const reposOf = (refs) => refs.map((ref) => memberNameOf(keyOf(ref)));
+  const shared = reposOf(definition.repositories);
   for (const team of definition.teams) for (const soul of team.souls) {
+    const from = soul.includes("/") ? soul.slice(0, soul.indexOf("/")) : null;
+    const owner = from && ![...shared, ...reposOf(team.repositories)].includes(from)
+      && definition.teams.find((other) => reposOf(other.repositories).includes(from));
+    if (owner) throw invalid(path, `${path}: teams: ${team.name} cannot offer ${soul}, which is in ${owner.name}'s own repository`, { team: team.name, soul });
     const keys = soul.includes("/") ? [soul]
       : [...definition.repositories, ...team.repositories].map((ref) => `${memberNameOf(keyOf(ref))}/${soul}`);
     for (const key of new Set(keys)) offers.set(key, [...(offers.get(key) ?? []), team.name]);

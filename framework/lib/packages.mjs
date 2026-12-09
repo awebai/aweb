@@ -46,7 +46,7 @@ import * as defaultRemote from "./remote.mjs";
 import { manifestContractProblems } from "./capability-contract.mjs";
 import { writeFileAtomic } from "./write-file-atomic.mjs";
 import { sameRepo } from "./repo-moves.mjs";
-import { PACKAGE_ID_RE } from "./package-catalog.mjs";
+import { officialCapabilityAliases, officialCatalogFile, PACKAGE_ID_RE } from "./package-catalog.mjs";
 export { writeFileAtomic } from "./write-file-atomic.mjs";
 
 export const LOCK_FILE = "oats-lock.json";
@@ -237,6 +237,30 @@ export function classifyPackageValue(value) {
   return { kind: "catalog", version: versionOf(text) };
 }
 
+/** The kernel's own package requests: the catalog's own pin of the package providing oats.core (decision 25),
+ *  which in an aweb pair is its `pair`. All a standalone view has, since the version list lives in the
+ *  workspace file we cannot read; and what every organisation's directory has beside its own packages. The request is written as resolvePackages
+ *  expects a CATALOG entry: the bare version (`v1.1.3`), never the catalog's raw ref
+ *  (`oats-framework/v1.1.3` is a tag PATH the one grammar refuses); parsePackageRequest
+ *  recomposes the tag from the catalog's own convention.
+ *  → { packages: { <id>: <version> }, problems: [ { code: "E_PACKAGE_MISSING", … } ] } */
+export function standalonePackages(catalog) {
+  let id = "oats.framework";
+  const file = officialCatalogFile();
+  try { const alias = officialCapabilityAliases()["oats.core"]; id = (typeof alias === "string" ? alias : alias?.package) ?? id; } catch { /* the catalog is diagnosed below */ }
+  const version = catalog?.[id]?.pair?.version ?? standaloneCatalogVersion(catalog?.[id]?.ref);
+  if (version) return { packages: { [id]: version }, problems: [] };
+  const why = catalog?.[id] ? `its ref ${JSON.stringify(catalog[id].ref)} carries no version` : `it has no entry ${JSON.stringify(id)}`;
+  return { packages: {}, problems: [{ code: "E_PACKAGE_MISSING", id, reason: "no-catalog", catalog: file, path: `/packages/${id}`, message: `the catalog has no package providing oats.core (OATS_PACKAGE_CATALOG=${file}): ${why}; standalone spawns will be refused until it does` }] };
+}
+/** The bare version of a catalog ref: its LAST path segment when that is a version
+ *  (`v1.1.3` → `v1.1.3`; `oats-framework/v1.1.3` → `v1.1.3`; `main` → null). */
+export function standaloneCatalogVersion(ref) {
+  if (typeof ref !== "string" || !ref.trim()) return null;
+  const tail = ref.trim().split("/").filter(Boolean).pop() ?? "";
+  return classifyPackageValue(tail).kind === "catalog" ? tail : null;
+}
+
 /** Split a catalog ref into a prefix and its version tail:
  * "v2.1.3" → { prefix: "", vee: true } ; "oats-framework/v1.1.3" → { prefix: "oats-framework/", vee: true }. */
 function refPattern(catalogRef) {
@@ -245,10 +269,10 @@ function refPattern(catalogRef) {
   return { prefix: m[1], vee: m[2] === "v" };
 }
 
-/** Recompose a catalog ref for a requested version, keeping the catalog's tag convention. An entry that
- *  states its own `version` is pinned: that version is exactly its `ref` (the aweb pair's own commit). */
+/** Recompose a catalog ref for a requested version, keeping the catalog's tag convention. An entry's
+ *  `pair` is this kernel's own build of the package: its `version` is exactly its `commit`. */
 function catalogRefFor(entry, requested) {
-  if (typeof entry.version === "string" && versionOf(requested) === versionOf(entry.version)) return entry.ref;
+  if (entry.pair && versionOf(requested) === entry.pair.version) return entry.pair.commit;
   const pat = refPattern(entry.ref || "");
   const bare = versionOf(requested);
   if (!pat) return requested; // catalog ref carries no version tail — the request is the ref
