@@ -57,6 +57,7 @@ class Pressure:
         self.stopped = threading.Event()
         self.reason = None
         self.start = None
+        self.after_image = None
         self.samples = []
         self.writers = set()
         self._lock = threading.Lock()
@@ -78,13 +79,14 @@ class Pressure:
         self.start = value
 
     def rebase(self, value=None):
-        """The start reading again once the image exists; it is the baseline for the drop."""
+        """The floor checked again once the image exists. The drop stays measured from the first reading,
+        before anything was written; this reading is kept separately."""
         value = self._read() if value is None else value
         if value < self.start_floor:
             raise Refused(
                 f"{self.volume} has {value} bytes free after the image, under the start floor {self.start_floor}"
             )
-        self.start = value
+        self.after_image = value
 
     def sample(self):
         try:
@@ -172,9 +174,11 @@ class Image:
             pass
 
     @contextmanager
-    def attached(self, run=hdiutil):
+    def attached(self, run=hdiutil, mounted=os.path.ismount):
         """The image created at its exact sector count, its backing size read back, attached at MOUNT for the
-        body, and detached on every exit path; the backing file is kept."""
+        body, and detached on every exit path, the attach included even if its runner raised after taking
+        effect; the detachment is proved by the mount's absence, and a detach that cannot be proved fails the
+        run (a body's own failure stays first, with the cleanup noted). The backing file is kept."""
         if self.path.exists():
             raise Refused(f"{self.path} exists: a run's image is never reused")
         created = run(
@@ -200,33 +204,55 @@ class Image:
                 f"the local budget image's backing file is {size} bytes, over its maximum {self.backing_max}"
             )
         self.mount.mkdir(mode=0o700, exist_ok=True)
-        attached = run(
-            [
-                "hdiutil",
-                "attach",
-                "-nobrowse",
-                "-noautoopen",
-                "-mountpoint",
-                str(self.mount),
-                str(self.path),
-            ]
-        )
+        failed = None
         try:
+            attached = run(
+                [
+                    "hdiutil",
+                    "attach",
+                    "-nobrowse",
+                    "-noautoopen",
+                    "-mountpoint",
+                    str(self.mount),
+                    str(self.path),
+                ]
+            )
             if attached.returncode:
                 raise Refused("the local budget image could not be attached")
             if self.reserve:
                 with (self.mount / ".reserve").open("wb") as out:
-                    out.truncate(0)
                     remaining = self.reserve
                     while remaining:
                         step = min(remaining, 1024 * 1024)
                         out.write(b"\0" * step)
                         remaining -= step
             yield self.mount
+        except BaseException as exc:
+            failed = exc
+            raise
         finally:
-            detached = run(["hdiutil", "detach", str(self.mount)])
-            if detached.returncode:
-                run(["hdiutil", "detach", "-force", str(self.mount)])
+            problem = self._detach(run, mounted)
+            if problem and failed is not None:
+                failed.add_note(problem)
+            elif problem:
+                raise Infrastructure(problem)
+
+    def _detach(self, run, mounted):
+        """None once the mount is proved gone, else why its absence is not proved."""
+        for argv in (
+            ["hdiutil", "detach", str(self.mount)],
+            ["hdiutil", "detach", "-force", str(self.mount)],
+        ):
+            try:
+                run(argv)
+            except BaseException:  # noqa: BLE001 -- the absence check below decides
+                pass
+            try:
+                if not mounted(self.mount):
+                    return None
+            except OSError as exc:
+                return f"the image's detach is unknown: {type(exc).__name__}"
+        return f"the image at {self.mount} is still mounted: its detach is not proved"
 
 
 @contextmanager
@@ -242,8 +268,8 @@ def activate(guard):
 
 @contextmanager
 def guarding(pressure, image):
-    """The run's guard for its body: the observer already started, the image attached, then the pressure baseline
-    taken again with the image in place."""
+    """The run's guard for its body: the observer already started, the image attached, then the start floor
+    checked again with the image in place."""
     with image.attached():
         pressure.rebase()
         with activate(Guard(pressure, image)) as guard:
@@ -439,6 +465,7 @@ def bounded_run(
     backing = Path(spec["image"])
     result["local_budget"] = {
         "start_free": pressure.start,
+        "free_after_image": pressure.after_image,
         "end_free": end,
         "samples": len(pressure.samples),
         "lowest_sampled_free": min(

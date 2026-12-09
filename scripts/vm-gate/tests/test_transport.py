@@ -200,3 +200,53 @@ class StreamDownloadTests(unittest.TestCase):
     def test_a_failed_copier_is_infrastructure(self):
         with self.assertRaises(Infrastructure):
             self.download(b"1234", 8, self.Guard(), code=1)
+
+
+class StreamDownloadDeadlineTests(unittest.TestCase):
+    """The deadline bounds a blocked read and the final wait, not only arriving data; a short stream at its end
+    is refused. These use a real local child process in place of the SSH copier."""
+
+    def download(self, child, limit, timeout):
+        import subprocess as sp
+        import sys
+
+        target = Path(tempfile.mkdtemp()) / "evidence.tar.gz"
+        guard = StreamDownloadTests.Guard()
+        started = []
+
+        def popen(argv, **kwargs):
+            started.append(sp.Popen([sys.executable, "-c", child], **kwargs))
+            return started[0]
+
+        transport = StreamDownloadTests.transport(self)
+        try:
+            transport.stream_download(
+                "/remote/evidence.tar.gz",
+                target,
+                limit=limit,
+                guard=guard,
+                timeout=timeout,
+                popen=popen,
+            )
+        finally:
+            self.child = started[0] if started else None
+        return target
+
+    def test_a_silent_copier_is_killed_and_reaped_at_its_deadline(self):
+        import time
+
+        began = time.monotonic()
+        with self.assertRaises(Infrastructure):
+            self.download("import time; time.sleep(5)", limit=4, timeout=0.3)
+        self.assertLess(time.monotonic() - began, 3)
+        self.assertIsNotNone(self.child.returncode)
+
+    def test_a_stream_shorter_than_declared_is_refused(self):
+        with self.assertRaises(Infrastructure):
+            self.download("import sys; sys.stdout.write('ab')", limit=4, timeout=10)
+
+    def test_a_stream_of_exactly_its_declared_length_completes(self):
+        target = self.download(
+            "import sys; sys.stdout.write('abcd')", limit=4, timeout=10
+        )
+        self.assertEqual(target.read_bytes(), b"abcd")

@@ -136,10 +136,27 @@ class Transport:
         )
         guard.pressure.register(process)
         deadline = clock() + timeout
+
+        def receive():
+            # A real pipe is waited on only until the deadline, so a silent copier cannot block past it.
+            import io
+            import select
+
+            try:
+                descriptor = process.stdout.fileno()
+            except (AttributeError, io.UnsupportedOperation):
+                return process.stdout.read(chunk)
+            left = deadline - clock()
+            if left <= 0 or not select.select([descriptor], [], [], left)[0]:
+                raise Infrastructure(
+                    f"{source} did not arrive within {timeout} seconds"
+                )
+            return os.read(descriptor, chunk)
+
         written = 0
         try:
             with Path(target).open("wb") as output:
-                while data := process.stdout.read(chunk):
+                while data := receive():
                     guard.check()
                     written += len(data)
                     if written > limit:
@@ -151,16 +168,24 @@ class Transport:
                             f"{source} did not arrive within {timeout} seconds"
                         )
                     output.write(data)
+            if written != limit:
+                raise Infrastructure(
+                    f"{source} ended after {written} of its declared {limit} bytes"
+                )
+            try:
+                code = process.wait(timeout=max(deadline - clock(), 0.001))
+            except subprocess.TimeoutExpired:
+                raise Infrastructure(
+                    f"{source}'s copier did not exit within {timeout} seconds"
+                ) from None
         except BaseException:
             process.kill()
             process.wait()
             raise
         finally:
             guard.pressure.unregister(process)
-        if process.wait() != 0:
-            raise Infrastructure(
-                f"SSH copy of {source} failed (exit {process.returncode})"
-            )
+        if code != 0:
+            raise Infrastructure(f"SSH copy of {source} failed (exit {code})")
         return written
 
     def run(self, command, *, timeout, check=True):

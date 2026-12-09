@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from vm_gate import local_budget
-from vm_gate.errors import Refused
+from vm_gate.errors import Infrastructure, Refused
 
 GB = 1_000_000_000
 
@@ -56,10 +56,14 @@ class PressureTests(unittest.TestCase):
         self.assertIn("90000000000", str(raised.exception))
         self.assertEqual(signals, [])
 
-    def test_the_start_is_the_baseline_for_the_drop(self):
-        observer, signals, _ = pressure(Readings(95 * GB, 92 * GB + 1, 92 * GB - 1))
+    def test_the_first_reading_stays_the_drop_baseline_after_the_image(self):
+        observer, signals, _ = pressure(
+            Readings(96 * GB, 94.6 * GB, 93.1 * GB, 92.9 * GB)
+        )
         observer.begin()
-        self.assertEqual(observer.start, 95 * GB)
+        observer.rebase()
+        self.assertEqual(observer.start, 96 * GB)
+        self.assertEqual(observer.after_image, 94.6 * GB)
         observer.sample()
         self.assertFalse(observer.stopped.is_set())
         observer.sample()
@@ -111,14 +115,25 @@ class PressureTests(unittest.TestCase):
 class Runner:
     """Scripted hdiutil: records every call; `create` writes a backing file of SIZE bytes."""
 
-    def __init__(self, size=1024, fail=()):
+    def __init__(self, size=1024, fail=(), raise_after_attach=False):
         self.calls, self.size, self.fail = [], size, set(fail)
+        self.raise_after_attach, self.mounted = raise_after_attach, False
+
+    def is_mounted(self, path):
+        return self.mounted
 
     def __call__(self, argv):
         self.calls.append(list(argv))
         verb = argv[1]
+        if verb == "attach" and self.raise_after_attach:
+            self.mounted = True
+            raise OSError("the attach took effect, then its runner failed")
         if verb in self.fail:
             return subprocess.CompletedProcess(argv, 1, "", "scripted failure")
+        if verb == "attach":
+            self.mounted = True
+        if verb == "detach":
+            self.mounted = False
         if verb == "create":
             path = Path(argv[argv.index("-o") + 1] if "-o" in argv else argv[-1])
             path.write_bytes(b"\0" * self.size)
@@ -140,7 +155,7 @@ class ImageTests(unittest.TestCase):
 
     def test_the_image_is_created_with_its_exact_sector_count_and_fixed_length(self):
         runner = Runner(size=2048 * 512)
-        with self.image.attached(runner):
+        with self.image.attached(runner, mounted=runner.is_mounted):
             pass
         create = runner.calls[0]
         self.assertEqual(create[create.index("-sectors") + 1], "2048")
@@ -152,7 +167,7 @@ class ImageTests(unittest.TestCase):
     ):
         runner = Runner(size=2048 * 512 + 8192)
         with self.assertRaises(Refused):
-            with self.image.attached(runner):
+            with self.image.attached(runner, mounted=runner.is_mounted):
                 self.fail("must not run")
         self.assertNotIn("attach", [call[1] for call in runner.calls])
 
@@ -169,14 +184,37 @@ class ImageTests(unittest.TestCase):
                 )
                 runner = Runner(size=2048 * 512)
                 with self.assertRaises(type(error)):
-                    with image.attached(runner):
+                    with image.attached(runner, mounted=runner.is_mounted):
                         raise error
                 self.assertEqual(runner.calls[-1][1], "detach")
+
+    def test_an_attach_that_took_effect_then_raised_is_still_detached(self):
+        runner = Runner(size=2048 * 512, raise_after_attach=True)
+        with self.assertRaises(OSError):
+            with self.image.attached(runner, mounted=runner.is_mounted):
+                self.fail("must not run")
+        self.assertIn("detach", [call[1] for call in runner.calls])
+        self.assertFalse(runner.mounted)
+
+    def test_a_detach_that_cannot_be_proved_fails_a_body_that_passed(self):
+        runner = Runner(size=2048 * 512, fail=("detach",))
+        with self.assertRaises(Infrastructure) as raised:
+            with self.image.attached(runner, mounted=runner.is_mounted):
+                pass
+        self.assertIn("detach", str(raised.exception))
+        self.assertEqual([call[1] for call in runner.calls][-2:], ["detach", "detach"])
+
+    def test_a_failed_detach_keeps_the_body_s_own_failure_first(self):
+        runner = Runner(size=2048 * 512, fail=("detach",))
+        with self.assertRaises(KeyError) as raised:
+            with self.image.attached(runner, mounted=runner.is_mounted):
+                raise KeyError("the body's own failure")
+        self.assertTrue(any("detach" in note for note in raised.exception.__notes__))
 
     def test_an_existing_image_is_never_reused(self):
         (self.root / "diag.dmg").write_bytes(b"old")
         with self.assertRaises(Refused):
-            with self.image.attached(Runner()):
+            with self.image.attached(Runner(), mounted=lambda path: False):
                 self.fail("must not run")
 
 
@@ -266,7 +304,7 @@ class BoundedRunTests(unittest.TestCase):
         class Pressure:
             def __init__(self, volume, **kwargs):
                 self.reason, self.samples = None, [(0, 95 * GB)]
-                self.start = None
+                self.start, self.after_image = None, None
 
             def begin(self):
                 events.append("begin")
