@@ -145,3 +145,75 @@ class SourceTests(GitFixture, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BoundedSourceTests(GitFixture, unittest.TestCase):
+    """Under a local budget guard: no fetch (the local main is bundled and the remote main only read), git
+    children get the selected TMPDIR, and a bundle whose estimate cannot fit is refused before it is written."""
+
+    class Guard:
+        def __init__(self, room=10**12):
+            self.room, self.required = room, []
+
+        def require(self, nbytes, entries, what):
+            from vm_gate.local_budget import LocalBudgetExceeded
+
+            self.required.append((what, nbytes, entries))
+            if nbytes > self.room:
+                raise LocalBudgetExceeded(f"{what} does not fit")
+
+    def prepare(self, guard, **kwargs):
+        from vm_gate import local_budget
+
+        with local_budget.activate(guard):
+            return prepare(
+                self.repo, self.sha, self.out, observed=self.observed, **kwargs
+            )
+
+    def test_no_fetch_the_local_main_is_bundled_and_the_remote_main_recorded(self):
+        # The remote's main moves on; a push would also move the local remote-tracking ref, so move it directly.
+        git(self.repo, "push", "origin", f"{self.sha}:refs/heads/other")
+        git(self.remote, "update-ref", "refs/heads/main", self.sha)
+        result = self.prepare(self.Guard(), intent="branch")
+        self.assertEqual(result["real_main"], self.main)
+        self.assertEqual(result["remote_main"], self.sha)
+        self.assertEqual(
+            git(self.repo, "rev-parse", "refs/remotes/origin/main"), self.main
+        )
+        self.assertTrue((self.out / "source.bundle").exists())
+
+    def test_a_train_intent_is_refused_under_a_budget(self):
+        with self.assertRaisesRegex(Refused, "branch"):
+            self.prepare(self.Guard(), intent="train")
+
+    def test_a_bundle_that_cannot_fit_is_refused_before_it_is_written(self):
+        from vm_gate.local_budget import LocalBudgetExceeded
+
+        guard = self.Guard(room=10)
+        with self.assertRaises(LocalBudgetExceeded):
+            self.prepare(guard, intent="branch")
+        self.assertFalse((self.out / "source.bundle").exists())
+        self.assertEqual(guard.required[0][0], "the source bundle")
+        self.assertEqual(git(self.repo, "for-each-ref", "refs/vm-gate"), "")
+
+    def test_git_children_receive_the_selected_tmpdir(self):
+        import os
+        from unittest.mock import patch
+
+        from vm_gate import local_budget
+        from vm_gate import source as source_module
+
+        seen = []
+        real = source_module.subprocess.run
+
+        def run(argv, **kwargs):
+            seen.append(kwargs.get("env", {}).get("TMPDIR"))
+            return real(argv, **kwargs)
+
+        with patch.dict(os.environ, {"TMPDIR": "/selected/tmp"}):
+            with local_budget.activate(self.Guard()):
+                with patch.object(source_module.subprocess, "run", run):
+                    source_module.git(self.repo, "rev-parse", "HEAD")
+            with patch.object(source_module.subprocess, "run", run):
+                source_module.git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(seen, ["/selected/tmp", None])

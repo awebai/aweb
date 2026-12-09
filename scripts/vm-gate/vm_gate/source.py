@@ -10,6 +10,7 @@ import re
 import subprocess
 import uuid
 
+from . import local_budget
 from .admission import aweb_requirements, validate_bundle_heads, validate_snapshot
 from .errors import Refused
 
@@ -40,6 +41,12 @@ def git(repo, *args, check=True):
                     if k in os.environ
                 },
                 "GIT_TERMINAL_PROMPT": "0",
+                # A bounded run's git children write their temporary files into its image.
+                **(
+                    {"TMPDIR": os.environ["TMPDIR"]}
+                    if local_budget.active() is not None and "TMPDIR" in os.environ
+                    else {}
+                ),
             },
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -48,6 +55,22 @@ def git(repo, *args, check=True):
         # Git diagnostics can contain remote credentials; do not echo them.
         raise Refused(f"local Git {args[0]} failed (exit {result.returncode})")
     return result
+
+
+def bundle_estimate(repo, roots):
+    """The on-disk size of every object reachable from ROOTS and the tags, from the repository's own packs."""
+    listed = git(repo, "rev-list", "--objects", "--tags", *roots).stdout
+    names = "".join(line.split()[0] + "\n" for line in listed.splitlines() if line)
+    sizes = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "--batch-check=%(objectsize:disk)"],
+        input=names,
+        text=True,
+        capture_output=True,
+        timeout=120,
+    )
+    if sizes.returncode:
+        raise Refused("local Git object sizes unavailable")
+    return sum(int(line) for line in sizes.stdout.split())
 
 
 def verify_train_main(repo, source):
@@ -79,13 +102,22 @@ def _prepare(repo, sha, out, *, observed, intent="branch"):
         sha,
     )
     validate_snapshot(required, observed, sha)
-    git(
-        repo,
-        "fetch",
-        "--no-tags",
-        "origin",
-        "+refs/heads/main:refs/remotes/origin/main",
-    )
+    guard = local_budget.active()
+    remote_main = None
+    if guard is None:
+        git(
+            repo,
+            "fetch",
+            "--no-tags",
+            "origin",
+            "+refs/heads/main:refs/remotes/origin/main",
+        )
+    else:
+        # A bounded run fetches nothing: it bundles the already-present local main and only reads the remote's.
+        if intent != "branch":
+            raise Refused("a run under a local budget is a branch diagnostic only")
+        lines = git(repo, "ls-remote", "origin", "refs/heads/main").stdout.splitlines()
+        remote_main = lines[0].split()[0] if len(lines) == 1 else None
     real_main = git(repo, "rev-parse", "refs/remotes/origin/main").stdout.strip()
     main_ancestor = (
         git(repo, "merge-base", "--is-ancestor", real_main, sha, check=False).returncode
@@ -105,6 +137,13 @@ def _prepare(repo, sha, out, *, observed, intent="branch"):
     source_ref = "refs/vm-gate/" + uuid.uuid4().hex
     bundle = out / "source.bundle"
     out.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if guard is not None:
+        # An estimate (packed delta bases, headers and recompression can differ); the image is the backstop.
+        guard.require(
+            bundle_estimate(repo, [sha, "refs/remotes/origin/main"]),
+            2,
+            "the source bundle",
+        )
     git(repo, "update-ref", source_ref, sha, "0" * 40)
     try:
         git(
@@ -133,6 +172,8 @@ def _prepare(repo, sha, out, *, observed, intent="branch"):
         "bundle": str(bundle),
         "requirements": required,
     }
+    if guard is not None:
+        result.update(remote_main=remote_main, main_source="local, not fetched")
     verify_train_main(repo, result)
     (out / "source.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
