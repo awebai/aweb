@@ -5,22 +5,20 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-// A hosted sign-in person adds their machine: the machine registers its own
-// did:aw at the person's registry, the person invites it, receives its
-// request and approves it at a terminal, confirming the machine's
-// fingerprint once, and the machine imports and registers its certificate.
-// Every signature is the person's selected custody; the keychain is never
-// asked. The machine then names the person as its nearest human.
-func TestHostedSignInPersonSignsTheirMachine(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-	defer cancel()
-	w := newFoundedWorld(t, ctx)
-	resolver := w.stack.TXTResolver()
-	selection := signInHostedFounder(t, ctx, w)
-
-	create, err := newUnaddressedCreate(resolver, w.pin)
+// selectedPersonsMachine adds a machine for the person id of domain, whose
+// retained selection names them: the machine registers its own did:aw at
+// pin, the person invites it, receives its request and approves it at a
+// terminal, confirming the machine's fingerprint once, and the machine
+// imports and registers its certificate. Every signature is the person's
+// selected custody; the keychain is never asked.
+func selectedPersonsMachine(t *testing.T, ctx context.Context, resolver awid.TXTResolver, pin, id, domain string) (standinghome.Home, string) {
+	t.Helper()
+	create, err := newUnaddressedCreate(resolver, pin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +31,7 @@ func TestHostedSignInPersonSignsTheirMachine(t *testing.T) {
 	machineID := created["did_aw"].(string)
 
 	var asked []string
-	person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
+	person := noKeychain(t, id, domain, &bytes.Buffer{})
 	person.Terminal = func() error { return nil }
 	person.Confirm = func(question string) (bool, error) {
 		asked = append(asked, question)
@@ -45,7 +43,7 @@ func TestHostedSignInPersonSignsTheirMachine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the person invites their machine: %v", err)
 	}
-	requested, request, err := executeIDParentRequest(machine, idParentRequestInput{InvitationID: invitation.InvitationID, Parent: selection.ID, Domain: selection.Domain})
+	requested, request, err := executeIDParentRequest(machine, idParentRequestInput{InvitationID: invitation.InvitationID, Parent: id, Domain: domain})
 	if err != nil {
 		t.Fatalf("the machine requests: %v", err)
 	}
@@ -59,13 +57,26 @@ func TestHostedSignInPersonSignsTheirMachine(t *testing.T) {
 	if len(asked) != 1 || !bytes.Contains([]byte(asked[0]), []byte(requested.Fingerprint)) {
 		t.Fatalf("the person was asked %q, want one confirmation naming %s", asked, requested.Fingerprint)
 	}
-	imported, err := executeIDParentImport(ctx, machine, response, idParentImportInput{Domain: selection.Domain, Resolver: resolver})
+	imported, err := executeIDParentImport(ctx, machine, response, idParentImportInput{Domain: domain, Resolver: resolver})
 	if err != nil {
 		t.Fatalf("the machine imports: %v", err)
 	}
 	if imported.Registration != "registered" || imported.ID != machineID {
 		t.Fatalf("machine import: %+v", imported)
 	}
+	return resolvedHome(t, machine.Root), machineID
+}
+
+// A hosted sign-in person adds their machine through their selected
+// custody, and the machine then names the person as its nearest human.
+func TestHostedSignInPersonSignsTheirMachine(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	resolver := w.stack.TXTResolver()
+	selection := signInHostedFounder(t, ctx, w)
+
+	machine, _ := selectedPersonsMachine(t, ctx, resolver, w.pin, selection.ID, selection.Domain)
 	who, err := executeWho(ctx, machine, "", resolver)
 	if err != nil {
 		t.Fatalf("who on the machine: %v", err)
