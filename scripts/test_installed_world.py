@@ -47,6 +47,8 @@ class Docker:
         networks=None,
         owned=None,
         roster="",
+        services="",
+        snapshot_hangs=False,
     ):
         self.calls, self.timeouts, self.fail, self.left = [], [], fail or {}, left or {}
         self.probes, self.ready_after, self.clock = 0, ready_after, clock
@@ -55,7 +57,8 @@ class Docker:
             hang,
             networks or [],
         )
-        self.owned, self.roster = list(owned or []), roster
+        self.owned, self.roster, self.services = list(owned or []), roster, services
+        self.snapshot_hangs = snapshot_hangs
 
     def __call__(self, argv, timeout=None, **kwargs):
         self.calls.append(list(argv))
@@ -64,6 +67,10 @@ class Docker:
         for fragment, code in self.fail.items():
             if fragment in text:
                 return Result(argv, code, "", f"scripted failure: {fragment}")
+        if argv[:2] == ["docker", "compose"] and "ps" in argv and "--format" in argv:
+            if self.snapshot_hangs:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return Result(argv, 0, self.services, "")
         if "ready-probe" in text:
             self.probes += 1
             if self.hang:
@@ -302,6 +309,88 @@ class Lifecycle(unittest.TestCase):
             stat.S_IMODE((self.work / "world" / "tls" / "server.key").stat().st_mode),
             0o600,
         )
+
+    SERVICES = (
+        '{"Service":"dns","State":"exited","ExitCode":1,"Health":"","Name":"x-dns-1","Labels":"secret=1"}\n'
+        '{"Service":"registry","State":"running","ExitCode":0,"Health":"healthy","Name":"x-registry-1"}\n'
+    )
+    STATES = [
+        {
+            "service": "dns",
+            "name": "x-dns-1",
+            "state": "exited",
+            "exit_code": 1,
+            "health": "",
+        },
+        {
+            "service": "registry",
+            "name": "x-registry-1",
+            "state": "running",
+            "exit_code": 0,
+            "health": "healthy",
+        },
+    ]
+
+    def not_ready(self, docker):
+        with self.assertRaises(world.WorldNotReady) as raised:
+            with world.held(
+                self.work, AWID, CLI, ORIGIN, NAMESPACES, run=docker, clock=Clock()
+            ):
+                self.fail("the body must not run")
+        return raised.exception, json.loads((self.work / "services.json").read_text())
+
+    def test_a_world_that_is_not_ready_keeps_its_services_states_before_teardown(self):
+        for shown in (
+            self.SERVICES,
+            json.dumps([json.loads(line) for line in self.SERVICES.splitlines()]),
+        ):
+            with self.subTest(shown=shown[:12]):
+                self.work = Path(tempfile.mkdtemp()) / "world-1"
+                docker = Docker(ready_after=10**6, services=shown)
+                error, kept = self.not_ready(docker)
+                self.assertIn("did not answer", str(error))
+                self.assertEqual(kept, {"services": self.STATES})
+                snapshot = next(
+                    i
+                    for i, c in enumerate(docker.calls)
+                    if "ps" in c and "--format" in c
+                )
+                snapshot_call = docker.calls[snapshot]
+                self.assertEqual(
+                    snapshot_call[snapshot_call.index("-p") + 1],
+                    json.loads((self.work / "state.json").read_text())["project"],
+                )
+                down = next(
+                    i
+                    for i, c in enumerate(docker.calls)
+                    if c[:2] == ["docker", "compose"] and "down" in c
+                )
+                self.assertLess(snapshot, down)
+
+    def test_services_that_do_not_start_keep_their_states_too(self):
+        error, kept = self.not_ready(Docker(fail={"up -d": 1}, services=self.SERVICES))
+        self.assertIn("did not start", str(error))
+        self.assertEqual(kept, {"services": self.STATES})
+
+    def test_a_failed_snapshot_keeps_the_readiness_failure_and_the_teardown(self):
+        for docker in (
+            Docker(ready_after=10**6, fail={"ps -a --format json": 1}),
+            Docker(ready_after=10**6, services="not json"),
+            Docker(ready_after=10**6, snapshot_hangs=True),
+        ):
+            with self.subTest():
+                self.work = Path(tempfile.mkdtemp()) / "world-1"
+                error, kept = self.not_ready(docker)
+                self.assertIn("did not answer", str(error))
+                self.assertEqual(sorted(kept), ["error", "state"])
+                self.assertEqual(kept["state"], "UNKNOWN")
+                self.assertTrue(docker.compose("down"))
+
+    def test_the_snapshot_publishes_only_the_service_states(self):
+        self.not_ready(Docker(ready_after=10**6, services=self.SERVICES))
+        text = (self.work / "services.json").read_text()
+        self.assertNotIn("secret", text)
+        self.assertNotIn("Labels", text)
 
     def test_the_captured_smtp_server_starts_only_when_asked(self):
         docker = Docker()

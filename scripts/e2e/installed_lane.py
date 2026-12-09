@@ -74,7 +74,7 @@ TEARDOWN_RESERVE = (
 # recorded calls, a lost-answer record, and the person's command answers (EXCHANGE_ANSWERS) for independent
 # judging. Never its world directory (TLS keys), private directory (env-files, the signer), the rest of its CLI file
 # system (homes, custody, invitations) or the resolved Compose overlay.
-PUBLIC_CASE_FILES = ("journey.json", "state.json", "teardown.json")
+PUBLIC_CASE_FILES = ("journey.json", "state.json", "teardown.json", "services.json")
 PUBLIC_CASE_DIRECTORIES = ("calls", "loss")
 EXCHANGE_ANSWERS = "*.out"
 
@@ -324,6 +324,13 @@ def lane(
                 stopped = f"the lane's {LANE_DEADLINE}s deadline passed during {case}"
             elif not clean:
                 stopped = f"the cleanup of {case} is not established"
+            elif case == REQUIRED_CASES[0] and (row["reason"] or "").startswith(
+                "WorldNotReady:"
+            ):
+                # The first case is the lane's startup check: a world that is never ready is every case's.
+                stopped = (
+                    f"the first case's world ({case}) was not ready; no other case ran"
+                )
         write(evidence / "rows.json", rows)
     passed = [r["case"] for r in rows if r["status"] == "PASSED"]
     verdict = (

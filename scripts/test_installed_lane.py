@@ -73,8 +73,9 @@ class World:
     TEARDOWN_FAILS names cases whose teardown fails. The case's runtime holds a world and private directory and a
     CLI file system with an answer and an invitation, as a real case's does."""
 
-    def __init__(self, teardown_fails=()):
+    def __init__(self, teardown_fails=(), not_ready=()):
         self.shapes, self.teardown_fails = {}, set(teardown_fails)
+        self.not_ready = set(not_ready)
 
     @contextmanager
     def __call__(self, work, awid, cli, outcome=None, **shape):
@@ -92,6 +93,14 @@ class World:
         errors = ["compose down exited 1"] if work.name in self.teardown_fails else []
         failed = None
         try:
+            if work.name in self.not_ready:
+                (work / "services.json").write_text(
+                    '{"services": [{"service": "dns", "state": "exited"}]}',
+                    encoding="utf-8",
+                )
+                raise installed_world.WorldNotReady(
+                    "https://api.awdid.org/health did not answer through the front within 120s"
+                )
             yield {}
         except BaseException as error:
             failed = error
@@ -217,6 +226,28 @@ class Lane(Base):
         self.assertEqual(journeys.cases, lane.REQUIRED_CASES)
         self.assertEqual(self.rows()["l2"]["status"], "FAILED")
         self.assertEqual(self.rows()["l3"]["status"], "PASSED")
+
+    def test_a_first_world_that_is_not_ready_keeps_its_failure_and_leaves_the_others_unrun(
+        self,
+    ):
+        journeys = Journeys()
+        self.assertEqual(self.run_lane(World(not_ready={"w1"}), journeys), 1)
+        rows = self.rows()
+        self.assertEqual(rows["w1"]["status"], "FAILED")
+        self.assertIn("WorldNotReady", rows["w1"]["reason"])
+        self.assertEqual(rows["w1"]["cleanup"], [])
+        for case in lane.REQUIRED_CASES[1:]:
+            self.assertEqual(rows[case]["status"], "NOT-RUN", case)
+            self.assertIn("w1", rows[case]["reason"])
+        self.assertEqual(journeys.cases, [])
+        self.assertTrue((self.evidence / "cases" / "w1" / "services.json").exists())
+
+    def test_a_later_world_that_is_not_ready_fails_only_its_own_case(self):
+        journeys = Journeys()
+        self.run_lane(World(not_ready={"k"}), journeys)
+        rows = self.rows()
+        self.assertEqual(rows["k"]["status"], "FAILED")
+        self.assertEqual([rows[c]["status"] for c in ("a", "c")], ["PASSED", "PASSED"])
 
     def test_a_journey_whose_exit_and_verdict_disagree_or_that_wrote_none_is_not_passed(
         self,

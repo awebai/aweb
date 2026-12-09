@@ -123,6 +123,61 @@ class WorldFailed(RuntimeError):
     """The world could not be brought up, changed or taken down cleanly."""
 
 
+class WorldNotReady(WorldFailed):
+    """The world's services did not start, or did not answer as ready: the shared prerequisite of every case."""
+
+
+# The one read of a world's service states when it is not ready, and what of it is published.
+SNAPSHOT_TIMEOUT = 60
+SNAPSHOT_FIELDS = (
+    ("service", "Service"),
+    ("name", "Name"),
+    ("state", "State"),
+    ("exit_code", "ExitCode"),
+    ("health", "Health"),
+)
+
+
+def service_states(work: Path, state: dict, run) -> dict:
+    """The project's services as `compose ps -a` shows them, reduced in memory to SNAPSHOT_FIELDS; a read that
+    fails or gives no answer is state UNKNOWN with its own error."""
+    try:
+        shown = call(
+            run,
+            compose(work, state, "ps", "-a", "--format", "json"),
+            work,
+            state,
+            timeout=SNAPSHOT_TIMEOUT,
+        )
+        if shown.returncode:
+            return {
+                "state": "UNKNOWN",
+                "error": f"compose ps exited {shown.returncode}: {tail(shown.stderr)}",
+            }
+        text = shown.stdout.strip()
+        listed = (
+            json.loads(text)
+            if text.startswith("[")
+            else [json.loads(line) for line in text.splitlines() if line.strip()]
+        )
+        return {
+            "services": [
+                {key: entry.get(field, "") for key, field in SNAPSHOT_FIELDS}
+                for entry in listed
+            ]
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "state": "UNKNOWN",
+            "error": f"compose ps gave no answer within {SNAPSHOT_TIMEOUT}s",
+        }
+    except Exception as error:
+        return {
+            "state": "UNKNOWN",
+            "error": f"{type(error).__name__}: {str(error)[:200]}",
+        }
+
+
 def zones(origin: str, namespaces: list[str], front_ip: str) -> dict:
     """The resolver's zones: the registry host's own, with its one A record at the front, and one empty zone per
     namespace, which only `publish` adds records to."""
@@ -651,16 +706,30 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
         work,
         state,
     )
-    if started.returncode:
-        raise WorldFailed(
-            f"the world's services did not start (exit {started.returncode}): {tail(started.stderr)}"
-        )
-    wait_ready(work, state, run, clock, state["origin"] + "/health")
-    if state["services"]:
-        wait_ready(work, state, run, clock, state["services"]["mail"]["ready"])
-    if state["server"]:
-        wait_ready(work, state, run, clock, state["server"]["origin"] + "/live")
-        state["server"]["live"] = "200"
+    try:
+        if started.returncode:
+            raise WorldNotReady(
+                f"the world's services did not start (exit {started.returncode}): {tail(started.stderr)}"
+            )
+        wait_ready(work, state, run, clock, state["origin"] + "/health")
+        if state["services"]:
+            wait_ready(work, state, run, clock, state["services"]["mail"]["ready"])
+        if state["server"]:
+            wait_ready(work, state, run, clock, state["server"]["origin"] + "/live")
+            state["server"]["live"] = "200"
+    except WorldNotReady:
+        # Kept beside the failure for its diagnosis; held's teardown still follows, and this failure stays first.
+        try:
+            write(
+                work / "services.json",
+                (
+                    json.dumps(service_states(work, state, run), indent=2) + "\n"
+                ).encode(),
+                0o644,
+            )
+        except Exception:
+            pass
+        raise
     state["ready"] = True
     save(work, state)
     return state
@@ -737,7 +806,7 @@ def wait_ready(work: Path, state: dict, run, clock, url: str) -> None:
                 break
             last = f"exit {answer.returncode}: {tail(answer.stderr)}"
         clock.sleep(max(0.0, min(1.0, deadline - clock.monotonic())))
-    raise WorldFailed(
+    raise WorldNotReady(
         f"{url} did not answer through the front within {READY_DEADLINE}s ({last})"
     )
 
