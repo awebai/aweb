@@ -476,15 +476,6 @@ CREATE TABLE {{tables.conversations}} (
     CONSTRAINT conversations_created_by_did_not_blank CHECK ((btrim(created_by_did) <> ''::text)),
     CONSTRAINT conversations_status_check CHECK ((status = ANY (ARRAY['active'::text, 'closed'::text, 'expired'::text])))
 );
-CREATE TABLE {{tables.federated_message_deliveries}} (
-    message_type text NOT NULL,
-    sender_did_aw text NOT NULL,
-    target_did_aw text NOT NULL,
-    message_id uuid NOT NULL,
-    conversation_id uuid,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT federated_message_deliveries_message_type_check CHECK ((message_type = ANY (ARRAY['mail'::text, 'chat'::text])))
-);
 CREATE TABLE {{tables.federation_address_authority_cohorts}} (
     canonical_address text NOT NULL,
     authority_selection text NOT NULL,
@@ -670,7 +661,7 @@ CREATE TABLE {{tables.lifecycle_side_effect_outbox}} (
     last_error text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     delivered_at timestamp with time zone,
-    CONSTRAINT lifecycle_side_effect_outbox_effect_kind_check CHECK ((effect_kind = ANY (ARRAY['workspace_task_unclaimed'::text, 'team_task_unclaimed'::text, 'chat_waiting_clear'::text, 'presence_clear'::text])))
+    CONSTRAINT lifecycle_side_effect_outbox_effect_kind_check CHECK ((effect_kind = ANY (ARRAY['chat_waiting_clear'::text, 'presence_clear'::text])))
 );
 CREATE TABLE {{tables.local_human_successions}} (
     predecessor_did text NOT NULL,
@@ -959,8 +950,6 @@ ALTER TABLE ONLY {{tables.conversation_participants}}
     ADD CONSTRAINT conversation_participants_pkey PRIMARY KEY (conversation_id, participant_id);
 ALTER TABLE ONLY {{tables.conversations}}
     ADD CONSTRAINT conversations_pkey PRIMARY KEY (conversation_id);
-ALTER TABLE ONLY {{tables.federated_message_deliveries}}
-    ADD CONSTRAINT federated_message_deliveries_pkey PRIMARY KEY (message_type, sender_did_aw, target_did_aw, message_id);
 ALTER TABLE ONLY {{tables.federation_address_authority_cohorts}}
     ADD CONSTRAINT federation_address_authority_cohorts_pkey PRIMARY KEY (canonical_address);
 ALTER TABLE ONLY {{tables.federation_authority_fences}}

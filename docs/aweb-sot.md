@@ -728,7 +728,6 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `conversation_participant_successions`
 - `conversation_participants`
 - `conversations`
-- `federated_message_deliveries`
 - `federation_address_authority_cohorts`
 - `federation_authority_fences`
 - `federation_authority_leases`
@@ -988,9 +987,7 @@ conversation/session, participant, contact, route, and durable
 cannot reconstruct the original envelope records `legacy_unreplayable`; any
 attempt that reaches a new receipt claim conflicts, and an existing historical
 mail/chat UUID collision stops migration for explicit operator repair. Receipt
-permanence prevents UUID reuse after message GC. The historical `federated_message_deliveries` table may remain for
-compatibility but receives no new claims and is not replay authority after
-activation.
+permanence prevents UUID reuse after message GC.
 
 **Read semantic (authoritative): mail is marked read when it is PRESENTED to
 the agent — never on transport-send alone, and never withheld under a
