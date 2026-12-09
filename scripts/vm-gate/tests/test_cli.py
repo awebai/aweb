@@ -354,6 +354,87 @@ class InstalledHeadTests(PairFixture, unittest.TestCase):
         self.assertEqual(status, 0, result)
         self.assertTrue(self.runs[0]["command"].endswith("make candidate-gate"))
 
+    def with_cases(self):
+        from test_source import git
+
+        (self.repo / "scripts/e2e").mkdir(parents=True)
+        (self.repo / "scripts/e2e/installed_cases.py").write_text(
+            'OTHER = ["z"]\nREQUIRED_CASES = [\n    "w1",\n    "k",\n]\n'
+        )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "installed cases")
+        self.sha = git(self.repo, "rev-parse", "HEAD")
+
+    def one_case(self, case="k", stages="installed-journeys", extra=()):
+        pair = ("--pair", str(self.pair), "--pair-receipt-sha256", self.pin)
+        return self.run_with(
+            "--target",
+            "merak",
+            "--stages",
+            stages,
+            "--installed-case",
+            case,
+            *pair,
+            *extra,
+        )
+
+    def test_one_installed_case_reaches_the_gate_and_the_receipt(self):
+        self.with_cases()
+        status, result = self.one_case()
+        self.assertEqual(status, 0, result)
+        self.assertTrue(
+            self.runs[0]["command"].endswith(
+                "\nAWEB_GATE_INSTALLED_CASE=k "
+                "AWEB_CANDIDATE_STAGES=installed-journeys make candidate-gate"
+            )
+        )
+        self.assertEqual(result["installed_case"], "k")
+
+    def test_without_a_case_the_receipt_and_command_name_none(self):
+        self.with_cases()
+        status, result = self.run_with(
+            "--target",
+            "merak",
+            "--pair",
+            str(self.pair),
+            "--pair-receipt-sha256",
+            self.pin,
+        )
+        self.assertEqual(status, 0, result)
+        self.assertNotIn("installed_case", result)
+        self.assertNotIn("INSTALLED_CASE", self.runs[0]["command"])
+
+    def test_a_case_the_head_does_not_declare_is_refused_before_any_machine(self):
+        # A head that predates the selection would ignore the case and run all of them.
+        status, result = self.one_case()
+        self.assertEqual(status, Refused.exit_code, result)
+        self.assertIn("--installed-case", result["error"])
+        self.with_cases()
+        for case in ("", "z", "K", "k w1", "k;true"):
+            with self.subTest(case=case):
+                status, result = self.one_case(case)
+                self.assertEqual(status, Refused.exit_code, result)
+                self.assertIn("--installed-case", result["error"])
+        self.assertEqual(self.runs, [])
+
+    def test_a_case_goes_only_with_the_installed_lane_alone(self):
+        self.with_cases()
+        for stages in ("static installed-journeys", "static"):
+            with self.subTest(stages=stages):
+                status, result = self.one_case(stages=stages)
+                self.assertEqual(status, Refused.exit_code, result)
+                self.assertIn("--installed-case", result["error"])
+        for extra in (
+            ("--target", "merak", "--installed-case", "k"),
+            ("--target", "merak", "--command", "true", "--installed-case", "k"),
+            ("--project", "aweb", "--receipt", "r", "--installed-case", "k"),
+        ):
+            with self.subTest(extra=extra):
+                status, result = self.run_with(*extra)
+                self.assertEqual(status, Refused.exit_code, result)
+                self.assertIn("--installed-case", result["error"])
+        self.assertEqual(self.runs, [])
+
     def test_a_selection_without_the_installed_lane_needs_no_pair(self):
         status, result = self.run_with("--target", "merak", "--stages", "static checks")
         self.assertEqual(status, 0, result)

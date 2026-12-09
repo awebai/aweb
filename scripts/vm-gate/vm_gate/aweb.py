@@ -89,3 +89,21 @@ def command(*, stages=None, focused=None, intent="branch", head=STAGES):
     return (
         "AWEB_CANDIDATE_STAGES=" + shlex.quote(" ".join(names)) + " make candidate-gate"
     )
+
+
+# The installed lane's own case list, which its gate also checks the selection against.
+CASES = "scripts/e2e/installed_cases.py"
+
+
+def one_case(invocation, case, read):
+    """INVOCATION running only CASE of the installed lane. READ(path) returns a file of the admitted SHA as text. A
+    head whose list does not name the case is refused: one that predates the selection would run every case."""
+    try:
+        source = read(CASES)
+    except Exception:
+        raise Refused(f"--installed-case: the head has no {CASES}") from None
+    listed = re.search(r"^REQUIRED_CASES = \[(.*?)\]", source, re.M | re.S)
+    cases = re.findall(r'"([a-z0-9]+)"', listed[1]) if listed else []
+    if case not in cases:
+        raise Refused(f"--installed-case {case!r} is not one of the head's {cases}")
+    return f"AWEB_GATE_INSTALLED_CASE={case} {invocation}"

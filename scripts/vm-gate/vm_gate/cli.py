@@ -51,6 +51,8 @@ def parser():
     # aweb-cloud's installed client pair: its directory and its receipt's pinned sha256.
     run.add_argument("--pair")
     run.add_argument("--pair-receipt-sha256")
+    # One case of the installed-journeys lane alone, while its journey step is worked on.
+    run.add_argument("--installed-case")
     harness.add_cli(sub)
     snap = sub.add_parser("snapshot")
     snap.add_argument("--sha", required=True)
@@ -74,6 +76,8 @@ def main(argv=None, *, factory=None, out=None):
     pair = None
     try:
         args = parser().parse_args(argv)
+        if args.action == "run" and args.project and args.installed_case is not None:
+            raise Refused("--installed-case is not for --project")
         if args.action == "run" and (args.project or args.receipt):
             if not (args.project and args.receipt):
                 raise Refused("--project and --receipt go together")
@@ -92,6 +96,12 @@ def main(argv=None, *, factory=None, out=None):
             raise Refused(
                 "--diagnostic, --machine, --files, --image, --aweb-source, --steps and --sink-repo need --project"
             )
+        if (
+            args.action == "run"
+            and args.installed_case is not None
+            and args.stages != aweb.INSTALLED
+        ):
+            raise Refused(f"--installed-case needs --stages {aweb.INSTALLED}")
         if args.action == "run" and bool(args.pair) != bool(args.pair_receipt_sha256):
             raise Refused("--pair and --pair-receipt-sha256 go together")
         if not args.config:
@@ -147,6 +157,12 @@ def main(argv=None, *, factory=None, out=None):
                     raise Refused(
                         f"{sha} runs {aweb.INSTALLED}: pass its admitted --pair and --pair-receipt-sha256"
                     )
+                if args.installed_case is not None:
+                    invocation = aweb.one_case(
+                        invocation,
+                        args.installed_case,
+                        lambda path: git(repo, "show", f"{sha}:{path}").stdout,
+                    )
                 if args.pair:
                     # The installed-journeys lane's pair: admitted here, before any machine, against the guest's
                     # declared platform; placed read-only and rechecked in the guest before the gate.
@@ -198,6 +214,8 @@ def main(argv=None, *, factory=None, out=None):
             result = getattr(runtime, args.action)()
         if pair is not None:
             result["installed_pair"] = release.pair_record(pair)
+        if getattr(args, "installed_case", None) is not None:
+            result["installed_case"] = args.installed_case
         if directory is not None:
             write_summary(directory, result)
         if result.get("spend", {}).get("warn"):
