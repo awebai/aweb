@@ -230,18 +230,24 @@ class Image:
 
 
 @contextmanager
+def activate(guard):
+    """GUARD is the run's active guard for the body (None: no local budget)."""
+    global _active
+    previous, _active = _active, guard
+    try:
+        yield guard
+    finally:
+        _active = previous
+
+
+@contextmanager
 def guarding(pressure, image):
     """The run's guard for its body: the observer already started, the image attached, then the pressure baseline
     taken again with the image in place."""
-    global _active
-    with image.attached() as mount:
+    with image.attached():
         pressure.rebase()
-        guard = Guard(pressure, image)
-        _active = guard
-        try:
+        with activate(Guard(pressure, image)) as guard:
             yield guard
-        finally:
-            _active = None
 
 
 class Guard:

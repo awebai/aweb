@@ -2,6 +2,7 @@ from pathlib import Path
 import json
 import tempfile
 import unittest
+from types import SimpleNamespace
 from vm_gate.errors import Infrastructure, Refused
 from vm_gate.lifecycle import run_session
 from vm_gate.provider import Provider
@@ -213,3 +214,90 @@ class LifecycleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BoundedRunGuestTests(unittest.TestCase):
+    """Under a local budget, a host stop skips every later collection while the remote stop still runs; a refused
+    collection is incomplete and never green; the unguarded run still collects."""
+
+    class Events:
+        def __init__(self, interrupt=False, refuse=None):
+            self.events, self.interrupt, self.refuse = [], interrupt, refuse
+
+        def prepare(self, server, timeout):
+            self.events.append("prepare")
+
+        def execute(self, server, timeout):
+            self.events.append("execute")
+            if self.interrupt:
+                raise KeyboardInterrupt
+            return 0
+
+        def stop(self, server, timeout):
+            self.events.append("stop")
+            return {"finalized": True}
+
+        def collect(self, server, timeout):
+            self.events.append("collect")
+            if self.refuse is not None:
+                raise self.refuse
+            return {"stages": []}
+
+    class Guard:
+        def __init__(self, stopped):
+            self._stopped = stopped
+            self.pressure = SimpleNamespace(reason="free under the floor")
+
+        @property
+        def stopped(self):
+            return self._stopped
+
+    def run_guest(self, remote, guard):
+        from vm_gate import local_budget
+        from vm_gate.lifecycle import execute_guest
+
+        summary = {"sha": "a" * 40, "run_id": "r"}
+        with local_budget.activate(guard):
+            try:
+                execute_guest(
+                    remote,
+                    {"run_id": "r"},
+                    CompletionBudget(10**6, 60),
+                    summary,
+                    clock=lambda: 100,
+                )
+            except BaseException as exc:
+                summary["raised"] = type(exc).__name__
+        return summary
+
+    def test_a_stop_during_the_gate_skips_the_partial_collection_and_still_stops_remotely(
+        self,
+    ):
+        remote = self.Events(interrupt=True)
+        summary = self.run_guest(remote, self.Guard(stopped=True))
+        self.assertEqual(remote.events, ["prepare", "execute", "stop"])
+        self.assertEqual(summary["evidence"]["complete"], False)
+        self.assertIn("floor", summary["evidence"]["reason"])
+        self.assertEqual(summary["raised"], "KeyboardInterrupt")
+
+    def test_a_stop_before_the_pull_skips_the_normal_collection(self):
+        remote = self.Events()
+        summary = self.run_guest(remote, self.Guard(stopped=True))
+        self.assertEqual(remote.events, ["prepare", "execute"])
+        self.assertEqual(summary["evidence"]["complete"], False)
+        self.assertEqual(summary["raised"], "PressureStop")
+
+    def test_a_refused_collection_is_incomplete_and_raised(self):
+        from vm_gate.local_budget import LocalBudgetExceeded
+
+        remote = self.Events(refuse=LocalBudgetExceeded("archive does not fit"))
+        summary = self.run_guest(remote, self.Guard(stopped=False))
+        self.assertEqual(remote.events, ["prepare", "execute", "collect"])
+        self.assertEqual(summary["evidence"]["complete"], False)
+        self.assertEqual(summary["raised"], "LocalBudgetExceeded")
+
+    def test_an_unguarded_run_still_collects(self):
+        remote = self.Events(interrupt=True)
+        summary = self.run_guest(remote, None)
+        self.assertEqual(remote.events, ["prepare", "execute", "stop", "collect"])
+        self.assertTrue(summary["partial_evidence"])

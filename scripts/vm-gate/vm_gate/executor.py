@@ -8,6 +8,7 @@ import tarfile
 import time
 from pathlib import Path
 
+from . import local_budget
 from .admission import validate_command
 from .backend import PREFIX
 from .errors import Infrastructure, Refused
@@ -391,19 +392,37 @@ with tarfile.open({REMOTE + "/evidence.tar.gz"!r},'w:gz') as t:
 """
         self.run("python3 -c " + Q(pack), "evidence-pack")
         archive = self.directory / "evidence.tar.gz"
-        self.transport.copy(
-            REMOTE + "/evidence.tar.gz",
-            archive,
-            timeout=self.remaining(),
-            download=True,
-        )
+        guard = local_budget.active()
+        if guard is None:
+            self.transport.copy(
+                REMOTE + "/evidence.tar.gz",
+                archive,
+                timeout=self.remaining(),
+                download=True,
+            )
+        else:
+            # A bounded run: the archive's size must fit before it is fetched, and the fetch is counted.
+            guard.check()
+            size = int(
+                self.run(
+                    f"stat -c %s {REMOTE}/evidence.tar.gz", "evidence-size"
+                ).stdout.split()[0]
+            )
+            guard.require(size, 1, "the evidence archive")
+            self.transport.stream_download(
+                REMOTE + "/evidence.tar.gz",
+                archive,
+                limit=size,
+                guard=guard,
+                timeout=self.remaining(),
+            )
         expected = self.run(
             f"sha256sum {REMOTE}/evidence.tar.gz", "evidence-hash"
         ).stdout.split()[0]
         if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
             raise Infrastructure("local evidence archive hash differs from VM")
         result = collect_archive(
-            archive, self.source["sha"], self.directory / "evidence"
+            archive, self.source["sha"], self.directory / "evidence", guard=guard
         )
         result["archive_sha256"] = expected
         return result

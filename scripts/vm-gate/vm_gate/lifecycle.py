@@ -7,6 +7,7 @@ import time
 from decimal import Decimal
 from pathlib import Path
 
+from . import local_budget
 from .errors import Infrastructure, Refused
 from .reaping import reap_and_settle
 from .signals import handling
@@ -35,7 +36,18 @@ def execute_guest(remote, server, budget, summary, clock=time.time):
             gate_exit=result, gate_finished=clock(), exit=result, infrastructure=None
         )
         pull_attempted = True
-        evidence = remote.collect(server, timeout=budget.require("pull", now=clock()))
+        guard = local_budget.active()
+        if guard is not None and guard.stopped:
+            # The host's stop condition came before the pull: no local collection starts, and the run fails.
+            summary["evidence"] = {"complete": False, "reason": guard.pressure.reason}
+            raise local_budget.PressureStop(guard.pressure.reason)
+        try:
+            evidence = remote.collect(
+                server, timeout=budget.require("pull", now=clock())
+            )
+        except (local_budget.PressureStop, local_budget.LocalBudgetExceeded) as exc:
+            summary["evidence"] = {"complete": False, "reason": str(exc)}
+            raise
         summary.update(evidence)
         # Evidence may add stages/memory, never change verdict identity.
         summary.update(exit=result, infrastructure=None, sha=source_sha, run_id=run_id)
@@ -50,25 +62,33 @@ def execute_guest(remote, server, budget, summary, clock=time.time):
                     )
                 except BaseException as exc:  # noqa: BLE001 -- stop failure must not prevent collection or deletion
                     summary["remote_stop"] = {"finalized": False, "error": str(exc)}
-                try:
-                    partial = remote.collect(
-                        server, timeout=budget.require("pull", now=clock())
-                    )
-                    for field in [
-                        "supervision",
-                        "budget",
-                        "stages",
-                        "targets",
-                        "gate_summaries",
-                        "memory",
-                        "archive_sha256",
-                        "archive_links_omitted",
-                    ]:
-                        if field in partial:
-                            summary[field] = partial[field]
-                    summary["partial_evidence"] = True
-                except BaseException as exc:  # noqa: BLE001 -- retain failure and finish bounded cleanup
-                    summary["evidence_error"] = type(exc).__name__
+                guard = local_budget.active()
+                if guard is not None and guard.stopped:
+                    # Under the host's stop condition no partial collection starts; remote teardown still follows.
+                    summary["evidence"] = {
+                        "complete": False,
+                        "reason": guard.pressure.reason,
+                    }
+                else:
+                    try:
+                        partial = remote.collect(
+                            server, timeout=budget.require("pull", now=clock())
+                        )
+                        for field in [
+                            "supervision",
+                            "budget",
+                            "stages",
+                            "targets",
+                            "gate_summaries",
+                            "memory",
+                            "archive_sha256",
+                            "archive_links_omitted",
+                        ]:
+                            if field in partial:
+                                summary[field] = partial[field]
+                        summary["partial_evidence"] = True
+                    except BaseException as exc:  # noqa: BLE001 -- retain failure and finish bounded cleanup
+                        summary["evidence_error"] = type(exc).__name__
 
 
 def run_session(
