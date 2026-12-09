@@ -153,6 +153,9 @@ func runGuardedAdmit(cmd *cobra.Command, file string, request teamAddMemberReque
 
 func executeGuardedAdmit(ctx context.Context, home standinghome.Home, effect seatBindingEffect, resolver awid.TXTResolver) (guardedAdmitOutput, error) {
 	b, a := effect.binding, effect.arguments
+	if b.Team.Admission == "hosted" {
+		return guardedAdmitOutput{}, seatBindingMismatch("this binding uses its hosted invitation; a local team key cannot admit it")
+	}
 	bound, err := standinghome.Resolve("", &b.Team.AdmissionHome)
 	if err != nil || bound.Root != home.Root {
 		return guardedAdmitOutput{}, seatBindingMismatch("the admission is the bound team-key home's, in %s, not %s's", b.Team.AdmissionHome, home.Root)

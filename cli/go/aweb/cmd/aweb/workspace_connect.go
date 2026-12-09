@@ -446,12 +446,28 @@ func readTeamServer(ctx context.Context, home standinghome.Home, resolver awid.T
 // homeTeamRead reads the team with the home's own keys; a fresh home holds no
 // key, so its read of the team is anonymous.
 func homeTeamRead(home standinghome.Home, domain, team, teamID string) teamRead {
+	return homeTeamReadWithController(home, domain, team, teamID, true)
+}
+
+// Hosted invitation consumers may read with their selected identity, but never
+// borrow a locally held team key as an alternative authority.
+func homeTeamReadWithController(home standinghome.Home, domain, team, teamID string, controller bool) teamRead {
 	return func(ctx context.Context, client *awid.RegistryClient, pin string) (*awid.RegistryTeam, error) {
 		var signers []ed25519.PrivateKey
 		if home.State == standinghome.StateStanding {
 			var err error
-			if signers, err = teamReadSigners(home.Root, domain, team); err != nil {
-				return nil, err
+			if controller {
+				if signers, err = teamReadSigners(home.Root, domain, team); err != nil {
+					return nil, err
+				}
+			} else {
+				key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return nil, err
+				}
+				if key != nil {
+					signers = append(signers, key)
+				}
 			}
 		}
 		var current *awid.RegistryTeam
@@ -485,11 +501,21 @@ func readTeamServerWith(ctx context.Context, resolver awid.TXTResolver, pin, dom
 		return nil, fmt.Errorf("read team server for %s: %w", teamID, err)
 	}
 	current, err := readTeam(ctx, client, pin)
+	public := privateTeamMetadataRefusal(err)
+	var teamKey string
+	if public {
+		teamKey, err = readPublicTeamRoutingKey(ctx, client, resolver, pin, domain, team, teamID)
+	} else if err == nil {
+		teamKey = strings.TrimSpace(current.TeamDIDKey)
+	}
 	if err != nil {
 		return nil, err
 	}
-	verified, err := awid.VerifyTeamServerRecord(stored.Record, stored.Signature, teamID, strings.TrimSpace(current.TeamDIDKey), time.Now())
+	verified, err := awid.VerifyTeamServerRecord(stored.Record, stored.Signature, teamID, teamKey, time.Now())
 	if err != nil {
+		if public {
+			return nil, teamRoutingMismatch(teamID, err)
+		}
 		return nil, fmt.Errorf("team server record for %s does not verify: %w", teamID, err)
 	}
 	return verified, nil

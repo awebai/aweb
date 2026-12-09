@@ -66,6 +66,7 @@ var seatBindingExchangeOperations = map[string]seatBindingExchangeOperation{
 	"approve": {arguments: approveEffectArguments, membership: true, prior: true},
 	"import":  {arguments: importEffectArguments, prior: true},
 	"admit":   {arguments: admitEffectArguments, membership: true},
+	"accept":  {arguments: hostedAcceptEffectArguments, membership: true},
 	"fetch":   {arguments: fetchEffectArguments, admissionPrior: true},
 	"connect": {arguments: connectEffectArguments, admissionPrior: true},
 	"wake":    {arguments: wakeEffectArguments, admissionPrior: true},

@@ -12,10 +12,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, renameSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AFTER_RUN_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
+import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, INVITATION_POLL_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, PENDING_RETRY_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const MACHINE_KEY = "did:key:z6MkMachine";
@@ -27,7 +27,7 @@ const EFFECT_STEPS = ["create", "invite", "request", "receive", "approve", "impo
 const OPERATION = { certificate: "fetch" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-function world(t) {
+function world(t, { hosted = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aweb-seat-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "agents", "dev", "instances", "dev-1");
@@ -45,6 +45,11 @@ function world(t) {
     team_reader_home: join(root, "reader"), team_admission_home: join(root, "owner"),
     membership_handback: membership.path, membership_handback_sha256: membership.sha256,
   };
+  // A hosted team admits through the service: the invitation file in place of the owner's home.
+  if (hosted) {
+    delete settings.team_admission_home;
+    settings.hosted_invitation_file = join(root, "invitation");
+  }
   const origins = Object.fromEntries(Object.keys(settings).map((k) => [`/${k}`, { kind: "host", at: "oats-local.yaml" }]));
   const env = {
     OATS_INSTANCE: "dev-1", OATS_INSTANCE_HOME: home, OATS_SOUL_ID: "acme/dev", OATS_DEFAULT_TEAM_ID: "crew:acme.com",
@@ -71,6 +76,8 @@ function world(t) {
       registration: "current",
     }),
   };
+  // The hosted accept prints one closed JSON line, the same as the controller's admission.
+  answers.accept = (f, bytes) => printed({ ...answers.admit(f, bytes).json, operation: "accept" });
   answers.before_activation = (f) => ({ status: 0, json: { surface: f.surface, mode: "check", stage: "before_activation", binding_id: f.binding.binding_id, machine: {}, team: {}, seat: f.seat, admission: { certificate_id: f.admission.certificate_id, certificate_sha256: f.admission.certificate_sha256, verified: true } } });
   answers.fetch = (f, bytes) => stamped(f, bytes, { team_id: f.binding.team.id, alias: "dev-1", certificate_id: f.call.arguments.certificate_id, cert_path: "/seat/team-certs/crew.pem" }, "installed");
   answers.connect = (f, bytes) => stamped(f, bytes, { team_id: f.call.arguments.team_id, alias: "dev-1", aweb_url: f.call.arguments.api_base, workspace_id: "ws-1" }, "connected");
@@ -116,6 +123,7 @@ test("the reads pass, frame 1 binds the seat, each guarded effect runs in order 
   assert.equal(binding.team.service_origin, "https://app.acme.com");
   assert.equal(binding.team.registry_url, "https://registry.acme.com");
   assert.equal(binding.team.admission_home, w.settings.team_admission_home);
+  assert.ok(!("admission" in binding.team), "a controller's binding names no admission route");
   assert.deepEqual(binding.team.delivery, { mode: "session", runtime_owner: "external-session", primary_identity_home: binding.seat_home });
   assert.deepEqual(binding.soul, { id: "acme/dev", resolution_revision: "rev-7" });
   assert.equal(binding.instance_home, w.home);
@@ -778,6 +786,16 @@ test("a server record for another team refuses before the binding is written", (
   assert.deepEqual(w.frames, []);
 });
 
+test("a server record the reader home cannot verify stops the start with the client's code: one call, no frame, no seat", (t) => {
+  const w = world(t);
+  w.answers["show-server"] = { status: 1, json: { error: { code: "team_routing_mismatch", message: "public routing for team crew:acme.com does not verify: the key act signer is not the namespace's independently established controller; ask the namespace controller to correct its key act or the team operator to republish its signed server record" } } };
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
+  assert.equal(answer.code, "team_routing_mismatch");
+  assert.match(answer.message, /public routing for team crew:acme.com does not verify/);
+  assert.equal(w.calls.length, 1);
+  assert.deepEqual(w.frames, []);
+});
+
 test("a native refusal is reported with its own code, and no frame follows a refused resolve", (t) => {
   const w = world(t);
   w.answers.resolve = () => ({ status: 2, json: { error: { code: "seat_binding_mismatch", message: "machine parent is not the person" } } });
@@ -814,4 +832,274 @@ test("an artifact directory that is a link refuses and writes nothing through it
   assert.equal(answer.code, "seat_artifacts_unsafe");
   assert.match(answer.message, /is not a real directory/);
   assert.deepEqual(readdirSync(elsewhere), []);
+});
+
+// The hosted route (coordinator dc08bf04, 25d6d123): for a team whose key stays with the service,
+// the seat accepts the service's invitation itself, from its own home. The invitation is minted for
+// the seat's key once that key exists, and arrives as a 0600 file within the hook; admit is the same
+// receipt step with operation accept. A 202 is pending: the same intent runs again, reading the
+// original slot, until it settles or the hook has no room left for another run.
+
+// The invitation, as the starter delivers it: written to a temporary name at 0600, then renamed in.
+const invite = (w, mode = 0o600) => {
+  const temporary = `${w.settings.hosted_invitation_file}.part`;
+  writeFileSync(temporary, "aw_inv_v1_token\n", { mode });
+  chmodSync(temporary, mode);
+  renameSync(temporary, w.settings.hosted_invitation_file);
+};
+// A clock the start reads, which its sleeps advance; `onSleep` runs after each.
+const clocked = (onSleep = () => {}) => {
+  const c = { at: 1_000, sleeps: [] };
+  c.now = () => c.at;
+  c.sleep = (ms) => { c.sleeps.push(ms); c.at += ms; onSleep(c); };
+  return c;
+};
+const HOSTED_ORDER = ORDER.map((sub) => (sub === "id team add-member" ? "id team accept-invitation" : sub));
+const ACCEPT_AT = HOSTED_ORDER.indexOf("id team accept-invitation");
+const accepts = (w) => w.calls.filter((a) => a.includes("accept-invitation"));
+const pendingOf = (w, f, bytes, fields = {}) => w.printed({
+  surface: f.surface, mode: "effect", operation: "accept", binding_id: f.binding.binding_id, attempt_key: f.call.attempt_key, intent_sha256: sha(bytes),
+  status: "pending", registration: "unknown", reason: "unsettled", result: { invite_id: "inv-h", admission_id: "adm-h", certificate_id: "cert-1" }, retry_after_seconds: 5, ...fields,
+});
+
+test("a hosted team's seat accepts the service's invitation from its own home, as admit with operation accept, and the start completes", (t) => {
+  const w = world(t, { hosted: true });
+  invite(w);
+  const c = clocked();
+  completed(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }));
+  assert.deepEqual(w.calls.map(subcommand), HOSTED_ORDER);
+  assert.deepEqual(c.sleeps, [], "the invitation was there: nothing waited");
+
+  const { binding } = w.frames[0];
+  assert.equal(binding.team.admission, "hosted");
+  assert.equal(binding.team.admission_home, null);
+  const dir = join(w.home, ".aweb-seat-binding-v1");
+  const path = join(dir, "07-intent.json");
+  const intent = JSON.parse(readFileSync(path));
+  assert.equal(intent.call.operation, "accept");
+  assert.deepEqual(intent.call.arguments, { team: "crew", namespace: "acme.com", name: "dev-1", api_base: "https://app.acme.com/api", invitation_file: w.settings.hosted_invitation_file });
+  assert.equal(intent.prior, null);
+  assert.deepEqual(intent.membership, { path: w.settings.membership_handback, sha256: w.settings.membership_handback_sha256 });
+  assert.deepEqual(w.calls[ACCEPT_AT], [w.client.path, "--identity-home", binding.seat_home, "id", "team", "accept-invitation", "--team", "crew", "--namespace", "acme.com", "--name", "dev-1", "--service", "https://app.acme.com/api", "--invitation-file", w.settings.hosted_invitation_file, "--expected-binding-file", path, "--json"]);
+  assert.equal(w.timeouts[ACCEPT_AT], ACCEPT_TIMEOUT_MS);
+  assert.equal(w.frames.at(-1).steps.admit.state, "done");
+  // The accept's exact stdout is the owner's receipt, which the steps after it continue.
+  const result = readFileSync(join(dir, "07-result.json"), "utf8");
+  assert.equal(JSON.parse(result).operation, "accept");
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "08-intent.json"))).prior.owner_receipt, { path: join(dir, "07-result.json"), sha256: sha(result) });
+});
+
+test("the start waits within the hook for the invitation, minted after import, and reads nothing of it", (t) => {
+  const w = world(t, { hosted: true });
+  const c = clocked((c) => { if (c.sleeps.length === 3) invite(w); });
+  completed(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }));
+  assert.deepEqual(c.sleeps, [INVITATION_POLL_MS, INVITATION_POLL_MS, INVITATION_POLL_MS]);
+  // The wait is after the check before admission, and before admit is intended.
+  const intended = w.frames.findIndex((f) => f.steps.admit.state === "intended");
+  assert.equal(w.frames[intended - 1].steps.import.state, "done");
+  assert.equal(accepts(w).length, 1);
+});
+
+test("with no invitation while an accept still fits, the start halts with admit unstarted and nothing dispatched", (t) => {
+  const w = world(t, { hosted: true });
+  const c = clocked();
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
+  assert.equal(answer.code, "seat_admission_invitation_required");
+  assert.match(answer.message, new RegExp(w.settings.hosted_invitation_file));
+  assert.match(answer.message, /partial/);
+  assert.equal(w.frames.at(-1).steps.import.state, "done");
+  assert.equal(w.frames.at(-1).steps.admit.state, "unstarted");
+  assert.equal(accepts(w).length, 0);
+  assert.ok(!existsSync(join(w.home, ".aweb-seat-binding-v1", "07-intent.json")), "no admit intent is written");
+  // It waited for as long as one accept and the time after it still fit, and no longer.
+  const left = HOOK_BUDGET_MS - (c.at - 1_000);
+  assert.ok(left >= ACCEPT_TIMEOUT_MS + AFTER_RUN_MS, `left ${left}`);
+  assert.ok(left < ACCEPT_TIMEOUT_MS + AFTER_RUN_MS + INVITATION_POLL_MS, `left ${left}`);
+});
+
+test("an invitation that is not a regular 0600 file is not taken: the start keeps waiting and halts", (t) => {
+  for (const make of [
+    (w) => invite(w, 0o644),
+    (w) => { writeFileSync(join(w.root, "elsewhere"), "aw_inv_v1_token\n", { mode: 0o600 }); symlinkSync(join(w.root, "elsewhere"), w.settings.hosted_invitation_file); },
+    (w) => { mkdirSync(w.settings.hosted_invitation_file); chmodSync(w.settings.hosted_invitation_file, 0o600); },
+  ]) {
+    const w = world(t, { hosted: true });
+    make(w);
+    const c = clocked();
+    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
+    assert.equal(answer.code, "seat_admission_invitation_required");
+    assert.equal(accepts(w).length, 0);
+  }
+});
+
+test("a pending accept runs again with the same intent after the service's wait, and is done when it settles", (t) => {
+  const w = world(t, { hosted: true });
+  invite(w);
+  let runs = 0;
+  const pending = [{ reason: "unavailable", result: null }, { retry_after_seconds: null }, { retry_after_seconds: 0 }];
+  w.answers.accept = (f, bytes) => (++runs <= pending.length ? pendingOf(w, f, bytes, pending[runs - 1]) : w.printed({ ...w.answers.admit(f, bytes).json, operation: "accept" }));
+  const c = clocked();
+  completed(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }));
+  assert.equal(accepts(w).length, 4);
+  for (const argv of accepts(w)) assert.deepEqual(argv, accepts(w)[0], "the same intent each time");
+  // The service's wait, then the start's own when it names none, and never less: no spin on zero.
+  assert.deepEqual(c.sleeps, [5_000, PENDING_RETRY_MS, PENDING_RETRY_MS]);
+  // One attempt: intended once, then done; no frame between the runs.
+  const admits = w.frames.map((f) => f.steps.admit).filter((s) => s.state !== "unstarted");
+  assert.deepEqual(admits.map((s) => s.state), ["intended", "done"].concat(Array(admits.length - 2).fill("done")));
+  assert.equal(new Set(admits.map((s) => s.attempt_key)).size, 1);
+});
+
+test("an accept still pending when no run fits halts with admit intended and nothing kept: no new attempt, no credit", (t) => {
+  const w = world(t, { hosted: true });
+  invite(w);
+  w.answers.accept = (f, bytes) => pendingOf(w, f, bytes);
+  // Each wait overruns by three seconds, as a real one may: the budget is read again before each run.
+  const c = clocked((c) => { c.at += 3_000; });
+  const left = [];
+  const run = (argv, options) => { if (argv.includes("accept-invitation")) left.push(HOOK_BUDGET_MS - (c.at - 1_000)); return w.run(argv, options); };
+  const answer = startSeat({ env: w.env, run, publish: w.publish, now: c.now, sleep: c.sleep });
+  assert.equal(answer.code, "seat_admission_pending");
+  assert.match(answer.message, /admit stays intended/);
+  for (const l of left) assert.ok(l >= ACCEPT_TIMEOUT_MS + AFTER_RUN_MS, `an accept started with ${l} ms left`);
+  assert.equal(w.frames.at(-1).steps.admit.state, "intended");
+  assert.equal(w.frames.filter((f) => f.steps.admit.state === "intended").length, 1, "published intended once");
+  assert.ok(!existsSync(join(w.home, ".aweb-seat-binding-v1", "07-result.json")));
+  assert.ok(accepts(w).length > 1);
+  for (const argv of accepts(w)) assert.deepEqual(argv, accepts(w)[0]);
+  // It stopped only when no further run fit.
+  const end = HOOK_BUDGET_MS - (c.at - 1_000);
+  assert.ok(end < ACCEPT_TIMEOUT_MS + AFTER_RUN_MS + 5_000 + 3_000, `stopped with ${end} ms left`);
+  assert.equal(w.calls.at(-1), accepts(w).at(-1), "nothing runs after it");
+});
+
+test("a pending accept is read before its admission: a pending answer has none", (t) => {
+  const w = world(t, { hosted: true });
+  invite(w);
+  w.answers.accept = (f, bytes) => pendingOf(w, f, bytes, { result: null, reason: "transport_uncertain" });
+  const c = clocked();
+  assert.equal(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }).code, "seat_admission_pending");
+});
+
+test("a settled or pending accept whose ids differ from the ids the first 202 gave is not taken", (t) => {
+  for (const [what, later] of [
+    ["pending with another admission", (w, f, bytes) => pendingOf(w, f, bytes, { result: { invite_id: "inv-h", admission_id: "adm-other", certificate_id: "cert-1" } })],
+    ["admitted with another certificate", (w, f, bytes) => { const j = w.answers.admit(f, bytes).json; return w.printed({ ...j, operation: "accept", admission: { ...j.admission, certificate_id: "cert-other" } }); }],
+  ]) {
+    const w = world(t, { hosted: true });
+    invite(w);
+    let runs = 0;
+    w.answers.accept = (f, bytes) => (++runs === 1 ? pendingOf(w, f, bytes) : later(w, f, bytes));
+    const c = clocked();
+    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
+    assert.equal(answer.code, "seat_native_unreadable", what);
+    assert.match(answer.message, /admit stays intended/, what);
+    assert.equal(accepts(w).length, 2, what);
+    assert.equal(w.frames.at(-1).steps.admit.state, "intended", what);
+  }
+});
+
+test("a hosted accept that is not current, or refused, stops at once with admit intended", (t) => {
+  for (const [what, answer, code] of [
+    ["not current", (w, f, bytes) => w.printed({ ...pendingOf(w, f, bytes).json, status: "not_current", registration: "revoked" }), "seat_admission_not_current"],
+    ["refused", () => ({ status: 1, json: { error: { code: "invitation_already_accepted", message: "accepted by another body" } } }), "invitation_already_accepted"],
+  ]) {
+    const w = world(t, { hosted: true });
+    invite(w);
+    w.answers.accept = (f, bytes) => answer(w, f, bytes);
+    const c = clocked();
+    const got = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
+    assert.equal(got.code, code, what);
+    assert.equal(accepts(w).length, 1, what);
+    assert.deepEqual(c.sleeps, [], what);
+    assert.equal(w.frames.at(-1).steps.admit.state, "intended", what);
+  }
+});
+
+test("a controller's pending admission is not run again: its route is unchanged", (t) => {
+  const w = world(t);
+  const real = w.answers.admit;
+  w.answers.admit = (f, bytes) => w.printed({ ...real(f, bytes).json, status: "pending", registration: "unknown", retry_after_seconds: 1 });
+  const c = clocked();
+  assert.equal(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }).code, "seat_admission_pending");
+  assert.equal(w.calls.filter((a) => a.includes("add-member")).length, 1);
+  assert.deepEqual(c.sleeps, []);
+});
+
+test("a pending accept whose wait is past the hook's window, or past any number, halts without another run", (t) => {
+  for (const after of [3600, 2 ** 64]) {
+    const w = world(t, { hosted: true });
+    invite(w);
+    // A uint64 beyond JavaScript's exact integers, as the client prints it.
+    w.answers.accept = (f, bytes) => { const p = pendingOf(w, f, bytes); const stdout = p.stdout.replace('"retry_after_seconds":5', `"retry_after_seconds":${after === 2 ** 64 ? "18446744073709551616" : after}`); return { ...p, json: JSON.parse(stdout), stdout }; };
+    const c = clocked();
+    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
+    assert.equal(answer.code, "seat_admission_pending", String(after));
+    assert.equal(accepts(w).length, 1, String(after));
+    assert.deepEqual(c.sleeps, [], String(after));
+  }
+});
+
+test("a pending accept outside native's closed pending variant is not taken, and is not run again", (t) => {
+  const changes = {
+    "an admission": { admission: { team_id: "crew:acme.com" } },
+    "a known registration": { registration: "current" },
+    "another reason": { reason: "later" },
+    "a result without its ids": { result: { invite_id: "inv-h" } },
+    "a result that is not ids": { result: "adm-h" },
+    "a negative wait": { retry_after_seconds: -1 },
+    "a fractional wait": { retry_after_seconds: 1.5 },
+    "a wait that is text": { retry_after_seconds: "5" },
+    "no result": { result: undefined },
+    "no wait": { retry_after_seconds: undefined },
+    "a member of its own": { extra: true },
+    "a result with a member of its own": { result: { invite_id: "inv-h", admission_id: "adm-h", certificate_id: "cert-1", extra: "x" } },
+  };
+  for (const [what, change] of Object.entries(changes)) {
+    const w = world(t, { hosted: true });
+    invite(w);
+    // An undefined member is left out of the printed answer.
+    w.answers.accept = (f, bytes) => { const p = pendingOf(w, f, bytes, change); return w.printed(JSON.parse(p.stdout)); };
+    const c = clocked();
+    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
+    assert.equal(answer.code, "seat_native_unreadable", what);
+    assert.equal(accepts(w).length, 1, what);
+    assert.equal(w.frames.at(-1).steps.admit.state, "intended", what);
+  }
+});
+
+test("a pending accept for another attempt, intent, binding or operation is not taken, and is not run again", (t) => {
+  for (const [what, change] of Object.entries({
+    attempt_key: { attempt_key: "00000000-0000-4000-8000-000000000000" },
+    intent_sha256: { intent_sha256: "0".repeat(64) },
+    binding_id: { binding_id: "00000000-0000-4000-8000-000000000000" },
+    operation: { operation: "admit" },
+  })) {
+    const w = world(t, { hosted: true });
+    invite(w);
+    w.answers.accept = (f, bytes) => pendingOf(w, f, bytes, change);
+    const c = clocked();
+    assert.equal(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }).code, "seat_native_unreadable", what);
+    assert.equal(accepts(w).length, 1, what);
+  }
+});
+
+test("a hosted accept is done only with its whole Admission: a certificate id and the certificate's digest", (t) => {
+  for (const [what, change] of Object.entries({
+    "no certificate id": { certificate_id: undefined },
+    "an empty certificate id": { certificate_id: "" },
+    "no certificate digest": { certificate_sha256: undefined },
+    "a digest that is not 64 lowercase hex": { certificate_sha256: "C".repeat(64) },
+  })) {
+    const w = world(t, { hosted: true });
+    invite(w);
+    w.answers.accept = (f, bytes) => { const j = w.answers.admit(f, bytes).json; return w.printed(JSON.parse(JSON.stringify({ ...j, operation: "accept", admission: { ...j.admission, ...change } }))); };
+    const c = clocked();
+    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
+    assert.equal(answer.code, "seat_native_unreadable", what);
+    assert.match(answer.message, /admit stays intended/, what);
+    assert.equal(accepts(w).length, 1, what);
+    assert.equal(w.frames.at(-1).steps.admit.state, "intended", what);
+    assert.ok(!w.calls.some((a) => a.includes("fetch-cert")), what);
+  }
 });

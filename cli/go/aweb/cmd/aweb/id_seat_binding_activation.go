@@ -69,9 +69,16 @@ func readActivation(b seatBinding, seat seatBindingSeat, a seatBindingAdmission)
 		return seatBindingMismatch("the owner receipt must hold one admit answer")
 	}
 	current := receipt.Status == admissionStatusAdmitted || receipt.Status == admissionStatusRecovered || receipt.Status == admissionStatusAlready
-	if receipt.Surface != (seatBindingSurface{Name: seatBindingSurfaceName, Version: seatBindingSurfaceVersion}) || receipt.Mode != "effect" || receipt.Operation != "admit" ||
+	operation := "admit"
+	if b.Team.Admission == "hosted" {
+		operation = "accept"
+	}
+	if receipt.Surface != (seatBindingSurface{Name: seatBindingSurfaceName, Version: seatBindingSurfaceVersion}) || receipt.Mode != "effect" || receipt.Operation != operation ||
 		receipt.BindingID != b.BindingID || !current || receipt.Registration != registrationCurrent || receipt.Admission != a.commitment() {
 		return seatBindingMismatch("the owner receipt is not binding %s's current admission %s", b.BindingID, a.CertificateID)
+	}
+	if b.Team.Admission == "hosted" {
+		return readHostedActivation(b, seat, a, receipt)
 	}
 	if _, err := standinghome.Resolve("", &b.Team.AdmissionHome); err != nil {
 		return seatBindingMismatch("the bound team-key home %s cannot be read: %v", b.Team.AdmissionHome, err)

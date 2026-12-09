@@ -25,6 +25,7 @@ checks again that each value's origin (`OATS_SETTINGS_ORIGINS`) is `host`.
 | `client_path`, `client_sha256` | The client executable and the digest of its bytes, checked before every run |
 | `team_reader_home` | The home authorized to read the team's signed server record |
 | `team_admission_home` | The team key owner's home that admits a seat. It is never inferred from the machine |
+| `hosted_invitation_file` | For a hosted team, whose key stays with the service: where the seat's invitation arrives during the start. Set it in place of `team_admission_home`; a set with both, or neither, is refused |
 | `membership_handback`, `membership_handback_sha256` | The person's public membership artifact (G5) and its digest |
 
 The team is the soul's default team: `OATS_DEFAULT_TEAM_ID`, as
@@ -71,7 +72,8 @@ order:
    - the preflight `before_admission` check, on the issued seat;
    - admit, `id team add-member --local`, from the team key owner's home
      (`team_admission_home`): the seat's key, to the bound team at its
-     registry, under the instance's name;
+     registry, under the instance's name. For a hosted team, admit is
+     instead the seat's accept of its invitation (see "A hosted team");
    - the preflight `before_activation` check, on the seat and its
      Admission: admit's commitment, with admit's kept output as the owner's
      receipt. It carries no membership;
@@ -124,8 +126,61 @@ with `seat_admission_not_current`, for the operator. Both leave admit
 `intended`, and neither makes a new attempt. A start whose kernel names no
 instance refuses before any call with `seat_instance_unnamed`.
 
+### A hosted team
+
+A hosted team's key stays with its service, so no home on the machine can
+admit the seat. With `hosted_invitation_file` set, the binding's team names
+`admission: "hosted"` and `admission_home: null`. A controller's binding
+names no `admission`, and its route is the one above.
+
+The service mints the seat's invitation for the key that create answered,
+so it can exist only after create. The deployment's starter delivers it to
+`hosted_invitation_file` within the spawn hook: written under a temporary
+name at mode 0600, then renamed into place. After the check before
+admission, the start waits for a regular file there at mode 0600, looking
+once a second. It never reads, digests or logs the file: its bytes are a
+bearer token, and only the client reads them. While no invitation has
+arrived and one accept still fits in the hook, it keeps waiting. Then it
+stops with `seat_admission_invitation_required`, with admit unstarted and
+nothing dispatched.
+
+Admit is then `id team accept-invitation`, operation `accept`, from the
+seat home: the invitation file, for the bound team at the bound service
+(`--service <api_base>`), under the instance's name. Its intent names the
+team, the namespace, the name, `api_base` and the invitation file's path,
+with the membership reference. The receipt keeps the step `admit`.
+
+The accept's answer is read with its pending and not-current variants
+first; neither carries an Admission.
+- **Pending.** The service took the accept and has not settled it. The
+  answer must be the client's closed variant, with its stamp and exactly
+  these members, each present: registration `unknown`, the reason
+  `unsettled`, `unavailable` or `transport_uncertain`, `result`, either null
+  or exactly the slot's `invite_id`, `admission_id` and `certificate_id`,
+  and `retry_after_seconds`, a whole number or null. Any other pending
+  answer is `seat_native_unreadable`, and the accept is not run again. The start runs the same
+  intent again after that wait, or 2 s when the answer names none, and
+  never sooner than 2 s. The client sends the original request again,
+  which reads the original slot. No new attempt is published, and admit
+  stays `intended` between runs. Once an answer names the slot's ids, every
+  later answer must be of that slot, and the admitted one of its
+  certificate. A wait that would leave less than one accept run stops the
+  start with `seat_admission_pending`, without another run. The budget is
+  read again after each wait, before the run.
+- **Not current.** It stops at once with `seat_admission_not_current`.
+
+Only admitted, recovered or already admitted, with registration `current`
+and the whole Admission of this seat to this team at this registry, is
+done: its `certificate_id` non-empty and its `certificate_sha256` 64
+lowercase hex digits. Its
+exact output is the owner's receipt, as the controller's is. A refusal, or
+a run ended by its limit, stops the start with admit `intended`: the client
+keeps the original request for the same intent. None of these halts makes a
+new attempt, and a later spawn is not a continuation of this one.
+
 Each native run has a limit: every guarded effect 75 s, past the create's
-own 60-second deadline for its checks, and every other run 30 s. The hook
+own 60-second deadline for its checks, except a hosted accept, 30 s, so that
+a pending accept can run again inside the hook; every other run 30 s. The hook
 has the kernel's 120 s. A run starts only when its limit, and 5 s for the
 receipt and exit after it, is left of those 120 s, measured on a monotonic
 clock. Otherwise the start stops with `seat_start_out_of_time`. For an
@@ -143,6 +198,8 @@ codes are:
   `seat_soul_unresolved`;
 - `seat_binding_changed`, `seat_receipt_too_large`,
   `seat_artifacts_unsafe`, `seat_native_unreadable`;
+- `seat_admission_invitation_required`, `seat_admission_pending`,
+  `seat_admission_not_current`;
 - `seat_start_out_of_time`.
 
 ## Retire
