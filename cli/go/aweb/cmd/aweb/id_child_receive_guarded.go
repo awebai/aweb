@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 
 	"github.com/awebai/aw/aweb/awid"
@@ -51,7 +52,7 @@ func runGuardedReceive(cmd *cobra.Command, file, q string) error {
 	if err != nil {
 		return err
 	}
-	result, err := executeGuardedReceive(home, effect, teamServiceResolver)
+	result, err := executeGuardedReceive(cmd.Context(), home, effect, teamServiceResolver)
 	if err != nil {
 		return guardedLockRefusal(err)
 	}
@@ -63,7 +64,7 @@ func runGuardedReceive(cmd *cobra.Command, file, q string) error {
 	return err
 }
 
-func executeGuardedReceive(home standinghome.Home, effect seatBindingEffect, resolver awid.TXTResolver) (guardedReceiveOutput, error) {
+func executeGuardedReceive(ctx context.Context, home standinghome.Home, effect seatBindingEffect, resolver awid.TXTResolver) (guardedReceiveOutput, error) {
 	b := effect.binding
 	bound, err := standinghome.Resolve("", &b.Issuer.IdentityHome)
 	if err != nil || bound.Root != home.Root {
@@ -128,7 +129,7 @@ func executeGuardedReceive(home standinghome.Home, effect seatBindingEffect, res
 	if afterGuardedReceiveChecks != nil {
 		afterGuardedReceiveChecks()
 	}
-	issuer, err := selectChildIssuer(issuerSelection{Home: home}, resolver)
+	issuer, err := selectChildIssuer(ctx, issuerSelection{Home: home}, resolver)
 	if err != nil {
 		return guardedReceiveOutput{}, err
 	}

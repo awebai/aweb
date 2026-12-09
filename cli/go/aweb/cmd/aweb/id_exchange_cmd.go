@@ -120,7 +120,7 @@ func newIDChildCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			listed, err := listIDChildRequests(sel)
+			listed, err := listIDChildRequests(cmd.Context(), sel)
 			if err != nil {
 				return err
 			}
@@ -137,7 +137,7 @@ func newIDChildCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out, err := showIDChildRequest(sel, args[0])
+			out, err := showIDChildRequest(cmd.Context(), sel, args[0])
 			if err != nil {
 				return err
 			}
@@ -179,7 +179,7 @@ func newIDChildCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := executeIDChildRefuse(sel, args[0]); err != nil {
+			if err := executeIDChildRefuse(cmd.Context(), sel, args[0]); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "Refused %s; nothing was signed.\n", args[0])

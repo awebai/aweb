@@ -148,7 +148,7 @@ func executeIDChildInvite(ctx context.Context, sel issuerSelection, req idChildI
 	if req.Expires <= 0 {
 		return idChildInviteOutput{}, usage("--expires must be positive")
 	}
-	issuer, err := selectChildIssuer(sel, req.Resolver)
+	issuer, err := selectChildIssuer(ctx, sel, req.Resolver)
 	if err != nil {
 		return idChildInviteOutput{}, err
 	}
@@ -261,7 +261,7 @@ func requestOutput(inv *awid.IDInvitation) (idChildRequestOutput, error) {
 // executeIDChildReceive is aw's executeIDChildReceive
 // (cmd/aw/id_child.go:372-418) for issue requests.
 func executeIDChildReceive(ctx context.Context, sel issuerSelection, raw []byte, resolver awid.TXTResolver) (idChildRequestOutput, error) {
-	issuer, err := selectChildIssuer(sel, resolver)
+	issuer, err := selectChildIssuer(ctx, sel, resolver)
 	if err != nil {
 		return idChildRequestOutput{}, err
 	}
@@ -300,8 +300,8 @@ func findReceivedRequest(issuer *childIssuer, requestID string) (*awid.IDInvitat
 
 // listIDChildRequests is aw's listIDChildRequests (cmd/aw/id_child.go:519-541)
 // for issue requests. Private invitation notes are not listed.
-func listIDChildRequests(sel issuerSelection) ([]awid.IDChildRequest, error) {
-	issuer, err := selectChildIssuer(sel, nil)
+func listIDChildRequests(ctx context.Context, sel issuerSelection) ([]awid.IDChildRequest, error) {
+	issuer, err := selectChildIssuer(ctx, sel, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -310,8 +310,8 @@ func listIDChildRequests(sel issuerSelection) ([]awid.IDChildRequest, error) {
 }
 
 // showIDChildRequest is aw's showIDChildRequest (cmd/aw/id_child.go:543-554).
-func showIDChildRequest(sel issuerSelection, requestID string) (idChildRequestOutput, error) {
-	issuer, err := selectChildIssuer(sel, nil)
+func showIDChildRequest(ctx context.Context, sel issuerSelection, requestID string) (idChildRequestOutput, error) {
+	issuer, err := selectChildIssuer(ctx, sel, nil)
 	if err != nil {
 		return idChildRequestOutput{}, err
 	}
@@ -325,8 +325,8 @@ func showIDChildRequest(sel issuerSelection, requestID string) (idChildRequestOu
 
 // executeIDChildRefuse is aw's executeIDChildRefuse
 // (cmd/aw/id_child.go:556-574) for issue requests.
-func executeIDChildRefuse(sel issuerSelection, requestID string) error {
-	issuer, err := selectChildIssuer(sel, nil)
+func executeIDChildRefuse(ctx context.Context, sel issuerSelection, requestID string) error {
+	issuer, err := selectChildIssuer(ctx, sel, nil)
 	if err != nil {
 		return err
 	}
@@ -373,7 +373,7 @@ type idChildApproveGuard struct {
 // executeIDChildApproveWith is executeIDChildApprove with guard, when given,
 // deciding under the issuer's lock.
 func executeIDChildApproveWith(ctx context.Context, sel issuerSelection, requestID string, resolver awid.TXTResolver, guard *idChildApproveGuard) ([]byte, error) {
-	issuer, err := selectChildIssuer(sel, resolver)
+	issuer, err := selectChildIssuer(ctx, sel, resolver)
 	if err != nil {
 		return nil, err
 	}

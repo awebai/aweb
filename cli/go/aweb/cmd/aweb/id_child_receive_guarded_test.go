@@ -105,7 +105,7 @@ func TestGuardedReceive(t *testing.T) {
 		binding, key, invitation, q, requestID := w.requestedBySeat(t, "f7a8b9c0-d1e2-43f4-8506-a7b8c9d0e1f2")
 		answer(t, w.guardedReceive(t, resolver, machine, q, effect(t, binding, key, receiveAttempt, requestID, q)))
 		stamped := w.machineInvitation(t, invitation).Effects
-		if err := executeIDChildRefuse(issuerSelection{Home: resolvedHome(t, machine)}, requestID); err != nil {
+		if err := executeIDChildRefuse(ctx, issuerSelection{Home: resolvedHome(t, machine)}, requestID); err != nil {
 			t.Fatal(err)
 		}
 		inv := w.machineInvitation(t, invitation)
