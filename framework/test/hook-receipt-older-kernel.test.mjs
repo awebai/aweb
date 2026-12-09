@@ -45,11 +45,12 @@ function predecessorKernel(t) {
 
 /** The publisher: frame 1, effect 1, frame 2, each frame sent only once the one before was acknowledged.
  *  `linger`: when its ack channel closes (its kernel was killed), it records its pid and stays, so its
- *  group is alive when a retire comes. `fail`: it fails after frame 2. */
-const PUBLISHER = `import { appendFileSync, existsSync, readSync, writeSync } from "node:fs"; import { join } from "node:path";
+ *  group is alive when a retire comes. The pid file appears only whole (written aside, then renamed): a
+ *  reader that finds it never reads an empty pid, which would be 0, the reader's own group. `fail`: it fails after frame 2. */
+const PUBLISHER = `import { appendFileSync, existsSync, readSync, renameSync, writeFileSync, writeSync } from "node:fs"; import { join } from "node:path";
 const root = process.env.OATS_ROOT, control = (n) => existsSync(join(root, n));
 const ack = () => { let s = ""; const b = Buffer.alloc(1);
-  while (!s.endsWith("\\n")) { if (readSync(4, b, 0, 1, null) === 0) { appendFileSync(join(root, "hook-pid"), String(process.pid)); if (control("linger")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600000); process.exit(9); } s += b.toString("utf8"); }
+  while (!s.endsWith("\\n")) { if (readSync(4, b, 0, 1, null) === 0) { writeFileSync(join(root, "hook-pid.part"), String(process.pid)); renameSync(join(root, "hook-pid.part"), join(root, "hook-pid")); if (control("linger")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600000); process.exit(9); } s += b.toString("utf8"); }
   return JSON.parse(s); };
 const send = (seq, receipt) => { writeSync(3, JSON.stringify({ seq, receipt }) + "\\n"); ack(); };
 send(1, { step: "intended" }); appendFileSync(join(root, "ledger"), "x\\n"); send(2, { step: "done", at: 1 });
@@ -85,6 +86,7 @@ test("T19: a kernel with the receipt killed with frame 1 committed; the predeces
   assert.deepEqual(marker.cleanup.capabilityMeta, { "test.rcpt": { step: "intended" } });
   await waitUntil(() => existsSync(join(fx.root, "hook-pid")), "the hook to meet its closed ack channel", 10000);
   const hook = Number(readFileSync(join(fx.root, "hook-pid"), "utf8"));
+  assert.ok(Number.isSafeInteger(hook) && hook > 0, `fixture premise: the hook recorded its pid, not ${JSON.stringify(readFileSync(join(fx.root, "hook-pid"), "utf8"))}`);
   t.after(() => { try { process.kill(-marker.inProgress.hookPgid, "SIGKILL"); } catch { /* gone */ } });
   assert.equal(alive(hook), true, "fixture premise: the hook's group is alive when the predecessor retires");
   // And its leader, whose start proves the group is this run's: a group whose leader is gone is never

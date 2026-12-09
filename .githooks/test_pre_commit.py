@@ -80,6 +80,37 @@ class PreCommitHook(unittest.TestCase):
         )
         self.assertEqual(git(self.root, "status", "--porcelain").stdout, "")
 
+    def test_a_merge_commits_incoming_files_as_they_arrived(self):
+        """Concluding a merge formats only what the merge itself wrote: a file
+        brought in unchanged from the merged branch stays as that branch has
+        it, while a conflict resolved here is formatted like any change."""
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts/resolved.py").write_text("x = 0\n")
+        git(self.root, "add", "scripts/resolved.py")
+        git(self.root, "commit", "--no-verify", "-qm", "base file")
+        git(self.root, "checkout", "-qb", "other")
+        (self.root / "scripts/incoming.py").write_text(UNFORMATTED_PY)
+        (self.root / "scripts/resolved.py").write_text("x = 1\n")
+        git(self.root, "add", "scripts")
+        git(self.root, "commit", "--no-verify", "-qm", "other side")
+        git(self.root, "checkout", "-q", "main")
+        (self.root / "scripts/resolved.py").write_text("x = 2\n")
+        git(self.root, "add", "scripts/resolved.py")
+        git(self.root, "commit", "--no-verify", "-qm", "main side")
+        merged = git(self.root, "merge", "--no-ff", "other", check=False)
+        self.assertNotEqual(merged.returncode, 0, "the fixture needs a conflict")
+        (self.root / "scripts/resolved.py").write_text(UNFORMATTED_PY)
+        git(self.root, "add", "scripts/resolved.py")
+        result = git(self.root, "commit", "--no-edit", check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            git(self.root, "show", "HEAD:scripts/incoming.py").stdout, UNFORMATTED_PY
+        )
+        self.assertEqual(
+            git(self.root, "show", "HEAD:scripts/resolved.py").stdout, FORMATTED_PY
+        )
+        self.assertEqual(git(self.root, "status", "--porcelain").stdout, "")
+
     def test_a_partially_staged_file_is_refused(self):
         path = self.root / "scripts/fixture.py"
         path.parent.mkdir()
