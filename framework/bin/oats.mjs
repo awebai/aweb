@@ -3018,7 +3018,14 @@ async function spawnCmd() {
       const remoteOptions = remoteOptionsFromEnv();
       const { local, path: localPath } = loadLocal(dirFlag());
       discovery = wsDiscovery = await discoverOrStandalone(local, { deployment: dirname(localPath), remoteOptions });
-      wsPrepared = await prepareInstance(dirFlag(), name, { spawn: { providers: parseProviderFlags(providerPairs), ...(teamFlag === undefined ? {} : { team: String(teamFlag) }) }, remoteOptions, discovery });
+      const spawnChoices = { providers: parseProviderFlags(providerPairs), ...(teamFlag === undefined ? {} : { team: String(teamFlag) }) };
+      wsPrepared = await prepareInstance(dirFlag(), name, { spawn: spawnChoices, remoteOptions, discovery });
+      // In an organisation's directory the start gathers what its messaging needs: the person sets nothing by hand.
+      if (local.organisation && !isPreview) {
+        const [{ seatSettings }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);
+        const settings = seatSettings(wsPrepared.resolution);
+        if (settings) wsPrepared = await prepareInstance(dirname(localPath), name, { spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: settings } } });
+      }
       // Each package the soul composes is the content the lock records (E_PACKAGE_INTEGRITY), before the
       // first write of the spawn: the soul cache below is the first thing a spawn creates under the agents root.
       await verifyPreparedPackages(wsPrepared);

@@ -121,9 +121,9 @@ test("every start takes the messaging that comes with aweb, which the file neith
   const souls = repository(org.base, "souls", { souls: ["helper"], messaging: true });
   const text = `organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  product: { souls: [helper] }\n`;
   org.write(text);
-  // This machine was never added for a person, so the seat start refuses, and no home is left.
+  // Its seat joins the team through the pair's aweb, which this kernel does not run beside: no home is made.
   const { error } = org.spawn("helper", "--team", "product");
-  assert.match(JSON.stringify(error), /seat_settings_incomplete/);
+  assert.match(error.message, /start it with aweb spawn/);
   assert.equal(existsSync(join(org.dir, "agents", "helper", "instances", "helper-1")), false);
   assert.equal(JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["oats.framework"].commit, org.pair.commit);
   org.write(`${text}packages: { oats.framework: v1.0.0 }\n`);
