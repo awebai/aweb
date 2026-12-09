@@ -4,6 +4,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import plistlib
 import tempfile
 import threading
 from contextlib import contextmanager
@@ -113,33 +114,76 @@ class PressureTests(unittest.TestCase):
 
 
 class Runner:
-    """Scripted hdiutil: records every call; `create` writes a backing file of SIZE bytes."""
+    """Scripted hdiutil: records every call; `create` writes a backing file of SIZE bytes; `info -plist` reports
+    the images attached, by backing path, as the real tool does. DETACH_KEEPS_DEVICE models a detach that
+    unmounts the filesystem but leaves the device attached; INFO_FAILS an unavailable attachment read."""
 
-    def __init__(self, size=1024, fail=(), raise_after_attach=False):
+    def __init__(
+        self,
+        size=1024,
+        fail=(),
+        raise_after_attach=False,
+        detach_keeps_device=False,
+        info_fails=False,
+    ):
         self.calls, self.size, self.fail = [], size, set(fail)
-        self.raise_after_attach, self.mounted = raise_after_attach, False
+        self.raise_after_attach = raise_after_attach
+        self.detach_keeps_device, self.info_fails = detach_keeps_device, info_fails
+        self.device, self.mounted = None, False
 
-    def is_mounted(self, path):
-        return self.mounted
+    def info(self):
+        images = []
+        if self.device:
+            images.append(
+                {
+                    "image-path": str(self.device["image"]),
+                    "system-entities": [
+                        {"dev-entry": "/dev/disk9"},
+                        {"dev-entry": "/dev/disk9s1", "mount-point": "/m"}
+                        if self.mounted
+                        else {"dev-entry": "/dev/disk9s1"},
+                    ],
+                }
+            )
+        images.append(
+            {
+                "image-path": "/elsewhere/other.dmg",
+                "system-entities": [{"dev-entry": "/dev/disk4"}],
+            }
+        )
+        return plistlib.dumps({"images": images}).decode()
 
     def __call__(self, argv):
         self.calls.append(list(argv))
         verb = argv[1]
-        if verb == "attach" and self.raise_after_attach:
-            self.mounted = True
-            raise OSError("the attach took effect, then its runner failed")
+        if verb == "info":
+            if self.info_fails:
+                return subprocess.CompletedProcess(argv, 1, "", "scripted failure")
+            return subprocess.CompletedProcess(argv, 0, self.info(), "")
+        if verb == "attach":
+            self.device, self.mounted = {"image": Path(argv[-1]).resolve()}, True
+            Path(argv[argv.index("-mountpoint") + 1]).mkdir(exist_ok=True)
+            if self.raise_after_attach:
+                raise OSError("the attach took effect, then its runner failed")
+        if verb == "detach":
+            if self.device and argv[-1] != "/dev/disk9":
+                return subprocess.CompletedProcess(argv, 1, "", "not the device")
+            self.mounted = False
+            if self.detach_keeps_device:
+                return subprocess.CompletedProcess(argv, 1, "", "device busy")
         if verb in self.fail:
             return subprocess.CompletedProcess(argv, 1, "", "scripted failure")
-        if verb == "attach":
-            self.mounted = True
         if verb == "detach":
-            self.mounted = False
+            self.device = None
         if verb == "create":
             path = Path(argv[argv.index("-o") + 1] if "-o" in argv else argv[-1])
             path.write_bytes(b"\0" * self.size)
-        if verb == "attach":
-            Path(argv[argv.index("-mountpoint") + 1]).mkdir(exist_ok=True)
         return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+def actions(runner):
+    """The hdiutil verbs that act, without the attachment reads between them."""
+    return [call[1] for call in runner.calls if call[1] != "info"]
 
 
 class ImageTests(unittest.TestCase):
@@ -155,19 +199,20 @@ class ImageTests(unittest.TestCase):
 
     def test_the_image_is_created_with_its_exact_sector_count_and_fixed_length(self):
         runner = Runner(size=2048 * 512)
-        with self.image.attached(runner, mounted=runner.is_mounted):
+        with self.image.attached(runner):
             pass
         create = runner.calls[0]
         self.assertEqual(create[create.index("-sectors") + 1], "2048")
         self.assertEqual(create[create.index("-type") + 1], "UDIF")
-        self.assertEqual(runner.calls[-1][1], "detach")
+        self.assertEqual(actions(runner)[-1], "detach")
+        self.assertIsNone(runner.device)
 
     def test_a_backing_file_over_its_maximum_is_refused_and_detached_never_attached(
         self,
     ):
         runner = Runner(size=2048 * 512 + 8192)
         with self.assertRaises(Refused):
-            with self.image.attached(runner, mounted=runner.is_mounted):
+            with self.image.attached(runner):
                 self.fail("must not run")
         self.assertNotIn("attach", [call[1] for call in runner.calls])
 
@@ -184,37 +229,72 @@ class ImageTests(unittest.TestCase):
                 )
                 runner = Runner(size=2048 * 512)
                 with self.assertRaises(type(error)):
-                    with image.attached(runner, mounted=runner.is_mounted):
+                    with image.attached(runner):
                         raise error
-                self.assertEqual(runner.calls[-1][1], "detach")
+                self.assertEqual(actions(runner)[-1], "detach")
+                self.assertIsNone(runner.device)
 
     def test_an_attach_that_took_effect_then_raised_is_still_detached(self):
         runner = Runner(size=2048 * 512, raise_after_attach=True)
         with self.assertRaises(OSError):
-            with self.image.attached(runner, mounted=runner.is_mounted):
+            with self.image.attached(runner):
                 self.fail("must not run")
         self.assertIn("detach", [call[1] for call in runner.calls])
-        self.assertFalse(runner.mounted)
+        self.assertIsNone(runner.device)
 
     def test_a_detach_that_cannot_be_proved_fails_a_body_that_passed(self):
         runner = Runner(size=2048 * 512, fail=("detach",))
         with self.assertRaises(Infrastructure) as raised:
-            with self.image.attached(runner, mounted=runner.is_mounted):
+            with self.image.attached(runner):
                 pass
         self.assertIn("detach", str(raised.exception))
-        self.assertEqual([call[1] for call in runner.calls][-2:], ["detach", "detach"])
+        self.assertEqual(actions(runner)[-2:], ["detach", "detach"])
+
+    def test_an_unmounted_but_still_attached_device_is_detached_or_fails(self):
+        runner = Runner(size=2048 * 512, detach_keeps_device=True)
+        with self.assertRaises(Infrastructure) as raised:
+            with self.image.attached(runner):
+                pass
+        self.assertIn("still attached", str(raised.exception))
+        detaches = [call for call in runner.calls if call[1] == "detach"]
+        self.assertEqual([call[-1] for call in detaches], ["/dev/disk9", "/dev/disk9"])
+        self.assertIn("-force", detaches[1])
+
+    def test_an_attach_that_raised_with_only_its_device_attached_is_detached(self):
+        runner = Runner(size=2048 * 512, raise_after_attach=True)
+        runner.mounted = False
+        with self.assertRaises(OSError) as raised:
+            with self.image.attached(runner):
+                self.fail("must not run")
+        self.assertIsNone(runner.device)
+        self.assertFalse(getattr(raised.exception, "__notes__", []))
+
+    def test_an_unavailable_attachment_read_is_unknown_not_absent(self):
+        runner = Runner(size=2048 * 512, info_fails=True)
+        with self.assertRaises(Infrastructure) as raised:
+            with self.image.attached(runner):
+                pass
+        self.assertIn("unknown", str(raised.exception))
+
+    def test_another_image_s_attachment_is_left_alone(self):
+        runner = Runner(size=2048 * 512)
+        with self.image.attached(runner):
+            pass
+        self.assertNotIn(
+            "/dev/disk4", [c[-1] for c in runner.calls if c[1] == "detach"]
+        )
 
     def test_a_failed_detach_keeps_the_body_s_own_failure_first(self):
         runner = Runner(size=2048 * 512, fail=("detach",))
         with self.assertRaises(KeyError) as raised:
-            with self.image.attached(runner, mounted=runner.is_mounted):
+            with self.image.attached(runner):
                 raise KeyError("the body's own failure")
         self.assertTrue(any("detach" in note for note in raised.exception.__notes__))
 
     def test_an_existing_image_is_never_reused(self):
         (self.root / "diag.dmg").write_bytes(b"old")
         with self.assertRaises(Refused):
-            with self.image.attached(Runner(), mounted=lambda path: False):
+            with self.image.attached(Runner()):
                 self.fail("must not run")
 
 
@@ -236,6 +316,7 @@ class RealImageTests(unittest.TestCase):
         )
         with image.attached() as mount:
             self.assertTrue(os.path.ismount(mount))
+            self.assertTrue(image.attachments())
             self.assertLessEqual((root / "diag.dmg").stat().st_size, image.backing_max)
             filler = mount / "filler"
             with self.assertRaises(OSError) as raised:
@@ -248,6 +329,7 @@ class RealImageTests(unittest.TestCase):
             image.release_reserve()
             (mount / "incomplete.json").write_text('{"evidence": "incomplete"}\n')
         self.assertFalse(os.path.ismount(root / "mount"))
+        self.assertEqual(image.attachments(), [])
         self.assertLessEqual((root / "diag.dmg").stat().st_size, image.backing_max)
 
 

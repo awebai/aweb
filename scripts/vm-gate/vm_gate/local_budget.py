@@ -174,11 +174,12 @@ class Image:
             pass
 
     @contextmanager
-    def attached(self, run=hdiutil, mounted=os.path.ismount):
+    def attached(self, run=hdiutil):
         """The image created at its exact sector count, its backing size read back, attached at MOUNT for the
         body, and detached on every exit path, the attach included even if its runner raised after taking
-        effect; the detachment is proved by the mount's absence, and a detach that cannot be proved fails the
-        run (a body's own failure stays first, with the cleanup noted). The backing file is kept."""
+        effect; the detachment is proved by no attachment of this backing file remaining, and a detach that
+        cannot be proved fails the run (a body's own failure stays first, with the cleanup noted). The backing
+        file is kept."""
         if self.path.exists():
             raise Refused(f"{self.path} exists: a run's image is never reused")
         created = run(
@@ -231,28 +232,52 @@ class Image:
             failed = exc
             raise
         finally:
-            problem = self._detach(run, mounted)
+            problem = self._detach(run)
             if problem and failed is not None:
                 failed.add_note(problem)
             elif problem:
                 raise Infrastructure(problem)
 
-    def _detach(self, run, mounted):
-        """None once the mount is proved gone, else why its absence is not proved."""
-        for argv in (
-            ["hdiutil", "detach", str(self.mount)],
-            ["hdiutil", "detach", "-force", str(self.mount)],
-        ):
-            try:
-                run(argv)
-            except BaseException:  # noqa: BLE001 -- the absence check below decides
-                pass
-            try:
-                if not mounted(self.mount):
+    def attachments(self, run=hdiutil):
+        """The whole-disk devices of every attachment of this image's backing file, read from hdiutil's own
+        attachment table; a table that cannot be read is Infrastructure, never taken as no attachment."""
+        import plistlib
+
+        try:
+            info = run(["hdiutil", "info", "-plist"])
+            if info.returncode:
+                raise OSError(f"hdiutil info exited {info.returncode}")
+            table = plistlib.loads(info.stdout.encode())
+            backing = self.path.resolve()
+            devices = []
+            for image in table.get("images", []):
+                if Path(image["image-path"]).resolve() != backing:
+                    continue
+                entries = [e["dev-entry"] for e in image.get("system-entities", [])]
+                devices.append(min(entries, key=len))
+            return devices
+        except Exception as exc:  # noqa: BLE001 -- any unreadable table is unknown
+            raise Infrastructure(
+                f"the image's attachment is unknown: {type(exc).__name__}"
+            ) from exc
+
+    def _detach(self, run):
+        """None once no attachment of this backing file remains, else why that is not proved."""
+        try:
+            for force in ([], ["-force"]):
+                devices = self.attachments(run)
+                if not devices:
                     return None
-            except OSError as exc:
-                return f"the image's detach is unknown: {type(exc).__name__}"
-        return f"the image at {self.mount} is still mounted: its detach is not proved"
+                for device in devices:
+                    try:
+                        run(["hdiutil", "detach", *force, device])
+                    except BaseException:  # noqa: BLE001 -- the attachment table decides
+                        pass
+            if not self.attachments(run):
+                return None
+        except Infrastructure as exc:
+            return str(exc)
+        return f"the image {self.path} is still attached: its detach is not proved"
 
 
 @contextmanager
