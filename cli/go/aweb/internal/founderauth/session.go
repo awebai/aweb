@@ -601,11 +601,11 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 // verified as the domain's.
 func (p *Profile) learnIssuerDomain(named *string) error {
 	if named == nil || *named == "" {
-		return refusal("issuer_domain_unavailable", "The service names no domain it issues IDs under, so it cannot sign this person in; nothing was sent for the code.")
+		return refusal("issuer_domain_unavailable", "The service names no domain it issues IDs under, so it cannot sign this person in; the code was not asked for.")
 	}
-	domain := awconfig.NormalizeDomain(*named)
-	if domain != *named || !strings.Contains(domain, ".") || strings.ContainsAny(domain, "/\\ ") {
-		return refusal("issuer_domain_invalid", "The service's issuer domain is not a canonical domain name; nothing was sent for the code.")
+	domain := *named
+	if !awid.IDCertificateDomain(domain) || !strings.Contains(domain, ".") {
+		return refusal("issuer_domain_invalid", "The service's issuer domain is not a canonical domain name; the code was not asked for.")
 	}
 	if p.state.IssuerDomain != "" && p.state.IssuerDomain != domain {
 		return refusal("issuer_domain_changed", "The service now issues IDs under another domain than this sign-in's original one; nothing was replaced.")

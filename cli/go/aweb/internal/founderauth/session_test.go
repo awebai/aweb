@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -319,11 +320,23 @@ func TestTeamAcceptIsAnAdditiveScopeNotADefault(t *testing.T) {
 
 // A new sign-in learns the issuer domain, where the service issues people's
 // IDs, from the service's start answer, before the code is asked for, and
-// keeps it for the person's later commands. A service that names none is
-// refused before any code is asked for.
+// keeps it for the person's later commands. A service that names none, or
+// something that is no domain name, is refused before any code is asked for.
 func TestSignInLearnsTheIssuerDomainFromTheService(t *testing.T) {
-	for _, named := range []any{"pilot.example", nil} {
-		t.Run(fmt.Sprint(named), func(t *testing.T) {
+	for _, tc := range []struct {
+		named   any
+		refused string
+	}{
+		{"pilot.example", ""},
+		{nil, "issuer_domain_unavailable"},
+		{"", "issuer_domain_unavailable"},
+		{"pilot.example\x1b[31m", "issuer_domain_invalid"},
+		{"pilot.example:80", "issuer_domain_invalid"},
+		{"Pilot.example", "issuer_domain_invalid"},
+		{"pilot", "issuer_domain_invalid"},
+	} {
+		named := tc.named
+		t.Run(fmt.Sprintf("%q", named), func(t *testing.T) {
 			var origin string
 			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				checkSigned(t, r, origin)
@@ -359,9 +372,9 @@ func TestSignInLearnsTheIssuerDomainFromTheService(t *testing.T) {
 				return "68195342", nil
 			})
 			p.Close()
-			if named == nil {
-				if !isCode(err, "issuer_domain_unavailable") || asked {
-					t.Fatalf("a service naming no issuer domain: %v, code asked %v", err, asked)
+			if tc.refused != "" {
+				if !isCode(err, tc.refused) || asked || shown.Len() != 0 {
+					t.Fatalf("a service naming %q: %v, code asked %v, shown %q; want %s before both", named, err, asked, shown.String(), tc.refused)
 				}
 				return
 			}
@@ -377,5 +390,69 @@ func TestSignInLearnsTheIssuerDomainFromTheService(t *testing.T) {
 				t.Fatalf("the person's issuer domain is %q, want the service's %q", again.Domain(), named)
 			}
 		})
+	}
+}
+
+// A sign-in keeps the issuer domain it started with. When its attempt has
+// expired and the service's new start names another, it refuses before any
+// code is asked for, and the original is kept.
+func TestResumedSignInKeepsItsOriginalIssuerDomain(t *testing.T) {
+	const first, second = "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "BbCdefghijklmnop_QRSTUVWXYZ0123-4"
+	var origin string
+	starts := 0
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkSigned(t, r, origin)
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/cli/sign-in/start":
+			starts++
+			attempt, domain := first, "pilot.example"
+			if starts > 1 {
+				attempt, domain = second, "other.example"
+			}
+			w.WriteHeader(202)
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": domain})
+		case "GET /api/v1/cli/sign-in/attempts/" + first:
+			w.WriteHeader(410)
+			json.NewEncoder(w).Encode(map[string]any{"code": "expired"})
+		default:
+			t.Errorf("unexpected operation: %s %s", r.Method, r.URL)
+			w.WriteHeader(500)
+		}
+	}))
+	defer peer.Close()
+	origin = peer.URL
+	o := testOptions(t, origin)
+	o.Client = peer.Client()
+	o.IssuerDomain = ""
+	o.Show = io.Discard
+	p, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	interrupted := errors.New("the person stopped before the code")
+	if err := p.LoginSession(t.Context(), func(context.Context) (string, error) { return "", interrupted }); !errors.Is(err, interrupted) {
+		t.Fatalf("the interrupted sign-in: %v", err)
+	}
+	p.Close()
+
+	p, err = OpenExisting(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.LoginSession(t.Context(), func(context.Context) (string, error) {
+		t.Error("the code was asked for under another issuer domain")
+		return "", interrupted
+	})
+	p.Close()
+	if !isCode(err, "issuer_domain_changed") || starts != 2 {
+		t.Fatalf("a new start naming another issuer domain: %v after %d starts", err, starts)
+	}
+	again, err := OpenExisting(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if again.Domain() != "pilot.example" {
+		t.Fatalf("the sign-in's issuer domain became %q", again.Domain())
 	}
 }
