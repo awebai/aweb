@@ -102,6 +102,67 @@ class Transport:
             )
         return result
 
+    def stream_download(
+        self,
+        source,
+        target,
+        *,
+        limit,
+        guard,
+        timeout,
+        popen=subprocess.Popen,
+        chunk=1024 * 1024,
+        clock=None,
+    ):
+        """SOURCE copied to TARGET as a counted `cat` over this server's pinned SSH identity, for a run under a
+        local budget: past LIMIT bytes, on host pressure (GUARD.check) or past TIMEOUT, the copier is killed and
+        the transfer refused, keeping what was already written. The copier is registered with the guard's pressure
+        observer while it runs, so a stop kills it even between chunks."""
+        import time
+
+        from .local_budget import LocalBudgetExceeded
+
+        clock = clock or time.monotonic
+        process = popen(
+            [
+                shutil.which("ssh") or "ssh",
+                *self.options,
+                "root@" + self.address,
+                "cat " + str(source),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=child_environment(),
+        )
+        guard.pressure.register(process)
+        deadline = clock() + timeout
+        written = 0
+        try:
+            with Path(target).open("wb") as output:
+                while data := process.stdout.read(chunk):
+                    guard.check()
+                    written += len(data)
+                    if written > limit:
+                        raise LocalBudgetExceeded(
+                            f"{source} sent more than its declared {limit} bytes"
+                        )
+                    if clock() > deadline:
+                        raise Infrastructure(
+                            f"{source} did not arrive within {timeout} seconds"
+                        )
+                    output.write(data)
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        finally:
+            guard.pressure.unregister(process)
+        if process.wait() != 0:
+            raise Infrastructure(
+                f"SSH copy of {source} failed (exit {process.returncode})"
+            )
+        return written
+
     def run(self, command, *, timeout, check=True):
         return self.invoke(
             [

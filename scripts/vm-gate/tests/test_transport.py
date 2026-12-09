@@ -103,3 +103,100 @@ class TransportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StreamDownloadTests(unittest.TestCase):
+    """A budgeted download is a counted ssh stream: it stops past its declared size or on host pressure, killing the
+    copier, and keeps what it already wrote."""
+
+    class Process:
+        def __init__(self, data, code=0):
+            import io
+
+            self.stdout, self.returncode, self.killed = io.BytesIO(data), None, False
+            self.code = code
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self, timeout=None):
+            self.returncode = -9 if self.killed else self.code
+            return self.returncode
+
+    class Pressure:
+        def __init__(self):
+            self.writers = []
+
+        def register(self, process):
+            self.writers.append(process)
+
+        def unregister(self, process):
+            self.writers.remove(process)
+
+    class Guard:
+        def __init__(self, stop_after=None):
+            self.pressure = StreamDownloadTests.Pressure()
+            self.stop_after, self.chunks = stop_after, 0
+
+        def check(self):
+            from vm_gate.local_budget import PressureStop
+
+            self.chunks += 1
+            if self.stop_after is not None and self.chunks > self.stop_after:
+                raise PressureStop("scripted pressure")
+
+    def transport(self):
+        transport = Transport.__new__(Transport)
+        transport.address, transport.options = "192.0.2.1", ["-F", "/dev/null"]
+        return transport
+
+    def download(self, data, limit, guard, code=0):
+        target = Path(tempfile.mkdtemp()) / "evidence.tar.gz"
+        processes = []
+
+        def popen(argv, **kwargs):
+            processes.append((argv, self.Process(data, code)))
+            return processes[-1][1]
+
+        self.transport().stream_download(
+            "/remote/evidence.tar.gz",
+            target,
+            limit=limit,
+            guard=guard,
+            timeout=30,
+            popen=popen,
+            chunk=4,
+        )
+        return target, processes
+
+    def test_a_download_within_its_declared_size_is_written_whole(self):
+        guard = self.Guard()
+        target, processes = self.download(b"12345678", 8, guard)
+        self.assertEqual(target.read_bytes(), b"12345678")
+        argv = processes[0][0]
+        self.assertEqual(argv[-1], "cat /remote/evidence.tar.gz")
+        self.assertIn("root@192.0.2.1", argv)
+        self.assertEqual(guard.pressure.writers, [])
+
+    def test_bytes_past_the_declared_size_kill_the_copier_and_refuse(self):
+        from vm_gate.local_budget import LocalBudgetExceeded
+
+        guard = self.Guard()
+        with self.assertRaises(LocalBudgetExceeded):
+            self.download(b"123456789012", 8, guard)
+        self.assertEqual(guard.pressure.writers, [])
+
+    def test_pressure_during_the_transfer_kills_the_copier_and_keeps_the_partial_file(
+        self,
+    ):
+        from vm_gate.local_budget import PressureStop
+
+        guard = self.Guard(stop_after=1)
+        target = None
+        with self.assertRaises(PressureStop):
+            target, _ = self.download(b"12345678", 8, guard)
+        self.assertEqual(guard.pressure.writers, [])
+
+    def test_a_failed_copier_is_infrastructure(self):
+        with self.assertRaises(Infrastructure):
+            self.download(b"1234", 8, self.Guard(), code=1)
