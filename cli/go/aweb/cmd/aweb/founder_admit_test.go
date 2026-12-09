@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -100,6 +102,157 @@ func (w seatBindingMembershipWorld) founderAdmit(t *testing.T, founderHome, key,
 	return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}
 }
 
+// carriedOver is file's request carried to a directory of its own.
+func carriedOver(t *testing.T, file string) string {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carried := filepath.Join(canonicalDir(t), filepath.Base(file))
+	if err := os.WriteFile(carried, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return carried
+}
+
+// onTheFounderMachine is the founder's machine answering the hand-off of
+// file: the request is carried over to a directory of the founder's own, and
+// everything of the person's machine is moved out of reach: the person's
+// home and custody, the machine's home, the seat's home and the membership
+// artifact the request names. It returns the carried request.
+func (w seatBindingMembershipWorld) onTheFounderMachine(t *testing.T, file string) string {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request map[string]any
+	if err := json.Unmarshal(raw, &request); err != nil {
+		t.Fatal(err)
+	}
+	carried := carriedOver(t, file)
+	away := []string{os.Getenv("HOME"), w.machine.Root, request["binding"].(map[string]any)["seat_home"].(string)}
+	if membership, ok := request["membership"].(map[string]any); ok {
+		away = append(away, membership["path"].(string))
+	}
+	for _, path := range away {
+		if err := os.Rename(path, path+".on-the-person-machine"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", canonicalDir(t))
+	return carried
+}
+
+// rewrittenRequest is file's request with change applied, written as a
+// request of its own.
+func rewrittenRequest(t *testing.T, file string, change func(request map[string]any)) string {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request map[string]any
+	if err := json.Unmarshal(raw, &request); err != nil {
+		t.Fatal(err)
+	}
+	change(request)
+	return writeSeatBindingJSON(t, request)
+}
+
+// revokeMachine revokes the machine's current ID certificate with the
+// machine's own key, as a subject may, so the seat's chain no longer
+// verifies at the registry.
+func (w seatBindingMembershipWorld) revokeMachine(t *testing.T, ctx context.Context) {
+	t.Helper()
+	chain, err := standinghome.LoadInstalledChain(w.machine.Root)
+	if err != nil || chain == nil {
+		t.Fatalf("the machine's chain: %v", err)
+	}
+	head := leafIDOfChain(t, chain)
+	key, err := awid.LoadSigningKey(filepath.Join(w.machine.Root, "signing.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := registrysel.Client(w.person.Resolver, w.binding.Issuer.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.RevokeIDCertificateAt(ctx, w.binding.Issuer.RegistryURL, w.binding.Issuer.Domain, w.binding.Issuer.ID, awid.KeySigner(key), &head, nil); err != nil {
+		t.Fatalf("revoke the machine: %v", err)
+	}
+}
+
+// TestFounderHomeRefusesEvidenceThatIsNotThisSeats: on its own machine, the
+// founder home admits only on evidence that is the handed-off seat's, under
+// the bound machine and person, valid at the registry. Each other request
+// is refused, saying why, and nothing is signed or kept.
+func TestFounderHomeRefusesEvidenceThatIsNotThisSeats(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	w, f := newFounderSeatWorld(t, ctx)
+	binding, key := w.handedOff(t, "f8091a2b-3c4d-4e5f-a607-18293a4b5c6d")
+	bindingID := binding["binding_id"].(string)
+	request := w.admitEffect(t, binding, key, admitAttempt)
+	machineChain, err := standinghome.LoadInstalledChain(w.machine.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machineHeader, err := awid.EncodeIDChainHeader(machineChain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, code, says string
+		change           func(map[string]any)
+	}{
+		{"a chain whose leaf is another identity", codeSeatBindingMismatch, "not the seat in", func(r map[string]any) {
+			r["evidence"].(map[string]any)["seat_chain"] = machineHeader
+		}},
+		{"a binding naming another machine", codeSeatBindingMismatch, "immediate parent is", func(r map[string]any) {
+			r["binding"].(map[string]any)["issuer"].(map[string]any)["id"] = w.person.Person.StableID
+		}},
+		{"a binding naming another machine key", codeSeatBindingMismatch, "was issued by the key", func(r map[string]any) {
+			r["binding"].(map[string]any)["issuer"].(map[string]any)["did_key"] = didOf(newKey(t))
+		}},
+		{"a binding naming another person", codeSeatBindingMismatch, "does not verify at key", func(r map[string]any) {
+			r["binding"].(map[string]any)["person"] = w.binding.Issuer.ID
+		}},
+		{"a hand-back that is not the request's", codeSeatBindingInput, "input.evidence.membership's sha256 is not input.membership.sha256", func(r map[string]any) {
+			r["evidence"].(map[string]any)["membership"] = base64.StdEncoding.EncodeToString([]byte("{}"))
+		}},
+	}
+	files := make([]string, len(cases))
+	for i, c := range cases {
+		files[i] = rewrittenRequest(t, request, c.change)
+	}
+	w.revokeMachine(t, ctx)
+	revoked := w.onTheFounderMachine(t, request)
+	for i, c := range cases {
+		files[i] = carriedOver(t, files[i])
+		t.Run(c.name, func(t *testing.T) {
+			refused := w.founderAdmit(t, f.home, key, files[i])
+			requireGuardRefusal(t, refused, c.code, 2)
+			if message, _ := refused.refusal(t)["message"].(string); !strings.Contains(message, c.says) {
+				t.Fatalf("refusal %q does not say %q", message, c.says)
+			}
+		})
+	}
+	t.Run("a chain whose machine is revoked", func(t *testing.T) {
+		refused := w.founderAdmit(t, f.home, key, revoked)
+		requireGuardRefusal(t, refused, codeSeatBindingMismatch, 2)
+		if message, _ := refused.refusal(t)["message"].(string); !strings.Contains(message, "chain does not verify") {
+			t.Fatalf("refusal %q does not say the chain does not verify", message)
+		}
+	})
+	if record, err := readAdmissionRecord(f.home, bindingID); err != nil || record != nil {
+		t.Fatalf("a refused admission was kept: %+v, %v", record, err)
+	}
+}
+
 // TestFounderHomeAdmitsAHandedOffSeat: a seat whose binding hands its
 // admission off is admitted by the founder home that holds the admin team's
 // key. The certificate is signed once and kept in the founder home before its
@@ -176,6 +329,22 @@ func TestFounderHomeAdmitsAHandedOffSeat(t *testing.T) {
 		}
 		if kept, _ := readAdmissionRecord(f.home, bindingID); kept == nil || kept.State != admissionRegistered || !sameCommitment(kept, record) {
 			t.Fatalf("recovery's kept admission %+v", kept)
+		}
+	})
+
+	t.Run("on its own machine, with nothing of the person's machine in reach", func(t *testing.T) {
+		w, f := newFounderSeatWorld(t, ctx)
+		binding, key := w.handedOff(t, "e7f8091a-2b3c-4d4e-95f6-0718293a4b5c")
+		bindingID := binding["binding_id"].(string)
+		carried := w.onTheFounderMachine(t, w.admitEffect(t, binding, key, admitAttempt))
+		admitted := admitAnswer(t, w.founderAdmit(t, f.home, key, carried))
+		record, err := readAdmissionRecord(f.home, bindingID)
+		if err != nil || record == nil || record.State != admissionRegistered {
+			t.Fatalf("the founder home's kept admission %+v, %v", record, err)
+		}
+		if admitted["status"] != admissionStatusAdmitted || admitted["registration"] != registrationCurrent ||
+			admitted["admission"].(map[string]any)["certificate_id"] != record.CertificateID || admitted["intent_sha256"] != fileSHA256(t, carried) {
+			t.Fatalf("answer %v", admitted)
 		}
 	})
 

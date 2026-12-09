@@ -255,6 +255,15 @@ func checkSeatCreated(b seatBinding, seat seatBindingSeat) error {
 	return nil
 }
 
+// firstAdmissionRegistry refuses a team at another registry than the
+// issuer's: a fresh seat is first admitted at its issuer's registry.
+func firstAdmissionRegistry(b seatBinding, issuerRegistry, teamRegistry string) error {
+	if !awid.SameRegistryOrigin(issuerRegistry, teamRegistry) {
+		return seatBindingMismatch("a fresh seat is admitted at its issuer's registry %s, not at team %s's registry %s", issuerRegistry, b.Team.ID, teamRegistry)
+	}
+	return nil
+}
+
 // checkSeatBindingCreatable is before_create's check beyond the seat home and
 // the verified machine and team: that the seat's first admission is at the
 // team's registry, and the person's current membership.
@@ -262,8 +271,8 @@ func checkSeatBindingCreatable(ctx context.Context, b seatBinding, machine seatB
 	// A fresh seat is first admitted at its issuer's registry (seat-binding
 	// r4 §2.1): a team at another registry is a known split, refused before
 	// the membership is read, though resolve reports both facts.
-	if !awid.SameRegistryOrigin(machine.RegistryURL, team.RegistryURL) {
-		return seatBindingMembershipFacts{}, seatBindingMismatch("a fresh seat is admitted at its issuer's registry %s, not at team %s's registry %s", machine.RegistryURL, team.ID, team.RegistryURL)
+	if err := firstAdmissionRegistry(b, machine.RegistryURL, team.RegistryURL); err != nil {
+		return seatBindingMembershipFacts{}, err
 	}
 	facts, _, err := checkSeatBindingMembership(ctx, membership, b, resolver)
 	return facts, err

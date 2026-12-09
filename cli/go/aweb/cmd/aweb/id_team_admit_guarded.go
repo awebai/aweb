@@ -190,6 +190,9 @@ func guardedAdmissionKeeper(cmd *cobra.Command, founderHome string, b seatBindin
 // home, or an own-domain founding's home answering the binding's hand-off.
 type admissionKeeper struct {
 	root string
+	// admissible makes before_admission's checks of the effect's seat and
+	// the person's membership, and answers the membership's facts.
+	admissible func(ctx context.Context, effect seatBindingEffect, resolver awid.TXTResolver) (seatBindingMembershipFacts, error)
 	// issuer opens the team key, checked as the key the registry pins for
 	// the bound team at the bound registry and as teamDIDKey; release
 	// closes it.
@@ -209,7 +212,8 @@ type admissionKeeper struct {
 func homeAdmissionKeeper(home standinghome.Home) admissionKeeper {
 	mark := func(record *admissionRecord) error { return markAdmissionRegistered(home, record) }
 	return admissionKeeper{
-		root: home.Root,
+		root:       home.Root,
+		admissible: readSeatAdmissible,
 		issuer: func(ctx context.Context, b seatBinding, teamDIDKey string, resolver awid.TXTResolver) (teamMembershipIssuer, func(), error) {
 			controller, err := selectTeamController(ctx, home, b.Team.Namespace, b.Team.Name, b.Team.RegistryURL, "add-member", resolver)
 			if err != nil {
@@ -258,7 +262,8 @@ func homeAdmissionKeeper(home standinghome.Home) admissionKeeper {
 // without the key.
 func founderAdmissionKeeper(home string) admissionKeeper {
 	return admissionKeeper{
-		root: home,
+		root:       home,
+		admissible: handedOffAdmissible,
 		issuer: func(ctx context.Context, b seatBinding, teamDIDKey string, resolver awid.TXTResolver) (teamMembershipIssuer, func(), error) {
 			authority, err := founderTeamAuthority(home, resolver)(ctx, b.Team.Namespace, b.Team.Name)
 			if err != nil {
@@ -273,6 +278,20 @@ func founderAdmissionKeeper(home string) admissionKeeper {
 				authority.close()
 				return teamMembershipIssuer{}, nil, seatBindingMismatch("founder home %s holds team key %s, not team %s's current key %s", home, heldKey, b.Team.ID, teamDIDKey)
 			}
+			// The team as the binding names it, read at H's own pin with the
+			// key H holds: never through the seat's reader.
+			verified, err := readTeamServerWith(ctx, resolver, authority.team.pin, b.Team.Namespace, b.Team.Name, b.Team.ID,
+				func(ctx context.Context, client *awid.RegistryClient, pin string) (*awid.RegistryTeam, error) {
+					return client.GetTeam(ctx, pin, b.Team.Namespace, b.Team.Name, authority.key)
+				})
+			var shown teamServerOutput
+			if err == nil {
+				shown = teamServerResult("verified", b.Team.ID, authority.team.pin, verified)
+			}
+			if _, err := checkedTeamFacts(b.Team, "founder home "+home, shown, err); err != nil {
+				authority.close()
+				return teamMembershipIssuer{}, nil, err
+			}
 			return teamMembershipIssuer{TeamID: b.Team.ID, Key: authority.key, Registry: authority.team.registry, RegistryURL: authority.team.pin}, authority.close, nil
 		},
 		signing:    func(_ seatBinding, _ teamMembershipIssuer, keep func() error) error { return keep() },
@@ -286,6 +305,60 @@ func founderAdmissionKeeper(home string) admissionKeeper {
 			return markKeptRegistered(home, record)
 		},
 	}
+}
+
+// readSeatAdmissible is before_admission's checks where the seat is: its
+// home's installed chain and its machine's home, the team as its reader
+// reads it, and the membership artifact at its Ref.
+func readSeatAdmissible(ctx context.Context, effect seatBindingEffect, resolver awid.TXTResolver) (seatBindingMembershipFacts, error) {
+	b := effect.binding
+	issued, err := readIssuedSeat(b, effect.seat)
+	if err != nil {
+		return seatBindingMembershipFacts{}, err
+	}
+	machine, err := checkSeatBindingMachine(ctx, b.Issuer, b.Person, resolver)
+	if err != nil {
+		return seatBindingMembershipFacts{}, err
+	}
+	team, err := checkSeatBindingTeam(ctx, b.Team, resolver)
+	if err != nil {
+		return seatBindingMembershipFacts{}, err
+	}
+	membership, err := checkSeatBindingCreatable(ctx, b, machine, team, *effect.membership, resolver)
+	if err != nil {
+		return seatBindingMembershipFacts{}, err
+	}
+	if _, err := checkIssuedSeat(ctx, b, issued, resolver); err != nil {
+		return seatBindingMembershipFacts{}, err
+	}
+	return membership, nil
+}
+
+// handedOffAdmissible is before_admission's checks where the team key is
+// held and the seat is not (docs/awid-sot.md, Issuance flow): on the public
+// evidence the seat handed off, which the effect's reader requires of a
+// hand-off, read against the registry, reading no path
+// the binding names. The seat's chain is verified as an installed chain is,
+// which also proves its parent the bound machine at the registry's current
+// certificate; the membership is the handed-off artifact, read as
+// before_create reads it.
+func handedOffAdmissible(ctx context.Context, effect seatBindingEffect, resolver awid.TXTResolver) (seatBindingMembershipFacts, error) {
+	b := effect.binding
+	chain, err := readSeatChain(b, effect.seat, effect.evidence.seatChain)
+	if err != nil {
+		return seatBindingMembershipFacts{}, err
+	}
+	if err := firstAdmissionRegistry(b, b.Issuer.RegistryURL, b.Team.RegistryURL); err != nil {
+		return seatBindingMembershipFacts{}, err
+	}
+	membership, _, err := checkSeatBindingMembershipBytes(ctx, effect.evidence.membership, "the handed-off membership artifact", effect.membership.SHA256, b, resolver)
+	if err != nil {
+		return seatBindingMembershipFacts{}, err
+	}
+	if _, err := chain.check(ctx, b, effect.seat, resolver); err != nil {
+		return seatBindingMembershipFacts{}, err
+	}
+	return membership, nil
 }
 
 // founderAdmissionRefusal is the guarded refusal of a founder home that
@@ -336,23 +409,8 @@ func executeGuardedAdmit(ctx context.Context, keeper admissionKeeper, effect sea
 // certificate signed once and kept before its only POST.
 func admitSeat(ctx context.Context, keeper admissionKeeper, effect seatBindingEffect, resolver awid.TXTResolver) (guardedAdmitOutput, error) {
 	b, a := effect.binding, effect.arguments
-	issued, err := readIssuedSeat(b, effect.seat)
+	membership, err := keeper.admissible(ctx, effect, resolver)
 	if err != nil {
-		return guardedAdmitOutput{}, err
-	}
-	machine, err := checkSeatBindingMachine(ctx, b.Issuer, b.Person, resolver)
-	if err != nil {
-		return guardedAdmitOutput{}, err
-	}
-	team, err := checkSeatBindingTeam(ctx, b.Team, resolver)
-	if err != nil {
-		return guardedAdmitOutput{}, err
-	}
-	membership, err := checkSeatBindingCreatable(ctx, b, machine, team, *effect.membership, resolver)
-	if err != nil {
-		return guardedAdmitOutput{}, err
-	}
-	if _, err := checkIssuedSeat(ctx, b, issued, resolver); err != nil {
 		return guardedAdmitOutput{}, err
 	}
 	issuer, release, err := keeper.issuer(ctx, b, membership.TeamDIDKey, resolver)
