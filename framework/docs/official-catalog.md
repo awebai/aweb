@@ -29,7 +29,8 @@ packages providing the same capability are refused with `E_PACKAGE_MISSING`,
 which names both. The catalog's `capabilities` map records which official
 package ships each capability (and a renamed capability's current name:
 `oas.okf` is `oats.okf`); the kernel reads it only to pick a standalone
-deployment's package (the one that ships `oats.core`). This catalog ships with
+deployment's package (the one that ships the core: `aweb.core`, else its former
+id `oats.core`). This catalog ships with
 the CLI: an older installed CLI keeps its own copy, and a change here rewrites
 no lock and adds nothing to an existing workspace.
 

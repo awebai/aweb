@@ -12,7 +12,7 @@ description: >-
   triggers and schedules `/oats-automations`. A host's message delivery is
   not available at this review checkpoint (`/oats-host-delivery`).
   Part of the setup and config of an OATS workspace (oats.setup); day-to-day
-  operation inside an instance is oats.core.
+  operation inside an instance is aweb.core (formerly oats.core).
 ---
 
 # Reading and changing the workspace configuration

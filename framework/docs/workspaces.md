@@ -67,7 +67,7 @@ souls:                                     # each soul's team: its default, and 
 
 defaults:
   capabilities:
-    oats.core: { from: package }
+    aweb.core: { from: package }                         # the core (formerly oats.core: capabilities.md, "The core's id")
     acme-house-style: { from: github.com/acme/agents }   # a CANONICAL repo key: host/path, no scheme, no .git
   knowledge: { oats.okf: { from: package } }             # one slot default at most; a soul may say `none`
   messaging: none
@@ -908,10 +908,11 @@ file); workspace defaults do not apply because they cannot be seen. This is the
 workspace's access control working, not a degraded mode to paper over: make
 the host repo readable (it holds declarations, no secrets) or grant access.
 
-Two things keep the standalone spawn useful rather than hollow: `oats.core`
+Two things keep the standalone spawn useful rather than hollow: `aweb.core`
 (the framework's own operational package) is the kernel's default here as
 well, resolved from the official catalog through the operator's own lock like any
-package (a soul may say `oats.core: off`); and the
+package, and read as `oats.core` when that lock's package provides only the former
+id (a soul may say `aweb.core: off`, or name the core by either id); and the
 operator's `oats-local.yaml` may name the repo directly (`workspace: <member
 ref>` — the kernel notices it is a member whose workspace it cannot read and
 falls back to the standalone view — or `standalone: <repo ref>` to ask for

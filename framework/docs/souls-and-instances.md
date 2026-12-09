@@ -101,10 +101,11 @@ is a code change, reviewed in its repo.
 
 An agent's knowledge of OATS itself (status, spawn, retire, finding other
 souls, and keeping its messages to other instances few and short:
-`/oats-token-saving`) is ordinary capability content: **`oats.core`** (package
-`oats.framework`). Workspaces give it to every soul through
-`defaults.capabilities: { oats.core: { from: package } }`; a soul may say
-`oats.core: off`. **`oats.setup`** (same package) carries the whole-architecture
+`/oats-token-saving`) is ordinary capability content: **`aweb.core`** (package
+`oats.framework`; its id was `oats.core`, which the kernel reads as `aweb.core`:
+[capabilities.md](capabilities.md#the-cores-id)). Workspaces give it to every soul through
+`defaults.capabilities: { aweb.core: { from: package } }`; a soul may say
+`aweb.core: off`. **`oats.setup`** (same package) carries the whole-architecture
 knowledge an onboarding expert needs, **`oats.onboarding`** (same package)
 is how the package soul `oats-setup-expert` tailors a new workspace to its use
 case, **`oats.coordination-setup`** (same package) is how it shapes OATS's
@@ -113,7 +114,7 @@ package)
 is the support desk role: a publicly reachable soul that tickets requests and
 hands them to a support maintainer. None of them is kernel magic; the kernel still
 composes its own instance-boundary and work-mode briefings, and the "You run
-on OATS" briefing is `oats.core`'s inject: a soul without `oats.core` gets no
+on OATS" briefing is the core's inject: a soul without the core gets no
 OATS operating instructions, and `oats doctor --soul` says so. Its capability
 markers' `src=` is home-relative (`.oats/modules/<cap>/<inject>`), composed by
 the same path as `oats inspect --soul --instructions`; kernel markers keep the
@@ -349,9 +350,9 @@ instance joins, instead of its default
 
 An instance is named exactly `--name <slug>`, or `<soul>-<purpose>` with
 `--purpose`; with neither, the kernel numbers it. A typed `--name` is used
-exactly as given. How a person or an agent chooses one is the oats.core
+exactly as given. How a person or an agent chooses one is the core's
 skill oats-souls, "Name the instance"
-([its rule](../oats-package/capabilities/oats-core/skills/oats-souls/SKILL.md#name-the-instance)).
+([its rule](../oats-package/capabilities/aweb-core/skills/oats-souls/SKILL.md#name-the-instance)).
 `--purpose` derives the name from the soul, for
 automations and scripts that know only the soul and a purpose.
 Names are unique per deployment (a workspace-model deployment has one agents
@@ -1936,12 +1937,12 @@ A work mode decides what `./work` points at and what discipline the agent must
 follow. Every mode sits inside the same home/work boundary, which the generated
 instructions state just before the work-mode block, the two closing the file
 after the capability injects. Both blocks are the **work briefing** of the one
-resolved capability that declares `workBriefing`: `oats.core` by default, from
+resolved capability that declares `workBriefing`: the core, `aweb.core`, by default, from
 its `injects/instance-boundary.md` and `injects/work-<mode>.md`
 ([capabilities.md](capabilities.md#what-an-instance-receives)). A soul that turns
-`oats.core` off can name a capability of its own that carries one; with none,
+the core off can name a capability of its own that carries one; with none,
 the instance spawns without either block and preview, spawn and `doctor --soul`
-warn `no-work-briefing`. The boundary, as `oats.core` states it:
+warn `no-work-briefing`. The boundary, as the core states it:
 
 - `<instance-home>` — the gitignored instance directory, `$OATS_INSTANCE_HOME` —
   holds the brain (the composed `AGENTS.md`; there is no soul link), the task, the provenance

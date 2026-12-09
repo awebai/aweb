@@ -6,11 +6,12 @@ import { createRequire } from "node:module";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CORE_ALIAS_SINCE } from "../lib/work-briefing.mjs";
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const CAPABILITY_PATH = "capabilities/oats-knowledge-theory";
 export const DISTRIBUTION_PACKAGE_ID = "oats.framework";
-export const DISTRIBUTION_CAPABILITIES = [CAPABILITY_PATH, "capabilities/oats-core", "capabilities/oats-setup", "capabilities/oats-support", "capabilities/oats-onboarding", "capabilities/oats-coordination-setup"];
+export const DISTRIBUTION_CAPABILITIES = [CAPABILITY_PATH, "capabilities/aweb-core", "capabilities/oats-core", "capabilities/oats-setup", "capabilities/oats-support", "capabilities/oats-onboarding", "capabilities/oats-coordination-setup"];
 // Dev-only validators load lazily so syntax-only checks (release lane, --syntax-only)
 // work in a checkout without node_modules; a missing dependency then fails only
 // the manifest/frontmatter checks that actually need it.
@@ -179,6 +180,28 @@ const OPERATIONAL_CAPABILITIES = [
   { slug: "oats-onboarding", names: ["oats-tailor-workspace"], compatibility: ">=0.30.0" },
   { slug: "oats-coordination-setup", names: ["coordination-best-practices", "adapt-to-the-organisation", "design-the-roster", "set-landing-rules", "review-the-setup"], injection: "injects/coordination-setup.md", compatibility: ">=0.30.0" },
 ];
+/** The core under its id, `aweb.core`, and for the window the same files under its former id, `oats.core`
+ *  (docs/design/2026-12-07-aweb-core-id.md, shape II): one source, two manifests. They differ only in
+ *  `capability`, `description` and `compatibility`: aweb.core's floor is the first kernel that reads the
+ *  alias, its release candidates included (lib/work-briefing.mjs CORE_ALIAS_SINCE); the copy keeps the floor
+ *  older kernels read it with, which checkOperationalCapabilities holds. Every other file is byte-identical,
+ *  so the copy's checks there are aweb.core's too. */
+export function checkCoreWindowCopy(packageRoot) {
+  const core = join(packageRoot, "capabilities", "aweb-core"), copy = join(packageRoot, "capabilities", "oats-core");
+  const manifest = (dir) => JSON.parse(readFileSync(join(dir, "oats.json"), "utf8"));
+  const a = manifest(core), b = manifest(copy);
+  assert.equal(a.capability, "aweb.core");
+  assert.equal(b.capability, "oats.core");
+  assert.deepEqual(a.compatibility, { oats: `>=${CORE_ALIAS_SINCE}-0` }, "aweb.core's floor is the first kernel that reads the alias, its release candidates included");
+  assert.ok(validateCapability(a), `aweb-core: ${JSON.stringify(validateCapability.errors)}`);
+  const rest = ({ capability, description, compatibility, ...m }) => (void capability, void description, void compatibility, m);
+  assert.deepEqual(rest(a), rest(b), "aweb.core and its window copy oats.core differ only in id, description and floor");
+  assert.deepEqual(treeFiles(core), treeFiles(copy), "aweb.core and its window copy oats.core hold the same files");
+  for (const file of treeFiles(core).filter((f) => f !== "oats.json")) {
+    assert.ok(lstatSync(join(core, file)).isFile() && readFileSync(join(core, file)).equals(readFileSync(join(copy, file))), `aweb.core and its window copy oats.core differ in ${file}`);
+  }
+}
+
 export function checkOperationalCapabilities(packageRoot) {
   for (const { slug, names, injection, compatibility, executable, workBriefing } of OPERATIONAL_CAPABILITIES) {
     const root = join(packageRoot, "capabilities", slug);
@@ -237,6 +260,7 @@ export function checkKnowledgeTheoryPackage({ repoRoot = REPO_ROOT, packageRoot 
   assert.deepEqual(pkg.capabilities, DISTRIBUTION_CAPABILITIES);
   assert.ok(validateCapability(cap), JSON.stringify(validateCapability.errors));
   checkOperationalCapabilities(packageRoot);
+  checkCoreWindowCopy(packageRoot);
   assert.deepEqual(cap.requires, []);
   assert.deepEqual(cap.skills, [SKILL_PATH]);
   assert.deepEqual(pkg.souls, PACKAGE_SOULS.map((s) => s.path));

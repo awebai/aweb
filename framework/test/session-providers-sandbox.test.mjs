@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { homeSandboxSource } from "../lib/instance-resolution.mjs";
 import { FAKE_CAPABILITY, fakeManifest, fakeProvider, providerDeployment } from "./helpers/session-provider-fixture.mjs";
 import { briefingCore } from "./helpers/briefing-core.mjs";
+import { FRAMEWORK, fixtureCore, frameworkPackage, lockPackages, packageEntry, workspaceWith } from "./helpers/core-id.mjs";
 import { capabilityFiles } from "./helpers/v2-deployment.mjs";
 import { REQUIRES_LAYERS_SINCE } from "../lib/capability-contract.mjs";
 import { kernelModuleDir } from "../lib/home-integrity.mjs";
@@ -404,6 +405,32 @@ test("a home spawned with an oats.core that carries no work briefing, still the 
   assert.equal(readWorkspace(fx).json().error.code, "E_CORE_BRIEFING_MISSING", "a new home of the soul is refused");
   fx.clearCalls();
   const restarted = startCli(fx, home, "restart");
+  assert.equal(restarted.ok, true, JSON.stringify(restarted));
+  assert.deepEqual(fx.verbs("launch")[0].request.input.sandbox, allowed(fx));
+});
+
+// The core's two ids (docs/design/2026-12-07-aweb-core-id.md, section 2): one core across them, and a file
+// naming both is a new home's refusal (E_CAPABILITY_ALIAS_CONFLICT), never a start's, which resolves the soul
+// for its allowances (homeSandboxSource).
+test("a sandboxed home of a mixed-source soul (its member's oats.core over the workspace's aweb.core from a package) restarts with its allowances, and still does once the workspace names both ids; a new home is then refused", async (t) => {
+  const fx = providerDeployment(t, { capabilities: { [MSG]: MSG_LINE, "oats.core": fixtureCore("oats.core") }, souls: { dev: { soul: coreSoul() } }, files: frameworkPackage("fw") });
+  workspaceWith(fx, { "aweb.core": { from: "package" } });
+  lockPackages(fx, { [FRAMEWORK]: packageEntry(fx, "fw") });
+  const { home } = await fx.launch("one");
+  const modules = JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).modules;
+  assert.deepEqual([Object.keys(modules).filter((m) => m.endsWith(".core")), modules["oats.core"].from.kind], [["oats.core"], "member"], "one core: the soul's, from its member, under its id");
+  assert.equal(readWorkspace(fx).json().ok, true, "this host reads the workspace, as any status or preview does");
+  fx.clearCalls();
+  let restarted = startCli(fx, home, "restart");
+  assert.equal(restarted.ok, true, JSON.stringify(restarted));
+  assert.deepEqual(fx.verbs("launch")[0].request.input.sandbox, allowed(fx));
+  workspaceWith(fx, { "oats.core": { from: "package" }, "aweb.core": { from: "package" } });
+  lockPackages(fx, { [FRAMEWORK]: packageEntry(fx, "fw") });
+  const refused = readWorkspace(fx).json();
+  assert.equal(refused.error?.code, "E_CAPABILITY_ALIAS_CONFLICT", JSON.stringify(refused));
+  assert.equal(refused.error.message, "oats-workspace.yaml names both oats.core and aweb.core; keep aweb.core.");
+  fx.clearCalls();
+  restarted = startCli(fx, home, "restart");
   assert.equal(restarted.ok, true, JSON.stringify(restarted));
   assert.deepEqual(fx.verbs("launch")[0].request.input.sandbox, allowed(fx));
 });

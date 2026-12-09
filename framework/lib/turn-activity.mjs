@@ -5,7 +5,7 @@
  *
  *  Two sources, one per backend, and neither can go stale:
  *  - a tmux home: `<home>/.oats/turn.json`, the last turn boundary the harness's own hooks wrote
- *    (oats.core's Claude Code hooks, the @awebai/oats-pi bridge; nothing for Codex, whose notify hook
+ *    (the core's Claude Code hooks (aweb.core, formerly oats.core), the @awebai/oats-pi bridge; nothing for Codex, whose notify hook
  *    reports turn ends only), `{ "event": "turn-start" | "turn-end", "at": "<ISO>" }`, replaced whole
  *    (a temporary file, then a rename). It is read only for a row whose harness is observed live
  *    (`running: true`) and counts only from the row's `startedAt`: a start begins only after the

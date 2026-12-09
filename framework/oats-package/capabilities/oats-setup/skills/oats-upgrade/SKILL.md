@@ -7,7 +7,7 @@ description: >-
   upgrading OATS from this release is not available: the skill says so.
   Package pins are `/oats-package-pins`. Part of the setup and config of an
   OATS workspace (oats.setup); day-to-day operation inside an instance is
-  oats.core.
+  aweb.core (formerly oats.core).
 ---
 
 # Upgrading OATS to the latest version

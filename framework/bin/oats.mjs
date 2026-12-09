@@ -248,7 +248,7 @@ function shellQuote(s) {
  * cleanly (text or JSON) instead of an uncaught stack trace. */
 function operationalKnowledgeNote(composition, soulName) {
   return composition && !composition.oatsCoreDeclared
-    ? `soul ${soulName} has no oats.core capability (the workspace default); it gets no OATS operating instructions` : null;
+    ? `soul ${soulName} has no aweb.core capability (the workspace default; formerly oats.core); it gets no OATS operating instructions` : null;
 }
 /** `doctor --soul`: the instructions an instance of that soul would carry. The soul
  *  is resolved over the workspace remotes exactly as a spawn preview resolves it
@@ -342,6 +342,27 @@ function doctorDiscovery(ws) {
     return discoverOrStandalone(ws.local.value, { lock: readLockIfPresent(deployment), deployment, remoteOptions: remoteOptionsFromEnv(), remote: cacheOnlyRemote() });
   })());
   return doctorReads.get(ws);
+}
+/** `capability-renamed` (docs/design/2026-12-07-aweb-core-id.md, section 1), in doctor without --soul,
+ *  OFFLINE like doctorOperator: each file that names oats.core where the source it selects provides
+ *  aweb.core (the workspace's defaults, oats-local.yaml's settings, every soul this machine's cache can
+ *  read), once. A discovery the cache cannot answer is an information line, never silence.
+ *  → { warnings: [{ code, file, message }], information: [string] } */
+async function doctorCoreRenamed(ws) {
+  const { coreRenameWarnings } = await import("../lib/resolve.mjs");
+  const { soulCandidates } = await import("../lib/instance-resolution.mjs");
+  let discovery;
+  try { discovery = await doctorDiscovery(ws); }
+  catch (e) { return { warnings: [], information: [`capability-renamed-unchecked: the workspace's files were not checked for oats.core, now aweb.core: ${doctorCacheWhy(e)}; oats sync, then run doctor again`] }; }
+  const lock = readLockIfPresent(dirname(ws.local.path));
+  const found = new Map();
+  for (const { entry } of soulCandidates(discovery)) {
+    for (const w of coreRenameWarnings(discovery, entry, { local: ws.local.value, lock })) {
+      const key = w.file.endsWith("/soul.yaml") ? `${entry.repoKey} ${w.file}` : w.file;
+      if (!found.has(key)) found.set(key, { code: w.code, file: w.file, message: w.message });
+    }
+  }
+  return { warnings: [...found.values()], information: [] };
 }
 /** Why doctorDiscovery could not answer, as a doctor line says it: a cache miss is the cache's; anything
  *  else is named as itself. */
@@ -957,16 +978,17 @@ async function doctorWorkspaceJson(ctx, soulName, ws) {
   const disabledSouls = await doctorDisabledSouls(ws);
   // With --soul, the soul's composition; without, the deployment's capabilities (doctorHookWarnings).
   const hookEvents = composition ? { warnings: composition.warnings, information: [] } : await doctorHookWarnings(ws);
+  const coreRenamed = composition ? { warnings: [], information: [] } : await doctorCoreRenamed(ws);
   const problems = [...legacyLayoutProblems(agentsRoot), readableInstanceHomes(agentsRoot), ...localTeams.problems, ...schedules.problems, ...operator.problems, ...launchPreferences.problems, ...disabledSouls.problems, ...retireIncompleteProblems(agentsRoot), ...await doctorResumeLock()].filter(Boolean);
   return {
     schemaVersion: 1, workspaceApi: 2, context: ctx,
     workspace: { file: ws.local.path, ref: ws.local.workspace },
     workspaceError: ws.localError, lockFile: ws.lockFile, packages: ws.packages, lockError: ws.lockError,
-    information: [...(operationalKnowledgeNote(composition, soulName) ? [operationalKnowledgeNote(composition, soulName)] : []), await doctorGitInformation(), ...localTeams.information, ...schedules.information, ...operator.information, ...launchPreferences.information, ...disabledSouls.information, ...hookEvents.information, ...processScanInformation(), ...doctorRetained(ws).flat()],
+    information: [...(operationalKnowledgeNote(composition, soulName) ? [operationalKnowledgeNote(composition, soulName)] : []), await doctorGitInformation(), ...localTeams.information, ...schedules.information, ...operator.information, ...launchPreferences.information, ...disabledSouls.information, ...hookEvents.information, ...coreRenamed.information, ...processScanInformation(), ...doctorRetained(ws).flat()],
     machineLaunchConfigs: doctorMachineLaunchConfigs(),
     composedInstructions: composition?.text, instructionBlocks: composition?.blocks,
     ...(problems.length ? { problems } : {}),
-    warnings: [...hookEvents.warnings, ...(soulName ? [] : doctorCaptureWarnings())],
+    warnings: [...hookEvents.warnings, ...coreRenamed.warnings, ...(soulName ? [] : doctorCaptureWarnings())],
   };
 }
 /** Kernel/bridge version skew (published in lockstep from one tag), in every pi folder a launch
@@ -1021,8 +1043,11 @@ async function doctor(dir) {
   for (const p of await doctorResumeLock()) console.log(`\n! ${p.code}: ${terminalText(p.message)}\n  ${terminalText(p.remedy)}`);
   const hookEvents = composition ? { warnings: composition.warnings, information: [] } : await doctorHookWarnings(ws);
   for (const w of hookEvents.warnings) console.log(`\nwarning  ${w.code}  ${w.message}`);
+  // With --soul, the soul's composition already says it (its resolution's warnings).
+  const coreRenamed = composition ? { warnings: [], information: [] } : await doctorCoreRenamed(ws);
+  for (const w of coreRenamed.warnings) console.log(`\nwarning  ${w.code}  ${terminalText(w.message)}`);
   if (!soulName) for (const w of doctorCaptureWarnings()) console.log(`\nwarning  ${w.code}  ${terminalText(w.message)}`);
-  for (const line of [await doctorGitInformation(), ...localTeams.information, ...schedules.information, ...operator.information, ...launchPreferences.information, ...disabledSouls.information, ...hookEvents.information, ...processScanInformation()]) console.log(`\nINFO: ${line}`);
+  for (const line of [await doctorGitInformation(), ...localTeams.information, ...schedules.information, ...operator.information, ...launchPreferences.information, ...disabledSouls.information, ...hookEvents.information, ...coreRenamed.information, ...processScanInformation()]) console.log(`\nINFO: ${line}`);
   for (const block of doctorRetained(ws)) console.log(`\n${block.map((line) => `INFO: ${line}`).join("\n")}`);
   if (soulName) {
     const information = operationalKnowledgeNote(composition, soulName);
@@ -2001,7 +2026,7 @@ function catalogForSync(bail) {
 /** Discover the workspace named by oats-local.yaml over the real remote. */
 async function discoverForCli(ctx, bail) {
   // The standalone case (decisions 10/25) is a discovery too: the repo's own view
-  // plus the kernel's oats.core default — discoverOrStandalone decides.
+  // plus the kernel's core default (aweb.core) — discoverOrStandalone decides.
   try { const { discoverOrStandalone } = await import("../lib/member-clone.mjs"); return await discoverOrStandalone(ctx.local, { deployment: ctx.deploymentDir, remoteOptions: ctx.remoteOptions }); }
   catch (e) {
     if (typeof e?.code === "string" && e.code.startsWith("E_")) return bail(e.code, e.message, e.details ?? e.provenance);
@@ -2138,10 +2163,10 @@ async function performSync(ctx, bail, { onDiscovered, plan = false } = {}) {
 function standaloneNote(discovery, { from = "" } = {}) {
   if (discovery?.standalone !== true) return null;
   const who = memberLabel(discovery.key);
-  if (discovery.standaloneReason === "explicit") return `standalone view of ${who} (explicit in oats-local.yaml): its own souls + oats.core`;
+  if (discovery.standaloneReason === "explicit") return `standalone view of ${who} (explicit in oats-local.yaml): its own souls + aweb.core`;
   const hf = discovery.hostFailure;
   const why = hf ? ` (${hf.code ?? "E_REMOTE_UNREADABLE"}${hf.reason ? `: ${hf.reason}` : ""}${hf.url ? ` — ${hf.url}` : ""})` : "";
-  return `standalone — the workspace of ${who} cannot be read${from}${why}; its own souls + oats.core`;
+  return `standalone — the workspace of ${who} cannot be read${from}${why}; its own souls + aweb.core`;
 }
 
 /** The human §8 report of a sync (text mode). */
@@ -3039,7 +3064,7 @@ async function spawnCmd() {
       // (there is no workspace file to add it to).
       if (e?.code === "E_PACKAGE_MISSING" && discovery?.standalone === true) {
         const file = officialCatalogFile();
-        bail(e.code, `${e.details?.capability ?? "oats.core"}: the catalog has no package providing oats.core (OATS_PACKAGE_CATALOG=${file}) — standalone spawns resolve only the kernel's default package from the catalog`, { ...(e.details ?? {}), standalone: true, reason: "no-catalog", catalog: file });
+        bail(e.code, `${e.details?.capability ?? "aweb.core"}: the catalog has no package providing ${e.details?.capability ?? "aweb.core"} (OATS_PACKAGE_CATALOG=${file}) — standalone spawns resolve only the kernel's default package from the catalog`, { ...(e.details ?? {}), standalone: true, reason: "no-catalog", catalog: file });
       }
       if (e?.code?.startsWith?.("E_")) bail(e.code, e.message, e.details);
       else throw e;
@@ -4031,7 +4056,7 @@ async function onboardCmd() {
   // organisation; a mixed one needs a private host that is NOT a public member. The kernel
   // cannot see forge visibility, so it states the rule rather than judging.
   const hostIsMember = members.some((m) => sameRepo(m.key, synced.discovery.key));
-  const hosting = { host: synced.discovery.key, hostIsMember, rule: "If any member is private, host oats-workspace.yaml in a private repo that is not a public member (a dedicated <org>/workspace repo); public contributors then use the standalone case (from: here capabilities + oats.core)." };
+  const hosting = { host: synced.discovery.key, hostIsMember, rule: "If any member is private, host oats-workspace.yaml in a private repo that is not a public member (a dedicated <org>/workspace repo); public contributors then use the standalone case (from: here capabilities + aweb.core)." };
   // This computer's deployments list gains what was created (awebai/oats#1390); a failed add never
   // fails the onboard, it is answered in `listed`.
   let listed = true;
@@ -4055,7 +4080,7 @@ Next:
      soul's work target does):${clones.map((c) => c.present ? `\n       ${shortPath(c.dir)}  ✓ already here${c.host ? "  (the host — a member like the others)" : ""}` : `\n       git clone ${c.url ?? c.key} ${shortPath(c.dir)}   (or point oats-local.yaml clones: { ${c.key}: <abs path> } at an existing clone)${c.host ? "\n         ↑ the host is a member like the others: clone it only if someone works IN it — the workspace file is read over the remote" : ""}`).join("") || "\n       (no confirmed members yet — see the membership rows above)"}${!hostIsMember ? `\n       (the host ${synced.discovery.key} is not a member: nothing to clone — the workspace file is read over the remote)` : ""}
   2. Check who may read the host: ${synced.discovery.key}${hostIsMember ? " is itself a member" : " is a dedicated host"}. The workspace file
      names every member, so if any member is private the host must be a private repo that is not
-     a public member; public contributors then get the standalone case (from: here + oats.core).
+     a public member; public contributors then get the standalone case (from: here + aweb.core).
   3. ${setupExpert ? `Spawn ${setupExpert}, this workspace's OATS setup expert
      (it holds ${OPERATOR_CAPABILITY}), to guide the rest:` : `No soul here holds ${OPERATOR_CAPABILITY} — add a ${conventional ? `${conventional} soul` : "soul"} that declares it,
      or spawn any listed soul:`}

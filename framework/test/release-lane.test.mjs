@@ -343,6 +343,8 @@ test("same-version fixture bumps all three packages, then fails on nested shippe
   for (const file of ["check-package-dry-runs.mjs", "check-knowledge-theory-package.mjs", "check-okf-mirror.mjs"]) {
     write(`scripts/${file}`, readFileSync(new URL(`../scripts/${file}`, import.meta.url)));
   }
+  // The package check reads the core's floor from the kernel's own constant (lib/work-briefing.mjs).
+  for (const file of ["work-briefing.mjs", "errors.mjs"]) write(`lib/${file}`, readFileSync(new URL(`../lib/${file}`, import.meta.url)));
   write("capabilities/provider/lib/deep/io.mjs", "export const = broken;\n");
   run("add", "."); run("commit", "-qm", "same-version syntax fixture");
   const stage = join(scratch(t, "stage"), "v1.2.3");

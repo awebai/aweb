@@ -83,7 +83,7 @@ packages:
 teams:
   platform: { team: "platform:acme.aweb.ai", description: Platform engineering }
 defaults:
-  capabilities: { oats.core: { from: package } }
+  capabilities: { aweb.core: { from: package } }
   knowledge: { oats.okf: { from: package } }
   messaging: none
   tasks: none

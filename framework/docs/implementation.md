@@ -27,14 +27,16 @@ reference pages ([workspaces](workspaces.md), [souls and instances](souls-and-in
   `extension/core-loader.mjs` imports the kernel that launched the instance,
   through the home's `oats` link, before any PATH or global lookup (the
   order is in [its README](../packages/pi/README.md)).
-- **`oats.framework`** (`oats-package/`): the `oats.core`, `oats.setup`,
+- **`oats.framework`** (`oats-package/`): the `aweb.core` (and, for a window,
+  its copy under the former id `oats.core`), `oats.setup`,
   `oats.onboarding`, `oats.coordination-setup`, `oats.support` and
   `oats.knowledge-theory` capabilities and the `knowledge-theory-expert`
   and `oats-setup-expert` souls,
   released as a package under its own `framework/v<version>` tags in the aweb
   repository.
-  `oats.core` is the one with executables: its spawn and launch hook and the
-  Claude Code waiting emitter (`capabilities/oats-core/bin/`).
+  The core is the one with executables: its spawn and launch hook and the
+  Claude Code waiting emitter (`capabilities/aweb-core/bin/`, the same files in
+  `capabilities/oats-core/bin/`).
 
 The OATS Desktop (`packages/desktop/`) is an Electron app with a bundled,
 dependency-free localhost server; it is released with the kernel but not
@@ -119,7 +121,7 @@ and the rules its tests pin.
 | `upgrade-state.mjs` | upgrade receipt state and the partial-upgrade guard used before session start; receipts remain lifecycle state, and provider adoption stays in the module's upgrade hook |
 | `core.mjs` | spawn, retire, sessions, hooks, launch recipes, instance metadata. A home's record (`instance.json`) is read with `readHomeRecord`, which never throws: a record, an absent one, or one that is there and cannot be read, with the reason. Code that walks other homes (the listing, a retire's lineage repair) uses it, so that one home's record decides only for that home; `identifiedHomeRecord` is the one refusal (`E_UNIDENTIFIED_INSTANCE_HOME`) a lifecycle verb makes when it has resolved its home: `resolveRetireHome`, `startInstanceSession`, and `resolveTarget` in `instance-lifecycle.mjs` for the stop and retire plans. A plan reads its own home's record with `targetRecord` (the same refusal) and any other home's with `otherRecord` (absent or unreadable: nobody's parent or child) |
 | `instruction-composition.mjs` | the generated `AGENTS.md`; `renderInstructionParts` is the span-reporting renderer (`renderInstructionText` is its text) |
-| `work-briefing.mjs` | the work briefing (the instance-boundary and work-mode blocks): which resolved capability carries it (`workBriefingOf`, with `E_WORK_BRIEFING_CONFLICT` and `E_CORE_BRIEFING_MISSING`), its two files for a work mode, the `no-work-briefing` warning, and the work modes; the text is the carrying capability's (`oats.core`'s `injects/`), never the kernel's |
+| `work-briefing.mjs` | the work briefing (the instance-boundary and work-mode blocks): which resolved capability carries it (`workBriefingOf`, with `E_WORK_BRIEFING_CONFLICT` and `E_CORE_BRIEFING_MISSING`), its two files for a work mode, the `no-work-briefing` warning, and the work modes; the text is the carrying capability's (the core's `injects/`), never the kernel's. Also the core's two ids (`CORE_CAPABILITY` `aweb.core`, `OLD_CORE_CAPABILITY` `oats.core`, `isCoreCapability`) and the releases that first read and provide `aweb.core` (`CORE_ALIAS_SINCE`, `CORE_ALIAS_FRAMEWORK_SINCE`); the alias itself is `resolve.mjs`'s (`aliasCoreDeclarations`) |
 | `version-range.mjs` | the semver subset of `compatibility.oats`: `parseVersion`, `compareVersions`, `satisfiesRange`, and `rangeAdmitsBelow` (does a range admit a version below a floor) |
 | `soul-composition.mjs` | the instructions a spawn of a soul would write, composed without a spawn (kernel half + materialize into a scratch home): the one path behind `doctor --soul`, `inspect --soul --instructions` and `--composed-skills` (its `inScratch` reads the scratch home before it is removed, so the two flags share one materialization) |
 | `instance-naming.mjs` | the suggested instance name of `spawn --suggest-name` (a preview's or an apply's) and of `oats instance suggest-name`: the prompt, the name in a reply (`nameFromReply`: the model's whole `<work>-<role>`, the last word the role, always kept; nothing reads the soul's name), each harness's proven naming call (`NAMING_CALLS`) and the isolated call itself. Two drivers in `core.mjs`, both reusing it unchanged: `spawnBody`, after the spawn's harness checks, where a suggested name is then placed as `--name` would place it (a preview's call within its preflight budget, an apply's within its own 20 s); and `suggestSpawnName`, for a spawn elsewhere, which resolves the launch configuration and executable the way a spawn here would but places nothing and passes a `taken` that is always false. The test seam `OATS_TEST_NAMING_TIMEOUT_MS` shortens the call's 20 s limit |

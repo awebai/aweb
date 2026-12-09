@@ -735,6 +735,8 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
       meta.work,
       meta.kind,
       { resolution },
+      // The home's recorded modules, not new declarations (docs/design/2026-12-07-aweb-core-id.md, section 1).
+      { from: "recorded" },
     );
     const blocks = composition.blocks.filter(
       (b) => !b.source.startsWith("capability:"),

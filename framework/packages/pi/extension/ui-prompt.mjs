@@ -4,7 +4,7 @@
  * `confirm`, `input`, `editor`, `custom`; a question tool's, say), and pi 0.84.4
  * and later fire `ui_prompt_start` and `ui_prompt_end` around it, in its terminal
  * UI and in RPC mode alike. The bridge holds a `question` claim between the two,
- * as oats.core does for Claude Code's dialogs, so the instance shows as needing
+ * as the core (aweb.core, formerly oats.core) does for Claude Code's dialogs, so the instance shows as needing
  * input and a scheduled wake holds its Enter. A pi before 0.84.4 fires neither
  * and reports nothing.
  *

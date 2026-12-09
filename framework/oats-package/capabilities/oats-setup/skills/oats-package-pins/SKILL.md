@@ -7,7 +7,7 @@ description: >-
   a spawn refused for a package. This skill is only about packages; member
   capabilities come from membership. Part of the setup and config of an OATS
   workspace (oats.setup); day-to-day operation inside an instance is
-  oats.core.
+  aweb.core (formerly oats.core).
 ---
 
 # Packages, pins and the lock

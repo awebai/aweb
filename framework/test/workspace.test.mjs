@@ -478,7 +478,7 @@ test("standaloneRepo: from:here only; other froms become problems; workspace def
   // any OTHER package capability is still unresolvable standalone (no version list without the workspace)
   const other = standaloneRepo(R.data, C.data, { ...repo, souls: [{ ...analyst, definition: { ...analyst.definition, capabilities: { "nw-lint": { from: "package" } } } }] }, { remote });
   assert.ok(other.problems.some((p) => p.code === "E_PACKAGE_MISSING" && p.path.endsWith("/capabilities/nw-lint")));
-  assert.deepEqual(other.members[0].souls[0].capabilities, { "oats.core": { from: "package" } }, "the kernel default is added when the soul does not mention oats.core");
+  assert.deepEqual(other.members[0].souls[0].capabilities, { "aweb.core": { from: "package" } }, "the kernel default, the core under its id, is added when the soul names the core by neither id");
   // discovery checks no team label (a soul's teams are the workspace's souls:)
   assert.ok(!s.problems.some((p) => p.code === "E_TEAM_UNKNOWN"));
   // also accepts a full discovery as input, and refuses a mismatched commit
@@ -736,14 +736,17 @@ test("M9 (0.30): `byTeam` was removed — refused (reason removed-key, path name
   assert.deepEqual(validateWorkspace(workspaceFile({ messaging: { private: "per-human", nested: { byTeam: {} } } })), []);
 });
 
-test("S4: standaloneRepo — ANY soul mention of oats.core (from: package, from: here, from: <repo>, off) suppresses the kernel default; only its absence adds it", async () => {
+test("S4: standaloneRepo — ANY soul mention of the core by either id, aweb.core or oats.core (from: package, from: here, from: <repo>, off) suppresses the kernel default; only its absence adds it", async () => {
   const remote = northwind();
   const repo = await discoverRepo(R.data, { remote });
   const analyst = repo.souls.find((s) => s.name === "data-analyst");
   const withCaps = (capabilities) => ({ ...repo, souls: [{ ...analyst, definition: { ...analyst.definition, capabilities } }] });
   const view = (capabilities) => standaloneRepo(R.data, C.data, withCaps(capabilities), { remote });
-  // absent → the default is added
-  assert.deepEqual(view({}).members[0].souls[0].capabilities, { "oats.core": { from: "package" } });
+  // absent → the default, aweb.core, is added (resolveSoul reads it as oats.core when the lock's package provides only that)
+  assert.deepEqual(view({}).members[0].souls[0].capabilities, { "aweb.core": { from: "package" } });
+  // the core under its id, from a package or off: the soul's own choice
+  assert.deepEqual(view({ "aweb.core": { from: "package" } }).members[0].souls[0].capabilities, { "aweb.core": { from: "package" } });
+  assert.deepEqual(view({ "aweb.core": "off" }).members[0].souls[0].capabilities, {});
   // off → gone, no problem recorded
   const off = view({ "oats.core": "off" });
   assert.deepEqual(off.members[0].souls[0].capabilities, {});

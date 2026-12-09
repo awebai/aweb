@@ -118,7 +118,7 @@ import { GIT_FETCH_TIMEOUT_MS, GIT_TIMEOUT_MS, gitEnv } from "./remote.mjs";
 import { loadLocal, loadMachineLaunchConfigs } from "./workspace.mjs";
 import { renderInstructionText } from "./instruction-composition.mjs";
 import { assertComposable, KERNEL_VERSION } from "./resolve.mjs";
-import { isWorkBriefingSource, noWorkBriefingWarning, workBriefingFiles } from "./work-briefing.mjs";
+import { isCoreCapability, isWorkBriefingSource, noWorkBriefingWarning, workBriefingFiles } from "./work-briefing.mjs";
 import { APPROVED_HOOKS, PORTABLE_ENV_NAME_RE, CORE_LAUNCH_ENV, PROCESS_BOOTSTRAP_ENV, PROCESS_BOOTSTRAP_PREFIXES, manifestContractProblems, disposableHomeRootProblem, disposableHomeRootMatches, contractWarningMessages, locatedContractWarnings } from "./capability-contract.mjs";
 import { validateBindingInterface } from "./provider-binding.mjs";
 /** Retirement/rollback tree fingerprint (exported for scope tests: kernel-field neutrality is opt-in per instance home),
@@ -924,9 +924,11 @@ export function materializedHookCommands(row, home) {
  * (lib/work-briefing.mjs workBriefingFiles), which materialize reads from that module's copy and
  * places after every inject; [] when no capability carries one. Asks the composition check
  * (lib/resolve.mjs assertComposable: E_CAPABILITY_LAYER_MISSING, E_WORK_BRIEFING_CONFLICT,
- * E_CORE_BRIEFING_MISSING) of the resolution it is given, the resolver's or an upgrade's from the
- * home's record: resolving a soul refuses none of them, so a home's start is never refused by them. */
-export function composeInstanceAgentsMd(soulDir, contextDir, soulName, workMode, kind, prepared = undefined, { launchConfigs = true } = {}) {
+ * E_CORE_BRIEFING_MISSING, E_CAPABILITY_ALIAS_CONFLICT) of the resolution it is given: by default the
+ * resolver's (a soul's declarations), or, with `from: "recorded"`, one an upgrade builds from the home's
+ * recorded modules. Resolving a soul refuses none of them, so a home's start is never refused by them. */
+export function composeInstanceAgentsMd(soulDir, contextDir, soulName, workMode, kind, prepared = undefined, { launchConfigs = true, from = "declarations" } = {}) {
+  if (from !== "declarations" && from !== "recorded") throw new TypeError(`composeInstanceAgentsMd: from is "declarations" or "recorded", got ${JSON.stringify(from)}`);
   const agentsMd = join(soulDir, "AGENTS.md");
   if (!existsSync(agentsMd)) throw new Error(`canonical soul instructions missing: ${agentsMd}`);
   // Workspace model only (lead decision c3-1): the capability set is the prepared
@@ -935,9 +937,9 @@ export function composeInstanceAgentsMd(soulDir, contextDir, soulName, workMode,
   if (!prepared) throw oatsError("E_LOCAL_MISSING", `composing ${soulName ?? basename(dirname(soulDir))} needs a workspace deployment (oats-local.yaml) — its capabilities are the workspace's resolution; \`oats onboard\` creates one`);
   const resolved = resolvedFromPrepared(prepared, contextDir, { launchConfigs });
   const wanted = [];
-  // Operational knowledge is a capability (oats.core / oats.setup) the resolution
+  // Operational knowledge is a capability (the core, by either id, or oats.setup) the resolution
   // carries like any other; the kernel composes no operational block of its own.
-  const oatsCoreDeclared = (prepared.resolution?.modules || []).some((m) => m.name === "oats.core" || m.name === "oats.setup");
+  const oatsCoreDeclared = (prepared.resolution?.modules || []).some((m) => isCoreCapability(m.name) || m.name === "oats.setup");
   // Capability injects first, in the resolution's instruction order (the soul's
   // listing, then the workspace defaults'), as materialize writes them.
   const order = Array.isArray(prepared.resolution?.instructionOrder) ? prepared.resolution.instructionOrder : [];
@@ -948,11 +950,11 @@ export function composeInstanceAgentsMd(soulDir, contextDir, soulName, workMode,
   }
   // The work briefing closes the document: the home/work boundary, which every
   // instance needs (capability service agents in attached mode included), then
-  // the block of the instance's work mode. A capability carries it (oats.core by
+  // the block of the instance's work mode. A capability carries it (the core by
   // default); a soul that turns that off composes none.
-  const modules = prepared.resolution?.modules || [];
   const soul = soulName ?? basename(dirname(soulDir));
-  const workBriefing = workBriefingFiles(assertComposable(modules, { soul, kernel: KERNEL_VERSION }), workMode);
+  const checked = from === "recorded" ? { recorded: prepared.resolution?.modules || [] } : { resolution: prepared.resolution };
+  const workBriefing = workBriefingFiles(assertComposable(checked, { soul, kernel: KERNEL_VERSION }), workMode);
   const blocks = wanted.map(([source, file]) => ({ source, file, content: readFileSync(file, "utf8").trim() }));
   const body = readFileSync(agentsMd, "utf8");
   return { text: renderInstructionText(body, blocks), body, blocks, resolved, oatsCoreDeclared, workBriefing };
