@@ -32,6 +32,9 @@ func newOrgClient(t *testing.T) orgClient {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := os.Stat(filepath.Join(source, "node_modules", "yaml")); err != nil {
+		t.Fatalf("the framework's dependencies are not installed: run npm ci in %s", source)
+	}
 	for _, name := range []string{frameworkbundle.LauncherName, "package.json", "package-catalog.json", "bin", "lib", "packages/record", "packages/client", "node_modules/yaml", "node_modules/croner"} {
 		copyTree(t, filepath.Join(source, name), filepath.Join(root, name))
 	}
@@ -120,9 +123,13 @@ func TestOrgCheckSaysWhatTheFileDeclaresOrWhatIsWrongAndWhere(t *testing.T) {
 		t.Fatalf("valid --json: %s", out)
 	}
 
-	c.write(t, "aweb-org.yaml", "organization: acme.com\nteams:\n  admin: { souls: [engineer] }\n")
-	if code, out, _ = c.run(t, "org", "check"); code != 0 || !strings.Contains(out, "\nNot checked: the souls") {
+	c.write(t, "aweb-org.yaml", "organization: acme.com\nteams:\n  admin: { souls: [engineer], operations: [teams.rotate] }\n")
+	if code, out, _ = c.run(t, "org", "check"); code != 0 || !strings.Contains(out, "\nNot checked: whether the souls, operations it names exist.") {
 		t.Fatalf("souls it did not read: exit %d, %q", code, out)
+	}
+
+	if code, out, _ = c.run(t, "org", "check", "--json"); code != 0 || !strings.Contains(out, `"not_checked":["souls","operations"]`) {
+		t.Fatalf("souls it did not read --json: exit %d, %q", code, out)
 	}
 
 	c.write(t, "aweb-org.yaml", "organization: acme.com\npeople: []\nteams:\n  admin: {}\n  Product: {}\n")

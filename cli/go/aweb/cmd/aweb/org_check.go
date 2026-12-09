@@ -16,11 +16,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const (
-	orgDefinitionFile = "aweb-org.yaml"
-	// orgDefinitionMaxAnswer bounds the framework's answer.
-	orgDefinitionMaxAnswer = 16 << 20
-)
+const orgDefinitionFile = "aweb-org.yaml"
 
 // orgDefinition is what an aweb-org.yaml declares, as the framework's
 // lib/org-definition.mjs reads it.
@@ -77,24 +73,43 @@ func newOrgCheckCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			unchecked := definition.unchecked()
 			if asJSON {
-				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams})
+				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked})
 			}
 			names := make([]string, len(definition.Teams))
-			unread := len(definition.DefaultCapabilities) > 0
 			for i, team := range definition.Teams {
 				names[i] = team.Name
-				unread = unread || len(team.Souls) > 0
 			}
 			if _, err := fmt.Fprintf(out, "%s is valid: %s, %s (%s).\n", orgDefinitionFile, definition.Organization, counted(len(names), "team"), strings.Join(names, ", ")); err != nil {
 				return err
 			}
-			if unread {
-				_, err = fmt.Fprintln(out, "Not checked: the souls and capabilities it names. This reads only the file.")
+			if len(unchecked) > 0 {
+				_, err = fmt.Fprintf(out, "Not checked: whether the %s it names exist. This reads only the file.\n", strings.Join(unchecked, ", "))
 			}
 			return err
 		},
 	}
+}
+
+// unchecked is what d names that its file alone cannot show to exist.
+func (d *orgDefinition) unchecked() []string {
+	souls, operations := false, false
+	for _, team := range d.Teams {
+		souls = souls || len(team.Souls) > 0
+		operations = operations || len(team.Operations) > 0
+	}
+	found := []string{}
+	if souls {
+		found = append(found, "souls")
+	}
+	if len(d.DefaultCapabilities) > 0 {
+		found = append(found, "capabilities")
+	}
+	if operations {
+		found = append(found, "operations")
+	}
+	return found
 }
 
 func counted(n int, noun string) string {
@@ -113,7 +128,7 @@ func writeOrgProblems(out io.Writer, problems []orgProblem, asJSON bool) error {
 		if problem.Line != nil {
 			place = fmt.Sprintf("%s:%d", place, *problem.Line)
 		}
-		if _, err := fmt.Fprintf(out, "%s  %s\n", place, termtext.Body(problem.Message)); err != nil {
+		if _, err := fmt.Fprintf(out, "%s  %s\n", place, termtext.Line(problem.Message)); err != nil {
 			return err
 		}
 	}
@@ -144,7 +159,7 @@ func readOrgDefinition(ctx context.Context) (*orgDefinition, []orgProblem, error
 	var stdout, stderr bytes.Buffer
 	reader := exec.CommandContext(ctx, interpreter.Path, proof.Launcher, "org-definition")
 	reader.Stdin = bytes.NewReader(source)
-	reader.Stdout = &cappedBuffer{Buffer: &stdout, limit: orgDefinitionMaxAnswer}
+	reader.Stdout = &stdout
 	reader.Stderr = &stderr
 	if err := reader.Run(); err != nil {
 		return nil, nil, refuse("definition_reader_failed", "the framework could not read %s: %v\n%s", orgDefinitionFile, err, strings.TrimSpace(stderr.String()))
@@ -161,17 +176,4 @@ func readOrgDefinition(ctx context.Context) (*orgDefinition, []orgProblem, error
 		answer.Definition.source = source
 	}
 	return answer.Definition, answer.Problems, nil
-}
-
-// cappedBuffer fails a write past its limit, which ends the child writing it.
-type cappedBuffer struct {
-	*bytes.Buffer
-	limit int
-}
-
-func (c *cappedBuffer) Write(p []byte) (int, error) {
-	if c.Len()+len(p) > c.limit {
-		return 0, fmt.Errorf("the answer is longer than %d bytes", c.limit)
-	}
-	return c.Buffer.Write(p)
 }
