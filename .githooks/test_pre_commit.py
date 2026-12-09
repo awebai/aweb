@@ -80,6 +80,19 @@ class PreCommitHook(unittest.TestCase):
         )
         self.assertEqual(git(self.root, "status", "--porcelain").stdout, "")
 
+    def test_framework_python_is_committed_as_staged(self):
+        # framework/ keeps its own style, and its tests pin the layout of its scripts.
+        path = self.root / "framework/test/fixture.py"
+        path.parent.mkdir(parents=True)
+        path.write_text(UNFORMATTED_PY)
+        result = self.commit("framework/test/fixture.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            git(self.root, "show", "HEAD:framework/test/fixture.py").stdout,
+            UNFORMATTED_PY,
+        )
+        self.assertEqual(git(self.root, "status", "--porcelain").stdout, "")
+
     def test_a_merge_commits_incoming_files_as_they_arrived(self):
         """Concluding a merge formats only what the merge itself wrote: a file
         brought in unchanged from the merged branch stays as that branch has
