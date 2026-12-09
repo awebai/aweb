@@ -123,9 +123,17 @@ func checkSeatBindingMembership(ctx context.Context, ref seatBindingRef, b seatB
 	if err != nil {
 		return seatBindingMembershipFacts{}, seatBindingPersonFacts{}, seatBindingInputRefusal("read the membership artifact: %v", err)
 	}
+	return checkSeatBindingMembershipBytes(ctx, raw, "the membership artifact "+ref.Path, ref.SHA256, b, resolver)
+}
+
+// checkSeatBindingMembershipBytes is G5 on the membership artifact's bytes,
+// raw, named name: they are the referenced digest, then everything
+// checkSeatBindingMembership checks of them. The seat reads them from its
+// Ref; a hand-off carries them to the team key's holder.
+func checkSeatBindingMembershipBytes(ctx context.Context, raw []byte, name, digest string, b seatBinding, resolver awid.TXTResolver) (seatBindingMembershipFacts, seatBindingPersonFacts, error) {
 	sum := sha256.Sum256(raw)
-	if hex.EncodeToString(sum[:]) != ref.SHA256 {
-		return seatBindingMembershipFacts{}, seatBindingPersonFacts{}, seatBindingInputRefusal("the membership artifact %s is not the referenced digest %s", ref.Path, ref.SHA256)
+	if hex.EncodeToString(sum[:]) != digest {
+		return seatBindingMembershipFacts{}, seatBindingPersonFacts{}, seatBindingInputRefusal("%s is not the referenced digest %s", name, digest)
 	}
 	handback, err := parseMembershipHandback(raw)
 	if err != nil {

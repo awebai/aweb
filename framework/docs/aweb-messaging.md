@@ -191,7 +191,16 @@ names nothing about who admits.
 After the check before admission, admit is published `intended` as for a
 controller, with the same intent: the bound team, the namespace, the seat's
 key, the instance's name and the bound registry, with the membership
-reference. The start then writes that intent's exact bytes to
+reference. A hand-off's intent also carries `evidence`: the seat's
+installed chain (`id-chain.json` in the seat home) as an unpadded base64url
+ID chain header, and the membership hand-back's exact bytes in standard
+base64. Both are public, and the intent's digest covers them. The key's
+holder is on another computer and reads nothing on this one; it verifies
+the chain against the registry. A seat home with no installed chain, or
+anything but a regular file there, stops the start with
+`seat_artifacts_unsafe`, and a hand-back that no longer holds the bytes its
+digest pins with `seat_settings_mismatch`, both before admit is published.
+The start then writes that intent's exact bytes to
 `<team_admission_handoff>/<binding_id>.admit.json`, at mode 0600, and runs
 no admission itself. The key's holder runs the guarded admission with that
 file as its expected binding file, where the key is, and writes the

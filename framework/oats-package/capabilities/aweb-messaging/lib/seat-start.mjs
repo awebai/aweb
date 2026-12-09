@@ -247,6 +247,14 @@ function delivered(path) {
   return Boolean(st?.isFile() && (st.mode & 0o777) === 0o600);
 }
 
+/** A regular file's bytes, read without following a link: public material the start hands off.
+ *  Anything else is an unsafe artifact. */
+function regularBytes(path) {
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  if (!st?.isFile()) throw new UnsafeArtifacts(`${path} is not a regular file`);
+  return readFileSync(path);
+}
+
 /** Block this thread for `ms` milliseconds. */
 function sleepFor(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -346,11 +354,11 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     // answer to the bytes kept as the step's result, or says why it is not one, or that it is
     // pending. An effect that `replays` runs the same intent again after a pending answer's wait,
     // while a whole run still fits; any other pending answer stops it.
-    const effect = (step, { operation = step, seat, args, prior = null, withMembership = false, limitMs = EFFECT_TIMEOUT_MS, replays = false, argv, dispatch, read }) => {
+    const effect = (step, { operation = step, seat, args, prior = null, withMembership = false, evidence, limitMs = EFFECT_TIMEOUT_MS, replays = false, argv, dispatch, read }) => {
       const early = outOfTime(`before ${step}`, limitMs, step === "create" ? "Create was not run, and no seat exists." : `${step} was not run.`);
       if (early) return early;
       const attemptKey = randomUUID();
-      const input = JSON.stringify({ surface: SURFACE, mode: "effect", binding, seat, call: { operation, attempt_key: attemptKey, arguments: args }, prior, membership: withMembership ? membership : null }, null, 2) + "\n";
+      const input = JSON.stringify({ surface: SURFACE, mode: "effect", binding, seat, call: { operation, attempt_key: attemptKey, arguments: args }, prior, membership: withMembership ? membership : null, ...(evidence ? { evidence } : {}) }, null, 2) + "\n";
       const intentPath = writeDurable(refs.dir, basename(refs.intent(step)), input);
       const intent = { path: intentPath, sha256: sha256(input) };
       receipt = withStep(receipt, step, { state: "intended", attempt_key: attemptKey, intent });
@@ -466,8 +474,17 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       const request = `${binding.binding_id}.admit.json`;
       const reply = join(handoff, `${binding.binding_id}.admit-answer.json`);
       const admitArgs = { team: binding.team.name, namespace: binding.team.namespace, did: seat.did_key, name: alias, registry_url: binding.team.registry_url };
+      // The holder is on another computer and reads nothing on this one: the request carries the
+      // seat's installed chain, as an ID chain header, and the person's hand-back, both public, inside
+      // the bytes its digest covers. The holder verifies the chain against the registry.
+      const handback = regularBytes(membership.path);
+      if (sha256(handback) !== membership.sha256) return refuse("seat_settings_mismatch", `membership_handback ${membership.path} no longer holds the bytes membership_handback_sha256 pins`);
+      const evidence = {
+        seat_chain: regularBytes(join(seatHome, "id-chain.json")).toString("base64url"),
+        membership: handback.toString("base64"),
+      };
       admitted = effect("admit", {
-        seat, args: admitArgs, withMembership: true, read: admittedSeat(binding, seat, "admit"),
+        seat, args: admitArgs, withMembership: true, evidence, read: admittedSeat(binding, seat, "admit"),
         dispatch: (input) => {
           writeDurable(handoff, request, input);
           while (!delivered(reply)) {
