@@ -93,6 +93,8 @@ PERSON_RUNTIME = "/tmp/joined-person-runtime"
 # that already holds one (aweb id_human.go:103-122, refuseQuietSecondHuman). Hers is inside the person user's own
 # home, 0700; the session bus and the Secret Service are shared, their entries keyed by each person's did:aw.
 SECOND_PERSON_HOME = "/home/person/carol"
+# The machine a person adds: its own identity home in the person's container, beside their installed pair.
+MACHINE_HOME = "/home/person/machine"
 ADAPTER = HERE / "e5-person-pty.py"
 # The world a case runs in, held by the lane (scripts/e2e/installed_world.py).
 WORLD = HERE.parent / "installed_world.py"
@@ -378,13 +380,14 @@ def check_human_prepared(answer: dict, exit_code: int, domain: str) -> tuple[str
 
 
 def check_parent_request(
-    answer: dict, exit_code: int, person: str, invitation_id: str
+    answer: dict, exit_code: int, person: str, invitation_id: str, kind: str = "human"
 ) -> tuple[str, str]:
-    """`id parent request --root-parent`: a human request for PERSON under INVITATION_ID; its id and fingerprint."""
+    """`id parent request`: a KIND request (a person's, unless named) for PERSON under INVITATION_ID; its id and
+    fingerprint."""
     if (
         exit_code != 0
         or answer.get("id") != person
-        or answer.get("kind") != "human"
+        or answer.get("kind") != kind
         or answer.get("invitation_id") != invitation_id
         or not answer.get("request_id")
         or not answer.get("fingerprint")
@@ -420,6 +423,43 @@ def check_imported(answer: dict, exit_code: int, request_id: str, person: str) -
         raise Unexpected(
             f"the import exited {exit_code} with {answer}; expected {person} registered"
         )
+
+
+def check_machine_created(
+    answer: dict, exit_code: int, home: str, registry: str
+) -> str:
+    """`id create --no-address`: the machine's own did:aw, registered at REGISTRY, in HOME
+    (aweb id_create_unaddressed.go); that did:aw."""
+    if (
+        exit_code != 0
+        or answer.get("status") != "created"
+        or answer.get("identity_home") != home
+        or answer.get("registry_url") != registry
+        or not str(answer.get("did_aw", "")).startswith("did:aw:")
+        or not str(answer.get("did_key", "")).startswith("did:key:")
+    ):
+        raise Unexpected(
+            f"the machine's create exited {exit_code} with {answer}; expected created in {home} at {registry}"
+        )
+    return answer["did_aw"]
+
+
+def check_machine_invited(
+    answer: dict, exit_code: int, person: str, domain: str
+) -> str:
+    """A person's `id child invite --kind agent --subject-id`: an invitation for their machine with PERSON as its
+    parent, in DOMAIN (aweb id_exchange.go idChildInviteOutput); its id."""
+    if (
+        exit_code != 0
+        or answer.get("kind") != "agent"
+        or answer.get("domain") != domain
+        or answer.get("parent") != {"kind": "identity", "id": person}
+        or not answer.get("invitation_id")
+    ):
+        raise Unexpected(
+            f"the person's machine invitation exited {exit_code} with {answer}; expected {person}'s in {domain}"
+        )
+    return answer["invitation_id"]
 
 
 def check_person_joined(
@@ -2352,6 +2392,126 @@ class Journey:
         )
         return answer, result
 
+    def add_machine(self, person: str, domain: str) -> str:
+        """PERSON of DOMAIN adds their machine: the machine's registered identity with no address, the person's
+        invitation for it, the machine's request, the person's receive, the person's approval at their terminal
+        (the fingerprint the machine was given, then one unlock), and the machine's import; its did:aw."""
+
+        def machine_cli(*argv: str) -> list[str]:
+            return self.person_exec(
+                CLI, "--identity-home", MACHINE_HOME, *argv, home=self.homes[person]
+            )
+
+        def person_cli(*argv: str) -> list[str]:
+            return self.person_exec(
+                CLI,
+                "id",
+                "child",
+                "--human",
+                person,
+                "--human-domain",
+                domain,
+                *argv,
+                home=self.homes[person],
+            )
+
+        created = self.at_terminal(
+            "machine-create",
+            machine_cli(
+                "id", "create", "--no-address", "--registry", self.origin, "--json"
+            ),
+        )
+        machine = check_machine_created(
+            self.terminal_answer("machine-create", created),
+            created["exit"],
+            MACHINE_HOME,
+            self.origin,
+        )
+        invited = self.at_terminal(
+            "machine-invite",
+            person_cli(
+                "invite",
+                "--kind",
+                "agent",
+                "--subject-id",
+                machine,
+                "--recipient",
+                machine,
+                "--json",
+            ),
+        )
+        invitation = check_machine_invited(
+            self.terminal_answer("machine-invite", invited),
+            invited["exit"],
+            person,
+            domain,
+        )
+        request_file = "machine-request.json"
+        requested = self.at_terminal(
+            "machine-request",
+            machine_cli(
+                "id",
+                "parent",
+                "request",
+                "--invitation-id",
+                invitation,
+                "--parent",
+                person,
+                "--domain",
+                domain,
+                "--out",
+                request_file,
+                "--json",
+            ),
+        )
+        request = check_parent_request(
+            self.terminal_answer("machine-request", requested),
+            requested["exit"],
+            machine,
+            invitation,
+            kind="agent",
+        )
+        received = self.at_terminal(
+            "machine-receive", person_cli("receive", request_file, "--json")
+        )
+        check_received(
+            self.terminal_answer("machine-receive", received),
+            received["exit"],
+            request,
+        )
+        response_file = "machine-response.json"
+        self.at_terminal(
+            "machine-approve",
+            person_cli("approve", request[0], "--out", response_file),
+            [
+                (
+                    "fingerprint",
+                    re.escape(
+                        f"Fingerprint {request[1]}. Does it match what {machine} told you? [y/N] "
+                    ),
+                    "y",
+                ),
+                (
+                    "unlock",
+                    re.escape("Passphrase for that human key: "),
+                    self.passphrases[person],
+                ),
+            ],
+        )
+        imported = self.at_terminal(
+            "machine-import",
+            machine_cli(
+                "id", "parent", "import", response_file, "--domain", domain, "--json"
+            ),
+        )
+        check_imported(
+            self.terminal_answer("machine-import", imported),
+            imported["exit"],
+            request[0],
+            machine,
+        )
+        return machine
+
     def k(self) -> None:
         service = self.state.get("server", {}).get("origin")
         if self.state.get("server", {}).get("live") != "200" or not service:
@@ -2563,6 +2723,8 @@ class Journey:
             bob_key,
             first["founder_id"],
         )
+        # K7: Bob adds his machine, signing for it once.
+        self.add_machine(bob, PERSON_DOMAIN)
 
     def m(self) -> None:
         import mailbox_case

@@ -1023,3 +1023,270 @@ class PersonJoinPrompts(unittest.TestCase):
             passed = {k.arg: k.value for k in node.keywords}
             self.assertIn("domain", passed)
             self.assertEqual(ast.unparse(passed["domain"]), "domain")
+
+
+class Machine(unittest.TestCase):
+    """A person adds their machine: the machine's own registered identity, the person's invitation for it, the
+    machine's request, the person's receive and approval, and the machine's import."""
+
+    HOME = fj.MACHINE_HOME
+
+    def created(self, **change):
+        answer = {
+            "status": "created",
+            "did_key": "did:key:zM",
+            "identity_home": self.HOME,
+            "did_aw": "did:aw:M",
+            "registry_url": REGISTRY,
+        }
+        answer.update(change)
+        return answer
+
+    def test_the_machine_is_created_registered_at_the_registry_in_its_home(self):
+        self.assertEqual(
+            fj.check_machine_created(self.created(), 0, self.HOME, REGISTRY),
+            "did:aw:M",
+        )
+        for change, exit_code in [
+            ({}, 1),
+            ({"status": "resumed"}, 0),
+            ({"identity_home": "/elsewhere"}, 0),
+            ({"registry_url": "https://other.test"}, 0),
+            ({"did_aw": None}, 0),
+            ({"did_key": "zM"}, 0),
+        ]:
+            with (
+                self.subTest(change=change, exit=exit_code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_machine_created(
+                    self.created(**change), exit_code, self.HOME, REGISTRY
+                )
+
+    def invited(self, **change):
+        answer = {
+            "invitation_id": "inv-1",
+            "parent": {"kind": "identity", "id": "did:aw:B"},
+            "domain": fj.PERSON_DOMAIN,
+            "kind": "agent",
+            "expires_at": "2026-12-10T00:00:00Z",
+        }
+        answer.update(change)
+        return answer
+
+    def test_the_person_invites_their_machine_as_its_parent_in_their_domain(self):
+        self.assertEqual(
+            fj.check_machine_invited(self.invited(), 0, "did:aw:B", fj.PERSON_DOMAIN),
+            "inv-1",
+        )
+        for change, exit_code in [
+            ({}, 2),
+            ({"kind": "human"}, 0),
+            ({"domain": DOMAIN}, 0),
+            ({"parent": {"kind": "namespace", "id": fj.PERSON_DOMAIN}}, 0),
+            ({"parent": {"kind": "identity", "id": "did:aw:X"}}, 0),
+            ({"invitation_id": ""}, 0),
+        ]:
+            with (
+                self.subTest(change=change, exit=exit_code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_machine_invited(
+                    self.invited(**change), exit_code, "did:aw:B", fj.PERSON_DOMAIN
+                )
+
+    def test_the_machine_s_request_is_an_agent_request_under_the_invitation(self):
+        request = {
+            "request_id": "req-1",
+            "invitation_id": "inv-1",
+            "id": "did:aw:M",
+            "kind": "agent",
+            "fingerprint": "AB-CD",
+        }
+        self.assertEqual(
+            fj.check_parent_request(request, 0, "did:aw:M", "inv-1", kind="agent"),
+            ("req-1", "AB-CD"),
+        )
+        with self.assertRaises(fj.Unexpected):
+            fj.check_parent_request(request, 0, "did:aw:M", "inv-1")
+
+    def journey(self, answers):
+        import tempfile
+        from pathlib import Path
+
+        journey = fj.Journey.__new__(fj.Journey)
+        journey.exchange = Path(tempfile.mkdtemp())
+        journey.origin = REGISTRY
+        journey.passphrases = {"did:aw:B": "pw"}
+        journey.homes = {"did:aw:B": None}
+        calls = []
+        journey.person_exec = lambda *argv, home=None: list(argv)
+
+        def at_terminal(name, argv, prompts=(), succeed=True):
+            calls.append(
+                {
+                    "name": name,
+                    "argv": argv,
+                    "prompts": list(prompts),
+                    "succeed": succeed,
+                }
+            )
+            return {"exit": 0, "stdout": ""}
+
+        journey.at_terminal = at_terminal
+        journey.terminal_answer = lambda name, result: answers[name]
+        return journey, calls
+
+    def answers(self):
+        return {
+            "machine-create": self.created(),
+            "machine-invite": self.invited(),
+            "machine-request": {
+                "request_id": "req-1",
+                "invitation_id": "inv-1",
+                "id": "did:aw:M",
+                "kind": "agent",
+                "fingerprint": "AB-CD",
+            },
+            "machine-receive": {"request_id": "req-1", "fingerprint": "AB-CD"},
+            "machine-import": {
+                "request_id": "req-1",
+                "id": "did:aw:M",
+                "registration": "registered",
+                "registered_at": "2026-12-09T00:00:00Z",
+            },
+        }
+
+    def test_the_person_adds_their_machine_in_order_with_one_signature(self):
+        journey, calls = self.journey(self.answers())
+        self.assertEqual(journey.add_machine("did:aw:B", fj.PERSON_DOMAIN), "did:aw:M")
+        self.assertEqual(
+            [c["name"] for c in calls],
+            [
+                "machine-create",
+                "machine-invite",
+                "machine-request",
+                "machine-receive",
+                "machine-approve",
+                "machine-import",
+            ],
+        )
+        by = {c["name"]: c for c in calls}
+        machine = ["aweb", "--identity-home", self.HOME]
+        person = [
+            "aweb",
+            "id",
+            "child",
+            "--human",
+            "did:aw:B",
+            "--human-domain",
+            fj.PERSON_DOMAIN,
+        ]
+        self.assertEqual(
+            by["machine-create"]["argv"],
+            [
+                *machine,
+                "id",
+                "create",
+                "--no-address",
+                "--registry",
+                REGISTRY,
+                "--json",
+            ],
+        )
+        self.assertEqual(
+            by["machine-invite"]["argv"],
+            [
+                *person,
+                "invite",
+                "--kind",
+                "agent",
+                "--subject-id",
+                "did:aw:M",
+                "--recipient",
+                "did:aw:M",
+                "--json",
+            ],
+        )
+        self.assertEqual(
+            by["machine-request"]["argv"],
+            [
+                *machine,
+                "id",
+                "parent",
+                "request",
+                "--invitation-id",
+                "inv-1",
+                "--parent",
+                "did:aw:B",
+                "--domain",
+                fj.PERSON_DOMAIN,
+                "--out",
+                "machine-request.json",
+                "--json",
+            ],
+        )
+        self.assertEqual(
+            by["machine-receive"]["argv"],
+            [*person, "receive", "machine-request.json", "--json"],
+        )
+        self.assertEqual(
+            by["machine-approve"]["argv"],
+            [*person, "approve", "req-1", "--out", "machine-response.json"],
+        )
+        self.assertEqual(
+            by["machine-import"]["argv"],
+            [
+                *machine,
+                "id",
+                "parent",
+                "import",
+                "machine-response.json",
+                "--domain",
+                fj.PERSON_DOMAIN,
+                "--json",
+            ],
+        )
+        for name, call in by.items():
+            with self.subTest(name=name):
+                self.assertTrue(call["succeed"])
+                if name != "machine-approve":
+                    self.assertEqual(call["prompts"], [])
+        approve = by["machine-approve"]["prompts"]
+        self.assertEqual([p[0] for p in approve], ["fingerprint", "unlock"])
+        import re
+
+        self.assertRegex(
+            "Fingerprint AB-CD. Does it match what did:aw:M told you? [y/N] ",
+            approve[0][1],
+        )
+        self.assertEqual(approve[0][2], "y")
+        self.assertRegex("Passphrase for that human key: ", approve[1][1])
+        self.assertEqual(approve[1][2], "pw")
+
+    def test_a_wrong_answer_at_any_step_stops_the_machine_step(self):
+        for name, change in [
+            ("machine-create", {"status": "resumed"}),
+            ("machine-invite", {"kind": "human"}),
+            ("machine-request", {"invitation_id": "inv-9"}),
+            ("machine-receive", {"fingerprint": "ZZ"}),
+            ("machine-import", {"registration": "pending"}),
+        ]:
+            answers = self.answers()
+            answers[name] = {**answers[name], **change}
+            journey, calls = self.journey(answers)
+            with self.subTest(name=name), self.assertRaises(fj.Unexpected):
+                journey.add_machine("did:aw:B", fj.PERSON_DOMAIN)
+
+    def test_case_k_ends_with_bob_adding_his_machine(self):
+        import ast
+        import inspect
+        import textwrap
+
+        tree = ast.parse(textwrap.dedent(inspect.getsource(fj.Journey.k)))
+        body = tree.body[0].body
+        last = body[-1]
+        call = last.value if isinstance(last, ast.Expr) else None
+        self.assertIsNotNone(call)
+        self.assertEqual(getattr(call.func, "attr", None), "add_machine")
+        self.assertEqual([ast.unparse(a) for a in call.args], ["bob", "PERSON_DOMAIN"])
