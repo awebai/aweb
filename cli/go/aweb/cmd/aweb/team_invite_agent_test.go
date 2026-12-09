@@ -120,13 +120,25 @@ func TestPersonMintsTheirSeatsAgentInvitation(t *testing.T) {
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
 
-	out := filepath.Join(kept, "invitation")
 	var stdout, stderr bytes.Buffer
-	root := newRootCommand(&stdout, &stderr)
-	root.SetArgs([]string{"team", "invite-agent", "--service", base, "--team", adminID,
-		"--request", requestFile, "--response", responseFile, "--out", out,
-		"--human", selection.ID, "--human-domain", selection.Domain, "--json"})
-	if err := root.Execute(); err != nil {
+	inviteTo := func(out string) error {
+		stdout.Reset()
+		stderr.Reset()
+		root := newRootCommand(&stdout, &stderr)
+		root.SetArgs([]string{"team", "invite-agent", "--service", base, "--team", adminID,
+			"--request", requestFile, "--response", responseFile, "--out", out,
+			"--human", selection.ID, "--human-domain", selection.Domain, "--json"})
+		return root.Execute()
+	}
+
+	// The token can be given only once, so a file it cannot be written to
+	// refuses before anything is minted.
+	if err := inviteTo(filepath.Join(kept, "missing", "invitation")); err == nil || mints != 0 {
+		t.Fatalf("an --out in a missing directory: %v, after %d mints; want a refusal before any mint", err, mints)
+	}
+
+	out := filepath.Join(kept, "invitation")
+	if err := inviteTo(out); err != nil {
 		t.Fatalf("the person's seat invitation: %v\n%s%s", err, stdout.String(), stderr.String())
 	}
 	if mints != 1 {

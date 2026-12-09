@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -95,13 +97,16 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 	if out == "" {
 		return none, usage("--out is required: the new file the invitation is written to")
 	}
-	if _, err := os.Lstat(out); err == nil {
-		return none, usage("refusing to overwrite %s", out)
-	}
 	base, err := checkServiceBase(req.Service)
 	if err != nil {
 		return none, err
 	}
+	// The token can be given only once, so its file is ready before the mint.
+	file, err := prepareInvitationFile(out)
+	if err != nil {
+		return none, err
+	}
+	defer file.discard()
 	prepared, err := preparedAgent(ctx, req.Request, req.Response, resolver)
 	if err != nil {
 		return none, err
@@ -178,7 +183,7 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 	if name := strings.TrimSpace(req.Name); (name == "") != c.AliasHint.Null || (name != "" && c.AliasHint.Value != name) {
 		return none, refuse("invitation_answer_invalid", "the service's invitation does not carry the name you fixed; nothing was written")
 	}
-	if err := writeInvitationFile(out, token.Encoded()); err != nil {
+	if err := file.commit(token.Encoded()); err != nil {
 		return none, err
 	}
 	result := agentInviteOutput{Status: "invited", InviteID: c.InviteID, TeamID: c.TeamID, SubjectID: c.SubjectID, ExpiresAt: c.ExpiresAt, InvitationFile: out}
@@ -240,36 +245,73 @@ func preparedAgent(ctx context.Context, requestFile, responseFile string, resolv
 	return prepared, nil
 }
 
-// writeInvitationFile writes token to the new file path at mode 0600: under
-// a temporary name in the same directory, then linked into place, so the
-// file appears whole and an existing one is never replaced.
-func writeInvitationFile(path, token string) error {
-	dir := filepath.Dir(path)
-	temp, err := os.CreateTemp(dir, ".invitation-*")
+// invitationFile is the new file an invitation token goes to, prepared
+// before the mint: a mode 0600 file under a temporary name in the target
+// directory, which commit fills and links into place.
+type invitationFile struct {
+	path, temp string
+	handle     *os.File
+	kept       bool
+}
+
+// prepareInvitationFile refuses, before anything is minted, a path that
+// exists or whose directory cannot take the file.
+func prepareInvitationFile(path string) (*invitationFile, error) {
+	if _, err := os.Lstat(path); err == nil {
+		return nil, usage("refusing to overwrite %s", path)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, usage("--out %s: %v", path, err)
+	}
+	handle, err := os.CreateTemp(filepath.Dir(path), ".invitation-*")
 	if err != nil {
+		return nil, usage("--out %s cannot be written: %v", path, err)
+	}
+	if err := handle.Chmod(0o600); err != nil {
+		handle.Close()
+		os.Remove(handle.Name())
+		return nil, usage("--out %s cannot be written at mode 0600: %v", path, err)
+	}
+	return &invitationFile{path: path, temp: handle.Name(), handle: handle}, nil
+}
+
+// commit writes token, syncs it and links it into place, so the file
+// appears whole and an existing one is never replaced. It runs after the
+// mint, so a token it cannot put in place stays in the temporary file, its
+// only copy, which the error names.
+func (f *invitationFile) commit(token string) error {
+	kept := func(err error) error {
+		f.kept = true
+		return fmt.Errorf("the invitation was minted but could not be put in %s, and the service cannot give it again; what was written is in %s (mode 0600): %w", f.path, f.temp, err)
+	}
+	if _, err := f.handle.WriteString(token + "\n"); err != nil {
+		return kept(err)
+	}
+	if err := f.handle.Sync(); err != nil {
+		return kept(err)
+	}
+	err := f.handle.Close()
+	f.handle = nil
+	if err != nil {
+		return kept(err)
+	}
+	if err := os.Link(f.temp, f.path); err != nil {
+		return kept(err)
+	}
+	f.kept = true
+	if err := os.Remove(f.temp); err != nil {
 		return err
 	}
-	name := temp.Name()
-	defer os.Remove(name)
-	if err := temp.Chmod(0o600); err != nil {
-		temp.Close()
-		return err
+	return atomicfile.SyncDir(filepath.Dir(f.path))
+}
+
+// discard removes the temporary file unless commit kept it.
+func (f *invitationFile) discard() {
+	if f.handle != nil {
+		f.handle.Close()
 	}
-	if _, err := temp.WriteString(token + "\n"); err != nil {
-		temp.Close()
-		return err
+	if !f.kept {
+		os.Remove(f.temp)
 	}
-	if err := temp.Sync(); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	if err := os.Link(name, path); err != nil {
-		return fmt.Errorf("the invitation was minted but could not be written to %s, and the service cannot give it again: %w", path, err)
-	}
-	return atomicfile.SyncDir(dir)
 }
 
 func formatAgentInvite(v any) string {
