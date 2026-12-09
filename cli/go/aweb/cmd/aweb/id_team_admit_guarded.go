@@ -348,6 +348,9 @@ func handedOffAdmissible(ctx context.Context, effect seatBindingEffect, resolver
 	if err != nil {
 		return seatBindingMembershipFacts{}, err
 	}
+	if err := chain.checkMachine(b, effect.seat); err != nil {
+		return seatBindingMembershipFacts{}, err
+	}
 	if err := firstAdmissionRegistry(b, b.Issuer.RegistryURL, b.Team.RegistryURL); err != nil {
 		return seatBindingMembershipFacts{}, err
 	}
