@@ -96,6 +96,18 @@ HOSTED_ENDPOINT_BASELINE = {
     # the result through the registry's anonymous reads. The transport carries
     # public identity/team proofs, never hosted account schemas.
     "/api/v1/organisations/teams",
+    # Hosted email invitation of a person into one team, and its join
+    # (aweb-adyx.11.6.2; docs/design/aweb-cli.md section 3.8). Deliberate
+    # public operator interface: the mint is signed by the inviter's member
+    # request authentication, and inspect and accept by the person's signed-in
+    # session. The client confirms an admission through the registry's
+    # readback. The revoke target is named in the client's recovery messages
+    # and is never sent by it. The transport carries public identity/team
+    # proofs, never hosted account schemas.
+    "/api/v1/organisations/member-invitations",
+    "/api/v1/organisations/member-invitations/{invite_id}",
+    "/api/v1/cli/sessions/{session_id}/team-invitations/inspect",
+    "/api/v1/cli/sessions/{session_id}/team-invitations/accept",
     "/api/v1/teams/byoidt/projection-delete",
     # Public sibling-team creation (aweb-abkh.2): selected member certificate
     # authorizes a hosted service request; response is an ordinary invite plus
