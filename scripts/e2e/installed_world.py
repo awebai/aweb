@@ -140,7 +140,8 @@ SNAPSHOT_FIELDS = (
 
 def service_states(work: Path, state: dict, run) -> dict:
     """The project's services as `compose ps -a` shows them, reduced in memory to SNAPSHOT_FIELDS; a read that
-    fails or gives no answer is state UNKNOWN with its own error."""
+    fails or gives no answer is state UNKNOWN with an error built only from its exit status, its timeout or its
+    exception's type: none of the read's own output or message is published."""
     try:
         shown = call(
             run,
@@ -152,7 +153,7 @@ def service_states(work: Path, state: dict, run) -> dict:
         if shown.returncode:
             return {
                 "state": "UNKNOWN",
-                "error": f"compose ps exited {shown.returncode}: {tail(shown.stderr)}",
+                "error": f"compose ps exited {shown.returncode}",
             }
         text = shown.stdout.strip()
         listed = (
@@ -174,7 +175,7 @@ def service_states(work: Path, state: dict, run) -> dict:
     except Exception as error:
         return {
             "state": "UNKNOWN",
-            "error": f"{type(error).__name__}: {str(error)[:200]}",
+            "error": f"the state read failed ({type(error).__name__})",
         }
 
 

@@ -49,6 +49,7 @@ class Docker:
         roster="",
         services="",
         snapshot_hangs=False,
+        snapshot_error=None,
     ):
         self.calls, self.timeouts, self.fail, self.left = [], [], fail or {}, left or {}
         self.probes, self.ready_after, self.clock = 0, ready_after, clock
@@ -58,7 +59,7 @@ class Docker:
             networks or [],
         )
         self.owned, self.roster, self.services = list(owned or []), roster, services
-        self.snapshot_hangs = snapshot_hangs
+        self.snapshot_hangs, self.snapshot_error = snapshot_hangs, snapshot_error
 
     def __call__(self, argv, timeout=None, **kwargs):
         self.calls.append(list(argv))
@@ -70,6 +71,10 @@ class Docker:
         if argv[:2] == ["docker", "compose"] and "ps" in argv and "--format" in argv:
             if self.snapshot_hangs:
                 raise subprocess.TimeoutExpired(argv, timeout)
+            if isinstance(self.snapshot_error, BaseException):
+                raise self.snapshot_error
+            if self.snapshot_error is not None:
+                return Result(argv, 1, "", self.snapshot_error)
             return Result(argv, 0, self.services, "")
         if "ready-probe" in text:
             self.probes += 1
@@ -384,6 +389,21 @@ class Lifecycle(unittest.TestCase):
                 self.assertIn("did not answer", str(error))
                 self.assertEqual(sorted(kept), ["error", "state"])
                 self.assertEqual(kept["state"], "UNKNOWN")
+                self.assertTrue(docker.compose("down"))
+
+    def test_a_failed_snapshot_publishes_no_text_of_its_own_failure(self):
+        marker = "PRIVATE-CONFIG-MARKER"
+        for docker in (
+            Docker(ready_after=10**6, snapshot_error=f"error: {marker}\n"),
+            Docker(ready_after=10**6, snapshot_error=OSError(marker)),
+            Docker(ready_after=10**6, services=f'{{"Service": "{marker}"'),
+        ):
+            with self.subTest():
+                self.work = Path(tempfile.mkdtemp()) / "world-1"
+                error, kept = self.not_ready(docker)
+                self.assertIn("did not answer", str(error))
+                self.assertEqual(kept["state"], "UNKNOWN")
+                self.assertNotIn(marker, (self.work / "services.json").read_text())
                 self.assertTrue(docker.compose("down"))
 
     def test_the_snapshot_publishes_only_the_service_states(self):

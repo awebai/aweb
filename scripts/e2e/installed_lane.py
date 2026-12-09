@@ -161,6 +161,7 @@ def run_case(
         "seconds": None,
         "reason": None,
         "cleanup": [],
+        "world_ready": False,
     }
     awid = built["images"]["awid"]["image_id"]
     environment = {
@@ -172,6 +173,7 @@ def run_case(
     outcome = {}
     try:
         with held(work, awid, awid, outcome=outcome, **world_shape(case, built)):
+            row["world_ready"] = True
             left = finish - clock.monotonic()
             if left <= 0:
                 raise LaneBound(
@@ -324,10 +326,9 @@ def lane(
                 stopped = f"the lane's {LANE_DEADLINE}s deadline passed during {case}"
             elif not clean:
                 stopped = f"the cleanup of {case} is not established"
-            elif case == REQUIRED_CASES[0] and (row["reason"] or "").startswith(
-                "WorldNotReady:"
-            ):
-                # The first case is the lane's startup check: a world that is never ready is every case's.
+            elif case == REQUIRED_CASES[0] and not row["world_ready"]:
+                # The first case is the lane's startup check: a world never ready, or whose startup gave no
+                # answer, is every case's.
                 stopped = (
                     f"the first case's world ({case}) was not ready; no other case ran"
                 )
