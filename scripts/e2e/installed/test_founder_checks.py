@@ -966,7 +966,7 @@ class PersonJoinPrompts(unittest.TestCase):
     """A refused join is refused before any custody or signature, so it is never prompted even for a person who
     has a passphrase; an ordinary join is prompted once to unlock that person's key."""
 
-    def join(self, refusal):
+    def join(self, refusal, **domain):
         import tempfile
         from pathlib import Path
 
@@ -983,7 +983,10 @@ class PersonJoinPrompts(unittest.TestCase):
             return {"exit": 2 if refusal else 0, "stdout": ""}
 
         journey.at_terminal = at_terminal
-        journey.person_join("join", "did:aw:B", "INVITATION", refusal=refusal)
+        journey.person_exec = lambda *argv, home=None: seen.setdefault(
+            "argv", list(argv)
+        )
+        journey.person_join("join", "did:aw:B", "INVITATION", refusal=refusal, **domain)
         return seen
 
     def test_a_refused_join_expects_no_prompt(self):
@@ -995,3 +998,28 @@ class PersonJoinPrompts(unittest.TestCase):
         seen = self.join(None)
         self.assertEqual([p[0] for p in seen["prompts"]], ["unlock"])
         self.assertTrue(seen["succeed"])
+
+    def test_the_join_names_the_person_s_own_domain(self):
+        self.assertIn(fj.PERSON_DOMAIN, self.join(None)["argv"])
+        seen = self.join(None, domain="alice-org.test")
+        self.assertIn("alice-org.test", seen["argv"])
+        self.assertNotIn(fj.PERSON_DOMAIN, seen["argv"])
+
+    def test_case_c_joins_bob_under_the_domain_that_issued_his_id(self):
+        """Case c's Bob is issued by alice-org.test's key holder, so his --human-domain is that domain."""
+        import ast
+        import inspect
+        import textwrap
+
+        tree = ast.parse(textwrap.dedent(inspect.getsource(fj.Journey.c)))
+        joins = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and getattr(node.func, "attr", None) == "person_join"
+        ]
+        self.assertEqual(len(joins), 2)
+        for node in joins:
+            passed = {k.arg: k.value for k in node.keywords}
+            self.assertIn("domain", passed)
+            self.assertEqual(ast.unparse(passed["domain"]), "domain")

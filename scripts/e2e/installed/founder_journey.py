@@ -1969,10 +1969,16 @@ class Journey:
         return person, key
 
     def person_join(
-        self, name: str, person: str, invitation: str, refusal: str | None = None
+        self,
+        name: str,
+        person: str,
+        invitation: str,
+        refusal: str | None = None,
+        domain: str = PERSON_DOMAIN,
     ) -> tuple[str, dict]:
-        """PERSON's `team join` at a real terminal, the invitation on stdin from a file, the answer on stdout to
-        another (the terminal carries the prompt and the signature descriptions); the answer and the terminal."""
+        """PERSON's `team join` at a real terminal as the person of DOMAIN, the domain that issued their ID, the
+        invitation on stdin from a file, the answer on stdout to another (the terminal carries the prompt and the
+        signature descriptions); the answer and the terminal."""
         (self.exchange / f"{name}.invitation").write_text(
             invitation if invitation.endswith("\n") else invitation + "\n",
             encoding="utf-8",
@@ -1996,7 +2002,7 @@ class Journey:
                 script,
                 CLI,
                 person,
-                PERSON_DOMAIN,
+                domain,
                 f"{name}.invitation",
                 f"{name}.out",
                 home=self.homes[person],
@@ -2630,6 +2636,7 @@ class Journey:
                 bob,
                 founder_invitation(first),
                 refusal="member_mismatch",
+                domain=domain,
             )
             check_coded_refusal(
                 refused, terminal["exit"], terminal["stdout"], "member_mismatch"
@@ -2666,7 +2673,9 @@ class Journey:
                 ("c5-bob-join", "joined"),
                 ("c5-bob-join-again", "already_joined"),
             ):
-                joined, terminal = self.person_join(name, bob, invite["invitation"])
+                joined, terminal = self.person_join(
+                    name, bob, invite["invitation"], domain=domain
+                )
                 if status == "joined":
                     check_unlocks(terminal["stdout"], bob, 1)
                 check_person_joined(
