@@ -77,6 +77,7 @@ const { PI_BRIDGE, piBridgeFolders, piBridgeSkewWarnings, planPiBridges, piBridg
 const { loadLocal, validateWorkspace, validateLocal, discoverPackageSouls, unlockedPackages, workspaceWarnings, memberRowByKey } = await kernelImport("workspace", () => import("../lib/workspace.mjs"));
 const { discoveredTeamKeys, isTeamRefusal, localTeamsClosedProblem, recordedTeams, reportRows, soulKeyOf, soulTeams, teamKeyOf, teamModel } = await kernelImport("teams", () => import("../lib/teams.mjs"));
 const { LAUNCH_KEY_UNCHECKED, LAUNCH_PREFERENCE_UNMATCHED, LAUNCH_PROBLEM_TEXT_MAX, launchKeyQuoted, launchKeysUnmatched, launchLayers, soulLaunchCommand, uncheckedSentences, unmatchedKeyMessage } = await kernelImport("launch-preference", () => import("../lib/launch-preference.mjs"));
+const { ORG_FILE } = await kernelImport("organisation", () => import("../lib/organisation.mjs"));
 const { safeText, terminalText } = await kernelImport("refused-text", () => import("../lib/refused-text.mjs"));
 const { disabledEntriesUnmatched, qualifiedSoulName, soulCandidates, soulsOffered } = await kernelImport("instance-resolution", () => import("../lib/instance-resolution.mjs"));
 const { parseConfigData } = await kernelImport("config-data", () => import("../lib/config-data.mjs"));
@@ -2982,12 +2983,18 @@ async function spawnCmd() {
   // then <deployment>/agents; an ambient root (the invoking agent's own
   // PI_AGENTS_ROOT / OATS_ROOT) never redirects it — a home outside
   // <deployment>/agents would have no derivable deployment.
-  try { loadLocal(dirFlag()); } catch (e) { if (e?.code === "E_LOCAL_MISSING") bail("E_LOCAL_MISSING", `${e.message}: a spawn needs a workspace deployment — \`oats onboard\` creates one`, e.details); else bail(e.code || "E_WORKSPACE_SCHEMA", e.message, e.details); }
+  let found;
+  try { found = loadLocal(dirFlag()); } catch (e) { if (e?.code === "E_LOCAL_MISSING") bail("E_LOCAL_MISSING", `${e.message}: run this in your organisation's directory; aweb org create makes one`, e.details); else bail(e.code || "E_WORKSPACE_SCHEMA", e.message, e.details); }
+  // An organisation's directory needs no sync of its own: the start that needs its packages' lock and its
+  // agents/ makes them.
+  const isPreview = args.includes("--preview");
+  if (basename(found.path) === ORG_FILE && !isPreview) {
+    await performSync({ dir: dirFlag(), localPath: found.path, local: found.local, deploymentDir: dirname(found.path), remoteOptions: remoteOptionsFromEnv() }, bail);
+  }
   delete process.env.PI_AGENTS_ROOT; delete process.env.OATS_ROOT;
   // A deployment without its agents/ root is E_NO_DEPLOYMENT, naming the remedy.
   try { root = ensureRoot(dirFlag()); }
   catch (e) { bail("E_NO_DEPLOYMENT", e.message || e); throw e; }
-  const isPreview = args.includes("--preview");
   // --agents-root <abs>: the exact root the soul must live in (as inspect and
   // readiness take it) — the deployment's one agents root, or E_SOUL_UNKNOWN.
   const agentsRootFlag = flag("agents-root");
