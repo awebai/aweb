@@ -47,6 +47,9 @@ type hostedTeamCreateOutput struct {
 	TeamDIDKey    string `json:"team_did_key,omitempty"`
 	ServerURL     string `json:"server_url,omitempty"`
 	RegistryURL   string `json:"registry_url"`
+	// Connected is whether the person, who is in the team, is connected to
+	// its service.
+	Connected bool `json:"connected,omitempty"`
 }
 
 // hostedTeamNamePattern and the bounds below are the service's closed
@@ -431,10 +434,14 @@ func runHostedTeamCreate(cmd *cobra.Command, req hostedTeamCreateRequest, human,
 	if err != nil {
 		return err
 	}
+	defer askPassphraseOnce(p)()
 	req.Team = selectedTeam(cmd)
 	out, err := executeHostedTeamCreate(cmd.Context(), p, req, teamServiceResolver)
 	if err != nil {
 		return err
+	}
+	if out.Status == "registered" {
+		out.Connected = connectJoined(cmd.Context(), p, out.ServerURL, out.TeamID, teamServiceResolver, cmd.ErrOrStderr())
 	}
 	return printOutput(cmd, out, formatHostedTeamCreate)
 }

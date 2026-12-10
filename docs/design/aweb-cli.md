@@ -2023,6 +2023,11 @@ A self-held person's live roster read of a recipient, such as a mail to an
 alias of a private team, is signed through the person's session, as their
 other member reads are (`RegistryClient.ResolveTeamMemberWithSigner`).
 
+Joining connects the person to the team's service as its last step, with the
+passphrase asked for once. JSON says `connected`; a failed connect leaves them
+in the team, exits 0 and says on stderr how to try again. Creating a hosted
+organisation or team connects its creator the same way.
+
 `aweb team join --human ID --human-domain D [--json]` reads the invitation
 from stdin, one line of at most 4096 bytes. A person whose key is in their
 keychain joins only at a terminal, checked before stdin is read. A person
