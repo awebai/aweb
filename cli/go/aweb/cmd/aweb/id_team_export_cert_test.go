@@ -616,10 +616,10 @@ func TestTeamExportCertRefusesAnOversizedMembership(t *testing.T) {
 	}
 }
 
-// The person must be a current human under their own domain's authority: a
-// machine recorded as a person is refused, and so is the person once their
-// ID certificate is revoked, though their team certificate still stands.
-func TestTeamExportCertRefusesAPersonWhoIsNotACurrentHuman(t *testing.T) {
+// A machine recorded as a person exports nothing. A person whose ID
+// certificate is revoked can still export, since their team certificate
+// stands, but the export starts no seat: whoever uses it checks the person.
+func TestTeamExportCertOfAPersonWhoIsNotACurrentHuman(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w := newSeatBindingMembershipWorld(t, ctx)
@@ -662,7 +662,7 @@ func TestTeamExportCertRefusesAPersonWhoIsNotACurrentHuman(t *testing.T) {
 		requireNoFile(t, path)
 	})
 
-	t.Run("a person whose ID certificate is revoked", func(t *testing.T) {
+	t.Run("a person whose ID certificate is revoked exports, and no seat is started with it", func(t *testing.T) {
 		dir, err := awconfig.HumanRecordDir(w.op.domain, w.person.Person.StableID)
 		if err != nil {
 			t.Fatal(err)
@@ -675,14 +675,17 @@ func TestTeamExportCertRefusesAPersonWhoIsNotACurrentHuman(t *testing.T) {
 		if _, err := w.op.registry(t).RevokeIDCertificateAt(ctx, w.op.stack.RegistryURL, w.op.domain, w.person.Person.StableID, awid.KeySigner(w.op.controller), &head, nil); err != nil {
 			t.Fatalf("revoke the person: %v", err)
 		}
-		prompted := false
-		selected := w.person.personAtTerminal(true, nil).Person
-		selected.Prompt = func(string) ([]byte, error) { prompted = true; return []byte(personPassphrase), nil }
-		path, _, err := w.export(t, ctx, selected, resolver)
-		if err == nil || prompted {
-			t.Fatalf("exported (%v) or prompted (%v) for a revoked person", err, prompted)
+		path, _, err := w.export(t, ctx, w.person.personAtTerminal(true, nil).Person, resolver)
+		if err != nil {
+			t.Fatalf("export: %v", err)
 		}
-		requireNoFile(t, path)
+		run := w.preflight(t, writeSeatBindingJSON(t, map[string]any{
+			"surface": seatBindingTestSurface(), "mode": "check", "stage": "before_create", "binding": w.bindingJSON(t),
+			"membership": map[string]any{"path": path, "sha256": fileSHA256(t, path)},
+		}))
+		if refused := run.refusal(t); refused["code"] != codeSeatBindingMismatch || run.exit != 2 {
+			t.Fatalf("before_create with a revoked person's export: exit %d, %v", run.exit, refused)
+		}
 	})
 }
 

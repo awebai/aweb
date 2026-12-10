@@ -342,7 +342,7 @@ type humanParent struct {
 }
 
 // loadHumanParent is aw's (cmd/aw/id_create_parent.go:53-76): a registered
-// person on this machine, with an installed chain.
+// person on this machine, with an installed chain, which is a human's.
 func loadHumanParent(domain, id string) (*humanParent, error) {
 	rec, err := awconfig.LoadHumanRecord(domain, id)
 	if err != nil {
@@ -364,6 +364,13 @@ func loadHumanParent(domain, id string) (*humanParent, error) {
 	}
 	if chain == nil {
 		return nil, fmt.Errorf("human %s has no installed chain in %s", id, dir)
+	}
+	installed, err := awid.IDChainFromBundle(chain.Bundle)
+	if err != nil {
+		return nil, err
+	}
+	if installed.Leaf().Kind() != awid.IDCertificateKindHuman {
+		return nil, fmt.Errorf("human %s's chain is not a human's", id)
 	}
 	return &humanParent{record: rec, dir: dir, chain: chain.Bundle}, nil
 }
