@@ -51,7 +51,7 @@ func runOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, a
 			return err
 		}
 	}
-	_, err = fmt.Fprintf(out, "%s, not applied yet. Apply them with aweb org apply.\n", counted(len(plan.changes), "change"))
+	_, err = fmt.Fprintf(out, "%s, not applied yet. Apply them with aweb org apply.\n", howMany(len(plan.changes), "change"))
 	return err
 }
 

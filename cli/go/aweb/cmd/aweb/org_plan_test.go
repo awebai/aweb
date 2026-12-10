@@ -5,8 +5,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +70,17 @@ func TestOrgPlanSaysHowTheFileDiffersFromTheRegistry(t *testing.T) {
 	want := "add machine build-1 to team admin\nadd team product\n2 changes, not applied yet. Apply them with aweb org apply.\n"
 	if out, err := o.plan(t); err != nil || out != want {
 		t.Fatalf("two changes: %q, %v", out, err)
+	}
+	var answer struct {
+		Status  string   `json:"status"`
+		Changes []string `json:"changes"`
+	}
+	var out bytes.Buffer
+	if err := runOrgPlan(t.Context(), &out, o.stack.TXTResolver(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(out.Bytes(), &answer); err != nil || answer.Status != "changes" || !slices.Equal(answer.Changes, []string{"add machine build-1 to team admin", "add team product"}) {
+		t.Fatalf("two changes as JSON: %s, %v", out.Bytes(), err)
 	}
 
 	o.define(t, "  product: {}\n")
