@@ -40,7 +40,6 @@ from aweb.agent_wake import (
     agent_wake_scope,
     did_wake_key,
     read_wake_marks,
-    team_room_wake_key,
 )
 from aweb.deps import get_db, get_redis
 from aweb.identity_metadata import (
@@ -49,12 +48,6 @@ from aweb.identity_metadata import (
 )
 from aweb.messaging.chat import get_pending_conversations
 from aweb.messaging.sender_address import stored_sender_address
-from aweb.messaging.room_notices import (
-    RoomAuthorityUnavailable,
-    RoomAuthorityWindow,
-    current_room_events,
-    room_delivery_standing_reason,
-)
 from aweb.messaging.waiting import get_waiting_agents, get_waiting_agents_by_session
 from aweb.internal_auth import parse_internal_auth_context, resolve_internal_actor
 from aweb.grant_streams import (
@@ -62,7 +55,6 @@ from aweb.grant_streams import (
     STREAM_MAX_DURATION_SECONDS,
     agent_event_allowed,
     clamp_deadline_to_grant,
-    grant_has_scope,
     NeverGrantStreamGuard,
     grant_expiry_reason,
     grant_terminal_sse,
@@ -85,17 +77,13 @@ EVENTS_SNAPSHOT_FAILURE_WINDOW = 30.0  # tolerate bursts; terminate only after >
 EVENTS_SNAPSHOT_MAX_BACKOFF = 5.0  # cap snapshot retry delay
 EVENTS_HEARTBEAT_INTERVAL = 30.0  # seconds between idle SSE heartbeat comments
 CONTROL_SIGNAL_BATCH = 10  # control signals consumed per read; a full batch reads again
-ROOM_AUTHORITY_RETRY_MAX = (
-    5.0  # cap on retrying room notices while authority is unavailable
-)
 
 # Snapshot and emission order, and the field each kind's events are keyed by.
-STREAM_KINDS = ("mail", "chat", "control", "app", "room")
+STREAM_KINDS = ("mail", "chat", "control", "app")
 _STREAM_KEY_FIELDS = {
     "mail": "message_id",
     "chat": "session_id",
     "app": "event_id",
-    "room": "message_id",
 }
 
 
@@ -532,8 +520,6 @@ def _sse_frame(evt: dict[str, Any]) -> str:
 def _stream_wake_keys(identity: TeamIdentity, viewer_dids: list[str]) -> list[str]:
     keys = [did_wake_key(did) for did in viewer_dids]
     keys.append(agent_wake_key(identity.agent_id))
-    if grant_has_scope(identity, "chat.read"):
-        keys.append(team_room_wake_key(identity.team_id))
     return keys
 
 
@@ -615,7 +601,6 @@ async def _sse_agent_events(
         yield f"event: error\ndata: {json.dumps({'type': 'error', 'detail': 'identity incomplete'})}\n\n"
         return
 
-    room_authority = RoomAuthorityWindow()
     previous: dict[str, dict[str, dict[str, Any]]] = {kind: {} for kind in STREAM_KINDS}
     chat_waiting: ChatWaitingState = {}
 
@@ -643,16 +628,6 @@ async def _sse_agent_events(
             current["app"] = await current_app_events_for_agent(
                 aweb_db, team_id=team_id, agent_id=agent_id
             )
-        if "room" in kinds:
-            try:
-                current["room"] = await current_room_events(
-                    request, db, identity, room_authority
-                )
-            except RoomAuthorityUnavailable:
-                # Left out: still pending, its bookmark unmoved, retried apart.
-                logger.warning(
-                    "Room authority unavailable for agent %s; retrying", agent_id
-                )
         return current
 
     def unfinished(current: dict[str, list[dict[str, Any]]]) -> set[str]:
@@ -712,15 +687,8 @@ async def _sse_agent_events(
         # The caller deadline bounds waiting, not the initial scoped snapshot.
         # Grant expiry still blocks delivery above, even for an expired deadline.
 
-        if any(evt["type"] == "actionable_room_post" for evt in initial):
-            reason = await room_delivery_standing_reason(request, db, identity)
-            if reason:
-                yield grant_terminal_sse(reason)
-                return
         delivered = False
         for evt in initial:
-            if evt["type"] == "actionable_room_post" and not room_authority.fresh():
-                continue
             if agent_event_allowed(identity, evt):
                 yield _sse_frame(evt)
                 delivered = True
@@ -729,12 +697,7 @@ async def _sse_agent_events(
 
         # Streams opened together reconcile apart.
         next_reconcile_at = monotonic() + random.uniform(0, EVENTS_RECONCILE_INTERVAL)
-        pending: set[str] = (set(STREAM_KINDS) - set(opening)) | unfinished(opening)
-        if marks is not None:
-            # A kind not read keeps its old bookmark, so its next read happens.
-            marks = {mark: value for mark, value in marks.items() if mark[1] in opening}
-        room_retry_delay = EVENTS_SNAPSHOT_RETRY_INITIAL
-        room_retry_at = 0.0 if "room" not in pending else monotonic() + room_retry_delay
+        pending: set[str] = unfinished(opening)
         failure_started_at: float | None = None
         retry_delay = EVENTS_SNAPSHOT_RETRY_INITIAL
         retry_at = 0.0
@@ -752,10 +715,8 @@ async def _sse_agent_events(
             ]
             if identity.grant is None or identity.grant.never_expires:
                 due.append(guard.checked_at + STREAM_AUTHORITY_RECHECK_SECONDS)
-            if pending - {"room"}:
+            if pending:
                 due.append(retry_at)
-            if "room" in pending:
-                due.append(max(retry_at, room_retry_at))
             await _wait_for_wake(subscription, min(due) - now)
 
             if datetime.now(timezone.utc) >= deadline:
@@ -786,8 +747,6 @@ async def _sse_agent_events(
 
             emitted: list[dict[str, Any]] = []
             kinds = set(pending)
-            if monotonic() < room_retry_at:
-                kinds.discard("room")
             if kinds and monotonic() >= retry_at:
                 try:
                     snapshot_marks = (
@@ -802,8 +761,6 @@ async def _sse_agent_events(
                         if snapshot_marks is not None
                         else set()
                     )
-                    if monotonic() < room_retry_at:
-                        kinds.discard("room")
                     current = await snapshot(kinds)
                 except Exception:
                     logger.exception(
@@ -826,13 +783,6 @@ async def _sse_agent_events(
                     retry_at = 0.0
                     read = set(current)
                     pending = (pending | kinds) - read | unfinished(current)
-                    if "room" in kinds and "room" not in read:
-                        room_retry_at = monotonic() + room_retry_delay
-                        room_retry_delay = min(
-                            room_retry_delay * 2, ROOM_AUTHORITY_RETRY_MAX
-                        )
-                    elif "room" in read:
-                        room_retry_delay = EVENTS_SNAPSHOT_RETRY_INITIAL
                     if snapshot_marks is not None:
                         # Advance only the bookmarks of kinds actually read.
                         marks = {
@@ -851,18 +801,8 @@ async def _sse_agent_events(
             if datetime.now(timezone.utc) >= deadline:
                 break
 
-            if any(evt["type"] == "actionable_room_post" for evt in emitted):
-                reason = await room_delivery_standing_reason(request, db, identity)
-                if reason:
-                    yield grant_terminal_sse(reason)
-                    return
             delivered = False
             for evt in emitted:
-                if evt["type"] == "actionable_room_post" and not room_authority.fresh():
-                    # Never emit room content on authority older than 60 s.
-                    previous["room"].pop(str(evt["message_id"]), None)
-                    pending.add("room")
-                    continue
                 if agent_event_allowed(identity, evt):
                     yield _sse_frame(evt)
                     delivered = True

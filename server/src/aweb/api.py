@@ -53,7 +53,6 @@ from .routes.federation import router as federation_router
 from .routes.hook_bindings import router as hook_bindings_router
 from .routes.identity_grants import router as identity_grants_router
 from .routes.messages import router as messages_router
-from .routes.room import router as room_router
 from .routes.service_registration import router as service_registration_router
 from .routes.session_leases import router as session_leases_router
 from .routing_utils import move_mount_before_spa_fallback
@@ -592,7 +591,6 @@ def create_app(
 
     app.include_router(messaging_router)
     app.include_router(messages_router)
-    app.include_router(room_router)
     app.include_router(session_leases_router)
     app.include_router(service_registration_router)
     app.include_router(workspaces_router)

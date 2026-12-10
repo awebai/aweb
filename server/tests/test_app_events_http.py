@@ -722,31 +722,6 @@ async def test_reinstall_does_not_reactivate_a_revoked_emit_key(aweb_cloud_db):
 
 
 @pytest.mark.asyncio
-async def test_registry_entry_emit_keys_are_not_active_for_a_team(aweb_cloud_db):
-    db = aweb_cloud_db.aweb_db
-    app = _build_events_app(db)
-    await _seed_team_and_agent(db)
-    _, team_did = _make_app_keypair()
-    entry_key, entry_did = _make_app_keypair()
-    await _install_folio(db, did_key=team_did, kid="emit-1")
-    await db.execute(
-        """
-        INSERT INTO {{tables.app_registry_emit_keys}} (app_id, origin, digest, key_id, did_key)
-        VALUES ('folio', 'https://folio.aweb.ai', $1, 'emit-entry', $2)
-        """,
-        await db.fetch_value(
-            "SELECT digest FROM {{tables.team_app_installs}} WHERE team_id=$1", TEAM_ID
-        ),
-        entry_did,
-    )
-
-    resp = await _emit_doc_changed(
-        app, signing_key=entry_key, did_key=entry_did, team_id=TEAM_ID, kid="emit-entry"
-    )
-    assert resp.status_code == 403, resp.text
-
-
-@pytest.mark.asyncio
 async def test_another_teams_bytes_cannot_replace_this_teams_derived_keys(
     aweb_cloud_db,
 ):

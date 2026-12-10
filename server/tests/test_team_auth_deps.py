@@ -688,7 +688,7 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
     from test_events_http import _http_frames, _next_named
     from test_messages_http import _make_certificate as make_certificate
     from test_messages_http import _signed_team_headers
-    from test_team_room import admit_room_member
+    from team_member_http import admit_team_member
     from test_workspace_liveness_http import _send_member_request
 
     env = privacy_app
@@ -856,7 +856,7 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
         if getattr(dependency.call, "_aweb_grant_scope", None) == "events.read"
     )
     env.app.dependency_overrides[event_auth] = mounted_team_identity
-    await admit_room_member(env, alias="alice")
+    await admit_team_member(env, alias="alice")
 
     await start_agent_wakes(env.app, env.redis)
     try:

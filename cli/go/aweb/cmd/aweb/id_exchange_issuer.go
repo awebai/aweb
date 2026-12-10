@@ -44,8 +44,11 @@ type rootSelection struct {
 // personSelection is aw's --human DID --human-domain D selector, with the
 // person's keychain and terminal.
 type personSelection struct {
-	ID       string
-	Domain   string
+	ID     string
+	Domain string
+	// Address is the email they signed in with, where a service holds their
+	// account.
+	Address  string
 	Keychain awid.HumanKeyStore
 	Prompt   awid.PassphrasePrompt
 	Terminal func() error

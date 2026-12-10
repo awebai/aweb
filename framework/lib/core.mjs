@@ -166,6 +166,7 @@ import { CLAIM_VERBS, DEFAULT_TMUX_SESSION, LAUNCH_RECIPE_VERSION, claimAction, 
 import { LAYERS, PACKAGE_ID_RE } from "./package-catalog.mjs";
 import { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
 import { INSTANCE_IDENTITY_ENV, callerInstance } from "./caller-instance.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 import { readAutomation } from "./made-by-automation.mjs";
 import { workspaceOf } from "./agents-root.mjs";
 export { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
@@ -6179,7 +6180,7 @@ function quarantineInstanceHome({ home, instance, agent, soulDir, soulId, incomp
       incomplete.push(`independent retirement authority: ${e.message}`);
     }
   }
-  return ` — rollback INCOMPLETE. The instance home is RETAINED at ${home} because it holds the state needed to finish cleanup; it is not a live instance. Retry with \`oats retire ${instance}\`, then remove it once cleanup succeeds. Outstanding: ${incomplete.join("; ")}`;
+  return ` — rollback INCOMPLETE. The instance home is RETAINED at ${home} because it holds the state needed to finish cleanup; it is not a live instance. Remove it with \`${clientCommand()} retire ${instance}\`. Outstanding: ${incomplete.join("; ")}`;
 }
 
 /** The version of the stored digests a spawn baseline is written with (fingerprintTrees,
@@ -11986,7 +11987,7 @@ function retireSteps(root, name, o, found, at) {
       const noHook = !!cap && !cap.hooks?.retire;
       if (noHook) retryNonHook++;
       retryFailures.push(noHook
-        ? `${capId}: declares no retire hook, so OATS cannot verify or undo what its failed spawn hook may have created — clean up by hand, then remove the home with \`oats retire ${name} --force\``
+        ? `${capId}: declares no retire hook, so OATS cannot verify or undo what its failed spawn hook may have created — clean up by hand, then remove the home with \`${clientCommand()} retire ${name} --force\``
         : `retire hook ${capId}: did not run on this retry, so the cleanup it owed is unverified`);
     }
     if (!hookResults) { retryNonHook++; retryFailures.push("retire hooks could not be rerun (cleanup descriptor lost its context repo)"); }
