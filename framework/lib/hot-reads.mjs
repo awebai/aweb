@@ -19,6 +19,8 @@
 const DISPATCH = { argv: ["argv"], "command-flags": ["command-flags"], deprecation: ["deprecation"], errors: ["errors"], "session-resume-contract": ["session-resume-contract"], "captured-context": ["captured-context"] };
 /** A read that lists its deployment (LISTS_ITS_DEPLOYMENT in bin/oats.mjs): the observer and the list. */
 const LISTS = { "resolved-deployment": ["resolved-deployment"], deployments: ["deployments"] };
+/** Where `status` may run when aweb's client runs it (requireOrganisation in bin/oats.mjs). */
+const AWEB = { "deployment-path": ["deployment-path"], "framework-pair": ["framework-pair"] };
 /** The deployment reads (status and workspace status): their call scope (lib/read-call.mjs: the remote budget,
  *  the read session, `--max-age`'s parse), the local-input revision `--max-age` records, and the remote cache's
  *  location (lib/remote.mjs remoteCacheDirOf, a module read-call loads already). */
@@ -27,8 +29,8 @@ const OBSERVES = { "read-call": ["read-call"], "local-inputs": ["local-inputs"],
 const READS = {
   version: { ...DISPATCH, core: ["version"], version: ["version"], "kernel-features": ["kernel-features"], schedule: ["automation-api"], automations: ["automation-api"], "session-viewer": ["session-viewer"] },
   "session inspect": { ...DISPATCH, ...LISTS, "refused-text": ["refused-text"], core: ["session-inspect"] },
-  status: { ...DISPATCH, ...LISTS, ...OBSERVES, "roster-read": ["roster-read"], "workspace-read": ["workspace-read"], core: ["instance-listing"], "status-words": ["status-words"] },
-  "status --server": { ...DISPATCH, "status-words": ["status-words"], servers: ["servers"] },
+  status: { ...DISPATCH, ...AWEB, ...LISTS, ...OBSERVES, "roster-read": ["roster-read"], "workspace-read": ["workspace-read"], core: ["instance-listing"], "status-words": ["status-words"] },
+  "status --server": { ...DISPATCH, ...AWEB, "status-words": ["status-words"], servers: ["servers"] },
   "workspace status": { ...DISPATCH, ...LISTS, ...OBSERVES, "workspace-read": ["workspace-read"] },
   "instance events": { ...DISPATCH, ...LISTS, core: ["agents-root"], "instance-events": ["instance-events"], "instance-lifecycle": ["instance-address"] },
   "instance waiting clear": { ...DISPATCH, ...LISTS, core: ["soul-listing", "agents-root"], "instance-events": ["instance-events"], "instance-lifecycle": ["instance-address"] },
@@ -44,9 +46,11 @@ const LEAVES = {
   "automation-api": () => import("./automation-api.mjs"),
   "captured-context": () => import("./captured-context.mjs"),
   "command-flags": () => import("./command-flags.mjs"),
+  "deployment-path": () => import("./deployment-path.mjs"),
   deployments: () => import("./deployments.mjs"),
   deprecation: () => import("./deprecation.mjs"),
   errors: () => import("./errors.mjs"),
+  "framework-pair": () => import("./framework-pair.mjs"),
   "instance-address": () => import("./instance-address.mjs"),
   "instance-events": () => import("./instance-events.mjs"),
   "instance-listing": () => import("./instance-listing.mjs"),
