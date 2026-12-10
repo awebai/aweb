@@ -110,6 +110,7 @@ ADMIT_RUNS = 3
 # Case s's computer: the machine's identity home, where `aweb spawn` looks for it, and the soul its team offers.
 SPAWN_MACHINE_HOME = "/w/user/.config/aw/machine"
 SPAWN_SOUL = "helper"
+KERNEL_RECORDS = (".oats-native-record", ".oats-retirement")
 # Where the pair's package catalog has oats.framework (framework/package-catalog.json).
 FRAMEWORK_URL = "https://github.com/awebai/aweb.git"
 # K10: Bob reads his inbox for the agent's reply at most this many times, this many seconds apart.
@@ -3369,7 +3370,12 @@ class Journey:
         )
 
     def agent_homes(self, directory: Path) -> list[Path]:
-        return sorted(directory.glob("agents/*/instances/*"))
+        """The agents' homes under DIRECTORY, without the records the kernel keeps beside them."""
+        return sorted(
+            home
+            for home in directory.glob("agents/*/instances/*")
+            if home.name not in KERNEL_RECORDS
+        )
 
     def spawn_refused(
         self, name: str, code: str, home: str = "/w/user", cwd: str = "cwd"

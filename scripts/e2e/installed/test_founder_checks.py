@@ -1026,6 +1026,22 @@ class Spawn(unittest.TestCase):
                 with self.assertRaises(fj.Unexpected):
                     journey.spawn_refused("n", "E_X")
 
+    def test_the_kernel_s_own_records_are_not_agent_homes(self):
+        import tempfile
+        from pathlib import Path
+
+        journey = fj.Journey.__new__(fj.Journey)
+        directory = Path(tempfile.mkdtemp())
+        instances = directory / "agents/helper/instances"
+        for name in ("helper-1", ".oats-native-record", ".oats-retirement"):
+            (instances / name).mkdir(parents=True)
+        self.assertEqual(journey.agent_homes(directory), [instances / "helper-1"])
+        (instances / ".other").mkdir()
+        self.assertEqual(
+            journey.agent_homes(directory),
+            [instances / ".other", instances / "helper-1"],
+        )
+
     def test_the_agent_answers_to_the_founder(self):
         answer = {"outcome": "nearest_human", "human_id": "did:aw:F"}
         fj.check_answers_to(answer, 0, "did:aw:F")
