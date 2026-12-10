@@ -210,15 +210,38 @@ unchanged. ID-status reads are public and spend only the source-IP budget;
 there is no signed caller-key budget.
 Every registry route with an IP limiter accepts this rate-only exemption.
 Missing, wrong or unconfigured service credentials retain the public budgets.
-Public callers keep the existing 10/hour DID, namespace and team creation
-limits and 30/hour encryption-key, certificate and address registration limits.
-Visibility changes and team deletion allow 300/hour and certificate revocation
-1000/hour per IP: each already needs a controller signature, so the public
-budget only stops a runaway client. Principal-attestation record publishes
-allow 3000/hour per IP before authentication, and 2500/hour per team, charged
-only after the team-controller signature verifies, so unauthenticated traffic
-cannot spend a team's allowance. A 1,000-certificate backfill, about 2,000
-records, fits within one hour.
+**What a signed write counts against.** A write counts against whoever signed
+it once the registry has verified that signer's authority, and not against the
+address it came from: a company behind one address has one address but many
+teams and identities. Until then, and if the check fails, it counts against
+the address, whose limit also refuses it before the check. A verified write
+refused for its content is still the signer's. A signer past its own limit is
+answered 429 and nothing is written.
+
+| Signer | Operations | Per hour |
+| --- | --- | --- |
+| The team | `certificate_register`, `certificate_revoke` | 1000 |
+| | `attestation_record_publish` | 2500 |
+| | `team_update` | 300 |
+| | `team_server_publish` | 30 |
+| The namespace | `address_register`, `address_update`, `address_delete`, `address_reassign`, `address_atomic_claim` | 1000 |
+| | `team_create`, `team_delete` | 300 |
+| | `team_rotate`, `namespace_update`, `namespace_rotate` | 30 |
+| | `namespace_delete` | 10 |
+| The identity | `did_update`, `did_encryption_key_publish` | 30 |
+| The issuing identity | `id_certificate_register` | 300 |
+| The revoking identity or namespace | `id_certificate_revoke` | 300 |
+
+By address, a verified signer's operations allow 300 an hour, `certificate_revoke`
+1000 and `attestation_record_publish` 3000.
+
+These always count against the address: DID registration and namespace
+registration (10 an hour each), because anybody can make keys and the registry
+holds no signer for them yet; an ID certificate issued by a namespace, whose
+limit would otherwise be shared by everyone enrolling under that domain; `namespace_reverify`, which is unsigned; A2A
+publications; and a team-server record or encryption-key assertion that is
+already stored, because both are public and anybody can resend one.
+
 It never authorizes a write, and must not be shared with
 clients or sent to a discovered external registry. Missing credentials use the
 normal visibility and public-IP rules. A wrong presented credential grants no
@@ -1026,8 +1049,8 @@ GET    /v1/namespaces/{domain}/teams/{name}/revocations
 PUT    /v1/namespaces/{domain}/teams/{name}/server
        Publish the team's aweb.team-server/1 record.
        Auth: the record's own signature by the CURRENT team key; no request
-       signature. Own team_server_publish public-IP bucket: 30 publishes per
-       hour; trusted service publishes are exempt.
+       signature. 30 new records per team per hour (team_server_publish);
+       trusted service publishes are exempt.
        Body: { "record": { "v": 1, "type": "aweb.team-server",
                            "team_id": "backend:acme.com",
                            "team_did_key": "did:key:z6Mk...",
@@ -1090,9 +1113,8 @@ PUT    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/person
        (409 record_not_newer). Custody needs an active certificate with that
        member_did_key and a custodian registered with at least one issuer key
        (409 custodian_not_registered) and is immutable apart from a re-sign
-       after rotation (409 custody_immutable). Rate limits: 3000/hour per IP
-       before authentication and 2500/hour per team after it; the trusted
-       service token is exempt from both.
+       after rotation (409 custody_immutable). Rate limit: 2500/hour per
+       team; the trusted service token is exempt.
 
 GET    /v1/namespaces/{domain}/teams/{name}/custodians/{custodian_id}
 GET    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/custody

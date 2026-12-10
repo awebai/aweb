@@ -215,8 +215,13 @@ async def register_certificate(
     signer: str,
     dns_authority: DomainAuthority | None,
     clock: Clock,
+    count_issuer: Callable[[str], Awaitable[None]],
 ) -> dict:
-    """Register the leaf of a structurally verified ``chain``; return the receipt."""
+    """Register the leaf of a structurally verified ``chain``; return the receipt.
+
+    ``count_issuer`` is called with the issuing identity once the gate accepts
+    its certificate, before anything is written.
+    """
     signed = chain[-1]
     cert = signed["certificate"]
     digest = id_certificate_id(cert)
@@ -281,6 +286,8 @@ async def register_certificate(
         )
         if isinstance(verdict, Refused):
             raise IdentityTreeRefusal(verdict.code, verdict.status)
+        if parent_did is not None:
+            await count_issuer(parent_did)
         if isinstance(verdict, Repeated):
             return {
                 "certificate_id": digest,
