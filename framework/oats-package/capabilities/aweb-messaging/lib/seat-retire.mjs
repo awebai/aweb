@@ -28,7 +28,7 @@ function failed(run, receipt, argv) {
   const answer = run([receipt.binding.client.path, ...argv], { timeoutMs: NATIVE_TIMEOUT_MS });
   if (answer.status === 0) return null;
   const error = answer.json?.error;
-  return `aweb ${argv.slice(0, 3).join(" ")}: ${error?.message ?? `exited ${answer.status}`}`;
+  return `aweb ${argv.slice(argv[0] === "--identity-home" ? 2 : 0).slice(0, 3).join(" ")}: ${error?.message ?? `exited ${answer.status}`}`;
 }
 
 export function retireSeat(env, run = runNative) {
@@ -68,8 +68,12 @@ function undo(receipt, home, env, run) {
     const certificate = admittedCertificate(receipt, home);
     if (!certificate) return incomplete("seat_admission_unreadable", "the admission's result in the home is not the one the receipt pins; the home is kept");
     const founder = JSON.parse(env.OATS_SETTINGS || "{}").team_founder_home;
-    if (!founder) return incomplete("seat_member", `this agent is a member of ${binding.team.id}, and this retire has no founder home to remove it with: whoever holds the team's key removes the member certificate ${certificate}; the home is kept`);
-    const why = failed(run, receipt, ["id", "team", "remove-member", "--team", binding.team.name, "--namespace", binding.team.namespace, "--cert-id", certificate, "--founder-home", founder, "--json"]);
+    const { team } = binding, named = ["--team", team.name, "--namespace", team.namespace, "--cert-id", certificate];
+    // A hosted team's key is its service's, which ends the membership for the seat's own key.
+    const hosted = team.admission === "hosted";
+    if (!founder && !hosted) return incomplete("seat_member", `this agent is a member of ${binding.team.id}, and this retire has no founder home to remove it with: whoever holds the team's key removes the member certificate ${certificate}; the home is kept`);
+    const why = failed(run, receipt, hosted ? ["--identity-home", join(home, SEAT_HOME), "id", "team", "leave", ...named, "--service", team.api_base, "--json"]
+      : ["id", "team", "remove-member", ...named, "--founder-home", founder, "--json"]);
     if (why) return incomplete("seat_member", `${why}; the agent is still a member of ${binding.team.id}, and its home is kept`);
   }
   return { meta: { retired: true } };

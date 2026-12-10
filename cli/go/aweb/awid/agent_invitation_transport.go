@@ -23,6 +23,8 @@ const (
 	// MemberInvitationMint is a hosted team's address invitation of a
 	// person, minted by a holder of the team's admission authority.
 	MemberInvitationMint
+	// AgentLeave ends the membership an agent's own key was admitted with.
+	AgentLeave
 )
 
 // AgentInvitationHTTPResponse is bounded transport data, NOT a verified
@@ -54,7 +56,7 @@ func (r AgentInvitationHTTPResponse) Format(s fmt.State, _ rune) {
 // never its inner bearer or a re-encoded envelope. Bytes are sent unchanged.
 //
 // Mint uses the starter's existing team request signer. Inspect sends no ambient
-// credentials. Accept uses only the prepared identity's possession proof over
+// credentials. Accept and leave use only the prepared identity's possession proof over
 // the actual mounted method/path/body. None of these facts alone proves the
 // service's authority or that a returned token is fixed-subject.
 //
@@ -76,6 +78,8 @@ func (c *Client) PostAgentInvitation(ctx context.Context, operation AgentInvitat
 		path = "/api/v1/spawn/agent-invitations/accept"
 	case MemberInvitationMint:
 		path = "/api/v1/organisations/member-invitations"
+	case AgentLeave:
+		path = "/api/v1/spawn/agent-leave"
 	default:
 		return nil, errors.New("select a supported agent invitation operation")
 	}
@@ -91,9 +95,9 @@ func (c *Client) PostAgentInvitation(ctx context.Context, operation AgentInvitat
 			if err := c.signRequest(req, body); err != nil {
 				return invitationRequestError(ctx, err, "could not sign the invitation request; check the starter's current team authority")
 			}
-		case AgentInvitationAccept:
+		case AgentInvitationAccept, AgentLeave:
 			if c.grantID != "" || len(c.signingKey) != ed25519.PrivateKeySize || c.did == "" {
-				return errors.New("accept requires the prepared subject's identity key; select its original home")
+				return errors.New("this request requires the prepared subject's identity key; select its original home")
 			}
 			for name, value := range onboardingDIDKeyHeaders(req.Method, req.URL.Path, body, c.signingKey) {
 				req.Header.Set(name, value)
