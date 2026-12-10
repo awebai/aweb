@@ -288,16 +288,27 @@ test("aweb's agents have a tmux session of their own, whatever OATS's is", async
   assert.notEqual(theirs, "aweb-agents");
 });
 
-test("an agent whose start did not finish reads FAILED and is not started again, and both name its retire", async (t) => {
-  const w = await beside(t);
-  const home = spawnHelper(w).result.home;
-  // What a start that failed leaves, when its clean-up did too.
-  writeFileSync(join(home, ".oats-rollback-incomplete.json"), JSON.stringify({ instance: "helper-1", reason: "spawn rolled back and compensation did not complete" }));
-  const said = (...args) => { const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }); return r.stdout + r.stderr; };
-  assert.match(said("status"), /helper-1  FAILED  its start or its removal did not finish: run `aweb retire helper-1`/);
-  const { error } = w.aweb(["start", "helper-1"]);
-  assert.equal(error.code, "E_INSTANCE_RETIRING");
-  assert.match(error.message, /Run `aweb retire helper-1`$/);
+test("an agent whose spawn failed, and whose clean-up did too, reads FAILED, is not started, and is retired as both say", (t) => {
+  const org = organisation(t), settled = join(org.base, "settled");
+  // Its identity, say: a spawn that fails, and an end that the service cannot give yet.
+  const hook = `import { existsSync } from "node:fs";
+if (process.env.OATS_EVENT === "spawn") process.exit(1);
+console.log(JSON.stringify({ meta: { retired: existsSync(${JSON.stringify(settled)}) } }));`;
+  const souls = repository(org.base, "souls", { souls: ["helper"], files: {
+    "capabilities/acme.flaky/oats.json": JSON.stringify({ capability: "acme.flaky", version: "0.0.0", description: "flaky", compatibility: { oats: ">=0.24.0" }, hooks: { spawn: { command: "hook.mjs", required: true }, retire: "hook.mjs" } }),
+    "capabilities/acme.flaky/hook.mjs": hook,
+  } });
+  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\ndefaults: { capabilities: [acme.flaky] }\nteams:\n  product: { souls: [helper] }\n`);
+  const run = (...args) => { const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: org.dir, env: org.env, encoding: "utf8" }); return r.stdout + r.stderr; };
+  assert.match(run("spawn", "helper", "--team", "product", "--no-launch", "--harness", "claude"), /rollback INCOMPLETE.*Remove it with `aweb retire helper-1`/s);
+  assert.match(run("status"), /helper-1  FAILED  its start or its removal did not finish: run `aweb retire helper-1`/);
+  assert.match(run("start", "helper-1"), /^aweb: .*Run `aweb retire helper-1`$/m);
+  const home = join(org.dir, "agents", "helper", "instances", "helper-1");
+  assert.match(run("retire", "helper-1"), /retire hook acme.flaky/);
+  assert.equal(existsSync(home), true);
+  writeFileSync(settled, "");
+  const said = run("retire", "helper-1");
+  assert.equal(existsSync(home), false, said);
 });
 
 test("a lost agent's way back is aweb's", async () => {
@@ -307,6 +318,13 @@ test("a lost agent's way back is aweb's", async () => {
     enterFrameworkPair();
     console.log(lostLine({ instance: "helper-1", home: "/nowhere", running: false, sessionEnd: "lost" }));`], { encoding: "utf8" });
   assert.equal(r.stdout, "lost: `aweb start helper-1 --resume` brings it back\n", r.stderr);
+});
+
+test("status says nothing of a branch of an agent that has none", async (t) => {
+  const w = await beside(t);
+  assert.equal(spawnHelper(w).error, undefined);
+  const r = spawnSync(process.execPath, [LAUNCHER, "status"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" });
+  assert.match(r.stdout, /helper-1  idle  \(directory\)/);
 });
 
 test("aweb's commands give a person aweb's own usage", async (t) => {

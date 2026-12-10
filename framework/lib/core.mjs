@@ -5338,7 +5338,7 @@ function* spawnBody(root, agent, o = {}) {
         }
         return { unconfirmed: true, note: quarantineInstanceHome({
           home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
-          repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {},
+          repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {}, workspaceRecord,
           launched: false, directoryHome: homeReal,
         }) };
       }
@@ -5367,7 +5367,7 @@ function* spawnBody(root, agent, o = {}) {
         }
         return { unconfirmed: true, note: quarantineInstanceHome({
           home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
-          repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {},
+          repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {}, workspaceRecord,
           launched: true, tmux: spawnTmux, directoryHome: homeReal, recordRetirementBaseline: true,
         }) };
       }
@@ -5387,7 +5387,7 @@ function* spawnBody(root, agent, o = {}) {
       }
       const note = quarantineInstanceHome({
         home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
-        repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {}, compensationMeta,
+        repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {}, compensationMeta, workspaceRecord,
         launched: false, directoryPreservation: true, directoryHome: homeReal,
         // (A provider home stays one in its receipt: its composition is what its cleanup runs by.)
         ...(provider ? { session: { backend, provider: provider.capability } } : {}),
@@ -5470,7 +5470,7 @@ function* spawnBody(root, agent, o = {}) {
         home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete,
         failed,
         outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg,
-        hookMeta: hookRes.meta || {}, compensationMeta, launched: false, session: plannedSession,
+        hookMeta: hookRes.meta || {}, compensationMeta, launched: false, session: plannedSession, workspaceRecord,
         directoryHome: homeReal, recordRetirementBaseline: true,
       });
     } else {
@@ -6132,7 +6132,7 @@ function buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, f
           ...spawnReceiptMember(cap),
         })),
         capabilityMeta: hookMeta || {},
-        // A spawn's in-progress marker: the record's `workspace`, `teams` and `defaultTeam`, which
+        // A spawn's marker: the record's `workspace`, `teams` and `defaultTeam`, which
         // the retire hooks' team and workspace environment is read from and the stub does not hold.
         ...workspaceRecord,
       },
@@ -6151,8 +6151,8 @@ function writeQuarantineMarker(home, marker, extra = {}, mode) {
 function writeQuarantineMarkerAt(path, marker, mode) {
   writeJsonAtomic(path, marker, mode, { durable: bearsSpawnReceipt(marker?.cleanup?.capabilityRuntime) });
 }
-function quarantineInstanceHome({ home, instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, session = null, recordRetirementBaseline = false, reason, directoryPreservation = false, orphanedWork = false, directoryHome = realPathOrNearest(home) }) {
-  const marker = buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation, orphanedWork });
+function quarantineInstanceHome({ home, instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, session = null, recordRetirementBaseline = false, reason, directoryPreservation = false, orphanedWork = false, workspaceRecord, directoryHome = realPathOrNearest(home) }) {
+  const marker = buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation, orphanedWork, workspaceRecord });
   try {
     if (work === "directory") {
       assertDirectoryHome(home, directoryHome);
