@@ -5,8 +5,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DEV_CHANNEL_ENTRIES, FLAG_IGNORED_ENTRIES, validateDevChannelEntries, normalizeScreen, matchDevChannelEntry, matchFlagIgnoredEntry,
-  devChannelDifference, claudeVersionOf, launchPromptEngages } from "../lib/launch-prompt-fixtures.mjs";
-import { raw296, raw289, linux296, flagIgnored, flagIgnoredHidden, edit } from "./helpers/dev-channel-screens.mjs";
+  devChannelDifference, claudeVersionOf, launchPromptEngages, STANDING_PLUGIN } from "../lib/launch-prompt-fixtures.mjs";
+import { raw296, raw289, linux296, standing334, flagIgnored, flagIgnoredHidden, standingFlagIgnored, edit } from "./helpers/dev-channel-screens.mjs";
 
 // The development-channel argument, as Claude printed it in a captured prompt: the flag the
 // prompt names and the one channel it lists.
@@ -29,8 +29,19 @@ test("recorded fixture bytes match their provenance", () => {
   }
 });
 
-test("the shipped tolerance list is one structurally valid entry with captured provenance", () => {
-  assert.equal(DEV_CHANNEL_ENTRIES.length, 1);
+test("aweb's own channel: its start engages the prompt, and the prompt Claude shows for it is an entry of its own", () => {
+  const argv = ["--model", "m", "--plugin-dir", "/h/.oats/modules/aweb.messaging/plugin", DEV, STANDING_PLUGIN, "--", "Read TASK.md"];
+  assert.equal(launchPromptEngages({ harness: "claude", argv }), true);
+  assert.equal(launchPromptEngages({ harness: "codex", argv }), false);
+  assert.equal(launchPromptEngages({ harness: "claude", argv: argv.map(a => a === STANDING_PLUGIN ? "plugin:other@inline" : a) }), false);
+  for (const screen of standing334) {
+    assert.equal(matchDevChannelEntry(screen)?.id, "aweb-standing-dev-channel-confirmation-1");
+    assert.equal(matchDevChannelEntry(edit(screen, STANDING_PLUGIN, "plugin:other@inline")), null);
+  }
+});
+
+test("the shipped tolerance list is one structurally valid entry for each aweb channel, with captured provenance", () => {
+  assert.equal(DEV_CHANNEL_ENTRIES.length, 2);
   const [entry] = DEV_CHANNEL_ENTRIES;
   assert.equal(entry.text, normalizeScreen(raw296));
   assert.equal(entry.selected, "❯ 1. I am using this for local development");
@@ -136,7 +147,7 @@ test("the Claude version comes from the executable's real path, never from runni
 const NOTICE = "▎ --dangerously-load-development-channels ignored\n▎ (plugin:aweb-channel@awebai-marketplace)\n▎ Channels are not currently available\n";
 
 test("the shipped flag-ignored entry is the notice block of the live 2.1.296 capture", () => {
-  assert.equal(FLAG_IGNORED_ENTRIES.length, 1);
+  assert.equal(FLAG_IGNORED_ENTRIES.length, 2);
   const [entry] = FLAG_IGNORED_ENTRIES;
   assert.equal(entry.kind, "flag-ignored");
   assert.equal(entry.input, "none", "the entry says it takes no input");
@@ -147,6 +158,13 @@ test("the shipped flag-ignored entry is the notice block of the live 2.1.296 cap
   assert.equal(matchFlagIgnoredEntry(flagIgnored)?.id, entry.id);
   assert.equal(matchDevChannelEntry(flagIgnored), null, "the notice never confirms anything");
   assert.equal(matchFlagIgnoredEntry(raw296), null);
+});
+
+test("the notice of aweb's own channel matches its own entry at each captured size", () => {
+  for (const screen of standingFlagIgnored) {
+    assert.equal(matchFlagIgnoredEntry(screen)?.id, "aweb-standing-dev-channel-flag-ignored-1");
+    assert.equal(matchDevChannelEntry(screen), null);
+  }
 });
 
 test("a notice hidden behind 'more notices hidden' is no match: the visible block is another notice", () => {
@@ -187,7 +205,7 @@ for (const [name, mutate] of [
 ]) {
   test(`a hand-edited flag-ignored entry with ${name} fails validation`, () => {
     const entries = structuredClone([...DEV_CHANNEL_ENTRIES, ...FLAG_IGNORED_ENTRIES]);
-    mutate(entries[1]);
+    mutate(entries[DEV_CHANNEL_ENTRIES.length]);
     assert.throws(() => validateDevChannelEntries(entries), /dev-channel tolerance entry/);
   });
 }

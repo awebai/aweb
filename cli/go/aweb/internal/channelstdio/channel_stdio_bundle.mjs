@@ -3440,7 +3440,7 @@ function signCanonical(payload, signingKey) {
 }
 function signRequestHeaders(options) {
   const target = signedTarget(options.baseURL, options.path, options.method, options.bodyText || "");
-  const signed = signCanonical({ v: 2, ...target, [options.claim]: options.value, timestamp: options.timestamp }, options.signingKey);
+  const signed = signCanonical({ v: 2, ...target, [options.claim]: options.value, timestamp: options.timestamp, ...options.standing ? { standing: options.standing } : {} }, options.signingKey);
   return {
     Authorization: `DIDKey ${signed.did} ${signed.signature}`,
     "X-AWEB-Timestamp": options.timestamp,
@@ -3461,12 +3461,14 @@ function signIdentityGrantHeaders(options) {
   };
 }
 var APIClient = class {
-  constructor(baseURL, auth) {
+  constructor(baseURL, auth, standing) {
     this.baseURL = baseURL;
     this.auth = auth;
+    this.standing = standing;
   }
   baseURL;
   auth;
+  standing;
   /**
    * Take the credentials of a client built from the same identity home read
    * again: a renewed certificate or grant, or the key and certificate a key
@@ -3514,54 +3516,52 @@ var APIClient = class {
     return readBoundedJSON(await this.send(method, path, body, noCache, signal));
   }
   async send(method, path, body, noCache = false, signal) {
-    const url = this.baseURL + path;
     const bodyText = body === void 0 ? "" : JSON.stringify(body);
     const headers = {
-      Accept: "application/json",
-      ...this.authHeaders(method, path, bodyText)
+      Accept: "application/json"
     };
     if (noCache) headers["Cache-Control"] = "no-cache";
     const init = {
       method,
       headers,
-      redirect: "error",
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(3e4)]) : AbortSignal.timeout(3e4)
     };
-    if (body !== void 0) {
-      headers["Content-Type"] = "application/json";
-      init.body = bodyText;
-    }
-    const resp = await fetch(url, init);
-    if (!resp.ok) {
-      const text2 = await readSafeErrorExcerpt(resp).catch(() => "");
-      throw new APIError(resp.status, text2, retryAfterSeconds(resp.headers.get("Retry-After")));
-    }
-    return resp;
+    if (body !== void 0) headers["Content-Type"] = "application/json";
+    return this.fetchSigned(path, init, body === void 0 ? void 0 : bodyText);
   }
-  /** Open an SSE stream. Returns the raw Response for streaming. */
-  async openSSE(path, signal) {
-    const url = this.baseURL + path;
-    const resp = await fetch(url, {
-      signal,
-      redirect: "error",
-      headers: {
-        Accept: "text/event-stream",
-        "Cache-Control": "no-cache",
-        ...this.authHeaders("GET", path, "")
-      }
-    });
-    if (!resp.ok) {
+  /**
+   * Sign a request and send it. One refused for its member standing, which the
+   * server does before any effect, is signed and sent once more with new
+   * statements; every other failure is the caller's.
+   */
+  async fetchSigned(path, init, body) {
+    for (let renew = false; ; renew = true) {
+      const resp = await fetch(this.baseURL + path, {
+        ...init,
+        headers: { ...init.headers, ...await this.authHeaders(init.method, path, body ?? "", renew) },
+        redirect: "error",
+        ...body === void 0 ? {} : { body }
+      });
+      if (resp.ok) return resp;
       const text2 = await readSafeErrorExcerpt(resp).catch(() => "");
+      if (!renew && this.standing && STANDING_REFUSALS.has(refusalCode(resp.status, text2))) continue;
       const retryAfter = resp.headers.get("Retry-After");
       throw new APIError(resp.status, text2, retryAfterSeconds(retryAfter), retryAfter ?? void 0);
     }
-    return resp;
   }
-  authHeaders(method, path, bodyText) {
+  /** Open an SSE stream. Returns the raw Response for streaming. */
+  async openSSE(path, signal) {
+    return this.fetchSigned(path, {
+      method: "GET",
+      headers: { Accept: "text/event-stream", "Cache-Control": "no-cache" },
+      signal
+    });
+  }
+  async authHeaders(method, path, bodyText, renewStanding) {
     if (this.auth.authMode === "grant") {
       return this.grantAuthHeaders(method, path, bodyText);
     }
-    return this.usesIdentityMessagingAuth(path) ? this.identityAuthHeaders(method, path, bodyText) : this.teamAuthHeaders(method, path, bodyText);
+    return this.usesIdentityMessagingAuth(path) ? this.identityAuthHeaders(method, path, bodyText) : this.teamAuthHeaders(method, path, bodyText, await this.standing?.statements(renewStanding));
   }
   usesIdentityMessagingAuth(path) {
     const cleanPath = path.split("?", 1)[0] ?? path;
@@ -3578,8 +3578,8 @@ var APIClient = class {
       "X-AWEB-Signed-Payload": signed["X-AWEB-Signed-Payload"]
     };
   }
-  rootAuthHeaders(method, path, bodyText, claim, value) {
-    const signed = signRequestHeaders({ baseURL: this.baseURL, path, method, bodyText, signingKey: this.auth.signingKey, claim, value, timestamp: canonicalTimestamp() });
+  rootAuthHeaders(method, path, bodyText, claim, value, standing) {
+    const signed = signRequestHeaders({ baseURL: this.baseURL, path, method, bodyText, signingKey: this.auth.signingKey, claim, value, timestamp: canonicalTimestamp(), standing });
     return {
       Authorization: signed.Authorization,
       "X-AWEB-Timestamp": signed["X-AWEB-Timestamp"],
@@ -3592,9 +3592,9 @@ var APIClient = class {
     if (stableID) headers["X-AWEB-DID-AW"] = stableID;
     return headers;
   }
-  teamAuthHeaders(method, path, bodyText) {
+  teamAuthHeaders(method, path, bodyText, standing) {
     return {
-      ...this.rootAuthHeaders(method, path, bodyText, "team_id", this.auth.teamID),
+      ...this.rootAuthHeaders(method, path, bodyText, "team_id", this.auth.teamID, standing),
       "X-AWID-Team-Certificate": this.auth.teamCertificateHeader
     };
   }
@@ -3612,6 +3612,15 @@ var APIError = class extends Error {
   retryAfterSeconds;
   retryAfter;
 };
+var STANDING_REFUSALS = /* @__PURE__ */ new Set(["standing_required", "standing_invalid", "standing_denied"]);
+function refusalCode(status, text2) {
+  if (status !== 401 && status !== 403) return "";
+  try {
+    return String(JSON.parse(text2).detail?.code ?? "");
+  } catch {
+    return "";
+  }
+}
 function retryAfterSeconds(header) {
   return header !== null && /^\d+$/.test(header.trim()) ? Number(header.trim()) : void 0;
 }
@@ -10956,6 +10965,34 @@ function createLocalAWDecryptProvider(options) {
     }
   };
 }
+function createLocalAWStandingSource(options) {
+  const awCommand = options.awCommand || process.env.AW_BIN || "aw";
+  const identityArgs = options.identityHome?.trim() ? ["--identity-home", options.identityHome.trim()] : [];
+  const teamArgs = options.teamID?.trim() ? ["--team", options.teamID.trim()] : [];
+  let kept = [];
+  let usableUntil = 0;
+  let reading;
+  const read = async (renew) => {
+    const { stdout } = await execFileAsync(
+      awCommand,
+      [...identityArgs, ...teamArgs, "channel", "standing", ...renew ? ["--renew"] : []],
+      { cwd: options.workdir, timeout: 3e4, maxBuffer: 1024 * 1024 }
+    );
+    const { statements } = parseJSONOutput(stdout);
+    const expiry = Math.min(...(statements ?? []).map((statement) => Date.parse(statement.expires_at ?? "")));
+    if (!statements?.length || !Number.isFinite(expiry)) throw new Error("aweb gave no member standing statement");
+    usableUntil = expiry - 6e4;
+    return kept = statements;
+  };
+  return {
+    statements(renew) {
+      if (!renew && Date.now() < usableUntil) return Promise.resolve(kept);
+      return reading ??= read(renew).finally(() => {
+        reading = void 0;
+      });
+    }
+  };
+}
 function execFileWithInput(command, args, input, cwd) {
   return new Promise((resolve2, reject) => {
     const child = spawn(command, args, { cwd, stdio: ["pipe", "pipe", "pipe"] });
@@ -11247,7 +11284,7 @@ function createRegistryResolver(config, resolveTxt3) {
     identityAddress: config.address
   });
 }
-function createChannelClient(config) {
+function createChannelClient(config, standing) {
   const client = new APIClient(config.baseURL, {
     did: config.did,
     stableID: config.stableID,
@@ -11256,7 +11293,7 @@ function createChannelClient(config) {
     teamCertificateHeader: config.teamCertificateHeader,
     authMode: config.authMode,
     grantID: config.grantID
-  });
+  }, standing);
   if (config.authMode !== "grant" && !client.hasTeamCertificateAuth(config.teamID)) {
     throw new Error(`selected active team ${config.teamID} is missing certificate signing authentication`);
   }
@@ -11698,7 +11735,7 @@ async function dispatchChatEvent(options, dispatched, event) {
     await persistDeliveryMark(options, dispatched, key, messageEvent, lane);
     presentedMessageIds.push(msg.message_id);
   }
-  if (presentedMessageIds.length > 0) {
+  if (options.chatAcknowledgment !== "manual" && presentedMessageIds.length > 0) {
     emitTrace(options, "ack_started", event, lane);
     await markRead(options.client, event.session_id, presentedMessageIds);
     emitTrace(options, "ack_completed", event, lane);
@@ -11981,7 +12018,7 @@ async function main() {
     return { ...loaded, registryURL: init.registry };
   };
   const config = await load2();
-  const client = createChannelClient(config);
+  const client = createChannelClient(config, createLocalAWStandingSource({ workdir, awCommand: init.aw_command, identityHome: init.identity_home, teamID: config.teamID }));
   const abort = new AbortController();
   process.once("SIGINT", () => abort.abort());
   process.once("SIGTERM", () => abort.abort());
@@ -12022,8 +12059,10 @@ async function main() {
     // The integration acks mail itself once it has handled the message
     // (aweb mail ack), so refused or failed mail stays unread and can be
     // recovered from the inbox. The delivery store keeps this channel from
-    // presenting it again. Chat is marked read on presentation, as core does.
+    // presenting it again. Chat is marked read on presentation, as core does,
+    // unless the integration says it marks that itself too (aweb chat read).
     mailAcknowledgment: "manual",
+    chatAcknowledgment: process.env.AWEB_CHANNEL_CHAT_READ === "manual" ? "manual" : "delivery",
     deliveryStorePath: init.delivery_store_path,
     undeliveredLogPath: init.undelivered_log_path,
     localDecrypt: createLocalAWDecryptProvider({ workdir, awCommand: init.aw_command, identityHome: init.identity_home, teamID: config.teamID }),

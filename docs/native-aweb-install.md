@@ -121,11 +121,13 @@ Send Bob the invitation it prints, privately. Bob follows this guide as far as
 step 3, then signs in and joins:
 
 ```sh
+cd ~
 aweb auth login bob@example.com
 aweb team join
 ```
 
-`team join` asks for the invitation.
+`team join` asks for the invitation. Then it makes a directory named after
+the organization, and prints the commands that start an agent of Bob's there.
 
 ## Later: a new version
 

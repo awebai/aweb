@@ -118,5 +118,49 @@
     "capture": "the witness's unedited tmux capture-pane -p of a transient frame Claude prints while starting (its renderer fallback notice); one second later the pane showed the banner, the flag-ignored notice and a running session; no key was sent; capturedAt is the witness's first-seen time",
     "bytes": 236,
     "sha256": "9b341fbaa513d7e7e5e242e83372d79ce5291da994450298b6353672ad3d3fb9"
+  },
+  "claude-2.1.334-darwin-arm64-standing-110x35.txt": {
+    "claudeVersion": "2.1.334",
+    "platform": "darwin-arm64",
+    "capturedAt": "2026-12-10T16:35:48Z",
+    "width": 110,
+    "height": 35,
+    "source": "aweb-adyx.25.2",
+    "capture": "unedited tmux capture-pane -p on a private socket, before any key: claude --plugin-dir DIR --dangerously-load-development-channels plugin:aweb-channel-standing@inline, in a trusted empty directory",
+    "bytes": 760,
+    "sha256": "cf116b747b9ec87c072e834aa832aa7bab462a3201ae6334c7a555b9072447f5"
+  },
+  "claude-2.1.334-darwin-arm64-standing-80x35.txt": {
+    "claudeVersion": "2.1.334",
+    "platform": "darwin-arm64",
+    "capturedAt": "2026-12-10T16:35:55Z",
+    "width": 80,
+    "height": 35,
+    "source": "aweb-adyx.25.2",
+    "capture": "unedited tmux capture-pane -p on a private socket, before any key: claude --plugin-dir DIR --dangerously-load-development-channels plugin:aweb-channel-standing@inline, in a trusted empty directory",
+    "bytes": 671,
+    "sha256": "eb834ef5f0a0fc56e5b043e6658b4a0e5706d4ba82842a3c22f9c69de7833ccf"
+  },
+  "claude-2.1.334-darwin-arm64-standing-flag-ignored-110x35.txt": {
+    "claudeVersion": "2.1.334",
+    "platform": "darwin-arm64",
+    "capturedAt": "2026-12-10T17:02:49Z",
+    "width": 110,
+    "height": 35,
+    "source": "aweb-adyx.25.2",
+    "capture": "tmux capture-pane -p on a private socket, no key sent: the confirmation captures' command, with DISABLE_TELEMETRY=1 and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 so that no other notice hides this one; the banner's account and folder are replaced",
+    "bytes": 1111,
+    "sha256": "b017e342035f2c0a42a4570781131fcd518461c41d58d66c9f8cb113d0067272"
+  },
+  "claude-2.1.334-darwin-arm64-standing-flag-ignored-80x35.txt": {
+    "claudeVersion": "2.1.334",
+    "platform": "darwin-arm64",
+    "capturedAt": "2026-12-10T17:03:01Z",
+    "width": 80,
+    "height": 35,
+    "source": "aweb-adyx.25.2",
+    "capture": "tmux capture-pane -p on a private socket, no key sent: the confirmation captures' command, with DISABLE_TELEMETRY=1 and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 so that no other notice hides this one; the banner's account and folder are replaced",
+    "bytes": 906,
+    "sha256": "aa910d1e95b33148a788d4877e179a7fb49a0fa0ba4995bc8df45a2c584edf8a"
   }
 }

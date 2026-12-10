@@ -26,7 +26,7 @@ function signedTarget(baseURL: string, path: string, method: string, bodyText: s
   };
 }
 
-function signCanonical(payload: Record<string, string | number>, signingKey: Uint8Array): { did: string; signature: string; canonicalPayload: string; signedPayload: string } {
+function signCanonical(payload: Record<string, unknown>, signingKey: Uint8Array): { did: string; signature: string; canonicalPayload: string; signedPayload: string } {
   const canonicalPayload = canonicalJSONValue(payload, "unsupported request signing value");
   return {
     did: computeDIDKey(publicKeyFromSeed(signingKey)),
@@ -41,9 +41,9 @@ function signCanonical(payload: Record<string, string | number>, signingKey: Uin
  * A certificate request binds `team_id`; an identity request binds `did_aw`,
  * the empty string for a local identity.
  */
-export function signRequestHeaders(options: { baseURL: string; path: string; method: string; bodyText?: string; signingKey: Uint8Array; claim: "team_id" | "did_aw"; value: string; timestamp: string }): Record<string, string> & { canonicalPayload: string } {
+export function signRequestHeaders(options: { baseURL: string; path: string; method: string; bodyText?: string; signingKey: Uint8Array; claim: "team_id" | "did_aw"; value: string; timestamp: string; standing?: object[] }): Record<string, string> & { canonicalPayload: string } {
   const target = signedTarget(options.baseURL, options.path, options.method, options.bodyText || "");
-  const signed = signCanonical({ v: 2, ...target, [options.claim]: options.value, timestamp: options.timestamp }, options.signingKey);
+  const signed = signCanonical({ v: 2, ...target, [options.claim]: options.value, timestamp: options.timestamp, ...(options.standing ? { standing: options.standing } : {}) }, options.signingKey);
   return {
     Authorization: `DIDKey ${signed.did} ${signed.signature}`,
     "X-AWEB-Timestamp": options.timestamp,
@@ -65,6 +65,15 @@ export function signIdentityGrantHeaders(options: { baseURL: string; path: strin
   };
 }
 
+/**
+ * The member standing statements of a team request
+ * (docs/team-auth-envelope-v2.md, "Ordinary member standing"), complete and in
+ * order. renew asks for new ones after the server refused those it was given.
+ */
+export interface MemberStandingSource {
+  statements(renew: boolean): Promise<object[]>;
+}
+
 export interface APIClientAuth {
   did: string;
   stableID: string;
@@ -79,6 +88,7 @@ export class APIClient {
   constructor(
     private baseURL: string,
     private auth: APIClientAuth,
+    private standing?: MemberStandingSource,
   ) {}
 
   /**
@@ -157,63 +167,57 @@ export class APIClient {
     noCache: boolean = false,
     signal?: AbortSignal,
   ): Promise<Response> {
-    const url = this.baseURL + path;
     const bodyText = body === undefined ? "" : JSON.stringify(body);
     const headers: Record<string, string> = {
       Accept: "application/json",
-      ...this.authHeaders(method, path, bodyText),
     };
     if (noCache) headers["Cache-Control"] = "no-cache";
-    const init: RequestInit = {
+    const init = {
       method,
       headers,
-      redirect: "error",
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
     };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    return this.fetchSigned(path, init, body === undefined ? undefined : bodyText);
+  }
 
-    if (body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      init.body = bodyText;
-    }
-
-    const resp = await fetch(url, init);
-    if (!resp.ok) {
+  /**
+   * Sign a request and send it. One refused for its member standing, which the
+   * server does before any effect, is signed and sent once more with new
+   * statements; every other failure is the caller's.
+   */
+  private async fetchSigned(path: string, init: { method: string; headers: Record<string, string>; signal?: AbortSignal }, body?: string): Promise<Response> {
+    for (let renew = false; ; renew = true) {
+      const resp = await fetch(this.baseURL + path, {
+        ...init,
+        headers: { ...init.headers, ...await this.authHeaders(init.method, path, body ?? "", renew) },
+        redirect: "error",
+        ...(body === undefined ? {} : { body }),
+      });
+      if (resp.ok) return resp;
       const text = await readSafeErrorExcerpt(resp).catch(() => "");
-      throw new APIError(resp.status, text, retryAfterSeconds(resp.headers.get("Retry-After")));
+      if (!renew && this.standing && STANDING_REFUSALS.has(refusalCode(resp.status, text))) continue;
+      const retryAfter = resp.headers.get("Retry-After");
+      throw new APIError(resp.status, text, retryAfterSeconds(retryAfter), retryAfter ?? undefined);
     }
-
-    return resp;
   }
 
   /** Open an SSE stream. Returns the raw Response for streaming. */
   async openSSE(path: string, signal?: AbortSignal): Promise<Response> {
-    const url = this.baseURL + path;
-    const resp = await fetch(url, {
+    return this.fetchSigned(path, {
+      method: "GET",
+      headers: { Accept: "text/event-stream", "Cache-Control": "no-cache" },
       signal,
-      redirect: "error",
-      headers: {
-        Accept: "text/event-stream",
-        "Cache-Control": "no-cache",
-        ...this.authHeaders("GET", path, ""),
-      },
     });
-
-    if (!resp.ok) {
-      const text = await readSafeErrorExcerpt(resp).catch(() => "");
-      const retryAfter = resp.headers.get("Retry-After");
-      throw new APIError(resp.status, text, retryAfterSeconds(retryAfter), retryAfter ?? undefined);
-    }
-
-    return resp;
   }
 
-  private authHeaders(method: string, path: string, bodyText: string): Record<string, string> {
+  private async authHeaders(method: string, path: string, bodyText: string, renewStanding: boolean): Promise<Record<string, string>> {
     if (this.auth.authMode === "grant") {
       return this.grantAuthHeaders(method, path, bodyText);
     }
     return this.usesIdentityMessagingAuth(path)
       ? this.identityAuthHeaders(method, path, bodyText)
-      : this.teamAuthHeaders(method, path, bodyText);
+      : this.teamAuthHeaders(method, path, bodyText, await this.standing?.statements(renewStanding));
   }
 
   private usesIdentityMessagingAuth(path: string): boolean {
@@ -235,8 +239,8 @@ export class APIClient {
     };
   }
 
-  private rootAuthHeaders(method: string, path: string, bodyText: string, claim: "team_id" | "did_aw", value: string): Record<string, string> {
-    const signed = signRequestHeaders({ baseURL: this.baseURL, path, method, bodyText, signingKey: this.auth.signingKey, claim, value, timestamp: canonicalTimestamp() });
+  private rootAuthHeaders(method: string, path: string, bodyText: string, claim: "team_id" | "did_aw", value: string, standing?: object[]): Record<string, string> {
+    const signed = signRequestHeaders({ baseURL: this.baseURL, path, method, bodyText, signingKey: this.auth.signingKey, claim, value, timestamp: canonicalTimestamp(), standing });
     return {
       Authorization: signed.Authorization,
       "X-AWEB-Timestamp": signed["X-AWEB-Timestamp"],
@@ -251,9 +255,9 @@ export class APIClient {
     return headers;
   }
 
-  private teamAuthHeaders(method: string, path: string, bodyText: string): Record<string, string> {
+  private teamAuthHeaders(method: string, path: string, bodyText: string, standing?: object[]): Record<string, string> {
     return {
-      ...this.rootAuthHeaders(method, path, bodyText, "team_id", this.auth.teamID),
+      ...this.rootAuthHeaders(method, path, bodyText, "team_id", this.auth.teamID, standing),
       "X-AWID-Team-Certificate": this.auth.teamCertificateHeader,
     };
   }
@@ -269,6 +273,18 @@ export class APIError extends Error {
     public retryAfter?: string,
   ) {
     super(body ? `aweb: http ${statusCode}: ${body}` : `aweb: http ${statusCode}`);
+  }
+}
+
+const STANDING_REFUSALS = new Set(["standing_required", "standing_invalid", "standing_denied"]);
+
+/** The code of a 401 or 403, or "" when the answer is another or names none. */
+function refusalCode(status: number, text: string): string {
+  if (status !== 401 && status !== 403) return "";
+  try {
+    return String((JSON.parse(text) as { detail?: { code?: unknown } }).detail?.code ?? "");
+  } catch {
+    return "";
   }
 }
 

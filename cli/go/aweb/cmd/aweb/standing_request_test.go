@@ -105,6 +105,32 @@ func TestStandingBinaryFetchesAndReusesStatement(t *testing.T) {
 	if fetches != 1 || accepted != 2 {
 		t.Fatalf("holder fetches=%d accepted ordinary requests=%d; want one fetch and two requests", fetches, accepted)
 	}
+	// The channel's own client carries it too: the service takes its stream.
+	streamCtx, stop := context.WithTimeout(ctx, time.Minute)
+	defer stop()
+	channel := exec.CommandContext(streamCtx, binary, "channel", "stdio", "--identity-home", home.Root)
+	channel.Env = append(os.Environ(), "SSL_CERT_FILE="+world.stack.RegistryCAFile)
+	channel.Cancel = func() error { return channel.Process.Signal(os.Interrupt) }
+	channel.WaitDelay = 5 * time.Second
+	channel.Stderr = os.Stderr
+	if _, err := channel.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := channel.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := channel.Start(); err != nil {
+		t.Fatal(err)
+	}
+	first := bufio.NewScanner(stdout)
+	first.Scan()
+	state := first.Text()
+	stop()
+	_ = channel.Wait()
+	if !strings.Contains(state, `"state":"connected"`) {
+		t.Fatalf("the channel's first line is not its accepted stream: %q", state)
+	}
 }
 
 // A real neighbor: possession of a registered credential and a live-connected

@@ -176,7 +176,7 @@ func newTeamInviteCmd() *cobra.Command {
 			return printOutput(cmd, out, formatTeamInvite)
 		},
 	}
-	cmd.Flags().StringVar(&request.Team, "team", "", "The team, as name:domain (by email: the one you are in, besides the admin team)")
+	cmd.Flags().StringVar(&request.Team, "team", "", "The team, as name:domain (by email: its name is enough, and the one you are in is meant without it)")
 	cmd.Flags().StringVar(&request.HumanDomain, "human-domain", "", "The domain that issued the person's did:aw")
 	cmd.Flags().StringVar(&request.Name, "name", "", "The person's name in the team (an address's name by default)")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
@@ -283,7 +283,11 @@ func newTeamJoinCmd() *cobra.Command {
 				return err
 			}
 			out.Connected = connectJoined(cmd.Context(), person, "", out.TeamID, teamServiceResolver, cmd.ErrOrStderr())
-			return printOutput(cmd, out, formatTeamJoin)
+			if err := printOutput(cmd, out, formatTeamJoin); err != nil {
+				return err
+			}
+			startJoined(cmd.Context(), person, out.TeamID, teamServiceResolver, cmd.ErrOrStderr())
+			return nil
 		},
 	}
 	addPersonFlags(cmd, &human, &humanDomain, "Join")

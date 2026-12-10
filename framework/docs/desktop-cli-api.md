@@ -2944,11 +2944,12 @@ the result with `oats inspect --soul <name> --json`.
 
 A launch engages the development-channel confirmation exactly when it starts
 Claude with `--dangerously-load-development-channels plugin:aweb-channel@awebai-marketplace`
-in its argv ([configuration](configuration.md#the-development-channel-confirmation)).
+(or `plugin:aweb-channel-standing@inline`, aweb's own) in its argv ([configuration](configuration.md#the-development-channel-confirmation)).
 There is no policy field: no preview carries `launchPromptAnswers`. Instead,
 `launch-config preview`, the spawn apply's `warnings` and `session start|restart`'s
 `warnings` carry one statement, a fixed string beginning `This start passes
---dangerously-load-development-channels`, when the start engages it. `spawn
+--dangerously-load-development-channels` (for aweb's own, `aweb delivers this
+agent's mail through Claude's channel`), when the start engages it. `spawn
 --preview` does not: the argv comes from the provider's spawn hook, which a
 preview does not run. Folder-trust prompts remain unexpected and blocked.
 

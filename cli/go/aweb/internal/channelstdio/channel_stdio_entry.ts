@@ -13,6 +13,7 @@ import {
   createChannelCredentialReload,
   createLocalAWDecryptProvider,
   createLocalAWPinStoreWriter,
+  createLocalAWStandingSource,
   createRegistryResolver,
   formatEventStreamState,
   loadPinStore,
@@ -75,7 +76,7 @@ async function main(): Promise<void> {
     return { ...loaded, registryURL: init.registry };
   };
   const config = await load();
-  const client = createChannelClient(config);
+  const client = createChannelClient(config, createLocalAWStandingSource({ workdir, awCommand: init.aw_command, identityHome: init.identity_home, teamID: config.teamID }));
   const abort = new AbortController();
   process.once("SIGINT", () => abort.abort());
   process.once("SIGTERM", () => abort.abort());
@@ -118,8 +119,10 @@ async function main(): Promise<void> {
     // The integration acks mail itself once it has handled the message
     // (aweb mail ack), so refused or failed mail stays unread and can be
     // recovered from the inbox. The delivery store keeps this channel from
-    // presenting it again. Chat is marked read on presentation, as core does.
+    // presenting it again. Chat is marked read on presentation, as core does,
+    // unless the integration says it marks that itself too (aweb chat read).
     mailAcknowledgment: "manual",
+    chatAcknowledgment: process.env.AWEB_CHANNEL_CHAT_READ === "manual" ? "manual" : "delivery",
     deliveryStorePath: init.delivery_store_path,
     undeliveredLogPath: init.undelivered_log_path,
     localDecrypt: createLocalAWDecryptProvider({ workdir, awCommand: init.aw_command, identityHome: init.identity_home, teamID: config.teamID }),
