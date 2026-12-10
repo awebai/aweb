@@ -193,6 +193,19 @@ func TestParseAgentEventUnknown(t *testing.T) {
 	}
 }
 
+func TestParseAgentEventIgnoresRoomPost(t *testing.T) {
+	t.Parallel()
+
+	raw := `{"type":"actionable_room_post","team_id":"ops:example.test","room_id":"room","message_id":"post"}`
+	_, ok, err := parseAgentEvent("actionable_room_post", raw)
+	if err != nil {
+		t.Fatalf("parseAgentEvent returned error: %v", err)
+	}
+	if ok {
+		t.Fatal("expected a room post to be ignored")
+	}
+}
+
 func TestEventStreamRequestsEventStream(t *testing.T) {
 	t.Parallel()
 

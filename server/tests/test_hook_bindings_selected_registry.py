@@ -31,7 +31,7 @@ from aweb_naapp.hooks.owner_act import hook_binding_subject, owner_act_signing_b
 from aweb_naapp_testing.network import make_certificates
 from test_hook_binding_activation import _bindings, _install
 from test_dashboard_privacy import TEAM, privacy_stack
-from test_team_room import headers
+from team_member_http import headers
 
 
 @pytest_asyncio.fixture

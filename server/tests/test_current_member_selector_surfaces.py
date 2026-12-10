@@ -46,7 +46,6 @@ __all__ = ["pinning", "privacy_app"]
 class Surface(StrEnum):
     HTTP = "http"
     MCP = "mcp"
-    NATIVE = "native-owner"
 
 
 class Selector(StrEnum):
@@ -66,8 +65,6 @@ class Operation(StrEnum):
     DASHBOARD_DETAIL = "dashboard-member"
     TEAM_COUNT = "team-count"
     USAGE_COUNT = "usage-count"
-    ROOM = "room-fanout"
-    NOTICE_COUNT = "room-notice-count"
     CONTROL = "control-target"
     HANDLE = "handle-contact"
 
@@ -125,12 +122,10 @@ CASES = (
             Operation.DASHBOARD_DETAIL,
             Operation.TEAM_COUNT,
             Operation.USAGE_COUNT,
-            Operation.ROOM,
             Operation.CONTROL,
         )
     ]
     + [Case(Operation.HANDLE, Surface.MCP, Selector.ADDRESS)]
-    + [Case(Operation.NOTICE_COUNT, Surface.NATIVE)]
     + [Case(Operation.CHAT, Surface.HTTP, Selector.AGENT_ID)]
     + [
         replace(case, global_residence=False, superseded_sender=True)
@@ -408,28 +403,6 @@ async def _probe(env, case, sender, target, *, phase):
         return await _tool(
             env, sender, "read_contact_messages", {"contact_id": env.matrix_contact_id}
         )
-    if op is Operation.NOTICE_COUNT:
-        from aweb.messaging.room_notices import count_room_notices
-
-        return {
-            "target_notices": await count_room_notices(
-                env.infra, env.matrix_target_identity
-            )
-        }
-    if op is Operation.ROOM:
-        from test_team_room import metadata, post, post_payload
-
-        room = await metadata(env, sender.alias)
-        payload = post_payload(env, room, actor=sender.alias)
-        response = await post(env, room, actor=sender.alias, payload=payload)
-        assert response.status_code == 200, response.text
-        return {
-            "target_notices": await env.db.fetch_value(
-                "SELECT count(*) FROM {{tables.room_post_notices}} WHERE message_id=$1 AND recipient_agent_id=$2",
-                UUID(response.json()["message_id"]),
-                target.id,
-            )
-        }
     raise AssertionError(case)
 
 
@@ -532,9 +505,6 @@ def _check(result, case, target, *, current, phase):
         }[op]
         assert data[key] == (5 if phase == 0 else 3 if current else 2), context
         return
-    if op in (Operation.ROOM, Operation.NOTICE_COUNT):
-        assert data["target_notices"] == int(current), context
-        return
     if current:
         if isinstance(result, dict):
             assert "error" not in data, context
@@ -589,25 +559,6 @@ async def _assert_send_effect(env, result, case, sender, target):
         }, case.id
 
 
-async def _capture_room_actor(env, actor):
-    from starlette.requests import Request
-    from aweb.team_auth_deps import get_team_identity
-
-    headers = _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate)
-    request = Request(
-        {
-            "type": "http",
-            "method": "GET",
-            "path": "/v1/room",
-            "headers": [
-                (key.lower().encode(), value.encode()) for key, value in headers.items()
-            ],
-            "app": env.app,
-        }
-    )
-    return await get_team_identity(request, env.infra)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.id)
 async def test_selector_and_surface_recheck_membership_after_product_change(
@@ -653,18 +604,6 @@ async def test_selector_and_surface_recheck_membership_after_product_change(
             )
             assert "error" not in contact, contact
             env.matrix_contact_id = contact["contact_id"]
-        if case.operation is Operation.NOTICE_COUNT:
-            from test_team_room import metadata, post, post_payload
-
-            room = await metadata(env, sender.alias)
-            sent = await post(
-                env,
-                room,
-                actor=sender.alias,
-                payload=post_payload(env, room, actor=sender.alias),
-            )
-            assert sent.status_code == 200, sent.text
-            env.matrix_target_identity = await _capture_room_actor(env, target)
         key = (env.team_sk, env.team_did)
         before = await _probe(env, case, sender, target, phase=0)
         _check(before, case, target, current=True, phase=0)
@@ -712,8 +651,6 @@ async def test_selector_and_surface_recheck_membership_after_product_change(
         if case.change is not MembershipChange.ROTATION:
             return
         await _readmit(env, sender if case.superseded_sender else target, key)
-        if case.operation is Operation.NOTICE_COUNT:
-            env.matrix_target_identity = await _capture_room_actor(env, target)
         restored = await _probe(env, case, sender, target, phase=2)
         _check(restored, case, target, current=True, phase=2)
         await _assert_send_effect(env, restored, case, sender, target)
