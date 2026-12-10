@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { basename } from "node:path";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { oatsError } from "./errors.mjs";
 
 const shells = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "login"]);
 const isShellProcess = (name) => shells.has(basename(name).replace(/^-/, ""));
@@ -153,6 +154,10 @@ export function createSessionPaneInspector(io) {
 // or authorizes another key. Each phase has one monotonic observation budget.
 const SETTLE_FLOOR_MS = 200, SETTLE_MS_PER_KIB = 3, SETTLE_CAP_MS = 2000, SETTLE_POLL_MS = 100;
 const OBSERVE_CAP_MS = 1000, OBSERVE_WAITS_MS = [300, 600];
+/** How long after the Enter the harness has to take the message, and how often it is asked. */
+const TAKEN_CAP_MS = 5000, TAKEN_POLL_MS = 100;
+/** Claude's statuses at its input line. */
+const AT_INPUT_LINE = new Set(["idle", "shell"]);
 const REGION_LINES = 15, HISTORY_LINES = 200;
 const GEOMETRY = "#{pane_width}x#{pane_height}";
 const realSleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -215,14 +220,26 @@ function unchanged(a, b) {
  *   the same one), or a note past its age (a person may have sent or deleted the text since, and
  *   an Enter would answer whatever the pane shows now).
  * The note is kept on a best effort: a write or a removal the system refuses never stops the
- * input (its text is in the pane by then, or already submitted). */
-export function inputSessionTarget(target, text, io, { unsubmitted } = {}) {
-  const { panePid, ...state } = inspectSessionTarget(target, io, { includePid: !!unsubmitted });
+ * input (its text is in the pane by then, or already submitted).
+ *
+ * `prompt` (lib/harness-prompt.mjs harnessPrompt) says what the harness is doing. Nothing is typed
+ * unless it says that it waits for a message, and no Enter is sent once it shows a prompt of its
+ * own. The input is then submitted, and verified, only when the harness went on from its input line
+ * after the Enter. */
+export function inputSessionTarget(target, text, io, { unsubmitted, prompt } = {}) {
+  const { panePid, ...state } = inspectSessionTarget(target, io, { includePid: !!unsubmitted || !!prompt });
   if (!state.present || state.state === "shell") throw new Error(`cannot submit input: session is ${state.state}`);
   const sleep = io?.sleep || realSleep, now = io?.now || (() => performance.now());
   const wait = (ms, deadline) => { const remaining = deadline - now(); if (remaining > 0) sleep(Math.min(ms, remaining)); };
   // The note's own file: kept when the system lets it be. What a lost note costs is said where it is used.
   const note = (act) => { try { act(); } catch { /* the input goes on without the note */ } };
+  const promptOpen = (said, sent) => oatsError("E_SESSION_PROMPT_OPEN", `${target.window} is showing a prompt of its own (${said.waitingFor ?? "waiting"}), which an Enter would answer, so ${sent}. Answer it in the agent's terminal, then send the input again`);
+  const start = prompt?.(panePid);
+  if (prompt) {
+    if (!start) throw new Error(`whether ${target.window} is showing a prompt cannot be told, and an Enter would answer one; nothing was sent`);
+    if (start.status === "waiting") throw promptOpen(start, "nothing was sent");
+    if (!AT_INPUT_LINE.has(start.status)) throw new Error(`${target.window} is working (${start.status}), and may show a prompt at any moment; nothing was sent; send it again when its turn ends`);
+  }
   const left = unsubmitted?.read();
   if (left) {
     if (!left.stale && panePid !== "" && left.paneId === state.paneId && left.panePid === panePid) {
@@ -260,9 +277,23 @@ export function inputSessionTarget(target, text, io, { unsubmitted } = {}) {
     if (settled) break;
   }
   if (now() >= settleDeadline) before = null;
+  let atEnter;
+  if (prompt) {
+    atEnter = prompt(panePid);
+    if (!atEnter) throw new Error(`whether ${target.window} is showing a prompt can no longer be told, so the text was pasted and not submitted`);
+    if (atEnter.status === "waiting") throw promptOpen(atEnter, "the text was pasted and not submitted");
+  }
   tmux(target, ["send-keys", "-t", state.paneId, "Enter"], io);
   // Submitted: a note that cannot be removed now is a stale one later, never a failed input.
   if (unsubmitted) note(() => unsubmitted.clear());
+  if (prompt) {
+    for (const deadline = now() + TAKEN_CAP_MS; now() < deadline; wait(TAKEN_POLL_MS, deadline)) {
+      const said = prompt(panePid);
+      // (A dialog a person opened at that instant took the Enter, not the message.)
+      if (said && said.since !== atEnter.since && said.waitingFor !== "dialog open") return { ...state, submitted: true, verified: true };
+    }
+    throw new Error(`${target.window} did not take the text as a message within ${TAKEN_CAP_MS / 1000} s of its Enter`);
+  }
   const observeDeadline = now() + OBSERVE_CAP_MS;
   if (before !== null) {
     for (const delay of OBSERVE_WAITS_MS) {

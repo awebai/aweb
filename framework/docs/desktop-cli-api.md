@@ -5484,8 +5484,7 @@ automated keystroke.** A scheduled wake holds while the home has a live
 wake](schedules.md#a-held-wake), feature `wake-hold`), and `oats session
 input` is refused while a tmux home has a live `permission` claim
 ([Input](#input), feature `session-input-permission-refusal`). Nothing else in
-the kernel acts on a claim: `oats session input` types whatever other claim is
-set. `attention` never marks a screen an Enter
+the kernel acts on a claim. `attention` never marks a screen an Enter
 answers: a producer that wants one uses `question`, and review catches that.
 
 ```text
@@ -8353,9 +8352,9 @@ on the execution host, including when the wake broker invokes it there;
 bracketed paste and one Enter after the existing input/authority/target checks.
 
 **One input at a time per tmux home.** An input holds the home's input lock
-from before its paste to the end of its Enter's observation, so two inputs
-sent at the same moment are two messages, each with its own Enter, in the
-order they took the lock. (Before, the second paste could land ahead of the
+from before its paste until the harness took it, so two inputs sent at the same
+moment never become one message: the second goes once the harness waits again,
+and is refused while it works (below). (Before, the second paste could land ahead of the
 first Enter: the agent got both texts as one message, and both callers read
 `verified: true`.)
 
@@ -8429,34 +8428,31 @@ input. A trigger sends no input (it spawns). `--server` does not route
 input, so no server route meets it. The Desktop and the TUI do not call
 `session input`.
 
-**Session input takes no other hold.** It types whatever other claim is set,
-and its Enter can answer an open dialog, so don't run it from a script or an
-agent at a session that may show one:
+**Never over any prompt of the harness's own.** On a tmux home, an input is
+typed only when the harness says that it waits for a message. Anything else
+is refused, with nothing typed: no paste and no Enter.
 
-- a `question` claim: the input is typed. Where the dialog takes text
-  (Claude's AskUserQuestion), the text is the answer; where it takes a key
-  (pi's extension confirm), the Enter picks its default option and the text
-  is lost;
-- an `attention` claim is the agent asking for input: typing is the answer;
-- a dialog that raises no claim (Claude's folder trust at startup) is
-  answered by the Enter;
-- a permission prompt that opens between the kernel's read of the claims and
-  its paste is answered too. The read is made under the home's input lock,
-  right before the paste, which narrows that moment and cannot close it;
-- claims that cannot be read are not treated as a permission: the input is
-  typed.
+- It shows a prompt (a permission prompt, a question, a menu or dialog a
+  person opened): `E_SESSION_PROMPT_OPEN`.
+- It is working: `E_SESSION_INPUT_FAILED`. A prompt can open at any moment
+  of a turn. Send the input again when the turn ends.
+- It cannot be told: `E_SESSION_INPUT_FAILED`. Claude Code says what it is
+  doing in `sessions/<pid>.json` of its configuration folder. **No other
+  harness says, so an input to an agent on pi or Codex is always refused.**
 
-`submitted` means terminal-operation success, **not model acceptance or
-processing**. `verified` is display observation only: `true` means a bounded
-look changed, possibly because of unrelated output or a dialog; `false` means
-unchanged, unreadable or exhausted observation. False never authorizes retry
-and is not proof of a pending draft or absence of effects. No `reason` is
-emitted; the `enter-not-taken` result from 0.39.4 is removed.
+The harness is asked again right before the Enter. A prompt that opened since
+the paste gets no Enter: `E_SESSION_PROMPT_OPEN`, with the text pasted and not
+submitted. A prompt that opens in the instant between that and the Enter is
+still answered.
+
+`submitted` and `verified` are `true` only when the harness took the text as a
+message: it went on from its input line after the Enter. When it did not
+within 5 seconds, the input is refused `E_SESSION_INPUT_FAILED`, and the text
+may be in its input line. Neither says what the model made of it.
 
 Read-only settling before Enter shares one monotonic 2-second budget starting
-when paste returns; up to two post-Enter looks share a 1-second budget. Probe
-timeouts and sleeps use the remaining budget. Observation failures produce
-`verified: false`, not input errors or extra keys. The original paste/key
+when paste returns. Probe timeouts and sleeps use the remaining budget, and a
+failed look never sends an extra key. The original paste/key
 command timeouts and `E_SESSION_INPUT_FAILED` errors remain; the observation
 budgets do not bound those commands, failed buffer cleanup or OS scheduling.
 No busy-pane submission or exactly-once guarantee is provided. Generic command

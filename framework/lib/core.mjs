@@ -51,6 +51,7 @@ import { sameDirectory, unconfirmedRemount } from "../packages/record/lib/direct
 import { noteRuntimeName } from "./deprecation.mjs";
 import { RETIRE_DELETE_BRANCH_REFUSED, SAME_WORK_OPTION_RENAMED } from "./command-flags.mjs";
 import { attachSessionTarget, requireDetachKey } from "./session-viewer.mjs";
+import { harnessPrompt } from "./harness-prompt.mjs";
 import { AGENT_PANE_OPTION, inspectSessionTarget, inputSessionTarget, resolveAgentPane } from "./session-input.mjs";
 import { RETIRE_HOOK_WARNING_KIND, appendEvent, incarnationOf, recordStartBoundary, retireRefusedReason } from "./instance-events.mjs";
 import { killGroup } from "./process-group.mjs";
@@ -7602,8 +7603,8 @@ export function inputInstanceSession(home, text) {
       let permission = null;
       try { permission = permissionClaim(s.home); } catch (e) { if (isKernelCode(e?.code) || isDefect(e)) throw e; }
       if (permission) throw oatsError("E_SESSION_PROMPT_OPEN", `${name} has a permission prompt open (the ${permission.producer} claim): an input's Enter would answer it, so nothing was sent. Answer it in the agent's terminal (oats session attach --home ${shellWord(s.home)}) or in your client's own prompt card, then send the input again. If no prompt is on its screen (a dialog that was refused leaves its claim), send a prompt in that terminal or clear the claim: oats instance waiting clear --producer ${permission.producer} --home ${shellWord(s.home)}`);
-      try { return { home: s.home, ...inputSessionTarget(s.target, text, undefined, { unsubmitted: unsubmittedPaste(s.home) }) }; }
-      catch (e) { throw oatsError("E_SESSION_INPUT_FAILED", `cannot submit session input: ${e.message}`); }
+      try { return { home: s.home, ...inputSessionTarget(s.target, text, undefined, { unsubmitted: unsubmittedPaste(s.home), prompt: harnessPrompt(s.meta) }) }; }
+      catch (e) { if (isKernelCode(e?.code)) throw e; throw oatsError("E_SESSION_INPUT_FAILED", `cannot submit session input: ${e.message}`); }
     }, { retryMs: INPUT_LOCK_WAIT_MS, busy });
   } catch (e) {
     // A lock the system would not make (its directory, its file): nothing was typed.

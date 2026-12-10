@@ -11,6 +11,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeClaudeStatus } from "./helpers/claude-status.mjs";
 import { setWaiting } from "../lib/instance-events.mjs";
 import { KERNEL_FEATURES, SESSION_INPUT_PERMISSION_REFUSAL_FEATURE } from "../lib/kernel-features.mjs";
 import { UNSUBMITTED_MAX_AGE_MS } from "../lib/session-input-lock.mjs";
@@ -31,7 +32,7 @@ function fixture(t) {
   const baselines = join(base, "dep", "agents", "dev", "instances", ".oats-retirement", "baselines");
   for (const dir of [home, bin, baselines]) mkdirSync(dir, { recursive: true });
   const tmux = { socket: join(base, "inert.sock"), session: "fixture", window: "seat" };
-  writeFileSync(join(home, "instance.json"), JSON.stringify({ launched: true, tmux, createdAt: "2026-11-25T10:00:00.000Z" }));
+  writeFileSync(join(home, "instance.json"), JSON.stringify({ launched: true, harness: "claude", tmux, createdAt: "2026-11-25T10:00:00.000Z" }));
   writeFileSync(join(baselines, `${createHash("sha256").update(home).digest("hex")}.json`), JSON.stringify({ version: 2, home, runtime: { launched: true, tmux } }));
   // The fake tmux. `HOLD_AT_LOOK`: its first look at the pane writes that file and then stays
   // for 4 s, so a test can end the input that waits on it between its paste and its Enter.
@@ -47,7 +48,11 @@ const pid = process.env.PANE_PID === 'none' ? '' : process.env.PANE_PID || '123'
 if (command === 'list-panes') process.stdout.write('%12\\t0\\tcodex\\t' + pid + '\\n');
 else if (command === 'load-buffer') fs.writeFileSync(buffers + '/' + args[5], fs.readFileSync(0, 'utf8'));
 else if (command === 'paste-buffer') put({ paste: fs.readFileSync(buffers + '/' + args[args.indexOf('-b') + 1], 'utf8') });
-else if (command === 'send-keys') put({ enter: true });
+else if (command === 'send-keys') {
+  put({ enter: true });
+  const status = ${JSON.stringify(join(base, ".claude", "sessions"))} + '/' + pid + '.json';
+  fs.writeFileSync(status, JSON.stringify({ ...JSON.parse(fs.readFileSync(status, 'utf8')), statusUpdatedAt: Date.now() }));
+}
 else if (args.includes('capture-pane')) {
   const hold = process.env.HOLD_AT_LOOK;
   if (hold && !fs.existsSync(hold)) { fs.writeFileSync(hold, String(process.pid)); setTimeout(() => {}, 4000); }
@@ -55,6 +60,8 @@ else if (args.includes('capture-pane')) {
 }
 `);
   chmodSync(join(bin, "tmux"), 0o755);
+  // The harness waits for a message, and takes each Enter's line at once.
+  for (const pid of [123, 456]) writeClaudeStatus(join(base, ".claude"), pid);
   const oatsHome = join(base, "oats-home");
   const env = { PATH: bin, HOME: base, OATS_HOME_DIR: oatsHome };
   const args = [cli, "session", "input", "--home", home, "--json"];
@@ -215,11 +222,11 @@ test("a note of unsubmitted text gets no Enter where nothing shows the text is s
   assert.equal(fx.run("THIRD", { PANE_PID: "456" }).status, 0);
   assert.deepEqual(fx.typed().slice(3), ["paste", "enter"]);
 
-  // tmux names no process for the pane, at the paste and at the next input: two empty names prove no same process.
+  // tmux names no process for the pane: whether a prompt is open cannot be told, so no key at all.
   fx = fixture(t);
-  await fx.leaveUnsubmitted("LEFT", { PANE_PID: "none" });
-  assert.equal(fx.run("NEXT", { PANE_PID: "none" }).status, 0);
-  assert.deepEqual(fx.typed(), ["paste", "paste", "enter"]);
+  await fx.leaveUnsubmitted("LEFT");
+  assert.equal(fx.run("NEXT", { PANE_PID: "none" }).status, 1);
+  assert.deepEqual(fx.typed(), ["paste"]);
 
   // A note older than its bound: a person may have sent or deleted the text since, so an Enter
   // for it would answer whatever the pane shows now.

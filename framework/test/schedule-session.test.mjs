@@ -23,8 +23,9 @@ test("scheduled wakes deliver literal text once and give the next cold home the 
   // A workspace deployment; the schedule scope is its directory (oats-local.yaml).
   const fx = v2Deployment({ souls: { dev: { soul: { work: "worktree" } } } });
   const ws = fx.dep;
-  const savedEnv = new Map(["TMUX_TMPDIR", "OATS_HOME_DIR", "SHELL", "ENV", "BASH_ENV", "OATS_INSTANCE", "OATS_INSTANCE_HOME", "PI_AGENT_INSTANCE", "PI_AGENT_HOME", "PI_AGENTS_ROOT"].map(k => [k, process.env[k]]));
+  const savedEnv = new Map(["CLAUDE_CONFIG_DIR", "TMUX_TMPDIR", "OATS_HOME_DIR", "SHELL", "ENV", "BASH_ENV", "OATS_INSTANCE", "OATS_INSTANCE_HOME", "PI_AGENT_INSTANCE", "PI_AGENT_HOME", "PI_AGENTS_ROOT"].map(k => [k, process.env[k]]));
   process.env.OATS_HOME_DIR = join(base, "host");
+  process.env.CLAUDE_CONFIG_DIR = join(base, "claude"); // where the harness says what it is doing
   process.env.TMUX_TMPDIR = tmuxTmpdir;
   process.env.SHELL = "/bin/sh";
   for (const key of ["ENV", "BASH_ENV", "OATS_INSTANCE", "OATS_INSTANCE_HOME", "PI_AGENT_INSTANCE", "PI_AGENT_HOME", "PI_AGENTS_ROOT"]) delete process.env[key];
@@ -57,8 +58,10 @@ test("scheduled wakes deliver literal text once and give the next cold home the 
       // Like every real harness it visibly reacts to a submitted line: session
       // input judges an Enter by whether it changed the pane.
       writeFileSync(harness, `#!${process.execPath}\nimport {appendFileSync,writeFileSync} from 'node:fs';
+import {writeClaudeStatus} from ${JSON.stringify(new URL("./helpers/claude-status.mjs", import.meta.url).href)};
+let since=0; const atInputLine=()=>writeClaudeStatus(${JSON.stringify(join(base, "claude"))},process.pid,{since:++since}); atInputLine();
 process.stdin.setEncoding('utf8'); let input='', lines=0;
-process.stdin.on('data',data=>{appendFileSync(${JSON.stringify(log)},JSON.stringify(data)+'\\n');input+=data;if(data.includes('\\n'))process.stdout.write('fixture: line '+(++lines)+' received\\n');if(input.includes('STOP-FIXTURE'))process.exit(0);});
+process.stdin.on('data',data=>{appendFileSync(${JSON.stringify(log)},JSON.stringify(data)+'\\n');input+=data;if(data.includes('\\n')){atInputLine();process.stdout.write('fixture: line '+(++lines)+' received\\n');}if(input.includes('STOP-FIXTURE'))process.exit(0);});
 writeFileSync(${JSON.stringify(ready)},String(process.pid));
 setTimeout(()=>process.exit(0),30000);\n`);
       chmodSync(harness, 0o755);

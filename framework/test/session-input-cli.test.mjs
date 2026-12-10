@@ -7,6 +7,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeClaudeStatus } from "./helpers/claude-status.mjs";
 
 const cli = fileURLToPath(new URL("../bin/oats.mjs", import.meta.url));
 function fixture(t) {
@@ -22,7 +23,9 @@ function fixture(t) {
   const tmux = { socket: join(base, "inert.sock"), session: "fixture", window: "agent" };
   // Minimal independent endpoint receipts: the production reader still checks
   // their agreement. There is no actual tmux server, model or delivery here.
-  writeFileSync(join(home, "instance.json"), JSON.stringify({ launched: true, tmux }));
+  writeFileSync(join(home, "instance.json"), JSON.stringify({ launched: true, harness: "claude", tmux }));
+  const claude = join(base, ".claude"), status = join(claude, "sessions", "123.json");
+  writeClaudeStatus(claude, 123);
   writeFileSync(join(baselines, `${key}.json`), JSON.stringify({ version: 2, home, runtime: { launched: true, tmux } }));
   writeFileSync(join(bin, "tmux"), `#!${process.execPath}
 const fs = require('node:fs');
@@ -32,6 +35,10 @@ const command = args[3];
 const record = { command, args, ...(command === 'load-buffer' ? { input: fs.readFileSync(0, 'utf8') } : {}) };
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(record) + '\\n');
 if (command === process.env.FAIL_COMMAND) process.exit(7);
+// The harness: it takes the line at the Enter (unless IGNORED), and opens a prompt on a paste when PROMPT_ON_PASTE.
+const says = (more) => fs.writeFileSync(${JSON.stringify(status)}, JSON.stringify({ ...JSON.parse(fs.readFileSync(${JSON.stringify(status)}, 'utf8')), ...more, statusUpdatedAt: Date.now() }));
+if (command === 'send-keys' && !process.env.IGNORED) says({ status: 'busy' });
+if (command === 'paste-buffer' && process.env.PROMPT_ON_PASTE) says({ status: 'waiting', waitingFor: 'permission prompt' });
 if (command === 'list-panes') process.stdout.write(process.env.PANE_ROW || '%12\\t0\\tcodex\\t123\\n');
 if (args.includes('capture-pane')) {
   if (process.env.LOOK === 'timeout') {
@@ -47,11 +54,11 @@ if (args.includes('capture-pane')) {
 `);
   chmodSync(join(bin, "tmux"), 0o755);
   const env = { PATH: bin, HOME: base, OATS_HOME_DIR: join(base, "oats-home") };
-  return { home, base, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(JSON.parse) : [],
+  return { home, base, claude, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(JSON.parse) : [],
     run(input, extra = {}, fromFile = false) {
       const args = [cli, "session", "input", "--home", home, "--json"];
       if (fromFile) { const file = join(base, "input.txt"); writeFileSync(file, input); args.push("--text-file", file); }
-      return spawnSync(process.execPath, args, { cwd: base, env: { ...env, ...extra }, input: fromFile ? undefined : input, encoding: "utf8", timeout: 8000, killSignal: "SIGKILL" });
+      return spawnSync(process.execPath, args, { cwd: base, env: { ...env, ...extra }, input: fromFile ? undefined : input, encoding: "utf8", timeout: 15000, killSignal: "SIGKILL" });
     } };
 }
 
@@ -59,7 +66,7 @@ for (const look of ["unchanged", "dialog", "unreadable", "timeout"]) test(`sessi
   const fx = fixture(t), text = "literal $(touch NEVER)\n`also literal`";
   const result = fx.run(text, { LOOK: look });
   assert.equal(result.status, 0, `${result.stderr}\n${result.error || ""}`);
-  assert.deepEqual(JSON.parse(result.stdout), { schemaVersion: 1, ok: true, result: { home: fx.home, backend: "tmux", present: true, state: "unknown", paneId: "%12", submitted: true, verified: look === "dialog" } });
+  assert.deepEqual(JSON.parse(result.stdout), { schemaVersion: 1, ok: true, result: { home: fx.home, backend: "tmux", present: true, state: "unknown", paneId: "%12", submitted: true, verified: true } });
   const calls = fx.calls();
   for (const command of ["load-buffer", "paste-buffer", "send-keys"]) assert.equal(calls.filter(r => r.command === command).length, 1);
   assert.equal(calls.find(r => r.command === "load-buffer").input, text);
@@ -97,4 +104,48 @@ for (const command of ["load-buffer", "paste-buffer", "send-keys"]) test(`sessio
   assert.equal(envelope.error.code, "E_SESSION_INPUT_FAILED");
   assert.equal(fx.calls().filter(r => r.command === command).length, 1);
   assert.ok(fx.calls().filter(r => r.command === "send-keys").length <= 1);
+});
+
+// Whatever types into the pane comes through here: an Enter over the harness's own prompt answers it.
+const PROMPT = "E_SESSION_PROMPT_OPEN", FAILED = "E_SESSION_INPUT_FAILED";
+for (const [what, said, code] of [
+  ["a permission prompt", { status: "waiting", waitingFor: "permission prompt" }, PROMPT],
+  ["a question", { status: "waiting", waitingFor: "input needed" }, PROMPT],
+  ["a menu a person opened", { status: "waiting", waitingFor: "dialog open" }, PROMPT],
+  ["a turn under way", { status: "busy" }, FAILED],
+  ["a status not known", { status: "new-in-some-version" }, FAILED],
+]) test(`session input types nothing over ${what}`, (t) => {
+  const fx = fixture(t);
+  writeClaudeStatus(fx.claude, 123, said);
+  const result = fx.run("y");
+  assert.equal(JSON.parse(result.stdout).error.code, code, result.stdout);
+  assert.deepEqual(fx.calls().map((r) => r.command), ["list-panes"]);
+});
+
+test("session input types nothing where it cannot tell whether a prompt is open", (t) => {
+  const fx = fixture(t);
+  const refused = () => {
+    const result = fx.run("y");
+    assert.equal(JSON.parse(result.stdout).error?.code, FAILED, result.stdout);
+    assert.equal(fx.calls().some((r) => r.command !== "list-panes"), false);
+  };
+  rmSync(join(fx.claude, "sessions"), { recursive: true });
+  refused();
+  writeClaudeStatus(fx.claude, 123);
+  for (const harness of ["codex", "pi", undefined]) {
+    writeFileSync(join(fx.home, "instance.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(fx.home, "instance.json"), "utf8")), harness }));
+    refused();
+  }
+});
+
+test("session input sends no Enter when a prompt opened after its paste", (t) => {
+  const fx = fixture(t), result = fx.run("y", { PROMPT_ON_PASTE: "1" });
+  assert.equal(JSON.parse(result.stdout).error?.code, PROMPT, result.stdout);
+  assert.equal(fx.calls().some((r) => r.command === "send-keys"), false);
+});
+
+test("session input is a failure when the harness did not take the text as a message", (t) => {
+  const fx = fixture(t), result = fx.run("wake", { IGNORED: "1", LOOK: "dialog" });
+  assert.equal(JSON.parse(result.stdout).error?.code, FAILED, result.stdout);
+  assert.equal(fx.calls().filter((r) => r.command === "send-keys").length, 1);
 });

@@ -1903,8 +1903,8 @@ oats session attach --home /abs/home --detach-key 'C-\'
   (`paneId`), even when the person's focus is in another pane of the window.
 
   One input is sent at a time per home: an input holds the home's input lock
-  from its paste to the end of its Enter's observation, so two inputs at the
-  same moment are two messages, each with its own Enter. One that waits more
+  from its paste until the harness took it, so two inputs at the same moment
+  never become one message. One that waits more
   than 8 seconds is refused `E_SESSION_INPUT_FAILED`, nothing sent; a lock
   whose holder died is taken over, and the text that holder pasted and never
   submitted gets its own Enter before the next input's paste. The lock does
@@ -1918,38 +1918,31 @@ oats session attach --home /abs/home --detach-key 'C-\'
   Answer it in the agent's terminal or a client's prompt card. A claim
   that outlived its dialog (a refused one leaves it) refuses like a live
   one until the session's next prompt or `oats instance waiting clear`;
-  the refusal says how. Input takes
-  no other hold: it types whatever other claim is set, and its Enter can
-  answer any other open dialog (a question, a startup dialog with no claim,
-  a permission prompt that opens right at the paste), so don't run it from a
-  script or an agent at a session that may show one
-  ([A held wake](schedules.md#a-held-wake) is the scheduled path's).
+  the refusal says how.
+
+  Whatever the claims, input is typed only when the harness says that it
+  waits for a message: never over a prompt, a question or a menu, never
+  during a turn, and never where that cannot be told, which is every harness
+  but Claude Code ([Input](desktop-cli-api.md#input)).
 
   Before Enter, a size-based floor (200 ms plus 3 ms per KiB) and read-only
   settling polls share one **monotonic 2-second observation budget**, starting
   immediately after the paste command returns, before buffer cleanup. Sleeps
   and capture timeouts are clipped to the remaining budget; a failed capture
-  or exhausted budget ends settling and proceeds to the single Enter. After
-  Enter, at most two read-only looks share a separate 1-second observation
-  budget. These deadlines do not bound the original paste/key commands, buffer
-  cleanup or OS scheduling. They authorize no further keys.
+  or exhausted budget ends settling and proceeds to the single Enter. These
+  deadlines do not bound the original paste/key commands, buffer cleanup or OS
+  scheduling. They authorize no further keys.
 
-  Successful terminal commands return `submitted: true` and `verified`, with
-  no `reason`. `verified: true` means only that the bounded display comparison
-  saw a changed look; `false` means unchanged, unreadable or exhausted
-  observation. The comparison retains its whitespace and resize/reflow
-  handling. Display movement can be unrelated output, a spinner or a dialog;
-  an unchanged display is not proof that no effects occurred or that a draft
-  is pending. **Neither value authorizes retry or proves model acceptance.**
+  `submitted: true` and `verified: true` mean that the harness took the text as
+  a message: it went on from its input line after the Enter. One that did not
+  within 5 seconds is refused `E_SESSION_INPUT_FAILED`. Neither says what the
+  model made of it.
 
   A failed paste or key command remains `E_SESSION_INPUT_FAILED`; an
   observational failure does not turn successful terminal operations into a
   refusal. Command errors may themselves be uncertain after partial effects.
-  This transport offers no exactly-once guarantee and does not guarantee that
-  a busy pane accepts the input. Wake schedules retain their existing rule:
-  any nonthrowing input answer is recorded as delivered, meaning terminal
-  operations, not model processing. Broker delivery/ack policy and harness
-  acceptance evidence remain separate contracts.
+  This transport offers no exactly-once guarantee. Wake schedules record any
+  nonthrowing input answer as delivered.
 - **attach** is interactive and takes no `--json`. It opens a temporary tmux
   session linked to the agent's window alone. The viewer shows the whole
   window, every pane. When the window has more than one pane, the viewer

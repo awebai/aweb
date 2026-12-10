@@ -205,8 +205,10 @@ observation remains advisory rather than a readiness failure.
 
 The `blocked` refusal prevents wake text and Enter from answering a modal such
 as a permission prompt or AskUserQuestion. It relies on inspection identifying
-the modal; `unknown` still delivers, and a modal appearing between inspection and input requires protection
-in the session/harness transport. A submitted-input receipt is not evidence of
+the modal; `unknown` goes on to the input, and protecting a modal then is the session/harness transport's job.
+`aweb`'s transport does: its `session input` types nothing unless the agent waits for a message
+([Input](../framework/docs/desktop-cli-api.md#input)), and the message stays unread for the retries below.
+A submitted-input receipt is not evidence of
 model consumption.
 
 Persistent refusal backs off the coalesced snapshot re-open per stream: five
