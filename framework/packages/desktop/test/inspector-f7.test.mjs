@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // F7: the Workspace inspector in the spawn modal's language — soul teams
 // (read-only, kernel `teams`), readiness as one line, compact cards/lists,
 // declarations behind a disclosure; the instance: Teams first, then the

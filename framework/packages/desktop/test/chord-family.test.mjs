@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The chord family in the page (renderer/chord-family.mjs): main's answer taken as the window starts
 // and checked again, its pushes followed, the Shortcuts page's choice written through it, and each
 // state applied to the keymap engine at once. A fake bridge stands for main. The shell awaits the

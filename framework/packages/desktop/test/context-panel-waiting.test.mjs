@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The instance panel's Needs input line and status note (slice 1 of the Desktop UI rework): the facts the roster's
 // hover card held, now that it is gone. The claim's words and how long it has waited, computed at each paint (the
 // roster's poll), the message as text, a withheld note never shown; the row's runtime error said with its speaker.

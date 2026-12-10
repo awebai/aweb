@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A session command's refusal names the file it could not read (awebai/oats#1092).
 //
 // Session control reads two files of a home: its session receipt and its record (instance.json).

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // OATS_SETTINGS_ORIGINS (0.29.0): beside OATS_SETTINGS, a provider receives where each leaf of its
 // merged payload came from — JSON pointer → { kind, at }, kind manifest-default | workspace | soul |
 // host | spawn — so it can tell a value the soul set from one the host set (OKF's harvest switch

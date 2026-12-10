@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Package souls (kernel 0.28.0, docs/design/2026-09-26-okf-knowledge-operations.md §2.2): a package
 // manifest may declare `souls: ["souls/<name>"]`, ordinary soul directories versioned and locked
 // with the package. The lock records each soul's name and digest; discovery lists them with their

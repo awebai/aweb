@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A stop with the host (oats-project/oats#1789): what `oats host run` does to each running home
 // when the host stops. The stop is the one `oats instance stop`, a retire and a restart use
 // (lib/core.mjs stopInstanceSession), with one difference: its record (`.oats-stop.json`) says

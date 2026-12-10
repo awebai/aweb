@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Discovery must agree with the existing sorted public inventory. Content
 // streaming does not authorize changing precedence for colliding native IDs.
 import assert from 'node:assert/strict';

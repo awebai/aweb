@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The whole-workspace example in docs/packages.md (marked `<!-- catalog-pins -->`)
 // pins the current official packages by bare version. A catalog pin round must
 // update it in the same change, so it can never teach a version the catalog

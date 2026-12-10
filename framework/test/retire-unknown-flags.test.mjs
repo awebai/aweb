@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats retire` refuses a flag it does not define, and an argument after the instance, before anything
 // happens: a mistyped protective flag (`--keep-dirs` for `--keep-dir`) must not remove the home.
 //

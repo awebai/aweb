@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // K7b — `instance-events-2`: the event read is bounded, addressed, incarnation-aware, and its integrity is reported independently of the window.
 import test from "node:test";
 import assert from "node:assert/strict";

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats worktree add` reads the home's lifecycle claim (awebai/oats#866, #890).
 //
 // A retire holds the claim of the home it retires (<instances>/.oats-retirement/claims/<name>.lock)

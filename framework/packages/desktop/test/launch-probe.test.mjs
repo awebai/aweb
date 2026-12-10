@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Launch-probe helpers (scripts/launch-probe.mjs) — deterministic tests for
 // the packaged-launch readiness logic (review ee04a44-r2 finding 4: the
 // launch logic shipped untested). Pure/injected — no Electron, no real

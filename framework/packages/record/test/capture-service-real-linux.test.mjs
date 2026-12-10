@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Real systemd --user qualification of the periodic capture service (#1108
 // D2). Runs only in a dispatched "Linux tests" workflow on a disposable runner
 // with lingering (fixtures/real-manager.mjs); anywhere else every case skips

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `npm run validate` reads the repository's own oats-workspace.yaml and package-catalog.json with the kernel's
 // readers (what `oats sync` uses), and refuses unresolved merge-conflict markers in any tracked text file. A
 // conflicted oats-workspace.yaml once passed check, validate, pack and smoke.

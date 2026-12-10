@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The apply boundary's `applyTimer` (packages/client/spawn-apply.mjs createSpawnApplyBoundary): the timer the
 // apply's own deadline and SIGTERM grace are armed on, passed to the transport as `io.timer`. A client that lets
 // go of an apply when it ends (the TUI on quit) gives its own and clears it then; without one the transport arms

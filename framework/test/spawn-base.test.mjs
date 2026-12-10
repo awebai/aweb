@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A worktree spawn branches from the member commit it observed (awebai/oats#445), not from whatever the member
 // clone has checked out: a clone that is a human's checkout or a shared reference is often far behind. The
 // commit is fetched into the clone by id, and the clone's own branches and work tree are never moved.

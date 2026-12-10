@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The related-work lines: the sidebar's and the palette's lines are drawn for related work only, with the builder
 // the sidebar used before the Desktop UI rework's D26 (instance-tree-view.mjs treeConnectors). The rule is
 // packages/client/related-work.mjs's: a child draws its solid line to its parent when its host reports it related

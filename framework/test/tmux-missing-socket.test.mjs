@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A tmux server outlives its removed socket file (#624). tmux then answers `error connecting to
 // <socket> (No such file or directory)`, as it does after a reboot, when the server is really gone.
 // So a missing socket file says "stopped" only when no process works in the instance's home (the

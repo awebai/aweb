@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Lost sessions resumed, main side (session-resume-launch.mjs): the trigger's wiring, which shows nothing and logs
 // a failed sweep, and how main.mjs wires it; neither main.mjs nor preload.cjs carries a notice. The module is driven
 // with fakes (no Electron, no kernel, no sweep is ever run). main.mjs and preload.cjs are read as source and their

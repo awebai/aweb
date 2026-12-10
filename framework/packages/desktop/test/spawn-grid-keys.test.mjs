@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 import { launchSoul } from './helpers/workspace-actions.mjs';
 // Spawn view grid keyboard — DOM-level regressions (review 93ff03d: the
 // default "/" must focus the filter FROM A FOCUSED CARD, the primary

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // No cross-workspace fallback (#481, item 9): a request from a window bound to a workspace carries
 // that window's workspace. An implicit ?ws= is pinned to the window's workspace, never main's single
 // verified workspace; an advertised explicit ?ws= passes unchanged; an unadvertised one is refused with

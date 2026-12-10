@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats tui` opens an agent's terminal in a panel beside the list: Enter on a running instance
 // starts the kernel's own viewer, `oats session attach --home <home>` with no key of its own, in a
 // pane of a private tmux server the run owns, and the TUI draws that pane's screen where the detail

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1131: POST /api/server-forget through the shipped handler (oats-web.mjs), server/server-forget.mjs and the
 // real CLI adapter (cli-adapter.mjs cliServerForget) over a fake process runner: the transport boundary is the
 // argv the runner receives. Exactly one command per valid request, composed from the row's two values; a

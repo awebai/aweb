@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1421 §1: the soul page's composed Skills from the kernel's list — `inspect --soul --composed-skills` (feature
 // soul-composed-skills, `souls[0].composedSkills`): every skill a spawn gives the instance, each row saying where it
 // comes from ("From this soul", "From <capability>"), a capability's files under their instance-home path with Open

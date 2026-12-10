@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // CLI degradation card + Spawn-view disable behavior (desktop-dist contract:
 // without a compatible oats CLI, reads work, mutation UI is consistently
 // disabled behind ONE card with detected/required/Choose/Retry/docs/install).

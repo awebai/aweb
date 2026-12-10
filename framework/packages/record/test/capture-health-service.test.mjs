@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Offline package diagnosis fixtures. No real service manager or source roots.
 import test from "node:test";
 import assert from "node:assert/strict";

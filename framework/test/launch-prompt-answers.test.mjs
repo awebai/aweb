@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // oats-local.yaml launchPromptAnswers: kept in the schema only so it can be
 // judged. `true` entries, an empty block and workspaceTrust are ignored with one
 // warning; a home entry `false` is an operator's refusal this kernel cannot

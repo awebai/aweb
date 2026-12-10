@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The recovery copier and the exact digest are one pair: every property the copier gives a copied path
 // (an entry's name, its kind, a file's bytes, a link's target, the permission bits of each entry and of
 // the path itself) is held by the digest, so a source and its copy digest alike, and a change to any of

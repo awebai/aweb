@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Sandbox allowances at a spawn on a session provider (spec K2, S1 to S6). The rule itself is
 // pinned in test/sandbox-allowances.test.mjs; this file pins what a spawn does with it.
 import test from "node:test";

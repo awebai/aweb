@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Remembered remote identities (#482): server/remote-identity.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';

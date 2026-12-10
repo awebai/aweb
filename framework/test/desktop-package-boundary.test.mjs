@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Desktop package boundary for workspace model v2 (Phase F §3b exit checks).
 //   1. No shipped Desktop source imports the checkout kernel or accepts a
 //      framework-root override (the packaged app has no bundled kernel).

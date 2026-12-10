@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Desktop UI rework, slice 3c: the Workspace pages look like the prototype (frame A) — the Souls grid and table,
 // Capabilities with its Workspace defaults, a soul's and a capability's page — in the theme's tokens (pinned acceptance
 // tests). In-memory DOM and CSSOM checks; the live look is the Electron check in the hand-back.

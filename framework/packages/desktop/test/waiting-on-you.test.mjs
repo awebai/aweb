@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec D ("Needs input"): the waitingOnYou validator, its one liveness gate, the words and the collapsed roll-up.
 // Pure module: no DOM, no server.
 import test from 'node:test';

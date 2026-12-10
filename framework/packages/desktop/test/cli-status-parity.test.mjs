@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Actual CLI status/card boundary: shell-parsed bodies versus Fetch Responses.
 // All I/O is injected; no servers, CLI processes, native pickers or installs.
 import test from "node:test";

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Desktop facts (feature desktop-facts, kernel #217) reach the renderer: the server's
 // projections keep them, bounded, when the kernel reports them, and add nothing when it
 // does not. Kernel captures: test/fixtures/workspace-v2/desktop-facts (main a0dfe761,

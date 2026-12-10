@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The older-kernel fact for a manifest's `sandboxDomains` (spec K2; D11 "Rollout cost").
 //
 // `sandboxDomains` is a top-level manifest key a capability declares so that a session provider may

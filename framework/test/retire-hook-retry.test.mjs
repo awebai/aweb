@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A deferred self-retire whose cleanup is left incomplete by retire hooks alone retries it before it
 // gives up (awebai/oats#1747).
 //

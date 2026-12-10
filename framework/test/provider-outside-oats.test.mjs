@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature provider-outside-oats (the bb contract's A15(2)): OATS sees a harness that runs in a
 // provider home it recorded stopped. A message a person types in the provider's own product can
 // start a stopped session's harness again, behind OATS's back; the home's status row then says so

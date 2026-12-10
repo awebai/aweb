@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The recovery card is a long-lived action owner inside a polling Workspace.
 // Exercise its real mounted caller, not a standalone card replica.
 import test from 'node:test';

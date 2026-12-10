@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // 0.30 tag blocker (rehearsal case 10): `readiness --soul` and `inspect --soul` materialise the soul
 // copy a spawn would (ensureWorkspaceSoul), so a provider's binding check always gets OATS_SOUL. Before,
 // only a spawn at the current commit wrote agents/<soul>/souls/<commit12>/; for a soul not yet spawned

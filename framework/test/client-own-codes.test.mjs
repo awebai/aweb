@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The reading test of the client's own error codes (awebai/oats#1047).
 //
 // The shared home (packages/client) writes error codes of its own that have the kernel's shape, `E_` and

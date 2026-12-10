@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A test writes an executable only inside its own fixture (oats-project/oats#2042). A home's recorded
 // `launch.executable` is the harness its spawn found on PATH, which on a machine with the harness
 // installed is that person's own binary: a test that wrote "its" harness there replaced it.

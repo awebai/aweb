@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A work tree that holds a nested repository with no commit at its HEAD can be retired
 // (awebai/oats#1078). `git init` in a directory of the work, and nobody commits in it: a scratch
 // directory, a tool's cache, a repository an agent started. Its HEAD names a branch that is not

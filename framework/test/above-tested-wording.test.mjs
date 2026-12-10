@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // #1879 acceptance 7 (one wording): `oats update`'s line on a minor or major jump (lib/pi-bridge.mjs
 // desktopFirstLine) carries the Desktop's held-back sentence (packages/client/above-tested-notice.mjs
 // heldBackSentence) for the same target version, word for word, so the person reads one message, not two that

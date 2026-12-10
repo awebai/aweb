@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The spawn preview's "What will be created" column (Spec B, item 5): the instance first and largest
 // with its home beneath, then the facts in one order (Works in, Harness, Team, Relationship, Runs on),
 // the launch-prompt policy as a note after them, and the facts stacking label-above-value in a narrow

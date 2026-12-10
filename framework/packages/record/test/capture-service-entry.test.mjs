@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Source fixtures for a finite private entry; no setup or real manager calls.
 import test from "node:test";
 import assert from "node:assert/strict";

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The record of a start's launch environment (lib/start-env.mjs, #1559): what a resume checks a
 // fromEnv value against. A keyed digest per source name, for one start, written whole; a key made
 // once, 0600; the check reads only, and every way a record cannot speak for the start is unverified.

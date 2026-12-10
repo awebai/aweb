@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DETACH_KEY_FEATURE, LOCKED_PREFIX_BINDINGS, NO_STATUS_LINE_FEATURE, PREFIX_SCROLL_FEATURE, readSessionViewer, PREFIX_TABLE_SUFFIX, PREFIX_KEY, SESSION_DETACHED_EXIT, VIEWER_BINDINGS, VIEWER_PREFIX_MIN_TMUX, VIEWER_SCROLL_HINT, VIEWER_SCROLL_HINT_WITHOUT_PREFIX, tmuxForwardsBoundKey, VIEWER_CLOSED_HOOK_INDEX, isDetachKey, prepareSessionViewer, requireDetachKey, tmuxHasClientFeatures } from "../lib/session-viewer.mjs";

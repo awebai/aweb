@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec C through the real Workspace view (views/spawn.mjs): the capability page's Contents follows the CURRENT
 // catalog row — a refresh that moves the commit re-reads `capabilities show`, a row that leaves the catalog says so,
 // and an answer at another commit than the row's re-reads the catalog, then renders once the row catches up.

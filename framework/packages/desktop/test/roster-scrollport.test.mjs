@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The roster list shows no scrollbar (Linux Chromium draws a heavy classic one): the wheel and the
 // touchpad scroll it, and keyboard focus reveals the focused row inside the list's own scrollport
 // (revealInScrollport), never by scrolling an ancestor. The shipped roster keys (shell.mjs

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Librarian-dresser: candidate gathering, judged selection via a
 // deterministic stub engine, memoization as tag + outfit turns, and
 // tag-warmed gathering on later tasks.

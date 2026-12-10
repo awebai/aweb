@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The server's workspace views (#482): packages/client/panel-views.mjs, called as server/oats-web.mjs calls it
 // (its own `held`, the Desktop's terms) over held observations (no CLI). Views, the union panel, addressing helpers, remembered identities,
 // team members and the forge roster's context.

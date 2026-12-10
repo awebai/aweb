@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Desktop server ↔ CLI integration: discovery status endpoint, re-probe,
 // and the two v1 mutations routed through a FAKE compatible `oats` binary — a
 // fixture that speaks the exact contract, so acceptance, the band edges and

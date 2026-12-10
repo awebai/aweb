@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The identity a replacement server must answer before the add executor accepts it
 // (workspace-registry.mjs createAddExecutor): GET /api/version answers { capability, version }
 // matching packages/desktop/package.json. Main only ever talks to a server it started itself

@@ -40,12 +40,30 @@ func TestNoIdentityHomeIsInherited(t *testing.T) {
 	}
 }
 
+// A test run from an agent's session reaches no tmux server, and neither does
+// a process it starts.
+func TestTmuxIsRefused(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "socket")
+	for _, args := range [][]string{{"list-sessions"}, {"-L", "oats", "list-sessions"}, {"-S", socket, "list-sessions"}} {
+		out, err := exec.Command("/bin/sh", append([]string{"-c", `exec tmux "$@"`, "sh"}, args...)...).CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "test tmux refused") {
+			t.Errorf("tmux %q: %v\n%s", args, err, out)
+		}
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestChildHome$", "-test.v")
+	child.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH"), "AWEB_TEST_CHILD_HOME=1", "TMUX=/live", "TMUX_PANE=/live"}
+	if out, err := child.CombinedOutput(); err != nil || strings.Contains(string(out), "/live") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
 func TestChildHome(t *testing.T) {
 	if os.Getenv("AWEB_TEST_CHILD_HOME") == "" {
 		t.Skip("the child of TestAHomeIsTheTestsOwn")
 	}
 	os.Stdout.WriteString("home=" + os.Getenv("HOME") + "\n")
 	os.Stdout.WriteString("identity=" + os.Getenv("AWEB_STANDING_IDENTITY_HOME") + os.Getenv("AWEB_IDENTITY_HOME") + "\n")
+	os.Stdout.WriteString("tmux=" + os.Getenv("TMUX") + os.Getenv("TMUX_PANE") + "\n")
 }
 
 // Every test binary that links awconfig, which finds the user's home, imports

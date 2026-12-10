@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The kernel's codes and what an answer says of an error that is not the kernel's (lib/errors.mjs;
 // awebai/oats#892, with #874 item 3, #891 and #866). The lifecycle verbs (`oats retire`, `oats
 // instance stop`, `oats session …`, `oats worktree add|remove`) answered any thrown error that had a

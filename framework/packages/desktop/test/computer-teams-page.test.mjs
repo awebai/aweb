@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A team's page (packages/desktop/docs/desktop-teams.md "A team's page"): the board card opens it; the Teams
 // controller paints it into the host views/spawn.mjs gives it (showTeam) and keeps it current by the pages' rule
 // (a repaint only when what it shows changed, focus put back by key, else Back), and says when its team is gone.

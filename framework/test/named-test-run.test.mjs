@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // scripts/named-test-run.mjs, the one implementation of the hand-started test runs: what it accepts
 // and what it refuses. The request is a person's text and the workflows run a branch's code, so every
 // refusal of docs/named-test-runs.md has its case here: first the pure parts, then the whole

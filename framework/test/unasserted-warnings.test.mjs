@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#910: test output is pristine. The root run (scripts/run-tests.mjs) fails when a test
 // file's output holds an `oats: warning:` line, even if every test passed, and names the file.
 // Each case is a real nested run of the runner over one small test file.

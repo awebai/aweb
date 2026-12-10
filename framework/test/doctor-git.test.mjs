@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Git's version changes cache support, never whether doctor accepts the deployment.
 import test from "node:test";
 import assert from "node:assert/strict";

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1421 §1: every skill a spawn gives the instance, `inspect --soul --composed-skills` (kernel feature
 // soul-composed-skills, `souls[0].composedSkills`), through the server's one optional `composedSkills` key, gated
 // exactly as `skills` is (soul-skills-gating.test.mjs): locally, this computer's CLI advertising soul-composed-skills is

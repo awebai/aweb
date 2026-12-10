@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // aweb.messaging's spawn: every read the seat binding needs, through the pinned client; then each
 // effect the native client guards, in r4 §4's order, after its own check: create; the check before
 // issuance; invite, request, receive, approve and import; the check before admission. Each effect

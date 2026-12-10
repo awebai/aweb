@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // An instance's colour (feature instance-color, awebai/oats#1421 §2) in the TUI: the state mark of an
 // instance's row takes the row's colour through the souls' map (views/souls.mjs SOUL_COLOURS), by the
 // shared rule of which colour a row shows (packages/client instance-presentation.mjs instanceColor).

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The team facts a lifecycle hook receives (human decisions 2026-09-24: oats.aweb is
 // the messaging default). Workspace model: no classic `team:` block — OATS_TEAM_SCOPE is
 // the deployment directory, and the provider gets the workspace's name and canonical key.

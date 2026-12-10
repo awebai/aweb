@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The failure message built from a nested `node --test` run's output
 // (awebai/oats#644): it must name the failing tests, whichever reporter the
 // child used, and stay bounded. The fixtures are Node 22 output (CI's

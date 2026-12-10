@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A dialog in pi itself raises the home's waiting claim and holds a scheduled
 // wake, and is cleared when it is answered and when the session ends
 // (ui-prompt.test.mjs drives the same by hand). The cases run where a pi SDK

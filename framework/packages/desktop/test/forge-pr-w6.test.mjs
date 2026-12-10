@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // W6 Pull request (design) from real `gh pr view --json <PR_FIELDS>` captures of this
 // repository, projected by the server's own pullRequest(): #239 (open, checks running)
 // and #237 (merged, one check failed).

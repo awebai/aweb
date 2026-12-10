@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A host's version refusal must survive both routing and server-connect probes.
 import test from "node:test";
 import assert from "node:assert/strict";

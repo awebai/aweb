@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The shell's side of a launch's --instance (D3 of #1665): main's ask (onLaunchFocus) becomes a request of the
 // shipped launch focus; running rows open through the ordinary terminal opener, without input focus.
 // Other rows select only. Nothing starts and there is no roster read of its own. The shipped shell.mjs

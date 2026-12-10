@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Real shipped shell close/select/open/restore and terminal lifecycle; only
 // xterm, IPC and panel responses are synthetic. No processes or live sessions.
 import test from "node:test";

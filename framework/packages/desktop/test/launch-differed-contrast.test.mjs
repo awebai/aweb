@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // What a blocked launch differed in (renderer/launch-differed.mjs) meets WCAG AA 4.5:1 on the surface each
 // host paints it over, in every built-in theme: computed from the CSS the host ships, resolved through
 // the theme's tokens. Token colours only, and nothing above the text is translucent.

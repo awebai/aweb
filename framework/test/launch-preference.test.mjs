@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Soul launch preferences (feature launch-preference, docs/design/2026-09-28-soul-launch-preference.md): a
 // soul may declare `launch: {harness, model?}`; a machine overrides it in oats-local.yaml `souls.launch`
 // (a soul key or "*" → a launch configuration's name or an inline {harness, model?}). For a NEW selection

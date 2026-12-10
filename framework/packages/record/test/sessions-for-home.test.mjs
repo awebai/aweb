@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // sessionsForHome: an instance's own sessions are the files whose recorded
 // cwd is the home or below it, on canonical paths; nothing else is swept in.
 

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // lib/schedule.mjs — scheduled spawns over a WORKSPACE deployment (finding M4).
 //
 // A `spawn` job over a deployment that realizes a workspace (oats-local.yaml at the

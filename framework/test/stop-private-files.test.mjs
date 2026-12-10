@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A stop leaves no private file when its write fails, and its text closes with a true sentence
 // (awebai/oats#963).
 //

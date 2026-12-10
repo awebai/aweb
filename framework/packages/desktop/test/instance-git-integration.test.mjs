@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Real HTTP callback, proxy URL, host and shipped shell composition, with inert
 // executors/DOM. No listener, CLI, terminal process, browser or Electron launch.
 import test from 'node:test';

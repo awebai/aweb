@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Retry on a remote window reads the servers again (#1117): POST /api/remote-roster/refresh runs the
 // remote roster read the background loop runs (`oats server roster --json`) now, or joins the one in
 // flight, and answers once its result is what /api/panel serves. The route against the shipped server

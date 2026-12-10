@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The lifecycle boundary of the shared home (packages/client/instance-lifecycle.mjs): a client makes its own,
 // and two boundaries share nothing. What one holds (its plans, its kept answers, its one apply at a time) is
 // unknown to the other; between them only the kernel's answers hold.

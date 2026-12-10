@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Team controls on a live instance (teams contract 2026-09-25, 089cff5c): the
 // messaging provider's declared home operations messaging:teams|join|leave,
 // through the real kernel's `oats operation run`. Kernel captures:

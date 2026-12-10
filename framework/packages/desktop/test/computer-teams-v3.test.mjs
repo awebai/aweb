@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Team model 3 (feature team-model-3, OATS 0.38): the Workspace › Teams page on the REAL 0.38 kernel's
 // `oats teams --json` (teamsApi 2; test/fixtures/team-model-3, provenance.json), decoded by teamsData as the
 // route answers it. Northwind: shared global (the workspace's default) and engineering with ids, marketing

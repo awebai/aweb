@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The stored digests: two trees the legacy digest reads alike, the permission bits a copy carries, and the
 // digests' version. One part of what was retire-work-safety.test.mjs (awebai/oats#1061); the fixtures it
 // shares with the other parts are in helpers/retire-work-safety-fixture.mjs.

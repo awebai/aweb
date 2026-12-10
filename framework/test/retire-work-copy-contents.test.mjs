@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // What the recovery copy holds: every object its Git metadata names, the repository's own state, names and
 // links as bytes, a copy that mirrors the tree, and the home's comparison. One part of what was
 // retire-work-safety.test.mjs (awebai/oats#1061); the fixtures it shares with the other parts are in

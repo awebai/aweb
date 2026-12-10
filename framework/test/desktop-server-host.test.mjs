@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // createServerHost — the REAL production seam for child lifecycle, ownership
 // and trust-state transitions (review wsadd3: regressions that reimplement
 // `|| transition` or cache invalidation in mocks pin nothing; these import

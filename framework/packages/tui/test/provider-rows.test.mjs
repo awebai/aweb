@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // A row on a session provider (spec C1: a capability's session backend, "bb" say) in the TUI: Enter opens
 // nothing and says where the agent runs, with the provider's link printed under it; the palette and a

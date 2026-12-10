@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Desktop renderer views — integration-boundary regressions (no DOM needed).
 // Guards the seams the harness masks: module naming the shell imports, the
 // theme.css fallback URL, the ctx.api dual-shape seam, and the harness

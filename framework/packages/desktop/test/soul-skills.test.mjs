@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1144: the soul page's Skills — the soul's own skills (`inspect --soul --skills`, feature soul-skills,
 // `souls[0].skills`), folded under its instruction tabs (slice 3a), under "Defined in this soul" and again, each "From
 // this soul", under "Every skill an agent gets" (until the kernel lists what capabilities add): the shared skill item

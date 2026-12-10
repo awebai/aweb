@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The warm reader's protocol (awebai/oats#1630; docs/desktop-cli-api.md "The warm reader"; lib/reader.mjs).
 // `oats reader --stdio` is a client's child: a hello line once every module the two reads use is loaded, then
 // one answer or refusal per request line, in order. Its accepted requests answer exactly what the CLI prints and

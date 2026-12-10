@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // OATS sessions run on an OATS-owned tmux server (awebai/oats#602, part 1): `tmux -L oats`.
 //
 // New sessions are created there, so a tool that restyles the user's default server cannot reach an

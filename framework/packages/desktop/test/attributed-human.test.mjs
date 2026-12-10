@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The owning human (feature spawn-attribution): the kernel's `attributedHuman` on a status row, local or
 // remote, read as it is (docs/desktop-cli-api.md, "Attributed human"): the label of the human the
 // instance's messaging identity is attributed to, or null. The instance panel's Lineage section shows it

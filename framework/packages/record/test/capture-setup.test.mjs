@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Setup first-pass fixtures never install hooks or invoke service managers.
 import test from "node:test";
 import assert from "node:assert/strict";

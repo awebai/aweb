@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Desktop UI rework, slice 2b: Home focused on what needs you, and the Workspace page in its own place. The
 // spec's pinned acceptance tests, by name (`slice2b workspace row highlights for workspace pages` runs the shipped
 // shell in test/navigation-projection.test.mjs, beside the harness it needs), then what else the slice asks.

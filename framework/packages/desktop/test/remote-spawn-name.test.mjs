@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // awebai/oats#1490: a spawn on another machine keeps the exact name the dialog gives it. The plumbing below the
 // dialog: the adapter's --name rule and the backend's spawnAgent, which forwards it only where it may.
 import test from 'node:test';

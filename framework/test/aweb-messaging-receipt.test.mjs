@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // aweb.messaging's seat receipt (seat-binding r4 §5): {v, binding, steps}, published to the kernel
 // frame by frame, each acknowledged before the next; steps only move forward; and the largest
 // receipt this profile can reach is measured to fit one frame before anything is sent.

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // bin/oats.mjs — `oats onboard` under the workspace model v2 (decision 9; design doc §4).
 //
 // Runs the REAL CLI as a child process over the Northwind fixture (real bare Git

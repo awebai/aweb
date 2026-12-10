@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Inert adapter/admission tests. No HTTP route, CLI, Git or native app is run.
 import test from 'node:test';
 import assert from 'node:assert/strict';

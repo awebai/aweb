@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Desktop CLI API v1 contract tests — the FIXED JSON shapes the Desktop app
 // consumes (see docs/desktop-cli-api.md and the desktop-dist contract).
 //

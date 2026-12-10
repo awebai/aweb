@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Start and Restart dialog offers the bare harness (awebai/oats#1079). The kernel's way to it is
 // `--launch-config none`, and it is the way out of a start refused because it names a harness and no
 // configuration where several are declared for that harness and none is the default (awebai/oats#999).

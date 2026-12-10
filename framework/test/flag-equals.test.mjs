@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `--flag=value` is `--flag value` (0.27.3): before it, every `--x=v` token was
 // silently dropped (`--harness=claude` spawned the default harness). The kernel
 // reads the inline form exactly as the spaced one, with the same validation; an

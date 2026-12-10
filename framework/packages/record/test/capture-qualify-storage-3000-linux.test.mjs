@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Storage and durability qualification at 3,000 streams (#1108 checkpoint Q1b):
 // first upgrade over journals the outgoing release made, at production policy,
 // and a no-op pass. Runs only in a dispatched "Linux tests" workflow

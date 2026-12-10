@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // W6 item 4 (#248): "Send N threads to <instance>" and its preview. The preview text is the
 // server's own composition of the engineer's real cli/cli #14430 read (two unresolved
 // threads); the view shows it EXACTLY, sends only its digest, and never sends text.

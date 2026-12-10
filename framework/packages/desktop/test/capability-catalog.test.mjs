@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The capability catalog (packages/client/capability-catalog.mjs): the `oats
 // capabilities` table held per deployment and keyed by workspace state, and
 // the sync boundary answering reads from it. Fake invokes and a fake clock

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#910: a fixture owns its expected warning (test/helpers/host-fixture.mjs
 // expectLoginFallback). The line the kernel writes where it plans to start a fixture's tmux server is
 // taken out of the output only when it is exactly the fixture's, and every capture asserts something.

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import { fixture as okfFixture } from "./helpers/okf-v2.mjs";
 import assert from "node:assert/strict";

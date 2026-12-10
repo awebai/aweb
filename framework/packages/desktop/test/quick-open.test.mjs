@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Quick Open for souls (Mod+P) — pure row logic, overlay picker chrome,
 // keymap/terminal-policy pins, and the Spawn-view preselect handoff.
 import test from "node:test";

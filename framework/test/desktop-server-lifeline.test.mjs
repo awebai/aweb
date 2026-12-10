@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // #698: the bundled server ends with the app that started it. Main starts the server through
 // serverSpawnSpec (server-host.mjs) with its stdin as a pipe only main holds and
 // --exit-on-stdin-close; when main ends by ANY path the kernel closes that pipe and the server

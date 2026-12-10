@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats host run` (oats-project/oats#1789, lib/host-run.mjs): the foreground entry that runs the
 // kernel's periodic work where no host timer can (a container, a VM without a user manager). This
 // file holds what needs no tmux: its refusals before any effect, `--plan`, its lock and its loop.

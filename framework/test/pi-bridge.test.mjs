@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#991, #852, #1011: the pi folders of a deployment, the bridge found in each and the
 // plan `oats update` runs, forward only and on a checked registry answer (lib/pi-bridge.mjs). The
 // module's functions alone, on a temporary tree; the CLI over them is test/pi-bridge-cli.test.mjs.

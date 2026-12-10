@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The lifted deployment reads (awebai/oats#1630, lib/read-call.mjs) answer in one process as the CLI does: in ONE
 // test process `statusAnswer` and `workspaceStatusAnswer` are called many times, alternating two deployments and
 // --max-age none / 0 / 60, with refusals interleaved (no deployment, no oats-local.yaml, a workspace that cannot be

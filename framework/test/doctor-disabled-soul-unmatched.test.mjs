@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // An entry of oats-local.yaml `souls.disabled` that names no soul keeps nothing off this machine, and
 // before oats-project/oats#1772 nothing said so: spawn matches each entry by exact name only
 // (disabledEntry), so after a rename or a removed package pin the soul it was meant to keep off spawns

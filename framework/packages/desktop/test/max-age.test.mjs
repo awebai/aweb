@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Bounded observation reuse (kernel feature observe-max-age): the three read
 // adapters pass `--max-age <seconds>` ONLY when the probe declares the feature,
 // never to a mutating verb, and never an unvalidated value; the observation

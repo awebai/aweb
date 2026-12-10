@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Every write of a home's record replaces it whole and keeps its mode (#1660; a spawn's own writes,
 // test/spawn-record-atomic.test.mjs). The one that wrote in place was a retire's lineage repair,
 // which rewrites the records of the retiree's orphans. A retire stops its recorded children first,

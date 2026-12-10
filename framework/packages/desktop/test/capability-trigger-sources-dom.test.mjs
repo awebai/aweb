@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Trigger sources (kernel feature `trigger-sources`) on the capability page: the "Trigger sources" row of its
 // Triggers fold (the Desktop UI rework, slice 3b: the page's Provides card became its folds), drawn from `capabilities show` by the Contents controller (capability-contents.mjs) and placed by the page
 // (capability-page.mjs). jsdom, no CLI, server or GUI.

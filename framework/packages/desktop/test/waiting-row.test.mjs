@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1502: the waiting row over a terminal pane. Executes the shipped waiting-row.mjs over a JSDOM pane drawn
 // as openTerminalTabInner draws it (a .tab-pane holding a .term-wrap); no shell startup, Electron or session.
 import test from "node:test";

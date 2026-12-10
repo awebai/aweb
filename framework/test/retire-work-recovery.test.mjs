@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The recovery a retire makes: the baseline and the quiesce before it, what it preserves and reports, one
 // recovery per retire, and the home state a provider owns, which it does not copy. One part of what was
 // retire-work-safety.test.mjs (awebai/oats#1061); the fixtures it shares with the other parts are in

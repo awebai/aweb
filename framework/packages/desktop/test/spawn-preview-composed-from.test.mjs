@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Why each spawn-preview module is there (kernel #328, feature preview-composed-from): the kernel's
 // modules[].composedFrom, "soul" | "workspace", projected only from a CLI that reports the feature and
 // shown in the dialog as a reason tag beside the source. The kernel documents are a REAL capture

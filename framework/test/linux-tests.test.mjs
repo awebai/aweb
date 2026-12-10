@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // scripts/linux-tests.mjs, the Linux platform of the hand-started test runs: how it reads the
 // runner's user manager and what the header says of it. Nothing here asks this host's own systemd:
 // the programs are fakes. The two steps with this platform are in named-test-run.test.mjs, the

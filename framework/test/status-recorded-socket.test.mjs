@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats status` reads each row's liveness from the tmux socket the row recorded, never from the
 // ambient $TMUX server (#347): a caller outside the agents' tmux (ssh, cron, a plain terminal)
 // gets the same answer as `oats session inspect`. Real tmux servers on private sockets.
@@ -10,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setWaiting } from "../lib/instance-events.mjs";
 import { listInstances } from "../lib/core.mjs";
-import { waitUntil } from "./helpers/host-fixture.mjs";
+import { fixtureBase, waitUntil } from "./helpers/host-fixture.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "oats-status-socket-")));
@@ -74,9 +75,9 @@ test("a row whose recorded server is gone reads not running, and status still ex
 
 test("a row whose recorded server cannot be read is unknown, never not-running, and status still exits 0", async () => {
   // A socket path under a regular file fails lookup (ENOTDIR) the same way on Linux and macOS; a
-  // regular file as the socket itself reads as "no server running" on Linux. Under a short /tmp
+  // regular file as the socket itself reads as "no server running" on Linux. Under a short
   // directory: the macOS temporary directory would make the path too long for a socket first.
-  const short = mkdtempSync("/tmp/oats-ss-");
+  const short = fixtureBase("oats-ss-");
   test.after(() => rmSync(short, { recursive: true, force: true }));
   const notADirectory = join(short, "not-a-directory");
   writeFileSync(notADirectory, "x");

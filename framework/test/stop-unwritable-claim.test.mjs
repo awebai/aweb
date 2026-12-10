@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A stop whose claim cannot be written reads it instead (awebai/oats#946).
 //
 // `oats instance stop --apply` holds the home's claim (test/stop-claim.test.mjs), so it has to

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Which acts a roster row offers (packages/client/instance-acts.mjs): the decision every client draws its
 // own menu from. Pure: a row in, verbs and reasons out; no label, icon or key.
 import test from "node:test";

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** lib/remote.mjs — observe Git remotes (contract §1). Tests build SMALL bare repos
  * inline; they never depend on the Northwind fixture and never run `oats setup`. */
 import test from "node:test";

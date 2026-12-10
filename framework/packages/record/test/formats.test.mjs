@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // pi and Codex capture: fixtures mirror the real on-disk record shapes
 // (verified against ~/.pi/agent/sessions and ~/.codex/sessions), captured
 // end-to-end into streams and indexed. The dress-over-formats assertions

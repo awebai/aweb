@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Instance homes carry no `soul` link (human decision, 2026-09-24): the composed
 // AGENTS.md holds the soul's instructions, and the soul directory an instance
 // incarnates is RECORDED in instance.json (`soulDir`). Every hook receives it as

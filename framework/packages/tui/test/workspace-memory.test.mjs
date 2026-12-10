@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // Each workspace keeps its tabs, layout, place and the palette's recency across a switch, for the
 // run (docs/tui.md, "Tabs"): what a switch away closes and remembers, what coming back opens again

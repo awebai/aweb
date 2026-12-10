@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature instance-background (awebai/oats#1579): an instance listed under the clients' Background
 // section, presentation only, in a home file of its own (`.oats-background.json`, lib/instance-background.mjs).
 // It is set at spawn from the soul's `background:` or a spawn flag, changed by `oats instance background`,

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Scope travels with each action (#482): a workspace view can hold several deployments, and every
 // request about ONE instance is addressed to that row's deployment (`row.deployment.id`), never to the
 // view on screen. The server resolves those routes only by exact deployment id (a view id is refused:

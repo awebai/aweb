@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // aweb.messaging's hook entry, run as the kernel runs it: `node bin/aweb-messaging.mjs <event>`,
 // with the receipt channel on fd 3 and its acks on fd 4. The client is a stand-in script that
 // answers the reads, the checks and every guarded effect; the entry under test is the real one.

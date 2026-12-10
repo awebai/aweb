@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // One Desktop window per workspace (#481), the renderer side: a window's workspace comes from its
 // hash; the shared localStorage selection is only the default of a window opened with none, and only
 // when no other window has it. A switch is bound by main first: it rewrites the window's own hash with

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #482 (decision Q2, UI spec): the spawn dialog's Deployment field. With two or more deployments in the view
 // the dialog asks which one, first, before Name: a segmented control with two or three, the Harness-style
 // dropdown with more, never a native select; options named by machine, a non-live one marked in words.

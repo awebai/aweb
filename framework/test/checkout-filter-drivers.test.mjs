@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A checkout OATS makes runs no filter driver that the repository's configuration defines
 // (awebai/oats#1799): Git runs a smudge or process filter when it writes a work-tree file that
 // carries the `filter` attribute, and whoever works in a clone can write its configuration. The

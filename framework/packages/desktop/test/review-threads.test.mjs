@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Send review threads to an instance (W6 item 4). The maintainer's conditions: server-composed
 // text framed as untrusted, control/bidi/zero-width stripped, the digest over the exact pasted
 // bytes, one bracketed paste with no Enter, the buffer deleted on every path, E_THREADS_CHANGED

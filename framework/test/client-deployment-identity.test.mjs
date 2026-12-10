@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A listed deployment's workspace identity, read before a client serves it (#482): the shared read
 // (packages/client/deployment-identity.mjs) and what the views make of its answers (panel-views.mjs:
 // `held.learned` in deploymentInfo, listedInfo and listedViews, with buildViews' own rule underneath).

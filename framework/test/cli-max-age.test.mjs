@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `--max-age <seconds>` (feature observe-max-age; docs/desktop-cli-api.md "Observation reuse") over the
 // Northwind fixture and the real CLI: which forms take it (one allow-list at dispatch, every other form
 // refused with an exact E_BAD_ARGS message before anything is read or written), the values it takes, the

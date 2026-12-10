@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** One selector for where the remote cache lives (lib/remote.mjs remoteCacheDirOf): OATS_REMOTE_CACHE, resolved
  *  against the working directory, when it is set and not empty; else undefined, which the remote takes as its
  *  default root. Startup (bin/oats.mjs) and the reader (lib/reader.mjs) both use it, and nothing else reads the

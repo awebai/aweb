@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A dispatched capability command gets its soul's name and stable identity (OATS_AGENT, OATS_SOUL_ID)
 // exactly as that soul's lifecycle hooks get them, through a home and through an operator dispatch
 // (--soul or the default soul), and never an ambient value from its caller (awebai/oats#688). OATS_SOUL

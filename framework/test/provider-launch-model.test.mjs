@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature launch-model-and-check-warnings (KP-6, oats-project/oats#2122): a session provider's `check`
 // is handed the model of the launch that is planned, so it can refuse a model its harness cannot
 // resolve BEFORE a restart stops the session that runs; and what a READY check warned of is

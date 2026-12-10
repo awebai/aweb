@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Per-window request generations (#481, item 10): the suggestions and add generations, and the paths
 // last offered, are keyed by the sending window. One window's call never supersedes another's; adds
 // still run one at a time through the one transactional executor, so a second window's add queues.

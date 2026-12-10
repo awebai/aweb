@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A job the host tick launches finds its harness through the unit's PATH alone (awebai/oats#902):
 // the unit carries the installer's PATH without its hazards, so a harness installed in a
 // `~/.local/bin`-shaped directory of the installer's PATH is what the spawn resolves.

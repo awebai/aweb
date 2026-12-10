@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #517: Where to run lists this window's machines only, ends with "Add a machine to this workspace…",
 // and selects the machine the dialog added. Gates off: today's list, no Add entry.
 import test from 'node:test';

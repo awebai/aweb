@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Herdr was removed in 0.31.0: tmux is the only session backend. Every place that meets Herdr (a
 // flag, a schedule or trigger file, a server registration, a home a Herdr-era kernel recorded)
 // refuses with E_HERDR_REMOVED and says what to do, and never falls back to tmux silently. A

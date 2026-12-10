@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Per-file line counts (kernel #238, 0.29.1) through the instance-git projection: additions /
 // deletions (non-negative integers or null = unknown, NOT zero) and binary (boolean or null).
 // Real capture: test/fixtures/workspace-v2/instance-git-counts (a worktree home with a modified

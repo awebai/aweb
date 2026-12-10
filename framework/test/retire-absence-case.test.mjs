@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#789: before retire removes a home it has no usable receipt for (or whose tmux server
 // is lost, or that was opened in Herdr), it decides that nothing works there: no tmux pane and no
 // process has its cwd in the home. tmux and lsof report those cwds in the on-disk spelling, so on a

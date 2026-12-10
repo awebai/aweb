@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // The Souls view in the store and the model (docs/tui.md, "The Souls view"; Spec 6-view, Done 1, 2,
 // 4 and 5): when its catalog is wanted, what the view holds of it, its keys, the exact soul filter

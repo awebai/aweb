@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The Desktop's readers on the REAL refusal of an unmatched launch preference (OATS 0.53.0, awebai/oats#989;
 // docs/desktop-cli-api.md § "Launch preferences"). Nothing here is a hand-written kernel shape, and no kernel
 // sentence is written in this file: the refusal is the error lib/launch-preference.mjs

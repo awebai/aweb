@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A retire's recovery of a worktree carries an operation that stopped, in both ref formats
 // (awebai/oats#1038): its refs, the objects they name, a link at a copied name, and the stash.
 //

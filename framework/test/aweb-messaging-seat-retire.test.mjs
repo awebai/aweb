@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // aweb.messaging's retire: it undoes what the seat receipt it was handed proves the start did
 // outside the home. With no step started and no seat home, there is nothing to delete; a seat home
 // the receipt does not account for is an incomplete cleanup that keeps the home (seat-binding r4

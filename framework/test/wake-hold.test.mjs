@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A wake holds while a dialog is open (feature wake-hold, awebai/oats#1670): the read that decides
 // (waitingHold), the tick's record of a hold across ticks, and that no key goes during one. The
 // session is the tick's own seam here (`io.inspect`, `io.input`); the real tmux walk of a hold, with

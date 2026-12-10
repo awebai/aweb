@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec G item 3: Workspace's tab row and each tab's top-level controls stay in view while the content
 // scrolls. jsdom has no layout or scrolling: these tests pin the CSSOM (sticky position and top, the
 // opaque background, scroll-margin-top on the jump and focus targets, the contained view and its one

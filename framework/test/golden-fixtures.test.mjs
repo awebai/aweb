@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Golden fixtures for spawn and retire — step 1 of the migration plan in
 // the September 3 architecture proposal ("Migration plan", step 1; in the v0.25.x tags).
 //

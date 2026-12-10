@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Capability trigger sources (#669 PR 2b), the rules, in process and fast: the wire's answer as the
 // kernel judges it (judgeAnswer: the envelope, each event rule, the caps, the source's text made
 // safe), what a trigger means against its capability's manifest (checkSourceMeaning), the

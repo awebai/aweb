@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The opening-task races of opening-task.test.mjs, run in pi itself, where a
 // pi SDK of the 0.85 line the PiHost models is found (real-pi.mjs); the cases
 // skip, saying why, where none is.

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The keys the Desktop shares with the TUI (packages/client/keymap.mjs), pinned exactly: the leader
 // per platform, the leader's table (rows, order, keys), the plain keys and the chords. A key bound
 // twice in any table is a defect and fails here. The TUI reads the same module, and its own test

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature spawn-suggest-name (awebai/oats#1421 §3): `oats spawn <soul> --preview --suggest-name` names
 // the instance for its task through the soul's own harness (lib/instance-naming.mjs), or numbers it and
 // says why. CI has no real harness: a fake executable stands in, recording what the call gave it.

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Desktop's own terms (renderer/desktop-terms.mjs) and the sentences the shared tables build from
 // them. The tables of packages/client take a client's terms as an argument (#855, 1c); what the Desktop's
 // operators read must be the strings they read before that, byte for byte. Each such sentence is written

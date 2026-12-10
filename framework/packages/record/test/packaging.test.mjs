@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 import { fixtureEnv } from "./fixture-env.mjs";
 // Shippability: the packed tarball must install and run standalone,
 // outside the monorepo, with no dependencies and no network.

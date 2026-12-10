@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Main's api proxy lets a start or restart report itself: the kernel may watch a launch prompt for 30 s
 // (lib/launch-prompts.mjs `LIMIT`, in 0.51.0 and at head 7dc5a20c of awebai/oats#917) and then answers what it kept, and
 // the CLI adapter gives the call its own limit. A proxy that gave up at its ordinary 20 s would leave the

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Workspace views (#482): the kernel's matching rules (docs/desktop-cli-api.md, "Matching workspaces
 // across machines" and "Matching teams across machines"), one case per rule, and the reason sentences.
 import test from 'node:test';

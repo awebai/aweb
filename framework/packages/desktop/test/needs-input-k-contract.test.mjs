@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec D contract pin: kernel PR K's REAL output, captured end to end (K @ e85ff4ec, 2026-10-03) on a
 // live instance — `oats instance attention --message "e2e: needs input check"`, then `--clear` — with
 // `oats status --json` and `oats instance events <instance> --json` read from the deployment each time.

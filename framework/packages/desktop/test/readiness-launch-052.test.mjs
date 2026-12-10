@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Readiness on an OATS 0.52.0 kernel (awebai/oats#917): the `harness-trust` item names its configuration
 // file, also when it passes, and the `launch-prompt` warning's reason, which quotes what a terminal showed,
 // is one display line. The two items are hand-written from the documented shapes at kernel head 881ecc1f

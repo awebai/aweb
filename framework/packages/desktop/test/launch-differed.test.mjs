@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // What a blocked launch differed in (OATS 0.52.0, awebai/oats#917): the words (packages/client
 // `differedLines`), the one component that shows them (renderer/launch-differed.mjs), and the two places
 // of a spawn: the Spawn dialog's result and the background notice. Fixtures: helpers/launch-prompt-fixture.mjs.

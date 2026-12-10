@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Pinned at 53743f55a87be69afb81cfdbfe4dac6e1be414a6, before bundling.
 // The five existing preload suites and terminal-wire-io keep exercising source.
 import { test } from 'node:test';

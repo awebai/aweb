@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Hook launcher latency qualification (#1108 checkpoint Q4; decision
 // parent1c543637). Times `node packages/record/bin/capture.mjs --hook ...`
 // from spawn to launcher exit over 50 runs (the first is this file's first

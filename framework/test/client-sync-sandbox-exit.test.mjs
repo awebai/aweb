@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The client's workspace exec (packages/client/workspace-cli.mjs) and a sync whose sandbox failed (feature
 // sandboxes; docs/design/2026-11-19-sandboxes.md C5): the kernel writes the lock and answers its report with
 // `ok: true` and exit 1, the failure in a `sandboxes` entry's `problems` (docs/desktop-cli-api.md, `oats

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Transaction/metadata fixtures. Supervised receipt/death coverage lives in
 // capture-work-session.test.mjs; neither file qualifies real managers/storage.
 import test from 'node:test';

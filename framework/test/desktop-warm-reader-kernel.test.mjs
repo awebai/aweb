@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // #1630 (option C): the client of the warm reader (packages/client/warm-reader.mjs) against this checkout's
 // real `oats reader --stdio`. One fixture deployment (test/helpers/v2-deployment.mjs), read the way the
 // Desktop's observer reads it: the probe record this kernel's `version --json` makes (cli-locator.mjs

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #855: the context panel's lifecycle row, the roster row's context menu and the overview popover offer the same
 // acts, enabled the same way, because all three draw them from packages/client/instance-acts.mjs. The panel and
 // the menu are built here for one row at a time and read as plain data; the popover is read off a mounted canvas.

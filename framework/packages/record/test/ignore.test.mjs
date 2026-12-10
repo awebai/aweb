@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The capture ignore list: `<root>/ignore` patterns prevent capture
 // entirely — the source file is never opened, so no turn is appended and
 // the offset cache never learns about it. Ignoring is

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // What the TUI's permission to exist rests on (awebai/oats#855, section 2, term 7): nothing a
 // kernel, a repository, an agent or a remote host says can write a control sequence to the
 // terminal. Every test here goes through the real path and reads the bytes: shown(), a view's

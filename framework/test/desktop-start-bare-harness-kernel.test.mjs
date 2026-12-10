@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // What the Start dialog's "No launch configuration" does on the REAL kernel (awebai/oats#1079). The dialog
 // sends the word `none` (packages/client/launch-contract.mjs `LAUNCH_CONFIG_NONE`), alone or beside a
 // harness, and tells a person it "runs the harness itself, with no configuration's executable, arguments

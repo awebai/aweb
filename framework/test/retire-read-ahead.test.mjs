@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A faster retire, with every proof kept (#1247). Three parts:
 //
 //   - the read-ahead (lib/read-ahead.mjs): while a digest reads a tree, worker threads read the

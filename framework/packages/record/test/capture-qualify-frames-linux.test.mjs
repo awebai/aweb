@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Qualification Q2a (#1108 checkpoint Q): large frames under the capped
 // supervised worker (256 MiB heap, production policy). A historical frame is
 // one journal record whose captured native line (body.line) a release without

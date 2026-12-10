@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The reader: windowed sequential segmentation with open-segment
 // continuity, revision (latest wins), wrong-track marking, and resume
 // from the last closed annotation.

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Remote parity (0.31.0): every routed ssh call shares a per-user control
 // master and detects a dead link; the version probe is asked once per process
 // per server and target; remote roster rows carry the facts a local row has.

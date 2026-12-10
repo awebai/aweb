@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Desktop facts (feature `desktop-facts`, 0.29.0): facts the Desktop's Workspace v4 shows, reported by the
 // kernel so the Desktop never derives them ("the kernel is the model; the Desktop renders it").
 //

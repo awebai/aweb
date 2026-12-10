@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // startGroup and closeGroup (test/helpers/process-group.mjs): closing a process a test started
 // waits for what that process started, kills none of it, and fails by name when it does not end;
 // and a test process that is interrupted ends the groups it started.

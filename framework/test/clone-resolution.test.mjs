@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // lib/instance-resolution.mjs — resolveMemberClone / requireMemberClone (0.25.2 R1) and the
 // E_NO_DEPLOYMENT remedy for a deployment that has oats-local.yaml but no agents/ (0.25.2 R2).
 //

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A spawn preview's facts in the shared home (packages/client/spawn-preview-facts.mjs, #855 6b-2): what the
 // Desktop's spawn dialog draws in its preview column, as plain data a second client draws its own way. Each
 // sentence is written out here as the Desktop shows it, so a change of wording fails.

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The codex launch recipe and the folder-trust warning (#341, #886): a kernel codex launch never
 // stops at Codex's update prompt, trusts its new home only when the operator trusts the
 // deployment root (or an ancestor) in the config.toml that launch reads, and a spawn whose

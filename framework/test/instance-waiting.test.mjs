@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature waiting-on-you: producers record "this instance needs input from a human" as `waiting`
 // events (`oats instance waiting`, `oats instance attention`); the claim is live only after the
 // incarnation's latest kernel session boundary, and status rows and session inspect carry it for a

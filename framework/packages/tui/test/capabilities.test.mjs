@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // The Capabilities view in the store and the model (docs/tui.md, "The Capabilities view"; Spec 7,
 // Done 1, 2, 3, 4 and 5): when its catalog is wanted, what the view holds of it, its sections and

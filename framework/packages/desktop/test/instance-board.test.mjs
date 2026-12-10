@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The agent's board (feature instance-board; contract D30 v4): the shared contract module both clients read it
 // through (packages/client/instance-board.mjs), its pass-through on the roster's rows, local and routed, and the
 // `inspect --home --board` read's admission and argv. Pure data: no DOM, no CLI.

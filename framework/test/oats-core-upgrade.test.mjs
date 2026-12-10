@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // oats.core across `oats instance upgrade` (#1549): a home the real kernel spawned on a
 // released oats.core (the bytes of its framework tag) moves to this checkout's oats.core,
 // and its next start composes. oats.core records no meta, so its upgrade hook adopts an

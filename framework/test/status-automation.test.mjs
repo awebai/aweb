@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature status-automation (oats-project/oats#2122, KP-16): the schedule or trigger that made an instance.
 // A tick's spawn passes the internal `--made-by-automation <schedule|trigger>:<qualifiedId>`; the kernel
 // records `automation: { kind, id, qualifiedId }` in instance.json, on the `spawned` event and on the

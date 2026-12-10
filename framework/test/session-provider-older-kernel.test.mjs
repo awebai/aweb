@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The older-kernel guarantee for a session-provider home (spec K1, T10; contract item 2).
 //
 // A session backend supplied by a capability records no tmux endpoint: its home's instance.json

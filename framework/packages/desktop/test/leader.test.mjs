@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The leader (docs/desktop-keyboard.md, "The leader"): the engine that settles the wait on the next
 // key (renderer/leader.mjs) and the hint (leader-hint.mjs). What the keys mean in the Desktop and
 // what each runs: test/leader-dispatch.test.mjs.

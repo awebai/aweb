@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Isolated renderer module + CSSOM only; no OS, browser, app or real storage.
 import test from "node:test";
 import assert from "node:assert/strict";

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // When the kernel creates the OATS tmux server, the server gets the user's login environment, read
 // by the login shell as one framed answer on its stdout and accepted only whole; when it cannot be
 // read, the creator's fallback (awebai/oats#616). lib/login-environment.mjs and docs/execution-targets.md.

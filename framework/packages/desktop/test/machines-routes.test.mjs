@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #517: the window's machine scope (its key, deployment and messaging) and the HTTP routes over
 // server/machines.mjs, through the shipped handler and the shared views.
 import test from 'node:test';

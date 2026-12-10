@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A Start or Restart that stops at a launch prompt (OATS 0.52.0, awebai/oats#917): the kernel answers
 // E_SPAWN_INCOMPLETE with the retained outcome in its details, as for a spawn; the start route adds it as
 // `incomplete`, and the dialog says what happened in the Desktop's words, with the kernel's command-line

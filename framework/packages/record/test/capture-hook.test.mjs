@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Isolated hook launch fixtures only; no installed hook or manager is invoked.
 import test from "node:test";
 import assert from "node:assert/strict";

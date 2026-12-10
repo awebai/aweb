@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Every program the main process starts gets the user's environment, computed when that child
 // starts (#602): the terminal viewers and the remote terminal (terminal-io.mjs and what it
 // composes), the login shell, gh, `oats workspace …`, and main's own tmux calls. Main's own

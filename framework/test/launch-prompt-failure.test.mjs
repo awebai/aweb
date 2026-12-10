@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 import test from 'node:test';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';

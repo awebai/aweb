@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Transaction/reopen integration only; these fixtures do not qualify actual
 // supervised worker death, manager execution or final command completion.
 import test from 'node:test';

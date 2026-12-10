@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#1029: what the retire's copier copies "as a file" is a regular file, or the kernel
 // refuses and says what is there. The system call is not the judge: copyFileSync of an empty directory
 // fails on one file system (EISDIR) and writes an empty file on another, where a directory's size is 0.

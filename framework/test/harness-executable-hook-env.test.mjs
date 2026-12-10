@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // OATS_HARNESS_EXECUTABLE (awebai/oats#1667): a spawn or launch hook is handed the kernel's pane-side
 // answer as an absolute real path, for every harness, and nothing where that lookup has no answer.
 // The lookups' races are test/pane-path.test.mjs, on real tmux; this is what every spawn and preview gets.

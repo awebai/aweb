@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#972: a fixture never inherits the session that runs the suite. One definition
 // (test/helpers/host-fixture.mjs SESSION_VARIABLES) says which variables those are, and every
 // helper that builds an environment uses it: a variable is left out while it still has the value

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec F: the selected tab is always visible. Whenever a tab becomes active, a
 // tab closes or a strip resizes (window, sidebar, panel, split), each strip —
 // the flat #tabbar and every split group's .group-tabbar — scrolls its active

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A capability row's pure rules in the shared home (packages/client/capability-rows.mjs): "Used by", as the
 // Desktop's capability page draws it, is capabilityUsers — the souls, each with its instances that carry the
 // module and how many of those are behind.

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Workspace › Capabilities says the workspace's defaults in one sentence above its one list, each default a tag on its
 // row (renderer/workspace-defaults.mjs; the Desktop UI rework, slice 3b, which replaces the Core / Additional panel of
 // workspace-defaults-show-scope-and-purpose with Joan's design), and its "i" opens "About capabilities"

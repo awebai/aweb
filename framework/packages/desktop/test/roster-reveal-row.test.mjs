@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec B (PR 5): a selected tab reveals its roster row. When the active terminal tab changes (a tab
 // click or arrow, Ctrl+Tab, go to tab, a close's successor, another split group's tab), the roster
 // scrolls just enough to show that instance's row and marks it selected, never taking focus. A click

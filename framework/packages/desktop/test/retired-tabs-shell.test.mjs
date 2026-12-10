@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1237: a retired instance's tabs close, in every group, through the shipped shell close. Real shipped shell
 // close/select/open and terminal lifecycle (the harness of split-empty-shell.test.mjs), with the shipped
 // closeRetiredTabs over the shipped rule (retired-tabs.mjs); only xterm, IPC and panel answers are synthetic.

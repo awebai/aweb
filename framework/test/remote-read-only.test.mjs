@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** The read-only offline session (lib/remote.mjs, READ-ONLY): `createReadSession({ offline: true, readOnly: true })`
  *  reads what this host's cache holds and changes nothing under the cache root: no file, directory, lock, mark,
  *  record, touch, removal or repair. What is missing, corrupt or damaged is left as it is and read as not there.

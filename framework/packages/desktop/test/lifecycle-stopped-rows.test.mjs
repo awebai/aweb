@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The rows of a stop's `results` and of a retire's `childrenStopped` (#866): which kernel answered, how its
 // rows are decoded, what each row is as data, and the sentences chosen from the rows.
 // Every kernel `message` in a fixture is a stand-in, and nothing here reads one: Desktop decides from data.

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A capability's facts in the shared home (packages/client/capability-facts.mjs): the "Comes from" rows and
 // what it provides, exactly what the Desktop's capability page draws, and the page's own words.
 import test from 'node:test';

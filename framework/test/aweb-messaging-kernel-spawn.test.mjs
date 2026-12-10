@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // aweb.messaging through the kernel's own spawn: the shipped capability directory, host settings in
 // oats-local.yaml, the soul's default team mapped, and a stand-in client that answers the reads, the
 // checks and every guarded effect. The spawn runs create, issuance, admission, activation, connect and

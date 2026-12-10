@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #517: the CLI calls behind a workspace's own machines — fixed argv, the deployment's cwd, bounded time.
 import { test } from "node:test";
 import assert from "node:assert/strict";

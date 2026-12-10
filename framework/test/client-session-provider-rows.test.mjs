@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Session providers, the clients' half (spec C1): how a status row of an instance that runs on a session
 // provider (a capability's backend, "bb" say) reaches every client through the shared readers
 // (deployment-data.mjs, deployment-panel.mjs), and what they make of it: never a tmux probe, the kernel's

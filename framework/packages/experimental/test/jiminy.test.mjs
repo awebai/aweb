@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // One jiminy per followed life: naming, per-life mind streams, the
 // deterministic memory session, the birth note, and attribution of
 // segment judgments to the jiminy rather than the machine owner.

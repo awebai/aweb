@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A host's default launch configuration per harness (0.32, feature launch-config-default): a configuration with
 // `default: true` is this machine's baseline for its harness. A new launch that picks the harness without naming
 // a configuration (a soul's or souls.launch preference, --harness, the host default) runs its executable, args,

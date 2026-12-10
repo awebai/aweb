@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Desktop UI rework, slice 2: Home. The spec's pinned acceptance tests, by name.
 import { test } from "node:test";
 import assert from "node:assert/strict";

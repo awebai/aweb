@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A work tree with no index file can be retired (awebai/oats#1048). Git reads such a tree as one
 // whose index lists nothing: every committed file is a staged deletion, and every file in the tree
 // is untracked. It is what `git worktree add --no-checkout` leaves, and what a tree is once its

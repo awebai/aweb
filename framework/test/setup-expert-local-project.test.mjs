@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A project only on the person's computer goes to GitHub only on their yes, private, with what is pushed
 // shown first (#1665, onboarding VM campaign; the newcomer run's setup expert improvised this step).
 import assert from "node:assert/strict";

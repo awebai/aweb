@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec 02, as redesigned (packages/desktop/docs/desktop-teams.md "A team's page"): a team's members wherever they run
 // (/api/team-members), on the team's page by machine; the board card sums them up.
 import test from 'node:test';

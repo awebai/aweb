@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The warm reader answers as the CLI does, request after request (awebai/oats#1630, docs/desktop-cli-api.md "The
 // warm reader": warm code, not warm data). ONE long-lived `oats reader --stdio` and fresh `oats ... --json` runs
 // (cwd = --dir, the reader's environment) read one fixture deployment, `status` and `workspace status` with

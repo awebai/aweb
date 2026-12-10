@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // forge-roster: the PR of each LOCAL instance's branch, for the roster. The repository is
 // the kernel's (#217 clones[] member key); the Desktop derives no remote. Maintainer
 // conditions: realpath on both sides and the LONGEST containing clone; gh as the host's own

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // scripts/release-lane.mjs — the runnerless mirror of release.yml.
 //
 // Phase logic is tested against fixtures and stubs: a throwaway git repo for

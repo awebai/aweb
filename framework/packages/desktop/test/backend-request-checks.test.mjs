@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The backend's request checks, driven at the real boundary: the real server started exactly as
 // main starts it (launchServerChild over serverSpawnSpec: a private socket, a fresh credential on
 // fd 3), and raw requests over its socket with node:http (`socketPath`), never fetch.

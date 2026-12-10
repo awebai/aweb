@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats spawn` reads one soul, an optional task and the flags it knows;
 // anything else is E_BAD_ARGS, before any side effect. A bare `key=value` after the soul
 // (`oats spawn dev join=oats`) was once accepted and ignored, so the spawn

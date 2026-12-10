@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Control rules (design v4.1, board 7; renderer/README.md "Control rules"): selection,
 // focus and search fields in the shell chrome. In-memory CSSOM/cascade checks (jsdom
 // matches :focus-visible on the focused element), plus effective-colour contrast in every

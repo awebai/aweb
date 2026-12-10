@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#1025: a test file leaves nothing behind. The root run (scripts/run-tests.mjs) gives
 // each test file a temporary directory of its own (scripts/test-file-tmpdir.mjs) and fails when a
 // file leaves something in it, even if every test passed, naming the file and what is left.

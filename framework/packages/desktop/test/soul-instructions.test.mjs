@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The soul page's instructions (slice 3a): two tabs, Soul instructions (the soul's own AGENTS.md from the inspection)
 // and Composed instructions, each the shared reader (contents-reader.mjs) with its sections listed beside it.
 import test from 'node:test';

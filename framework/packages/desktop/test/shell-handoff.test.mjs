@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Execute the shipped New agent handoff (Quick Open, folded into the palette in slice 4 of the Desktop UI rework: the
 // palette's souls group calls openNewAgent) with the real picker DOM. The picker here is the family's test picker over
 // the souls (helpers/soul-picker.mjs), standing for the palette's souls group, whose rows call the same onSoul. Only

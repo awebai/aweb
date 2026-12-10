@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // oats.core's Claude Code waiting emitter (the first producer of `oats instance waiting`):
 // its spawn/launch hook manages oats.core's own entries in <home>/.claude/settings.json,
 // adds tui when absent, and claude-waiting.sh reports set/clear through the CLI.

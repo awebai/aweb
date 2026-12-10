@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // lib/instance-inspect.mjs — the readiness `providers` relay (lead decisions on #162 and its review):
 // the provider's check answer is relayed verbatim as {status, problems, warnings};
 // optional warnings never change the status and are validated as strictly as

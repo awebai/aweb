@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Pinned instances (feature instance-pin; Pepe, 2026-11-19), the shared order every client of the roster draws:
 // pinned first at every level, ahead of the roster's order (spawn time, newest first; then unknown times; then
 // name, then instanceId). A node ranks pinned when it or a descendant in its tree is pinned, so a pinned child

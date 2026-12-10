@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // W6 (design: "Developer 2"): the tab counts the pull request's unresolved review
 // threads, as the forge read reports them (#241); unknown, none, or another instance's
 // read shows nothing.

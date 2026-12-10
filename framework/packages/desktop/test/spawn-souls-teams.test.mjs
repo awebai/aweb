@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Souls grid on team model v2 (0.30): /api/agents rows carry `teams`
 // [{label, team|null, default, from, mapped}] and `defaultTeam`, and no longer `team`/`labels`
 // (engineer, docs audit #280). The rows here are the REAL 0.30 kernel captures

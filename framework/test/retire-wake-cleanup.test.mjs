@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A retire forgets the wake schedules of the home it retired (awebai/oats#693): through the real CLI, by name
 // without --home and with an explicit --home, the retiree's definitions go, another home's stay, and no warning
 // says the cleanup failed. Before the fix a retire by name handed the cleanup an instance record, not a path,

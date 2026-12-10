@@ -1,0 +1,5 @@
+#!/bin/sh
+# The tmux of every test process (testhome.go): no test here needs a server, and
+# an agent's session lives on one.
+echo "test tmux refused: no test of this module runs tmux" >&2
+exit 1

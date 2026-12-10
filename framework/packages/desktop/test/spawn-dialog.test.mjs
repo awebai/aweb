@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The spawn dialog on workspace model v2, mounted in the real Workspace view.
 // Previews and applies go through the REAL preview boundary and apply broker,
 // whose CLI calls return the kernel captures (test/fixtures/workspace-v2/f3).

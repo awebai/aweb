@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The load-path helper's call logs (helpers/load-path-server.mjs) are polled while a fake appends to
 // them, and one large row is not written atomically to a reader (#646): `calls()` and `tmuxCalls()`
 // see an unterminated last line as "not yet", and still throw on a terminated line that does not

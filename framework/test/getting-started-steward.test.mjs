@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The getting-started skill's guidance, checked against the catalog and documented operator
 // contracts: at this review checkpoint it installs nothing from this release, sets up no messaging and
 // serves no machine found-list, and writes a workspace that resolves against the shipped catalog.

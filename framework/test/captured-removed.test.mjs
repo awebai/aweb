@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The captured/portable path was removed in 0.26 (lead decisions on (e), D1–D4). What is
 // left of it is refusals, each typed, none falling back to the workspace path:
 //   D2  captured selectors (--deployment/--resolution/--artifact-set) and an inherited

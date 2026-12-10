@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A file over 2 GiB in an instance's work (awebai/oats#617): Node refuses to read such a file whole
 // (ERR_FS_FILE_TOO_LARGE), so every digest on the retire path reads files in pieces of a fixed size.
 // The digests stay what they were for the same bytes: a spawn baseline stores them.

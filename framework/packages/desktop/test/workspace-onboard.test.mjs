@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Onboarding (decision 9): a PICKED folder without oats-local.yaml becomes a
 // deployment through the kernel's `oats onboard`, then the ordinary add.
 // The renderer only ever holds a single-use offer token. Kernel documents are
