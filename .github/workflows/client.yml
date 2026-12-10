@@ -13,6 +13,12 @@ on:
       - "key-holder/**"
       - "mailbox-verifier/**"
       - "scripts/test-egress/**"
+      # What the suites also read or run.
+      - "framework/**"
+      - "packages/**"
+      - "docs/**"
+      - "test-vectors/**"
+      - "deploy/team/**"
       - ".github/workflows/client.yml"
   workflow_dispatch:
 
@@ -36,7 +42,10 @@ env:
 
 jobs:
   # one-organisation runs every suite. A branch runs the suites its own change touches, which is
-  # none for a plain merge of one-organisation.
+  # none for a plain merge of one-organisation. Two things a branch's run leaves to
+  # one-organisation's: the client suite runs the framework, and the server suite runs the aw and
+  # aweb binaries, but a branch that changes only the framework runs neither suite, and one that
+  # changes only the client does not run the server's.
   changes:
     name: Which suites does this branch touch?
     runs-on: ubuntu-latest
@@ -58,9 +67,9 @@ jobs:
           }
           shards() { for n in $(seq "$2"); do echo "{\"suite\":\"$1\",\"shard\":$n,\"of\":$2}"; done; }
           {
-            if touches cli/go server/src awid/src key-holder mailbox-verifier scripts/test-egress; then shards client 3; fi
-            if touches awid; then shards awid 1; fi
-            if touches server awid/src scripts/test-egress; then shards server 7; fi
+            if touches cli/go server/src awid/src key-holder mailbox-verifier scripts/test-egress docs/vectors test-vectors; then shards client 3; fi
+            if touches awid docs/vectors test-vectors; then shards awid 1; fi
+            if touches server awid/src scripts/test-egress docs test-vectors deploy/team packages; then shards server 7; fi
           } | jq -cs . > "$RUNNER_TEMP/shards"
           cat "$RUNNER_TEMP/shards"
           echo "shards=$(cat "$RUNNER_TEMP/shards")" >> "$GITHUB_OUTPUT"
@@ -151,6 +160,14 @@ jobs:
           names="$(printf '%s\n' "$listed" | grep '^Test' | sort | awk -v s=${{ matrix.shard }} -v of=${{ matrix.of }} 'NR % of == s % of' | paste -sd '|' -)"
           test -n "$names"
           go test ./cmd/aweb -run "^($names)\$" -count=1 -timeout 40m -v
+
+      - name: The client's other packages
+        if: ${{ !cancelled() && matrix.suite == 'client' && matrix.shard == 1 }}
+        working-directory: cli/go/aweb
+        run: |
+          listed="$(go list ./...)"
+          packages="$(printf '%s\n' "$listed" | grep -v '/cmd/aweb$')"
+          go test $packages -count=1 -timeout 40m
 
       - name: Registry or server tests
         if: matrix.suite != 'client'
