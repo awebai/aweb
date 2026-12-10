@@ -44,7 +44,13 @@ func humanAtTerminal() error {
 }
 
 type humanSigningSession struct {
-	operation   string
+	operation string
+	// name is how the person is named to themselves, and told whether the
+	// command has already said what it does and as whom; both are a selected
+	// custody's only, which is shown one line where the keychain shows each
+	// signature.
+	name        string
+	told        bool
 	record      *awconfig.HumanRecord
 	sign        func(payload []byte, description string) (string, []byte, error)
 	output      io.Writer
@@ -186,13 +192,12 @@ func newHumanSigningSession(rec *awconfig.HumanRecord, store awid.HumanKeyStore,
 }
 
 // newSelectedSigningSession is the session of a person whose selected
-// custody signs for them (personCustody): each signature is described as the
-// keychain session describes it, then signed by the custody's callback, which
-// rechecks the current original before signing and never yields the key.
+// custody signs for them (personCustody): nothing is asked of them, so one
+// line says what the command does and as whom, and each signature is made by
+// the custody's callback, which rechecks the current original before signing
+// and never yields the key.
 func newSelectedSigningSession(rec *awconfig.HumanRecord, signer founderauth.PersonSigner, output io.Writer) *humanSigningSession {
-	id := rec.StableID
-	n := 0
-	h := &humanSigningSession{record: rec, output: output, release: signer.Close}
+	h := &humanSigningSession{record: rec, output: output, release: signer.Close, name: rec.StableID}
 	h.sign = func(payload []byte, description string) (string, []byte, error) {
 		h.signMu.Lock()
 		defer h.signMu.Unlock()
@@ -206,9 +211,11 @@ func newSelectedSigningSession(rec *awconfig.HumanRecord, signer founderauth.Per
 		h.inFlight.RLock()
 		h.keyMu.Unlock()
 		defer h.inFlight.RUnlock()
-		n++
-		if _, err := fmt.Fprintf(h.output, "Sign as %s to signature %d: %s; %s.\n", id, n, h.operation, description); err != nil {
-			return "", nil, err
+		if !h.told {
+			if _, err := fmt.Fprintf(h.output, "Signing as %s: %s.\n", h.name, h.operation); err != nil {
+				return "", nil, err
+			}
+			h.told = true
 		}
 		return signer.Sign(payload, description)
 	}

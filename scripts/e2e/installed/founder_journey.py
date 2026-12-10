@@ -338,7 +338,7 @@ def check_founder_joined(
         "member_domain": created["domain"],
         "membership": "active",
     }
-    described = stderr.startswith(f"Sign as {created['founder_id']} to signature 1: ")
+    described = stderr.startswith(f"Signing as {created['founder_id']}: ")
     if exit_code != 0 or answer != want or not described:
         raise Unexpected(
             f"the founder's join exited {exit_code} with {answer} (signature described: {described}); "
@@ -765,6 +765,16 @@ def signatures(text: str, person: str) -> int:
     return len(numbers)
 
 
+def check_told(text: str, line: str) -> None:
+    """A command whose person types no passphrase says once, on a line starting LINE, what it does and as whom,
+    and describes no signature."""
+    told = [x for x in text.splitlines() if re.match(r"(Sign|Signing|Reading) as ", x)]
+    if len(told) != 1 or not told[0].startswith(line):
+        raise Unexpected(
+            f"the command said {told}; expected one line starting {line!r}"
+        )
+
+
 def check_unlocks(text: str, person: str, want: int) -> None:
     """Exactly WANT unlock prompts for PERSON: one per keychain command, none for the founder's custody."""
     seen = len(re.findall(rf"^Unlock human {re.escape(person)} for ", text, re.M))
@@ -839,7 +849,9 @@ def check_connected(
             f"{alias}'s connect exited {exit_code} with {answer}; expected connected to {service}"
         )
     check_unlocks(text, person, unlocks)
-    if signatures(text, person) < least:
+    if not unlocks:
+        check_told(text, f"Signing as {person}: ")
+    elif signatures(text, person) < least:
         raise Unexpected(f"{alias}'s connect described fewer than {least} signatures")
 
 
@@ -905,7 +917,7 @@ def check_inbox(
             f"the inbox exited {exit_code} with {found or answer}; expected {message_id} {want}"
         )
     check_unlocks(text, reader, 0)
-    signatures(text, reader)
+    check_told(text, "Reading as founder in ")
 
 
 CASES = {

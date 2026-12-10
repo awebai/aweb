@@ -65,19 +65,19 @@ func newWorkspaceConnectCmd() *cobra.Command {
 		Use:   "connect",
 		Short: "Connect this home to its team's service using its team certificate",
 		Long: "Connect this home to its team's service using its team certificate.\n\n" +
-			"With --human DID --human-domain D, the self-held person on this machine connects\n" +
-			"their installed membership instead, signing at a terminal; the service must\n" +
-			"verify them as a human. No home is selected or written." + humanSigningHelp,
+			"Where no home is selected, the person signed in on this machine connects their\n" +
+			"own membership instead; --human and --human-domain name another. The service\n" +
+			"must verify them as a human. No home is written." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("expected-binding-file") {
 				return runGuardedConnect(cmd, connectBinding, team, service)
 			}
-			if personRequested(cmd) {
-				person, err := selectPerson(cmd, human, humanDomain)
-				if err != nil {
-					return err
-				}
+			person, err := actingPerson(cmd)
+			if err != nil {
+				return err
+			}
+			if person != nil {
 				out, err := executePersonConnect(cmd.Context(), person, service, team, &awid.NetTXTResolver{})
 				if err != nil {
 					return err

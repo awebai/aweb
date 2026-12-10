@@ -185,10 +185,14 @@ func newTeamInviteCmd() *cobra.Command {
 }
 
 // emailedInvite reports whether recipient is an email address invited by a
-// person, with no home selected to invite from.
+// person: the one named, or, with no home selected to invite from, the one
+// signed in here.
 func emailedInvite(cmd *cobra.Command, recipient string) (bool, error) {
 	if checkInviteRecipient(recipient) == nil || cmd.Flags().Changed("founder-home") {
 		return false, nil
+	}
+	if personRequested(cmd) {
+		return true, nil
 	}
 	home, err := resolveHome(cmd)
 	return err == nil && noHome(home), err

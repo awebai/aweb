@@ -200,8 +200,10 @@ func newContinuationClient(ctx context.Context, cmd *cobra.Command, use keyUse) 
 }
 
 func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, build func(context.Context, standinghome.Home, string, ...localCheck) (*aweb.Client, standinghome.Service, error)) (messaging, error) {
-	if personRequested(cmd) {
-		return newPersonMessaging(ctx, cmd, use)
+	if p, err := actingPerson(cmd); err != nil {
+		return messaging{}, err
+	} else if p != nil {
+		return newPersonMessaging(ctx, cmd, p, use)
 	}
 	home, err := selectedHome(cmd)
 	if err != nil {
@@ -255,7 +257,8 @@ func (m messaging) Close() {
 // describeMail names, for a person, what a mail command's signatures are
 // for, as aw's setHumanMailOperation does
 // (cmd/aw/human_participation.go:440-446): the recipient, the subject and the
-// body's digest. Other commands keep their command path.
+// body's digest. Other commands keep their command path, and a selected
+// custody, which shows no signature, needs no name for one.
 func (m messaging) describeMail(recipient, subject, body string) {
 	if m.person != nil {
 		sum := sha256.Sum256([]byte(body))

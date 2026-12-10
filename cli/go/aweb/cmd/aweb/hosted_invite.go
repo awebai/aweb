@@ -29,6 +29,7 @@ type hostedInviteOutput struct {
 	AliasHint  string `json:"alias_hint,omitempty"`
 	ExpiresAt  string `json:"expires_at"`
 	Invitation string `json:"invitation"`
+	Service    string `json:"service"`
 }
 
 // hostedInviteClaim is the part of the service's claim the CLI checks and
@@ -46,8 +47,9 @@ type hostedInviteClaim struct {
 // executeHostedInvite mints req's invitation at the team's hosted service as
 // the selected person p. It signs once, through p's custody, with p's
 // membership of the admission team (its certificate and p's chain), after
-// finding the service the membership's team server record names. It never retries: the service does not mint a second invitation
-// for an outstanding one, and keeps only the token's digest.
+// finding the service the membership's team server record names. It never
+// retries: the service does not mint a second invitation for an outstanding
+// one, and keeps only the token's digest.
 func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInviteRequest, resolver awid.TXTResolver) (hostedInviteOutput, error) {
 	var none hostedInviteOutput
 	mint, err := agentinvitation.BuildMemberInvitation(req.Team, req.Address, req.Name, nil)
@@ -136,7 +138,7 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	if !sameFixedName(strings.TrimSpace(req.Name), claim.AliasHint) {
 		return none, refuse("invitation_answer_invalid", "the service's invitation to %s does not carry the name you fixed; nothing was given to anyone", teamID)
 	}
-	out := hostedInviteOutput{Status: "invited", InviteID: claim.InviteID, TeamID: claim.TeamID, Address: strings.ToLower(strings.TrimSpace(req.Address)), ExpiresAt: claim.ExpiresAt, Invitation: token.Encoded()}
+	out := hostedInviteOutput{Status: "invited", InviteID: claim.InviteID, TeamID: claim.TeamID, Address: strings.ToLower(strings.TrimSpace(req.Address)), ExpiresAt: claim.ExpiresAt, Invitation: token.Encoded(), Service: base}
 	if claim.AliasHint != nil {
 		out.AliasHint = *claim.AliasHint
 	}
@@ -163,7 +165,7 @@ func sameFixedName(requested string, hint *string) bool {
 func formatHostedInvite(v any) string {
 	out := v.(hostedInviteOutput)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Invited %s to %s (until %s)\n", out.Address, out.TeamID, out.ExpiresAt)
+	fmt.Fprintf(&b, "Invited %s to %s at %s (until %s)\n", out.Address, out.TeamID, out.Service, out.ExpiresAt)
 	if out.AliasHint != "" {
 		fmt.Fprintf(&b, "  name in the team: %s\n", out.AliasHint)
 	}
