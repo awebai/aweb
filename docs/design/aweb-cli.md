@@ -1996,19 +1996,21 @@ whom the retained selection names exactly joins through that selected
 custody with no terminal, and a selected custody that cannot open refuses,
 never falling back to the keychain (`personCustody`). An invitation for another person is
 refused as `member_mismatch` before any signature. The certificate is read at
-the invitation's registry, which the team namespace's record must allow. Its
-status must read active at that registry before it is installed into the
-person's record, as `fetch-cert --human` installs it. Join succeeds only
+the invitation's registry, which the team namespace's record must allow. The
+fetch requires it current at that registry, under the team's current key and
+unrevoked, as `install-cert` decides
+(`RegistryClient.CheckCurrentTeamCertificate`), before it is installed into
+the person's record, as `fetch-cert --human` installs it; join asks the
+registry nothing after that. Join succeeds only
 for the person it selected, unchanged, and their record's installed
 certificate, which must be the invited one and name that person at their
-key. That exact certificate must also be current at that registry under the
-team's current key and unrevoked, as `install-cert` decides
-(`RegistryClient.CheckCurrentTeamCertificate`). A status of active alone
+key. A status of active alone
 means only not revoked, so a certificate under a rotated-out team key is
 refused `team_key_not_current`. Answer:
 `{status: "joined" | "already_joined", team_id, alias, certificate_id,
-member_did_aw, member_did_key, member_domain, membership: "active"}`. A status
-other than active is refused as `membership_not_active`. A hosted `aw_inv_`
+member_did_aw, member_did_key, member_domain, membership: "active"}`. A revoked
+certificate, which the registry does not serve, is refused as
+`membership_not_active`. A hosted `aw_inv_`
 token is refused as `invitation_unsupported` without `--hosted`.
 
 `aweb team join --hosted --address A [--human ID --human-domain D] [--name N]

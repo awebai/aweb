@@ -116,9 +116,12 @@ type idChildInviteRequest struct {
 	Recipient string
 	// SubjectID is the person's registered machine: --subject-id.
 	SubjectID string
-	Expires   time.Duration
-	Resolver  awid.TXTResolver
-	Now       func() time.Time
+	// SubjectKey is its key, when the caller made it: else the registry is
+	// asked. The approval reads the key again before anything is signed.
+	SubjectKey string
+	Expires    time.Duration
+	Resolver   awid.TXTResolver
+	Now        func() time.Time
 	// Retain, when set, runs under the issuer's lock before the invitation
 	// is written, with the store and the new invitation. It may stamp the
 	// invitation, refuse, or return a kept invitation to answer in its
@@ -167,9 +170,12 @@ func executeIDChildInvite(ctx context.Context, sel issuerSelection, req idChildI
 	case issuer.person == nil && subjectID != "":
 		return idChildInviteOutput{}, usage("--subject-id names a person's registered machine; a machine invites its local seat without it")
 	case issuer.person != nil:
-		key, err := currentSubjectKey(ctx, req.Resolver, issuer.pin, subjectID)
-		if err != nil {
-			return idChildInviteOutput{}, err
+		key := req.SubjectKey
+		if key == "" {
+			var err error
+			if key, err = currentSubjectKey(ctx, req.Resolver, issuer.pin, subjectID); err != nil {
+				return idChildInviteOutput{}, err
+			}
 		}
 		subject = &awid.IDInvitationSubject{ID: subjectID, Key: key}
 	}
@@ -363,6 +369,28 @@ func executeIDChildApprove(ctx context.Context, sel issuerSelection, requestID s
 	return executeIDChildApproveWith(ctx, sel, requestID, resolver, nil)
 }
 
+// issuerEvidence is an issuer's status, as an approval read it.
+type issuerEvidence struct {
+	evidence     *awid.IDChainEvidence
+	id, registry string
+	// at is the wall clock when the read began.
+	at time.Time
+}
+
+// current is the evidence, aged to now, when it is of issuer id at registry
+// and still fresh, and otherwise nil.
+func (e *issuerEvidence) current(id, registry string) *awid.IDChainEvidence {
+	if e == nil || e.evidence == nil || e.evidence.AgeSeconds == nil || e.id != id || !awid.SameRegistryOrigin(e.registry, registry) {
+		return nil
+	}
+	aged := *e.evidence
+	age := *e.evidence.AgeSeconds + time.Now().Round(0).Sub(e.at).Seconds()
+	if aged.AgeSeconds = &age; awid.StatusCacheFreshness(&age) != awid.IDStatusFresh {
+		return nil
+	}
+	return &aged
+}
+
 // idChildApproveGuard decides before the library signs or answers a kept
 // response: Check, when given, may refuse on the issuer's live evidence for a
 // pending request; Decide may refuse under the issuer's lock; and Options go
@@ -376,50 +404,60 @@ type idChildApproveGuard struct {
 // executeIDChildApproveWith is executeIDChildApprove with guard, when given,
 // deciding under the issuer's lock.
 func executeIDChildApproveWith(ctx context.Context, sel issuerSelection, requestID string, resolver awid.TXTResolver, guard *idChildApproveGuard) ([]byte, error) {
+	response, _, err := approveIDChild(ctx, sel, requestID, resolver, guard)
+	return response, err
+}
+
+// approveIDChild also answers the issuer's evidence, when it read it: none
+// for a request already issued.
+func approveIDChild(ctx context.Context, sel issuerSelection, requestID string, resolver awid.TXTResolver, guard *idChildApproveGuard) ([]byte, *issuerEvidence, error) {
 	issuer, err := selectChildIssuer(ctx, sel, resolver)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer issuer.close()
 	inv, err := findReceivedRequest(issuer, requestID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pending := inv.Request.State == awid.IDRequestPending
 	child, err := awid.DecodeIDCertificateRequest([]byte(inv.Request.Request))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	childID := child.ID()
 	if issuer.person != nil && pending && inv.Subject == nil {
-		return nil, usage("request %s is not for a registered machine this person invited with --subject-id", requestID)
+		return nil, nil, usage("request %s is not for a registered machine this person invited with --subject-id", requestID)
 	}
 	var evidence *awid.IDChainEvidence
+	var read *issuerEvidence
 	var subjectKey string
 	approval := awid.IDHumanApproval{}
 	if pending {
 		if issuer.root != nil && string(child.Kind()) == "human" {
 			if approval, err = confirmFingerprint(issuer.root.Terminal, issuer.root.Confirm, issuer.root.Show, inv, "approving a person needs the namespace root at the terminal"); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
+		read = &issuerEvidence{id: issuer.id, registry: issuer.pin, at: time.Now().Round(0)}
 		if evidence, err = issuer.evidence(ctx, childID, child.SubjectKey()); err != nil {
 			if guard != nil {
-				return nil, seatBindingUnavailable("read the issuer's identity status: %v", err)
+				return nil, nil, seatBindingUnavailable("read the issuer's identity status: %v", err)
 			}
-			return nil, err
+			return nil, nil, err
 		}
+		read.evidence = evidence
 		if guard != nil && guard.Check != nil {
 			if err := guard.Check(evidence); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if inv.Subject != nil {
 			if subjectKey, err = currentSubjectKey(ctx, resolver, issuer.pin, inv.Subject.ID); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if approval, err = confirmMachineApproval(issuer.person, inv); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
@@ -444,7 +482,7 @@ func executeIDChildApproveWith(ctx context.Context, sel issuerSelection, request
 		response, err = awid.ApproveIDChildRequest(issuer.invitations, issuer.issuance, requestID, approval, issuer.parentChain, evidence, issuer.signer("issue the certificate of "+childID), time.Now(), options...)
 		return err
 	})
-	return response, err
+	return response, read, err
 }
 
 // confirmMachineApproval is aw's terminal confirmation of a human child
@@ -775,6 +813,9 @@ type idParentImportInput struct {
 	// in place of the standing home.
 	Person   *personSelection
 	Resolver awid.TXTResolver
+	// Issuer is the issuer's evidence, when this command's approval read it:
+	// while it is fresh, the import does not read it again.
+	Issuer *issuerEvidence
 }
 
 type idParentImportOutput struct {
@@ -884,16 +925,20 @@ func executeIDParentImportWith(ctx context.Context, home standinghome.Home, raw 
 			}
 			importedChain = offered.Chain()
 		} else {
-			status, err := pinnedStatus(ctx, r.resolver, r.domain, registryURL)
-			if err != nil {
-				return idParentImportOutput{}, err
-			}
 			signed, err := awid.DecodeIDCertificateRequest([]byte(outgoing.Request))
 			if err != nil {
 				return idParentImportOutput{}, err
 			}
-			subject := awid.IDChainSubject{ID: r.id, DIDKey: r.didKey}
-			evidence := status.IDChainEvidence(ctx, response.Chain().Bundle(), subject, r.domain)
+			status, err := pinnedStatus(ctx, r.resolver, r.domain, registryURL)
+			if err != nil {
+				return idParentImportOutput{}, err
+			}
+			parent, _ := signed.Parent().Fields()["id"].(string)
+			evidence := in.Issuer.current(parent, registryURL)
+			if evidence == nil {
+				subject := awid.IDChainSubject{ID: r.id, DIDKey: r.didKey}
+				evidence = status.IDChainEvidence(ctx, response.Chain().Bundle(), subject, r.domain)
+			}
 			imported, err := awid.ImportIDCertificateResponse(signed.Signed(), raw, evidence, r.domain)
 			if err != nil {
 				return idParentImportOutput{}, err
