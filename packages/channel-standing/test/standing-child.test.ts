@@ -4,7 +4,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "vitest";
 import { streamStateLine } from "@awebai/channel-core";
@@ -48,29 +48,66 @@ async function launch(c: StandingClient, extra: NodeJS.ProcessEnv = {}): Promise
 
 const mail = { kind: "mail", content: "hello from alice", deliveryIntent: "wake", meta: { type: "mail", message_id: "m-1", conversation_id: "c-1", from: "alice", trust_status: "verified" } };
 
-test("a standing seat's mail arrives as a channel notification and that mail is acked with the pinned client after it", async () => {
+test("a standing seat's mail arrives as a channel notification, and sending it marks nothing read", async () => {
   const c = client({ lines: [JSON.stringify(streamStateLine({ state: "connected" })), JSON.stringify(mail)], exit: "wait" });
   const plugin = await launch(c);
   expect(plugin.initialize.capabilities?.experimental).toHaveProperty("claude/channel");
   expect(plugin.initialize.instructions).toContain(`"$AWEB_STANDING_CLIENT" mail reply <message_id>`);
-  await waitFor(() => c.calls().some((call) => call.includes("ack")));
-  const notifications = plugin.stdoutLines().filter((line) => (line as { method?: string }).method === "notifications/claude/channel");
+  const sent = () => plugin.stdoutLines().filter((line) => (line as { method?: string }).method === "notifications/claude/channel");
+  await waitFor(() => sent().length > 0);
+  const notifications = sent();
   expect(notifications).toEqual([{ jsonrpc: "2.0", method: "notifications/claude/channel", params: { content: mail.content, meta: mail.meta } }]);
   // stdout is MCP only: every line is a JSON-RPC message, none a channel line.
   for (const line of plugin.stdoutLines()) expect(line).toHaveProperty("jsonrpc", "2.0");
-  expect(c.calls().slice(0, 2)).toEqual([
-    ["--identity-home", c.home, "channel", "stdio"],
-    ["--identity-home", c.home, "mail", "ack", "--", "m-1"],
-  ]);
 
   // The host stops the plugin: the channel is stopped and reaped with it.
   plugin.child.kill("SIGTERM");
   await plugin.exited;
   await waitFor(() => c.calls().some((call) => call[0] === "signalled"));
-  expect(c.calls().at(-1)).toEqual(["signalled", "SIGTERM"]);
+  expect(c.calls()).toEqual([
+    ["--identity-home", c.home, "channel", "stdio"],
+    ["signalled", "SIGTERM"],
+  ]);
 });
 
-test("the host stops the plugin while it cannot take a notification: the plugin still ends, reaps the channel and acks nothing", async () => {
+/** Runs the plugin's prompt hook as hooks.json declares it, on one prompt Claude took. */
+function tookPrompt(c: StandingClient, prompt: string): { status: number | null; stdout: string; stderr: string } {
+  const [{ hooks: [hook] }] = JSON.parse(readFileSync(join(standingRoot, "hooks", "hooks.json"), "utf8")).hooks.UserPromptSubmit;
+  return spawnSync("sh", ["-c", hook.command], {
+    cwd: workdir(), encoding: "utf8", input: JSON.stringify({ hook_event_name: "UserPromptSubmit", prompt }),
+    env: childEnvironment({ CLAUDE_PLUGIN_ROOT: standingRoot, AWEB_STANDING_IDENTITY_HOME: c.home, AWEB_STANDING_CLIENT: c.path }),
+  });
+}
+
+// As Claude Code 2.1.334 writes a channel message into the prompt.
+const taken = (meta: string, body = "hello", source = "plugin:aweb-channel-standing:aweb-channel-standing") => `<channel source="${source}" ${meta}>\n${body}\n</channel>`;
+
+test("a mail Claude took is marked read with the pinned client", () => {
+  const c = client({});
+  const ran = tookPrompt(c, taken('type="mail" from="alice" message_id="m-1" trust_status="verified" subject="a &quot;b&quot; > c"'));
+  expect(ran).toMatchObject({ status: 0, stdout: "", stderr: "" });
+  expect(c.calls()).toEqual([["--identity-home", c.home, "mail", "ack", "--", "m-1"]]);
+});
+
+test.each([
+  ["a chat", taken('type="chat" from="alice" message_id="m-1"')],
+  ["a mail that could not be decrypted", taken('type="mail" content_withheld="true" encrypted="true" decrypted="false" message_id="m-1"')],
+  ["another plugin's message", taken('type="mail" message_id="m-1"', "hello", "plugin:aweb-channel:aweb-channel")],
+  ["a message whose body holds a tag", taken('type="chat" from="alice"', taken('type="mail" message_id="m-1"'))],
+  ["a person's prompt", `look at ${taken('type="mail" message_id="m-1"')}`],
+])("%s marks nothing read", (_, prompt) => {
+  const c = client({});
+  expect(tookPrompt(c, prompt)).toMatchObject({ status: 0, stdout: "", stderr: "" });
+  expect(c.calls()).toEqual([]);
+});
+
+test("a mail that cannot be marked read leaves the prompt alone", () => {
+  const c = client({ ackExit: 3 });
+  expect(tookPrompt(c, taken('type="mail" message_id="m-1"'))).toMatchObject({ status: 0, stdout: "", stderr: "" });
+  expect(c.calls()).toHaveLength(1);
+});
+
+test("the host stops the plugin while it cannot take a notification: the plugin still ends and reaps the channel", async () => {
   // Far beyond a pipe's buffer: with the host no longer reading, the
   // notification's write waits for a drain that never comes.
   const large = { ...mail, content: "x".repeat(4 * 1024 * 1024) };
@@ -86,7 +123,6 @@ test("the host stops the plugin while it cannot take a notification: the plugin 
   ]);
   expect(exited).not.toBe("running");
   expect(c.calls()).toContainEqual(["signalled", "SIGTERM"]);
-  expect(c.calls().filter((call) => call.includes("ack"))).toEqual([]);
 });
 
 test("an unexpected end of the channel, a clean one included, ends the plugin with a failure naming it", async () => {

@@ -360,11 +360,11 @@ test('Claude ignoring the flag is a successful start: flag-ignored recorded, no 
   await stopWhenRunning(fx, h);
 });
 
-test("Claude ignoring aweb's own channel says that mail is lost", async t => {
+test("Claude ignoring aweb's own channel says what becomes of its mail", async t => {
   const { fx, home } = fixture(t);
   const { warnings } = await fx.spawn('dev', { name: 'dev-standing', launchConfig: 'standingIgnored', launch: true });
   assert.equal(meta(home('dev-standing')).launchPrompts.status, 'flag-ignored');
-  assert.deepEqual(warnings.filter(w => /channel/.test(w)).map(w => /marked read without being shown/.test(w)), [true]);
+  assert.deepEqual(warnings.filter(w => /channel/.test(w)).map(w => /mail stays unread in its inbox/.test(w)), [true]);
 });
 
 test('a running session with the notice hidden stays blocked, and the error and readiness say the flag may have been ignored', async t => {

@@ -236,9 +236,9 @@ statement that OATS confirms the prompt:
 > Claude reported that channels are not currently available and ignored the development-channel flag, so this instance gets no channel delivery: mail and chat will not wake it. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels; otherwise change the messaging provider's delivery (its readiness warning says where the setting is). See docs/configuration.md#the-development-channel-confirmation.
 
 For aweb's own channel (`plugin:aweb-channel-standing@inline`), whose plugin
-runs and marks mail read all the same, they say:
+runs all the same, they say:
 
-> Claude reported that channels are not currently available and ignored the development-channel flag, so this agent gets no mail or chat, and what is sent to it is marked read without being shown. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels. Then restart the agent; on Claude, aweb delivers no other way. See docs/configuration.md#the-development-channel-confirmation.
+> Claude reported that channels are not currently available and ignored the development-channel flag, so this agent gets no mail or chat: its mail stays unread in its inbox, and a chat is marked read without being shown. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels. Then restart the agent; on Claude, aweb delivers no other way. See docs/configuration.md#the-development-channel-confirmation.
 
 Every start says so until the cause is removed or, where the messaging provider
 has that setting, delivery changes. The kernel's readiness shows no
