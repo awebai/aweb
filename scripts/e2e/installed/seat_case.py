@@ -1,5 +1,5 @@
 """Step 5, a person starts a team agent, installed: the kernel's own spawn of a seat in the machine role's container,
-through the release pair's aweb and its framework bundle, and the judges of what that start leaves.
+through the release pair's framework bundle, and the judges of what that start leaves.
 
 The setup is the attended lane's (user_paths_attended_seat.py workspace and spawn stages), in one container:
 - the oats.framework package is the pair's framework source (`git archive <source_revision>:framework/oats-package`),
@@ -7,7 +7,7 @@ The setup is the attended lane's (user_paths_attended_seat.py workspace and spaw
 - the workspace is one soul, `seat`, with aweb.messaging from that package, and the team as its default;
 - the deployment syncs it, sets a launch configuration that never runs (the spawn is --no-launch), and records the
   host settings with `oats settings set aweb.messaging`;
-- `aweb spawn --no-launch` runs aweb.messaging's seat start, within the kernel's 120 s hook.
+- the framework's own `spawn --no-launch` runs aweb.messaging's seat start, within the kernel's 120 s hook.
 Only the host settings differ between a self-hosted team (an admission route of the team's own) and a hosted one.
 
 The judges read the shapes the client and the seat start write: aweb id_team_admit_guarded.go (guardedAdmitOutput,
@@ -141,6 +141,8 @@ class Seat:
             f"{installed}/aweb",
             f"{installed}/framework/aweb-framework",
         )
+        # The framework's own CLI: this deployment is no organisation's, and aweb spawn refuses it.
+        self.oats_framework = f"{installed}/framework/bin/oats.mjs"
         self.oats = f"{home}/oats"
         self.deployment = f"{self.oats}/deployment"
 
@@ -236,14 +238,15 @@ class Seat:
     def spawn(self) -> subprocess.CompletedProcess:
         """The kernel's spawn of the seat, which runs aweb.messaging's seat start; its raw result."""
         argv = [
-            self.aweb,
-            "--json",
+            "node",
+            self.oats_framework,
             "spawn",
             SOUL,
             "first mail",
             "--launch-config",
             LAUNCH,
             "--no-launch",
+            "--json",
         ]
         return self.call(
             "seat-spawn",

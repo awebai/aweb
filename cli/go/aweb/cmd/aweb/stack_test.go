@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/testhome"
 )
 
 // realStack is the real AWID registry and aweb server on disposable host
@@ -83,7 +84,9 @@ func TestMain(m *testing.M) {
 	}
 	// Tests isolate HOME, but their offline uv runs must keep the parent's
 	// populated cache: a project without a prepared environment builds from it.
-	cache, err := exec.Command("uv", "cache", "dir").Output()
+	cacheDir := exec.Command("uv", "cache", "dir")
+	cacheDir.Env = append(os.Environ(), "HOME="+testhome.Real)
+	cache, err := cacheDir.Output()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "resolve parent uv cache: %v\n", err)
 		os.Exit(1)

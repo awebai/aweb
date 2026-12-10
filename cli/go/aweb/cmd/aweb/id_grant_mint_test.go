@@ -33,6 +33,7 @@ type grantMintAnswer struct {
 // the resident's service, as workspace connect requires of a bound member.
 func newMintWorld(t *testing.T) *grantWorld {
 	t.Helper()
+	t.Setenv("HOME", canonicalDir(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	t.Cleanup(cancel)
 	bin := buildAweb(t, ctx)
@@ -148,6 +149,7 @@ func TestIDGrantMintWritesAGrantSeat(t *testing.T) {
 // A registered resident's seat names its address and stable ID; without
 // --ttl the grant never expires.
 func TestIDGrantMintNamesARegisteredResident(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	bin := buildAweb(t, ctx)

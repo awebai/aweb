@@ -3,64 +3,73 @@
 This installs `aweb`, the new client, on macOS (Apple silicon) or Linux
 (x86-64). It changes nothing in an `aw` you already have.
 
-You need:
+## Before you start
 
-- the three files you were given: `aweb-VERSION-SYSTEM.tar.gz`,
-  `aweb-release-pair` and `build-receipt.json`;
-- their checksums, `SHA256SUMS`, in a message from the person who gave you the
-  files. Do not take them from where the files are: whoever could change the
-  files there could change the checksums too;
-- Node.js 22.13 or later in version 22, or 23.4 or later;
-- Git, with your name and email set (`git config --global user.name "You"`
-  and `git config --global user.email you@example.com`);
-- tmux, and Claude Code, signed in;
-- on Linux, a Secret Service keyring, as a desktop has.
+You need Node.js, Git and tmux. On macOS, with Homebrew:
 
-If you fetch the files yourself, use `scp` rather than a browser: macOS blocks
+```sh
+brew install node git tmux
+```
+
+On Ubuntu or Debian, get Node.js 24 from
+[nodejs.org](https://nodejs.org/en/download), and the rest with:
+
+```sh
+sudo apt install git tmux
+```
+
+Tell Git who you are:
+
+```sh
+git config --global user.name "Your Name"
+git config --global user.email you@example.com
+```
+
+Your first agent runs in Claude Code. Install it as
+[its guide says](https://code.claude.com/docs/en/setup), run `claude` once,
+and sign in.
+
+The person giving you aweb sends you four files, and their checksums,
+`SHA256SUMS`, in a message. Do not take the checksums from where the files
+are: whoever could change the files there could change the checksums too. If
+you fetch the files yourself, use `scp` rather than a browser: macOS blocks
 this build when a browser downloaded it.
 
 ## 1. Check the files
 
-Save `SHA256SUMS` beside the three files. In a terminal, go to that directory
-and run:
+Save `SHA256SUMS` beside the four files. In a terminal, go to that directory
+and run this on macOS:
 
 ```sh
 shasum -a 256 -c SHA256SUMS
 ```
 
-On Linux, use `sha256sum -c SHA256SUMS`. Stop unless every line says `OK`.
+or this on Linux:
+
+```sh
+sha256sum -c SHA256SUMS
+```
+
+Stop unless there are four lines and each says `OK`.
 
 ## 2. Install
 
-In the same terminal:
-
 ```sh
-field() { node -p "JSON.parse(require('fs').readFileSync('build-receipt.json')).$1"; }
-DEST="$HOME/.local/share/aweb/$(field version)"
-chmod u+x aweb-release-pair
-(umask 077; mkdir -p "$HOME/.local/share/aweb" &&
-  ./aweb-release-pair install "$(field archive)" "$DEST" "$(field framework.bundle_sha256)")
+sh install.sh
 ```
 
-It prints nothing when it works. If it refuses a directory because its group
-can write to it, as some Linux systems set up `~/.local`, run `chmod g-w` on
-that directory and try again. Keep `aweb` and `framework` together in that
-directory.
+If it refuses a directory because its group can write to it, as some Linux
+systems set up `~/.local`, run `chmod g-w` on that directory and try again.
 
 ## 3. Put it on your PATH
 
-In the same terminal:
+Run the line that step 2 printed, and add it to `~/.zshrc` (macOS) or
+`~/.bashrc` (Linux), so that new terminals find `aweb` too. If it printed no
+line, there is nothing to do. Then this shows the version you installed:
 
 ```sh
-mkdir -p "$HOME/.local/bin"
-ln -sfn "$DEST/aweb" "$HOME/.local/bin/aweb"
-export PATH="$HOME/.local/bin:$PATH"
 aweb version
 ```
-
-Add the `export` line to `~/.zshrc` (macOS) or `~/.bashrc` (Linux), so that
-new terminals find `aweb` too. The version must be the one in
-`build-receipt.json`.
 
 ## 4. Sign in and make your organization
 
@@ -100,10 +109,8 @@ description: Our first agent
 work: directory
 SOUL
 echo 'You are the helper of this team.' > souls/helper/AGENTS.md
-git init -b main
-git add -A
-git commit -m "Our first soul"
-echo "file://$PWD"
+git init -b main && git add -A && git commit -m "Our first soul" &&
+  echo "file://$PWD"
 cd ~/acme
 ```
 

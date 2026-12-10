@@ -5,15 +5,23 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/standingregistry"
 )
 
 // foundedOrg is a founded organisation, with the working directory holding
@@ -63,6 +71,110 @@ func TestOrgPlanAndApply(t *testing.T) {
 	o := foundOrg(t)
 	t.Run("plan says how the file differs from the registry", func(t *testing.T) { checkOrgPlan(t, o) })
 	t.Run("apply signs the file into the registry", func(t *testing.T) { checkOrgApply(t, o) })
+	t.Run("plan reads an organization under another's domain", func(t *testing.T) { checkHostedOrgPlan(t, o) })
+}
+
+// hostedOrg registers an organisation the way a hosted one is: under o's
+// domain with o's controller's authorisation, its own key, its admin team and
+// its first record.
+func hostedOrg(t *testing.T, o foundedOrg) foundedOrg {
+	t.Helper()
+	ctx := t.Context()
+	parent, err := orgcreate.OpenFounderController(o.home, o.domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	key, hosted := newKey(t), o
+	hosted.domain = "hosted." + o.domain
+	client := awid.NewAWIDRegistryClient(o.stack.RegistryHTTPClient(t), o.stack.TXTResolver())
+	if err := client.TrustRegistryOrigin(o.pin); err != nil {
+		t.Fatal(err)
+	}
+
+	body, err := json.Marshal(map[string]string{"controller_did": didOf(key), "domain": hosted.domain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, o.pin+"/v1/namespaces", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	timestamp := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	for _, proof := range []struct {
+		prefix, operation string
+		claims            map[string]any
+		signer            ed25519.PrivateKey
+	}{
+		{"", "register", nil, key},
+		{"Parent-", "authorize_subdomain_registration", map[string]any{"child_domain": hosted.domain, "controller_did": didOf(key)}, parent.Key},
+	} {
+		payload, err := awid.ControllerRequestPayload(o.pin, http.MethodPost, "/v1/namespaces", body, timestamp, hosted.domain, proof.operation, proof.claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signature := "DIDKey " + didOf(proof.signer) + " " + base64.RawStdEncoding.EncodeToString(ed25519.Sign(proof.signer, payload))
+		if proof.prefix == "" {
+			request.Header.Set("Authorization", signature)
+		} else {
+			request.Header.Set("X-AWEB-"+proof.prefix+"Authorization", signature)
+		}
+		request.Header.Set("X-AWEB-"+proof.prefix+"Timestamp", timestamp)
+		request.Header.Set("X-AWEB-"+proof.prefix+"Signed-Payload", base64.RawURLEncoding.EncodeToString(payload))
+	}
+	answer, err := o.stack.RegistryHTTPClient(t).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer answer.Body.Close()
+	if text, _ := io.ReadAll(answer.Body); answer.StatusCode != http.StatusOK {
+		t.Fatalf("register %s: %d %s", hosted.domain, answer.StatusCode, text)
+	}
+	if _, err := standingregistry.CreateTeam(ctx, o.stack.TXTResolver(), o.pin, hosted.domain, "admin", "", didOf(newKey(t)), key); err != nil {
+		t.Fatal(err)
+	}
+	signed, err := awid.SignOrganisationRecord(orgcreate.InitialOrganisationRecord(hosted.domain, o.pin), hosted.domain, o.pin, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.CreateOrganisationRecordAt(ctx, o.pin, hosted.domain, signed, key); err != nil {
+		t.Fatal(err)
+	}
+	return hosted
+}
+
+func checkHostedOrgPlan(t *testing.T, o foundedOrg) {
+	hosted := hostedOrg(t, o)
+	hosted.define(t, "  admin: {}\n")
+	if out, err := hosted.plan(t); err != nil || out != nothingToApply+"\n" {
+		t.Fatalf("the file of a new hosted organization: %q, %v", out, err)
+	}
+	hosted.define(t, "  admin: { machines: { build-1: {} } }\n")
+	before := hosted.published(t)
+	want := "add machine build-1 to team admin\n1 change, not applied yet. aweb org apply cannot apply it yet: the hosted service holds the key that signs.\n"
+	if out, err := hosted.plan(t); err != nil || out != want {
+		t.Fatalf("one change to a hosted organization: %q, %v", out, err)
+	}
+	if out, err := hosted.apply(t, ""); err == nil || !strings.Contains(err.Error(), "cannot apply a hosted organization's file yet") {
+		t.Fatalf("apply to a hosted organization: %q, %v", out, err)
+	}
+	if after := hosted.published(t); !reflect.DeepEqual(before, after) {
+		t.Fatalf("a refused apply changed the record: %v", after)
+	}
+
+	hosted.define(t, "  admin: {}\n  product: {}\n")
+	if _, err := hosted.plan(t); err == nil || !strings.Contains(err.Error(), "aweb id team create --service") || strings.Contains(err.Error(), "founder-home") {
+		t.Fatalf("a team a hosted organization does not have: %v", err)
+	}
+
+	// DNS now names another controller of the parent's domain, which has not
+	// authorized this organization.
+	resolver := staticTXTResolver{"_awid." + o.domain: {"awid=v1; controller=" + didOf(newKey(t)) + "; registry=" + o.pin + ";"}}
+	var out bytes.Buffer
+	if err := runOrgPlan(t.Context(), &out, resolver, false); err == nil || !strings.Contains(err.Error(), "has not authorized") {
+		t.Fatalf("a hosted organization its parent's controller has not authorized: %q, %v", out.String(), err)
+	}
 }
 
 func checkOrgPlan(t *testing.T, o foundedOrg) {
@@ -127,8 +239,8 @@ func checkOrgPlan(t *testing.T, o foundedOrg) {
 	}
 
 	child := &orgDefinition{Organization: "child." + o.domain}
-	if _, err := planOrg(t.Context(), o.stack.TXTResolver(), child); err == nil || !strings.Contains(err.Error(), "has no DNS record of its own") {
-		t.Fatalf("an organization named through its parent's DNS: %v", err)
+	if _, err := planOrg(t.Context(), o.stack.TXTResolver(), child); err == nil || !strings.Contains(err.Error(), "The registry holds no organization at child."+o.domain) {
+		t.Fatalf("a name under an organization's domain that the registry does not have: %v", err)
 	}
 
 	o.define(t, "  admin: { machines: { m: { sandboxes: {} } } }\n")
