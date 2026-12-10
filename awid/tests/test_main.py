@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 from datetime import datetime, timezone
 import logging
 import os
@@ -546,7 +547,8 @@ async def test_service_provisioning_keeps_public_hourly_limits(
     client, controller_identity, monkeypatch, operation, credential
 ):
     # Exercise real routes, database writes, signatures and the fixed-window
-    # limiter at the published 10/h and 30/h boundaries, from one client IP.
+    # limiter at the published 10/h and 30/h boundaries: a new identity's or
+    # namespace's by its client IP, a registered identity's new key by its signer.
     token = "trusted-service-token-with-at-least-32-bytes"
     app = client._transport.app
     monkeypatch.setattr(
@@ -570,6 +572,17 @@ async def test_service_provisioning_keeps_public_hourly_limits(
         registered = await client.post("/v1/did", json=registration)
         assert registered.status_code == 200, registered.text
         path = f"/v1/did/{registration['did_aw']}/encryption-key"
+
+    new_keys = itertools.count(1)
+
+    def new_key_assertion():
+        return build_encryption_key_assertion(
+            signing_key=signing_key,
+            identity_did=registration["new_did_key"],
+            identity_stable_id=registration["did_aw"],
+            encryption_public_key=bytes([next(new_keys)]) * 32,
+            custody=operation,
+        )
 
     for attempt in range(limit + 1):
         request_headers = dict(headers)
@@ -598,13 +611,7 @@ async def test_service_provisioning_keeps_public_hourly_limits(
             )
             path = "/v1/namespaces"
         else:
-            body = build_encryption_key_assertion(
-                signing_key=signing_key,
-                identity_did=registration["new_did_key"],
-                identity_stable_id=registration["did_aw"],
-                encryption_public_key=bytes([attempt + 1]) * 32,
-                custody=operation,
-            )
+            body = new_key_assertion()
         response = await client.post(path, json=body, headers=request_headers)
         if credential == "valid" or attempt < limit:
             assert response.status_code == 200, response.text
@@ -620,24 +627,29 @@ async def test_service_provisioning_keeps_public_hourly_limits(
             assert response.headers["X-RateLimit-Limit"] == str(limit)
             assert int(response.headers["Retry-After"]) == 3600
 
-    # The trusted request still works after this IP's public bucket is full;
+    # The trusted request still works after the public bucket is full;
     # missing/wrong tokens still fail after trusted traffic has succeeded.
+    async def post_again(headers):
+        # A key already stored is its sender's to count, not its signer's.
+        again = new_key_assertion() if limit == 30 else body
+        return await client.post(path, json=again, headers=headers)
+
     monkeypatch.setattr(app.state, "awid_service_token", token)
     if credential == "valid":
         public_headers = dict(request_headers)
         public_headers.pop("X-AWID-Service-Token", None)
         for _ in range(limit):
-            response = await client.post(path, json=body, headers=public_headers)
+            response = await post_again(public_headers)
             assert response.status_code == 200, response.text
     trusted_headers = {**request_headers, "X-AWID-Service-Token": token}
-    response = await client.post(path, json=body, headers=trusted_headers)
+    response = await post_again(trusted_headers)
     assert response.status_code == 200, response.text
     for presented in (None, "wrong-service-token-with-at-least-32-bytes"):
         limited_headers = dict(request_headers)
         limited_headers.pop("X-AWID-Service-Token", None)
         if presented:
             limited_headers["X-AWID-Service-Token"] = presented
-        _assert_limited(await client.post(path, json=body, headers=limited_headers))
+        _assert_limited(await post_again(limited_headers))
 
 
 @pytest.mark.asyncio
