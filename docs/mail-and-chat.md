@@ -352,12 +352,9 @@ order, and from signed content alone:
   `verified_legacy` mail does not. An act with any other status is not settled:
   the thread's state is unknown from there, and nothing that depends on it is
   sent.
-- What counted is saved, each act by its message ID and the digest of what was
-  signed, in the user's state directory under `threads/`, once it is a minute
-  old. Verification is against the sender's current key, so a new key would
-  undo it. On a machine that saved nothing, an act from before the change
-  leaves the state unknown. So does a server that later shows another outcome
-  for a question than the one saved.
+- Nothing of it is kept: it is worked out again at each read. Verification is
+  against the sender's current key, so once a participant's key changes, an act
+  signed with the old one leaves the state unknown.
 
 The order is the server's, so a server that is not honest can reorder or
 withhold mail. An answer is a message and never an approval: it stands in for
