@@ -132,7 +132,7 @@ func (c *IDStatusClient) IDChainEvidence(ctx context.Context, bundle map[string]
 // §4), the namespace root's evidence when it issues a local agent, whose
 // did:key is never submitted. Fetch failures never surface as errors.
 func (c *IDStatusClient) NamespaceEvidence(ctx context.Context, domain string) *IDChainEvidence {
-	if !idCertificateDomain(domain) {
+	if !IDCertificateDomain(domain) {
 		return &IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}
 	}
 	return c.evidence(ctx, map[string]any{"v": 1, "domain": domain, "ids": []string{}})

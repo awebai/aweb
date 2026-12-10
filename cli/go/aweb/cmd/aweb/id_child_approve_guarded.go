@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -16,9 +17,10 @@ import (
 // again through the owner's issued path, which completes a missing issuance
 // log and signs nothing; it is recognised from the record before any new
 // approval's checks, so it answers once the seat has moved on. A new
-// approval needs the seat unissued, before_issue's machine, team,
-// same-registry and membership checks, and the request this binding's
-// guarded receive kept. The answer is the canonical response and one LF.
+// approval needs the seat unissued, the machine, same-registry and membership
+// checks of readSeatCreatable, the request this binding's guarded receive
+// kept, and the machine and the person current by the live read it signs on.
+// The answer is the canonical response and one LF.
 
 // afterGuardedApproveChecks, when set by a test, runs after a new
 // approval's checks and before the issuer's lock.
@@ -121,29 +123,38 @@ func executeGuardedApprove(ctx context.Context, home standinghome.Home, effect s
 	if err != nil {
 		return nil, err
 	}
+	var check func(*awid.IDChainEvidence) error
+	var readAt time.Time
 	if !kept {
 		if err := checkSeatCreated(b, effect.seat); err != nil {
 			return nil, err
 		}
-		machine, err := checkSeatBindingMachine(ctx, b.Issuer, b.Person, resolver)
+		machine, member, err := readSeatCreatable(b, *effect.membership)
 		if err != nil {
 			return nil, err
 		}
-		team, err := checkSeatBindingTeam(ctx, b.Team, resolver)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := checkSeatBindingCreatable(ctx, b, machine, team, *effect.membership, resolver); err != nil {
-			return nil, err
-		}
-		if afterGuardedApproveChecks != nil {
-			afterGuardedApproveChecks()
+		check = func(status *awid.IDChainEvidence) error {
+			readAt = statusReadAt(status)
+			if _, err := machine.check(b.Issuer, b.Person, status); err != nil {
+				return err
+			}
+			if _, err := checkSeatBindingPerson(b.Issuer.Domain, b.Person, member.cert.MemberDIDKey, status); err != nil {
+				return err
+			}
+			if afterGuardedApproveChecks != nil {
+				afterGuardedApproveChecks()
+			}
+			return nil
 		}
 	}
 	return executeIDChildApproveWith(ctx, issuerSelection{Home: home}, effect.prior.RequestID, resolver, &idChildApproveGuard{
+		Check: check,
 		Decide: func(store awid.IDInvitationStore) error {
-			_, err := approvable(store)
-			return err
+			kept, err := approvable(store)
+			if err != nil || kept {
+				return err
+			}
+			return requireLiveEvidence(readAt)
 		},
 		Options: []awid.IDExchangeOption{awid.WithEffectStamp(effect.stamp())},
 	})

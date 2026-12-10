@@ -190,14 +190,14 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		return none, err
 	}
 	defer join.Close()
-	options := founderauth.Options{Origin: origin, Address: address, Resolver: teamServiceResolver}
+	options := founderauth.Options{Origin: origin, Address: address, Resolver: teamServiceResolver, Show: cmd.ErrOrStderr()}
 
 	var profile *founderauth.Profile
 	if person != nil {
 		if pinned := join.Pinned(); pinned != nil && pinned.Branch != "existing" {
 			return none, refuse("join_subject_changed", "this invitation's join was started to obtain a new ID; resume it without --human")
 		}
-		custody, err := openPersonCustody(ctx, person, teamServiceResolver)
+		custody, err := openPersonCustody(ctx, person)
 		if err != nil {
 			return none, err
 		}
@@ -258,7 +258,7 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		}
 		defer profile.Close()
 		if err := join.Pin(hostedJoinContext{Origin: origin, Address: address, Branch: "new",
-			Subject: &hostedJoinSubject{ID: profile.ID(), Key: profile.Key(), Domain: profile.Domain(), Custody: profile.Home()}}); err != nil {
+			Subject: &hostedJoinSubject{ID: profile.ID(), Key: profile.Key(), Custody: profile.Home()}}); err != nil {
 			return none, err
 		}
 		if err := profile.LoginSession(ctx, readCode); err != nil {

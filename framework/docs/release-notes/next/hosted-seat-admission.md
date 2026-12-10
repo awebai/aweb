@@ -5,7 +5,7 @@
   its service sets the host setting `hosted_invitation_file` in place of
   `team_admission_home`. A set with both, or neither, is refused. The
   binding's team then names `admission: "hosted"` and `admission_home:
-  null`. After the check before admission, the start waits within the spawn
+  null`. After import, the start waits within the spawn
   hook for the invitation minted for the seat's key: a regular 0600 file at
   that path, which it never reads. Admit is then the seat's `id team
   accept-invitation` (operation `accept`, step `admit`), at most 30 s a run.
