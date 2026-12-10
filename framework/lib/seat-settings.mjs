@@ -65,7 +65,7 @@ export function seatSettings(resolution) {
     const invitations = join(state, "invitations");
     mkdirSync(invitations, { recursive: true, mode: 0o700 });
     admission = { hosted_invitation_file: join(invitations, randomUUID()) };
-  } else throw fail("E_TEAM_ADMISSION", `nothing on this machine can admit an agent to ${team}: its key is on its founder's computer`);
+  } else throw fail("E_TEAM_ADMISSION", `you cannot start an agent in ${team} here: its key is on its founder's computer, so ask its founder to start the agent there`);
   return {
     enrollment_identity_home: machine, enrollment_id: who.json.id, enrollment_domain: who.json.domain,
     enrollment_registry_url: person.registry_url, enrollment_person: person.did_aw,
