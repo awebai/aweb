@@ -153,7 +153,8 @@ test("a start that names no team joins the one the person is in, and none when t
   assert.deepEqual(choose(out, inIt), { label: "product", member: inIt });
   assert.throws(() => choose(inIt, inIt), { code: "E_BAD_ARGS", message: /main and product/ });
   assert.throws(() => choose(out, out), { code: "E_TEAM_MEMBERSHIP", message: /none of the teams/ });
-  assert.throws(() => choose(unread, inIt), { code: "E_TEAM_MEMBERSHIP", message: /in main: the registry did not answer$/ });
+  assert.throws(() => choose(unread, inIt), { code: "E_TEAM_MEMBERSHIP", message: /in main: the registry did not answer\. To start it in a team you are in, add --team product$/ });
+  assert.throws(() => choose(unread, out), { code: "E_TEAM_MEMBERSHIP", message: /in main: the registry did not answer$/ });
 });
 
 test("a malformed file is refused with its line, and nothing is made", (t) => {
