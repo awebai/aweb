@@ -137,11 +137,12 @@ test("the agent that comes with aweb starts in an organisation that has only the
   const org = organisation(t, "organization: acme.example\nrepositories: []\npackages: {}\nteams:\n  admin: {}\n  main: { souls: [aweb-agent] }\n");
   assert.equal(spawnSync(process.execPath, [CLI, "sync"], { cwd: org.dir, env: org.env }).status, 0);
   for (const team of [[], ["--team", "main"]]) {
-    const r = spawnSync(process.execPath, [CLI, "spawn", "aweb-agent", ...team, "--preview", "--harness", "claude", "--json"], { cwd: org.dir, env: org.env, encoding: "utf8" });
+    const r = spawnSync(process.execPath, [CLI, "spawn", "aweb-agent", ...team, "--preview", "--json"], { cwd: org.dir, env: org.env, encoding: "utf8" });
     const { ok, result, error } = JSON.parse(r.stdout.trim().split("\n").pop());
     assert.equal(ok, true, JSON.stringify(error));
     assert.equal(result.home, join(org.dir, "agents", "aweb-agent", "instances", "aweb-agent-1"));
     assert.equal(result.work, "workspace");
+    assert.equal(result.harness, "claude");
     assert.equal(result.defaultTeam.label, "main");
     assert.deepEqual(result.modules.map((m) => m.capability ?? m.id ?? m.name), ["aweb.messaging"]);
   }
@@ -153,7 +154,7 @@ test("a start that names no team joins the one the person is in, and none when t
   assert.deepEqual(choose(out, inIt), { label: "product", member: inIt });
   assert.throws(() => choose(inIt, inIt), { code: "E_BAD_ARGS", message: /main and product/ });
   assert.throws(() => choose(out, out), { code: "E_TEAM_MEMBERSHIP", message: /none of the teams/ });
-  assert.throws(() => choose(unread, inIt), { code: "E_TEAM_MEMBERSHIP", message: /in main: the registry did not answer.*--team: main, product/ });
+  assert.throws(() => choose(unread, inIt), { code: "E_TEAM_MEMBERSHIP", message: /in main: the registry did not answer$/ });
 });
 
 test("a malformed file is refused with its line, and nothing is made", (t) => {

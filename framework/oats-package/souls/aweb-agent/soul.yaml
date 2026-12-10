@@ -5,3 +5,4 @@ description: The agent that comes with aweb. It adds a soul or a team to your or
 work: workspace
 knowledge: none
 tasks: none
+launch: { harness: claude }

@@ -50,9 +50,8 @@ const NO_MEMBERSHIP = "team_membership_missing";
  *  `asked` is `[{ label, member }]`, each memberIn's answer; an answer that does not say whether they are one
  *  chooses nothing. */
 export function chooseTeam(asked) {
-  const name = `name the one this agent joins with --team: ${asked.map((t) => t.label).join(", ")}`;
   const unread = asked.find((t) => t.member.why && t.member.code !== NO_MEMBERSHIP);
-  if (unread) throw fail("E_TEAM_MEMBERSHIP", `aweb could not tell whether you are in ${unread.label}: ${unread.member.why}. Try again, or ${name}`);
+  if (unread) throw fail("E_TEAM_MEMBERSHIP", `aweb could not tell whether you are in ${unread.label}: ${unread.member.why}`);
   const own = asked.filter((t) => !t.member.why);
   if (own.length === 1) return own[0];
   if (own.length) throw fail("E_BAD_ARGS", `you are in ${own.map((t) => t.label).join(" and ")}: name the one this agent joins with --team`);
