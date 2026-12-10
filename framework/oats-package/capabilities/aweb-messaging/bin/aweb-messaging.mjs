@@ -32,7 +32,7 @@ if (event === "spawn") {
     // The kernel shows an operator a failed hook's last-line warning whole; stderr it cuts.
     const reason = `aweb.messaging: ${answer.code}: ${answer.message}`;
     process.stderr.write(`${reason}\n`);
-    console.log(JSON.stringify({ warning: reason }));
+    console.log(JSON.stringify({ warning: reason, refusal: answer.refusal }));
     process.exit(1);
   }
   // Every launch of the agent has these: its client, the home it speaks from, and, on Claude, the

@@ -392,7 +392,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
           if (leaves(limitMs + keepMs)) continue;
         }
         // Whoever starts an agent is told what the key holder's command says, as it says it.
-        if (!answer.ok) return askAgain && answer.said ? refuse(answer.code, answer.said) : stays(answer);
+        if (!answer.ok) return askAgain && answer.said ? { ...refuse(answer.code, answer.said), refusal: answer.said } : stays(answer);
         done = read(answer, { bindingId: binding.binding_id, attemptKey, intentSha256: intent.sha256 });
         if (!done.pending) break;
         if (!replays || !leaves(done.pending.waitMs + limitMs)) return stays(done.pending.refusal);

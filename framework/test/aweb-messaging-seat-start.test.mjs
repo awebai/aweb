@@ -1143,7 +1143,7 @@ test("a key holder that does not answer in time ends the start, saying whose com
   w.answers.admit = () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: "waiting for Ada's computer to let this agent into crew" } } });
   const c = clocked();
   const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
-  assert.deepEqual([answer.ok, answer.code, answer.message], [false, "key_holder_waiting", "waiting for Ada's computer to let this agent into crew"]);
+  assert.deepEqual([answer.ok, answer.code, answer.message, answer.refusal], [false, "key_holder_waiting", ...Array(2).fill("waiting for Ada's computer to let this agent into crew")]);
   assert.ok(w.calls.filter((a) => a.includes("add-member")).length > 1);
   const end = HOOK_BUDGET_MS - c.at;
   const needs = KEY_HOLDER_TIMEOUT_MS + 3 * FINISH_TIMEOUT_MS + AFTER_RUN_MS;
