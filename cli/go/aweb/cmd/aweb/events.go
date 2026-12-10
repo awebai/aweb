@@ -14,7 +14,9 @@ import (
 	"time"
 
 	aweb "github.com/awebai/aw/aweb"
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
@@ -55,7 +57,7 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 		defer cancel()
 	}
 
-	connect, err := eventsClient(ctx, cmd)
+	source, err := newEventsSource(ctx, cmd)
 	if err != nil {
 		return err
 	}
@@ -71,22 +73,15 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 	// Ctrl-C) ends the subscription.
 	backoff := eventsReconnectInitialBackoff
 	for {
-		client, release, err := connect()
-		if err != nil {
-			return err
-		}
-		if client == nil {
-			return nil
-		}
-		stream, closeStream, err := openEventStream(ctx, client.Client)
-		release()
+		stream, closeStream, err := source.open(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			// A request the server refuses on its merits is refused the same
-			// way on every retry; retrying would hide the reason.
-			if isFatalStreamOpenError(err) {
+			if errors.Is(err, errEventsOver) {
+				return nil
+			}
+			if !source.retry(err) {
 				return err
 			}
 			if !sleepUntil(ctx, backoff) {
@@ -137,30 +132,23 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 	}
 }
 
-// eventsClient is how each stream of a subscription is opened: the client and
-// what releases it once the stream is open, or no client where the
-// subscription is over. A home's is one client throughout. A person's is built
-// anew each time, so that between streams their custody is neither held, which
-// would refuse the commands that need it alone, nor able to sign. The person's
-// subscription also ends with the process that started it, as a program's that
-// ended without stopping it.
-func eventsClient(ctx context.Context, cmd *cobra.Command) (func() (*aweb.Client, func(), error), error) {
+// eventsSource opens each stream of a subscription, and says whether one that
+// did not open is worth opening again.
+type eventsSource interface {
+	open(ctx context.Context) (*awid.AgentEventStream, func(), error)
+	retry(err error) bool
+}
+
+// errEventsOver ends a subscription that has nobody left to tell.
+var errEventsOver = errors.New("the subscription is over")
+
+func newEventsSource(ctx context.Context, cmd *cobra.Command) (eventsSource, error) {
 	person, err := actingPerson(cmd)
 	if err != nil {
 		return nil, err
 	}
 	if person != nil {
-		startedBy := os.Getppid()
-		return func() (*aweb.Client, func(), error) {
-			if os.Getppid() != startedBy {
-				return nil, nil, nil
-			}
-			m, err := personMessaging(ctx, person, selectedTeam(cmd), cmd.CommandPath())
-			if err != nil {
-				return nil, nil, err
-			}
-			return m.Client, m.Close, nil
-		}, nil
+		return &personEvents{person: person, team: selectedTeam(cmd), operation: cmd.CommandPath(), startedBy: os.Getppid()}, nil
 	}
 	home, err := selectedHome(cmd)
 	if err != nil {
@@ -170,7 +158,69 @@ func eventsClient(ctx context.Context, cmd *cobra.Command) (func() (*aweb.Client
 	if err != nil {
 		return nil, err
 	}
-	return func() (*aweb.Client, func(), error) { return client, func() {}, nil }, nil
+	return homeEvents{client}, nil
+}
+
+// homeEvents is a home's: one client throughout.
+type homeEvents struct{ client *aweb.Client }
+
+func (s homeEvents) open(ctx context.Context) (*awid.AgentEventStream, func(), error) {
+	return openEventStream(ctx, s.client.Client)
+}
+
+// A request the server refuses on its merits is refused the same way on
+// every retry; retrying would hide the reason.
+func (homeEvents) retry(err error) bool { return !isFatalStreamOpenError(err) }
+
+// personEvents is a person's. Their custody is opened for each stream and
+// released once it is open, so that between streams it is neither held, which
+// would refuse the commands that need it alone, nor able to sign. It is over
+// when the process that started it ends: a program's that ended without
+// stopping it.
+type personEvents struct {
+	person          *personSelection
+	team, operation string
+	startedBy       int
+	// opened is whether a stream has been, in what team from then on team
+	// says; asks is whether their key asks them for its passphrase each time.
+	opened, asks bool
+}
+
+func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func(), error) {
+	if os.Getppid() != s.startedBy {
+		return nil, nil, errEventsOver
+	}
+	m, err := personMessaging(ctx, s.person, s.team, s.operation)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer m.Close()
+	m.person.told = s.opened
+	asks := m.person.release == nil
+	stream, closeStream, err := openEventStream(ctx, m.Client.Client)
+	if err == nil {
+		s.opened, s.asks, s.team = true, asks, m.Service.Team
+	}
+	return stream, closeStream, err
+}
+
+// retry is for what passes once a first stream has shown that the person can
+// follow: their sign-in in use by another command, and a registry or a
+// service that cannot be reached. A person who would be asked for a
+// passphrase at each attempt is told instead.
+func (s *personEvents) retry(err error) bool {
+	if !s.opened || s.asks {
+		return false
+	}
+	var founding *orgcreate.Error
+	if errors.As(err, &founding) && founding.Code == "founding_in_progress" || errors.Is(err, awconfig.ErrLockUnavailable) {
+		return true
+	}
+	var service *awid.APIError
+	if errors.As(err, &service) {
+		return !isFatalStreamOpenError(err)
+	}
+	return fetchUnavailable(err)
 }
 
 // Reconnect pacing. The common case is one reconnect every few minutes at the
