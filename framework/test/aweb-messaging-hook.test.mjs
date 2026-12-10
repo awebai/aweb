@@ -6,10 +6,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
+import { STANDING_PLUGIN } from "../lib/launch-prompt-fixtures.mjs";
 
 const BIN = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging/bin/aweb-messaging.mjs", import.meta.url));
 const sha = (b) => createHash("sha256").update(b).digest("hex");
@@ -96,6 +97,24 @@ test("the spawn hook publishes each frame on fd 3 after the ack of the last on f
   for (const step of ["create", "invite", "request", "receive", "approve", "import", "admit", "certificate", "connect", "wake"]) assert.equal(steps[step].state, "done", step);
   const calls = readFileSync(w.env.CLIENT_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.deepEqual(calls.map((a) => { const at = a.findIndex((x) => ["id", "workspace", "wake"].includes(x)); return a.slice(at, at + 3).join(" "); }), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "workspace connect --team", "wake register --registration-json"]);
+});
+
+test("on Claude the start ends at the connect: its launch loads the capability's channel plugin, and no wake is registered", async (t) => {
+  const w = world(t);
+  const r = await runSpawnHook({ ...w.env, OATS_HARNESS: "claude" });
+  assert.equal(r.code, 0, r.err);
+  const { env, launch } = JSON.parse(r.out);
+  assert.deepEqual(env, { AWEB_STANDING_CLIENT: join(w.root, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(w.home, ".aweb-standing-seat"), AWEB_DELIVERY: "channel" });
+  const plugin = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging/plugin", import.meta.url));
+  assert.deepEqual(launch, { claude: `--plugin-dir '${plugin}' --dangerously-load-development-channels ${STANDING_PLUGIN}` });
+  // What that directory loads: the plugin of that name, whose server file is there.
+  assert.equal(`plugin:${JSON.parse(readFileSync(join(plugin, ".claude-plugin", "plugin.json"), "utf8")).name}@inline`, STANDING_PLUGIN);
+  const [file] = JSON.parse(readFileSync(join(plugin, ".mcp.json"), "utf8")).mcpServers["aweb-channel-standing"].args;
+  assert.ok(existsSync(file.replace("${CLAUDE_PLUGIN_ROOT}", plugin)), file);
+  const { binding, steps } = r.frames.at(-1).receipt;
+  assert.deepEqual([binding.team.delivery.mode, binding.team.delivery.runtime_owner], ["native-channel", "native-channel"]);
+  assert.deepEqual([steps.connect.state, steps.wake.state], ["done", "unstarted"]);
+  assert.doesNotMatch(readFileSync(w.env.CLIENT_LOG, "utf8"), /"wake"/);
 });
 
 test("the retire hook answers its outcome as the last JSON line", (t) => {

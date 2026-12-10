@@ -511,6 +511,7 @@ test-channel:
 # channel: its own package, plugin ID and MCP server.
 test-channel-standing:
 	cd packages/channel-standing && $(TEST_EGRESS_RUNNER) npm test
+	bash scripts/check-aweb-channel-plugin.sh
 
 # packages/channel/package.json excludes test/integration.test.ts from `npm test`, so
 # `make test` never ran the one test that drives Channel against a REAL aweb

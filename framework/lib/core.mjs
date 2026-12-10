@@ -36,7 +36,7 @@ import { isLaunchEnvReference, referenceSource, referenceValue, fileReferenceRem
 import { canonicalHomePath, realPathOrNearest } from "./real-path.mjs";
 import { createLaunchPromptController, neverSettled } from "./launch-prompts.mjs";
 import { retainLaunchPromptFrame } from "./launch-prompt-evidence.mjs";
-import { launchPromptEngages, claudeVersionOf, CLAUDE_SESSION_HINT } from "./launch-prompt-fixtures.mjs";
+import { launchChannel, STANDING_PLUGIN, claudeVersionOf, CLAUDE_SESSION_HINT } from "./launch-prompt-fixtures.mjs";
 import { LAUNCH_PANE_FORMAT, launchPaneTarget, launchPromptTransport } from "./launch-prompt-transport.mjs";
 import { execFileSync, execSync, spawn as spawnProcess, spawnSync } from "node:child_process";
 import {
@@ -472,16 +472,23 @@ function validateLaunchConfigs(map, file) {
 /** The one-line statement a launch shows when it engages the development-channel
  *  confirmation: what it passes, what OATS does, and what stops it. */
 export const DEV_CHANNEL_STATEMENT = "This start passes --dangerously-load-development-channels plugin:aweb-channel@awebai-marketplace; OATS confirms Claude's development-channel prompt once. The messaging provider's delivery or channel-mode setting stops it (the provider's warning says where those settings are).";
+/** The same for aweb's own channel, which every start of a Claude agent loads. */
+export const STANDING_CHANNEL_STATEMENT = "aweb delivers this agent's mail through Claude's channel, and confirms Claude's development-channel prompt for it once.";
 /** The warning of a start where Claude ignored the development-channel flag: the
  *  session runs, with no channel. It replaces DEV_CHANNEL_STATEMENT in that start's answer. */
 export const FLAG_IGNORED_WARNING = "Claude reported that channels are not currently available and ignored the development-channel flag, so this instance gets no channel delivery: mail and chat will not wake it. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels; otherwise change the messaging provider's delivery (its readiness warning says where the setting is). See docs/configuration.md#the-development-channel-confirmation.";
 /** A start's warnings once Claude ignored the flag: the statement that OATS
  *  confirms the prompt is replaced by what the outcome means. */
-const flagIgnoredWarnings = warnings => [...warnings.filter(w => w !== DEV_CHANNEL_STATEMENT), FLAG_IGNORED_WARNING];
+const flagIgnoredWarnings = warnings => [...warnings.filter(w => w !== DEV_CHANNEL_STATEMENT && w !== STANDING_CHANNEL_STATEMENT), FLAG_IGNORED_WARNING];
 /** Whether this launch engages the confirmation: decided from the rendered argv
  *  alone, never from provider settings. */
 function devChannelEngaged(harness, command) {
-  return launchPromptEngages({ harness, argv: describeLaunchCommand(command).argv });
+  return launchChannel({ harness, argv: describeLaunchCommand(command).argv }) !== null;
+}
+/** What a launch that engages it says, or null. */
+function devChannelStatement(harness, command) {
+  const channel = launchChannel({ harness, argv: describeLaunchCommand(command).argv });
+  return channel === null ? null : channel === STANDING_PLUGIN ? STANDING_CHANNEL_STATEMENT : DEV_CHANNEL_STATEMENT;
 }
 /** A start that does not engage the confirmation still records that, so the
  *  record always describes the last start. */
@@ -504,7 +511,7 @@ export function launchPromptAnswersNotice(deployment) {
 /** What a start of `command` says before it runs: the ignored-key notice, then
  *  the development-channel statement when the argv engages the confirmation. */
 export function launchStartNotices(deployment, harness, command) {
-  return [launchPromptAnswersNotice(deployment), devChannelEngaged(harness, command) ? DEV_CHANNEL_STATEMENT : null].filter(Boolean);
+  return [launchPromptAnswersNotice(deployment), devChannelStatement(harness, command)].filter(Boolean);
 }
 function assertLaunchHome(home, expected) {
   const actual = directoryIdentity(home);
@@ -5821,7 +5828,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       // receipt (lib/session-end.mjs), as a start's does.
       meta.startId = promptStartId;
       const engaged = devChannelEngaged(harness, cmdline);
-      if (engaged) warnings.push(DEV_CHANNEL_STATEMENT);
+      if (engaged) warnings.push(devChannelStatement(harness, cmdline));
       else meta.launchPrompts = notEngaged(promptStartId);
       // Commit the final child metadata and its independent byte authority before
       // the managed harness can write. No child-home transition follows launch.
