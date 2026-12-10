@@ -1,9 +1,10 @@
 # The framework's pull-request CI (framework/.github/workflows/pull-request.yml),
 # run from aweb's root: GitHub reads workflows only here. The jobs are that
-# file's, step for step. What differs: the triggers, the concurrency group's
-# name, `defaults.run.working-directory: framework`, and each step's own
-# working directory under framework/. One job is aweb's own and has no
-# counterpart there: `bundle`, the private framework bundle's packager,
+# file's, step for step. What differs: the triggers, the concurrency rule,
+# `defaults.run.working-directory: framework`, and each step's own
+# working directory under framework/. Two jobs are aweb's own and have no
+# counterpart there: `changes`, which decides whether a branch's push needs
+# the others, and `bundle`, the private framework bundle's packager,
 # launcher and development pair builder tests (docs/design/aweb-cli.md section
 # 2.8.1), run from the root.
 name: Framework CI
@@ -35,19 +36,49 @@ permissions:
   contents: read
 
 concurrency:
-  # A PR shares one group (stale runs cancel); each pushed commit gets its OWN group, so no
-  # commit's run is queued behind or superseded by another (GitHub keeps one pending run per group).
-  group: framework-ci-${{ github.event.pull_request.number || github.sha }}
-  # A PR's stale run is cancelled by its next push; pushed commits' runs never cancel each other.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A branch's newer push cancels its older run. A run in progress on one-organisation finishes:
+  # it is the check of what landed; of the runs waiting behind it, GitHub keeps the newest.
+  group: framework-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' }}
 
 defaults:
   run:
     working-directory: framework
 
 jobs:
+  # A push that merges one-organisation into a branch brings the base's framework changes, which
+  # the base's own run checks. A branch's push needs the other jobs only when the branch itself
+  # changes what this workflow tests. (Only an explicit "false" skips them.)
+  changes:
+    name: Does this branch change the framework?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: .
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - id: decide
+        if: github.event_name == 'push' && github.ref != 'refs/heads/one-organisation'
+        run: |
+          changed="$(git diff --name-only origin/one-organisation...HEAD -- \
+            framework .github/workflows/framework.yml \
+            scripts/framework-bundle.mjs scripts/test-framework-bundle.mjs \
+            scripts/test-aweb-framework-launcher.mjs \
+            scripts/build-aweb-dev-pair.sh scripts/test-build-aweb-dev-pair.mjs)"
+          printf '%s\n' "$changed"
+          if test -z "$changed"; then echo "run=false" >> "$GITHUB_OUTPUT"; fi
+
   unsupported-node:
     name: Node ${{ matrix.node }} / startup Node check (${{ matrix.expect }})
+    needs: changes
+    if: needs.changes.outputs.run != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:
@@ -76,6 +107,8 @@ jobs:
   # Desktop suite is skipped.
   tests:
     name: Node 22 / tests (shard ${{ matrix.shard }}/6)
+    needs: changes
+    if: needs.changes.outputs.run != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -111,6 +144,8 @@ jobs:
 
   verify:
     name: Node 22 / check, validate, pack, smoke
+    needs: changes
+    if: needs.changes.outputs.run != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -162,6 +197,8 @@ jobs:
   # repository root (test/continuous-integration.test.mjs pins it against desktop-build).
   desktop-standalone:
     name: Node 22 / Desktop tests, Desktop-only install
+    needs: changes
+    if: needs.changes.outputs.run != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -190,6 +227,8 @@ jobs:
   # (scripts/test-session-inheritance.mjs; the names are the test helpers' own definition).
   session-inheritance:
     name: Node 22 / tests under a poisoned session
+    needs: changes
+    if: needs.changes.outputs.run != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -220,6 +259,8 @@ jobs:
   # below without a result to wait on.
   provider-lifecycle:
     name: Node 22 / session-provider lifecycle, every schedule
+    needs: changes
+    if: needs.changes.outputs.run != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -253,6 +294,8 @@ jobs:
   # The development pair builder's test builds a pair for another target.
   bundle:
     name: Node 22 / private bundle packager and launcher
+    needs: changes
+    if: needs.changes.outputs.run != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -285,8 +328,8 @@ jobs:
   # The one check to wait on (the name reviewers and merge tooling already know).
   gate:
     name: Node 22 / test, validate, pack, smoke
-    needs: [tests, verify, desktop-standalone, session-inheritance, unsupported-node, provider-lifecycle, bundle]
-    if: always()
+    needs: [changes, tests, verify, desktop-standalone, session-inheritance, unsupported-node, provider-lifecycle, bundle]
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     # The gate checks out nothing, so it runs where the runner starts, not in framework/.
     defaults:
@@ -295,6 +338,7 @@ jobs:
     steps:
       - name: All shards and gates passed
         run: |
+          test "${{ needs.changes.result }}" = success
           test "${{ needs.tests.result }}" = success
           test "${{ needs.verify.result }}" = success
           test "${{ needs.desktop-standalone.result }}" = success

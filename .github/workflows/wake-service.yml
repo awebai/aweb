@@ -15,6 +15,11 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A branch's newer push cancels its older run; a run in progress on one-organisation finishes.
+  group: wake-service-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' }}
+
 jobs:
   wake-service:
     name: ${{ matrix.manager }}
