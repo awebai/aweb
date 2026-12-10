@@ -91,14 +91,15 @@ export function seatSettings(resolution, member) {
   if (who.json.outcome !== "nearest_human" || who.json.human_id !== person.did_aw) {
     throw fail("E_MACHINE_NOT_ADDED", who.json.human_id ? `this machine was added by ${who.json.human_id}, not by you (${person.did_aw})` : `this machine's id does not answer to a person (${who.json.reason || who.json.outcome})`);
   }
-  // How the team admits the agent: by its founder's home, or by its hosted service's invitation.
+  // How the team admits the agent: by its founder's home, its hosted service's invitation, or the key
+  // holder on its founder's computer.
   let admission;
   if (person.founder_home) admission = { team_founder_home: person.founder_home };
   else if (person.hosted_team) {
     const invitations = join(state, "invitations");
     mkdirSync(invitations, { recursive: true, mode: 0o700 });
     admission = { hosted_invitation_file: join(invitations, randomUUID()) };
-  } else throw fail("E_TEAM_ADMISSION", `you cannot start an agent in ${team} here: its key is on its founder's computer, so ask its founder to start the agent there`);
+  } else admission = { team_key_holder: true };
   const settings = {
     enrollment_identity_home: machine, enrollment_id: who.json.id, enrollment_domain: who.json.domain,
     enrollment_registry_url: person.registry_url, enrollment_person: person.did_aw,

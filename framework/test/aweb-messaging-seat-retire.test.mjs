@@ -91,6 +91,25 @@ test("a step that fails keeps the home, saying why", (t) => {
   assert.match(member.warning, /rate limit exceeded/);
 });
 
+test("what the key holder was asked is asked again, once its time is past; a member it admitted is removed by it", (t) => {
+  const h = home(t), env = { OATS_SETTINGS: JSON.stringify({ team_key_holder: true }) };
+  const intent = join(h, "admit.json");
+  writeFileSync(intent, JSON.stringify({ call: { arguments: { team: "admin", namespace: "acme.example", did: "did:key:z6MkSeat", name: "dev-1" } } }));
+  const asked = withStep(startedSeat(h, "import"), "admit", { state: "intended", attempt_key: "k", intent: { path: intent, sha256: "0".repeat(64) } });
+  const again = ["/pair/aweb", "id", "team", "add-member", "--team", "admin", "--namespace", "acme.example", "--did", "did:key:z6MkSeat", "--name", "dev-1", "--local", "--expected-binding-file", intent, "--key-holder", "--json"];
+  const removed = [...remove.slice(0, -3), "--key-holder", "--json"];
+
+  const none = retire(h, asked, { env, answer: () => ({ status: 1, json: { error: { code: "key_holder_unanswered", message: "no" } } }) });
+  assert.deepEqual([none.ran, none.meta], [[again], { retired: true }]);
+  const late = retire(h, asked, { env, answer: (argv) => ({ status: 0, json: argv.includes("add-member") ? { status: "already_admitted", admission: { certificate_id: CERTIFICATE } } : {} }) });
+  assert.deepEqual([late.ran, late.meta], [[again, removed], { retired: true }]);
+  const unknown = retire(h, asked, { env, answer: () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: "waiting for Ada" } } }) });
+  assert.equal(unknown.meta.reason, "seat_admission_unsettled");
+  assert.match(unknown.warning, /waiting for Ada/);
+  const started = retire(h, startedSeat(h, "wake"), { env });
+  assert.deepEqual(started.ran, [deregister(h), removed]);
+});
+
 test("an admission whose outcome is not known, or not the receipt's, keeps the home", (t) => {
   const h = home(t);
   const intended = withStep(startedSeat(h, "import"), "admit", { state: "intended", attempt_key: "k", intent: { path: "/i", sha256: "0".repeat(64) } });

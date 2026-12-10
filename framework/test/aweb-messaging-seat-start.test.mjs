@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, renameSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, ANSWER_POLL_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, PENDING_RETRY_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
+import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, KEY_HOLDER_TIMEOUT_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, ANSWER_POLL_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, PENDING_RETRY_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const MACHINE_KEY = "did:key:z6MkMachine";
@@ -30,7 +30,7 @@ const EFFECT_STEPS = ["create", "invite", "request", "receive", "approve", "impo
 const OPERATION = { certificate: "fetch" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-function world(t, { hosted = false, handoff = false, founder = false, personRead = false } = {}) {
+function world(t, { hosted = false, handoff = false, founder = false, keyHolder = false, personRead = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aweb-seat-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "agents", "dev", "instances", "dev-1");
@@ -63,6 +63,11 @@ function world(t, { hosted = false, handoff = false, founder = false, personRead
   if (founder) {
     delete settings.team_admission_home;
     settings.team_founder_home = join(root, "founder");
+  }
+  // A colleague's machine asks the key holder on the founder's computer.
+  if (keyHolder) {
+    delete settings.team_admission_home;
+    settings.team_key_holder = true;
   }
   // With no reader home, the bound person reads the team.
   if (personRead) delete settings.team_reader_home;
@@ -1097,6 +1102,38 @@ test("a founder home another run holds leaves admit intended, and it is not run 
   assert.equal(answer.code, "seat_binding_unavailable");
   assert.equal(w.calls.filter((a) => a.includes("add-member")).length, 1);
   assert.equal(w.frames.at(-1).steps.admit.state, "intended");
+});
+
+test("a colleague's start asks the key holder the same until it admits the seat", (t) => {
+  const w = world(t, { keyHolder: true });
+  const admitted = w.answers.admit, not = ["key_holder_waiting", "seat_binding_unavailable", "key_holder_waiting"];
+  let asked = 0;
+  w.answers.admit = (f, bytes) => asked < not.length ? { status: 1, json: { error: { code: not[asked++], message: "waiting for Ada's computer" } } } : admitted(f, bytes);
+  const c = clocked();
+  completed(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }));
+  const admits = w.calls.filter((a) => a.includes("add-member"));
+  assert.equal(admits.length, 4);
+  const dir = join(w.home, ".aweb-seat-binding-v1");
+  for (const argv of admits) assert.deepEqual(argv, [w.settings.client_path, "id", "team", "add-member", "--team", "crew", "--namespace", "acme.com", "--did", SEAT_KEY, "--name", "dev-1", "--local", "--expected-binding-file", join(dir, ADMIT_INTENT), "--key-holder", "--json"]);
+  assert.equal(w.timeouts[w.calls.indexOf(admits[0])], KEY_HOLDER_TIMEOUT_MS);
+  assert.equal(w.frames.filter((f) => f.steps.admit.state === "intended").length, 1, "one attempt");
+  assert.equal(w.frames[0].binding.team.admission, "handoff");
+});
+
+test("a key holder that does not answer in time ends the start, saying whose computer it waits for; one that refuses ends it at once", (t) => {
+  const w = world(t, { keyHolder: true });
+  w.answers.admit = () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: "waiting for Ada's computer to let this agent into crew" } } });
+  const c = clocked();
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
+  assert.deepEqual([answer.ok, answer.code, answer.message], [false, "key_holder_waiting", "waiting for Ada's computer to let this agent into crew"]);
+  assert.ok(w.calls.filter((a) => a.includes("add-member")).length > 1);
+  const end = HOOK_BUDGET_MS - c.at;
+  assert.ok(end >= AFTER_RUN_MS && end < KEY_HOLDER_TIMEOUT_MS + AFTER_RUN_MS + PENDING_RETRY_MS + 2_000, `stopped with ${end} ms left`);
+
+  const refused = world(t, { keyHolder: true });
+  refused.answers.admit = () => ({ status: 2, json: { error: { code: "not_in_team", message: "no" } } });
+  assert.equal(startSeat({ env: refused.env, run: refused.run, publish: refused.publish }).code, "not_in_team");
+  assert.equal(refused.calls.filter((a) => a.includes("add-member")).length, 1);
 });
 
 test("only a hand-off's admit request carries evidence", (t) => {

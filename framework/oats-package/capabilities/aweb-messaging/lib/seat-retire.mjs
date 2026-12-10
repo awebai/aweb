@@ -8,7 +8,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { runNative } from "./native.mjs";
 import { SEAT_HOME, STEPS, artifactRefs } from "./receipt.mjs";
-import { NATIVE_TIMEOUT_MS } from "./seat-start.mjs";
+import { KEY_HOLDER_TIMEOUT_MS, NATIVE_TIMEOUT_MS } from "./seat-start.mjs";
 
 const incomplete = (reason, warning) => ({ meta: { retired: false, reason }, warning: `aweb.messaging: ${warning}` });
 const NOTHING = { meta: { retired: false, reason: "nothing-to-delete" } };
@@ -61,19 +61,29 @@ function undo(receipt, home, env, run) {
     const why = failed(run, receipt, ["wake", "deregister", "--home", home]);
     if (why) return incomplete("seat_wake_registered", `${why}; the agent is still registered for wakes, and its home is kept`);
   }
-  if (steps.admit.state === "intended") {
+  const s = JSON.parse(env.OATS_SETTINGS || "{}");
+  let certificate = null;
+  if (steps.admit.state === "intended" && s.team_key_holder) {
+    // The key holder was asked, for a short time: past it, asking the same again says whether it answered.
+    const { arguments: a } = JSON.parse(readFileSync(steps.admit.intent.path)).call;
+    const { status, json } = run([binding.client.path, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", steps.admit.intent.path, "--key-holder", "--json"], { timeoutMs: KEY_HOLDER_TIMEOUT_MS });
+    certificate = status === 0 ? json?.admission?.certificate_id : null;
+    if (!certificate && json?.error?.code !== "key_holder_unanswered") return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${json?.error?.message ?? `exited ${status}`}); the home is kept`);
+  } else if (steps.admit.state === "intended") {
     return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known; the home is kept`);
   }
   if (steps.admit.state === "done") {
-    const certificate = admittedCertificate(receipt, home);
+    certificate = admittedCertificate(receipt, home);
     if (!certificate) return incomplete("seat_admission_unreadable", "the admission's result in the home is not the one the receipt pins; the home is kept");
-    const founder = JSON.parse(env.OATS_SETTINGS || "{}").team_founder_home;
+  }
+  if (certificate) {
+    const holder = s.team_founder_home ? ["--founder-home", s.team_founder_home] : s.team_key_holder ? ["--key-holder"] : null;
     const { team } = binding, named = ["--team", team.name, "--namespace", team.namespace, "--cert-id", certificate];
     // A hosted team's key is its service's, which ends the membership for the seat's own key.
     const hosted = team.admission === "hosted";
-    if (!founder && !hosted) return incomplete("seat_member", `this agent is a member of ${binding.team.id}, and this retire has no founder home to remove it with: whoever holds the team's key removes the member certificate ${certificate}; the home is kept`);
+    if (!holder && !hosted) return incomplete("seat_member", `this agent is a member of ${binding.team.id}, and this retire has no founder home to remove it with: whoever holds the team's key removes the member certificate ${certificate}; the home is kept`);
     const why = failed(run, receipt, hosted ? ["--identity-home", join(home, SEAT_HOME), "id", "team", "leave", ...named, "--service", team.api_base, "--json"]
-      : ["id", "team", "remove-member", ...named, "--founder-home", founder, "--json"]);
+      : ["id", "team", "remove-member", ...named, ...holder, "--json"]);
     if (why) return incomplete("seat_member", `${why}; the agent is still a member of ${binding.team.id}, and its home is kept`);
   }
   return { meta: { retired: true } };

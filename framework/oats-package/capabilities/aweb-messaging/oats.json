@@ -76,19 +76,23 @@
     },
     "team_admission_home": {
       "hostOnly": true,
-      "description": "Absolute path of the team key owner's home that admits a seat (O4); never inferred from the machine. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff and team_founder_home."
+      "description": "Absolute path of the team key owner's home that admits a seat (O4); never inferred from the machine. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff, team_founder_home and team_key_holder."
     },
     "hosted_invitation_file": {
       "hostOnly": true,
-      "description": "For a hosted team whose key stays with the service: absolute path of a new file, where the start keeps the seat's invitation until the seat accepts it. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff and team_founder_home."
+      "description": "For a hosted team whose key stays with the service: absolute path of a new file, where the start keeps the seat's invitation until the seat accepts it. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff, team_founder_home and team_key_holder."
     },
     "team_admission_handoff": {
       "hostOnly": true,
-      "description": "For a team whose key is held on another computer: absolute path of a private directory (0700, this operator's) where the start hands the seat's admit request to that key's holder, and where the holder's guarded admission answers. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff and team_founder_home."
+      "description": "For a team whose key is held on another computer: absolute path of a private directory (0700, this operator's) where the start hands the seat's admit request to that key's holder, and where the holder's guarded admission answers. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff, team_founder_home and team_key_holder."
     },
     "team_founder_home": {
       "hostOnly": true,
-      "description": "For a team whose key this operator's own founder home holds: that home's absolute path, with which the start runs the founder's guarded admission of the seat. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff and team_founder_home."
+      "description": "For a team whose key this operator's own founder home holds: that home's absolute path, with which the start runs the founder's guarded admission of the seat. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff, team_founder_home and team_key_holder."
+    },
+    "team_key_holder": {
+      "hostOnly": true,
+      "description": "true, for a team whose key is on its founder's computer: the start asks the key holder there, through the team's service, to admit the seat. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff, team_founder_home and team_key_holder."
     },
     "membership_handback": {
       "hostOnly": true,

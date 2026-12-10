@@ -26,8 +26,9 @@ checks again that each value's origin (`OATS_SETTINGS_ORIGINS`) is `host`.
 | `team_reader_home` | Optional. The home authorized to read the team's signed server record. Without it, the bound person (`enrollment_person` at `enrollment_domain`) reads it as a member of the team, through their selected sign-in |
 | `team_admission_home` | The team key owner's home that admits a seat. It is never inferred from the machine |
 | `hosted_invitation_file` | For a hosted team, whose key stays with the service: a new file, where the start keeps the seat's invitation until the seat accepts it. Set it in place of `team_admission_home` |
-| `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file`, `team_admission_handoff` and `team_founder_home`, or none, is refused |
+| `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file`, `team_admission_handoff`, `team_founder_home` and `team_key_holder`, or none, is refused |
 | `team_founder_home` | For a team whose key this operator's own founder home holds: that home, with which the start admits the seat. Set it in place of `team_admission_home` |
+| `team_key_holder` | `true`, for a team whose key is on its founder's computer: the start asks the key holder there, through the team's service, to admit the seat. Set it in place of `team_admission_home` |
 | `membership_handback`, `membership_handback_sha256` | The person's public membership artifact (G5) and its digest |
 
 The team is the soul's default team: `OATS_DEFAULT_TEAM_ID`, as
@@ -227,6 +228,15 @@ founder's guarded admission of that intent itself
 (`id team add-member --founder-home`), once: a founder home another run holds
 stops it with `seat_binding_unavailable`, admit `intended`.
 
+With `team_key_holder` set, the key is on its founder's computer, where a key
+holder signs for the agents of the team's members. The binding and the intent
+are a hand-off's, and the start asks with
+`id team add-member --key-holder`. On `key_holder_waiting` or
+`seat_binding_unavailable` it asks the same again while the hook has room. Any
+other refusal ends the start at once. `key_holder_unanswered` is one: the
+request has passed its end, and nothing can admit it later. However it ends
+without an admission, the start says what that command said.
+
 The answer is read as the controller's admission is (operation `admit`),
 and its exact bytes are the owner's receipt. The Admission the steps after
 it continue also names `intent`, the admit intent that was handed off. The
@@ -309,7 +319,12 @@ home out.
   revokes the seat's membership with the team's key, in the founder home that
   admitted it (`aweb id team remove-member --founder-home`). In a hosted team,
   whose key its service keeps, the seat's own key asks that service to end it
-  (`aweb id team leave`). Running any of them again changes nothing.
+  (`aweb id team leave`). A team's key holder removes the agent it admitted
+  (`aweb id team remove-member --key-holder`). Running any of them again
+  changes nothing.
+- A start that asked a key holder and ended unanswered is asked again: an
+  admission is removed, `key_holder_unanswered` leaves nothing to remove, and
+  any other answer keeps the home (`seat_admission_unsettled`).
 - A step that fails keeps the home, and the next retire goes on:
   `seat_wake_registered`, `seat_member`. `seat_member` is also the answer for
   a team no founder home on this computer holds the key of; it names the

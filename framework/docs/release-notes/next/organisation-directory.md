@@ -7,8 +7,7 @@
   it lists need no `oats-membership.yaml`. A malformed file is refused with the
   line of each problem (`E_ORG_INVALID`). Every soul takes the messaging that
   comes with aweb, and `aweb spawn` joins the agent to its team with no settings
-  from the person (`E_TEAM_MEMBERSHIP`, `E_MACHINE_NOT_ADDED`,
-  `E_TEAM_ADMISSION`). See
+  from the person (`E_TEAM_MEMBERSHIP`, `E_MACHINE_NOT_ADDED`). See
   [`aweb-org.yaml`](../workspaces.md#aweb-orgyaml-an-organisations-directory).
 
 ## Changed
