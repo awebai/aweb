@@ -583,6 +583,9 @@ func TestPersonMailsTheirTeam(t *testing.T) {
 	sent := run.answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "status")
 	described(t, run, fmt.Sprintf(`mail to "seat"; subject "Review"; body sha256 %.12x`, sha256.Sum256([]byte("Please review"))))
 	sentID, conversation := sent["message_id"].(string), sent["conversation_id"].(string)
+	if want := "Sending as person in " + w.op.teamID + ", at " + w.op.base + ".\n"; !strings.HasPrefix(string(run.stderr), want) {
+		t.Fatalf("the send did not say who it is from: %q, want %q", run.stderr, want)
+	}
 
 	received := message(t, w.agentRun(t, "mail", "inbox").inbox(t), sentID)
 	if received.FromAlias != "person" || received.FromStableID != id || received.FromDID != w.person.Person.DIDKey ||

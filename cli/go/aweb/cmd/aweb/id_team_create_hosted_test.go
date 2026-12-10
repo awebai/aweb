@@ -935,7 +935,7 @@ func TestHostedTeamCreateSignsThroughTheSelectedCustody(t *testing.T) {
 	if cert, err := awid.DecodeTeamCertificateHeader(sent.Get(awid.HeaderTeamCertificate)); err != nil || cert.Team != adminID {
 		t.Fatalf("not the founder's acting-team certificate: %+v, %v", cert, err)
 	}
-	if !strings.Contains(show.String(), "Sign as "+selection.ID+" to signature 1: ") {
+	if !strings.Contains(show.String(), "Signing as "+selection.ID+": ") {
 		t.Fatalf("the founder was not told what they sign: %q", show.String())
 	}
 

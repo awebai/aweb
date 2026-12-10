@@ -46,7 +46,7 @@ func TestSelectedFounderSignsAnInvitationRequestThroughCustody(t *testing.T) {
 	if leaf := request.chain.Leaf(); leaf.ID() != selection.ID || leaf.Domain() != selection.Domain {
 		t.Fatalf("the request carries the chain of %s of %s, not the founder's", leaf.ID(), leaf.Domain())
 	}
-	if !strings.Contains(show.String(), "Sign as "+selection.ID+" to signature 1: invite bob@example.com to an ID under "+selection.Domain+"; probe.") {
+	if !strings.Contains(show.String(), "Signing as "+selection.ID+": invite bob@example.com to an ID under "+selection.Domain+".\n") {
 		t.Fatalf("the founder was not told what she signs: %q", show.String())
 	}
 }

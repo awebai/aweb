@@ -106,6 +106,39 @@ func signedInPerson(cmd *cobra.Command, selection personlocal.Selection) (*perso
 	return p, nil
 }
 
+// actingPerson is the person who acts in a command that a home runs too: the
+// one --human and --human-domain name, or, with nothing selected, the one
+// signed in on this machine. It is nil where a home acts: the command takes
+// no person, a home is or may be selected, nobody is signed in, or no person
+// is at a terminal, as in an agent runtime. What refuses a home is left to
+// the home's own selection to say.
+func actingPerson(cmd *cobra.Command) (*personSelection, error) {
+	if personRequested(cmd) {
+		return selectPerson(cmd, cmd.Flag("human").Value.String(), cmd.Flag("human-domain").Value.String())
+	}
+	if cmd.Flag("human") == nil {
+		return nil, nil
+	}
+	if home, err := resolveHome(cmd); err != nil || !noHome(home) {
+		return nil, nil
+	}
+	selection, err := personlocal.Selected()
+	if errors.Is(err, personlocal.ErrNoSelection) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	p, err := selectPerson(cmd, selection.ID, selection.Domain)
+	if err != nil {
+		return nil, err
+	}
+	if p.Terminal() != nil {
+		return nil, nil
+	}
+	return p, nil
+}
+
 // noHome reports whether nothing selected home: it is the working
 // directory's default, absent or empty.
 func noHome(home standinghome.Home) bool {
@@ -123,11 +156,10 @@ var personAt = func(p *personSelection) {
 // encryption keys are not held on this machine, and nothing falls back to
 // plaintext.
 func personPlaintextOnly() error {
-	return refuse("e2ee_unavailable", "--human sends plaintext only: no encryption key of the person's is on this machine. Nothing was sent; without --e2ee the mail is server-readable")
+	return refuse("e2ee_unavailable", "a person sends plaintext only: no encryption key of the person's is on this machine. Nothing was sent; without --e2ee the mail is server-readable")
 }
 
-// newPersonMessaging is the mail client of the person --human and
-// --human-domain select, for cmd's team (the record's active team when
+// newPersonMessaging is the mail client of the person p, for cmd's team (the record's active team when
 // --team is not given), as aw's humanParticipation.client builds it
 // (cmd/aw/human_participation.go:261-284): their installed and connected
 // membership, signed through the command's one signing session with their
@@ -135,16 +167,26 @@ func personPlaintextOnly() error {
 // client's trust pins and resolvers at the membership's team registry and the
 // person's own registry. It has no home and
 // no encryption keys: an encrypted send (use keysForSending) is refused
-// before anything is read. The caller closes it.
-func newPersonMessaging(ctx context.Context, cmd *cobra.Command, use keyUse) (messaging, error) {
+// before anything is read. It says on stderr who the mail is sent or read as.
+// The caller closes it.
+func newPersonMessaging(ctx context.Context, cmd *cobra.Command, p *personSelection, use keyUse) (messaging, error) {
 	if use == keysForSending {
 		return messaging{}, personPlaintextOnly()
 	}
-	p, err := selectPerson(cmd, cmd.Flag("human").Value.String(), cmd.Flag("human-domain").Value.String())
+	m, err := personMessaging(ctx, p, selectedTeam(cmd), cmd.CommandPath())
 	if err != nil {
 		return messaging{}, err
 	}
-	return personMessaging(ctx, p, selectedTeam(cmd), cmd.CommandPath())
+	verb := "Reading"
+	if cmd.Name() == "send" || cmd.Name() == "reply" {
+		verb = "Sending"
+	}
+	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%s as %s in %s, at %s.\n", verb, m.Service.Alias, m.Service.Team, m.Service.Base); err != nil {
+		m.Close()
+		return messaging{}, err
+	}
+	m.person.told = true
+	return m, nil
 }
 
 // personMessaging is newPersonMessaging's client for the selected person p,
@@ -175,7 +217,7 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 		return messaging{}, err
 	}
 	if membership.awebURL == "" {
-		return messaging{}, usage("human %s's membership of %s is not connected; run `aweb workspace connect --human %s --human-domain %s --service <url>` first", record.StableID, membership.teamID, record.StableID, record.Domain)
+		return messaging{}, usage("human %s's membership of %s is not connected; run `aweb workspace connect --team %s --human %s --human-domain %s` first (you may leave out the last two if you are signed in as them here)", record.StableID, membership.teamID, membership.teamID, record.StableID, record.Domain)
 	}
 	pins, pinPath, err := loadTrustPins()
 	if err != nil {
