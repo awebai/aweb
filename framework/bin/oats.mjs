@@ -66,7 +66,7 @@ const {
   capabilityManifests, capabilityTrust, capabilityExecutablePath,
   officialPackageCatalog, officialCatalogFile, officialCapabilityAliases, resolvedFromHome, resolvedFromPrepared, teamEnv, isWorkspaceHome, preWorkspaceHome, isCapturedHome, capturedHomeRefusal, composeInstanceAgentsMd, parseYamlNested, withConfigFile,
   findInstanceHome, findInstanceHomes, homeLaunchLayers, processScanInformation, enclosingInstanceHome, logicalCwd, readableInstanceHomes, workspaceOf, ensureRoot, findRoot, findAgent, findAgentAt, legacyLocalAgents, legacyCapturedHomes, listAgents, listInstances, servedIdentityLine, spawnInstanceAsync, suggestSpawnName, instanceSoulDir, stableSoulId, preparedSoulIdOf, recordedKernelBin, launchConfigsAt, machineLaunchConfigs, machineLaunchConfigsFile, launchStartNotices, launchReportFor, explicitInstanceName, MAX_INSTANCE_NAME, retireInstance, RETIRE_SELECTED_HOME, RETIRE_UNDER_CLAIM, inspectInstanceSession, inputInstanceSession, attachInstanceSession, startInstanceSession, upgradeHoldsClaim, writeHomeRecord, defaultRepo, RELATIONS, validateLaunchConfig, validateLaunchConfigDefaults, renderLaunchRecipe, describeLaunchCommand, redactLaunchRecipe, withSafeTaskPrompt, LAUNCH_HARNESSES, defaultHarness, planLaunch, redactLaunchCommand, restartInstanceSession,
-  FAILED_SPAWN_BRANCH_LEFT,
+  FAILED_SPAWN_BRANCH_LEFT, STANDING_CHANNEL_STATEMENT,
 } = await kernelImport("core", () => import("../lib/core.mjs"));
 const {
   writeFileAtomic, LOCK_FILE, canonicalLock, readLock, readLockIfPresent, writeLock, resolvePackages, memoizedRemote,
@@ -3333,7 +3333,7 @@ async function spawnCmd() {
     return;
   }
   if (isFrameworkPair()) {
-    for (const w of r.warnings || []) console.log(`Warning: ${terminalText(w)}`);
+    for (const w of personsWarnings(r.warnings)) console.log(`Warning: ${terminalText(w)}`);
     if (r.launched) console.log(`${r.instance} is running. To talk to it:\n\n  ${r.attach}\n\nTo leave it running, press Ctrl-b, then d.`);
     else console.log(`${r.instance} is ready. To start it: aweb start ${r.instance}`);
     return;
@@ -3351,6 +3351,9 @@ async function spawnCmd() {
   if (r.attach) console.log(`  attach: ${r.attach}`);
   else if (r.session) console.log(`  open:   oats session inspect --home ${shellQuote(r.home)} --json (its \`open\` link; ${terminalText(r.backend)} has no terminal to attach to)`);
 }
+
+/** The warnings of a start that its person is told under aweb. */
+const personsWarnings = (warnings = []) => warnings.filter((w) => w !== STANDING_CHANNEL_STATEMENT);
 
 /** The line naming the branch a FAILED_SPAWN_BRANCH_LEFT item speaks of, on a line of its own: the item names
  *  none. The receipt's `retention.recordedBranch` when the worktree step ran; otherwise the retained home's
@@ -3907,8 +3910,8 @@ async function sessionCmd() {
     else {
       console.log(cmd === "start" ? `${result.instance}: started` : JSON.stringify(result, null, 2));
       // A start's launch-hook warnings, as spawn prints its own (stderr keeps stdout one JSON document).
-      for (const w of result?.warnings || []) console.error(`  WARNING: ${terminalText(w)}`);
-      if (result?.drift?.length) {
+      for (const w of isFrameworkPair() ? personsWarnings(result?.warnings) : result?.warnings || []) console.error(`  WARNING: ${terminalText(w)}`);
+      if (result?.drift?.length && !isFrameworkPair()) {
         const version = (v) => `${v.version ?? "?"} @ ${String(v.commit ?? "?").slice(0, 7)}`;
         const modules = result.drift.map((d) => `${d.capability} ${version(d.recorded)} → ${version(d.locked)}`).join(", ");
         console.error(terminalText(`${result.drift.length} package module(s) behind the lock (${modules}); to move them: oats instance stop ${shellQuote(result.instance)}; oats instance upgrade ${shellQuote(result.instance)} --plan`));
