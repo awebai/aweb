@@ -165,6 +165,11 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 	if out, err := invite(); err != nil || !strings.Contains(out, token) || !strings.Contains(out, `"replaced":true`) {
 		t.Fatalf("an outstanding invitation was not replaced: %v\n%s", err, out)
 	}
+	// The service does not hold the keys of the founder's own domain.
+	answers = append(answers, reply(403, map[string]any{}))
+	if _, err := invite(); !hostedRefusal(err, "invite_by_id") || !strings.Contains(err.Error(), "aweb team invite ID --human-domain DOMAIN --name NAME --team "+teamID) {
+		t.Fatalf("an invitation the service will not make: %v", err)
+	}
 	answers = append(answers, outstanding, reply(409, map[string]any{"code": "invitation_already_accepted"}))
 	if _, err := invite(); !hostedRefusal(err, "invitation_already_accepted") {
 		t.Fatalf("an accepted invitation: %v", err)
@@ -209,8 +214,8 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		t.Fatalf("an invite to a service the team does not name: %v, %d requests reached it", err, strays)
 	}
 	base = elsewhere
-	if mints != 17 {
-		t.Fatalf("the service saw %d mints for twelve invites, five of them replacing", mints)
+	if mints != 18 {
+		t.Fatalf("the service saw %d mints for thirteen invites, five of them replacing", mints)
 	}
 }
 

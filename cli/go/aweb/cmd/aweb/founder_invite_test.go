@@ -396,6 +396,40 @@ func TestFounderHomeBindsItsAdminTeamAndItsPeopleMail(t *testing.T) {
 	}
 }
 
+// On the machine they founded their domain on, the founder invites a person by
+// the ID that who shows them, into their first team, from the terminal; an
+// agent there does not get the founding's keys.
+func TestAFounderInvitesByID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	founder, _, run := w.mailing(t, ctx)
+	noHomeSelected(t)
+	var who, said bytes.Buffer
+	if exit := runCLI([]string{"who"}, &who, &said); exit != 0 || !strings.Contains(who.String(), "Your ID is "+founder.ID+", at "+w.domain+".") ||
+		!strings.Contains(who.String(), "  "+founder.ID+" --human-domain "+w.domain+"\n") {
+		t.Fatalf("who the founder is: %d, %s%s", exit, who.String(), said.String())
+	}
+	if shown := run("who").answer(t, "domain", "id"); shown["id"] != founder.ID || shown["domain"] != w.domain {
+		t.Fatalf("who the founder is, to a program: %v", shown)
+	}
+
+	invite := []string{"team", "invite", w.person.Person.StableID, "--human-domain", w.person.Domain, "--name", "bob"}
+	atTerminal := personAt
+	personAt = func(p *personSelection) { p.Terminal = func() error { return errors.New("no terminal here") } }
+	refused := run(invite...)
+	personAt = atTerminal
+	if refused.exit == 0 || !strings.Contains(string(refused.stdout), "no terminal here") {
+		t.Fatalf("an invitation from no terminal: exit %d, %s", refused.exit, refused.stdout)
+	}
+	if elsewhere := run(append(invite, "--team", "crew:elsewhere.example")...); elsewhere.exit == 0 {
+		t.Fatalf("an invitation into another domain's team: %s", elsewhere.stdout)
+	}
+	if invited := run(invite...); invited.exit != 0 || !strings.Contains(string(invited.stdout), `"team_id":"main:`+w.domain+`"`) {
+		t.Fatalf("the invitation: exit %d, %s %s", invited.exit, invited.stdout, invited.stderr)
+	}
+}
+
 // mailing binds the founding's admin team to the stack's service from the
 // founder home and connects its founder to it through their selected custody.
 // run runs a command line as a person: the founder's keychain is never asked.
