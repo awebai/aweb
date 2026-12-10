@@ -63,7 +63,7 @@ func newFoundedWorld(t *testing.T, ctx context.Context) foundedWorld {
 		t.Fatal(err)
 	}
 	directory := canonicalDir(t)
-	options := orgcreate.Options{Domain: domain, Name: "acme", Directory: directory, Registry: pin, Resolver: resolver, Client: client}
+	options := orgcreate.Options{Domain: domain, Name: "acme", MemberName: "founder", Directory: directory, Registry: pin, Resolver: resolver, Client: client}
 	prepared, err := orgcreate.Prepare(options)
 	if err != nil {
 		t.Fatalf("prepare the founding: %v", err)
@@ -375,8 +375,8 @@ func TestFounderHomeBindsItsAdminTeamAndItsPeopleMail(t *testing.T) {
 	if err != nil || published.Status != "published" || published.ServerURL != base {
 		t.Fatalf("publish admin's server record from the founder home: %+v, %v", published, err)
 	}
-	if _, err := os.Stat(filepath.Join(w.home, "team-keys")); !os.IsNotExist(err) {
-		t.Fatalf("the founder home grew a team-keys copy: %v", err)
+	if _, err := os.Stat(standinghome.TeamKeyPath(w.home, w.domain, "admin")); !os.IsNotExist(err) {
+		t.Fatalf("the founder home grew a copy of the admin key: %v", err)
 	}
 
 	invited, err := inviteToTeam(ctx, teamInviteRequest{

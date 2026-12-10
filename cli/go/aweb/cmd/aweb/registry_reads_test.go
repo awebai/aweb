@@ -305,7 +305,7 @@ func TestRegistryRequestsOfMessages(t *testing.T) {
 }
 
 // Founding an organisation asks the registry what is already there, writes
-// the rest, and reads the result once.
+// the rest, for each of its two teams, and reads the result once.
 func TestRegistryRequestsOfAFounding(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -320,8 +320,8 @@ func TestRegistryRequestsOfAFounding(t *testing.T) {
 	}
 	// Status is read to issue the founder's certificate, to see whether it is
 	// registered, and for the result.
-	if len(founding) == 0 || len(founding) > 17 || status > 3 {
-		t.Errorf("the founding asked the registry %d times, %d for status; it may ask 17 and 3", len(founding), status)
+	if len(founding) == 0 || len(founding) > 21 || status > 3 {
+		t.Errorf("the founding asked the registry %d times, %d for status; it may ask 21 and 3", len(founding), status)
 	}
 }
 

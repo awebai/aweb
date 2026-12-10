@@ -17,6 +17,7 @@ func AddFlags(cmd *cobra.Command, create bool) {
 	cmd.Flags().String("root-domain", "", "Exact own-domain namespace; no hosted login is required")
 	cmd.Flags().String("registry", "", "Registry origin (prepare defaults to "+orgcreate.DefaultFounderRegistry+"; create checks saved/DNS selection)")
 	cmd.Flags().String("home", "", "Protected founder setup directory (default .aweb-founder/DOMAIN)")
+	cmd.Flags().String("member-name", "", "Your name in the organisation's teams (default: yours from your email address, or your account on this computer)")
 	if create {
 		cmd.Flags().String("controller-key", "", "Protected Ed25519 PEM namespace-controller key file (direct create)")
 		cmd.Flags().String("founder-key", "", "Protected Ed25519 PEM founder-subject key file (direct create)")
@@ -27,7 +28,7 @@ func AddFlags(cmd *cobra.Command, create bool) {
 }
 func Options(cmd *cobra.Command, name, identityHome string) (orgcreate.Options, error) {
 	get := func(flag string) string { s, _ := cmd.Flags().GetString(flag); return s }
-	o := orgcreate.Options{Domain: get("root-domain"), Name: strings.TrimSpace(name), Registry: get("registry"), Home: get("home"), ControllerKey: get("controller-key"), FounderKey: get("founder-key"), AdminKey: get("admin-key"), FounderID: get("founder-id")}
+	o := orgcreate.Options{Domain: get("root-domain"), Name: strings.TrimSpace(name), Registry: get("registry"), Home: get("home"), ControllerKey: get("controller-key"), FounderKey: get("founder-key"), AdminKey: get("admin-key"), FounderID: get("founder-id"), MemberName: get("member-name")}
 	o.ProveHuman, _ = cmd.Flags().GetBool("prove-human")
 	if strings.TrimSpace(o.Domain) == "" {
 		return o, fmt.Errorf("--root-domain DOMAIN is required for own-domain founding")
@@ -54,6 +55,9 @@ func formatAnswer(out orgcreate.Result) string {
 			fmt.Fprintln(&b, out.Selection.Message)
 		}
 		b.WriteString("\nNext, so your agents can run on this computer:\n\n  aweb machine add\n")
+		if out.MainTeamID != "" {
+			fmt.Fprintf(&b, "\nThen start your first one:\n\n  aweb spawn %s\n", orgcreate.FirstSoul)
+		}
 	} else if out.Code == "dns_pending" {
 		fmt.Fprintf(&b, "Add this record to the DNS of %s, where you manage the domain (often the company you bought it from):\n\n", out.Domain)
 		fmt.Fprintf(&b, "  Type:   TXT\n  Name:   %s\n  Value:  %s\n\n", out.DNS.Name, out.DNS.Value)

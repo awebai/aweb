@@ -44,6 +44,7 @@ func RunHostedCreate(cmd *cobra.Command, slug string) error {
 	defer p.Close()
 	ctx, cancel := context.WithTimeout(cmd.Context(), budget)
 	defer cancel()
-	result, err = p.WaitOrganisation(ctx, slug, "", proof)
+	member, _ := cmd.Flags().GetString("member-name")
+	result, err = p.WaitOrganisation(ctx, slug, "", member, proof)
 	return write(err)
 }

@@ -47,7 +47,7 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 
 	var base string
 	var answers []func(http.ResponseWriter)
-	mints := 0
+	mints, team := 0, "builders"
 	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if r.Method+" "+r.URL.Path != "POST /api/v1/organisations/member-invitations" {
@@ -61,7 +61,7 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		}
 		var asked map[string]any
 		json.Unmarshal(body, &asked)
-		if asked["team"] != "builders" || asked["address"] != "bob@example.test" || asked["alias_hint"] != "bob" {
+		if asked["team"] != team || asked["address"] != "bob@example.test" || asked["alias_hint"] != "bob" {
 			t.Errorf("the mint asked %v", asked)
 		}
 		next := answers[0]
@@ -120,6 +120,16 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 	if err := short.Execute(); err != nil || !strings.Contains(plain.String(), token) {
 		t.Fatalf("the invite with no person or service given: %v\n%s%s", err, plain.String(), plainErr.String())
 	}
+	// With no team given, she invites into the ordinary team she is in.
+	team = "main"
+	answers = append(answers, reply(200, claim(awid.BuildTeamID(w.domain, "main"))))
+	plain.Reset()
+	short = newRootCommand(&plain, &plainErr)
+	short.SetArgs([]string{"team", "invite", "bob@example.test", "--name", "bob"})
+	if err := short.Execute(); err != nil || !strings.Contains(plain.String(), "to main:"+w.domain) {
+		t.Fatalf("the invite with no team given: %v\n%s%s", err, plain.String(), plainErr.String())
+	}
+	team = "builders"
 	// The service may be named by its origin, without its API mount.
 	answers = append(answers, reply(200, claim(teamID)))
 	named := base
@@ -171,8 +181,8 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		t.Fatalf("an invite to a service the team does not name: %v, %d requests reached it", err, strays)
 	}
 	base = elsewhere
-	if mints != 7 {
-		t.Fatalf("the service saw %d mints for seven invites; nothing may be retried", mints)
+	if mints != 8 {
+		t.Fatalf("the service saw %d mints for eight invites; nothing may be retried", mints)
 	}
 }
 

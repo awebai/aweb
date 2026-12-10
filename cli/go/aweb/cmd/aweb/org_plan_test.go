@@ -70,7 +70,12 @@ func TestOrgPlanAndApply(t *testing.T) {
 	o := foundOrg(t)
 	t.Run("plan says how the file differs from the registry", func(t *testing.T) { checkOrgPlan(t, o) })
 	t.Run("apply signs the file into the registry", func(t *testing.T) { checkOrgApply(t, o) })
-	hosted := hostedOrg(t, o)
+}
+
+// The hosted organization has a test of its own: the registry limits what one
+// test may ask of it.
+func TestHostedOrgPlanAndApply(t *testing.T) {
+	hosted := hostedOrg(t, foundOrg(t))
 	t.Run("plan reads an organization under another's domain", func(t *testing.T) { checkHostedOrgPlan(t, hosted) })
 	t.Run("apply asks the hosted service that holds the key", func(t *testing.T) { checkHostedOrgApply(t, hosted) })
 }
@@ -144,7 +149,7 @@ func hostedOrg(t *testing.T, o foundedOrg) hostedOrganization {
 	if _, err := standingregistry.CreateTeam(ctx, o.stack.TXTResolver(), o.pin, hosted.domain, "admin", "", didOf(hosted.teamKey), key); err != nil {
 		t.Fatal(err)
 	}
-	signed, err := awid.SignOrganisationRecord(orgcreate.InitialOrganisationRecord(hosted.domain, o.pin), hosted.domain, o.pin, key)
+	signed, err := awid.SignOrganisationRecord(orgcreate.InitialOrganisationRecord(hosted.domain, o.pin, false), hosted.domain, o.pin, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,11 +185,11 @@ func checkHostedOrgPlan(t *testing.T, hosted hostedOrganization) {
 }
 
 func checkOrgPlan(t *testing.T, o foundedOrg) {
-	if out, err := o.plan(t); err != nil || out != "aweb-org.yaml changes nothing in the registry. There is nothing to apply.\n" {
+	if out, err := o.plan(t); err != nil || out != "aweb-org.yaml changes nothing in the registry. There is nothing to apply.\nNot compared: souls. The registry's record does not hold them.\n" {
 		t.Fatalf("the file org create wrote: %q, %v", out, err)
 	}
 
-	o.define(t, "  admin: { machines: { build-1: {} } }\n  product: {}\n")
+	o.define(t, "  admin: { machines: { build-1: {} } }\n  main: {}\n  product: {}\n")
 	if _, err := o.plan(t); err == nil || !strings.Contains(err.Error(), "aweb id team create --name product --namespace "+o.domain+" --founder-home .aweb-founder/"+o.domain+",") {
 		t.Fatalf("a team the registry does not have: %v", err)
 	}
@@ -218,12 +223,12 @@ func checkOrgPlan(t *testing.T, o foundedOrg) {
 		t.Fatalf("a record that cannot be signed was planned: %+v, %v", plan, err)
 	}
 
-	o.define(t, "  admin: { souls: [reviewer], machines: { m: {} }, automations: { nightly: { soul: reviewer, owner: ana, runs: m } } }\ndefaults: { capabilities: [tasks] }\n")
+	o.define(t, "  admin: { souls: [reviewer], machines: { m: {} }, automations: { nightly: { soul: reviewer, owner: ana, runs: m } } }\n  main: {}\ndefaults: { capabilities: [tasks] }\n")
 	want = "add machine m to team admin\n1 change, not applied yet. Apply it with aweb org apply.\nNot compared: souls, automations, default capabilities. The registry's record does not hold them.\n"
 	if out, err := o.plan(t); err != nil || out != want {
 		t.Fatalf("a change, beside what the record does not hold: %q, %v", out, err)
 	}
-	o.define(t, "  admin: { souls: [reviewer], repositories: [github.com/acme/souls] }\n")
+	o.define(t, "  admin: { souls: [reviewer], repositories: [github.com/acme/souls] }\n  main: {}\n")
 	want = "aweb-org.yaml changes nothing in the registry. There is nothing to apply.\nNot compared: souls, repositories. The registry's record does not hold them.\n"
 	if out, err := o.plan(t); err != nil || out != want {
 		t.Fatalf("only what the record does not hold: %q, %v", out, err)
