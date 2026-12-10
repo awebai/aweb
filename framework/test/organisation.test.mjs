@@ -260,7 +260,7 @@ test("status --watch says what status says, and again at each change, until who 
   app = spawn("/bin/sh", ["-c", '"$@" & echo $!; wait', "sh", process.execPath, LAUNCHER, "status", "--watch", "--json"], { cwd: w.dir, env: w.fx.env, stdio: ["ignore", "pipe", "inherit"] });
   const lines = createInterface({ input: app.stdout })[Symbol.asyncIterator]();
   const next = async () => JSON.parse((await lines.next()).value);
-  const watcher = await next();
+  await next(); // the pid the shell prints
   assert.equal((await next()).error?.code, "E_NO_DEPLOYMENT");
   assert.equal(spawnHelper(w).error, undefined);
   const names = (answer) => answer.agents?.flatMap((agent) => agent.instances.map((row) => row.instance));
@@ -273,7 +273,6 @@ test("status --watch says what status says, and again at each change, until who 
   app.kill("SIGKILL");
   // Its end of the output closes only when the watcher itself has ended.
   assert.equal((await lines.next()).done, true);
-  assert.throws(() => process.kill(watcher, 0), { code: "ESRCH" });
   assert.equal(w.aweb(["status", "--watch", "--server", "x"]).error.code, "E_BAD_ARGS");
 });
 

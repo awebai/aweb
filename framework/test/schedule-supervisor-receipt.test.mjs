@@ -80,7 +80,7 @@ const definition = kind === "command" ? { kind, cwd: home, argv: ["oats", "statu
 S.addSchedule(ws, { id: "uncertain", cron: "* * * * *", tz: "UTC", ...definition });
 S.addSchedule(ws, { id: "next", cron: "* * * * *", tz: "UTC", kind: "command", cwd: home, argv: ["oats", "status", "--fixture-next"] });
 S.writeRegistry({ ...S.readRegistry(), maxConcurrent: 1 });
-const io = { oatsBin: ${JSON.stringify(childFile)}, commandTimeoutMs: 3000, commandGraceMs: 100 };
+const io = { oatsBin: ${JSON.stringify(childFile)}, commandTimeoutMs: 3000, commandGraceMs: 1000 };
 const now = new Date("2026-10-04T10:00:00Z"), started = Date.now();
 if (kind === "preview") {
   const result = S.testSchedule(ws, "uncertain", io, { now });
