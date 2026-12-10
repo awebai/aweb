@@ -37,6 +37,7 @@ from awid.standing_clock import (
     QualifiedClock,
     TimeInterval,
     kernel_clock_evidence,
+    kernel_clock_report,
 )
 from awid.member_standing import (
     FeedFollower,
@@ -397,6 +398,8 @@ def admit_connect_id_statement(
 
 def build_standing_feeds(registry_client) -> StandingFeeds:
     """One process's followers, reading each issuer through the registry client."""
+    # Whether member standing can be turned on here, before it is.
+    logger.warning("Member standing's clock is %s", kernel_clock_report())
     return StandingFeeds(
         clock=QualifiedClock(
             evidence=kernel_clock_evidence, ceiling=KERNEL_CLOCK_CEILING

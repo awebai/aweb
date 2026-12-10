@@ -3,6 +3,7 @@
 The readings are adjtimex(2)'s own struct, filled as the kernel fills it."""
 
 import ctypes
+import errno
 import sys
 import time
 from datetime import timedelta
@@ -15,6 +16,7 @@ from awid.standing_clock import (
     _ADJTIMEX,
     _Timex,
     kernel_clock_evidence,
+    kernel_clock_report,
 )
 
 TIME_OK, TIME_INS, TIME_DEL, TIME_OOP, TIME_WAIT, TIME_ERROR = range(6)
@@ -121,6 +123,31 @@ def test_a_bound_past_the_ceiling_is_not_qualified_until_the_next_synchronisatio
 def test_without_the_kernels_call_there_is_no_evidence():
     assert kernel_clock_evidence(adjtimex=None, elapsed=time.monotonic) is None
     assert kernel_clock_evidence(adjtimex=Kernel().adjtimex, elapsed=None) is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the elapsed clock is Linux's")
+def test_the_report_says_whether_the_clock_is_trusted_and_why():
+    assert kernel_clock_report(adjtimex=Kernel().adjtimex) == (
+        "trusted: adjtimex state 0, status 0x1, maxerror 40000 us"
+    )
+    assert kernel_clock_report(
+        adjtimex=Kernel(TIME_ERROR, STA_UNSYNC, maxerror=16_000_000).adjtimex
+    ) == ("not trusted: adjtimex state 5, status 0x40, maxerror 16000000 us")
+    assert kernel_clock_report(adjtimex=Kernel(maxerror=1_300_000).adjtimex) == (
+        "not trusted: adjtimex state 0, status 0x1, maxerror 1300000 us"
+    )
+
+    def refused(_reading):
+        ctypes.set_errno(errno.EPERM)
+        return -1
+
+    assert kernel_clock_report(adjtimex=refused) == (
+        "not trusted: adjtimex failed (EPERM)"
+    )
+
+
+def test_the_report_says_where_there_is_no_such_kernel():
+    assert kernel_clock_report(adjtimex=None).startswith("not trusted: only")
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="adjtimex(2) is Linux's")

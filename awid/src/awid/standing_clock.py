@@ -12,6 +12,7 @@ invalid, unbounded or older than a detected fault.
 from __future__ import annotations
 
 import ctypes
+import errno
 import math
 import sys
 import threading
@@ -171,7 +172,7 @@ class _Timex(ctypes.Structure):
 def _libc_adjtimex() -> Callable[[_Timex], int] | None:
     if sys.platform != "linux" or ctypes.sizeof(ctypes.c_long) != 8:
         return None
-    adjtimex = ctypes.CDLL(None).adjtimex
+    adjtimex = ctypes.CDLL(None, use_errno=True).adjtimex
     adjtimex.argtypes, adjtimex.restype = [ctypes.POINTER(_Timex)], ctypes.c_int
     return lambda reading: adjtimex(ctypes.byref(reading))
 
@@ -206,6 +207,27 @@ def kernel_clock_evidence(
         drift_bound=_KERNEL_DRIFT,
         provenance="the kernel's synchronised clock",
     )
+
+
+def kernel_clock_report(*, adjtimex: Callable[[_Timex], int] | None = _ADJTIMEX) -> str:
+    """What the kernel says of its clock, for an operator."""
+    if adjtimex is None or _DEFAULT_ELAPSED is None:
+        return "not trusted: only a 64-bit Linux kernel's clock is"
+    reading = _Timex()
+    ctypes.set_errno(0)
+    state = adjtimex(reading)
+    if state < 0:
+        code = ctypes.get_errno()
+        return f"not trusted: adjtimex failed ({errno.errorcode.get(code, code)})"
+    said = (
+        f"adjtimex state {state}, status {reading.status:#x}, "
+        f"maxerror {reading.maxerror} us"
+    )
+    clock = QualifiedClock(
+        evidence=lambda: kernel_clock_evidence(adjtimex=adjtimex),
+        ceiling=KERNEL_CLOCK_CEILING,
+    )
+    return f"{'trusted' if clock() else 'not trusted'}: {said}"
 
 
 def _interval(
