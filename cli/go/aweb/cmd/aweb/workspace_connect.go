@@ -95,7 +95,7 @@ func newWorkspaceConnectCmd() *cobra.Command {
 			return printOutput(cmd, out, formatConnect)
 		},
 	}
-	cmd.Flags().StringVar(&service, "service", "", "The service's exact API base")
+	cmd.Flags().StringVar(&service, "service", "", "The service's exact API base; with --human, the team's own when not given")
 	cmd.Flags().StringVar(&team, "team", "", "Canonical AWID team id; defaults to the home's active team")
 	cmd.Flags().StringVar(&connectBinding, "expected-binding-file", "", "A seat binding's connect effect: connect the activated seat to its bound team's service")
 	addPersonFlags(cmd, &human, &humanDomain, "Connect")

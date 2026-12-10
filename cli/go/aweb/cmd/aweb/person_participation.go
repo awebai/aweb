@@ -84,15 +84,32 @@ func selectedOrNamedPerson(cmd *cobra.Command, human, humanDomain string) (*pers
 	return signedInPerson(cmd, selection)
 }
 
-// signedInPerson is the person selection names, when nobody named them. They
-// must be at the terminal, whatever their custody: an agent on their machine
-// is never them by leaving the selectors out.
+// signedInPerson is the person selection names, when nobody named them. No
+// home may be selected, by flag, by environment or by the working directory:
+// a home signs as itself. They must be at the terminal, whatever their
+// custody, and not in a recognised agent runtime (humanAtTerminal).
 func signedInPerson(cmd *cobra.Command, selection personlocal.Selection) (*personSelection, error) {
+	home, err := resolveHome(cmd)
+	if err != nil {
+		return nil, err
+	}
+	if !noHome(home) {
+		return nil, usage("an agent's identity is selected here (%s); run this in another directory, or name the person with --human and --human-domain", home.Root)
+	}
 	p, err := selectPerson(cmd, selection.ID, selection.Domain)
 	if err != nil {
 		return nil, err
 	}
-	return p, p.Terminal()
+	if err := p.Terminal(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// noHome reports whether nothing selected home: it is the working
+// directory's default, absent or empty.
+func noHome(home standinghome.Home) bool {
+	return home.Source == standinghome.SourceDefault && home.State == standinghome.StateFresh
 }
 
 // personAt gives a selected person this machine's keychain, the controlling
@@ -332,6 +349,50 @@ func readPersonMembership(selected *humanParent, teamID string) (personMembershi
 	}, nil
 }
 
+// checkGivenService refuses a --service that is not an exact canonical base,
+// or that is not the one membership records, before anything is signed. None
+// given is none refused.
+func checkGivenService(given, personID string, membership personMembership) error {
+	if strings.TrimSpace(given) == "" {
+		return nil
+	}
+	base, err := checkServiceBase(given)
+	if err != nil {
+		return err
+	}
+	if membership.awebURL != "" && !namesService(base, membership.awebURL) {
+		return fmt.Errorf("human %s's membership of %s already records another service; a membership is bound to one service", personID, membership.teamID)
+	}
+	return nil
+}
+
+// namesService reports whether given is service, or the origin of which
+// service is the /api mount: the address a person knows it by.
+func namesService(given, service string) bool {
+	return given == service || given+"/api" == service
+}
+
+// personTeamService is the service of membership's team: the one its server
+// record names, verified under the team's current key read by readTeam. A
+// person need not know it; a --service they give must name it.
+func personTeamService(ctx context.Context, resolver awid.TXTResolver, given, personID string, membership personMembership, readTeam teamRead) (string, error) {
+	verified, err := readTeamServerWith(ctx, resolver, membership.pin, membership.domain, membership.team, membership.teamID, readTeam)
+	if err != nil {
+		return "", err
+	}
+	base, err := checkServiceBase(verified.ServerURL)
+	if err != nil {
+		return "", err
+	}
+	if given = strings.TrimSpace(given); given != "" && !namesService(given, base) {
+		return "", usage("--service %s is not the server that %s's verified team server record names, %s; leave --service out", given, membership.teamID, base)
+	}
+	if membership.awebURL != "" && membership.awebURL != base {
+		return "", fmt.Errorf("human %s's membership of %s already records another service; a membership is bound to one service", personID, membership.teamID)
+	}
+	return base, nil
+}
+
 // executePersonConnect is workspace connect's person form, aw's runHumanConnect
 // (cmd/aw/human_participation.go:296-337) with the standing connect's checks.
 // Before any request to the service: serviceURL is an exact canonical base;
@@ -349,10 +410,6 @@ func readPersonMembership(selected *humanParent, teamID string) (personMembershi
 // chain and membership must still be the ones selected before the service is
 // recorded for the membership.
 func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, teamID string, resolver awid.TXTResolver) (connectOutput, error) {
-	base, err := checkServiceBase(serviceURL)
-	if err != nil {
-		return connectOutput{}, err
-	}
 	id := strings.TrimSpace(p.ID)
 	personDomain := awconfig.NormalizeDomain(p.Domain)
 	if id == "" || personDomain == "" {
@@ -372,8 +429,8 @@ func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, t
 	if err != nil {
 		return connectOutput{}, err
 	}
-	if membership.awebURL != "" && membership.awebURL != base {
-		return connectOutput{}, fmt.Errorf("human %s's membership of %s already records another service; a membership is bound to one service", record.StableID, membership.teamID)
+	if err := checkGivenService(serviceURL, record.StableID, membership); err != nil {
+		return connectOutput{}, err
 	}
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
 		return connectOutput{}, err
@@ -382,15 +439,17 @@ func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, t
 	if err != nil {
 		return connectOutput{}, err
 	}
-	session.operation = "connect to " + base + " as " + membership.cert.Alias + " of " + membership.teamID
+	session.operation = "connect as " + membership.cert.Alias + " of " + membership.teamID
 	session.watchSignals()
 	defer session.close()
 	sign := personSigner(session, personDomain, selected)
 	// The person reads their private team as its member, through the same
 	// session.
-	if _, err := verifyTeamServerRead(ctx, resolver, membership.pin, membership.domain, membership.team, membership.teamID, base, personTeamRead(membership, record.DIDKey, sign)); err != nil {
+	base, err := personTeamService(ctx, resolver, serviceURL, record.StableID, membership, personTeamRead(membership, record.DIDKey, sign))
+	if err != nil {
 		return connectOutput{}, err
 	}
+	session.operation = "connect to " + base + " as " + membership.cert.Alias + " of " + membership.teamID
 	client, err := awid.NewWithInteractiveSigner(base, record.DIDKey, membership.cert, sign)
 	if err != nil {
 		return connectOutput{}, err
