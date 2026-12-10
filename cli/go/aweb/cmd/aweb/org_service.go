@@ -16,13 +16,11 @@ import (
 // founder to the first of them. Without service it is the hosted one where
 // the hosted registry records the organisation; another registry's needs
 // naming, and its teams are left as they are until it is.
+// out says which service serves them, if one does.
 func serveFounding(ctx context.Context, out *orgcreate.Result, service string, resolver awid.TXTResolver, errOut io.Writer) error {
 	named := service != ""
 	if !named && out.Registry == orgcreate.DefaultFounderRegistry {
 		service = foundercli.DefaultTeamService
-	}
-	if service == "" {
-		return nil
 	}
 	source := founderTeamAuthority(out.KeysDirectory, resolver)
 	for _, teamID := range []string{out.MainTeamID, out.AdminTeamID} {
@@ -30,7 +28,7 @@ func serveFounding(ctx context.Context, out *orgcreate.Result, service string, r
 			continue
 		}
 		if err := serveTeam(ctx, teamID, service, named, resolver, source); err != nil {
-			err = fmt.Errorf("%s is made, but its team %s could not be connected to %s: %w", out.Name, teamID, service, err)
+			err = fmt.Errorf("%s is made, but its team %s could not be connected to its service: %w", out.Name, teamID, err)
 			var refused *refusal
 			if errors.As(err, &refused) {
 				return &orgcreate.Error{Code: refused.code, Message: err.Error(), Cause: err}
@@ -40,6 +38,10 @@ func serveFounding(ctx context.Context, out *orgcreate.Result, service string, r
 	}
 	// A team that had a server keeps it, whichever was meant here.
 	serving, err := publishedServer(ctx, out.Domain, "admin", resolver, source)
+	var none *teamServerRecordMissing
+	if errors.As(err, &none) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -55,6 +57,7 @@ func serveFounding(ctx context.Context, out *orgcreate.Result, service string, r
 
 // serveTeam registers teamID with service and publishes that it serves it. A
 // team that has a server keeps it; named refuses one that is not service.
+// Without service, a team that has none goes without.
 func serveTeam(ctx context.Context, teamID, service string, named bool, resolver awid.TXTResolver, source teamAuthoritySource) error {
 	domain, name, err := awid.ParseTeamID(teamID)
 	if err != nil {
@@ -70,6 +73,9 @@ func serveTeam(ctx context.Context, teamID, service string, named bool, resolver
 	}
 	if !errors.As(err, &missing) {
 		return err
+	}
+	if service == "" {
+		return nil
 	}
 	if _, err := registerTeamWithService(ctx, teamID, service, resolver, source); err != nil {
 		return err

@@ -60,7 +60,7 @@ func TestAFoundingsTeamsAreServed(t *testing.T) {
 	}
 	served("")
 	unreachable := "https://localhost:1/api"
-	if _, err := serve(unreachable); err == nil || !strings.HasPrefix(err.Error(), "acme is made, but its team main:"+w.domain+" could not be connected to "+unreachable+": ") {
+	if _, err := serve(unreachable); err == nil || !strings.HasPrefix(err.Error(), "acme is made, but its team main:"+w.domain+" could not be connected to its service: ") {
 		t.Fatalf("a service out of reach: %v", err)
 	}
 	served("")
@@ -69,6 +69,9 @@ func TestAFoundingsTeamsAreServed(t *testing.T) {
 			t.Fatalf("%s: connected %t, %v", again, connected, err)
 		}
 		served(base)
+	}
+	if connected, err := serve(""); err != nil || !connected {
+		t.Fatalf("already served, with no service named: connected %t, %v", connected, err)
 	}
 	var refused *orgcreate.Error
 	if _, err := serve(unreachable); !errors.As(err, &refused) || refused.Code != "team_served_elsewhere" {
