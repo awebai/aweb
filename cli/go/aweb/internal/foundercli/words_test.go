@@ -29,6 +29,9 @@ func TestPeopleAreToldInWords(t *testing.T) {
 		"an organisation": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "acme", Domain: "acme.aweb.ai", FounderID: "did:aw:alice", MainTeamID: "main:acme.aweb.ai"}, nil)
 		}, "acme is ready, at acme.aweb.ai. Its settings are in aweb-org.yaml, in this directory.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n\nThen start your first one:\n\n  aweb spawn aweb-agent\n", false},
+		"an organisation on your own domain": {func(cmd *cobra.Command) error {
+			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys"}, nil)
+		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
 		"a record to add": {func(cmd *cobra.Command) error { return WriteAnswer(cmd, false, dns, nil) },
 			"Add this record to the DNS of bobco.example, where you manage the domain (often the company you bought it from):\n\n" +
 				"  Type:   TXT\n  Name:   _awid.bobco.example\n  Value:  awid=v1; controller=did:key:zC;\n\n" +

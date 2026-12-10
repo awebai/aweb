@@ -106,6 +106,48 @@ func TestPrepareOriginalCustodyAndOffline(t *testing.T) {
 		t.Fatal("missing DNS initiated public effects")
 	}
 }
+
+// The directory of an organisation's files is shared, so a founding keeps its
+// keys with the person's others; one that has them in the directory, from
+// before, goes on from them there.
+func TestFoundingKeepsItsKeysOutOfTheSharedDirectory(t *testing.T) {
+	o := options(t)
+	user := filepath.Dir(o.Home)
+	o.Home = ""
+	o.Directory = filepath.Join(user, "acme")
+	t.Setenv("HOME", user)
+	if err := os.Mkdir(o.Directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	first, err := Prepare(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := filepath.Join(user, ".config", "aw", "founder", "acme.example")
+	if entries, err := os.ReadDir(o.Directory); first.KeysDirectory != keys || err != nil || len(entries) != 0 {
+		t.Fatalf("keys in %s, and %v in the shared directory, %v", first.KeysDirectory, entries, err)
+	}
+	if first.FinishCommand != "aweb org create --root-domain acme.example NAME" {
+		t.Fatalf("finish: %s", first.FinishCommand)
+	}
+	elsewhere := o
+	elsewhere.Directory = user
+	if again, err := Prepare(elsewhere); err != nil || again.FounderID != first.FounderID {
+		t.Fatalf("from another directory: %+v, %v", again, err)
+	}
+
+	inside := filepath.Join(o.Directory, ".aweb-founder", "acme.example")
+	if err := os.Mkdir(filepath.Dir(inside), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(keys, inside); err != nil {
+		t.Fatal(err)
+	}
+	if home, err := FounderHome(o.Directory, o.Domain); err != nil || home != inside {
+		t.Fatalf("a founding made in the directory: %s, %v", home, err)
+	}
+}
+
 func TestDirectCreateWithoutPrepareAndProofRetention(t *testing.T) {
 	original := options(t)
 	if _, err := Prepare(original); err != nil {

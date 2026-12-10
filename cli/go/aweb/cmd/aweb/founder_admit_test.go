@@ -28,7 +28,8 @@ import (
 // the person, the machine and the seat share the founding's registry.
 func newFounderSeatWorld(t *testing.T, ctx context.Context) (seatBindingMembershipWorld, foundedWorld) {
 	t.Helper()
-	f := newFoundedWorld(t, ctx)
+	// The founder's machine is not the person's.
+	f := newFoundedWorldIn(t, ctx, filepath.Join(canonicalDir(t), "founder"))
 	resolver := f.stack.TXTResolver()
 	teamID := awid.BuildTeamID(f.domain, "admin")
 	base := f.stack.ServerURL

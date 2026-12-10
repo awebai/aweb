@@ -1140,7 +1140,10 @@ Own-domain signer and result details:
   a retained default never weakens current identity or membership checks.
 
 - `--home DIRECTORY` selects the protected local founder setup (default:
-  `.aweb-founder/DOMAIN` in the current directory). It is separate from an acting
+  `~/.config/aw/founder/DOMAIN`, outside the directory whose `aweb-org.yaml` is
+  shared; a setup already in `.aweb-founder/DOMAIN` in the current directory is
+  used there). `org create` says where its keys are, and `--json` reports it as
+  `keys_directory`. It is separate from an acting
   agent's identity home. Preparation creates three distinct Ed25519 signing keys
   in owner-only files under an owner-only directory; no passphrase or private
   key bytes are passed in arguments. These files are the founder's custody, so

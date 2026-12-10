@@ -16,7 +16,7 @@ import (
 func AddFlags(cmd *cobra.Command, create bool) {
 	cmd.Flags().String("root-domain", "", "Exact own-domain namespace; no hosted login is required")
 	cmd.Flags().String("registry", "", "Registry origin (prepare defaults to "+orgcreate.DefaultFounderRegistry+"; create checks saved/DNS selection)")
-	cmd.Flags().String("home", "", "Protected founder setup directory (default .aweb-founder/DOMAIN)")
+	cmd.Flags().String("home", "", "Protected founder setup directory (default: with your other keys, outside this directory)")
 	cmd.Flags().String("member-name", "", "Your name in the organisation's teams (default: yours from your email address, or your account on this computer)")
 	if create {
 		cmd.Flags().String("controller-key", "", "Protected Ed25519 PEM namespace-controller key file (direct create)")
@@ -53,6 +53,9 @@ func formatAnswer(out orgcreate.Result) string {
 		fmt.Fprintf(&b, "%s is ready, at %s. Its settings are in aweb-org.yaml, in this directory.\n", out.Name, out.Domain)
 		if out.Selection != nil {
 			fmt.Fprintln(&b, out.Selection.Message)
+		}
+		if out.KeysDirectory != "" {
+			fmt.Fprintf(&b, "Its keys are in %s. Back them up, and keep them private: whoever has them controls it.\n", out.KeysDirectory)
 		}
 		b.WriteString("\nNext, so your agents can run on this computer:\n\n  aweb machine add\n")
 		if out.MainTeamID != "" {

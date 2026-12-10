@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -33,7 +32,7 @@ func foundOrg(t *testing.T) foundedOrg {
 	t.Cleanup(cancel)
 	useFramework(t, newOrgClient(t).framework)
 	world := newFoundedWorld(t, ctx)
-	t.Chdir(filepath.Dir(filepath.Dir(world.home)))
+	t.Chdir(world.directory)
 	return foundedOrg{world}
 }
 
@@ -47,7 +46,7 @@ func (o foundedOrg) createTeam(t *testing.T, name string) {
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
 	var stdout, stderr bytes.Buffer
-	if exit := runCLI([]string{"id", "team", "create", "--name", name, "--namespace", o.domain, "--founder-home", ".aweb-founder/" + o.domain}, &stdout, &stderr); exit != 0 {
+	if exit := runCLI([]string{"id", "team", "create", "--name", name, "--namespace", o.domain, "--founder-home", o.home}, &stdout, &stderr); exit != 0 {
 		t.Fatalf("create team %s: exit %d, %s%s", name, exit, stdout.Bytes(), stderr.Bytes())
 	}
 }
@@ -190,7 +189,7 @@ func checkOrgPlan(t *testing.T, o foundedOrg) {
 	}
 
 	o.define(t, "  admin: { machines: { build-1: {} } }\n  main: {}\n  product: {}\n")
-	if _, err := o.plan(t); err == nil || !strings.Contains(err.Error(), "aweb id team create --name product --namespace "+o.domain+" --founder-home .aweb-founder/"+o.domain+",") {
+	if _, err := o.plan(t); err == nil || !strings.Contains(err.Error(), "aweb id team create --name product --namespace "+o.domain+" --founder-home '"+o.home+"',") {
 		t.Fatalf("a team the registry does not have: %v", err)
 	}
 	o.createTeam(t, "product")

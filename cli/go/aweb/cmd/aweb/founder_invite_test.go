@@ -31,14 +31,22 @@ type foundedWorld struct {
 	stack  realStack
 	domain string
 	home   string
-	pin    string
-	person personWorld
+	// directory holds the aweb-org.yaml that the founding wrote.
+	directory string
+	pin       string
+	person    personWorld
 	// founding is what the founding asked the registry, when its requests
 	// are kept.
 	founding []string
 }
 
 func newFoundedWorld(t *testing.T, ctx context.Context, env ...string) foundedWorld {
+	t.Helper()
+	return newFoundedWorldIn(t, ctx, "", env...)
+}
+
+// newFoundedWorldIn is newFoundedWorld with the founding's home at founder.
+func newFoundedWorldIn(t *testing.T, ctx context.Context, founder string, env ...string) foundedWorld {
 	t.Helper()
 	t.Setenv("HOME", canonicalDir(t))
 	domain := freshDomain(t)
@@ -66,7 +74,7 @@ func newFoundedWorld(t *testing.T, ctx context.Context, env ...string) foundedWo
 		t.Fatal(err)
 	}
 	directory := canonicalDir(t)
-	options := orgcreate.Options{Domain: domain, Name: "acme", MemberName: "founder", Directory: directory, Registry: pin, Resolver: resolver, Client: client}
+	options := orgcreate.Options{Domain: domain, Name: "acme", MemberName: "founder", Home: founder, Directory: directory, Registry: pin, Resolver: resolver, Client: client}
 	prepared, err := orgcreate.Prepare(options)
 	if err != nil {
 		t.Fatalf("prepare the founding: %v", err)
@@ -88,8 +96,8 @@ func newFoundedWorld(t *testing.T, ctx context.Context, env ...string) foundedWo
 		t.Fatalf("register the person's namespace: %v", err)
 	}
 	person := registeredPerson(t, ctx, stack, stack.TeamRegistryURL, idDomain, idKey)
-	home := filepath.Join(directory, ".aweb-founder", domain)
-	return foundedWorld{stack: stack, domain: domain, home: home, pin: pin, person: person, founding: founding}
+	home := prepared.KeysDirectory
+	return foundedWorld{stack: stack, domain: domain, home: home, directory: directory, pin: pin, person: person, founding: founding}
 }
 
 // An own-domain founding's home invites a person into its admin team with
