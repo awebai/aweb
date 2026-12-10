@@ -79,7 +79,7 @@
     },
     "hosted_invitation_file": {
       "hostOnly": true,
-      "description": "For a hosted team whose key stays with the service: absolute path where the seat's invitation arrives during the start, a regular 0600 file the client accepts. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff and team_founder_home."
+      "description": "For a hosted team whose key stays with the service: absolute path of a new file, where the start keeps the seat's invitation until the seat accepts it. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff and team_founder_home."
     },
     "team_admission_handoff": {
       "hostOnly": true,

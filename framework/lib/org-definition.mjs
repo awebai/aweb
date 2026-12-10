@@ -12,6 +12,7 @@ import { parseRepoRef } from "./remote.mjs";
 const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$/;
 const MACHINE_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/;
+const OPERATION_RE = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/;
 
 const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isDomain = (text) => text.length <= 253 && text.split(".").every((label) => LABEL_RE.test(label));
@@ -143,7 +144,7 @@ function readDefinition(root, refuse) {
       automations.push({ id, permanentAgent, soul, owner, runs, schedule: text(declared.schedule, `${where}/schedule`, "a schedule"), on: text(declared.on, `${where}/on`, "an event") });
     }
 
-    const operations = list(value.operations, `${at}/operations`, "an operation's name, like teams.rotate");
+    const operations = list(value.operations, `${at}/operations`, "an operation's name, like teams.rotate", (found) => OPERATION_RE.test(found));
     operations.forEach((operation, i) => {
       if (operation !== null && operationTeam.has(operation)) refuse(`${at}/operations/${i}`, `operation ${operation} is already listed by team ${operationTeam.get(operation)}. List it in one team only.`);
       operationTeam.set(operation, name);

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -40,6 +41,9 @@ type completionPeer struct {
 	mutate           func() error
 	mutated          bool
 	requests         atomic.Int32
+	// asked is the registry's requests, by route.
+	askedMu sync.Mutex
+	asked   map[string]int
 }
 type completionRoute struct {
 	target    *url.URL
@@ -210,6 +214,14 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	t.Helper()
 	f.requests.Add(1)
+	if path := r.URL.Path; strings.HasPrefix(path, "/v1/") {
+		f.askedMu.Lock()
+		if f.asked == nil {
+			f.asked = map[string]int{}
+		}
+		f.asked[r.Method+" "+path]++
+		f.askedMu.Unlock()
+	}
 	// Installation has happened, but this public response is still unchanged.
 	// Mutate only the canonical local original at the completion-time wait.
 	if f.mutate != nil && !f.mutated {
@@ -284,9 +296,16 @@ func answerSession(p *Profile) sessionAnswer {
 	return a
 }
 
-func TestBothCompletionTailsRefuseChangedCanonicalOriginals(t *testing.T) {
+// A hosted completion asks the service once more after it installs, and
+// refuses originals changed meanwhile. A self-hosted one waits for nothing
+// once it has installed.
+func TestCompletionRefusesOriginalsChangedWhileItWaits(t *testing.T) {
 	for _, hosted := range []bool{false, true} {
-		for _, mode := range []string{"unchanged", "record", "chain", "membership", "certificate"} {
+		modes := []string{"unchanged"}
+		if hosted {
+			modes = append(modes, "record", "chain", "membership", "certificate")
+		}
+		for _, mode := range modes {
 			t.Run(fmt.Sprintf("hosted_%v/%s", hosted, mode), func(t *testing.T) {
 				f := newCompletionPeer(t, hosted)
 				changedPath := ""
@@ -538,6 +557,40 @@ func TestCommandsThatOnlySignShareTheSelectedPerson(t *testing.T) {
 				}
 			}
 			release()
+		})
+	}
+}
+
+// Finishing an organisation reads the registry's evidence once. Self-hosted,
+// it reads once to decide what is left to write, and once when all is written.
+func TestFinishingAnOrganisationReadsItsEvidenceOnce(t *testing.T) {
+	for _, hosted := range []bool{true, false} {
+		t.Run(fmt.Sprintf("hosted_%v", hosted), func(t *testing.T) {
+			f := newCompletionPeer(t, hosted)
+			var result orgcreate.Result
+			var err error
+			if hosted {
+				result, err = f.p.CreateOrganisation(t.Context(), "acme", f.options.Directory, false)
+			} else {
+				result, err = orgcreate.Create(t.Context(), f.options)
+			}
+			if err != nil || result.Status != "created" {
+				t.Fatalf("create: %+v, %v", result, err)
+			}
+			total := 0
+			for route, count := range f.asked {
+				t.Logf("%d %s", count, route)
+				total += count
+				most := 2
+				// The person's status and the organisation's are two questions.
+				if hosted && route != "POST /v1/id-certificates/status" {
+					most = 1
+				}
+				if count > most {
+					t.Errorf("%s was asked %d times", route, count)
+				}
+			}
+			t.Logf("%d in all", total)
 		})
 	}
 }

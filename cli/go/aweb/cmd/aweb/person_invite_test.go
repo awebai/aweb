@@ -419,9 +419,9 @@ func invitedOutsidePerson(t *testing.T, ctx context.Context) (outsidePersonWorld
 
 // Join reports active membership only for the certificate it installed,
 // current under the team's current key: when the team key rotates after the
-// certificate is installed, the old-key certificate is not active membership
-// although the registry still answers its status active, and join refuses
-// team_key_not_current.
+// invitation, the old-key certificate is not active membership although the
+// registry still answers its status active, and join refuses
+// team_key_not_current and writes nothing.
 func TestTeamJoinIsNotActiveAfterTheTeamKeyRotates(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -430,23 +430,28 @@ func TestTeamJoinIsNotActiveAfterTheTeamKeyRotates(t *testing.T) {
 	if err := registry.Resolver.TrustRegistryOrigin(w.op.pin(t)); err != nil {
 		t.Fatal(err)
 	}
-	afterTeamJoinInstall = func() {
-		teamKey, err := standinghome.LoadTeamKey(w.op.home, w.op.domain, "crew")
-		if err != nil {
-			t.Fatalf("crew's key: %v", err)
-		}
-		rotateTeamKeyAtRegistry(t, w.op.stack, w.op.pin(t), w.op.domain, "crew", didOf(teamKey), didOf(newKey(t)), w.op.controller)
-		status, err := registry.GetTeamCertificateStatus(ctx, w.op.pin(t), w.op.domain, "crew", invited.CertificateID)
-		if err != nil || status.Status != "active" {
-			t.Fatalf("the old-key certificate's status after rotation: %+v, %v; the control needs it to still answer active", status, err)
-		}
+	teamKey, err := standinghome.LoadTeamKey(w.op.home, w.op.domain, "crew")
+	if err != nil {
+		t.Fatalf("crew's key: %v", err)
 	}
-	t.Cleanup(func() { afterTeamJoinInstall = nil })
+	rotateTeamKeyAtRegistry(t, w.op.stack, w.op.pin(t), w.op.domain, "crew", didOf(teamKey), didOf(newKey(t)), w.op.controller)
+	status, err := registry.GetTeamCertificateStatus(ctx, w.op.pin(t), w.op.domain, "crew", invited.CertificateID)
+	if err != nil || status.Status != "active" {
+		t.Fatalf("the old-key certificate's status after rotation: %+v, %v; the control needs it to still answer active", status, err)
+	}
+	dir, err := awconfig.HumanRecordDir(w.person.Domain, w.person.Person.StableID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := treeOf(t, dir)
 
 	out, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, w.op.stack.TXTResolver())
 	var refused *refusal
 	if !errors.As(err, &refused) || refused.code != "team_key_not_current" {
 		t.Fatalf("join after rotation: %+v, %v; want team_key_not_current", out, err)
+	}
+	if !reflect.DeepEqual(treeOf(t, dir), held) {
+		t.Fatal("a refused join wrote the person's record")
 	}
 }
 
