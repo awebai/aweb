@@ -79,8 +79,8 @@ const { loadLocal, validateWorkspace, validateLocal, discoverPackageSouls, unloc
 const { discoveredTeamKeys, isTeamRefusal, localTeamsClosedProblem, recordedTeams, reportRows, soulKeyOf, soulTeams, teamKeyOf, teamModel } = await kernelImport("teams", () => import("../lib/teams.mjs"));
 const { LAUNCH_KEY_UNCHECKED, LAUNCH_PREFERENCE_UNMATCHED, LAUNCH_PROBLEM_TEXT_MAX, launchKeyQuoted, launchKeysUnmatched, launchLayers, soulLaunchCommand, uncheckedSentences, unmatchedKeyMessage } = await kernelImport("launch-preference", () => import("../lib/launch-preference.mjs"));
 const { ORG_FILE, canonicalDeploymentPath, deploymentAbove, isDeployment } = await kernelImport("deployment-path", () => import("../lib/deployment-path.mjs"));
-const { readHomeRecord } = await kernelImport("instance-listing", () => import("../lib/instance-listing.mjs"));
-const { isFrameworkPair } = await kernelImport("framework-pair", () => import("../lib/framework-pair.mjs"));
+const { readHomeRecord, readRetireFacts } = await kernelImport("instance-listing", () => import("../lib/instance-listing.mjs"));
+const { clientCommand, isFrameworkPair } = await kernelImport("framework-pair", () => import("../lib/framework-pair.mjs"));
 const { safeText, terminalText } = await kernelImport("refused-text", () => import("../lib/refused-text.mjs"));
 const { disabledEntriesUnmatched, qualifiedSoulName, soulCandidates, soulsOffered } = await kernelImport("instance-resolution", () => import("../lib/instance-resolution.mjs"));
 const { parseConfigData } = await kernelImport("config-data", () => import("../lib/config-data.mjs"));
@@ -126,6 +126,23 @@ const HELP_WORDS = new Set(["help", "--help", "-h"]);
 const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "operation", "package", "readiness", "souls", "soul", "teams", "settings", "launch-config", "experimental", "host", "onboard", "pane", "reader", "recall", "retire", "root", "schedule", "server", "session", "setup", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
 /** Commands whose argv another parser reads (packages/record, packages/experimental and packages/tui parse process.argv). */
 const OWN_ARGV_COMMANDS = new Set(["capture", "recall", "setup", "experimental", "tui"]);
+/** What aweb says of each command it hands its framework: what a person needs of it. */
+const AWEB_USAGE = {
+  spawn: [
+    '  aweb spawn <soul> --team <team> ["<task>"]',
+    "      Start an agent in a team. The team's souls are in aweb-org.yaml.",
+    "      --team <team>       the team it joins",
+    "      --harness <name>    what runs it: claude, codex or pi",
+    "      --model <model>     the model it uses",
+    "      --name <name>       what it is called; otherwise the soul's name and a number",
+  ],
+  status: ["  aweb status", "      Your agents here, and whether each is running."],
+  stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone"],
+  start: ["  aweb start <agent>", "      Start a stopped agent again.", "      --resume            carry on from where it was, after a crash or a restart"],
+  retire: ["  aweb retire <agent>", "      End an agent: its id stops being valid, and its files are removed."],
+};
+/** The one usage line a command's refusal gives: aweb's under aweb, else `line`. */
+const usageOf = (line) => (isFrameworkPair() ? `usage: ${AWEB_USAGE[cmd][0].trim()}` : line);
 /** The commands aweb hands its framework (requireOrganisation). */
 const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "retire"]);
 /** Commands `--server <id>` runs on a registered server. */
@@ -162,7 +179,7 @@ function withDescription(spec, description) {
   const { description: _d, ...rest } = spec; void _d;
   return description === "" ? rest : { ...rest, description };
 }
-const die = (msg, exit = 1) => { console.error(`oats: ${msg}`); process.exit(exit); };
+const die = (msg, exit = 1) => { console.error(`${clientCommand()}: ${msg}`); process.exit(exit); };
 /** A command's harness: --harness, or --runtime, its pre-0.27 name (the released okf worker and
  *  a 0.26-era Desktop pass it) — read either, with the deprecation warning. Both, disagreeing,
  *  are refused. `get` reads one flag (the command's own reader where it has one). */
@@ -2856,14 +2873,16 @@ async function status() {
   process.stderr.write(read.stderr);
 }
 function printStatus({ root, agents: data, ws, problems }, verbose) {
-  console.log(`oats status — agents root ${shortPath(root)}\n`);
+  console.log(`${clientCommand()} status — agents root ${shortPath(root)}\n`);
   if (ws?.unreachable) console.log(`  workspace: unreachable (${ws.unreachable.reason}) — drift unknown\n`);
   for (const p of problems) console.log(`  ! ${p.code}: ${p.message}\n`);
+  if (data.length === 0 && isFrameworkPair()) { console.log("  (no agents yet: aweb spawn starts one)"); return; }
   if (data.length === 0) { console.log("  (no agents — a soul is a member repository's souls/<name>; `oats souls` lists the workspace's)"); return; }
   for (const a of data) {
     console.log(`  ${a.name}  [work: ${a.work || "checkout"}, repo: ${soulRepoLabel(a, ws)}]`);
     if (a.description) console.log(`      ${a.description}`);
     for (const i of a.instances) {
+      if (i.rollbackIncomplete && !i.retirePending) { console.log(`      • ${i.instance}  ${statusWord(i)}  its start or its removal did not finish: run \`${clientCommand()} retire ${i.instance}\``); continue; }
       // Feature instance-background: the row is marked; it is listed like any other.
       console.log(`      • ${i.instance}${i.background === true ? " [background]" : ""}  ${statusWord(i)}  (branch ${i.branch || "?"}, ${i.work || "?"}${i.session ? `, on ${i.backend}` : ""})${i.runtimeError ? `  ${i.runtimeError}` : ""}`);
       { const lost = lostLine(i); if (lost) console.log(`          ${lost}`); }
@@ -2886,7 +2905,7 @@ function printStatus({ root, agents: data, ws, problems }, verbose) {
       if (i.moduleCopy && (verbose || i.moduleCopy.homeCopy === "differs")) console.log(`          modules: the kernel runs its own copy${i.moduleCopy.homeCopy === "differs" ? `; the home's own record differs${i.moduleCopy.differs.length ? ` for ${i.moduleCopy.differs.join(", ")}` : ""} (oats readiness --home ${i.home} compares the files)` : "; the home's record of them is the same"}`);
     }
     for (const f of a.retireFailures || []) {
-      console.log(`      ! deferred retirement of ${f.instance} FAILED${f.completedAt ? ` at ${f.completedAt}` : ""}: ${f.error || (f.incomplete || []).join("; ") || "see result file"} — retry with \`oats retire ${f.instance}\``);
+      console.log(`      ! deferred retirement of ${f.instance} FAILED${f.completedAt ? ` at ${f.completedAt}` : ""}: ${f.error || (f.incomplete || []).join("; ") || "see result file"} — retry with \`${clientCommand()} retire ${f.instance}\``);
     }
   }
 }
@@ -2963,7 +2982,7 @@ async function spawnCmd() {
   };
   checkDirectoryOptions(requestedWork); // before anything is resolved or written
   const name = args[1];
-  if (!name || name.startsWith("--")) bail("E_USAGE", SPAWN_USAGE);
+  if (!name || name.startsWith("--")) bail("E_USAGE", usageOf(SPAWN_USAGE));
   // Retired boundary flags (maintainer transport ruling): fail LOUDLY before
   // ANY side effect, including root discovery.
   if (args.includes("--instance")) bail("E_BAD_ARGS", "--instance was removed by the runtime-boundary ruling — use --purpose <slug> (deterministic <agent>-<purpose> naming) or --name <slug> (the exact instance name)");
@@ -3298,7 +3317,7 @@ function failedSpawnBranchLine(r, items, { local = false, host } = {}) {
 let retireReturned = false;
 function retireCmd() {
   const name = args[1];
-  if (!name || name.startsWith("--")) return cmdFail("E_USAGE", RETIRE_USAGE);
+  if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(RETIRE_USAGE));
   let homeFlag = flag("home");
   if (homeFlag === true) die("--home needs the instance home path");
   if (args.includes("--plan")) {
@@ -3401,7 +3420,7 @@ function retireCmd() {
     if (args.includes("--json")) { console.log(JSON.stringify(r, null, 2)); return; }
     console.log(`Retirement of ${r.retired} (agent ${r.agent}) is ${r.alreadyScheduled ? "already " : ""}scheduled — say any goodbyes now.`);
     console.log(`  in ~${r.completesInSec}s a detached completion quiesces this harness (that is what ends this window), preserves work, runs retire hooks and removes the home`);
-    console.log(`  if the completion fails, this window stays, the failure shows in \`oats status\` and at ${shortPath(r.resultPath)}, and \`oats retire ${r.retired}\` retries it`);
+    console.log(`  if the completion fails, this window stays, the failure shows in \`${clientCommand()} status\` and at ${shortPath(r.resultPath)}, and \`${clientCommand()} retire ${r.retired}\` retries it`);
     return;
   }
   // Forced removal past an incomplete cleanup: the home is gone because the
@@ -3422,7 +3441,7 @@ function retireCmd() {
     for (const f of r.rollbackIncomplete) console.error(`  ${f}`);
     const branch = failedSpawnBranchLine(r, r.rollbackIncomplete, { local: true });
     if (branch) console.error(branch);
-    console.error(`Fix the cause and re-run \`oats retire ${r.retired}\`; the home holds the state that cleanup needs.`);
+    console.error(`Fix the cause and re-run \`${clientCommand()} retire ${r.retired}\`; the home holds the state that cleanup needs.`);
     process.exit(1);
   }
   console.log(`Retired ${r.retired} (agent ${r.agent})${r.worktreeRemoved ? ", worktree removed" : ""}`);
@@ -3888,9 +3907,10 @@ function requireOrganisation() {
 /** `oats start <instance>`: session start, by the agent's name. */
 async function startCmd() {
   const name = args[1];
-  if (!name || name.startsWith("--")) return cmdFail("E_USAGE", commandFlags(args).usage);
+  if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(commandFlags(args).usage));
   let home;
   try { home = namedInstance(name).home; } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.candidates ? { candidates: e.candidates } : e.details); }
+  if (readRetireFacts(home).rollbackIncomplete) return cmdFail("E_INSTANCE_RETIRING", `${name} cannot be started: its start or its removal did not finish. Run \`${clientCommand()} retire ${name}\``);
   args.splice(0, 2, "session", "start", ...(flag("home") === undefined ? ["--home", home] : []));
   await sessionCmd();
 }
@@ -3898,7 +3918,7 @@ async function startCmd() {
 /** `oats stop <instance>`: instance stop's plan, applied at once. */
 function stopCmd() {
   const name = args[1];
-  if (!name || name.startsWith("--")) return cmdFail("E_USAGE", commandFlags(args).usage);
+  if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(commandFlags(args).usage));
   let receipt;
   try {
     const { root, home } = namedInstance(name), recursive = !args.includes("--no-recursive");
@@ -5263,6 +5283,7 @@ else {
 /** The usage lines for one kernel command (its `oats <cmd> ...` lines and
  *  their indented continuations), or the whole usage when none match. */
 function usageLinesFor(name) {
+  if (isFrameworkPair() && AWEB_COMMANDS.has(name)) return AWEB_USAGE[name];
   const out = [];
   let inside = false;
   for (const line of usageText().split("\n")) {

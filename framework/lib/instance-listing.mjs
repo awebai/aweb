@@ -601,7 +601,7 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
  *  openRetirements): `rollbackIncomplete` (the quarantine marker), `spawnInProgress`,
  *  `retirePending` (the pending marker) and `retire` (retireStateOf). Each is undefined when it
  *  does not apply. Only read: no claim is taken, no file removed, no process signalled. */
-function readRetireFacts(home) {
+export function readRetireFacts(home) {
   // A home retained by an incomplete rollback is NOT a live instance: it
   // is preserved state awaiting cleanup, and must read that way.
   const fallback = directoryRollbackPath(home);

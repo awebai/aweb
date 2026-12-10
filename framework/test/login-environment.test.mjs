@@ -143,8 +143,10 @@ test("the seed: HOME, USER, LOGNAME and SHELL from the password database and a f
   assert.equal(server.SEEN_LOGNAME, user.username);
   assert.equal(server.SEEN_SHELL, user.shell);
   assert.equal(server.SEEN_PWD, realpathSync(user.homedir), "it starts in the user's home directory");
-  assert.equal(server.SEEN_PATH, "/usr/bin:/bin:/usr/sbin:/sbin");
-  assert.equal(server.PATH, "/usr/bin:/bin:/usr/sbin:/sbin", "the seed's PATH, where the rc sets none");
+  // On Linux, what login gives a user: a harness in /usr/local/bin is found where no start-up file sets PATH.
+  const path = process.platform === "linux" ? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" : "/usr/bin:/bin:/usr/sbin:/sbin";
+  assert.equal(server.SEEN_PATH, path);
+  assert.equal(server.PATH, path, "the seed's PATH, where the rc sets none");
   fellBack(await ensureIn({ ...CREATOR, OATS_TEST_LOGIN_SHELL: "" }), "this process's HOME is not your home directory, so it does not run in your login session");
 });
 
