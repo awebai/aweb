@@ -152,6 +152,8 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 		switch {
 		case code == "invitation_already_accepted":
 			return none, refuse(code, "they have already accepted an invitation to %s", teamID)
+		case replaced && code == "invitation_already_outstanding":
+			return none, refuse(code, "another admin already invited them to %s, and only that admin can send it again; ask them to, or wait until it expires", teamID)
 		case replaced && status == http.StatusBadRequest && code == "malformed":
 			return none, refuse("invitation_already_outstanding", "they already have an invitation to %s, and this service cannot replace it yet; send them the one you have", teamID)
 		case code == "":

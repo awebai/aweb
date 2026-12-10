@@ -2018,7 +2018,8 @@ invitation for an outstanding one (`invitation_already_outstanding`). On that
 answer alone the client mints once more with `"replace": true`, which revokes
 the outstanding one, and says that the earlier invitation no longer works
 (`replaced: true`). One already accepted is refused
-(`invitation_already_accepted`) and stays.
+(`invitation_already_accepted`) and stays. One another admin made is refused
+as outstanding again, and stays too.
 
 An own-domain founding's admin team is invited into from its founder home:
 `aweb team invite <did:aw> --human-domain D --name A --team admin:<domain>

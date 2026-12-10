@@ -174,6 +174,11 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 	if _, err := invite(); !hostedRefusal(err, "invitation_already_outstanding") {
 		t.Fatalf("a service that cannot replace it: %v", err)
 	}
+	// Another admin's invitation is not this one's to replace.
+	answers = append(answers, outstanding, reply(409, map[string]any{"code": "invitation_already_outstanding"}))
+	if _, err := invite(); !hostedRefusal(err, "invitation_already_outstanding") || !strings.Contains(err.Error(), "another admin") {
+		t.Fatalf("another admin's invitation: %v", err)
+	}
 	// A gateway's failure may hide a replacement that was made.
 	answers = append(answers, outstanding, func(w http.ResponseWriter) { w.WriteHeader(502) })
 	if _, err := invite(); err == nil || !strings.Contains(err.Error(), "may or may not have been made") {
@@ -204,8 +209,8 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		t.Fatalf("an invite to a service the team does not name: %v, %d requests reached it", err, strays)
 	}
 	base = elsewhere
-	if mints != 15 {
-		t.Fatalf("the service saw %d mints for eleven invites, four of them replacing", mints)
+	if mints != 17 {
+		t.Fatalf("the service saw %d mints for twelve invites, five of them replacing", mints)
 	}
 }
 
