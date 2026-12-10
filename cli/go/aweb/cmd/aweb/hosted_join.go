@@ -374,6 +374,9 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 			if err := join.ReleaseAcceptance(); err != nil {
 				return none, err
 			}
+			if claim.AliasHint != nil {
+				return none, refuse(nameTaken, "%s already has somebody called %s, the name this invitation gives you; ask who invited you for another", target.TeamID, target.Name)
+			}
 			return none, refuse(nameTaken, "%s already has somebody called %s; run the same join again with another name, as `aweb team join --name NAME`", target.TeamID, target.Name)
 		}
 		if err != nil || admission.Status == "admitted" {

@@ -137,7 +137,17 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	if err := root.Execute(); err == nil || !strings.Contains(errOut.String(), "already has somebody called taken") || !strings.Contains(out.String(), "(name_taken)") {
 		t.Fatalf("joining under a taken name: %v\n%s%s", err, out.String(), errOut.String())
 	}
-	cloud.accepts = 0
+	// Where the invitation gives the name, another cannot be given.
+	cloud.unnamed, cloud.taken = false, cert.Alias
+	out.Reset()
+	errOut.Reset()
+	root = newRootCommand(&out, &errOut)
+	root.SetIn(strings.NewReader(token + "\n12345678\n"))
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test"})
+	if err := root.Execute(); err == nil || !strings.Contains(errOut.String(), "ask who invited you") || strings.Contains(errOut.String(), "--name") {
+		t.Fatalf("an invitation under a taken name: %v\n%s%s", err, out.String(), errOut.String())
+	}
+	cloud.unnamed, cloud.taken, cloud.accepts = true, "", 0
 	out.Reset()
 	errOut.Reset()
 	root = newRootCommand(&out, &errOut)
