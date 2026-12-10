@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,14 +38,36 @@ func countingServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	return server, &requests
 }
 
-func buildAweb(t *testing.T, ctx context.Context) string {
+// sharedBinary is the aweb this test process built, once, for every test.
+var (
+	sharedBinaryOnce      sync.Once
+	sharedBinaryDirectory string
+	sharedBinaryError     error
+)
+
+func buildAweb(t *testing.T, _ context.Context) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "aweb.exe")
-	build := exec.CommandContext(ctx, "go", "build", "-o", bin, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build aweb: %v\n%s", err, out)
+	sharedBinaryOnce.Do(func() {
+		if sharedBinaryDirectory, sharedBinaryError = os.MkdirTemp("", "aweb-bin-"); sharedBinaryError != nil {
+			return
+		}
+		build := exec.Command("go", "build", "-o", filepath.Join(sharedBinaryDirectory, "aweb.exe"), ".")
+		build.Dir, build.Env = processDirectory, processEnviron
+		if out, err := build.CombinedOutput(); err != nil {
+			sharedBinaryError = fmt.Errorf("build aweb: %w\n%s", err, out)
+		}
+	})
+	if sharedBinaryError != nil {
+		t.Fatal(sharedBinaryError)
 	}
-	return bin
+	return filepath.Join(sharedBinaryDirectory, "aweb.exe")
+}
+
+func removeSharedBinary() error {
+	if sharedBinaryDirectory == "" {
+		return nil
+	}
+	return os.RemoveAll(sharedBinaryDirectory)
 }
 
 type awebRun struct {
