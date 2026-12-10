@@ -248,6 +248,12 @@ kernel acknowledges it. A stop after the acknowledgement leaves the intent
 published and runs no effect. The kernel starts its timer earlier and is
 still the hard limit.
 
+The start tells each run its limit (`AWEB_STEP_LIMIT_MS`, in milliseconds).
+When the registry answers a run's read with 429, the client waits the time
+the registry gave and reads again, at most three times in all, while the
+wait is at most a minute and leaves 20 s of that limit. Otherwise it refuses
+at once. It never repeats a write for a 429.
+
 A native refusal is reported with its own code (`seat_binding_input`,
 `seat_binding_mismatch`, `seat_binding_unavailable`). The capability's own
 codes are:
