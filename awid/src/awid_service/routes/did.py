@@ -488,15 +488,17 @@ async def publish_encryption_key(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-        # Anyone can resend a published assertion, so only a new one is the
-        # identity's.
+        # Anyone can resend a published assertion, so only a key's first one is
+        # the identity's. Neither its signature nor its age says which it is:
+        # one signature has many spellings, and an older assertion resent
+        # replaces a newer.
         if not await tx.fetch_value(
             """
             SELECT EXISTS (SELECT 1 FROM {{tables.identity_encryption_keys}}
-            WHERE did_aw = $1 AND assertion_signature = $2)
+            WHERE did_aw = $1 AND encryption_key_id = $2)
             """,
             did_aw,
-            assertion.signature,
+            assertion.encryption_key_id,
         ):
             await count_signer(request, did_aw)
 

@@ -219,8 +219,9 @@ async def register_certificate(
 ) -> dict:
     """Register the leaf of a structurally verified ``chain``; return the receipt.
 
-    ``count_issuer`` is called with the issuing identity once the gate accepts
-    its certificate, before anything is written.
+    ``count_issuer`` is called with the issuing identity once the gate admits
+    a new certificate of its, before anything is written. A repeat is its
+    sender's: the subject signs it, not the issuer.
     """
     signed = chain[-1]
     cert = signed["certificate"]
@@ -286,13 +287,13 @@ async def register_certificate(
         )
         if isinstance(verdict, Refused):
             raise IdentityTreeRefusal(verdict.code, verdict.status)
-        if parent_did is not None:
-            await count_issuer(parent_did)
         if isinstance(verdict, Repeated):
             return {
                 "certificate_id": digest,
                 "registered_at": wire_time(verdict.registered_at),
             }
+        if parent_did is not None:
+            await count_issuer(parent_did)
 
         issuer_key_seq, issuer_epoch_at = (
             verdict.issuer_key_seq,

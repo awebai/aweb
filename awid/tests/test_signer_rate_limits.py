@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -22,7 +22,7 @@ from awid.ratelimit import (
 from awid.signing import sign_message
 
 from conftest import build_signed_headers as _sign
-from id_tree_support import at, certificate_id, did_aw
+from id_tree_support import at, certificate, certificate_id, did_aw
 from test_certificate_lifecycle import _register_cert, _setup_team
 from test_id_certificate_registration import _enroll_normal_tree, tree  # noqa: F401
 from test_main import _new_registration
@@ -102,6 +102,14 @@ async def test_a_teams_signed_writes_spend_its_own_budget_and_not_the_addresss(
     refused = await _try_certificate(client, *ops, "ops")
     assert refused.status_code == 429, refused.text
     assert refused.headers["X-RateLimit-Limit"] == "4"
+    # Past its budget the team's requests are its address's, whose limit holds.
+    assert len(_address_spent(limiter)) == 1
+    refused = await _try_certificate(client, *ops, "ops")
+    assert refused.headers["X-RateLimit-Limit"] == "4"
+    refused = await _try_certificate(client, *ops, "ops")
+    assert refused.status_code == 429, refused.text
+    assert refused.headers["X-RateLimit-Limit"] == "2"
+    limiter._counts.pop(_address_spent(limiter)[0])
 
     # Another team behind the same address is not slowed by the first.
     await _register_cert(client, other_key, other_did, DOMAIN, "web", "member")
@@ -287,9 +295,21 @@ async def test_an_identitys_own_writes_spend_its_budget(client, monkeypatch):
     assert (await client.post(path, json=assertion)).status_code == 200
     assert _spent(limiter) == {f"did_encryption_key_publish_signer:{did}": 1}
 
-    # The assertion is public: whoever resends it spends their own address's.
-    assert (await client.post(path, json=assertion)).status_code == 200
-    assert _spent(limiter)[f"did_encryption_key_publish_signer:{did}"] == 1
+    # The assertion is public: whoever resends it, however its signature is
+    # spelled, spends their own address's. So does an older one for its key.
+    older = build_encryption_key_assertion(
+        signing_key=key,
+        identity_did=body["new_did_key"],
+        identity_stable_id=did,
+        encryption_public_key=b"\x01" * 32,
+        custody="self",
+        now=datetime.now(timezone.utc) - timedelta(hours=1),
+    )
+    respelled = {**assertion, "signature": assertion["signature"] + "=="}
+    for resent in (assertion, respelled, older, assertion):
+        response = await client.post(path, json=resent)
+        assert response.status_code == 200, response.text
+        assert _spent(limiter)[f"did_encryption_key_publish_signer:{did}"] == 1
     assert len(_address_spent(limiter)) == 1
     limiter._counts.clear()
 
@@ -335,6 +355,12 @@ async def test_identity_certificates_spend_their_issuers_budget(tree, monkeypatc
     assert spent.pop(f"id_certificate_register_signer:{did_aw('alice')}") == 2
     assert list(spent.values()) == [4]
     assert all(name.startswith("id_certificate_register:") for name in spent)
+
+    # bob's certificate sent again is bob's request, not alice's.
+    bob = [certificate("alice"), certificate("bob")]
+    again = await tree.register(bob)
+    assert again.status_code == 200, again.text
+    assert _spent(limiter)[f"id_certificate_register_signer:{did_aw('alice')}"] == 2
 
     for actor, subject, signer in (
         ("global_agent", "global-agent", did_aw("global_agent")),

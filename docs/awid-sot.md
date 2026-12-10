@@ -210,13 +210,20 @@ unchanged. ID-status reads are public and spend only the source-IP budget;
 there is no signed caller-key budget.
 Every registry route with an IP limiter accepts this rate-only exemption.
 Missing, wrong or unconfigured service credentials retain the public budgets.
+It never authorizes a write, and must not be shared with
+clients or sent to a discovered external registry. Missing credentials use the
+normal visibility and public-IP rules. A wrong presented credential grants no
+private read access, uses those limits, and emits the stable
+`awid_service_credential_rejected` telemetry event without logging the secret.
+An unconfigured deployment accepts no token and keeps the public-IP limits.
+
 **What a signed write counts against.** A write counts against whoever signed
 it once the registry has verified that signer's authority, and not against the
 address it came from: a company behind one address has one address but many
 teams and identities. Until then, and if the check fails, it counts against
 the address, whose limit also refuses it before the check. A verified write
 refused for its content is still the signer's. A signer past its own limit is
-answered 429 and nothing is written.
+answered 429, nothing is written, and the refusal counts against the address.
 
 | Signer | Operations | Per hour |
 | --- | --- | --- |
@@ -238,16 +245,11 @@ By address, a verified signer's operations allow 300 an hour, `certificate_revok
 These always count against the address: DID registration and namespace
 registration (10 an hour each), because anybody can make keys and the registry
 holds no signer for them yet; an ID certificate issued by a namespace, whose
-limit would otherwise be shared by everyone enrolling under that domain; `namespace_reverify`, which is unsigned; A2A
-publications; and a team-server record or encryption-key assertion that is
-already stored, because both are public and anybody can resend one.
-
-It never authorizes a write, and must not be shared with
-clients or sent to a discovered external registry. Missing credentials use the
-normal visibility and public-IP rules. A wrong presented credential grants no
-private read access, uses those limits, and emits the stable
-`awid_service_credential_rejected` telemetry event without logging the secret.
-An unconfigured deployment accepts no token and keeps the public-IP limits.
+limit would otherwise be shared by everyone enrolling under that domain;
+`namespace_reverify`, which is unsigned; A2A publications; and a repeat of an
+ID certificate or team-server record the registry already holds, or another
+assertion for an encryption key it already holds, because somebody other than
+its signer can send one.
 
 Each exempted request increments a process-local counter for its fixed bucket
 name. AWID emits `event=awid_service_exempt metric=awid_service_exempt

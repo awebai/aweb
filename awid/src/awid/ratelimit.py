@@ -336,10 +336,10 @@ async def count_signer(request: Request, signer: str) -> None:
     """Count a write under ``signer`` instead of the caller's address.
 
     Call it once the signer's authority is verified and before the write. The
-    hit on the address is taken back, so an address's allowance is spent only
-    by requests nobody vouched for, and the signer's own allowance is charged;
-    past it the request is refused with 429. A request exempted by the service
-    token was never charged, and is not charged here.
+    signer's own allowance is charged, and the hit on the address taken back;
+    past the signer's allowance the request is refused with 429 and stays
+    charged to the address, so refusals are bounded too. A request exempted by
+    the service token was never charged, and is not charged here.
 
     ``signer`` names an authority the registry already holds (a team, a
     namespace, a registered identity). A key it has never seen is not one:
@@ -349,6 +349,9 @@ async def count_signer(request: Request, signer: str) -> None:
     if charge is None:
         return
     request.state.address_charge = None
+    await enforce_rate_limit(
+        request, charge.response, bucket=f"{charge.bucket}_signer", key=signer
+    )
     limiter = await get_rate_limiter(request)
     _, window = _rate_config(charge.bucket)
     await limiter.release(
@@ -356,9 +359,6 @@ async def count_signer(request: Request, signer: str) -> None:
         key=charge.key,
         window_seconds=window,
         reset_epoch_seconds=charge.decision.reset_epoch_seconds,
-    )
-    await enforce_rate_limit(
-        request, charge.response, bucket=f"{charge.bucket}_signer", key=signer
     )
 
 
