@@ -185,7 +185,8 @@ function nestedTest(body, options = {}) {
   const dir = base("oats-c-");
   const file = join(dir, "nested.test.mjs");
   const record = join(dir, "record.json");
-  writeFileSync(file, `import test from "node:test";
+  writeFileSync(file, `import ${JSON.stringify(new URL("../scripts/test-file-tmpdir.mjs", import.meta.url).href)};
+import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";

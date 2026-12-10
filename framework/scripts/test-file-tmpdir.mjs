@@ -12,8 +12,8 @@
 //
 // No test reaches a tmux server it did not start: an agent's session lives on one. TMUX and TMUX_PANE
 // are not inherited, and <n>.bin, first on PATH, holds the only tmux a test runs: it always gives
-// tmux the socket's path (-S), and refuses a socket outside the file's directory, one in a directory
-// that is gone (tmux itself would go to /tmp for it) and the server of a session it runs in.
+// tmux the socket's path (-S), and refuses a socket outside the file's directory and the server of a
+// session it runs in. Given a name (-L) in a TMUX_TMPDIR that is gone, tmux itself would go to /tmp.
 //
 // Beside the directory, <n>.file names the test file. The run reads it to name the file, and the
 // fixture helpers that go to /tmp when the temporary directory's path is long know the directory by
@@ -84,14 +84,13 @@ if [ -z "$socket" ]; then
     [ -z "$TMUX" ] || refuse "it would use the server of the session it runs in, $TMUX"
     label=default
   fi
-  [ -d "$TMUX_TMPDIR" ] || refuse "TMUX_TMPDIR is no directory: '$TMUX_TMPDIR'"
   socket=$TMUX_TMPDIR/tmux-${process.getuid()}/$label
 fi
 case "$socket" in */../*|*/..) refuse "$socket" ;; esac
 # Where the socket is, or is said to be when its directory is not there: tmux fails for that one.
 parent=$(cd "\${socket%/*}" 2>/dev/null && pwd -P) || parent=\${socket%/*}
 case "$parent/" in "$own"/*|"$given"/*) ;; *) refuse "$socket is not in this test file's directory, $own" ;; esac
-[ -z "$label" ] || [ -d "\${socket%/*}" ] || /bin/mkdir -m 700 "\${socket%/*}" || exit 1
+[ -z "$label" ] || [ ! -d "$TMUX_TMPDIR" ] || [ -d "\${socket%/*}" ] || /bin/mkdir -m 700 "\${socket%/*}" || exit 1
 exec "$real" -S "$socket" "$@"
 `, { mode: 0o755 });
   process.env.PATH = [bin, process.env.PATH].join(delimiter);
