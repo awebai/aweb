@@ -111,7 +111,9 @@ func newTeamInviteCmd() *cobra.Command {
 		Use:   "invite <email | did:aw | domain/name>",
 		Short: "Invite a person into a team",
 		Long: "Invite a person into one team, by their email address:\n\n" +
-			"  aweb team invite bob@example.com --team TEAM:DOMAIN\n\n" +
+			"  aweb team invite bob@example.com\n\n" +
+			"They are invited into the team you are in; --team says which when you are in\n" +
+			"several. The organisation's admin team is invited into only by --team.\n\n" +
 			"You invite as the person signed in on this machine (--human and --human-domain\n" +
 			"name another), as a member of the organisation's admin team (--admission-team\n" +
 			"names another). Give the printed invitation to them privately; they accept it\n" +
@@ -172,7 +174,7 @@ func newTeamInviteCmd() *cobra.Command {
 			return printOutput(cmd, out, formatTeamInvite)
 		},
 	}
-	cmd.Flags().StringVar(&request.Team, "team", "", "The team, as name:domain")
+	cmd.Flags().StringVar(&request.Team, "team", "", "The team, as name:domain (by email: the one you are in, besides the admin team)")
 	cmd.Flags().StringVar(&request.HumanDomain, "human-domain", "", "The domain that issued the person's did:aw")
 	cmd.Flags().StringVar(&request.Name, "name", "", "The person's name in the team (an address's name by default)")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")

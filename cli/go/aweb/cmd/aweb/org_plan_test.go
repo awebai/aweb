@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -71,13 +70,28 @@ func TestOrgPlanAndApply(t *testing.T) {
 	o := foundOrg(t)
 	t.Run("plan says how the file differs from the registry", func(t *testing.T) { checkOrgPlan(t, o) })
 	t.Run("apply signs the file into the registry", func(t *testing.T) { checkOrgApply(t, o) })
-	t.Run("plan reads an organization under another's domain", func(t *testing.T) { checkHostedOrgPlan(t, o) })
+}
+
+// The hosted organization has a test of its own: the registry limits what one
+// test may ask of it.
+func TestHostedOrgPlanAndApply(t *testing.T) {
+	hosted := hostedOrg(t, foundOrg(t))
+	t.Run("plan reads an organization under another's domain", func(t *testing.T) { checkHostedOrgPlan(t, hosted) })
+	t.Run("apply asks the hosted service that holds the key", func(t *testing.T) { checkHostedOrgApply(t, hosted) })
+}
+
+// hostedOrganization is an organization whose keys a hosted service holds;
+// here the test holds them.
+type hostedOrganization struct {
+	foundedOrg
+	parent       string
+	key, teamKey ed25519.PrivateKey
 }
 
 // hostedOrg registers an organisation the way a hosted one is: under o's
 // domain with o's controller's authorisation, its own key, its admin team and
 // its first record.
-func hostedOrg(t *testing.T, o foundedOrg) foundedOrg {
+func hostedOrg(t *testing.T, o foundedOrg) hostedOrganization {
 	t.Helper()
 	ctx := t.Context()
 	parent, err := orgcreate.OpenFounderController(o.home, o.domain)
@@ -85,7 +99,8 @@ func hostedOrg(t *testing.T, o foundedOrg) foundedOrg {
 		t.Fatal(err)
 	}
 	defer parent.Close()
-	key, hosted := newKey(t), o
+	hosted := hostedOrganization{foundedOrg: o, parent: o.domain, key: newKey(t), teamKey: newKey(t)}
+	key := hosted.key
 	hosted.domain = "hosted." + o.domain
 	client := awid.NewAWIDRegistryClient(o.stack.RegistryHTTPClient(t), o.stack.TXTResolver())
 	if err := client.TrustRegistryOrigin(o.pin); err != nil {
@@ -131,7 +146,7 @@ func hostedOrg(t *testing.T, o foundedOrg) foundedOrg {
 	if text, _ := io.ReadAll(answer.Body); answer.StatusCode != http.StatusOK {
 		t.Fatalf("register %s: %d %s", hosted.domain, answer.StatusCode, text)
 	}
-	if _, err := standingregistry.CreateTeam(ctx, o.stack.TXTResolver(), o.pin, hosted.domain, "admin", "", didOf(newKey(t)), key); err != nil {
+	if _, err := standingregistry.CreateTeam(ctx, o.stack.TXTResolver(), o.pin, hosted.domain, "admin", "", didOf(hosted.teamKey), key); err != nil {
 		t.Fatal(err)
 	}
 	signed, err := awid.SignOrganisationRecord(orgcreate.InitialOrganisationRecord(hosted.domain, o.pin, false), hosted.domain, o.pin, key)
@@ -144,23 +159,15 @@ func hostedOrg(t *testing.T, o foundedOrg) foundedOrg {
 	return hosted
 }
 
-func checkHostedOrgPlan(t *testing.T, o foundedOrg) {
-	hosted := hostedOrg(t, o)
+func checkHostedOrgPlan(t *testing.T, hosted hostedOrganization) {
 	hosted.define(t, "  admin: {}\n")
 	if out, err := hosted.plan(t); err != nil || out != nothingToApply+"\n" {
 		t.Fatalf("the file of a new hosted organization: %q, %v", out, err)
 	}
 	hosted.define(t, "  admin: { machines: { build-1: {} } }\n")
-	before := hosted.published(t)
-	want := "add machine build-1 to team admin\n1 change, not applied yet. aweb org apply cannot apply it yet: the hosted service holds the key that signs.\n"
+	want := "add machine build-1 to team admin\n1 change, not applied yet. Apply it with aweb org apply.\n"
 	if out, err := hosted.plan(t); err != nil || out != want {
 		t.Fatalf("one change to a hosted organization: %q, %v", out, err)
-	}
-	if out, err := hosted.apply(t, ""); err == nil || !strings.Contains(err.Error(), "cannot apply a hosted organization's file yet") {
-		t.Fatalf("apply to a hosted organization: %q, %v", out, err)
-	}
-	if after := hosted.published(t); !reflect.DeepEqual(before, after) {
-		t.Fatalf("a refused apply changed the record: %v", after)
 	}
 
 	hosted.define(t, "  admin: {}\n  product: {}\n")
@@ -170,7 +177,7 @@ func checkHostedOrgPlan(t *testing.T, o foundedOrg) {
 
 	// DNS now names another controller of the parent's domain, which has not
 	// authorized this organization.
-	resolver := staticTXTResolver{"_awid." + o.domain: {"awid=v1; controller=" + didOf(newKey(t)) + "; registry=" + o.pin + ";"}}
+	resolver := staticTXTResolver{"_awid." + hosted.parent: {"awid=v1; controller=" + didOf(newKey(t)) + "; registry=" + hosted.pin + ";"}}
 	var out bytes.Buffer
 	if err := runOrgPlan(t.Context(), &out, resolver, false); err == nil || !strings.Contains(err.Error(), "has not authorized") {
 		t.Fatalf("a hosted organization its parent's controller has not authorized: %q, %v", out.String(), err)

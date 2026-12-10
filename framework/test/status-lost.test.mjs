@@ -85,9 +85,9 @@ test("CLI: oats status prints LOST and the way back for a lost home only", async
 
   const text = fx.cli(["status"]);
   assert.equal(text.status, 0, text.stderr);
-  assert.match(rowLine(text.stdout, "s-lost"), /^ {6}• s-lost {2}LOST {2}\(branch /, text.stdout);
+  assert.match(rowLine(text.stdout, "s-lost"), /^ {6}• s-lost {2}LOST {2}\(directory\)/, text.stdout);
   assert.equal(lineAfter(text.stdout, "s-lost"), `          lost: oats session start --resume --home ${homes["s-lost"]} brings it back; so does the next oats session resume (run when OATS Desktop or oats tui opens) if it can vouch for the loss`);
-  for (const name of ["s-stopped", "s-exited", "s-never"]) assert.match(rowLine(text.stdout, name), new RegExp(`^ {6}• ${name} {2}idle {2}\\(branch `), name);
+  for (const name of ["s-stopped", "s-exited", "s-never"]) assert.match(rowLine(text.stdout, name), new RegExp(`^ {6}• ${name} {2}idle {2}\\(directory\\)`), name);
   assert.equal(text.stdout.split("\n").filter((l) => l.includes("lost:")).length, 1, "the way back once, under the lost row only");
 });
 

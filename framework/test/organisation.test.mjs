@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
 import { spawnSync } from "node:child_process";
+import { chooseTeam } from "../lib/seat-settings.mjs";
 
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
 
@@ -144,6 +145,15 @@ test("the agent that comes with aweb starts in an organisation that has only the
     assert.equal(result.defaultTeam.label, "main");
     assert.deepEqual(result.modules.map((m) => m.capability ?? m.id ?? m.name), ["aweb.messaging"]);
   }
+});
+
+test("a start that names no team joins the one the person is in, and none when that is not plain", () => {
+  const inIt = { person: {} }, out = { why: "you hold no certificate", code: "team_membership_missing" }, unread = { why: "the registry did not answer", code: "error" };
+  const choose = (main, product) => chooseTeam([{ label: "main", member: main }, { label: "product", member: product }]);
+  assert.deepEqual(choose(out, inIt), { label: "product", member: inIt });
+  assert.throws(() => choose(inIt, inIt), { code: "E_BAD_ARGS", message: /main and product/ });
+  assert.throws(() => choose(out, out), { code: "E_TEAM_MEMBERSHIP", message: /none of the teams/ });
+  assert.throws(() => choose(unread, inIt), { code: "E_TEAM_MEMBERSHIP", message: /in main: the registry did not answer.*--team: main, product/ });
 });
 
 test("a malformed file is refused with its line, and nothing is made", (t) => {

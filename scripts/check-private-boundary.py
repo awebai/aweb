@@ -90,12 +90,21 @@ HOSTED_ENDPOINT_BASELINE = {
     "/api/v1/spawn/agent-invitations",
     "/api/v1/spawn/agent-invitations/inspect",
     "/api/v1/spawn/agent-invitations/accept",
+    # The agent's own key ends its own hosted membership (docs/design/
+    # aweb-cli.md, Own leave). Deliberate public interface: only its team and
+    # certificate ids are sent.
+    "/api/v1/spawn/agent-leave",
     # Hosted team creation by a member of the acting team (aweb O8 .33;
     # docs/design/aweb-cli.md section 3.7). Deliberate new public operator
     # interface: the service keeps the new team's key, and the client confirms
     # the result through the registry's anonymous reads. The transport carries
     # public identity/team proofs, never hosted account schemas.
     "/api/v1/organisations/teams",
+    # Hosted apply by a member of the admin team (docs/design/aweb-cli.md
+    # section 3.7): the service signs the organisation's public record, and
+    # the client confirms it at the registry. The transport carries that
+    # record and public identity/team proofs.
+    "/api/v1/organisations/record",
     # Hosted email invitation of a person into one team, and its join
     # (aweb-adyx.11.6.2; docs/design/aweb-cli.md section 3.8). Deliberate
     # public operator interface: the mint is signed by the inviter's member

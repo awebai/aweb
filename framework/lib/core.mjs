@@ -3135,7 +3135,7 @@ export function launchFolderTrust({ harness, home, meta, yolo, launch, env = pro
 }
 
 /** Under aweb, a start records that its agent's own folder, `home`, is trusted, in the file this launch reads
- *  (`launch`, as launchFolderTrust takes it): the person agreed to it when they added this machine. A record
+ *  (`launch`, as launchFolderTrust takes it), as aweb machine add says. A record
  *  that cannot be written leaves the harness to ask, which the start's warning says. */
 function trustAgentHome({ harness, home, launch, launchConfig }) {
   if (!awebTrusts(harness)) return;

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
@@ -15,23 +16,41 @@ import (
 )
 
 func newOrgApplyCommand() *cobra.Command {
-	var home string
+	var home, human, humanDomain string
+	var timeout time.Duration
 	cmd := &cobra.Command{
-		Use:   "apply [--home DIR]",
+		Use:   "apply",
 		Short: "Sign aweb-org.yaml into the registry as the organization's definition",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
-			return runOrgApply(cmd.Context(), cmd.OutOrStdout(), &awid.NetTXTResolver{}, home, asJSON)
+			return runOrgApply(cmd.Context(), cmd.OutOrStdout(), &awid.NetTXTResolver{}, orgApply{
+				home: home, wait: timeout, named: personRequested(cmd),
+				person: func() (*personSelection, error) { return selectedOrNamedPerson(cmd, human, humanDomain) },
+			}, asJSON)
 		},
 	}
-	cmd.Flags().StringVar(&home, "home", "", "Protected founder setup directory (default .aweb-founder/DOMAIN)")
+	cmd.Flags().StringVar(&home, "home", "", "Protected founder setup directory, for a domain whose key you hold (default .aweb-founder/DOMAIN)")
+	addPersonFlags(cmd, &human, &humanDomain, "Apply a hosted organization's file")
+	cmd.Flags().DurationVar(&timeout, "timeout", 2*time.Minute, "How long to wait for the hosted service to apply the file")
 	return cmd
 }
 
+// orgApply is whose authority an apply uses: the key that the founder home
+// holds, or, for a hosted organisation, the person's membership of the admin
+// team. Their service is waited for that long.
+type orgApply struct {
+	home   string
+	person func() (*personSelection, error)
+	// named is whether the command names that person.
+	named bool
+	wait  time.Duration
+}
+
 // runOrgApply publishes the working directory's aweb-org.yaml as the
-// organisation's record, signed with the key the founder home holds.
-func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, home string, asJSON bool) error {
+// organisation's record, signed with the key the founder home holds or, for
+// a hosted organisation, by the hosted service.
+func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, request orgApply, asJSON bool) error {
 	definition, err := validOrgDefinition(ctx, out, asJSON)
 	if err != nil {
 		return err
@@ -40,14 +59,21 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 	if err != nil {
 		return err
 	}
-	if plan.hosted {
-		return refuse("hosted_unsupported", "aweb org apply cannot apply a hosted organization's file yet: the hosted service holds the key that signs.")
-	}
 	commit := definitionCommit(ctx, definition.source)
 	plan.record["definition_commit"] = commit
 	if len(plan.changes) == 0 && (commit == nil || commit == plan.current["definition_commit"]) {
 		return plan.write(out, asJSON, "unchanged", nothingToApply)
 	}
+	if plan.hosted {
+		if request.home != "" {
+			return usage("--home is for a domain whose key you hold; the hosted service holds the key of %s", definition.Organization)
+		}
+		return applyHostedOrg(ctx, out, resolver, plan, request, asJSON)
+	}
+	if request.named {
+		return usage("--human is for a hosted organization; the key of %s signs its file", definition.Organization)
+	}
+	home := request.home
 	if home == "" {
 		home = filepath.Join(".aweb-founder", definition.Organization)
 	}
