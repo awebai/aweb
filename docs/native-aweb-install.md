@@ -97,7 +97,7 @@ Answer `y`. You do this once. The agents this machine runs answer to you.
 ## 6. Start an agent
 
 ```sh
-aweb spawn aweb-agent --harness claude
+aweb spawn aweb-agent
 ```
 
 This starts the agent that comes with aweb. Near the end it prints
