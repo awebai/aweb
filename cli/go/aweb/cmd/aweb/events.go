@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
@@ -23,15 +24,21 @@ import (
 func newEventsCommand() *cobra.Command {
 	events := &cobra.Command{Use: "events", Short: "Follow what happens as it happens"}
 	var timeout int
+	var human, humanDomain string
 	stream := &cobra.Command{
 		Use:   "stream",
 		Short: "Listen to real-time agent events via SSE",
-		Args:  cobra.NoArgs,
+		Long: "Listen to real-time agent events via SSE.\n\n" +
+			"With --human DID --human-domain D, or signed in on this machine with no home\n" +
+			"selected, they are the person's own, in their active team or --team's: mail that\n" +
+			"arrives for them. It ends with the process that started it.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runEventsStream(cmd, timeout)
 		},
 	}
 	stream.Flags().IntVar(&timeout, "timeout", 0, "Stop after N seconds (0 = indefinite)")
+	addPersonFlags(stream, &human, &humanDomain, "Listen")
 	events.AddCommand(stream)
 	return events
 }
@@ -48,11 +55,7 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 		defer cancel()
 	}
 
-	home, err := selectedHome(cmd)
-	if err != nil {
-		return err
-	}
-	client, _, err := newTeamClient(ctx, home, selectedTeam(cmd))
+	connect, err := eventsClient(ctx, cmd)
 	if err != nil {
 		return err
 	}
@@ -68,7 +71,15 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 	// Ctrl-C) ends the subscription.
 	backoff := eventsReconnectInitialBackoff
 	for {
+		client, release, err := connect()
+		if err != nil {
+			return err
+		}
+		if client == nil {
+			return nil
+		}
 		stream, closeStream, err := openEventStream(ctx, client.Client)
+		release()
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -124,6 +135,42 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 			backoff = nextEventsBackoff(backoff)
 		}
 	}
+}
+
+// eventsClient is how each stream of a subscription is opened: the client and
+// what releases it once the stream is open, or no client where the
+// subscription is over. A home's is one client throughout. A person's is built
+// anew each time, so that between streams their custody is neither held, which
+// would refuse the commands that need it alone, nor able to sign. The person's
+// subscription also ends with the process that started it, as a program's that
+// ended without stopping it.
+func eventsClient(ctx context.Context, cmd *cobra.Command) (func() (*aweb.Client, func(), error), error) {
+	person, err := actingPerson(cmd)
+	if err != nil {
+		return nil, err
+	}
+	if person != nil {
+		startedBy := os.Getppid()
+		return func() (*aweb.Client, func(), error) {
+			if os.Getppid() != startedBy {
+				return nil, nil, nil
+			}
+			m, err := personMessaging(ctx, person, selectedTeam(cmd), cmd.CommandPath())
+			if err != nil {
+				return nil, nil, err
+			}
+			return m.Client, m.Close, nil
+		}, nil
+	}
+	home, err := selectedHome(cmd)
+	if err != nil {
+		return nil, err
+	}
+	client, _, err := newTeamClient(ctx, home, selectedTeam(cmd))
+	if err != nil {
+		return nil, err
+	}
+	return func() (*aweb.Client, func(), error) { return client, func() {}, nil }, nil
 }
 
 // Reconnect pacing. The common case is one reconnect every few minutes at the
