@@ -104,8 +104,11 @@ func TestHostedInviteFlagsAndTheEmailRefusal(t *testing.T) {
 		root.SetArgs(append([]string{"team", "invite"}, args...))
 		return root.Execute()
 	}
-	// Without --hosted an email recipient is still refused, before any home.
-	if err := invite("bob@example.com", "--team", "builders:acme.aweb.ai"); err == nil || !strings.Contains(err.Error(), "email_invitation_unavailable") && !refusedAs(t, err, "email_invitation_unavailable") {
+	hostedJoinHome(t)
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	// An email address is invited by a person, not from a home.
+	if err := invite("bob@example.com", "--team", "builders:acme.aweb.ai", "--identity-home", "/tmp/x"); err == nil || !strings.Contains(err.Error(), "email_invitation_unavailable") && !refusedAs(t, err, "email_invitation_unavailable") {
 		t.Errorf("an email invite without --hosted: %v", err)
 	}
 	for _, args := range [][]string{
@@ -117,8 +120,15 @@ func TestHostedInviteFlagsAndTheEmailRefusal(t *testing.T) {
 			t.Errorf("%v without --hosted: %v", args, err)
 		}
 	}
-	if err := invite("bob@example.com", "--hosted", "--team", "builders:acme.aweb.ai", "--service", "https://app.aweb.ai/api"); err == nil || !strings.Contains(err.Error(), "--human") {
-		t.Errorf("--hosted without the inviting person: %v", err)
+	// With no flag at all it is the person signed in here, at the terminal.
+	if err := invite("bob@example.com", "--team", "builders:acme.aweb.ai"); !errors.Is(err, personlocal.ErrNoSelection) {
+		t.Errorf("an email invite with nobody signed in: %v", err)
+	}
+	signedIn(t, "alice@example.com")
+	refused := errors.New("no person is at the terminal")
+	atTerminal(t, refused)
+	if err := invite("bob@example.com", "--team", "builders:acme.aweb.ai"); !errors.Is(err, refused) {
+		t.Errorf("an email invite by an agent on their machine: %v", err)
 	}
 	if err := invite("bob@example.com", "--hosted", "--founder-home", "/tmp/x", "--human", "did:aw:alice", "--human-domain", "acme.aweb.ai"); err == nil || !strings.Contains(err.Error(), "--founder-home") {
 		t.Errorf("--hosted beside --founder-home: %v", err)

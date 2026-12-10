@@ -112,6 +112,25 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		return out.String() + errOut.String(), err
 	}
 
+	// Signed in here and at the terminal, she gives only whom, where and as
+	// what; the service is her admin team's.
+	atTerminal(t, nil)
+	answers = append(answers, reply(200, claim(teamID)))
+	var plain, plainErr bytes.Buffer
+	short := newRootCommand(&plain, &plainErr)
+	short.SetArgs([]string{"team", "invite", "bob@example.test", "--team", teamID, "--name", "bob"})
+	if err := short.Execute(); err != nil || !strings.Contains(plain.String(), token) {
+		t.Fatalf("the invite with no person or service given: %v\n%s%s", err, plain.String(), plainErr.String())
+	}
+	// The service may be named by its origin, without its API mount.
+	answers = append(answers, reply(200, claim(teamID)))
+	named := base
+	base = strings.TrimSuffix(base, "/api")
+	if out, err := invite(); err != nil {
+		t.Fatalf("the invite naming the service's origin: %v\n%s", err, out)
+	}
+	base = named
+
 	answers = append(answers, reply(200, claim(teamID)))
 	out, err := invite()
 	if err != nil {
@@ -154,8 +173,8 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		t.Fatalf("an invite to a service the team does not name: %v, %d requests reached it", err, strays)
 	}
 	base = elsewhere
-	if mints != 5 {
-		t.Fatalf("the service saw %d mints for five invites; nothing may be retried", mints)
+	if mints != 7 {
+		t.Fatalf("the service saw %d mints for seven invites; nothing may be retried", mints)
 	}
 }
 
