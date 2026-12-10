@@ -75,8 +75,8 @@ def expected_binding(world, keeps):
                 service_origin=lane.SERVICE_ORIGIN,
                 api_base=inputs["service"],
                 delivery=dict(
-                    mode="session",
-                    runtime_owner="external-session",
+                    mode="native-channel",
+                    runtime_owner="native-channel",
                     primary_identity_home=str(SEAT_HOME),
                 ),
             ),

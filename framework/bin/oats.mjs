@@ -3080,11 +3080,11 @@ async function spawnCmd() {
           ({ label: spawnChoices.team, member } = ownTeam(wsPrepared.resolution.teams));
           wsPrepared = await prepareInstance(dirFlag(), name, { spawn: spawnChoices, remoteOptions, discovery });
         }
-        const settings = seatSettings(wsPrepared.resolution, member);
-        if (settings) {
-          wsPrepared = await prepareInstance(dirname(localPath), name, { spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: settings } } });
+        const seat = seatSettings(wsPrepared.resolution, member);
+        if (seat) {
+          wsPrepared = await prepareInstance(dirname(localPath), name, { spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: seat.settings } } });
           // An agent is named in its team as it is here: the name chosen for it is one the team has had nobody by.
-          if (flag("name") === undefined) teamNames = namesIn(wsPrepared.resolution.defaultTeam.team);
+          if (flag("name") === undefined) teamNames = namesIn(wsPrepared.resolution.defaultTeam.team, seat.person);
         }
       }
       // Each package the soul composes is the content the lock records (E_PACKAGE_INTEGRITY), before the

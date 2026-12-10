@@ -70,6 +70,18 @@ class Started(unittest.TestCase):
             with self.assertRaises(sc.Refused):
                 sc.check_started(changed, admission, BINDING, TEAM)
 
+    def test_a_claude_agent_s_start_ends_at_the_connect(self):
+        files, admission = self.results()
+        with self.assertRaises(sc.Refused):
+            sc.check_started(files, admission, BINDING, TEAM, channel=True)
+        files.pop("10-result.json")
+        sc.check_started(files, admission, BINDING, TEAM, channel=True)
+        with self.assertRaises(sc.Refused):
+            sc.check_started(files, admission, BINDING, TEAM)
+        files.pop("09-result.json")
+        with self.assertRaises(sc.Refused):
+            sc.check_started(files, admission, BINDING, TEAM, channel=True)
+
 
 HOME = "/w/cwd/agents/seat/instances/seat-1"
 SEAT_HOME = f"{HOME}/.aweb-standing-seat"
@@ -146,6 +158,41 @@ class Wake(unittest.TestCase):
             change(result, status)
             with self.assertRaises(sc.Refused):
                 sc.check_registered(result, status, HOME, TEAM)
+
+
+class Channel(unittest.TestCase):
+    def test_a_claude_agent_s_launch_loads_the_channel_and_registers_no_wake(self):
+        def answers():
+            launch = {
+                "hooks": {
+                    "launch": {
+                        "claude": "--plugin-dir '/p' --dangerously-load-development-channels "
+                        "plugin:aweb-channel-standing@inline"
+                    },
+                    "env": {"AWEB_DELIVERY": "channel"},
+                }
+            }
+            status = wake_status()
+            status["instances"] = []
+            return launch, status
+
+        sc.check_channel(*answers(), HOME)
+        for change in (
+            lambda x, w: x.clear(),
+            lambda x, w: x["hooks"]["launch"].clear(),
+            lambda x, w: x["hooks"]["launch"].update(
+                claude="--channels plugin:aweb-channel@awebai-marketplace"
+            ),
+            lambda x, w: x["hooks"]["env"].update(AWEB_DELIVERY="session"),
+            lambda x, w: w["readiness"].update(code="paused"),
+            lambda x, w: w.update(registration_faults=[{"path": "x", "reason": "bad"}]),
+            lambda x, w: w["readiness"].update(home="/elsewhere"),
+            lambda x, w: w.update(instances=wake_status()["instances"]),
+        ):
+            launch, status = answers()
+            change(launch, status)
+            with self.assertRaises(sc.Refused):
+                sc.check_channel(launch, status, HOME)
 
 
 SENT, CONVERSATION = (

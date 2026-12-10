@@ -10,6 +10,7 @@ import { v2Deployment } from './helpers/v2-deployment.mjs';
 import { startInstanceSession, restartInstanceSession, inspectInstanceSession, stopInstanceSession, harnessProcesses, retireInstance, DEV_CHANNEL_STATEMENT, FLAG_IGNORED_WARNING } from '../lib/core.mjs';
 import { DEV_CHANNEL_ENTRIES, FLAG_IGNORED_ENTRIES, CLAUDE_SESSION_HINT, STANDING_PLUGIN } from '../lib/launch-prompt-fixtures.mjs';
 import { waitUntil } from './helpers/host-fixture.mjs';
+import { enterFrameworkPair } from '../lib/framework-pair.mjs';
 import { readEvents } from '../lib/instance-events.mjs';
 import { LAUNCH_PANE_FORMAT } from '../lib/launch-prompt-transport.mjs';
 
@@ -458,4 +459,22 @@ test('a successful spawn answer carries launchPrompts in the shape a start recor
     assert.deepEqual(keysOf(started.launchPrompts), keys, `${name} start`);
     await stopWhenRunning(fx, home(name));
   }
+});
+
+// Last: a process that runs as aweb's stays so.
+test('a start that Claude, not set up yet, holds up tells the person what to do, and doing it works', async t => {
+  enterFrameworkPair();
+  const { fx, home } = fixture(t);
+  const h = home('dev-new');
+  await assert.rejects(fx.spawn('dev', { name: 'dev-new', launchConfig: 'question', launch: true }), e => {
+    assert.equal(e.code, 'E_SPAWN_INCOMPLETE');
+    assert.match(e.message, /^dev-new is running, but Claude is not ready \(blocked: unexpected prompt\)\. If Claude is not set up on this computer yet, run claude once and sign in\. Then start dev-new again: aweb stop dev-new, and aweb start dev-new\. /);
+    assert.ok(e.message.endsWith(`tmux -S ${meta(h).tmux.socket} attach -t ${meta(h).tmux.session}`), e.message);
+    return true;
+  });
+  // Claude is set up: it now shows what it shows of an agent's.
+  writeFileSync(join(fx.base, 'question-stub'), readFileSync(join(fx.base, 'confirm-stub'), 'utf8'));
+  await stopWhenRunning(fx, h);
+  await fx.inEnv(() => startInstanceSession(h));
+  assert.equal(meta(h).launched, true);
 });
