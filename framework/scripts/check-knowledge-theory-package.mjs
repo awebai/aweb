@@ -35,6 +35,8 @@ const PACKAGE_SOULS = [
   // package's own repository; it clones the workspace's host into its work/ to change a shared file.
   // No messaging slot: it takes the workspace's messaging default, so it stays the operator.
   { path: SETUP_EXPERT_PATH, name: "oats-setup-expert", work: "directory", capabilities: { "oats.setup": { from: "here" }, "oats.onboarding": { from: "here" }, "oats.coordination-setup": { from: "here" } }, why: "the setup expert reads oats.setup, oats.onboarding and oats.coordination-setup from its own package" },
+  // work: workspace, because the organisation's directory is where the file it edits is.
+  { path: "souls/aweb-agent", name: "aweb-agent", work: "workspace", capabilities: undefined, why: "it needs nothing but what every agent of aweb's has" },
 ];
 
 function inside(root, path) {

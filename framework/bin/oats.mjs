@@ -3004,6 +3004,14 @@ async function spawnCmd() {
   // <deployment>/agents would have no derivable deployment.
   let found;
   try { found = loadLocal(dirFlag()); } catch (e) { if (e?.code === "E_LOCAL_MISSING") bail("E_LOCAL_MISSING", `${e.message}: run this in your organisation's directory; aweb org create makes one`, e.details); else bail(e.code || "E_WORKSPACE_SCHEMA", e.message, e.details); }
+  if (basename(found.path) === ORG_FILE && teamFlag !== undefined) {
+    const { ADMIN, readOrganisation } = await import("../lib/organisation.mjs");
+    if (String(teamFlag) === ADMIN) {
+      let there;
+      try { there = readOrganisation(readFileSync(found.path), found.path).teams.find((t) => t.name !== ADMIN && t.souls.includes(name))?.name; } catch (e) { bail(e.code, e.message, e.details); }
+      bail("E_TEAM_ADMIN", `agents do not start in the admin team: ${there ? `start this one with aweb spawn ${name} --team ${there}` : `list ${name} under another team in ${ORG_FILE}, and start it there`}`);
+    }
+  }
   // An organisation's directory needs no sync of its own: the start that needs its packages' lock and its
   // agents/ makes them.
   const isPreview = args.includes("--preview");
@@ -3041,7 +3049,11 @@ async function spawnCmd() {
       wsPrepared = await prepareInstance(dirFlag(), name, { spawn: spawnChoices, remoteOptions, discovery });
       // In an organisation's directory the start gathers what its messaging needs: the person sets nothing by hand.
       if (local.organisation && !isPreview) {
-        const [{ seatSettings }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);
+        const [{ ownTeam, seatSettings }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);
+        if (spawnChoices.team === undefined && isFrameworkPair() && wsPrepared.resolution.slots.messaging === MESSAGING && wsPrepared.resolution.teams.length > 1) {
+          spawnChoices.team = ownTeam(wsPrepared.resolution.teams);
+          wsPrepared = await prepareInstance(dirFlag(), name, { spawn: spawnChoices, remoteOptions, discovery });
+        }
         const settings = seatSettings(wsPrepared.resolution);
         if (settings) wsPrepared = await prepareInstance(dirname(localPath), name, { spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: settings } } });
       }
