@@ -4072,8 +4072,14 @@ the keyed-spawn fields `decision`, `spawnIdempotencyKey`, `spawnCompleted` and
 ### The roster (`oats status --json`)
 
 ```text
-oats status [--dir <d>] [--max-age <s>] --json
+oats status [--dir <d>] [--max-age <s>] --json [--watch]
 ```
+
+`--watch` prints the answer on one line, a refusal included, now and again
+whenever an instance's row changes, so a caller need not ask again. It looks
+every two seconds at this machine's instances, asks no session provider, and
+takes no `--server` (`E_BAD_ARGS`). It ends when it is stopped, or when the
+process that started it ends.
 
 Not an envelope: `{root, agents, observation?, features, workspace?, problems?, warnings?}`
 (`observation` only with [`--max-age`](#observation-reuse-feature-observe-max-age-oats-0311)).
