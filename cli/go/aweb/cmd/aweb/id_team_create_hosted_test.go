@@ -881,6 +881,14 @@ func (w personTeamWorld) hostedRun(t *testing.T, args ...string) commandRun {
 	return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}
 }
 
+// waitForHostedTeam makes the command ask times more while a team is being
+// made.
+func waitForHostedTeam(t *testing.T, times int) {
+	wait, poll := hostedTeamCreateWait, hostedTeamCreatePoll
+	hostedTeamCreateWait, hostedTeamCreatePoll = time.Duration(times)*time.Millisecond, time.Millisecond
+	t.Cleanup(func() { hostedTeamCreateWait, hostedTeamCreatePoll = wait, poll })
+}
+
 // `aweb id team create` takes the hosted lane only with a nonempty --service,
 // and then only as a person: the local create's namespace and registry, a
 // standing home, and the hosted lane's operands without --service are each
@@ -915,9 +923,17 @@ func TestHostedTeamCreateOnTheCommandLine(t *testing.T) {
 		t.Fatalf("exit %d, sent %q: %s", run.exit, service.bodies, run.stdout)
 	}
 
-	service.answer(http.StatusAccepted, map[string]any{"status": "unsettled", "instruction_id": "instruction-1", "team_id": awid.BuildTeamID(w.op.domain, "builders")})
+	// The command waits for the team to be made, asking again, with one
+	// passphrase.
+	waitForHostedTeam(t, 2)
+	for range 3 {
+		service.answer(http.StatusAccepted, map[string]any{"status": "unsettled", "instruction_id": "instruction-1", "team_id": awid.BuildTeamID(w.op.domain, "builders")})
+	}
 	prompts = 0
 	run := w.hostedRun(t, append(create, "--service", service.base)...)
+	if sent := service.sent(); sent != 4 {
+		t.Fatalf("sent %d, after one refused: %s", sent, run.stdout)
+	}
 	if run.exit != 0 {
 		t.Fatalf("exit %d: %s %s", run.exit, run.stdout, run.stderr)
 	}

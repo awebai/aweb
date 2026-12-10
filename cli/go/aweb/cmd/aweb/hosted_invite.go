@@ -16,7 +16,7 @@ import (
 
 // hostedInviteRequest is a hosted team's address invitation, minted by a
 // person who holds the organisation's admission authority through their
-// membership of AdmissionTeam, into Team or, with none, invitedTeam's.
+// membership of AdmissionTeam, into Team, which invitedTeam completes.
 type hostedInviteRequest struct {
 	Address, Team, Name, Service, AdmissionTeam string
 }
@@ -53,12 +53,12 @@ type hostedInviteClaim struct {
 func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInviteRequest, resolver awid.TXTResolver) (hostedInviteOutput, error) {
 	var none hostedInviteOutput
 	personDomain := awconfig.NormalizeDomain(p.Domain)
-	if strings.TrimSpace(req.Team) == "" {
+	if !strings.Contains(req.Team, ":") {
 		person, err := loadHumanParent(personDomain, strings.TrimSpace(p.ID))
 		if err != nil {
 			return none, err
 		}
-		if req.Team, err = invitedTeam(person, strings.TrimSpace(req.AdmissionTeam)); err != nil {
+		if req.Team, err = invitedTeam(person, strings.TrimSpace(req.Team), strings.TrimSpace(req.AdmissionTeam)); err != nil {
 			return none, err
 		}
 	}
