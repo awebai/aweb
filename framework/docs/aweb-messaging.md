@@ -265,15 +265,16 @@ codes are:
 
 An agent's id dies when it is retired. Retire undoes what the receipt it is
 handed proves the start did outside the home, and the kernel then removes the
-home, with the seat's key in it.
+home, with the seat's key in it: the recovery copy leaves the seat's identity
+home out.
 - It removes the home's wake registration (`aweb wake deregister`), and
   revokes the seat's membership with the team's key, in the founder home that
   admitted it (`aweb id team remove-member --founder-home`). Running either
   again changes nothing.
 - A step that fails keeps the home, and the next retire goes on:
   `seat_wake_registered`, `seat_member`. `seat_member` is also the answer for
-  a team whose key is not on this computer; it names the certificate for
-  whoever holds the key to remove.
+  a team no founder home on this computer holds the key of; it names the
+  certificate for whoever holds the key to remove.
 - So does an admission whose outcome is not known (`seat_admission_unsettled`),
   or whose result is not the one the receipt pins
   (`seat_admission_unreadable`).

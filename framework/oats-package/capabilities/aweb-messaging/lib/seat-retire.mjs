@@ -68,7 +68,7 @@ function undo(receipt, home, env, run) {
     const certificate = admittedCertificate(receipt, home);
     if (!certificate) return incomplete("seat_admission_unreadable", "the admission's result in the home is not the one the receipt pins; the home is kept");
     const founder = JSON.parse(env.OATS_SETTINGS || "{}").team_founder_home;
-    if (!founder) return incomplete("seat_member", `this agent is a member of ${binding.team.id}, whose key is not on this computer: whoever holds it removes the member certificate ${certificate}; the home is kept`);
+    if (!founder) return incomplete("seat_member", `this agent is a member of ${binding.team.id}, and this retire has no founder home to remove it with: whoever holds the team's key removes the member certificate ${certificate}; the home is kept`);
     const why = failed(run, receipt, ["id", "team", "remove-member", "--team", binding.team.name, "--namespace", binding.team.namespace, "--cert-id", certificate, "--founder-home", founder, "--json"]);
     if (why) return incomplete("seat_member", `${why}; the agent is still a member of ${binding.team.id}, and its home is kept`);
   }

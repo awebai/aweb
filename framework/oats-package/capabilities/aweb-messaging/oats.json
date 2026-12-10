@@ -31,6 +31,7 @@
     "retire": "bin/aweb-messaging.mjs retire"
   },
   "spawnReceipt": true,
+  "retirement": { "disposable": { "home": [".aweb-standing-seat"] } },
   "settings": {
     "enrollment_identity_home": {
       "hostOnly": true,

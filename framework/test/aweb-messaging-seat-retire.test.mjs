@@ -5,11 +5,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { STEPS, artifactRefs, initialReceipt, withStep } from "../oats-package/capabilities/aweb-messaging/lib/receipt.mjs";
+import { basename, join } from "node:path";
+import { SEAT_HOME, STEPS, artifactRefs, initialReceipt, withStep } from "../oats-package/capabilities/aweb-messaging/lib/receipt.mjs";
 import { retireSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-retire.mjs";
+import { cli, fixture, hookCapability, pathsNamed, recoveryRootOf, spawn, write } from "./helpers/retire-work-safety-fixture.mjs";
 
 function home(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aweb-retire-")));
@@ -133,4 +134,23 @@ test("a receipt whose binding names another seat home is a mismatch even when no
   const h = home(t);
   const r = retireSeat({ OATS_INSTANCE_HOME: h, OATS_META: JSON.stringify({ ...receiptFor(h), binding: { ...receiptFor(h).binding, seat_home: join(h, ".aweb-elsewhere") } }) });
   assert.equal(r.meta.reason, "binding_seat_home_mismatch");
+});
+
+// A real retire of a home whose capability declares what aweb.messaging's manifest does.
+const RETIREMENT = JSON.parse(readFileSync(new URL("../oats-package/capabilities/aweb-messaging/oats.json", import.meta.url), "utf8")).retirement;
+test("a retired agent's key is in no recovery copy; a retire that fails keeps it in the home", () => {
+  for (const [purpose, hook, kept] of [["gone", "", false], ["kept", `console.log(JSON.stringify({ meta: { retired: false, reason: "not yet" } }));`, true]]) {
+    const capability = hookCapability(hook);
+    capability["acme.hook"].manifest.retirement = RETIREMENT;
+    const f = fixture({ capabilities: capability });
+    const spawned = spawn(f, purpose);
+    write(join(spawned.home, "notes", "x.md"), "an authored note\n");
+    const key = join(spawned.home, SEAT_HOME, "signing.key");
+    write(key, "a private key\n");
+    const retired = cli(f, ["retire", basename(spawned.home), "--json"]);
+    assert.equal(retired.status === 0, !kept, `${retired.stdout}${retired.stderr}`);
+    assert.equal(existsSync(key), kept);
+    assert.notDeepEqual(pathsNamed(recoveryRootOf(spawned.home), "x.md"), [], "a recovery was made");
+    assert.deepEqual(pathsNamed(recoveryRootOf(spawned.home), "signing.key"), []);
+  }
 });
