@@ -4,8 +4,8 @@
  *  resolution's (lib/teams.mjs). Every answer is the pair's own aweb client's. */
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { isFrameworkPair } from "./framework-pair.mjs";
 import { MESSAGING } from "./organisation.mjs";
@@ -28,22 +28,41 @@ function ask(client, argv) {
   return { why: json?.error?.message || r.error?.message || String(r.stderr || "").trim() || `aweb answered ${r.status ?? r.signal}` };
 }
 
+const nativeClient = () => realpathSync(join(PKG_ROOT, "..", "aweb"));
+/** The person's own current certificate in `team`, read at its registry and written to `exported`. */
+function fetchCert(client, team, exported) {
+  const [name, namespace] = team.split(":");
+  return ask(client, ["id", "team", "fetch-cert", "--team", name, "--namespace", namespace, "--export", exported, "--json"]);
+}
+
+/** The one team, of those that offer a start's soul (`teams`, a resolution's), whose member this person is:
+ *  what a start that names none joins. */
+export function ownTeam(teams) {
+  const asked = teams.map(({ label, team }) => {
+    const exported = join(tmpdir(), `${randomUUID()}.json`);
+    try { return { label, why: fetchCert(nativeClient(), team, exported).why }; } finally { rmSync(exported, { force: true }); }
+  });
+  const own = asked.filter((t) => !t.why);
+  if (own.length === 1) return own[0].label;
+  if (own.length) throw fail("E_BAD_ARGS", `you are in ${own.map((t) => t.label).join(" and ")}: name the one this agent joins with --team`);
+  throw fail("E_TEAM_MEMBERSHIP", `you cannot start this agent in any team that offers its soul:\n${asked.map((t) => `${t.label}: ${t.why}`).join("\n")}`);
+}
+
 /** aweb.messaging's settings for a start of `resolution` (lib/instance-resolution.mjs), or null when the
  *  soul takes no messaging. */
 export function seatSettings(resolution) {
   if (resolution.slots.messaging !== MESSAGING) return null;
   const team = resolution.defaultTeam?.team;
-  if (!team) throw fail("E_BAD_ARGS", "name the team this agent joins: --team <team>");
+  if (!team) throw fail("E_TEAM_NOT_ELIGIBLE", "no team offers this soul: list it under a team other than admin in aweb-org.yaml");
   if (!isFrameworkPair()) throw fail("E_BAD_ARGS", "an agent joins its team through aweb: start it with aweb spawn");
-  const client = realpathSync(join(PKG_ROOT, "..", "aweb"));
+  const client = nativeClient();
   const state = join(realpathSync(homedir()), ".config", "aw");
 
   // Who: the person's own current certificate in the team, read at its registry, and kept by its bytes.
   const memberships = join(state, "memberships");
   mkdirSync(memberships, { recursive: true, mode: 0o700 });
   const exported = join(memberships, `${randomUUID()}.part`);
-  const [name, namespace] = team.split(":");
-  const member = ask(client, ["id", "team", "fetch-cert", "--team", name, "--namespace", namespace, "--export", exported, "--json"]);
+  const member = fetchCert(client, team, exported);
   if (member.why) throw fail("E_TEAM_MEMBERSHIP", `you cannot start an agent in ${team}: ${member.why}`);
   const { person } = member.json;
   const membership = digest(exported), kept = join(memberships, `${membership}.json`);

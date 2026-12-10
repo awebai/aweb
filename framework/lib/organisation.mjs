@@ -7,6 +7,8 @@ import { oatsError } from "./errors.mjs";
 import { parseOrgDefinition } from "./org-definition.mjs";
 import { memberNameOf } from "./teams.mjs";
 
+/** The team of the people who administer the organisation. No agent is a member of it. */
+export const ADMIN = "admin";
 /** The capability that makes an agent a member of its team. */
 export const MESSAGING = "aweb.messaging";
 
@@ -30,8 +32,10 @@ export function readOrganisation(bytes, path) {
  * The workspace value of `definition`, the file at `path`. Its members are the repositories the file lists,
  * for the organisation or for a team. A soul's teams are those that offer it from what they may offer: the
  * organisation's repositories, a package, or the team's own repositories. A default capability comes from the
- * first of the organisation's repositories that has it, else from a package. Every soul's messaging is
- * MESSAGING, from `builtin`, the kernel's own package requests, whose versions the file cannot change. `keyOf(ref)` is a repository's key,
+ * first of the organisation's repositories that has it, else from a package. `builtin` is the kernel's own
+ * package requests, whose versions the file cannot change: what comes with aweb. Every soul's messaging is
+ * MESSAGING, from there, and a team offers a soul that comes with aweb as it does a repository's. A start
+ * never takes an agent into ADMIN, so that team offers none. `keyOf(ref)` is a repository's key,
  * `capabilitiesOf(ref)` the names of the capabilities in it (asked only when the file names defaults).
  */
 export async function organisationWorkspace(definition, path, { keyOf, capabilitiesOf, builtin }) {
@@ -50,13 +54,13 @@ export async function organisationWorkspace(definition, path, { keyOf, capabilit
   const offers = new Map();
   const reposOf = (refs) => refs.map((ref) => memberNameOf(keyOf(ref)));
   const shared = reposOf(definition.repositories);
-  for (const team of definition.teams) for (const soul of team.souls) {
+  for (const team of definition.teams) for (const soul of team.name === ADMIN ? [] : team.souls) {
     const from = soul.includes("/") ? soul.slice(0, soul.indexOf("/")) : null;
     const owner = from && ![...shared, ...reposOf(team.repositories)].includes(from)
       && definition.teams.find((other) => reposOf(other.repositories).includes(from));
     if (owner) throw invalid(path, `${path}: teams: ${team.name} cannot offer ${soul}, which is in ${owner.name}'s own repository`, { team: team.name, soul });
     const keys = soul.includes("/") ? [soul]
-      : [...definition.repositories, ...team.repositories].map((ref) => `${memberNameOf(keyOf(ref))}/${soul}`);
+      : [...[...definition.repositories, ...team.repositories].map((ref) => memberNameOf(keyOf(ref))), ...Object.keys(builtin)].map((from) => `${from}/${soul}`);
     for (const key of new Set(keys)) offers.set(key, [...(offers.get(key) ?? []), team.name]);
   }
   const capabilities = {};
@@ -71,6 +75,7 @@ export async function organisationWorkspace(definition, path, { keyOf, capabilit
     name: definition.organization,
     organisation: definition.organization,
     members: [...members.values()],
+    shipped: Object.keys(builtin),
     packages: { ...Object.fromEntries(definition.packages.map(({ id, version }) => [id, version])), ...builtin },
     teams: Object.fromEntries(definition.teams.map((team) => [team.name, { team: team.teamId }])),
     souls: Object.fromEntries([...offers].map(([key, teams]) => [key, { teams, ...(teams.length === 1 ? { default: teams[0] } : {}) }])),

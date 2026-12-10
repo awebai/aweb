@@ -70,7 +70,8 @@ import { envRows, recordedTeams } from "./teams.mjs";
 import { safeText } from "./refused-text.mjs";
 import { PANE_PATH_FIX, harnessNotOnPanePath, harnessUnavailable, launchConfigAmbiguous, launchConfigUnknown, launchConfigUnknownFix, launchLayers, launchPreferenceUnmatched, launchPreferenceUnmatchedProblem, launchReport, selectionFrom } from "./launch-preference.mjs";
 import { shq, shellWord } from "./shell-word.mjs";
-import { CONFIG_DIR_VAR, HARNESS_FOLDER_VAR, claudeTrusts, codexTrustsRoot, harnessConfigFile, harnessTrustWarning, launchConfigFolder } from "./harness-trust.mjs";
+import { CONFIG_DIR_VAR, HARNESS_FOLDER_VAR, awebTrusts, claudeTrusts, codexTrustsRoot, harnessConfigFile, harnessTrustWarning, launchConfigFolder } from "./harness-trust.mjs";
+import { harnessTrust } from "./harness-trust-write.mjs";
 async function materializePreparedDefault(prepared, home) { const m = await import("./instance-resolution.mjs"); return m.materializePrepared(prepared, home); }
 /** What a home's record says of the workspace and the teams, from the prepared resolution: the
  *  final record's, the spawn-in-progress marker's, and a preview's question to a session provider. */
@@ -3133,6 +3134,15 @@ export function launchFolderTrust({ harness, home, meta, yolo, launch, env = pro
   return { trustHome, covered, file, ...(note ? { note } : {}), warning: harnessTrustWarning({ harness, root, file, from, covered }) };
 }
 
+/** Under aweb, a start records that its agent's own folder, `home`, is trusted, in the file this launch reads
+ *  (`launch`, as launchFolderTrust takes it): the person agreed to it when they added this machine. A record
+ *  that cannot be written leaves the harness to ask, which the start's warning says. */
+function trustAgentHome({ harness, home, launch, launchConfig }) {
+  if (!awebTrusts(harness)) return;
+  try { harnessTrust(home, { harness, launch, launchConfigs: launchConfig ? { [launchConfig.name]: launchConfig } : {} }); }
+  catch (e) { if (!isKernelCode(e?.code)) throw e; }
+}
+
 /** The harness command line of a recipe. With no configuration the bytes
  *  equal what spawn rendered before recipes: env prefix, the executable, the
  *  harness's own arguments, capability launch args, the task prompt. A
@@ -5602,7 +5612,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
     // A session provider runs the harness in its own place, with its own trust of the folder, and is
     // handed the launch as data (providerLaunchInput): no command line is rendered or recorded.
     let folderTrust = provider ? { trustHome: false } : folderTrustOn(launchEnvOn(expectedEnv.pane, removedEnv));
-    if (!launch && folderTrust.warning) warnings.push(folderTrust.warning);
+    if (!launch && folderTrust.warning && !awebTrusts(harness)) warnings.push(folderTrust.warning);
     let cmdline = provider ? undefined : renderLaunchRecipe(recipe, { home, instance, trustHome: folderTrust.trustHome });
 
     // Module skills as materialize landed them (flat, .agents/skills/<skill>/),
@@ -5791,6 +5801,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       }
       // Folder trust on the same pane: the warning is about the file this launch reads, and codex's
       // trust of the home follows that file.
+      if (!folderTrustOn(actualEnv).covered) trustAgentHome({ harness, home, launch: actualEnv, launchConfig });
       const actualTrust = folderTrustOn(actualEnv);
       if (actualTrust.warning) spawnWarnings.push(actualTrust.warning);
       if (actualTrust.trustHome !== folderTrust.trustHome) {
@@ -8724,6 +8735,16 @@ function startSession(home, o) {
     if (scope.warning) warnings.push(unscoped = scope.warning);
     return scope.wrapper;
   };
+  // Under aweb, this agent's own folder is trusted by the file the pane's harness reads (trustAgentHome).
+  const trustOn = (pane) => {
+    const { harness: name, config } = launchPlan ?? {};
+    if (!awebTrusts(name)) return;
+    const launch = launchEnvironment({ configEnv: config?.env, configName: config?.name, removed, env: o.env || process.env, pane, cwd: realHome });
+    const read = () => launchFolderTrust({ harness: name, home: realHome, meta, yolo: launchPlan.yolo, launch, env: o.env || process.env, configEnv: config?.env, launchConfig: config?.name });
+    if (!read().covered) trustAgentHome({ harness: name, home: realHome, launch, launchConfig: config });
+    const { warning } = read();
+    if (warning) warnings.push(warning);
+  };
   let envHandoff;
   const privateWindowCommand = (command) => { envHandoff = launchEnvHandoff(realHome, id, paneEnv); return envHandoff.wrap(command); };
   let reused = "new";
@@ -8741,6 +8762,7 @@ function startSession(home, o) {
     if (inPlace) {
       const pane = paneEnvironment(socket, session, o.io, realHome);
       loginOn(pane);
+      trustOn(pane);
       const scope = scopeOn(pane);
       if (scope) windowCmd = windowCommand(scope);
       launchController = makeLaunchController();
@@ -8773,6 +8795,7 @@ function startSession(home, o) {
       // One read of the pane's environment answers both: the executable and the scope.
       const pane = paneEnvironment(socket, session, o.io, realHome);
       loginOn(pane);
+      trustOn(pane);
       const looked = lookAgain(() => pane);
       if (looked) planExtra.launch = launchPlan.recipe;
       noteReplacedExecutable();

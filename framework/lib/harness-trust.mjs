@@ -18,6 +18,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
+import { isFrameworkPair } from "./framework-pair.mjs";
 
 const real = (p) => { try { return realpathSync.native(p); } catch { return resolve(p); } };
 const userHome = (env) => env.HOME || homedir();
@@ -154,6 +155,10 @@ export function codexTrustsRoot(root, { env = process.env } = {}) {
 /** The deployment path as one shell word: as is when it needs no quoting, else single-quoted. */
 const shellWord = value => /^[A-Za-z0-9_\/.,:@%+=-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\"'\"'") + "'";
 
+/** Under aweb, whether a launch on `harness` whose folder trust is not covered is one whose folder aweb
+ *  itself records as trusted (trustAgentHome in core.mjs): what adding the machine agreed to. */
+export const awebTrusts = (harness) => isFrameworkPair() && harness === "claude";
+
 /** The spawn and readiness warning for a launch whose harness configuration does not trust the
  *  deployment (`file`, the file the launch reads, and `from`, where the launch gets the variable
  *  that selects it; `problem` when the launch configuration does not resolve it); null when
@@ -167,5 +172,6 @@ export function harnessTrustWarning({ harness, root, file, from, problem, unread
   if (covered || !Object.hasOwn(CONFIG_DIR_VAR, harness)) return null;
   if (unreadable) return `${harness} folder trust: the configuration file this launch will read could not be established (${unreadable}); nothing is said about its trust`;
   if (problem) return `${harness} folder trust is not established: ${problem}`;
+  if (isFrameworkPair()) return `${harness} will ask whether you trust this agent's folder: answer it in the agent's window`;
   return `${harness} folder trust is not established in ${file}${from ? ` (${from})` : ""}: oats harness trust --dir ${shellWord(root)}`;
 }
