@@ -161,11 +161,18 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 	}
 	fresh := kept == nil
 	if fresh {
-		machine, err := checkSeatBindingMachine(ctx, b.Issuer, b.Person, resolver)
+		machine, member, err := readSeatCreatable(b, *e.membership)
 		if err != nil {
 			return nil, err
 		}
-		membership, err := checkSeatBindingCreatable(ctx, b, machine, team, *e.membership, resolver)
+		read, err := readSeatEvidence(ctx, b, issued.bundle, e.seat.subject(), member, resolver)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := machine.check(b.Issuer, b.Person, read.status); err != nil {
+			return nil, err
+		}
+		membership, _, err := member.check(b, read)
 		if err != nil {
 			return nil, err
 		}
@@ -176,7 +183,7 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 		if err != nil {
 			return nil, err
 		}
-		prepared, err := prepareHostedAcceptSubject(ctx, b, issued, request, resolver)
+		prepared, err := prepareHostedAcceptSubject(b, issued, request, read.status)
 		if err != nil {
 			return nil, err
 		}

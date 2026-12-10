@@ -11,7 +11,7 @@ import (
 // record, never the child's controller directly (docs/id-certificates.md §2).
 func verifyIDNamespaceAuthority(domain string, authority DomainAuthority, controller string, delegation map[string]any) error {
 	bad := idCertificateRefusal(IDRefusalEvidenceUnavailable)
-	if !idCertificateDomain(domain) || !idCertificateIDValid(controller, true) || !idCertificateIDValid(authority.ControllerDID, true) {
+	if !IDCertificateDomain(domain) || !idCertificateIDValid(controller, true) || !idCertificateIDValid(authority.ControllerDID, true) {
 		return bad
 	}
 	if !authority.Inherited {
@@ -24,7 +24,7 @@ func verifyIDNamespaceAuthority(domain string, authority DomainAuthority, contro
 		return bad
 	}
 	parent, ok := delegation["parent_domain"].(string)
-	if !ok || !idCertificateDomain(parent) || !strings.HasSuffix(domain, "."+parent) || authority.DNSName != AWIDTXTName(parent) || delegation["parent_controller_key"] != authority.ControllerDID || delegation["controller_key"] != controller {
+	if !ok || !IDCertificateDomain(parent) || !strings.HasSuffix(domain, "."+parent) || authority.DNSName != AWIDTXTName(parent) || delegation["parent_controller_key"] != authority.ControllerDID || delegation["controller_key"] != controller {
 		return bad
 	}
 	return nil

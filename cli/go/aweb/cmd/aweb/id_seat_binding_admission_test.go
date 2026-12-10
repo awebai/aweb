@@ -15,26 +15,23 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-// before_admission reads, before the team signs the seat's certificate, that
-// the seat home holds this binding's created key with the machine's leaf for
-// it installed: the bound machine its immediate parent, the bound person its
-// nearest human, verified at the seat's pin. The machine, team, registry and
-// membership checks are made again.
-func TestSeatBindingBeforeAdmission(t *testing.T) {
+// The team signs only for this binding's issued seat: its home holds the
+// created key with the machine's leaf for it installed, the bound machine its
+// immediate parent, verified against the registry.
+func TestSeatBindingAdmissibleSeat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	w := newSeatBindingMembershipWorld(t, ctx)
-	resolver := w.op.stack.TXTResolver()
-	machine, err := checkSeatBindingMachine(ctx, w.binding.Issuer, w.binding.Person, resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	team, err := checkSeatBindingTeam(ctx, w.binding.Team, resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	admission := func(t *testing.T, binding map[string]any, seatKey string) string {
-		return w.seatCheck(t, "before_admission", binding, seatKey)
+	team := resolvedHome(t, w.op.home).Root
+	// admit runs the guarded admission of binding's seat at seatKey.
+	admit := func(t *testing.T, resolver awid.TXTResolver, binding map[string]any, seatKey string) commandRun {
+		t.Helper()
+		binding["team"].(map[string]any)["admission_home"] = team
+		run := w.guardedAdmit(t, resolver, team, seatKey, w.admitEffect(t, binding, seatKey, admitAttempt))
+		if w.keptAdmission(t, binding["binding_id"].(string)) != nil {
+			t.Fatal("the refusal kept an admission")
+		}
+		return run
 	}
 	// issued is a created seat the bound machine has issued.
 	issued := func(t *testing.T) (map[string]any, string) {
@@ -42,44 +39,6 @@ func TestSeatBindingBeforeAdmission(t *testing.T) {
 		w.issueSeat(t, ctx, w.machine, binding["seat_home"].(string))
 		return binding, key
 	}
-	leafID := func(t *testing.T, seat string) string {
-		bundle, err := standinghome.LoadInstalledChain(seat)
-		if err != nil {
-			t.Fatal(err)
-		}
-		chain, err := awid.IDChainFromBundle(bundle)
-		if err != nil {
-			t.Fatal(err)
-		}
-		id, err := chain.Leaf().CertificateID()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
-
-	t.Run("answers the seat's verified leaf and the facts it verified", func(t *testing.T) {
-		binding, key := issued(t)
-		seat := binding["seat_home"].(string)
-		before := treeOf(t, seat)
-		out := w.preflight(t, admission(t, binding, key)).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat", "membership")
-		want := map[string]any{
-			"surface": map[string]any{"name": "standing-seat-binding", "version": float64(1)}, "mode": "check", "stage": "before_admission",
-			"binding_id": "0b6f0f5e-6a0e-4c4b-9a52-2c3a4f1b7d10", "machine": asJSONObject(t, machine), "team": asJSONObject(t, team),
-			"seat": map[string]any{
-				"did_key": key, "identity_scope": "local", "certificate_id": leafID(t, seat),
-				"immediate_parent": w.binding.Issuer.ID, "nearest_human": w.binding.Person, "valid": true,
-			},
-			"membership": map[string]any{"team_id": w.op.teamID, "certificate_id": w.handback.CertificateID, "certificate_sha256": w.handback.CertificateSHA256, "verified": true},
-		}
-		if !reflect.DeepEqual(out, want) {
-			t.Fatalf("answer %v\nwant %v", out, want)
-		}
-		if !reflect.DeepEqual(treeOf(t, seat), before) {
-			t.Fatal("the read changed the seat home")
-		}
-	})
-
 	t.Run("refuses a seat whose leaf was changed after the machine signed it", func(t *testing.T) {
 		binding, key := issued(t)
 		path := filepath.Join(binding["seat_home"].(string), standinghome.InstalledChainFile)
@@ -97,14 +56,14 @@ func TestSeatBindingBeforeAdmission(t *testing.T) {
 		if err := os.WriteFile(path, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		requireGuardRefusal(t, w.preflight(t, admission(t, binding, key)), codeSeatBindingMismatch, 2)
+		requireGuardRefusal(t, admit(t, w.op.stack.TXTResolver(), binding, key), codeSeatBindingMismatch, 2)
 	})
 
 	t.Run("refuses a seat that is not this binding's issued seat", func(t *testing.T) {
 		for name, prepare := range map[string]func(t *testing.T) (map[string]any, string){
 			"a seat not issued yet": func(t *testing.T) (map[string]any, string) {
 				binding, key := w.createdSeat(t)
-				run := w.preflight(t, admission(t, binding, key))
+				run := admit(t, w.op.stack.TXTResolver(), binding, key)
 				if !bytes.Contains(run.stdout, []byte("has not been issued")) {
 					t.Fatalf("stdout %s, want the seat reported not issued", run.stdout)
 				}
@@ -160,11 +119,10 @@ func TestSeatBindingBeforeAdmission(t *testing.T) {
 				binding, key := prepare(t)
 				seat := binding["seat_home"].(string)
 				before := treeOf(t, seat)
-				file := admission(t, binding, key)
-				requireGuardRefusal(t, w.preflight(t, file), codeSeatBindingMismatch, 2)
+				requireGuardRefusal(t, admit(t, w.op.stack.TXTResolver(), binding, key), codeSeatBindingMismatch, 2)
 				// The seat is read before any network read: with no DNS, the
 				// refusal is still the seat's.
-				requireGuardRefusal(t, w.preflightWith(t, failingTXTResolver{}, file), codeSeatBindingMismatch, 2)
+				requireGuardRefusal(t, admit(t, failingTXTResolver{}, binding, key), codeSeatBindingMismatch, 2)
 				if !reflect.DeepEqual(treeOf(t, seat), before) {
 					t.Fatal("the refusal changed the seat home")
 				}

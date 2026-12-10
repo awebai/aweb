@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -63,7 +61,7 @@ func readSeatChain(b seatBinding, seat seatBindingSeat, bundle map[string]any) (
 	return read, nil
 }
 
-// checkMachine is checkSeatBindingMachine's rule read from the chain alone,
+// checkMachine is the bound machine's rule read from the chain alone,
 // for an admitter that cannot read the machine's home: the seat's issuer is
 // the bound machine, an agent directly under the bound person.
 func (c seatChain) checkMachine(b seatBinding, seat seatBindingSeat) error {
@@ -73,8 +71,7 @@ func (c seatChain) checkMachine(b seatBinding, seat seatBindingSeat) error {
 	return nil
 }
 
-// readIssuedSeat is before_admission's local precondition, read before any
-// network read: this binding's seat, pinned at the issuer's registry, with an
+// readIssuedSeat is the issued seat's local reading, before any network read: this binding's seat, pinned at the issuer's registry, with an
 // installed chain that reads as the seat's chain.
 func readIssuedSeat(b seatBinding, seat seatBindingSeat) (issuedSeat, error) {
 	self, err := bindingSeat(b, seat)
@@ -94,23 +91,17 @@ func readIssuedSeat(b seatBinding, seat seatBindingSeat) (issuedSeat, error) {
 	return issuedSeat{self: self, seatChain: chain}, nil
 }
 
-// checkIssuedSeat verifies the seat's installed chain.
-func checkIssuedSeat(ctx context.Context, b seatBinding, seat issuedSeat, resolver awid.TXTResolver) (seatBindingSeatFacts, error) {
-	return seat.check(ctx, b, seatBindingSeat{DIDKey: seat.self.record.DID}, resolver)
+// subject is whose status the seat's chain is verified by.
+func (s seatBindingSeat) subject() awid.IDChainSubject {
+	return awid.IDChainSubject{ID: s.DIDKey, DIDKey: s.DIDKey}
 }
 
-// check verifies c at the issuer's registry, checked against the issuer
-// domain's _awid record: every link current, and the seat a valid agent
-// whose nearest human is the bound person. It is the one verifier of a
+// check holds c to the registry's status: every link current, and the seat a
+// valid agent whose nearest human is the bound person. It is the one verifier of a
 // seat's chain, whether read from the seat's home or handed off.
-func (c seatChain) check(ctx context.Context, b seatBinding, seat seatBindingSeat, resolver awid.TXTResolver) (seatBindingSeatFacts, error) {
-	status, err := pinnedStatus(ctx, resolver, b.Issuer.Domain, b.Issuer.RegistryURL)
-	if err != nil {
-		return seatBindingSeatFacts{}, seatBindingUnavailable("read seat %s's status at %s: %v", seat.DIDKey, b.Issuer.RegistryURL, err)
-	}
-	subject := awid.IDChainSubject{ID: seat.DIDKey, DIDKey: seat.DIDKey}
-	evidence := status.IDChainEvidence(ctx, c.bundle, subject, b.Issuer.Domain)
-	verdict := awid.VerifyIDChain(c.bundle, subject, evidence, b.Issuer.Domain)
+func (c seatChain) check(b seatBinding, seat seatBindingSeat, status *awid.IDChainEvidence) (seatBindingSeatFacts, error) {
+	subject := seat.subject()
+	verdict := awid.VerifyIDChain(c.bundle, subject, status, b.Issuer.Domain)
 	if verdict.IdentityValid == nil {
 		return seatBindingSeatFacts{}, seatBindingUnavailable("seat %s's chain could not be verified: %s", seat.DIDKey, verdict.Reason)
 	}
