@@ -32,7 +32,13 @@ from awid.team_certificate import (
 )
 from fastapi import HTTPException
 
-from awid.standing_clock import QualifiedClock, TimeInterval
+from awid.standing_clock import (
+    KERNEL_CLOCK_CEILING,
+    QualifiedClock,
+    TimeInterval,
+    kernel_clock_evidence,
+    kernel_clock_report,
+)
 from awid.member_standing import (
     FeedFollower,
     RegistryFeedReader,
@@ -392,8 +398,12 @@ def admit_connect_id_statement(
 
 def build_standing_feeds(registry_client) -> StandingFeeds:
     """One process's followers, reading each issuer through the registry client."""
+    # Whether member standing can be turned on here, before it is.
+    logger.warning("Member standing's clock is %s", kernel_clock_report())
     return StandingFeeds(
-        clock=QualifiedClock(),
+        clock=QualifiedClock(
+            evidence=kernel_clock_evidence, ceiling=KERNEL_CLOCK_CEILING
+        ),
         reader_for=lambda issuer: RegistryFeedReader(registry_client, issuer),
         pins=member_standing_key_pins(),
     )
