@@ -105,10 +105,9 @@ func TestHostedInviteFlagsAndTheEmailRefusal(t *testing.T) {
 		return root.Execute()
 	}
 	hostedJoinHome(t)
-	t.Setenv(standinghome.EnvVar, "")
-	t.Setenv("AWEB_IDENTITY_HOME", "")
+	noHomeSelected(t)
 	// An email address is invited by a person, not from a home.
-	if err := invite("bob@example.com", "--team", "builders:acme.aweb.ai", "--identity-home", "/tmp/x"); err == nil || !strings.Contains(err.Error(), "email_invitation_unavailable") && !refusedAs(t, err, "email_invitation_unavailable") {
+	if err := invite("bob@example.com", "--team", "builders:acme.aweb.ai", "--identity-home", filepath.Join(hostedJoinHome(t), "none")); err == nil || !strings.Contains(err.Error(), "email_invitation_unavailable") && !refusedAs(t, err, "email_invitation_unavailable") {
 		t.Errorf("an email invite without --hosted: %v", err)
 	}
 	for _, args := range [][]string{
@@ -189,6 +188,16 @@ func TestHostedInviteFixedNameIsTheRequestedOne(t *testing.T) {
 	}
 }
 
+// noHomeSelected clears the environment's home selectors: one set but empty
+// is refused, not ignored.
+func noHomeSelected(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{standinghome.EnvVar, "AWEB_IDENTITY_HOME"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+}
+
 // signedIn selects a person on this machine as a hosted sign-in does.
 func signedIn(t *testing.T, address string) personlocal.Selection {
 	t.Helper()
@@ -197,8 +206,7 @@ func signedIn(t *testing.T, address string) personlocal.Selection {
 	if err := personlocal.Select(selection); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(standinghome.EnvVar, "")
-	t.Setenv("AWEB_IDENTITY_HOME", "")
+	noHomeSelected(t)
 	atTerminal(t, nil)
 	return selection
 }
@@ -258,6 +266,26 @@ func TestHostedJoinIsTheSignedInPersons(t *testing.T) {
 		}
 		if _, err := runJoin(t, "an-ordinary-invitation\n"); !errors.Is(err, refused) {
 			t.Fatalf("an ordinary invitation: %v", err)
+		}
+	})
+	t.Run("a directory with an agent's home is not theirs", func(t *testing.T) {
+		signedIn(t, "bob@example.com")
+		t.Chdir(t.TempDir())
+		if err := os.MkdirAll(standinghome.DefaultDirName, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if person, _, err := hostedJoiner(&cobra.Command{}, "", hostedJoinFlags{}, nil); err != nil || person == nil {
+			t.Fatalf("an empty directory selected a home: %+v, %v", person, err)
+		}
+		if err := standinghome.WriteMarker(standinghome.DefaultDirName); err != nil {
+			t.Fatal(err)
+		}
+		if person, _, err := hostedJoiner(&cobra.Command{}, "", hostedJoinFlags{}, nil); err == nil || person != nil {
+			t.Fatalf("beside a standing home the joiner is the person %+v", person)
+		}
+		// Nor is an email invitation theirs there.
+		if emailed, err := emailedInvite(&cobra.Command{}, "carol@example.com"); emailed || err != nil {
+			t.Fatalf("an email invitation beside a standing home was a person's: %v, %v", emailed, err)
 		}
 	})
 	t.Run("nobody is signed in", func(t *testing.T) {

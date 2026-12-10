@@ -123,7 +123,11 @@ func newTeamInviteCmd() *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			request.Recipient = args[0]
-			if hosted || emailedInvite(cmd, request.Recipient) {
+			emailed, err := emailedInvite(cmd, request.Recipient)
+			if err != nil && !hosted {
+				return err
+			}
+			if hosted || emailed {
 				if founderHome != "" || request.Registry != "" {
 					return usage("--hosted invites through the team's service; give no --founder-home or --registry")
 				}
@@ -182,14 +186,12 @@ func newTeamInviteCmd() *cobra.Command {
 
 // emailedInvite reports whether recipient is an email address invited by a
 // person, with no home selected to invite from.
-func emailedInvite(cmd *cobra.Command, recipient string) bool {
+func emailedInvite(cmd *cobra.Command, recipient string) (bool, error) {
 	if checkInviteRecipient(recipient) == nil || cmd.Flags().Changed("founder-home") {
-		return false
+		return false, nil
 	}
-	if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
-		return false
-	}
-	return strings.TrimSpace(os.Getenv(standinghome.EnvVar)) == "" && strings.TrimSpace(os.Getenv("AWEB_IDENTITY_HOME")) == ""
+	home, err := resolveHome(cmd)
+	return err == nil && noHome(home), err
 }
 
 // founderHomeSelection refuses, as usage and before anything is read, a

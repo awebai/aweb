@@ -17,7 +17,6 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // The founder, through her selected custody, invites an email address into
@@ -101,8 +100,7 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 	previous := teamServiceResolver
 	teamServiceResolver = resolver
 	t.Cleanup(func() { teamServiceResolver = previous })
-	t.Setenv(standinghome.EnvVar, "")
-	t.Setenv("AWEB_IDENTITY_HOME", "")
+	noHomeSelected(t)
 	invite := func() (string, error) {
 		var out, errOut bytes.Buffer
 		root := newRootCommand(&out, &errOut)

@@ -84,15 +84,32 @@ func selectedOrNamedPerson(cmd *cobra.Command, human, humanDomain string) (*pers
 	return signedInPerson(cmd, selection)
 }
 
-// signedInPerson is the person selection names, when nobody named them. They
-// must be at the terminal, whatever their custody: an agent on their machine
-// is never them by leaving the selectors out.
+// signedInPerson is the person selection names, when nobody named them. No
+// home may be selected, by flag, by environment or by the working directory:
+// a home signs as itself. They must be at the terminal, whatever their
+// custody, and not in a recognised agent runtime (humanAtTerminal).
 func signedInPerson(cmd *cobra.Command, selection personlocal.Selection) (*personSelection, error) {
+	home, err := resolveHome(cmd)
+	if err != nil {
+		return nil, err
+	}
+	if !noHome(home) {
+		return nil, usage("an agent's identity is selected here (%s); run this in another directory, or name the person with --human and --human-domain", home.Root)
+	}
 	p, err := selectPerson(cmd, selection.ID, selection.Domain)
 	if err != nil {
 		return nil, err
 	}
-	return p, p.Terminal()
+	if err := p.Terminal(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// noHome reports whether nothing selected home: it is the working
+// directory's default, absent or empty.
+func noHome(home standinghome.Home) bool {
+	return home.Source == standinghome.SourceDefault && home.State == standinghome.StateFresh
 }
 
 // personAt gives a selected person this machine's keychain, the controlling
