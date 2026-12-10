@@ -174,8 +174,7 @@ func (o serviceOperator) teamWorld(t *testing.T) *teamWorld {
 // returns its standing home, pinned to the team's registry.
 func (o serviceOperator) member(t *testing.T, ctx context.Context) string {
 	t.Helper()
-	key := newKey(t)
-	return memberHome(t, o.stack.RegistryURL, o.teamID, "seat", key, o.teamWorld(t).admit(t, ctx, "seat", key))
+	return o.teamWorld(t).memberNamed(t, ctx, "seat")
 }
 
 // replaceTeamKey puts key in the operator's team-key file.
