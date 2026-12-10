@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -12,12 +13,10 @@ import (
 // The read-only seat-binding preflight of r4 §3: one expected-binding file
 // in, the native facts this read verified out, or one refusal. It takes no
 // lock and writes nothing. Keys are read only by the existing owners: the
-// machine's signing key, to check it is the key its record names; for a
-// before_issue or before_admission check, the seat home's signing key, to
-// check it is the key its identity names; and a private team's reader home
-// key, to sign the read of the team's server record. This client answers a resolve and the before_create, before_issue
-// and before_admission checks; the input reader refuses every other stage
-// before any read.
+// machine's signing key, to check it is the key its record names; and a
+// private team's reader home key, to sign the read of the team's server
+// record. This client answers a resolve and the before_create check; the
+// input reader refuses every other stage before any read.
 
 type seatBindingSurface struct {
 	Name    string `json:"name"`
@@ -25,11 +24,9 @@ type seatBindingSurface struct {
 }
 
 type seatBindingResolveOK struct {
-	Surface seatBindingSurface      `json:"surface"`
-	Mode    string                  `json:"mode"`
-	Binding map[string]any          `json:"binding"`
-	Machine seatBindingMachineFacts `json:"machine"`
-	Team    seatBindingTeamFacts    `json:"team"`
+	Surface seatBindingSurface `json:"surface"`
+	Mode    string             `json:"mode"`
+	Binding map[string]any     `json:"binding"`
 }
 
 type seatBindingCreateCheckOK struct {
@@ -40,28 +37,6 @@ type seatBindingCreateCheckOK struct {
 	Machine    seatBindingMachineFacts    `json:"machine"`
 	Team       seatBindingTeamFacts       `json:"team"`
 	SeatHome   string                     `json:"seat_home"`
-	Membership seatBindingMembershipFacts `json:"membership"`
-}
-
-type seatBindingIssueCheckOK struct {
-	Surface    seatBindingSurface         `json:"surface"`
-	Mode       string                     `json:"mode"`
-	Stage      string                     `json:"stage"`
-	BindingID  string                     `json:"binding_id"`
-	Machine    seatBindingMachineFacts    `json:"machine"`
-	Team       seatBindingTeamFacts       `json:"team"`
-	Seat       guardedCreateSeat          `json:"seat"`
-	Membership seatBindingMembershipFacts `json:"membership"`
-}
-
-type seatBindingAdmissionCheckOK struct {
-	Surface    seatBindingSurface         `json:"surface"`
-	Mode       string                     `json:"mode"`
-	Stage      string                     `json:"stage"`
-	BindingID  string                     `json:"binding_id"`
-	Machine    seatBindingMachineFacts    `json:"machine"`
-	Team       seatBindingTeamFacts       `json:"team"`
-	Seat       seatBindingSeatFacts       `json:"seat"`
 	Membership seatBindingMembershipFacts `json:"membership"`
 }
 
@@ -80,13 +55,12 @@ func newIDSeatBindingPreflightCmd() *cobra.Command {
 		Use:   "preflight",
 		Short: "Verify an expected seat binding against this machine and its registries, read-only",
 		Long: "Read the expected-binding file, a private file of the operator's, and answer\n" +
-			"as JSON the facts this read verified: for a resolve, the machine directly\n" +
-			"under the bound person and the bound team's signed server record; for a\n" +
-			"before_create check, those, a fresh seat home and the person's current\n" +
-			"membership of the team (G5); for a before_issue check, those, with the\n" +
-			"seat home holding the key its guarded create made and nothing issued yet;\n" +
-			"for a before_admission check, those, with the seat issued by the machine.\n" +
-			"Nothing is locked or written. The machine's\n" +
+			"as JSON: for a resolve, the binding with the machine's key, read from the\n" +
+			"machine's home alone; for a before_create check, the facts one batch of\n" +
+			"registry reads verified: the machine directly under the bound person, the\n" +
+			"bound team's signed server record, a fresh seat home and the person's\n" +
+			"current membership of the team (G5). The stages after create are checked\n" +
+			"by the commands that follow it. Nothing is locked or written. The machine's\n" +
 			"signing key is read to check it is the key its record names, and a private\n" +
 			"team's server record is read signed by the reader home's own key.",
 		Args: cobra.NoArgs,
@@ -117,35 +91,27 @@ func newIDSeatBindingPreflightCmd() *cobra.Command {
 	return cmd
 }
 
-// executeSeatBindingPreflight reads the facts input asks for. A check's
-// local precondition, a fresh seat home, a created seat or an issued one, is
-// read before any network read.
+// executeSeatBindingPreflight answers input: a resolve from the machine's home
+// alone, or before_create from the start's one batch of registry reads. Its
+// local preconditions are read before any of them.
 func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, resolver awid.TXTResolver) (any, error) {
 	b := input.binding
 	surface := seatBindingSurface{Name: seatBindingSurfaceName, Version: seatBindingSurfaceVersion}
-	switch {
-	case input.stage == "before_create":
-		if err := checkSeatHomeFresh(b.SeatHome); err != nil {
+	if input.mode == "resolve" {
+		machine, err := readBoundMachine(b.Issuer, b.Person)
+		if err != nil {
 			return nil, err
 		}
-	case input.stage == "before_issue":
-		if err := checkSeatCreated(b, *input.seat); err != nil {
-			return nil, err
-		}
+		binding := maps.Clone(input.expected)
+		issuer := maps.Clone(input.expected["issuer"].(map[string]any))
+		issuer["did_key"] = machine.self.record.DID
+		binding["issuer"] = issuer
+		return seatBindingResolveOK{Surface: surface, Mode: "resolve", Binding: binding}, nil
 	}
-	var issued issuedSeat
-	if input.stage == "before_admission" || input.stage == "before_activation" {
-		var err error
-		if issued, err = readIssuedSeat(b, *input.seat); err != nil {
-			return nil, err
-		}
+	if err := checkSeatHomeFresh(b.SeatHome); err != nil {
+		return nil, err
 	}
-	if input.stage == "before_activation" {
-		if err := readActivation(b, *input.seat, *input.admission); err != nil {
-			return nil, err
-		}
-	}
-	machine, err := checkSeatBindingMachine(ctx, b.Issuer, b.Person, resolver)
+	machine, member, err := readSeatCreatable(b, *input.membership)
 	if err != nil {
 		return nil, err
 	}
@@ -153,58 +119,21 @@ func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, re
 	if err != nil {
 		return nil, err
 	}
-	if input.mode == "resolve" {
-		binding := make(map[string]any, len(input.expected))
-		for member, value := range input.expected {
-			binding[member] = value
-		}
-		issuer := make(map[string]any)
-		for member, value := range input.expected["issuer"].(map[string]any) {
-			issuer[member] = value
-		}
-		issuer["did_key"] = machine.DIDKey
-		binding["issuer"] = issuer
-		return seatBindingResolveOK{Surface: surface, Mode: "resolve", Binding: binding, Machine: machine, Team: team}, nil
-	}
-	if input.stage == "before_activation" {
-		if !awid.SameRegistryOrigin(machine.RegistryURL, team.RegistryURL) {
-			return nil, seatBindingMismatch("the seat is admitted at its issuer's registry %s, not at team %s's registry %s", machine.RegistryURL, team.ID, team.RegistryURL)
-		}
-		seat, err := checkIssuedSeat(ctx, b, issued, resolver)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkActivationCertificate(ctx, b, issued, *input.admission, resolver); err != nil {
-			return nil, err
-		}
-		return seatBindingActivationCheckOK{
-			Surface: surface, Mode: "check", Stage: input.stage, BindingID: b.BindingID, Machine: machine, Team: team, Seat: seat,
-			Admission: seatBindingActivationFacts{CertificateID: input.admission.CertificateID, CertificateSHA256: input.admission.CertificateSHA256, Verified: true},
-		}, nil
-	}
-	membership, err := checkSeatBindingCreatable(ctx, b, machine, team, *input.membership, resolver)
+	read, err := readSeatEvidence(ctx, b, machine.self.chain, machine.subject(), member, resolver)
 	if err != nil {
 		return nil, err
 	}
-	if input.stage == "before_admission" {
-		seat, err := checkIssuedSeat(ctx, b, issued, resolver)
-		if err != nil {
-			return nil, err
-		}
-		return seatBindingAdmissionCheckOK{
-			Surface: surface, Mode: "check", Stage: input.stage, BindingID: b.BindingID,
-			Machine: machine, Team: team, Seat: seat, Membership: membership,
-		}, nil
+	machineFacts, err := machine.check(b.Issuer, b.Person, read.status)
+	if err != nil {
+		return nil, err
 	}
-	if input.stage == "before_issue" {
-		return seatBindingIssueCheckOK{
-			Surface: surface, Mode: "check", Stage: input.stage, BindingID: b.BindingID,
-			Machine: machine, Team: team, Seat: guardedCreateSeat{DIDKey: input.seat.DIDKey}, Membership: membership,
-		}, nil
+	membership, _, err := member.check(b, read)
+	if err != nil {
+		return nil, err
 	}
 	return seatBindingCreateCheckOK{
 		Surface: surface, Mode: "check", Stage: input.stage, BindingID: b.BindingID,
-		Machine: machine, Team: team, SeatHome: "fresh", Membership: membership,
+		Machine: machineFacts, Team: team, SeatHome: "fresh", Membership: membership,
 	}, nil
 }
 
@@ -239,7 +168,7 @@ func bindingSeat(b seatBinding, seat seatBindingSeat) (*standingIdentity, error)
 	return self, nil
 }
 
-// checkSeatCreated is before_issue's local precondition: this binding's
+// checkSeatCreated is the invite's and the approval's local precondition: this binding's
 // seat, with no pin and no chain, so nothing has been issued to it.
 func checkSeatCreated(b seatBinding, seat seatBindingSeat) error {
 	self, err := bindingSeat(b, seat)
@@ -255,16 +184,29 @@ func checkSeatCreated(b seatBinding, seat seatBindingSeat) error {
 	return nil
 }
 
-// checkSeatBindingCreatable is before_create's check beyond the seat home and
-// the verified machine and team: that the seat's first admission is at the
-// team's registry, and the person's current membership.
-func checkSeatBindingCreatable(ctx context.Context, b seatBinding, machine seatBindingMachineFacts, team seatBindingTeamFacts, membership seatBindingRef, resolver awid.TXTResolver) (seatBindingMembershipFacts, error) {
-	// A fresh seat is first admitted at its issuer's registry (seat-binding
-	// r4 §2.1): a team at another registry is a known split, refused before
-	// the membership is read, though resolve reports both facts.
-	if !awid.SameRegistryOrigin(machine.RegistryURL, team.RegistryURL) {
-		return seatBindingMembershipFacts{}, seatBindingMismatch("a fresh seat is admitted at its issuer's registry %s, not at team %s's registry %s", machine.RegistryURL, team.ID, team.RegistryURL)
+// firstAdmissionRegistry refuses a team at another registry than the
+// issuer's: a fresh seat is first admitted at its issuer's registry.
+func firstAdmissionRegistry(b seatBinding, issuerRegistry, teamRegistry string) error {
+	if !awid.SameRegistryOrigin(issuerRegistry, teamRegistry) {
+		return seatBindingMismatch("a fresh seat is admitted at its issuer's registry %s, not at team %s's registry %s", issuerRegistry, b.Team.ID, teamRegistry)
 	}
-	facts, _, err := checkSeatBindingMembership(ctx, membership, b, resolver)
-	return facts, err
+	return nil
+}
+
+// readSeatCreatable reads what a seat may be made from, with no network read:
+// the bound machine in its home and the person's membership at its Ref, the
+// seat's first admission being at its team's registry.
+func readSeatCreatable(b seatBinding, membership seatBindingRef) (boundMachine, boundMembership, error) {
+	machine, err := readBoundMachine(b.Issuer, b.Person)
+	if err != nil {
+		return boundMachine{}, boundMembership{}, err
+	}
+	if err := firstAdmissionRegistry(b, b.Issuer.RegistryURL, b.Team.RegistryURL); err != nil {
+		return boundMachine{}, boundMembership{}, err
+	}
+	member, err := readMembership(membership, b)
+	if err != nil {
+		return boundMachine{}, boundMembership{}, err
+	}
+	return machine, member, nil
 }

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -47,6 +49,12 @@ type Options struct {
 	RegistryClient         *awid.RegistryClient
 	Scopes                 []string
 	Client                 *http.Client
+	// signing is a command that only signs with the retained sign-in: it
+	// changes nothing retained, so it runs beside others that only sign.
+	signing bool
+	// Show is where a sign-in tells the person the domain their ID is under;
+	// nil is stderr.
+	Show io.Writer
 }
 type Session struct {
 	ID            string   `json:"session_id"`
@@ -99,6 +107,11 @@ type Profile struct {
 	// for an owned-key profile.
 	sign   awid.InteractiveSigner
 	unlock func()
+	// client and status are the command's one reader of the registry, so
+	// its checks share a status answer while that is fresh.
+	readerMu sync.Mutex
+	client   *awid.RegistryClient
+	status   *awid.IDStatusClient
 }
 
 func (p *Profile) Close() {
@@ -128,6 +141,9 @@ func (p *Profile) SessionID() string {
 	return p.state.Session.ID
 }
 func (p *Profile) save() error {
+	if p.options.signing {
+		return errors.New("a command that only signs does not change the retained sign-in")
+	}
 	raw, err := json.Marshal(p.state)
 	if err != nil {
 		return err
@@ -205,9 +221,9 @@ func openProfile(o Options, home func(Options) (string, error)) (p *Profile, req
 	if registryselection.Frozen(o.Registry) {
 		return nil, false, fmt.Errorf("select a modern registry with --registry; the frozen service cannot enroll this founder")
 	}
-	if o.IssuerDomain == "" {
-		o.IssuerDomain = "aweb.ai"
-	}
+	// The issuer domain is the service's: a new sign-in learns it from the
+	// service's start answer. A caller that names one requires that one.
+	o.IssuerDomain = awconfig.NormalizeDomain(o.IssuerDomain)
 	o.Address = strings.TrimSpace(o.Address)
 	if o.Address == "" || strings.ContainsAny(o.Address, "\r\n\x00") {
 		return nil, false, fmt.Errorf("supply ADDRESS, the email address receiving the sign-in code")
@@ -250,7 +266,11 @@ func openProfile(o Options, home func(Options) (string, error)) (p *Profile, req
 	if err := pathpreflight.PreflightFile(lockPath, "hosted founder lock", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
 		return nil, false, err
 	}
-	lock, err := awconfig.TryLockExclusive(lockPath)
+	take := awconfig.TryLockExclusive
+	if o.signing {
+		take = awconfig.TryLockShared
+	}
+	lock, err := take(lockPath)
 	if err != nil {
 		return nil, false, fmt.Errorf("another invocation owns this retained sign-in; resume it after that invocation finishes: %w", err)
 	}
@@ -266,7 +286,7 @@ func Open(o Options) (*Profile, error) {
 	o = p.options
 	fail := func(err error) (*Profile, error) { p.Close(); return nil, err }
 	raw, err := p.store.ReadBounded(131072)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) && !o.signing {
 		keyPath := filepath.Join(o.Home, "signing.key")
 		if _, e := os.Lstat(keyPath); errors.Is(e, os.ErrNotExist) {
 			_, key, e := awid.GenerateKeypair()
@@ -295,7 +315,7 @@ func Open(o Options) (*Profile, error) {
 			return fail(err)
 		}
 		s := p.state
-		if s.Subject != nil || s.Version != 1 || s.Registry != o.Registry || s.IssuerDomain != o.IssuerDomain || s.Origin != o.Origin || !strings.EqualFold(s.Address, o.Address) || s.KeyPath != filepath.Join(o.Home, "signing.key") {
+		if s.Subject != nil || s.Version != 1 || s.Registry != o.Registry || (o.IssuerDomain != "" && s.IssuerDomain != o.IssuerDomain) || s.Origin != o.Origin || !strings.EqualFold(s.Address, o.Address) || s.KeyPath != filepath.Join(o.Home, "signing.key") {
 			return fail(fmt.Errorf("this protected home retains another sign-in; resume its original origin and address"))
 		}
 		p.key, err = orgcreate.LoadProtectedKey(s.KeyPath)
@@ -317,8 +337,10 @@ func Open(o Options) (*Profile, error) {
 			}
 			if s.AccountID == "" {
 				s.AccountID = s.Session.AccountID
-				if err := p.save(); err != nil {
-					return fail(err)
+				if !o.signing {
+					if err := p.save(); err != nil {
+						return fail(err)
+					}
 				}
 			}
 		}
@@ -534,9 +556,10 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 	}
 	if p.state.AttemptID == "" {
 		var start struct {
-			ID        string `json:"attempt_id"`
-			ExpiresAt string `json:"expires_at"`
-			Digits    int    `json:"code_digits"`
+			ID           string  `json:"attempt_id"`
+			ExpiresAt    string  `json:"expires_at"`
+			Digits       int     `json:"code_digits"`
+			IssuerDomain *string `json:"issuer_domain"`
 		}
 		if err := p.do(ctx, http.MethodPost, "/api/v1/cli/sign-in/start", map[string]any{"address": p.state.Address, "scopes": p.state.Scopes}, false, &start); err != nil {
 			return err
@@ -544,6 +567,11 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		expires, err := time.Parse(time.RFC3339Nano, start.ExpiresAt)
 		if !sessionToken.MatchString(start.ID) || start.Digits != 8 || err != nil || !expires.After(time.Now()) {
 			return fmt.Errorf("the sign-in start answer has invalid attempt bounds")
+		}
+		if p.state.Subject == nil {
+			if err := p.learnIssuerDomain(start.IssuerDomain); err != nil {
+				return err
+			}
 		}
 		p.state.AttemptID = start.ID
 		p.state.AttemptExpires = start.ExpiresAt
@@ -553,6 +581,11 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 	}
 	if readCode == nil {
 		return fmt.Errorf("sign-in awaits the 8-digit code in this initiating CLI; the original attempt is retained")
+	}
+	if p.state.Subject == nil {
+		if err := p.showIssuerDomain(); err != nil {
+			return err
+		}
 	}
 	{
 		code, err := readCode(ctx)
@@ -571,6 +604,37 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		}
 		return p.accept(answer)
 	}
+}
+
+// learnIssuerDomain records named, the domain under which the service
+// issues people's IDs, for a sign-in whose own person it issues. A sign-in
+// that already holds one accepts only the same. The service's answer only
+// chooses the domain; its _awid record and the issued chain are still
+// verified as the domain's.
+func (p *Profile) learnIssuerDomain(named *string) error {
+	if named == nil || *named == "" {
+		return refusal("issuer_domain_unavailable", "The service names no domain it issues IDs under, so it cannot sign this person in; the code was not asked for.")
+	}
+	domain := *named
+	if !awid.IDCertificateDomain(domain) || !strings.Contains(domain, ".") {
+		return refusal("issuer_domain_invalid", "The service's issuer domain is not a canonical domain name; the code was not asked for.")
+	}
+	if p.state.IssuerDomain != "" && p.state.IssuerDomain != domain {
+		return refusal("issuer_domain_changed", "The service now issues IDs under another domain than this sign-in's original one; nothing was replaced.")
+	}
+	p.state.IssuerDomain = domain
+	return nil
+}
+
+// showIssuerDomain shows the person the domain their ID is under, before
+// anything is signed or issued under it.
+func (p *Profile) showIssuerDomain() error {
+	show := p.options.Show
+	if show == nil {
+		show = os.Stderr
+	}
+	_, err := fmt.Fprintf(show, "Signing in at %s: your ID is under %s.\n", p.state.Origin, p.state.IssuerDomain)
+	return err
 }
 func (p *Profile) Logout(ctx context.Context) error {
 	if p.state.Session == nil {

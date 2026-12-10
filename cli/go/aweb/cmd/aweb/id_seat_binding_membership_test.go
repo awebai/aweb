@@ -94,7 +94,7 @@ func TestSeatBindingMembership(t *testing.T) {
 	encoded := encodeMembershipHandback(w.handback)
 
 	t.Run("the person's current membership of the bound team", func(t *testing.T) {
-		membership, person, err := checkSeatBindingMembership(ctx, handbackRef(t, encoded), w.binding, resolver)
+		membership, person, err := membershipFactsNow(ctx, handbackRef(t, encoded), w.binding, resolver)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +175,7 @@ func TestSeatBindingMembership(t *testing.T) {
 	}
 	for name, c := range refused {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := checkSeatBindingMembership(ctx, c.ref(t), w.binding, resolver)
+			_, _, err := membershipFactsNow(ctx, c.ref(t), w.binding, resolver)
 			requireSeatBindingRefusal(t, err, c.code, c.exit)
 		})
 	}
@@ -183,7 +183,7 @@ func TestSeatBindingMembership(t *testing.T) {
 	t.Run("another bound person", func(t *testing.T) {
 		other := w.binding
 		other.Person = other.Issuer.ID
-		_, _, err := checkSeatBindingMembership(ctx, handbackRef(t, encoded), other, resolver)
+		_, _, err := membershipFactsNow(ctx, handbackRef(t, encoded), other, resolver)
 		requireSeatBindingRefusal(t, err, codeSeatBindingMismatch, 2)
 	})
 
@@ -191,7 +191,7 @@ func TestSeatBindingMembership(t *testing.T) {
 		if err := w.op.registry(t).RevokeCertificate(ctx, w.op.stack.RegistryURL, w.op.domain, "crew", w.handback.CertificateID, w.op.teamKey(t)); err != nil {
 			t.Fatal(err)
 		}
-		_, _, err := checkSeatBindingMembership(ctx, handbackRef(t, encoded), w.binding, resolver)
+		_, _, err := membershipFactsNow(ctx, handbackRef(t, encoded), w.binding, resolver)
 		requireSeatBindingRefusal(t, err, codeSeatBindingMismatch, 2)
 	})
 }
@@ -204,7 +204,7 @@ func TestSeatBindingPerson(t *testing.T) {
 	issuer := machineIssuer(t, machine, machineID, w)
 
 	t.Run("the person at their current key", func(t *testing.T) {
-		facts, err := checkSeatBindingPerson(ctx, issuer, w.Person.StableID, w.Person.DIDKey, w.Resolver)
+		facts, err := personFactsNow(ctx, issuer, w.Person.StableID, w.Person.DIDKey, w.Resolver)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,12 +215,12 @@ func TestSeatBindingPerson(t *testing.T) {
 
 	t.Run("the person at a key that is not theirs", func(t *testing.T) {
 		other, _ := seatBindingTestDIDKey(t)
-		_, err := checkSeatBindingPerson(ctx, issuer, w.Person.StableID, other, w.Resolver)
+		_, err := personFactsNow(ctx, issuer, w.Person.StableID, other, w.Resolver)
 		requireSeatBindingRefusal(t, err, codeSeatBindingMismatch, 2)
 	})
 
 	t.Run("an agent bound as the person", func(t *testing.T) {
-		_, err := checkSeatBindingPerson(ctx, issuer, machineID, issuer.DIDKey, w.Resolver)
+		_, err := personFactsNow(ctx, issuer, machineID, issuer.DIDKey, w.Resolver)
 		requireSeatBindingRefusal(t, err, codeSeatBindingMismatch, 2)
 	})
 }

@@ -49,17 +49,18 @@ order:
    `<home>/.aweb-seat-binding-v1/` (mode 0700, every file synced and renamed
    into place) and runs `id seat-binding preflight` in mode `resolve`. The
    answer may differ from the expected binding only in the machine's key.
+   It reads the machine's home and no registry.
 4. It publishes receipt frame 1, `{v: 1, binding, steps}`, with all ten
    steps `unstarted`. The fully finished receipt is measured first, so it
    always fits one frame.
 5. It runs the preflight `before_create` check on the fresh seat home and
-   the membership artifact.
+   the membership artifact. This is the start's one batch of registry reads:
+   after it, only approve, admit and connect, which create authority, read
+   identity status again, live and once each.
 6. It runs each guarded effect in r4's order, from the home the operation
    belongs to (docs/design/aweb-cli.md, the guarded rows):
    - create, `id create --local`, from the seat home
      `<home>/.aweb-standing-seat`;
-   - the preflight `before_issue` check, on the seat at the key create
-     answered;
    - invite, `id child invite --kind agent`, from the machine's home, for the
      recipient `seat <binding_id>`, open for 3600 s;
    - request, `id parent request`, from the seat home, for that invitation.
@@ -72,17 +73,14 @@ order:
      the response file;
    - import, `id parent import`, from the seat home, of that response at its
      digest;
-   - the preflight `before_admission` check, on the issued seat;
    - admit, `id team add-member --local`, from the team key owner's home
      (`team_admission_home`): the seat's key, to the bound team at its
      registry, under the instance's name. For a hosted team, admit is
      instead the seat's accept of its invitation (see "A hosted team");
-   - the preflight `before_activation` check, on the seat and its
-     Admission: admit's commitment, with admit's kept output as the owner's
-     receipt. It carries no membership;
    - the certificate step, `id team fetch-cert` (operation `fetch`), from the
-     seat home, of the Admission's certificate, which it continues as its
-     prior;
+     seat home, of the certificate of its Admission: admit's commitment, with
+     admit's kept output as the owner's receipt. It continues that Admission
+     as its prior;
    - connect, `workspace connect --team <team id> --service <api_base>`,
      from the seat home, to the bound team at the bound service. It
      continues the same Admission;
@@ -188,10 +186,19 @@ a service that holds it. With `team_admission_handoff` set, the binding's
 team names `admission: "handoff"` and `admission_home: null`. The binding
 names nothing about who admits.
 
-After the check before admission, admit is published `intended` as for a
+After import, admit is published `intended` as for a
 controller, with the same intent: the bound team, the namespace, the seat's
 key, the instance's name and the bound registry, with the membership
-reference. The start then writes that intent's exact bytes to
+reference. A hand-off's intent also carries `evidence`: the seat's
+installed chain (`id-chain.json` in the seat home) as an unpadded base64url
+ID chain header, and the membership hand-back's exact bytes in standard
+base64. Both are public, and the intent's digest covers them. The key's
+holder is on another computer and reads nothing on this one; it verifies
+the chain against the registry. A seat home with no installed chain, or
+anything but a regular file there, stops the start with
+`seat_artifacts_unsafe`, and a hand-back that no longer holds the bytes its
+digest pins with `seat_settings_mismatch`, both before admit is published.
+The start then writes that intent's exact bytes to
 `<team_admission_handoff>/<binding_id>.admit.json`, at mode 0600, and runs
 no admission itself. The key's holder runs the guarded admission with that
 file as its expected binding file, where the key is, and writes the
@@ -213,7 +220,7 @@ its kept record, and writes the answer when that run settles.
 The answer is read as the controller's admission is (operation `admit`),
 and its exact bytes are the owner's receipt. The Admission the steps after
 it continue also names `intent`, the admit intent that was handed off. The
-answer is not authority on its own: the check before activation reads it as
+answer is not authority on its own: the certificate step reads it as
 one closed answer of this binding, answering that intent's attempt and
 digest, and then makes the seat's own fetch of the certificate at the bound
 registry. That certificate must verify under the
@@ -231,6 +238,12 @@ effect, that check runs before its intent is published, and again after the
 kernel acknowledges it. A stop after the acknowledgement leaves the intent
 published and runs no effect. The kernel starts its timer earlier and is
 still the hard limit.
+
+The start tells each run its limit (`AWEB_STEP_LIMIT_MS`, in milliseconds).
+When the registry answers a run's read with 429, the client waits the time
+the registry gave and reads again, at most three times in all, while the
+wait is at most a minute and leaves 20 s of that limit. Otherwise it refuses
+at once. It never repeats a write for a 429.
 
 A native refusal is reported with its own code (`seat_binding_input`,
 `seat_binding_mismatch`, `seat_binding_unavailable`). The capability's own

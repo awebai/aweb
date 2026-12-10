@@ -66,6 +66,23 @@ func membershipRefusal(code MembershipHandbackCode, format string, args ...any) 
 // status read at the expected registry: registered, unrevoked and signed by
 // the team's current key. No key is loaded and nothing is written.
 func (c *RegistryClient) CheckMembershipHandback(ctx context.Context, handback MembershipHandback, expected ExpectedMembership) (*TeamCertificate, error) {
+	cert, err := handback.Check(expected)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.CheckCurrentTeamCertificate(ctx, CurrentTeamCertificateCheck{RegistryURL: expected.RegistryURL, Certificate: cert}); err != nil {
+		var current *CurrentTeamCertificateError
+		if errors.As(err, &current) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("check membership of %s in %s: %w", expected.PersonDIDAW, expected.TeamID, err)
+	}
+	return cert, nil
+}
+
+// Check is CheckMembershipHandback's reading of the handback alone, with no
+// registry read: the certificate it carries, when it is expected's.
+func (handback MembershipHandback) Check(expected ExpectedMembership) (*TeamCertificate, error) {
 	if strings.TrimSpace(expected.RegistryURL) == "" {
 		return nil, membershipRefusal(MembershipRegistryRequired, "no registry is bound for team %s; membership is read only at the bound registry", expected.TeamID)
 	}
@@ -91,13 +108,6 @@ func (c *RegistryClient) CheckMembershipHandback(ctx context.Context, handback M
 	if cert.MemberDIDAW != expected.PersonDIDAW || cert.MemberDIDKey != expected.PersonDIDKey || NormalizeIdentityScope(cert.IdentityScope) != IdentityModeGlobal {
 		return nil, membershipRefusal(MembershipMemberMismatch, "the certificate names member %s %s (%s), not the bound person %s at current key %s (%s)",
 			cert.MemberDIDAW, cert.MemberDIDKey, cert.IdentityScope, expected.PersonDIDAW, expected.PersonDIDKey, IdentityModeGlobal)
-	}
-	if err := c.CheckCurrentTeamCertificate(ctx, CurrentTeamCertificateCheck{RegistryURL: expected.RegistryURL, Certificate: cert}); err != nil {
-		var current *CurrentTeamCertificateError
-		if errors.As(err, &current) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("check membership of %s in %s: %w", expected.PersonDIDAW, expected.TeamID, err)
 	}
 	return cert, nil
 }

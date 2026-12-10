@@ -13,54 +13,28 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-// before_issue reads, before the machine signs, that the seat home holds the
-// local key its guarded create made for this binding and nothing issued yet,
-// with the machine, team, registry and membership checks of before_create.
-func TestSeatBindingBeforeIssue(t *testing.T) {
+// The machine invites and signs for this binding's created seat alone: the
+// local key its guarded create made, with nothing issued to it.
+func TestSeatBindingCreatedSeat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	w := newSeatBindingMembershipWorld(t, ctx)
-	resolver := w.op.stack.TXTResolver()
-	machine, err := checkSeatBindingMachine(ctx, w.binding.Issuer, w.binding.Person, resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	team, err := checkSeatBindingTeam(ctx, w.binding.Team, resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	issue := func(t *testing.T, binding map[string]any, seatKey string) string {
-		return w.seatCheck(t, "before_issue", binding, seatKey)
-	}
 	created := func(t *testing.T) (map[string]any, string) { return w.createdSeat(t) }
-	requested := func(t *testing.T, seat string) string { return w.requestSeat(t, ctx, w.machine, seat) }
 	issued := func(t *testing.T, seat string) { w.issueSeat(t, ctx, w.machine, seat) }
 
-	t.Run("answers the seat's key and the facts it verified", func(t *testing.T) {
+	t.Run("a created seat, and one whose request waits for the machine", func(t *testing.T) {
 		binding, key := created(t)
 		seat := binding["seat_home"].(string)
 		before := treeOf(t, seat)
-		out := w.preflight(t, issue(t, binding, key)).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat", "membership")
-		want := map[string]any{
-			"surface": map[string]any{"name": "standing-seat-binding", "version": float64(1)}, "mode": "check", "stage": "before_issue",
-			"binding_id": "0b6f0f5e-6a0e-4c4b-9a52-2c3a4f1b7d10", "machine": asJSONObject(t, machine), "team": asJSONObject(t, team),
-			"seat":       map[string]any{"did_key": key},
-			"membership": map[string]any{"team_id": w.op.teamID, "certificate_id": w.handback.CertificateID, "certificate_sha256": w.handback.CertificateSHA256, "verified": true},
-		}
-		if !reflect.DeepEqual(out, want) {
-			t.Fatalf("answer %v\nwant %v", out, want)
+		if err := checkSeatCreated(boundAs(t, binding), seatBindingSeat{DIDKey: key}); err != nil {
+			t.Fatal(err)
 		}
 		if !reflect.DeepEqual(treeOf(t, seat), before) {
 			t.Fatal("the read changed the seat home")
 		}
-	})
-
-	t.Run("answers a seat whose request waits for the machine's signature", func(t *testing.T) {
-		binding, key := created(t)
-		requested(t, binding["seat_home"].(string))
-		out := w.preflight(t, issue(t, binding, key)).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat", "membership")
-		if out["seat"].(map[string]any)["did_key"] != key {
-			t.Fatalf("answer %v", out)
+		w.requestSeat(t, ctx, w.machine, seat)
+		if err := checkSeatCreated(boundAs(t, binding), seatBindingSeat{DIDKey: key}); err != nil {
+			t.Fatal(err)
 		}
 	})
 
@@ -135,8 +109,12 @@ func TestSeatBindingBeforeIssue(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				binding, key := prepare(t)
-				run := w.preflight(t, issue(t, binding, key))
-				requireGuardRefusal(t, run, codeSeatBindingMismatch, 2)
+				before := len(w.invitations(t))
+				effect := w.exchangeEffect(t, binding, key, "invite", inviteAttempt, inviteArguments(), nil, true)
+				requireGuardRefusal(t, w.guardedInvite(t, w.machine.Root, writeSeatBindingJSON(t, effect)), codeSeatBindingMismatch, 2)
+				if len(w.invitations(t)) != before {
+					t.Fatal("the refusal fixed an invitation")
+				}
 			})
 		}
 	})
@@ -165,18 +143,6 @@ func (w seatBindingMembershipWorld) createdSeatFor(t *testing.T, bindingID strin
 		t.Fatalf("create answer %v", out)
 	}
 	return binding, key
-}
-
-// seatCheck is a stage's check input for binding's seat at seatKey, with
-// the person's membership.
-func (w seatBindingMembershipWorld) seatCheck(t *testing.T, stage string, binding map[string]any, seatKey string) string {
-	t.Helper()
-	membership := handbackRef(t, encodeMembershipHandback(w.handback))
-	return writeSeatBindingJSON(t, map[string]any{
-		"surface": seatBindingTestSurface(), "mode": "check", "stage": stage, "binding": binding,
-		"seat":       map[string]any{"did_key": seatKey},
-		"membership": map[string]any{"path": membership.Path, "sha256": membership.SHA256},
-	})
 }
 
 // requestSeat runs the exchange up to the machine's signature: machine's

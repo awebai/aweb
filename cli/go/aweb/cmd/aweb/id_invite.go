@@ -219,13 +219,13 @@ type personRequest struct {
 	domain   string
 }
 
-func openPersonRequest(ctx context.Context, p *personSelection, resolver awid.TXTResolver, operation string) (*personRequest, error) {
+func openPersonRequest(ctx context.Context, p *personSelection, operation string) (*personRequest, error) {
 	id := strings.TrimSpace(p.ID)
 	personDomain := awconfig.NormalizeDomain(p.Domain)
 	if id == "" || personDomain == "" {
 		return nil, usage(personSelectorsRequired)
 	}
-	custody, err := openPersonCustody(ctx, p, resolver)
+	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -239,9 +239,6 @@ func openPersonRequest(ctx context.Context, p *personSelection, resolver awid.TX
 	}()
 	selected, err := loadHumanParent(personDomain, id)
 	if err != nil {
-		return nil, err
-	}
-	if err := checkPersonCurrent(ctx, resolver, personDomain, selected.record.RegistryURL, selected); err != nil {
 		return nil, err
 	}
 	chain, err := awid.IDChainFromBundle(selected.chain)
@@ -369,7 +366,7 @@ func executeIDInvite(ctx context.Context, p *personSelection, in idInviteRequest
 	if awconfig.NormalizeDomain(p.Domain) != domain {
 		return idInviteOutput{}, usage("you invite as a person of %s; --human-domain %s is another domain", domain, p.Domain)
 	}
-	request, err := openPersonRequest(ctx, p, resolver, "invite "+in.Address+" to an ID under "+domain)
+	request, err := openPersonRequest(ctx, p, "invite "+in.Address+" to an ID under "+domain)
 	if err != nil {
 		return idInviteOutput{}, err
 	}
@@ -493,7 +490,7 @@ func executeIDInviteShow(ctx context.Context, p *personSelection, issuerFlag, in
 	if !invitationIDPattern.MatchString(invitationID) {
 		return idInviteShowOutput{}, usage("%q is not an invitation ID", invitationID)
 	}
-	request, err := openPersonRequest(ctx, p, resolver, "read invitation "+invitationID)
+	request, err := openPersonRequest(ctx, p, "read invitation "+invitationID)
 	if err != nil {
 		return idInviteShowOutput{}, err
 	}
@@ -547,7 +544,7 @@ func executeIDInviteApprove(ctx context.Context, p *personSelection, issuerFlag,
 	if err := p.Terminal(); err != nil {
 		return idInviteShowOutput{}, fmt.Errorf("approving needs you at this terminal: %w", err)
 	}
-	request, err := openPersonRequest(ctx, p, resolver, "approve the request bound to invitation "+invitationID)
+	request, err := openPersonRequest(ctx, p, "approve the request bound to invitation "+invitationID)
 	if err != nil {
 		return idInviteShowOutput{}, err
 	}
