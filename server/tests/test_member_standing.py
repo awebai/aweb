@@ -373,9 +373,14 @@ def test_page_ending_before_the_head_does_not_renew_freshness(registry, member_k
     registry.invalidate(registry.new_handle())
     later = OBSERVED + timedelta(seconds=5)
     view.apply(registry.range(0, observed=later, cut=1), now=_at(later))
+    view.admit(statement, generation=view.generation, now=_at(later))
     _refused(
         StandingRefusalReason.STALE,
-        lambda: view.admit(statement, generation=view.generation, now=_at(later)),
+        lambda: view.admit(
+            statement,
+            generation=view.generation,
+            now=_at(OBSERVED + timedelta(seconds=30)),
+        ),
     )
 
 
@@ -719,6 +724,88 @@ def test_a_time_that_may_precede_the_observation_refuses(registry, member_key):
             now=_around(OBSERVED + timedelta(seconds=0.25), 0.5),
         ),
     )
+
+
+@pytest.mark.parametrize("bound", [0.05, 1.5])
+@pytest.mark.parametrize("milliseconds", [0, 10, 30, 49, 51, 500])
+def test_an_observation_not_yet_provably_past_leaves_the_ones_before_it(
+    registry, member_key, bound, milliseconds
+):
+    statement = _verify(
+        registry,
+        registry.statement(
+            cut=0, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    view = _view_at(registry)
+    for second in range(1, 4):
+        moment = OBSERVED + timedelta(seconds=second, milliseconds=milliseconds)
+        view.apply(
+            registry.range(0, observed=moment.replace(microsecond=0)),
+            now=_around(moment, bound),
+        )
+    view.admit(statement, generation=view.generation, now=_around(moment, bound))
+
+
+def test_an_earlier_observation_admits_nothing_the_later_range_revoked(
+    registry, member_key
+):
+    revoked_handle = registry.new_handle()
+    revoked, kept = (
+        _verify(
+            registry,
+            registry.statement(cut=0, handle=handle, member_did_key=member_key),
+            member_key,
+        )
+        for handle in (revoked_handle, registry.new_handle())
+    )
+    view = _view_at(registry)
+    registry.invalidate(revoked_handle)
+    later = OBSERVED + timedelta(seconds=5)
+    now = _around(later, 0.5)
+    view.apply(registry.range(0, observed=later), now=now)
+    view.admit(kept, generation=view.generation, now=now)
+    _refused(
+        StandingRefusalReason.DENIED,
+        lambda: view.admit(revoked, generation=view.generation, now=now),
+    )
+
+
+def test_an_earlier_observation_keeps_its_own_thirty_seconds(registry, member_key):
+    statement = _verify(
+        registry,
+        registry.statement(
+            cut=0, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    view = _view_at(registry)
+    # Neither time below proves the second observation past. The first is
+    # surely under 30 s old at 29.2 s, and may be over it at 29.5 s.
+    now = _around(OBSERVED + timedelta(seconds=29.2), 0.7)
+    view.apply(registry.range(0, observed=OBSERVED + timedelta(seconds=29)), now=now)
+    view.admit(statement, generation=view.generation, now=now)
+    _refused(
+        StandingRefusalReason.STALE,
+        lambda: view.admit(
+            statement,
+            generation=view.generation,
+            now=_around(OBSERVED + timedelta(seconds=29.5), 0.7),
+        ),
+    )
+
+
+def test_observations_do_not_accumulate(registry):
+    view = _view_at(registry)
+    for second in range(300):
+        moment = OBSERVED + timedelta(seconds=second)
+        view.apply(registry.range(0, observed=moment), now=_around(moment, 0.5))
+    assert len(view._observations) <= 31
+    for second in range(300, 600):
+        moment = OBSERVED + timedelta(seconds=second)
+        view.apply(registry.range(0, observed=moment), now=None)
+    assert len(view._observations) == 1
 
 
 def test_a_time_that_may_be_past_the_expiry_refuses(registry, member_key):

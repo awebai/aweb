@@ -6,7 +6,8 @@
 // admits the seat by one route: its key owner's home (`team_admission_home`); for a hosted team
 // whose key stays with the service, the service's invitation file (`hosted_invitation_file`); or,
 // for a team whose key is held on another computer, the private directory through which the seat
-// hands its admit request to that key's holder (`team_admission_handoff`). The team is read from
+// hands its admit request to that key's holder (`team_admission_handoff`); or, for a founder's team on
+// their own computer, the founder home that holds its key (`team_founder_home`). The team is read from
 // `team_reader_home` when it is set; without it, the bound person reads it as a member.
 
 const PATHS = [
@@ -16,7 +17,7 @@ const PATHS = [
   "membership_handback",
 ];
 const OPTIONAL_PATHS = ["team_reader_home"];
-const ROUTES = ["team_admission_home", "hosted_invitation_file", "team_admission_handoff"];
+const ROUTES = ["team_admission_home", "hosted_invitation_file", "team_admission_handoff", "team_founder_home"];
 const DIGESTS = ["enrollment_result_sha256", "client_sha256", "membership_handback_sha256"];
 const TEXTS = ["enrollment_id", "enrollment_domain", "enrollment_registry_url", "enrollment_person"];
 
