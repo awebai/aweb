@@ -419,11 +419,18 @@ func sharedStackKey(settings map[string]string) (string, bool) {
 }
 
 func stopSharedStacks() error {
-	var errs []error
+	var stopping sync.WaitGroup
+	errs := make(chan error, len(sharedStacks))
 	for _, run := range sharedStacks {
-		errs = append(errs, run.stop())
+		stopping.Go(func() { errs <- run.stop() })
 	}
-	return errors.Join(errs...)
+	stopping.Wait()
+	close(errs)
+	var all []error
+	for err := range errs {
+		all = append(all, err)
+	}
+	return errors.Join(all...)
 }
 
 // startRealStack gives t the real stack for domain, whose _awid record names
