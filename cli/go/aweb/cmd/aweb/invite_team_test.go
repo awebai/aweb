@@ -12,16 +12,22 @@ import (
 func TestAnInvitationWithoutATeam(t *testing.T) {
 	for name, test := range map[string]struct {
 		teams     []string
+		named     string
 		admission string
 		want, err string
 	}{
-		"a founder":                {teams: []string{"admin:acme.example", "main:acme.example"}, want: "main:acme.example"},
-		"besides another's team":   {teams: []string{"admin:acme.example", "main:acme.example", "main:other.example"}, want: "main:acme.example"},
-		"another admission team":   {teams: []string{"crew:acme.example", "main:acme.example", "main:other.example"}, admission: "crew:acme.example", want: "main:acme.example"},
-		"several":                  {teams: []string{"admin:acme.example", "main:acme.example", "crew:acme.example"}, err: "crew:acme.example, main:acme.example"},
-		"only the admin team":      {teams: []string{"admin:acme.example"}, err: "--team TEAM:DOMAIN"},
-		"a member who admits none": {teams: []string{"main:other.example"}, err: "--team TEAM:DOMAIN"},
-		"no team":                  {err: "you are in no team yet"},
+		"a founder":                  {teams: []string{"admin:acme.example", "main:acme.example"}, want: "main:acme.example"},
+		"besides another's team":     {teams: []string{"admin:acme.example", "main:acme.example", "main:other.example"}, want: "main:acme.example"},
+		"another admission team":     {teams: []string{"crew:acme.example", "main:acme.example", "main:other.example"}, admission: "crew:acme.example", want: "main:acme.example"},
+		"several":                    {teams: []string{"admin:acme.example", "main:acme.example", "crew:acme.example"}, err: "crew:acme.example, main:acme.example"},
+		"only the admin team":        {teams: []string{"admin:acme.example"}, err: "--team TEAM:DOMAIN"},
+		"a member who admits none":   {teams: []string{"main:other.example"}, err: "--team TEAM:DOMAIN"},
+		"a team by its name":         {teams: []string{"admin:acme.example", "main:acme.example", "main:other.example"}, named: "work", want: "work:acme.example"},
+		"the admin team by its name": {teams: []string{"admin:acme.example", "main:acme.example"}, named: "admin", want: "admin:acme.example"},
+		"a name in several":          {teams: []string{"admin:acme.example", "admin:other.example"}, named: "work", err: "work:DOMAIN, where DOMAIN is one of: acme.example, other.example"},
+		"a name in the admission's":  {teams: []string{"crew:acme.example", "admin:other.example"}, named: "work", admission: "crew:acme.example", want: "work:acme.example"},
+		"a name where none admit":    {teams: []string{"main:acme.example"}, named: "work", err: "ask somebody in its admin team"},
+		"no team":                    {err: "you are in no team yet"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := canonicalDir(t)
@@ -35,7 +41,7 @@ func TestAnInvitationWithoutATeam(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, err := invitedTeam(&humanParent{dir: dir}, test.admission)
+			got, err := invitedTeam(&humanParent{dir: dir}, test.named, test.admission)
 			if test.err == "" {
 				if err != nil || got != test.want {
 					t.Fatalf("%q, %v; want %q", got, err, test.want)
