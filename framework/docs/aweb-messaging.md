@@ -55,7 +55,8 @@ order:
    steps `unstarted`. The fully finished receipt is measured first, so it
    always fits one frame.
 5. It runs the preflight `before_create` check on the fresh seat home and
-   the membership artifact. This is the start's one batch of registry reads:
+   the membership artifact. With the server record read in step 2, this is
+   all the registry reading before the seat exists:
    after it, only approve, admit and connect, which create authority, read
    identity status again, live and once each.
 6. It runs each guarded effect in r4's order, from the home the operation
