@@ -354,7 +354,7 @@ order, and from signed content alone:
 - What counted is saved by its message ID and the digest of what was signed,
   under `threads/` in the agent's home or the person's record, once it is a
   minute old, and is not decided again: verification is against the sender's
-  current key, and a later change of key would undo it. On a machine that saved
+  current key, so a new key would undo it. On a machine that saved
   nothing, an act from before the change leaves the state unknown.
 
 The order is the server's, so a server that is not honest can reorder or
