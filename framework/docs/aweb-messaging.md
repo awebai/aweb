@@ -116,9 +116,9 @@ the bound team and the bound delivery; the guarded register never replaces
 another registration of the home.
 
 A start that stops after an effect leaves the seat partial. The spawn
-fails, and its rollback asks retire, which reconciles no started step
-(`seat_steps_unreconciled`). The kernel keeps the instance home,
-quarantined, with the seat in it, until `oats retire` finishes it.
+fails, and its rollback asks [retire](#retire), which undoes what the start
+did. When it cannot, the kernel keeps the instance home, quarantined, with the
+seat in it, until a retire finishes it.
 
 Once an effect is published `intended`, only its done answer moves the
 step. A native refusal, a run ended by its limit, or an answer for another
@@ -263,13 +263,22 @@ codes are:
 
 ## Retire
 
-Retire reconciles only within the receipt it is handed, and it revokes
-nothing.
+An agent's id dies when it is retired. Retire undoes what the receipt it is
+handed proves the start did outside the home, and the kernel then removes the
+home, with the seat's key in it.
+- It removes the home's wake registration (`aweb wake deregister`), and
+  revokes the seat's membership with the team's key, in the founder home that
+  admitted it (`aweb id team remove-member --founder-home`). Running either
+  again changes nothing.
+- A step that fails keeps the home, and the next retire goes on:
+  `seat_wake_registered`, `seat_member`. `seat_member` is also the answer for
+  a team whose key is not on this computer; it names the certificate for
+  whoever holds the key to remove.
+- So does an admission whose outcome is not known (`seat_admission_unsettled`),
+  or whose result is not the one the receipt pins
+  (`seat_admission_unreadable`).
 - With no step started and no seat home, there is `nothing-to-delete`.
-- A started step is an incomplete cleanup that keeps the home:
-  `seat_steps_unreconciled`. That includes a completed start: retire does
-  not disconnect the seat or remove its wake registration.
-- So is a seat home the receipt does not account for
+- An incomplete cleanup that keeps the home is also a seat home the receipt does not account for
   (`seat_home_unaccounted`), a home moved since its binding
   (`binding_instance_home_mismatch`), a receipt whose binding names no seat
   home or another one than this version's fixed `.aweb-standing-seat`

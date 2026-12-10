@@ -147,7 +147,7 @@ func TestSpawnHandsEveryArgumentToTheFramework(t *testing.T) {
 
 // The other everyday verbs reach the framework as spawn does.
 func TestTheEverydayVerbsReachTheFramework(t *testing.T) {
-	for _, args := range [][]string{{"status"}, {"stop", "helper-1"}, {"start", "helper-1", "--resume"}} {
+	for _, args := range [][]string{{"status"}, {"stop", "helper-1"}, {"start", "helper-1", "--resume"}, {"retire", "helper-1"}} {
 		oats, record := recordingOats(t)
 
 		handedOff(t, oats, t.TempDir(), "", nil, args...)
