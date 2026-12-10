@@ -71,6 +71,8 @@ class EventQueue implements AsyncIterable<AgentEvent> {
   }
 }
 
+/** How often a working agent with mail waiting is looked at. */
+const FREE_POLL_MS = 3000;
 const abort = new AbortController();
 let paused = false;
 let lastInputAt = "";
@@ -155,6 +157,7 @@ async function start(init: InitLine): Promise<void> {
   const awCommand = init.awCommand;
   let confirmedLive = false;
   let receiverObserved = false;
+  let occupied = false;
   let pendingInspection: Promise<TerminalInspection> | undefined;
   const inspectSession = async (home: string): Promise<TerminalInspection> => {
     if (abort.signal.aborted) throw new Error("runner generation stopped");
@@ -168,7 +171,10 @@ async function start(init: InitLine): Promise<void> {
         || (observation.running !== undefined && typeof observation.running !== "boolean")) {
         throw new Error("oats session inspect did not report valid process presence");
       }
-      const state = normalizeTerminalReadiness(observation.state, observation.present);
+      // What the agent's harness says it is doing, where it says: no text is typed over a turn or a prompt.
+      const harness = observation.harnessStatus === "busy" ? "working" : observation.harnessStatus === "waiting" ? "blocked" : undefined;
+      const state = normalizeTerminalReadiness(harness ?? observation.state, observation.present);
+      occupied = state === "working" || state === "blocked";
       if (observation.present) confirmedLive = true;
       if (observation.present && observation.running !== false
         && state !== "shell" && state !== "stopped" && state !== "not-launched") {
@@ -202,6 +208,25 @@ async function start(init: InitLine): Promise<void> {
       lastInputAt = new Date().toISOString();
       status({ delivered: true });
     },
+  };
+  // Mail that waits only for the agent's turn or prompt to end is presented within seconds of it, from
+  // a fresh read of what is unread; every other refusal keeps the broker's own backoff.
+  const waitingForFree = new Set<string>();
+  const presentWhenFree = async (bindingID: string): Promise<void> => {
+    if (waitingForFree.has(bindingID)) return;
+    waitingForFree.add(bindingID);
+    try {
+      do {
+        await delay(FREE_POLL_MS, undefined, { signal: abort.signal });
+        await session.inspect(init.home);
+      } while (occupied);
+      // (A resume presents what is unread by itself.)
+      if (!paused) status({ binding_id: bindingID, request_snapshot: true, snapshot_immediate: true });
+    } catch {
+      if (!abort.signal.aborted) status({ binding_id: bindingID, request_snapshot: true });
+    } finally {
+      waitingForFree.delete(bindingID);
+    }
   };
   const onInactive = (state: ReturnType<typeof normalizeTerminalReadiness>) => { inactive = state; status({ inactive: state }); };
   // Every notice teaches the exact executable this runner was bound to; aweb
@@ -243,7 +268,10 @@ async function start(init: InitLine): Promise<void> {
       roomReader: "",
       onAwakening: (awakening) => onAwakening(awakening, init.bindings.length > 1 ? binding.identity_home : undefined),
       mailAcknowledgment: config.authMode === "grant" && !grantScopes.has("mail.send") ? "manual" : "delivery",
-      onTrace: (entry) => traceStatus(binding.binding_id, entry),
+      onTrace: (entry) => {
+        if (entry.stage === "delivery_retry_exhausted" && occupied) void presentWhenFree(binding.binding_id);
+        else traceStatus(binding.binding_id, entry);
+      },
     }, new Set<string>(), queue, (message) => {
       lastError = message;
       status({ binding_id: binding.binding_id, error: message });

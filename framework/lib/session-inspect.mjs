@@ -9,6 +9,7 @@ import { isAbsolute, join, resolve, basename } from "node:path";
 import { RETIRE_BASELINE_VERSION, findRetirementBaseline, instancesRetirementRoot, isPlainObject, legacyRetirementBaselinePath, readJsonOrUndefined, receiptHomeIdentity, receiptRecordsHome, retirementBaselinePath } from "./session-receipt.mjs";
 import { inspectSessionTarget } from "./session-input.mjs";
 import { liveWaiting } from "./instance-events.mjs";
+import { harnessPrompt } from "./harness-prompt.mjs";
 import { oatsError, herdrInstanceRemoved } from "./errors.mjs";
 import { HOST_STOP_REASON, lostReasonOf } from "./session-end.mjs";
 import { receiptTrust, trustedRecord } from "./home-integrity.mjs";
@@ -280,13 +281,16 @@ export function inspectInstanceSession(home, { io, absentMeta } = {}) {
   if (s.planned) return { home: s.home, backend: s.planned.backend, present: false, state: "not-launched", running: false, waitingOnYou: null, wakeHold, session: sessionOf(s.planned), open: null };
   if (!s.target) return { home: s.home, backend: null, present: false, state: "not-launched", running: false, waitingOnYou: null, wakeHold };
   let observed;
-  try { observed = inspectSessionTarget(s.target, io, { includeSize: true }); }
+  let panePid;
+  try { ({ panePid, ...observed } = inspectSessionTarget(s.target, io, { includeSize: true, includePid: true })); }
   // The tmux failure stays the cause: sessionServerGone judges it.
   catch (e) { throw Object.assign(oatsError("E_SESSION_UNAVAILABLE", `cannot inspect session: ${e.message}`), { cause: e }); }
   // Features session-inspect-running and waiting-on-you: beside `state`, whose enum is unchanged.
   // `running` is status's own liveness predicate over this observation, never a second reading.
   const running = harnessRunning(observed);
-  return { home: s.home, ...observed, running, waitingOnYou: running ? liveWaiting(s.home) : null, wakeHold };
+  // What the harness says it is doing (lib/harness-prompt.mjs): absent where it does not say.
+  const said = running ? harnessPrompt(s.meta, { exec: io?.exec })(panePid) : null;
+  return { home: s.home, ...observed, running, ...(said ? { harnessStatus: said.status } : {}), waitingOnYou: running ? liveWaiting(s.home) : null, wakeHold };
 }
 /** Whether an observed session runs a harness: present, and neither a
  *  fallback shell nor a dead pane. Only such a session can be waiting on a human. */

@@ -12,6 +12,10 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+/** What to tell a person of an agent that nothing types into, for its harness; null for Claude Code. */
+export const neverWoken = (harness) => harness === "claude" ? null
+  : `mail does not wake an agent on ${harness}: aweb cannot tell when it waits for a message. Ask it to check its mail, or run it on claude`;
+
 /** The processes of a pane, its own first, then its descendants, nearest first; its own alone when
  *  the process table cannot be read. */
 function paneProcesses(panePid, exec) {
