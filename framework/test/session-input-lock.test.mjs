@@ -51,7 +51,7 @@ else if (command === 'paste-buffer') put({ paste: fs.readFileSync(buffers + '/' 
 else if (command === 'send-keys') {
   put({ enter: true });
   const status = ${JSON.stringify(join(base, ".claude", "sessions"))} + '/' + pid + '.json';
-  fs.writeFileSync(status, JSON.stringify({ ...JSON.parse(fs.readFileSync(status, 'utf8')), statusUpdatedAt: Date.now() }));
+  fs.writeFileSync(status, JSON.stringify({ ...JSON.parse(fs.readFileSync(status, 'utf8')), ...(process.env.TURN ? { status: 'busy' } : {}), statusUpdatedAt: Date.now() }));
 }
 else if (args.includes('capture-pane')) {
   const hold = process.env.HOLD_AT_LOOK;
@@ -195,6 +195,14 @@ test("text pasted by an input that died before its Enter is submitted on its own
   assert.equal(fx.note(), null);
   assert.equal(fx.run("THIRD").status, 0);
   assert.deepEqual(fx.typed().slice(4), ["paste", "enter"]);
+});
+
+test("text left unsubmitted whose Enter starts a turn: nothing of the next input is typed during it", async (t) => {
+  const fx = fixture(t);
+  await fx.leaveUnsubmitted("LEFT");
+  const refused = fx.run("NEXT", { TURN: "1" });
+  assert.deepEqual([refused.status, refused.envelope.error?.code], [1, "E_SESSION_INPUT_FAILED"], JSON.stringify(refused));
+  assert.deepEqual([fx.typed(), fx.messages()], [["paste", "enter"], ["LEFT"]]);
 });
 
 test("the Enter for text left unsubmitted is an input's Enter like any other: with a permission claim set nothing is sent at all, the leftover's Enter included (#2124, #2125)", async (t) => {

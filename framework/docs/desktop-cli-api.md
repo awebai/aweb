@@ -8441,9 +8441,9 @@ is refused, with nothing typed: no paste and no Enter.
   harness says, so an input to an agent on pi or Codex is always refused.**
 
 The harness is asked again right before the Enter. A prompt that opened since
-the paste gets no Enter: `E_SESSION_PROMPT_OPEN`, with the text pasted and not
-submitted. A prompt that opens in the instant between that and the Enter is
-still answered.
+the paste gets no Enter (`E_SESSION_PROMPT_OPEN`), nor does a turn
+(`E_SESSION_INPUT_FAILED`): the text is then pasted and not submitted. A
+prompt that opens in the instant between that and the Enter is still answered.
 
 `submitted` and `verified` are `true` only when the harness took the text as a
 message: it went on from its input line after the Enter. When it did not

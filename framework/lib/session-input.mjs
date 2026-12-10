@@ -233,13 +233,15 @@ export function inputSessionTarget(target, text, io, { unsubmitted, prompt } = {
   const wait = (ms, deadline) => { const remaining = deadline - now(); if (remaining > 0) sleep(Math.min(ms, remaining)); };
   // The note's own file: kept when the system lets it be. What a lost note costs is said where it is used.
   const note = (act) => { try { act(); } catch { /* the input goes on without the note */ } };
-  const promptOpen = (said, sent) => oatsError("E_SESSION_PROMPT_OPEN", `${target.window} is showing a prompt of its own (${said.waitingFor ?? "waiting"}), which an Enter would answer, so ${sent}. Answer it in the agent's terminal, then send the input again`);
-  const start = prompt?.(panePid);
-  if (prompt) {
-    if (!start) throw new Error(`whether ${target.window} is showing a prompt cannot be told, and an Enter would answer one; nothing was sent`);
-    if (start.status === "waiting") throw promptOpen(start, "nothing was sent");
-    if (!AT_INPUT_LINE.has(start.status)) throw new Error(`${target.window} is working (${start.status}), and may show a prompt at any moment; nothing was sent; send it again when its turn ends`);
-  }
+  // What the harness says, when it waits for a message; refused otherwise. `sent` is what was typed so far.
+  const atInputLine = (sent) => {
+    const said = prompt(panePid);
+    if (!said) throw new Error(`whether ${target.window} is showing a prompt cannot be told, and an Enter would answer one; ${sent}`);
+    if (said.status === "waiting") throw oatsError("E_SESSION_PROMPT_OPEN", `${target.window} is showing a prompt of its own (${said.waitingFor ?? "waiting"}), which an Enter would answer; ${sent}. Answer it in the agent's terminal, then send the input again`);
+    if (!AT_INPUT_LINE.has(said.status)) throw new Error(`${target.window} is working (${said.status}), and may show a prompt at any moment; ${sent}; send it again when its turn ends`);
+    return said;
+  };
+  if (prompt) atInputLine("nothing was sent");
   const left = unsubmitted?.read();
   if (left) {
     if (!left.stale && panePid !== "" && left.paneId === state.paneId && left.panePid === panePid) {
@@ -247,9 +249,12 @@ export function inputSessionTarget(target, text, io, { unsubmitted, prompt } = {
       // The terminal keeps the order of that Enter and the paste below; the pause lets the
       // harness take the line before more text arrives.
       wait(SETTLE_FLOOR_MS, now() + SETTLE_FLOOR_MS);
+      left.entered = true;
     }
     // (A note that cannot be removed is written over by this input's own, below, or outlives its age.)
     note(() => unsubmitted.clear());
+    // That Enter may have started a turn.
+    if (prompt && left.entered) atInputLine("an earlier input's text was submitted, and nothing of this one was sent");
   }
   // Bracketed paste preserves multiline input as one user message. No text
   // is evaluated by a shell or interpreted as tmux key names.
@@ -277,20 +282,15 @@ export function inputSessionTarget(target, text, io, { unsubmitted, prompt } = {
     if (settled) break;
   }
   if (now() >= settleDeadline) before = null;
-  let atEnter;
-  if (prompt) {
-    atEnter = prompt(panePid);
-    if (!atEnter) throw new Error(`whether ${target.window} is showing a prompt can no longer be told, so the text was pasted and not submitted`);
-    if (atEnter.status === "waiting") throw promptOpen(atEnter, "the text was pasted and not submitted");
-  }
+  const atEnter = prompt && atInputLine("the text was pasted and not submitted");
   tmux(target, ["send-keys", "-t", state.paneId, "Enter"], io);
   // Submitted: a note that cannot be removed now is a stale one later, never a failed input.
   if (unsubmitted) note(() => unsubmitted.clear());
   if (prompt) {
     for (const deadline = now() + TAKEN_CAP_MS; now() < deadline; wait(TAKEN_POLL_MS, deadline)) {
       const said = prompt(panePid);
-      // (A dialog a person opened at that instant took the Enter, not the message.)
-      if (said && said.since !== atEnter.since && said.waitingFor !== "dialog open") return { ...state, submitted: true, verified: true };
+      // (A prompt that opened at that instant may have taken the Enter; a turn is busy before it asks anything.)
+      if (said && said.since !== atEnter.since && said.status !== "waiting") return { ...state, submitted: true, verified: true };
     }
     throw new Error(`${target.window} did not take the text as a message within ${TAKEN_CAP_MS / 1000} s of its Enter`);
   }

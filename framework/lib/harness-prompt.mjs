@@ -38,7 +38,7 @@ export function harnessPrompt(meta, { exec = execFileSync, env = process.env } =
   const readFile = (path) => {
     try {
       const said = JSON.parse(readFileSync(path, "utf8"));
-      return said?.kind === "interactive" && typeof said.status === "string" ? { status: said.status, waitingFor: said.waitingFor, since: said.statusUpdatedAt } : null;
+      return said?.kind === "interactive" && typeof said.status === "string" && Number.isFinite(said.statusUpdatedAt) ? { status: said.status, waitingFor: said.waitingFor, since: said.statusUpdatedAt } : null;
     } catch { return null; }
   };
   let file;
