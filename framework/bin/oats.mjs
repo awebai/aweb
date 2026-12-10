@@ -2898,18 +2898,19 @@ async function watchStatus(ctx) {
   }
 }
 function printStatus({ root, agents: data, ws, problems }, verbose) {
-  console.log(`${clientCommand()} status — agents root ${shortPath(root)}\n`);
+  if (!isFrameworkPair()) console.log(`oats status — agents root ${shortPath(root)}\n`);
   if (ws?.unreachable) console.log(`  workspace: unreachable (${ws.unreachable.reason}) — drift unknown\n`);
   for (const p of problems) console.log(`  ! ${p.code}: ${p.message}\n`);
   if (data.length === 0 && isFrameworkPair()) { console.log("  (no agents yet: aweb spawn starts one)"); return; }
   if (data.length === 0) { console.log("  (no agents — a soul is a member repository's souls/<name>; `oats souls` lists the workspace's)"); return; }
   for (const a of data) {
-    console.log(`  ${a.name}  [work: ${a.work || "checkout"}, repo: ${soulRepoLabel(a, ws)}]`);
+    if (isFrameworkPair()) console.log(`  ${a.name}`);
+    else console.log(`  ${a.name}  [work: ${a.work || "checkout"}, repo: ${soulRepoLabel(a, ws)}]`);
     if (a.description) console.log(`      ${a.description}`);
     for (const i of a.instances) {
       if (i.rollbackIncomplete && !i.retirePending) { console.log(`      • ${i.instance}  ${statusWord(i)}  its start or its removal did not finish: run \`${clientCommand()} retire ${i.instance}\``); continue; }
       // Feature instance-background: the row is marked; it is listed like any other.
-      console.log(`      • ${i.instance}${i.background === true ? " [background]" : ""}  ${statusWord(i)}  (${i.work === "directory" && !i.branch ? "" : `branch ${i.branch || "?"}, `}${i.work || "?"}${i.session ? `, on ${i.backend}` : ""})${i.runtimeError ? `  ${i.runtimeError}` : ""}`);
+      console.log(`      • ${i.instance}${i.background === true ? " [background]" : ""}  ${statusWord(i)}${isFrameworkPair() ? "" : `  (${i.work === "directory" && !i.branch ? "" : `branch ${i.branch || "?"}, `}${i.work || "?"}${i.session ? `, on ${i.backend}` : ""})`}${i.runtimeError ? `  ${i.runtimeError}` : ""}`);
       { const lost = lostLine(i); if (lost) console.log(`          ${lost}`); }
       // Feature provider-outside-oats: a harness runs in a provider home OATS recorded stopped.
       if (i.outsideOats) console.log(`          ! ${i.outsideOats.message}`);
@@ -3107,7 +3108,7 @@ async function spawnCmd() {
         if (!agent || soulFetched || agent._dir !== dirname(soulDir)) agent = findAgent(root, soulName);
       }
       if (!agent) bail("E_SOUL_UNKNOWN", `soul "${name}" was fetched to ${shortPath(soulDir)} but is not readable as a soul there`);
-      note(`(workspace soul: "${name}" from ${wsPrepared.soulEntry.repoKey} @ ${String(wsPrepared.soulEntry.commit).slice(0, 12)}${wsPrepared.resolution.defaultTeam ? `, team ${wsPrepared.resolution.defaultTeam.label}` : ""}${soulFetched ? "; soul source fetched" : ""})`);
+      if (!isFrameworkPair()) note(`(workspace soul: "${name}" from ${wsPrepared.soulEntry.repoKey} @ ${String(wsPrepared.soulEntry.commit).slice(0, 12)}${wsPrepared.resolution.defaultTeam ? `, team ${wsPrepared.resolution.defaultTeam.label}` : ""}${soulFetched ? "; soul source fetched" : ""})`);
     } catch (e) {
       // Standalone (decisions 10/25): the ONLY package request is the kernel's own
       // default; when the catalog cannot name it, say so instead of "add it to packages:"
@@ -3329,6 +3330,12 @@ async function spawnCmd() {
       // Feature spawn-apply-suggest-name: how the name was chosen; only with --suggest-name.
       ...(r.naming ? { naming: r.naming } : {}),
     });
+    return;
+  }
+  if (isFrameworkPair()) {
+    for (const w of r.warnings || []) console.log(`Warning: ${terminalText(w)}`);
+    if (r.launched) console.log(`${r.instance} is running. To talk to it:\n\n  ${r.attach}\n\nTo leave it running, press Ctrl-b, then d.`);
+    else console.log(`${r.instance} is ready. To start it: aweb start ${r.instance}`);
     return;
   }
   console.log(`Spawned ${r.instance} (${r.work}${r.branch ? `, branch ${r.branch}` : ""})${r.launched ? (r.session ? ` — ${r.backend} session` : ` — tmux window "${r.tmux.window}"`) : " — not launched"}`);

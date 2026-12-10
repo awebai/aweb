@@ -642,7 +642,7 @@ function replayedBriefingWarnings(meta) {
   // The soul's name as the resolution gave it: recorded for a package soul, else the end of its id (`<repoKey>#<name>`).
   const id = meta?.workspace?.soul?.id;
   const soul = meta?.workspace?.soul?.name ?? (typeof id === "string" && id.includes("#") ? id.slice(id.lastIndexOf("#") + 1) : undefined);
-  if (typeof soul !== "string" || !soul || !Array.isArray(meta.instructions) || meta.instructions.some((b) => isWorkBriefingSource(b?.source))) return [];
+  if (isFrameworkPair() || typeof soul !== "string" || !soul || !Array.isArray(meta.instructions) || meta.instructions.some((b) => isWorkBriefingSource(b?.source))) return [];
   const w = noWorkBriefingWarning(soul);
   return [`${w.code}: ${w.message}`];
 }
@@ -1929,7 +1929,8 @@ function deriveInstanceName(root, agent, purpose, prepared, teamNames = []) {
   const stem = slug(agent.name);
   const base = purpose ? `${stem}-${slug(purpose)}` : undefined;
   const instancesDir = join(agent._dir, "instances");
-  const own = existsSync(instancesDir) ? readdirSync(instancesDir) : [];
+  // (What begins with a dot is the kernel's own file there.)
+  const own = existsSync(instancesDir) ? readdirSync(instancesDir).filter((n) => !n.startsWith(".")) : [];
   const instances = deploymentInstanceHomes(root), souls = deploymentSoulNames(root, prepared);
   const taken = (n) => instances.has(n) || souls.has(n) || teamNames.includes(n);
   if (base) {

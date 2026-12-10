@@ -391,11 +391,14 @@ test("each start records with Claude that its agent's own folder is trusted, and
   assert.equal(second.result.warnings.some((w) => w.includes("trust")), false, JSON.stringify(second.result.warnings));
 });
 
-test("status says nothing of a branch of an agent that has none", async (t) => {
+test("spawn and status say nothing that means something only to OATS", async (t) => {
   const w = await beside(t);
-  assert.equal(spawnHelper(w).error, undefined);
-  const r = spawnSync(process.execPath, [LAUNCHER, "status"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" });
-  assert.match(r.stdout, /helper-1  idle  \(directory\)/);
+  const run = (...args) => { const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout; };
+  assert.equal(run("spawn", "helper", "--team", "product", "--no-launch"), "helper-1 is ready. To start it: aweb start helper-1\n");
+  assert.equal(run("status"), "  helper\n      helper in souls.\n      • helper-1  idle\n");
+  const said = run("spawn", "helper", "--team", "product");
+  const { tmux } = JSON.parse(readFileSync(join(w.dir, "agents", "helper", "instances", "helper-2", "instance.json"), "utf8"));
+  assert.equal(said, `helper-2 is running. To talk to it:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\nTo leave it running, press Ctrl-b, then d.\n`);
 });
 
 test("aweb's commands give a person aweb's own usage", async (t) => {
