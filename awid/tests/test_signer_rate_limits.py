@@ -329,11 +329,11 @@ async def test_identity_certificates_spend_their_issuers_budget(tree, monkeypatc
 
     await _enroll_normal_tree(tree)
 
-    # alice issued bob and the agent. The namespace's two people are nobody's
-    # budget but their address's.
+    # alice issued bob and the agent. The four certificates the namespace issued
+    # (alice's is sent again before each of hers) are their address's.
     spent = _spent(limiter)
     assert spent.pop(f"id_certificate_register_signer:{did_aw('alice')}") == 2
-    assert list(spent.values()) == [2]
+    assert list(spent.values()) == [4]
     assert all(name.startswith("id_certificate_register:") for name in spent)
 
     for actor, subject, signer in (
