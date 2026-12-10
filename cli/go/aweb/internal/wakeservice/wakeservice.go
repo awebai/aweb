@@ -69,7 +69,12 @@ type Host struct {
 	UID  int
 	User string
 	Home string
+	// Systemd is the directory that is there while systemd runs the machine.
+	Systemd string
 }
+
+// SystemdRuns is Host.Systemd on every machine (sd_booted(3)).
+const SystemdRuns = "/run/systemd/system"
 
 // Daemon is the broker that answers now.
 type Daemon struct {
@@ -125,7 +130,11 @@ func (h Host) launchdTarget() string { return fmt.Sprintf("gui/%d/%s", h.UID, La
 func (h Host) supported() error {
 	command := map[string]string{"darwin": "launchctl", "linux": "systemctl"}[h.GOOS]
 	if command != "" {
-		if _, err := exec.LookPath(command); err == nil {
+		_, err := exec.LookPath(command)
+		if err == nil && h.GOOS == "linux" {
+			_, err = os.Stat(h.Systemd)
+		}
+		if err == nil {
 			return nil
 		}
 	}
