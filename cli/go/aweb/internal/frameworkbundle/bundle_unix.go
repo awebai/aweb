@@ -185,24 +185,39 @@ func checkEntries(entries []entry, euid uint32) error {
 // above root, to /: owned by the operator or root, and writable by neither
 // group nor others, sticky or not.
 func checkControllingDirectories(root string, euid uint32) error {
+	return eachControllingDirectory(root, func(dir string, stat syscall.Stat_t) error {
+		return checkControllingDirectory(dir, stat, euid)
+	})
+}
+
+// eachControllingDirectory calls check with every directory above root, to /.
+func eachControllingDirectory(root string, check func(dir string, stat syscall.Stat_t) error) error {
 	for dir := filepath.Dir(root); ; dir = filepath.Dir(dir) {
 		var stat syscall.Stat_t
 		if err := syscall.Lstat(dir, &stat); err != nil {
 			return refuse(StepOwnership, "the controlling directory %s cannot be read: %v", dir, err)
 		}
-		if stat.Mode&syscall.S_IFMT != syscall.S_IFDIR {
-			return refuse(StepOwnership, "the controlling directory %s is not a directory", dir)
-		}
-		if stat.Uid != euid && stat.Uid != 0 {
-			return refuse(StepOwnership, "the controlling directory %s is owned by uid %d, neither the operator (uid %d) nor root", dir, stat.Uid, euid)
-		}
-		if fileMode(stat).Perm()&0o022 != 0 {
-			return refuse(StepOwnership, "the controlling directory %s is writable by another user (mode %s)", dir, fileMode(stat))
+		if err := check(dir, stat); err != nil {
+			return err
 		}
 		if dir == filepath.Dir(dir) {
 			return nil
 		}
 	}
+}
+
+// checkControllingDirectory applies the ownership rule to one directory.
+func checkControllingDirectory(dir string, stat syscall.Stat_t, euid uint32) error {
+	if stat.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return refuse(StepOwnership, "the controlling directory %s is not a directory", dir)
+	}
+	if stat.Uid != euid && stat.Uid != 0 {
+		return refuse(StepOwnership, "the controlling directory %s is owned by uid %d, neither the operator (uid %d) nor root", dir, stat.Uid, euid)
+	}
+	if fileMode(stat).Perm()&0o022 != 0 {
+		return refuse(StepOwnership, "the controlling directory %s is writable by another user (mode %s)", dir, fileMode(stat))
+	}
+	return nil
 }
 
 // digestEntries hashes the walked files in path byte order, opening each

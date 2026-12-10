@@ -1214,7 +1214,10 @@ unchanged.
 directory that controls them must be owned by the operator or by root. None may
 be writable by another user, including a directory permission that would let
 another user replace an entry. That covers the bundle's directories and the
-directories above them, and the same rule applies to `ABS_NODE`. Unsafe
+directories above them, and the same rule applies to `ABS_NODE`, with one
+exception: on macOS, a directory above `ABS_NODE` may be writable by the admin
+group (gid 80), as Homebrew's are. This trusts a program already running as
+another admin of that Mac, who could become root with their password. Unsafe
 ownership or permissions are refused, before use, with `wake_service_path`.
 On each bundle file and directory, a setuid bit, a setgid bit, group write
 and other write are unsafe permissions, and are refused the same way. The

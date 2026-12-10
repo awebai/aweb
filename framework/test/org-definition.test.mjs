@@ -1,0 +1,120 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { parseOrgDefinition } from "../lib/org-definition.mjs";
+
+const parse = (text) => parseOrgDefinition(Buffer.from(text, "utf8"));
+
+test("the file `aweb org create` writes is valid", () => {
+  assert.deepEqual(parse(`# Acme
+organization: acme.com
+repositories: []
+packages: {}
+defaults:
+  capabilities: []
+rules:
+  every-agent-answers-to-a-person: true
+teams:
+  admin: {}
+`), {
+    valid: true, problems: [],
+    definition: {
+      organization: "acme.com", everyAgentAnswersToAPerson: true, repositories: [], packages: [], defaultCapabilities: [],
+      teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [] }],
+    },
+  });
+});
+
+test("every field is read", () => {
+  const { valid, problems, definition } = parse(`organization: oats.example
+repositories:
+  - github.com/oats/oats
+  - git:github.com/oats/internal
+packages:
+  oats.okf: v6.0.0
+defaults:
+  capabilities: [knowledge, tasks]
+teams:
+  admin: {}
+  release:
+    souls: [oats-maintainer]
+    machines: { release-1: {} }
+    permanent-agents:
+      release-maintainer: { soul: oats-maintainer, owner: ana }
+    automations:
+      release: { permanent-agent: release-maintainer, runs: release-1 }
+    operations: [teams.rotate]
+  product:
+    souls: [oats-product-expert, oats.okf/knowledge-maintainer]
+    machines: { build-1: {} }
+    automations:
+      proposal-review: { soul: oats.okf/knowledge-maintainer, owner: carla, runs: build-1, on: pull_request.opened }
+      nightly: { soul: oats-product-expert, owner: carla, runs: build-1, schedule: "0 6 * * *" }
+  design:
+    repositories: [github.com/oats/design]
+    souls: [aweb-designer, oats-product-expert]
+`);
+  assert.deepEqual(problems, []);
+  assert.equal(valid, true);
+  assert.equal(definition.everyAgentAnswersToAPerson, true);
+  assert.deepEqual(definition.repositories, ["git:github.com/oats/oats", "git:github.com/oats/internal"]);
+  assert.deepEqual(definition.packages, [{ id: "oats.okf", version: "v6.0.0" }]);
+  assert.deepEqual(definition.defaultCapabilities, ["knowledge", "tasks"]);
+  const [admin, release, product, design] = definition.teams;
+  assert.equal(admin.name, "admin");
+  assert.deepEqual(release, {
+    name: "release", teamId: "release:oats.example", repositories: [], souls: ["oats-maintainer"], machines: [{ id: "release-1" }],
+    permanentAgents: [{ name: "release-maintainer", address: "oats.example/release-maintainer", soul: "oats-maintainer", owner: "ana" }],
+    automations: [{ id: "release", permanentAgent: "release-maintainer", soul: null, owner: null, runs: "release-1", schedule: null, on: null }],
+    operations: ["teams.rotate"],
+  });
+  assert.deepEqual(product.automations.map((a) => [a.soul, a.schedule, a.on]), [["oats.okf/knowledge-maintainer", null, "pull_request.opened"], ["oats-product-expert", "0 6 * * *", null]]);
+  assert.deepEqual(design.repositories, ["git:github.com/oats/design"]);
+});
+
+test("a refused file has no definition, and each problem says where, what, and what to change", () => {
+  assert.deepEqual(parse("organization: acme.com\nteams:\n  admin: {}\n  product:\n    permanent-agents:\n      librarian: { soul: keeper, owner: ana }\n"), {
+    valid: false,
+    problems: [{ pointer: "/teams/product/permanent-agents/librarian/soul", line: 6, message: "permanent agent librarian runs keeper, which team product does not offer. Add it to product's souls, or choose one of them." }],
+  });
+});
+
+const team = (body) => `organization: acme.com\nteams:\n  product: { ${body} }\n`;
+const withRule = (rule, body) => `rules: { every-agent-answers-to-a-person: ${rule} }\n${team(body)}`;
+const at = (text) => parse(text).problems.map((p) => p.pointer);
+
+for (const [name, text, pointer] of [
+  ["no organization", "teams: { admin: {} }\n", ""],
+  ["an organization that is not a domain", "organization: Acme.com\nteams: { admin: {} }\n", "/organization"],
+  ["no teams", "organization: acme.com\n", ""],
+  ["an empty teams map", "organization: acme.com\nteams: {}\n", "/teams"],
+  ["a team name the registry cannot hold", "organization: acme.com\nteams: { Product: {} }\n", "/teams/Product"],
+  ["a team that is not a map", "organization: acme.com\nteams:\n  admin:\n", "/teams/admin"],
+  ["people", team("people: [ana]"), "/teams/product/people"],
+  ["a sandbox", team("machines: { m: { sandboxes: {} } }"), "/teams/product/machines/m/sandboxes"],
+  ["a machine name with a space", team('machines: { "m 1": {} }'), "/teams/product/machines/m 1"],
+  ["a repository reference with a revision", team('repositories: ["github.com/acme/x@main"]'), "/teams/product/repositories/0"],
+  ["a package that is not pinned", `packages: { oats.okf: newest }\n${team("")}`, "/packages/oats.okf"],
+  ["a rule that is not true or false", withRule("maybe", ""), "/rules/every-agent-answers-to-a-person"],
+  ["an agent with no owner", team("souls: [s], permanent-agents: { a: { soul: s } }"), "/teams/product/permanent-agents/a"],
+  ["an agent with no soul", team("permanent-agents: { a: { owner: ana } }"), "/teams/product/permanent-agents/a"],
+  ["an automation with no owner", team("souls: [s], machines: { m: {} }, automations: { n: { soul: s, runs: m } }"), "/teams/product/automations/n"],
+  ["an automation that runs nothing", team("machines: { m: {} }, automations: { n: { owner: ana, runs: m } }"), "/teams/product/automations/n"],
+  ["an automation that runs both", team("souls: [s], machines: { m: {} }, permanent-agents: { a: { soul: s, owner: ana } }, automations: { n: { soul: s, permanent-agent: a, owner: ana, runs: m } }"), "/teams/product/automations/n"],
+  ["an automation of a soul not offered", team("machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m } }"), "/teams/product/automations/n/soul"],
+  ["an automation of another team's agent", team("machines: { m: {} }, automations: { n: { permanent-agent: a, runs: m } }"), "/teams/product/automations/n/permanent-agent"],
+  ["an automation on another team's machine", team("souls: [s], automations: { n: { soul: s, owner: ana, runs: m } }"), "/teams/product/automations/n/runs"],
+  ["an operation in two teams", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate] }\n  b: { operations: [x, teams.rotate] }\n", "/teams/b/operations/1"],
+]) test(`${name} is refused at its place`, () => assert.deepEqual(at(text), [pointer]));
+
+test("owners are not needed when agents need not answer to a person", () => {
+  assert.deepEqual(at(withRule("false", "souls: [s], machines: { m: {} }, permanent-agents: { a: { soul: s } }, automations: { n: { soul: s, runs: m } }")), []);
+});
+
+test("a file that is not YAML is one problem", () => {
+  for (const bytes of [Buffer.from("a:\n  b: 1\n c: 2\n"), Buffer.from("organization: a.com\norganization: b.com\n"), Buffer.from([0x61, 0xff]), Buffer.from("[]\n")]) {
+    const { valid, problems } = parseOrgDefinition(bytes);
+    assert.equal(valid, false);
+    assert.equal(problems.length, 1);
+    assert.ok(problems[0].message);
+  }
+});
