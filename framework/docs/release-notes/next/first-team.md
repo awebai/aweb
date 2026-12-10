@@ -4,7 +4,8 @@
   a team to `aweb-org.yaml` when asked, and checks the file. A team that lists
   `aweb-agent` offers it.
 - **Claude does not ask whether to trust an agent's folder under aweb.** Each
-  start records it for that agent's own home, which adding the machine agreed to
+  start records it for that agent's own home, as `aweb machine add` now says; a
+  machine added before this does it too
   ([harness-trust.md](../harness-trust.md)).
 
 ## Changed

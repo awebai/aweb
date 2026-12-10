@@ -1,8 +1,8 @@
 # Explicit native harness trust
 
 Under aweb, each start of a Claude agent records that its own home is trusted,
-in the file that start reads, as the command below does for a deployment: the
-person agreed when `aweb machine add` asked. When it can't be recorded, the start says so and Claude asks. No
+in the file that start reads, as the command below does for a deployment, and
+as `aweb machine add` says. When it can't be recorded, the start says so and Claude asks. No
 other spawn or start writes trust.
 
 Run this command on the host where Claude or Codex runs, while other native
