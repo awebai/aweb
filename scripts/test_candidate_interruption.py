@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from contextlib import suppress
 from pathlib import Path
 from unittest.mock import patch
 
@@ -190,10 +191,13 @@ run_candidate() {
                 logs / "gate-timing.tsv",
                 root / "ledger-logs/tree-inputs-run-test-run.log",
             )
-            os.killpg(process.pid, signal.SIGKILL)
+            # A script that ended meanwhile leaves a group that cannot be killed: its own exit says so.
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
             stdout, stderr = process.communicate(timeout=3)
             self.fail(
-                f"still running after {guard} s\n{evidence}--- output\n{stdout}{stderr}"
+                f"still running after {guard} s; it then exited {process.returncode}\n"
+                f"{evidence}--- output\n{stdout}{stderr}"
             )
         rows = [line.split("\t") for line in ledger.read_text().splitlines()]
         return process.returncode, rows, logs, stdout + stderr
@@ -205,6 +209,7 @@ run_candidate() {
             ["ps", "-A", "-o", "pid=,ppid=,pgid=,stat=,etime=,command="],
             capture_output=True,
             text=True,
+            errors="replace",
         ).stdout.splitlines()
         parts = {
             file.name: file.read_text() if file.exists() else "absent\n"
@@ -223,6 +228,27 @@ run_candidate() {
         for part in ("gate-timing.tsv", "tree-inputs-run-test-run.log", "processes"):
             self.assertIn(f"--- {part}", message)
         self.assertRegex(message, r"(?m)^ *\d+ .*control\.sh$")
+
+    def test_a_script_that_ends_as_the_guard_fires_still_fails_with_its_exit(self):
+        def ended(group, *files):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                stat = subprocess.run(
+                    ["ps", "-o", "stat=", "-p", str(group)],
+                    capture_output=True,
+                    text=True,
+                ).stdout
+                if stat.startswith("Z"):
+                    return "its evidence\n"
+                time.sleep(0.01)
+            self.fail("the script did not end")
+
+        with patch.object(type(self), "still_running", staticmethod(ended)):
+            with self.assertRaises(self.failureException) as failed:
+                self.invoke(status=143, guard=0.01)
+        message = str(failed.exception)
+        self.assertIn("still running after 0.01 s; it then exited 143", message)
+        self.assertIn("its evidence", message)
 
     def test_cleanup_survives_group_term(self):
         self.cleanup_assertions(signal.SIGTERM)
