@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/standingregistry"
@@ -44,7 +45,7 @@ type idTeamCreateRequest struct {
 func newTeamCreateCmd() *cobra.Command {
 	var request idTeamCreateRequest
 	var hosted hostedTeamCreateRequest
-	var human, humanDomain string
+	var human, humanDomain, founderHome string
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a team in a namespace whose controller this home holds",
@@ -53,6 +54,8 @@ func newTeamCreateCmd() *cobra.Command {
 			"registered when it is not yet, and the team key is saved in the home before\n" +
 			"the registry pins the team to it, so the same command completes an\n" +
 			"interrupted create.\n\n" +
+			"With --founder-home, an own-domain founding's home is that home: its retained\n" +
+			"controller creates the team at the founding's registry.\n\n" +
 			"With --service, a person (--human, --human-domain) asks their acting team's\n" +
 			"service to create the team in the acting team's namespace, as their member\n" +
 			"of the team --team names, which must hold teams.create. The service holds the\n" +
@@ -61,7 +64,11 @@ func newTeamCreateCmd() *cobra.Command {
 			"registered answer is reported only once the registry confirms the team.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			founder := cmd.Flags().Changed("founder-home")
 			if cmd.Flags().Changed("service") {
+				if founder {
+					return usage("--founder-home creates the team with the founding's own controller; give no --service")
+				}
 				hosted.Name = request.Name
 				return runHostedTeamCreate(cmd, hosted, human, humanDomain)
 			}
@@ -70,12 +77,22 @@ func newTeamCreateCmd() *cobra.Command {
 					return usage("--%s is the hosted create's; give --service", name)
 				}
 			}
-			home, err := selectedHome(cmd)
-			if err != nil {
-				return err
+			var source teamCreatorSource
+			if founder {
+				if err := founderHomeSelection(cmd); err != nil {
+					return err
+				}
+				source = founderTeamCreator(founderHome, teamServiceResolver)
+				request.Resolver = teamServiceResolver
+			} else {
+				home, err := selectedHome(cmd)
+				if err != nil {
+					return err
+				}
+				request.Resolver = &awid.NetTXTResolver{}
+				source = homeTeamCreator(home, request.Registry, request.Resolver)
 			}
-			request.Resolver = &awid.NetTXTResolver{}
-			out, err := executeIDTeamCreate(cmd.Context(), home, request)
+			out, err := createTeam(cmd.Context(), request, source)
 			if err != nil {
 				return err
 			}
@@ -85,6 +102,7 @@ func newTeamCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.Name, "name", "", "Team name")
 	cmd.Flags().StringVar(&request.Namespace, "namespace", "", "Namespace domain whose controller this home holds")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The controller's pinned registry origin, when you name it")
+	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Create the team with the namespace controller an own-domain founding's home retained")
 	cmd.Flags().StringVar(&hosted.Service, "service", "", "The acting team's service API base: create the team there, as --human")
 	cmd.Flags().StringVar(&hosted.DisplayName, "display-name", "", "The new team's display name, with --service")
 	cmd.Flags().StringVar(&hosted.Visibility, "visibility", "", "private or public, with --service")
@@ -92,8 +110,57 @@ func newTeamCreateCmd() *cobra.Command {
 	return cmd
 }
 
+// teamCreator is one create's authority: the namespace controller and its
+// registry pin, and root, the home that keeps the new team's key. locked
+// runs a write in root under its lock, once the controller is still the one
+// the run read; close releases what was opened.
+type teamCreator struct {
+	root, domain, pin string
+	controllerKey     ed25519.PrivateKey
+	controllerDID     string
+	locked            func(write func() error) error
+	close             func()
+}
+
+type teamCreatorSource func(ctx context.Context, domain string) (teamCreator, error)
+
+// homeTeamCreator is the standing home's controller and pin, rechecked at
+// each local write.
+func homeTeamCreator(home standinghome.Home, registry string, resolver awid.TXTResolver) teamCreatorSource {
+	return func(ctx context.Context, domain string) (teamCreator, error) {
+		key, controllerDID, pin, err := checkedNamespaceController(ctx, home, domain, registry, resolver)
+		if err != nil {
+			return teamCreator{}, err
+		}
+		binding := controllerBinding{home: home, domain: domain, registry: registry, controllerDID: controllerDID, pin: pin, operation: "the team create"}
+		return teamCreator{root: home.Root, domain: domain, pin: pin, controllerKey: key, controllerDID: controllerDID, locked: binding.locked, close: func() {}}, nil
+	}
+}
+
+// founderTeamCreator is an own-domain founding's controller and pin, which
+// the domain's _awid record must name. The founder lock is held for the
+// whole run, so nothing it read can change before a write.
+func founderTeamCreator(home string, resolver awid.TXTResolver) teamCreatorSource {
+	return func(ctx context.Context, domain string) (teamCreator, error) {
+		opened, err := orgcreate.OpenFounderController(home, domain)
+		if err != nil {
+			return teamCreator{}, err
+		}
+		if err := verifyIDCreateRecord(ctx, resolver, domain, opened.DID, opened.Registry); err != nil {
+			opened.Close()
+			return teamCreator{}, err
+		}
+		return teamCreator{root: home, domain: domain, pin: opened.Registry, controllerKey: opened.Key, controllerDID: opened.DID, locked: func(write func() error) error { return write() }, close: opened.Close}, nil
+	}
+}
+
 // executeIDTeamCreate creates the team req names with home's controller.
 func executeIDTeamCreate(ctx context.Context, home standinghome.Home, req idTeamCreateRequest) (idTeamCreateOutput, error) {
+	return createTeam(ctx, req, homeTeamCreator(home, req.Registry, req.Resolver))
+}
+
+// createTeam creates the team req names with the controller source opens.
+func createTeam(ctx context.Context, req idTeamCreateRequest, source teamCreatorSource) (idTeamCreateOutput, error) {
 	name := strings.ToLower(strings.TrimSpace(req.Name))
 	if name == "" {
 		return idTeamCreateOutput{}, usage("--name is required")
@@ -103,20 +170,20 @@ func executeIDTeamCreate(ctx context.Context, home standinghome.Home, req idTeam
 		return idTeamCreateOutput{}, err
 	}
 
-	controllerKey, controllerDID, pin, err := checkedNamespaceController(ctx, home, domain, req.Registry, req.Resolver)
+	creator, err := source(ctx, domain)
 	if err != nil {
 		return idTeamCreateOutput{}, err
 	}
+	defer creator.close()
+	pin := creator.pin
 	registry, err := registrysel.Client(req.Resolver, pin)
 	if err != nil {
 		return idTeamCreateOutput{}, err
 	}
-	binding := controllerBinding{home: home, domain: domain, registry: req.Registry, controllerDID: controllerDID, pin: pin, operation: "the team create"}
-
-	if _, err := ensureStandaloneNamespace(ctx, registry, &idCreatePlan{Domain: domain, RegistryURL: pin, ControllerDID: controllerDID}, controllerKey, nil); err != nil {
+	if _, err := ensureStandaloneNamespace(ctx, registry, &idCreatePlan{Domain: domain, RegistryURL: pin, ControllerDID: creator.controllerDID}, creator.controllerKey, nil); err != nil {
 		return idTeamCreateOutput{}, fmt.Errorf("ensure namespace at registry: %w", err)
 	}
-	if err := settleUnconfirmedTeamKey(ctx, binding, registry, name); err != nil {
+	if err := settleUnconfirmedTeamKey(ctx, creator, registry, name); err != nil {
 		return idTeamCreateOutput{}, err
 	}
 
@@ -124,9 +191,9 @@ func executeIDTeamCreate(ctx context.Context, home standinghome.Home, req idTeam
 	// interrupted run is completed by a retry that reuses it.
 	var teamKey ed25519.PrivateKey
 	var created bool
-	if err := binding.locked(func() error {
+	if err := creator.locked(func() error {
 		var err error
-		teamKey, created, err = teamKeyForCreate(home.Root, domain, name)
+		teamKey, created, err = teamKeyForCreate(creator.root, domain, name)
 		return err
 	}); err != nil {
 		return idTeamCreateOutput{}, err
@@ -137,8 +204,8 @@ func executeIDTeamCreate(ctx context.Context, home standinghome.Home, req idTeam
 	// The standing registry's create_team signs the team key into the act
 	// (internal/standingregistry, 546950d831); awid's CreateTeam keeps the
 	// frozen registry's pairing.
-	if _, err := standingregistry.CreateTeam(ctx, req.Resolver, pin, domain, name, "", teamDIDKey, controllerKey); err != nil {
-		if err := teamCreateConflict(ctx, binding, registry, name, teamKey, created, err); err != nil {
+	if _, err := standingregistry.CreateTeam(ctx, req.Resolver, pin, domain, name, "", teamDIDKey, creator.controllerKey); err != nil {
+		if err := teamCreateConflict(ctx, creator, registry, name, teamKey, created, err); err != nil {
 			return idTeamCreateOutput{}, err
 		}
 	}
@@ -146,7 +213,7 @@ func executeIDTeamCreate(ctx context.Context, home standinghome.Home, req idTeam
 		Status:      "created",
 		TeamID:      awid.BuildTeamID(domain, name),
 		TeamDIDKey:  teamDIDKey,
-		TeamKeyPath: standinghome.TeamKeyPath(home.Root, domain, name),
+		TeamKeyPath: standinghome.TeamKeyPath(creator.root, domain, name),
 		RegistryURL: pin,
 	}, nil
 }
@@ -156,8 +223,8 @@ func executeIDTeamCreate(ctx context.Context, home standinghome.Home, req idTeam
 // team's refusal of the read signed with that key, or a pin to another key,
 // is team_name_taken and removes a key this run created; a read that fails
 // otherwise is team_name_unconfirmed and sets that key aside.
-func teamCreateConflict(ctx context.Context, binding controllerBinding, registry *awid.RegistryClient, name string, teamKey ed25519.PrivateKey, created bool, err error) error {
-	root, domain, pin := binding.home.Root, binding.domain, binding.pin
+func teamCreateConflict(ctx context.Context, creator teamCreator, registry *awid.RegistryClient, name string, teamKey ed25519.PrivateKey, created bool, err error) error {
+	root, domain, pin := creator.root, creator.domain, creator.pin
 	createErr := fmt.Errorf("create team at registry: %w", err)
 	if code, ok := awid.HTTPStatusCode(err); !ok || code != http.StatusConflict {
 		return createErr
@@ -167,7 +234,7 @@ func teamCreateConflict(ctx context.Context, binding controllerBinding, registry
 	if awid.IsTeamPrivateError(getErr) {
 		taken := withErrorClassification("team_name_taken", createErr)
 		if created {
-			if removeErr := binding.locked(func() error { return standinghome.RemoveTeamKey(root, domain, name, teamPub) }); removeErr != nil {
+			if removeErr := creator.locked(func() error { return standinghome.RemoveTeamKey(root, domain, name, teamPub) }); removeErr != nil {
 				return fmt.Errorf("%w. The unregistered team key this run saved was kept: %v", taken, removeErr)
 			}
 		}
@@ -176,7 +243,7 @@ func teamCreateConflict(ctx context.Context, binding controllerBinding, registry
 	if getErr != nil {
 		unconfirmed := withErrorClassification("team_name_unconfirmed", createErr)
 		if created {
-			if asideErr := binding.locked(func() error {
+			if asideErr := creator.locked(func() error {
 				_, err := standinghome.SetAsideUnconfirmedTeamKey(root, domain, name, teamPub)
 				return err
 			}); asideErr != nil {
@@ -188,7 +255,7 @@ func teamCreateConflict(ctx context.Context, binding controllerBinding, registry
 	if strings.TrimSpace(existing.TeamDIDKey) != awid.ComputeDIDKey(teamPub) {
 		pinned := teamPinnedElsewhereError(domain, name, existing.TeamDIDKey)
 		if created {
-			if removeErr := binding.locked(func() error { return standinghome.RemoveTeamKey(root, domain, name, teamPub) }); removeErr != nil {
+			if removeErr := creator.locked(func() error { return standinghome.RemoveTeamKey(root, domain, name, teamPub) }); removeErr != nil {
 				return fmt.Errorf("%w. The unregistered team key this run saved was kept: %v", pinned, removeErr)
 			}
 		}
@@ -201,8 +268,8 @@ func teamCreateConflict(ctx context.Context, binding controllerBinding, registry
 // set aside is restored when the registry pins exactly that key and removed,
 // refusing the name as taken, when it pins another; a read that fails
 // otherwise leaves it set aside and refuses team_name_unconfirmed.
-func settleUnconfirmedTeamKey(ctx context.Context, binding controllerBinding, registry *awid.RegistryClient, name string) error {
-	root, domain, pin := binding.home.Root, binding.domain, binding.pin
+func settleUnconfirmedTeamKey(ctx context.Context, creator teamCreator, registry *awid.RegistryClient, name string) error {
+	root, domain, pin := creator.root, creator.domain, creator.pin
 	key, aside, err := standinghome.LoadUnconfirmedTeamKey(root, domain, name)
 	if err != nil || key == nil {
 		return err
@@ -223,11 +290,11 @@ func settleUnconfirmedTeamKey(ctx context.Context, binding controllerBinding, re
 	case strings.TrimSpace(team.TeamDIDKey) == awid.ComputeDIDKey(pub):
 		// Only the key this read confirmed is restored: another command may
 		// have set a different key aside meanwhile.
-		return binding.locked(func() error { return standinghome.RestoreUnconfirmedTeamKey(root, domain, name, pub) })
+		return creator.locked(func() error { return standinghome.RestoreUnconfirmedTeamKey(root, domain, name, pub) })
 	default:
 		pinned = teamPinnedElsewhereError(domain, name, team.TeamDIDKey)
 	}
-	if err := binding.locked(func() error { return standinghome.RemoveUnconfirmedTeamKey(root, domain, name, pub) }); err != nil {
+	if err := creator.locked(func() error { return standinghome.RemoveUnconfirmedTeamKey(root, domain, name, pub) }); err != nil {
 		return fmt.Errorf("%w. The unconfirmed team key at %s was kept: %v", pinned, aside, err)
 	}
 	return pinned

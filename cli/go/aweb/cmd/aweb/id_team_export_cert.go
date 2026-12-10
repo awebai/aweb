@@ -20,6 +20,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // teamExportCertOutput is a person's exported membership.
@@ -34,7 +35,7 @@ type teamExportCertOutput struct {
 }
 
 // exportedPerson is the retained selected person: FounderHome is the home
-// that holds the team's key, when it is the admin team they founded.
+// that holds the team's key, when their founding's home does.
 type exportedPerson struct {
 	ID          string `json:"did_aw"`
 	Domain      string `json:"domain"`
@@ -53,9 +54,18 @@ func selectedExport(p *personSelection, domain, team, certificateID string) (str
 	p.ID, p.Domain = selection.ID, selection.Domain
 	person := &exportedPerson{ID: selection.ID, Domain: selection.Domain, RegistryURL: selection.Registry}
 	team, domain = strings.ToLower(strings.TrimSpace(team)), awconfig.NormalizeDomain(domain)
-	// A founder home holds only its own admin team's key (orgcreate).
-	if selection.Kind == "founder" && team == "admin" && domain == awconfig.NormalizeDomain(selection.Domain) {
-		person.FounderHome = selection.Home
+	// A founder home holds its admin team's key, and those of the teams it
+	// created (orgcreate).
+	if selection.Kind == "founder" && team != "" && domain == awconfig.NormalizeDomain(selection.Domain) {
+		held := team == "admin"
+		if !held {
+			if held, err = standinghome.TeamKeyExists(selection.Home, domain, team); err != nil {
+				return "", nil, err
+			}
+		}
+		if held {
+			person.FounderHome = selection.Home
+		}
 	}
 	// A missing team or namespace is executeTeamExportCert's to refuse.
 	if strings.TrimSpace(certificateID) != "" || team == "" || domain == "" {

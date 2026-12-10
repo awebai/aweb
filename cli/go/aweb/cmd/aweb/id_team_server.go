@@ -81,7 +81,7 @@ func newTeamRegisterCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&service, "service", "", "The service's API base, with its mount")
-	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Sign with the admin team key an own-domain founding's home retained")
+	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Sign with the team key an own-domain founding's home keeps")
 	return cmd
 }
 
@@ -110,7 +110,7 @@ func newTeamSetServerCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Namespace domain whose controller this home holds")
 	cmd.Flags().StringVar(&url, "url", "", "The service's API base, mount included")
-	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Sign with the admin team key an own-domain founding's home retained")
+	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Sign with the team key an own-domain founding's home keeps")
 	return cmd
 }
 
@@ -256,14 +256,14 @@ func homeTeamAuthority(home standinghome.Home, resolver awid.TXTResolver) teamAu
 	}
 }
 
-// founderTeamAuthority is an own-domain founding's authority over exactly its
-// admin team (orgcreate.OpenFounderTeamAuthority): the admin key its founder
-// home retained, never the controller or the founder's own key, at the
-// founding's pinned registry, which the team namespace's _awid record must
-// allow and which must pin that key, as a team read the key signs shows,
-// before any certificate, registration or server record is signed for the
-// team. Nothing is copied into
-// a standing home; close wipes the key and releases the founder lock.
+// founderTeamAuthority is an own-domain founding's authority over its admin
+// team and the teams its home created (orgcreate.OpenFounderTeamAuthority):
+// the team key its founder home keeps, never the controller or the founder's
+// own key, at the founding's pinned registry, which the team namespace's
+// _awid record must allow and which must pin that key, as a team read the
+// key signs shows, before any certificate, registration or server record is
+// signed for the team. Nothing is copied into a standing home; close wipes
+// the key and releases the founder lock.
 func founderTeamAuthority(home string, resolver awid.TXTResolver) teamAuthoritySource {
 	return func(ctx context.Context, domain, name string) (teamAuthority, error) {
 		opened, err := orgcreate.OpenFounderTeamAuthority(home, awid.BuildTeamID(domain, name))
