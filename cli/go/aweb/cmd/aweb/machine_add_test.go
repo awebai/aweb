@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -70,5 +71,84 @@ func TestAFounderAddsTheirMachine(t *testing.T) {
 	}
 	if _, err := os.Stat(root); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// stoppingResolver answers until stop says no more.
+type stoppingResolver struct {
+	awid.TXTResolver
+	stop func() bool
+}
+
+func (r *stoppingResolver) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	if r.stop() {
+		return nil, errors.New("the add stopped here")
+	}
+	return r.TXTResolver.LookupTXT(ctx, name)
+}
+
+// An add stopped once the person has signed, and the next one stopped once
+// the certificate is registered, finish on the third with that certificate
+// and no second question.
+func TestAStoppedMachineAddFinishesWithoutAskingAgain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	selection, _ := selectedFounder(t, w)
+	root, err := machineHomePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := awconfig.HumanRecordDir(selection.Domain, selection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	received := awconfig.IDInvitationFileStore{Dir: awconfig.IdentityInvitationsDir(dir)}
+	// request is the machine's one request, and what the person has of it.
+	request := func() (*awconfig.IDOutgoingRequest, *awid.IDInvitation) {
+		made, err := awconfig.IDRequestFileStore{Dir: awconfig.IdentityRequestsDir(root)}.Requests()
+		if err != nil || len(made) > 1 {
+			t.Fatalf("the machine's requests: %+v, %v", made, err)
+		}
+		if len(made) == 0 {
+			return nil, nil
+		}
+		invitation, err := awid.FindIDInvitationForRequest(received, made[0].RequestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return made[0], invitation
+	}
+	asked := 0
+	person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
+	person.Terminal = func() error { return nil }
+	person.Confirm = func(string) (bool, error) {
+		asked++
+		return true, nil
+	}
+	add := func(stop func() bool) error {
+		_, err := executeMachineAdd(ctx, person, selection.Registry, &stoppingResolver{TXTResolver: w.stack.TXTResolver(), stop: stop})
+		return err
+	}
+
+	signed := func() bool {
+		_, invitation := request()
+		return invitation != nil && invitation.Request.State == awid.IDRequestIssued
+	}
+	if err := add(signed); err == nil || !signed() {
+		t.Fatalf("the add stopped once signed: %v, signed %t", err, signed())
+	}
+	if made, _ := request(); made.Response != "" {
+		t.Fatal("the add stopped after its import began")
+	}
+	err = add(func() bool { made, _ := request(); return made.Response != "" })
+	if err == nil || !strings.Contains(err.Error(), "run import again to retry") {
+		t.Fatalf("the add stopped once registered: %v", err)
+	}
+	if err := add(func() bool { return false }); err != nil {
+		t.Fatalf("the add that finishes: %v", err)
+	}
+	if made, _ := request(); made.State != awconfig.IDRequestImported || asked != 1 {
+		t.Fatalf("finished %s, asked %d times", made.State, asked)
 	}
 }

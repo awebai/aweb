@@ -76,8 +76,9 @@ func machineHomePath() (string, error) {
 // and the person's signature for it: the machine's own `id create
 // --no-address`, the person's `id child invite`, the machine's `id parent
 // request`, the person's receive and approve, and the machine's import. The
-// person confirms once, at their terminal. A machine already theirs answers
-// so, and one that answers to somebody else is refused.
+// person confirms once, at their terminal, and an add stopped after that goes
+// on with what they signed. A machine already theirs answers so, and one that
+// answers to somebody else is refused.
 func executeMachineAdd(ctx context.Context, person *personSelection, registry string, resolver awid.TXTResolver) (machineAddOutput, error) {
 	root, err := machineHomePath()
 	if err != nil {
@@ -101,16 +102,14 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 		return machineAddOutput{}, err
 	}
 	issuer := issuerSelection{Person: person}
-	invitation, err := executeIDChildInvite(ctx, issuer, idChildInviteRequest{Kind: "agent", Recipient: machineID, SubjectID: machineID, Expires: machineInvitationExpiry, Resolver: resolver})
+	requestID, err := issuedRequest(ctx, machine, issuer, person.Domain, resolver)
 	if err != nil {
 		return machineAddOutput{}, err
 	}
-	requested, request, err := executeIDParentRequest(machine, idParentRequestInput{InvitationID: invitation.InvitationID, Parent: person.ID, Domain: person.Domain})
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	if _, err := executeIDChildReceive(ctx, issuer, request, resolver); err != nil {
-		return machineAddOutput{}, err
+	if requestID == "" {
+		if requestID, err = machineRequest(ctx, machine, machineID, issuer, resolver); err != nil {
+			return machineAddOutput{}, err
+		}
 	}
 	// The request was made here, by this command, so there is nothing for the
 	// person to compare its fingerprint with: they are asked only whether the
@@ -119,7 +118,7 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 	confirm.Confirm = func(string) (bool, error) {
 		return person.Confirm(fmt.Sprintf("Add this machine to your id %s? The agents it runs will be yours. [y/N] ", person.ID))
 	}
-	response, err := executeIDChildApprove(ctx, issuerSelection{Person: &confirm}, requested.RequestID, resolver)
+	response, err := executeIDChildApprove(ctx, issuerSelection{Person: &confirm}, requestID, resolver)
 	if err != nil {
 		return machineAddOutput{}, err
 	}
@@ -129,6 +128,57 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 	out, err := addedMachine(ctx, root, person.ID, resolver)
 	out.Status = "added"
 	return out, err
+}
+
+// machineRequest is the request the machine makes of the person, and the
+// person has received.
+func machineRequest(ctx context.Context, machine standinghome.Home, machineID string, issuer issuerSelection, resolver awid.TXTResolver) (string, error) {
+	person := issuer.Person
+	invitation, err := executeIDChildInvite(ctx, issuer, idChildInviteRequest{Kind: "agent", Recipient: machineID, SubjectID: machineID, Expires: machineInvitationExpiry, Resolver: resolver})
+	if err != nil {
+		return "", err
+	}
+	requested, request, err := executeIDParentRequest(machine, idParentRequestInput{InvitationID: invitation.InvitationID, Parent: person.ID, Domain: person.Domain})
+	if err != nil {
+		return "", err
+	}
+	if _, err := executeIDChildReceive(ctx, issuer, request, resolver); err != nil {
+		return "", err
+	}
+	return requested.RequestID, nil
+}
+
+// issuedRequest is the machine's outstanding request that the person has
+// already signed, from an add stopped before its chain was installed, or
+// empty: approving it again answers the same certificate and asks nothing.
+func issuedRequest(ctx context.Context, machine standinghome.Home, issuer issuerSelection, domain string, resolver awid.TXTResolver) (string, error) {
+	r, err := selectRequester(machine, domain, resolver)
+	if err != nil {
+		return "", err
+	}
+	defer r.close()
+	made, err := r.requests().Requests()
+	if err != nil {
+		return "", err
+	}
+	for _, request := range made {
+		if request.State != awconfig.IDRequestOutstanding {
+			continue
+		}
+		selected, err := selectChildIssuer(ctx, issuer, resolver)
+		if err != nil {
+			return "", err
+		}
+		received, err := awid.FindIDInvitationForRequest(selected.invitations, request.RequestID)
+		selected.close()
+		if err != nil {
+			return "", err
+		}
+		if received != nil && received.Request.State == awid.IDRequestIssued {
+			return request.RequestID, nil
+		}
+	}
+	return "", nil
 }
 
 // machineIdentity is the registered identity in root, created when root
