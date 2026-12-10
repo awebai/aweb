@@ -1,4 +1,5 @@
-/** Explicit operator-only native trust writes. Never called from spawn/start.
+/** Native trust writes: the operator's explicit command, and, under aweb, a start's for its own agent's
+ * home (trustAgentHome in core.mjs). No other spawn or start writes any.
  * Native writers do not cooperate with our locks: compare-and-replace narrows,
  * but cannot eliminate, the race immediately before rename. No rollback. */
 import * as fs from 'node:fs';

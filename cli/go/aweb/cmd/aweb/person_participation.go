@@ -337,6 +337,10 @@ func (m personMembership) same(other personMembership) bool {
 		m.pin == other.pin && m.identityRegistry == other.identityRegistry && m.awebURL == other.awebURL
 }
 
+// noTeamMembership is the refusal of a person who holds no membership of the
+// team; the framework chooses a start's team by it (seat-settings.mjs).
+const noTeamMembership = "team_membership_missing"
+
 // readPersonMembership reads selected's membership in teamID, the record's
 // active team when empty.
 func readPersonMembership(selected *humanParent, teamID string) (personMembership, error) {
@@ -344,7 +348,7 @@ func readPersonMembership(selected *humanParent, teamID string) (personMembershi
 	install := fmt.Sprintf("install it first with `aweb id team fetch-cert --human %s --human-domain %s --namespace <domain> --team <name> --cert-id <id>`", record.StableID, record.Domain)
 	state, err := awconfig.LoadTeamStateFromIdentityHome(selected.dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return personMembership{}, usage("human %s has no team certificate on this machine; %s", record.StableID, install)
+		return personMembership{}, refuse(noTeamMembership, "human %s has no team certificate on this machine; %s", record.StableID, install)
 	}
 	if err != nil {
 		return personMembership{}, err
@@ -359,7 +363,7 @@ func readPersonMembership(selected *humanParent, teamID string) (personMembershi
 	teamID = awid.BuildTeamID(domain, team)
 	membership := state.Membership(teamID)
 	if membership == nil {
-		return personMembership{}, usage("human %s holds no certificate for %s; %s", record.StableID, teamID, install)
+		return personMembership{}, refuse(noTeamMembership, "human %s holds no certificate for %s; %s", record.StableID, teamID, install)
 	}
 	certFile, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: selected.dir}, membership.CertPath)
 	if err != nil {

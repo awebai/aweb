@@ -1936,6 +1936,20 @@ key act for that team and key, signed by the namespace controller, and the
 team's current signed server record under that key naming B. Otherwise the
 command reports the team unconfirmed or contradicted.
 
+`aweb org apply` in a hosted organisation asks the same way for the
+organisation's next record: a POST to `/api/v1/organisations/record` at the
+service that the admin team's verified server record names, as a member of that
+team. The body is `{record, base}`, the complete unsigned record and the
+complete one it replaces, with `instruction_id` beside them when it only asks
+how that instruction stands. The answers are `202 {status: "unsettled",
+instruction_id}`, `200 {status: "applied", instruction_id}`, whose
+`instruction_id` is null when the record was already the organisation's, and a
+refusal `{code}`; `409 apply_refused` adds `reason` and `instruction_id`. The
+service signs. The command says applied only once the registry's record,
+verified under the domain's controller, is the one it asked for. `base` makes
+a repeat safe, so the client keeps nothing: after a lost answer the person
+runs the command again.
+
 ### 3.8 Inviting a person who holds an ID into one team (.11.6.2)
 
 The product spec's rows 6 and 7 for a person who already holds an ID: the
