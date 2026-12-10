@@ -270,8 +270,7 @@ def check_roster(
         )
 
 
-# The repository the release pair's build stamps as commit_repo (scripts/build-aweb-dev-pair.sh), which the install
-# guide's version check requires (docs/native-aweb-install.md).
+# The repository the release pair's build stamps as commit_repo (scripts/build-aweb-dev-pair.sh).
 COMMIT_REPO = "github.com/awebai/aweb"
 
 
