@@ -116,7 +116,7 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 	if err := person.Terminal(); err != nil {
 		return machineAddOutput{}, err
 	}
-	machineID, err := machineIdentity(ctx, root, registry, resolver)
+	machineID, machineKey, err := machineIdentity(ctx, root, registry, resolver)
 	if err != nil {
 		return machineAddOutput{}, err
 	}
@@ -130,7 +130,7 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 		return machineAddOutput{}, err
 	}
 	if requestID == "" {
-		if requestID, err = machineRequest(ctx, machine, machineID, issuer, resolver); err != nil {
+		if requestID, err = machineRequest(ctx, machine, machineID, machineKey, issuer, resolver); err != nil {
 			return machineAddOutput{}, err
 		}
 	}
@@ -141,23 +141,21 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 	confirm.Confirm = func(string) (bool, error) {
 		return person.Confirm(fmt.Sprintf("Add this machine to your id %s? The agents it runs will be yours. [y/N] ", person.ID))
 	}
-	response, err := executeIDChildApprove(ctx, issuerSelection{Person: &confirm}, requestID, resolver)
+	response, read, err := approveIDChild(ctx, issuerSelection{Person: &confirm}, requestID, resolver, nil)
 	if err != nil {
 		return machineAddOutput{}, err
 	}
-	if _, err := executeIDParentImport(ctx, machine, response, idParentImportInput{Domain: person.Domain, Resolver: resolver}); err != nil {
+	if _, err := executeIDParentImport(ctx, machine, response, idParentImportInput{Domain: person.Domain, Resolver: resolver, Issuer: read}); err != nil {
 		return machineAddOutput{}, err
 	}
-	out, err := addedMachine(ctx, root, person.ID, resolver)
-	out.Status = "added"
-	return out, err
+	return machineAddOutput{Status: "added", ID: machineID, HumanID: person.ID}, nil
 }
 
 // machineRequest is the request the machine makes of the person, and the
 // person has received.
-func machineRequest(ctx context.Context, machine standinghome.Home, machineID string, issuer issuerSelection, resolver awid.TXTResolver) (string, error) {
+func machineRequest(ctx context.Context, machine standinghome.Home, machineID, machineKey string, issuer issuerSelection, resolver awid.TXTResolver) (string, error) {
 	person := issuer.Person
-	invitation, err := executeIDChildInvite(ctx, issuer, idChildInviteRequest{Kind: "agent", Recipient: machineID, SubjectID: machineID, Expires: machineInvitationExpiry, Resolver: resolver})
+	invitation, err := executeIDChildInvite(ctx, issuer, idChildInviteRequest{Kind: "agent", Recipient: machineID, SubjectID: machineID, SubjectKey: machineKey, Expires: machineInvitationExpiry, Resolver: resolver})
 	if err != nil {
 		return "", err
 	}
@@ -204,35 +202,35 @@ func issuedRequest(ctx context.Context, machine standinghome.Home, issuer issuer
 	return "", nil
 }
 
-// machineIdentity is the registered identity in root, created when root
-// holds none; an add stopped before its certificate goes on with it.
-func machineIdentity(ctx context.Context, root, registry string, resolver awid.TXTResolver) (string, error) {
+// machineIdentity is the registered identity in root, and its key, created
+// when root holds none; an add stopped before its certificate goes on with it.
+func machineIdentity(ctx context.Context, root, registry string, resolver awid.TXTResolver) (id, key string, err error) {
 	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml"))
 	if err == nil {
 		if !awid.SameRegistryOrigin(registry, identity.RegistryURL) {
-			return "", refuse("machine_registry", "this machine's id is at the registry %s, not yours, %s", identity.RegistryURL, registry)
+			return "", "", refuse("machine_registry", "this machine's id is at the registry %s, not yours, %s", identity.RegistryURL, registry)
 		}
-		return identity.StableID, nil
+		return identity.StableID, identity.DID, nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
-		return "", err
+		return "", "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
-		return "", err
+		return "", "", err
 	}
 	home, err := standinghome.Resolve(filepath.Dir(root), &root)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	create, err := newUnaddressedCreate(resolver, registry)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	created, err := executeUnaddressedCreate(ctx, home, create)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return created["did_aw"].(string), nil
+	return created["did_aw"].(string), created["did_key"].(string), nil
 }
 
 // addedMachine is the machine in root when its nearest person is personID.

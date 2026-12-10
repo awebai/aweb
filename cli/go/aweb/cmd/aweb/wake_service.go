@@ -217,7 +217,7 @@ func ownHome() error {
 	}
 	current, err := user.Current()
 	if err != nil {
-		return err
+		return refuse(codeWakeServiceHome, "this machine has one wake service for each person, and it does not know who you are: %v", err)
 	}
 	if canonicalOrSame(home) != canonicalOrSame(current.HomeDir) {
 		return refuse(codeWakeServiceHome, "HOME is %s, not your own %s, and this machine has one wake service for each person: run this under your own HOME", home, current.HomeDir)

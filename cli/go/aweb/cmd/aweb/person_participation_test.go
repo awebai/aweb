@@ -261,6 +261,7 @@ var personCommands = map[string][]string{
 // anything is read; a complete selection then needs a person at a real
 // terminal, outside an agent runtime.
 func TestPersonSelectorGuards(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
 	decoy := filepath.Join(canonicalDir(t), "decoy")
 	if err := standinghome.WriteMarker(decoy); err != nil {
 		t.Fatal(err)

@@ -123,6 +123,15 @@ own founder home holds, or one kept by the hosted service they signed in at
 [the settings it needs](aweb-messaging.md), and keeps the membership it read
 under `~/.config/aw/memberships`. A preview makes neither check.
 
+The agents of an organisation's directory are its own `agents/`, whatever
+`agents/` is nearer or above and whatever `PI_AGENTS_ROOT` says, and their tmux
+session is `aweb-agents`. `aweb spawn`, `status`, `stop`, `start` and `retire`
+act on those alone, on this machine. They refuse a directory whose nearest
+file is an `oats-local.yaml`, or that has neither (`E_LOCAL_MISSING`), and
+`--server` (`E_BAD_ARGS`). `stop`, `start` and `retire` refuse an agent whose
+record is not of an organisation's directory, such as one OATS made there
+before it became one (`E_HOME_MISMATCH`).
+
 A spawn there also locks the packages and makes `agents/`, as `oats sync` does.
 The file is refused as a whole, with each problem's line (`E_ORG_INVALID`), when
 it is malformed, when two repositories have the same last name, or when an

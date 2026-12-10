@@ -11,6 +11,12 @@ import { oatsError } from "./errors.mjs";
 export const ORG_FILE = "aweb-org.yaml";
 /** Whether `dir` is a deployment: it holds the file loadLocal (lib/workspace.mjs) finds. */
 export const isDeployment = (dir) => existsSync(join(dir, ORG_FILE)) || existsSync(join(dir, "oats-local.yaml"));
+/** The nearest deployment `cwd` is in, at or above it, or undefined. */
+export function deploymentAbove(cwd) {
+  let d = resolve(cwd);
+  while (!isDeployment(d)) { const parent = dirname(d); if (parent === d) return undefined; d = parent; }
+  return d;
+}
 
 /** Is there a Git marker (`.git` dir or worktree pointer file) at or above `dir`?
  * Filesystem-only: it answers "does Git own this location" even when the git

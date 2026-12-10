@@ -1,0 +1,91 @@
+//go:build unix
+
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/awebai/aw/aweb/awid"
+)
+
+func (o foundedOrg) apply(t *testing.T, home string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	err := runOrgApply(t.Context(), &out, o.stack.TXTResolver(), home, false)
+	return out.String(), err
+}
+
+// published is the organisation's record as anyone reads it, verified under
+// the registry's controller for the domain.
+func (o foundedOrg) published(t *testing.T) map[string]any {
+	t.Helper()
+	client := awid.NewAWIDRegistryClient(o.stack.RegistryHTTPClient(t), o.stack.TXTResolver())
+	if err := client.TrustRegistryOrigin(o.pin); err != nil {
+		t.Fatal(err)
+	}
+	namespace, _, err := client.GetNamespaceAt(t.Context(), o.pin, o.domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := awid.DecodeOrganisationRecord(namespace.OrganisationRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.VerifyOrganisationRecord(signed, o.domain, o.pin, namespace.ControllerDID); err != nil {
+		t.Fatal(err)
+	}
+	return signed["record"].(map[string]any)
+}
+
+// checkOrgApply follows checkOrgPlan, which registered team product.
+func checkOrgApply(t *testing.T, o foundedOrg) {
+	o.define(t, "  admin: {}\n")
+	if out, err := o.apply(t, ""); err != nil || !strings.HasPrefix(out, "aweb-org.yaml changes nothing") {
+		t.Fatalf("nothing to apply: %q, %v", out, err)
+	}
+
+	o.define(t, "  admin: {}\n  product: { machines: { build-1: {} }, operations: [teams.rotate] }\n")
+	if _, err := o.apply(t, canonicalDir(t)); err == nil {
+		t.Fatal("a home that founded nothing applied the file")
+	}
+	if teams := o.published(t)["teams"].([]any); len(teams) != 1 {
+		t.Fatalf("a refused apply changed the record: %v", teams)
+	}
+	want := "add team product\nadd machine build-1 to team product\ngive operation teams.rotate to team product\nApplied.\n"
+	if out, err := o.apply(t, ""); err != nil || out != want {
+		t.Fatalf("apply: %q, %v", out, err)
+	}
+	record := o.published(t)
+	product := recordTeams(record)["product:"+o.domain]
+	if record["definition_commit"] != nil || product == nil || product["machine_ids"].([]any)[0] != "build-1" || product["operations"].([]any)[0] != "teams.rotate" {
+		t.Fatalf("the published record: %v", record)
+	}
+	if out, err := o.plan(t); err != nil || !strings.HasPrefix(out, "aweb-org.yaml changes nothing") {
+		t.Fatalf("plan after apply: %q, %v", out, err)
+	}
+
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	git("add", "aweb-org.yaml")
+	git("commit", "-q", "-m", "organization")
+	if out, err := o.apply(t, ""); err != nil || o.published(t)["definition_commit"] != git("rev-parse", "HEAD") {
+		t.Fatalf("a committed file: %q, %v, %v", out, err, o.published(t)["definition_commit"])
+	}
+	if err := os.WriteFile("aweb-org.yaml", []byte("organization: "+o.domain+"\nteams: { admin: {} }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := o.apply(t, ""); err != nil || out != "remove team product\nApplied.\n" || o.published(t)["definition_commit"] != nil {
+		t.Fatalf("a file that differs from its commit: %q, %v, %v", out, err, o.published(t)["definition_commit"])
+	}
+}

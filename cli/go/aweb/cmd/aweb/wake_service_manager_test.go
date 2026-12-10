@@ -10,10 +10,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/internal/testhome"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
 )
 
@@ -26,6 +28,8 @@ func TestTheWakeServiceUnderTheRealManager(t *testing.T) {
 	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("AWEB_TEST_SERVICE_MANAGER") != "1" {
 		t.Skip("it installs a service for this user: it runs only in wake-service.yml")
 	}
+	// The manager's services are this user's own.
+	t.Setenv("HOME", testhome.Real)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	bin, framework := releaseLayout(t, ctx, "/usr/bin/false")
@@ -158,5 +162,33 @@ func TestTheWakeServiceUnderTheRealManager(t *testing.T) {
 	}
 	if err := beside(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A release is built without cgo, so on Linux a user with no passwd entry,
+// as in a container run with --user, has no home of its own to compare HOME
+// with: the service is refused, which a machine add answers with a warning.
+func TestAUserWithNoEntryHasNoWakeService(t *testing.T) {
+	if os.Getenv("GITHUB_ACTIONS") != "true" || runtime.GOOS != "linux" {
+		t.Skip("it runs the release as another user, with sudo: only on GitHub's Linux runners")
+	}
+	dir, err := os.MkdirTemp("/tmp", "aweb-no-user-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "aweb")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	out, err := exec.Command("sudo", "setpriv", "--reuid=54321", "--regid=54321", "--clear-groups",
+		"env", "-i", "HOME="+dir, bin, "wake", "service", "remove", "--json").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), codeWakeServiceHome) {
+		t.Fatalf("%v: %s", err, out)
 	}
 }

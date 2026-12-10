@@ -36,26 +36,29 @@ func runOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, a
 	if err != nil {
 		return err
 	}
-	uncompared := definition.uncompared()
-	if asJSON {
-		status := "unchanged"
-		if len(plan.changes) > 0 {
-			status = "changes"
-		}
-		return json.NewEncoder(out).Encode(map[string]any{"status": status, "organization": definition.Organization, "registry_url": plan.registryURL, "changes": plan.changes, "not_compared": uncompared})
+	if len(plan.changes) == 0 {
+		return plan.write(out, asJSON, "unchanged", nothingToApply)
 	}
 	them := "them"
 	if len(plan.changes) == 1 {
 		them = "it"
 	}
-	lines := append(plan.changes, fmt.Sprintf("%s, not applied yet. Apply %s with aweb org apply.", howMany(len(plan.changes), "change"), them))
-	if len(plan.changes) == 0 {
-		lines = []string{"aweb-org.yaml changes nothing in the registry. There is nothing to apply."}
+	return plan.write(out, asJSON, "changes", fmt.Sprintf("%s, not applied yet. Apply %s with aweb org apply.", howMany(len(plan.changes), "change"), them))
+}
+
+const nothingToApply = "aweb-org.yaml changes nothing in the registry. There is nothing to apply."
+
+// write prints the plan's changes, one line each, then conclusion, then what
+// was not compared.
+func (p *orgPlan) write(out io.Writer, asJSON bool, status, conclusion string) error {
+	if asJSON {
+		return json.NewEncoder(out).Encode(map[string]any{"status": status, "organization": p.record["domain"], "registry_url": p.registryURL, "changes": p.changes, "not_compared": p.uncompared})
 	}
-	if len(uncompared) > 0 {
-		lines = append(lines, "Not compared: "+strings.Join(uncompared, ", ")+". The registry's record does not hold them.")
+	lines := append(slices.Clone(p.changes), conclusion)
+	if len(p.uncompared) > 0 {
+		lines = append(lines, "Not compared: "+strings.Join(p.uncompared, ", ")+". The registry's record does not hold them.")
 	}
-	_, err = fmt.Fprintln(out, strings.Join(lines, "\n"))
+	_, err := fmt.Fprintln(out, strings.Join(lines, "\n"))
 	return err
 }
 
@@ -98,6 +101,13 @@ func validOrgDefinition(ctx context.Context, out io.Writer, asJSON bool) (*orgDe
 // orgPlan is a definition beside the organisation's signed record.
 type orgPlan struct {
 	registryURL string
+	client      *awid.RegistryClient
+	// current is the record the registry holds.
+	current map[string]any
+	// record is the record that holds the definition, with no commit.
+	record map[string]any
+	// uncompared is what the definition declares that no record holds.
+	uncompared []string
 	// changes are what applying the record would change, one line each.
 	changes []string
 }
@@ -151,7 +161,7 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 			return nil, refuse("permanent_agents_unsupported", "Permanent agents cannot be applied yet. Take %s out of team %s.", team.PermanentAgents[0].Name, team.Name)
 		}
 		if _, err := client.GetTeamKeyAct(ctx, registryURL, domain, team.Name); registryHasNo(err) {
-			return nil, refuse("team_not_found", "The registry has no team %s. Create it there first, or take it out of aweb-org.yaml.", team.Name)
+			return nil, refuse("team_not_found", "The registry has no team %[1]s. Create it with aweb id team create --name %[1]s --namespace %[2]s --founder-home .aweb-founder/%[2]s, or take it out of aweb-org.yaml.", team.Name, domain)
 		} else if err != nil {
 			return nil, err
 		}
@@ -174,7 +184,7 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 	if err := awid.CheckOrganisationRecord(record, domain, registryURL); err != nil {
 		return nil, fmt.Errorf("aweb-org.yaml cannot be applied: %w", err)
 	}
-	return &orgPlan{registryURL: registryURL, changes: orgChanges(current, record)}, nil
+	return &orgPlan{registryURL: registryURL, client: client, current: current, record: record, uncompared: definition.uncompared(), changes: orgChanges(current, record)}, nil
 }
 
 func registryHasNo(err error) bool {
