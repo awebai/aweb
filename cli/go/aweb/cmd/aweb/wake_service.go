@@ -180,7 +180,7 @@ func bareWakeService() (wakeservice.Service, error) {
 		name = current.Username
 	}
 	return wakeservice.Service{
-		Host:    wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: name, Home: home},
+		Host:    wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: name, Home: home, Systemd: wakeservice.SystemdRuns},
 		Version: version,
 		Commit:  commit,
 		Broker: func() (wakeservice.Daemon, error) {

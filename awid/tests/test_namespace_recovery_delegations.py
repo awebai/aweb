@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import json
 import os
+import socketserver
+import threading
 from types import SimpleNamespace
 
 import dns.asyncresolver
+import dns.exception
 import dns.flags
 import dns.message
 import dns.rcode
+import dns.resolver
 import dns.rrset
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -49,16 +54,31 @@ def child_certificate(name):
     return sign(fields, signer)
 
 
-class NamespaceDNS(asyncio.DatagramProtocol):
+class NamespaceDNS:
     """Real authoritative UDP answers; absent child records inherit the parent."""
 
     def __init__(self):
         self.records = {PARENT: "depth1"}
 
-    def connection_made(self, transport):
-        self.transport = transport
+    @contextmanager
+    def served(self):
+        """Serve on a port of 127.0.0.1, in a thread that the test's loop cannot hold up."""
 
-    def datagram_received(self, wire, peer):
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(handler):
+                wire, channel = handler.request
+                channel.sendto(self.answer(wire), handler.client_address)
+
+        with socketserver.UDPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, args=(0.05,))
+            thread.start()
+            try:
+                yield server.server_address[1]
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def answer(self, wire):
         query = dns.message.from_wire(wire)
         answer = dns.message.make_response(query)
         answer.flags |= dns.flags.AA
@@ -73,7 +93,26 @@ class NamespaceDNS(asyncio.DatagramProtocol):
                     query.question[0].name, 0, "IN", "TXT", '"' + value + '"'
                 )
             )
-        self.transport.sendto(answer.to_wire(), peer)
+        return answer.to_wire()
+
+
+class NamespaceResolver:
+    """Looks names up at NamespaceDNS, in a thread: a paused loop spends none of a lookup's time.
+
+    It prints a lookup's own failure, which the registry's answer does not carry.
+    """
+
+    def __init__(self, port):
+        self.resolver = dns.resolver.Resolver(configure=False)
+        self.resolver.nameservers, self.resolver.port = ["127.0.0.1"], port
+        self.resolver.timeout, self.resolver.lifetime = 0.3, 1
+
+    async def resolve(self, name, kind, *_):
+        try:
+            return await asyncio.to_thread(self.resolver.resolve, name, kind)
+        except (dns.exception.DNSException, OSError) as exc:
+            print(f"DNS {name} {kind}: {exc!r}")
+            raise
 
 
 def parent_headers(parent, domain, child, *, recovery=False):
@@ -171,17 +210,10 @@ def unavailable(response):
 async def delegation_world(awid_db_infra, manual_clock, monkeypatch):
     monkeypatch.delenv("AWID_SKIP_DNS_VERIFY", raising=False)
     authority = NamespaceDNS()
-    channel, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-        lambda: authority, local_addr=("127.0.0.1", 0)
-    )
-    resolver = dns.asyncresolver.Resolver(configure=False)
-    resolver.nameservers, resolver.port = (
-        ["127.0.0.1"],
-        channel.get_extra_info("sockname")[1],
-    )
-    resolver.timeout, resolver.lifetime = 0.3, 1
-    monkeypatch.setattr(dns.asyncresolver, "default_resolver", resolver)
-    try:
+    with authority.served() as port:
+        monkeypatch.setattr(
+            dns.asyncresolver, "default_resolver", NamespaceResolver(port)
+        )
         redis_url = os.environ.get("AWID_REDIS_URL") or os.environ.get(
             "REDIS_URL", "redis://127.0.0.1:6379/0"
         )
@@ -213,8 +245,6 @@ async def delegation_world(awid_db_infra, manual_clock, monkeypatch):
                     )
                     tree.clock.now = at("2026-10-26T00:10:00Z")
                     yield world
-    finally:
-        channel.close()
 
 
 @consumes("namespace-recovery-withdraws-delegations-and-explicit-restore")
