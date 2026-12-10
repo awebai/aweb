@@ -33,8 +33,8 @@ type teamExportCertOutput struct {
 	Person *exportedPerson `json:"person,omitempty"`
 }
 
-// exportedPerson is the retained selected person: FounderHome is the
-// founding's home when that is their custody.
+// exportedPerson is the retained selected person: FounderHome is the home
+// that holds the team's key, when it is the admin team they founded.
 type exportedPerson struct {
 	ID          string `json:"did_aw"`
 	Domain      string `json:"domain"`
@@ -52,10 +52,11 @@ func selectedExport(p *personSelection, domain, team, certificateID string) (str
 	}
 	p.ID, p.Domain = selection.ID, selection.Domain
 	person := &exportedPerson{ID: selection.ID, Domain: selection.Domain, RegistryURL: selection.Registry}
-	if selection.Kind == "founder" {
+	team, domain = strings.ToLower(strings.TrimSpace(team)), awconfig.NormalizeDomain(domain)
+	// A founder home holds only its own admin team's key (orgcreate).
+	if selection.Kind == "founder" && team == "admin" && domain == awconfig.NormalizeDomain(selection.Domain) {
 		person.FounderHome = selection.Home
 	}
-	team, domain = strings.ToLower(strings.TrimSpace(team)), awconfig.NormalizeDomain(domain)
 	// A missing team or namespace is executeTeamExportCert's to refuse.
 	if strings.TrimSpace(certificateID) != "" || team == "" || domain == "" {
 		return certificateID, person, nil

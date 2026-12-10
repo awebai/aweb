@@ -269,6 +269,12 @@ func TestSelectedFounderExportsTheirMembershipUnnamed(t *testing.T) {
 	if _, _, err := selectedExport(p, w.domain, "product", ""); err == nil || !strings.Contains(err.Error(), "holds no certificate for product:"+w.domain) {
 		t.Fatalf("a team the founder is not in: %v", err)
 	}
+	// Their founder home holds no other team's key, and is not named for one.
+	for _, other := range []struct{ domain, team string }{{w.domain, "product"}, {w.person.Domain, "admin"}} {
+		if _, person, err := selectedExport(p, other.domain, other.team, "c1"); err != nil || person.FounderHome != "" {
+			t.Fatalf("%s:%s names the founder home: %+v, %v", other.team, other.domain, person, err)
+		}
+	}
 	t.Setenv("HOME", canonicalDir(t))
 	if _, _, err := selectedExport(p, w.domain, "admin", ""); !errors.Is(err, personlocal.ErrNoSelection) {
 		t.Fatalf("with no selected person: %v", err)
