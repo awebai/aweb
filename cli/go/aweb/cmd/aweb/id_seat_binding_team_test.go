@@ -139,7 +139,7 @@ func testPublicTeamRoutingNonmemberMachine(t *testing.T, hosted bool) {
 		t.Fatalf("routing answer: %v", answer)
 	}
 	resolved := writeSeatBindingJSON(t, map[string]any{"surface": seatBindingTestSurface(), "mode": "resolve", "expected": binding})
-	resolvedAnswer := w.preflight(t, resolved).answer(t, "surface", "mode", "binding", "machine", "team")
+	resolvedAnswer := w.preflight(t, resolved).answer(t, "surface", "mode", "binding")
 	resolvedBinding := resolvedAnswer["binding"].(map[string]any)
 	requireTeamFacts := func(answer map[string]any) {
 		t.Helper()
@@ -148,7 +148,6 @@ func testPublicTeamRoutingNonmemberMachine(t *testing.T, hosted bool) {
 			t.Fatalf("preflight lost verified team routing: %v", facts)
 		}
 	}
-	requireTeamFacts(resolvedAnswer)
 	if hosted {
 		resolvedTeam := resolvedBinding["team"].(map[string]any)
 		admissionHome, present := resolvedTeam["admission_home"]

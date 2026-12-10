@@ -395,15 +395,6 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     const seat = { did_key: created.json.seat.did_key };
 
     const ISSUED_PARTIAL = "The seat is partial: retire keeps its home until it is reconciled.";
-    // A check before a stage, on the seat, with the facts that stage reads: the membership, or for
-    // activation the admission.
-    const before = (stage, after, facts = { membership }) => {
-      const late = outOfTime(`before the check before ${stage === "issue" ? "issuance" : stage}`, NATIVE_TIMEOUT_MS, after);
-      if (late) return late;
-      return check(`seat binding before_${stage}`, `binding-before_${stage}.json`, { surface: SURFACE, mode: "check", stage: `before_${stage}`, binding, seat, ...facts });
-    };
-    const issuable = before("issue", `The seat's key was created and nothing was issued. ${ISSUED_PARTIAL}`);
-    if (!issuable.ok) return issuable;
 
     const recipient = `seat ${binding.binding_id}`;
     const invited = effect("invite", {
@@ -444,9 +435,6 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       argv: (f) => ["--identity-home", seatHome, "id", "parent", "import", approved.result.path, "--domain", binding.issuer.domain, "--registry", binding.issuer.registry_url, "--expected-binding-file", f, "--json"],
     });
     if (!imported.ok) return imported;
-
-    const admissible = before("admission", `The seat was issued to the seat and installed, and nothing was admitted. ${ISSUED_PARTIAL}`);
-    if (!admissible.ok) return admissible;
 
     let admitted;
     if (hosted) {
@@ -515,8 +503,6 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     // A hand-off's Admission also names the admit intent it handed off: its receipt has no admitter's
     // record on this computer to be checked against, so the intent binds it to this attempt.
     const admission = { team_id, registry_url, member_did_key, certificate_id, certificate_sha256, owner_receipt: admitted.result, ...(handoff || founder ? { intent: admitted.intent } : {}) };
-    const activatable = before("activation", `The seat was issued its certificate by the machine and admitted to the team; it has not installed its team certificate. ${ISSUED_PARTIAL}`, { admission });
-    if (!activatable.ok) return activatable;
 
     // certificate, in the seat's home: the guarded fetch installs the admitted certificate.
     const fetchArgs = { team: binding.team.name, namespace: binding.team.namespace, certificate_id };

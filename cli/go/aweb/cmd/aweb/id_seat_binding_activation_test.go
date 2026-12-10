@@ -32,21 +32,6 @@ func (w seatBindingMembershipWorld) admittedByGuard(t *testing.T, bindingID stri
 	return binding, key, receipt, answer
 }
 
-// activationCheck is before_activation's input naming the admission answer
-// and the receipt that holds it.
-func activationCheck(t *testing.T, binding map[string]any, key, receipt string, answer map[string]any) string {
-	t.Helper()
-	admission := map[string]any{}
-	for k, v := range answer["admission"].(map[string]any) {
-		admission[k] = v
-	}
-	admission["owner_receipt"] = map[string]any{"path": receipt, "sha256": fileSHA256(t, receipt)}
-	return writeSeatBindingJSON(t, map[string]any{
-		"surface": seatBindingTestSurface(), "mode": "check", "stage": "before_activation", "binding": binding,
-		"seat": map[string]any{"did_key": key}, "admission": admission,
-	})
-}
-
 // rewriteReceipt keeps the receipt's answer with change applied, as a
 // file whose digest is its own: a valid Ref to other contents.
 func rewriteReceipt(t *testing.T, receipt string, change func(map[string]any)) string {
@@ -71,11 +56,11 @@ func rewriteReceipt(t *testing.T, receipt string, change func(map[string]any)) s
 	return path
 }
 
-// TestSeatBindingBeforeActivation reads, before the seat installs its team
-// certificate, that the receipt is the seat's one current admission, that
-// the team-key home's kept record is that original admission, and that the
-// seat's own exact fetch of the registered certificate is those bytes.
-func TestSeatBindingBeforeActivation(t *testing.T) {
+// TestSeatBindingActivation: the seat installs its team certificate only when
+// the receipt is the seat's one current admission, the team-key home's kept
+// record is that original admission, and the seat's own exact fetch of the
+// registered certificate is those bytes.
+func TestSeatBindingActivation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 	var w seatBindingMembershipWorld
@@ -83,40 +68,22 @@ func TestSeatBindingBeforeActivation(t *testing.T) {
 		w = newSeatBindingMembershipWorld(t, ctx)
 	}
 
-	t.Run("answers the seat's verified admission and leaves every home as it was", func(t *testing.T) {
-		fresh(t)
-		binding, key, receipt, answer := w.admittedByGuard(t, "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d")
-		seat := binding["seat_home"].(string)
-		team := binding["team"].(map[string]any)["admission_home"].(string)
-		seatBefore, teamBefore := treeOf(t, seat), treeOf(t, team)
-		out := w.preflight(t, activationCheck(t, binding, key, receipt, answer)).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat", "admission")
-		admission := answer["admission"].(map[string]any)
-		if out["stage"] != "before_activation" || out["binding_id"] != binding["binding_id"] ||
-			!reflect.DeepEqual(out["admission"], map[string]any{"certificate_id": admission["certificate_id"], "certificate_sha256": admission["certificate_sha256"], "verified": true}) ||
-			out["seat"].(map[string]any)["did_key"] != key {
-			t.Fatalf("answer %v", out)
-		}
-		if !reflect.DeepEqual(treeOf(t, seat), seatBefore) || !reflect.DeepEqual(treeOf(t, team), teamBefore) {
-			t.Fatal("the read changed a home")
-		}
-	})
-
 	t.Run("refuses an admission that is not this seat's original current one", func(t *testing.T) {
 		fresh(t)
 		binding, key, receipt, answer := w.admittedByGuard(t, "8b9c0d1e-2f3a-4b4c-9d5e-6f7a8b9c0d1e")
 		cases := map[string]func(t *testing.T) string{
 			"a receipt that is pending": func(t *testing.T) string {
-				return activationCheck(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) {
+				return w.fetchEffect(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) {
 					a["status"], a["registration"] = admissionStatusPending, registrationUnknown
 				}), answer)
 			},
 			"a receipt of another attempt": func(t *testing.T) string {
-				return activationCheck(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) {
+				return w.fetchEffect(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) {
 					a["attempt_key"] = "9c0d1e2f-3a4b-4c5d-8e6f-7a8b9c0d1e2f"
 				}), answer)
 			},
 			"a receipt with another intent": func(t *testing.T) string {
-				return activationCheck(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) {
+				return w.fetchEffect(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) {
 					a["intent_sha256"] = sha256Hex([]byte("another intent"))
 				}), answer)
 			},
@@ -127,10 +94,10 @@ func TestSeatBindingBeforeActivation(t *testing.T) {
 				}
 				other["admission"].(map[string]any)["certificate_sha256"] = sha256Hex([]byte("other bytes"))
 				changed := rewriteReceipt(t, receipt, func(a map[string]any) { a["admission"] = other["admission"] })
-				return activationCheck(t, binding, key, changed, other)
+				return w.fetchEffect(t, binding, key, changed, other)
 			},
 			"an admission naming an admit intent, which only a hand-off carries": func(t *testing.T) string {
-				raw, err := os.ReadFile(activationCheck(t, binding, key, receipt, answer))
+				raw, err := os.ReadFile(w.fetchEffect(t, binding, key, receipt, answer))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -138,7 +105,7 @@ func TestSeatBindingBeforeActivation(t *testing.T) {
 				if err := json.Unmarshal(raw, &input); err != nil {
 					t.Fatal(err)
 				}
-				input["admission"].(map[string]any)["intent"] = map[string]any{"path": receipt, "sha256": fileSHA256(t, receipt)}
+				input["prior"].(map[string]any)["intent"] = map[string]any{"path": receipt, "sha256": fileSHA256(t, receipt)}
 				return writeSeatBindingJSON(t, input)
 			},
 			"a team-key home that keeps no such admission": func(t *testing.T) string {
@@ -152,15 +119,20 @@ func TestSeatBindingBeforeActivation(t *testing.T) {
 				}
 				team["admission_home"] = copiedEmptyAdmissions(t, team["admission_home"].(string))
 				moved["team"] = team
-				return activationCheck(t, moved, key, receipt, answer)
+				return w.fetchEffect(t, moved, key, receipt, answer)
 			},
 		}
 		for name, file := range cases {
 			t.Run(name, func(t *testing.T) {
 				input := file(t)
-				requireGuardRefusal(t, w.preflight(t, input), codeSeatBindingMismatch, 2)
+				seat, id := binding["seat_home"].(string), certificateOf(t, input)
+				before := treeOf(t, seat)
+				requireGuardRefusal(t, w.guardedFetch(t, seat, id, input), codeSeatBindingMismatch, 2)
 				// Decided before any network read.
-				requireGuardRefusal(t, w.preflightWith(t, failingTXTResolver{}, input), codeSeatBindingMismatch, 2)
+				requireGuardRefusal(t, w.guardedFetchWith(t, failingTXTResolver{}, seat, id, input), codeSeatBindingMismatch, 2)
+				if !reflect.DeepEqual(treeOf(t, seat), before) {
+					t.Fatal("the refusal changed the seat")
+				}
 			})
 		}
 	})
@@ -177,8 +149,22 @@ func TestSeatBindingBeforeActivation(t *testing.T) {
 		if err := w.op.registry(t).RevokeCertificate(ctx, w.binding.Team.RegistryURL, w.binding.Team.Namespace, w.binding.Team.Name, admission["certificate_id"].(string), teamKey); err != nil {
 			t.Fatal(err)
 		}
-		requireGuardRefusal(t, w.preflight(t, activationCheck(t, binding, key, receipt, answer)), codeSeatBindingMismatch, 2)
+		requireGuardRefusal(t, w.guardedFetch(t, binding["seat_home"].(string), admission["certificate_id"].(string), w.fetchEffect(t, binding, key, receipt, answer)), codeSeatBindingMismatch, 2)
 	})
+}
+
+// certificateOf is the certificate a guarded fetch's file names.
+func certificateOf(t *testing.T, file string) string {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input map[string]any
+	if err := json.Unmarshal(raw, &input); err != nil {
+		t.Fatal(err)
+	}
+	return input["prior"].(map[string]any)["certificate_id"].(string)
 }
 
 // copiedEmptyAdmissions is a copy of the team-key home root holding no kept
@@ -235,7 +221,6 @@ func TestActivationCrossedSeatPin(t *testing.T) {
 	seat := binding["seat_home"].(string)
 	crossSeatPin(t, seat, w.binding.Team.ID)
 	before := treeOf(t, seat)
-	requireGuardRefusal(t, w.preflight(t, activationCheck(t, binding, key, receipt, answer)), codeSeatBindingMismatch, 2)
 	certificateID := answer["admission"].(map[string]any)["certificate_id"].(string)
 	requireGuardRefusal(t, w.guardedFetch(t, seat, certificateID, w.fetchEffect(t, binding, key, receipt, answer)), codeSeatBindingMismatch, 2)
 	if !reflect.DeepEqual(treeOf(t, seat), before) {

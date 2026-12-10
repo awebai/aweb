@@ -52,7 +52,7 @@ export function seatSettings(resolution) {
   // Where: this machine is one that person added.
   const machine = join(state, "machine");
   const enrollment = join(machine, "id-chain.json");
-  if (!existsSync(enrollment)) throw fail("E_MACHINE_NOT_ADDED", "this machine is not yours yet: add it first");
+  if (!existsSync(enrollment)) throw fail("E_MACHINE_NOT_ADDED", "this machine is not yours yet: add it with aweb machine add");
   const who = ask(client, ["--identity-home", machine, "who"]);
   if (who.why) throw fail("E_MACHINE_NOT_ADDED", `this machine's id could not be checked: ${who.why}`);
   if (who.json.outcome !== "nearest_human" || who.json.human_id !== person.did_aw) {

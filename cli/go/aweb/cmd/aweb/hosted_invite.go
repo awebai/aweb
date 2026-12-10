@@ -68,7 +68,7 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	if domain, _, err := awid.ParseTeamID(admission); err != nil || domain != teamDomain {
 		return none, usage("--admission-team must be a team of %s, the invited team's organisation", teamDomain)
 	}
-	custody, err := openPersonCustody(ctx, p, resolver)
+	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return none, err
 	}
@@ -87,9 +87,6 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 		return none, fmt.Errorf("human %s's membership of %s records another service; a membership is bound to one service", record.StableID, membership.teamID)
 	}
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
-		return none, err
-	}
-	if err := checkPersonCurrent(ctx, resolver, personDomain, membership.identityRegistry, selected); err != nil {
 		return none, err
 	}
 	session, err := custody.session(p, selected)

@@ -30,6 +30,11 @@ test("a run within its limit answers its status, its JSON and its stdout as prin
   assert.deepEqual(runNative([client], { timeoutMs: 5_000 }), { status: 3, json: { ok: 1 }, stdout: '{"ok":1}\n' });
 });
 
+test("the client is told its limit", (t) => {
+  const client = script(t, `printf '{"limit":"%s"}' "$AWEB_STEP_LIMIT_MS"`);
+  assert.deepEqual(runNative([client], { timeoutMs: 5_000 }).json, { limit: "5000" });
+});
+
 test("the client never sees a home selector from the environment", (t) => {
   const client = script(t, `printf '{"a":"%s","b":"%s"}' "$AWEB_IDENTITY_HOME" "$AWEB_STANDING_IDENTITY_HOME"`);
   process.env.AWEB_IDENTITY_HOME = "/x";

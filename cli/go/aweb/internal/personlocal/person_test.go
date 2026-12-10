@@ -55,7 +55,7 @@ func corpus(t *testing.T) (vectors, map[string]any, string, string, string) {
 
 // The shared verifier runs on the accepted signed corpus over a real HTTP
 // component peer. This does not qualify a registry producer or a CLI journey.
-func TestCurrentPersonRequiresFreshOriginalAndProjection(t *testing.T) {
+func TestCurrentPersonIsTheStatusAloneAndItsCurrentKey(t *testing.T) {
 	v, chain, id, key, domain := corpus(t)
 	controller := ""
 	for _, value := range v.Statuses["normal"]["namespace"].(map[string]any)["epochs"].([]any) {
@@ -77,11 +77,7 @@ func TestCurrentPersonRequiresFreshOriginalAndProjection(t *testing.T) {
 					return
 				}
 				reads++
-				projection := key
-				if mode == "crossed_key" {
-					projection = "did:key:other"
-				}
-				json.NewEncoder(w).Encode(map[string]any{"did_aw": id, "current_did_key": projection})
+				w.WriteHeader(500)
 			}))
 			defer peer.Close()
 			registry := awid.NewAWIDRegistryClient(peer.Client(), nil)
@@ -93,15 +89,19 @@ func TestCurrentPersonRequiresFreshOriginalAndProjection(t *testing.T) {
 				return awid.DomainAuthority{ControllerDID: controller, DNSName: awid.AWIDTXTName(domain)}, nil
 			}
 			status.Route = func(context.Context, string) (string, error) { return peer.URL, nil }
-			err := CheckCurrent(t.Context(), registry, status, id, key, domain, peer.URL, chain)
+			held := key
+			if mode == "crossed_key" {
+				held = controller
+			}
+			err := CheckCurrent(t.Context(), status, id, held, domain, chain)
 			if mode == "current" && err != nil {
 				t.Fatalf("valid original: %v", err)
 			}
 			if mode != "current" && err == nil {
 				t.Fatalf("%s became current", mode)
 			}
-			if mode == "unavailable" && reads != 0 {
-				t.Fatal("unavailable evidence fell through to projection")
+			if reads != 0 {
+				t.Fatalf("read the registry %d times beyond the status", reads)
 			}
 		})
 	}

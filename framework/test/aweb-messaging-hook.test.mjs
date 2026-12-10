@@ -84,7 +84,7 @@ function runSpawnHook(env) {
   });
 }
 
-test("the spawn hook publishes each frame on fd 3 after the ack of the last on fd 4, runs every guarded effect and its check, and completes the start", async (t) => {
+test("the spawn hook publishes each frame on fd 3 after the ack of the last on fd 4, runs every guarded effect after its one batch of checks, and completes the start", async (t) => {
   const w = world(t);
   const r = await runSpawnHook(w.env);
   assert.equal(r.code, 0, r.err);
@@ -94,7 +94,7 @@ test("the spawn hook publishes each frame on fd 3 after the ack of the last on f
   const steps = r.frames.at(-1).receipt.steps;
   for (const step of ["create", "invite", "request", "receive", "approve", "import", "admit", "certificate", "connect", "wake"]) assert.equal(steps[step].state, "done", step);
   const calls = readFileSync(w.env.CLIENT_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual(calls.map((a) => { const at = a.findIndex((x) => ["id", "workspace", "wake"].includes(x)); return a.slice(at, at + 3).join(" "); }), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id seat-binding preflight", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id seat-binding preflight", "id team add-member", "id seat-binding preflight", "id team fetch-cert", "workspace connect --team", "wake register --registration-json"]);
+  assert.deepEqual(calls.map((a) => { const at = a.findIndex((x) => ["id", "workspace", "wake"].includes(x)); return a.slice(at, at + 3).join(" "); }), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "workspace connect --team", "wake register --registration-json"]);
 });
 
 test("the retire hook answers its outcome as the last JSON line", (t) => {

@@ -30,8 +30,10 @@ type hostedJoinContext struct {
 }
 
 type hostedJoinSubject struct {
-	ID     string `json:"did_aw"`
-	Key    string `json:"did_key"`
+	ID  string `json:"did_aw"`
+	Key string `json:"did_key"`
+	// Domain is an existing person's. A new person's is the one the pinned
+	// origin's service issues IDs under, which their sign-in keeps.
 	Domain string `json:"domain"`
 	// Custody is where the person's key is held: their record directory for
 	// an existing person, the sign-in's protected home for a new one.

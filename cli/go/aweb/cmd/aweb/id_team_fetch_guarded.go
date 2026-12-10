@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,7 +15,7 @@ import (
 
 // The guarded fetch (seat-binding r4 §4, the fetch row, and §6.1 step 5):
 // the bound seat takes its one admitted team certificate. Its prior is the
-// Admission; before_activation's checks are made again, then the seat's own
+// Admission; the activation's local checks are made, then the seat's own
 // exact fetch of that certificate, whose file bytes must be the
 // Admission's, goes in through the existing locked install, which compares
 // those bytes once more under its lock. A rerun answers already_installed.
@@ -89,18 +90,7 @@ func executeGuardedFetch(ctx context.Context, home standinghome.Home, effect sea
 	if err := readActivation(b, effect.seat, admission); err != nil {
 		return guardedFetchOutput{}, err
 	}
-	machine, err := checkSeatBindingMachine(ctx, b.Issuer, b.Person, resolver)
-	if err != nil {
-		return guardedFetchOutput{}, err
-	}
-	team, err := checkSeatBindingTeam(ctx, b.Team, resolver)
-	if err != nil {
-		return guardedFetchOutput{}, err
-	}
-	if !awid.SameRegistryOrigin(machine.RegistryURL, team.RegistryURL) {
-		return guardedFetchOutput{}, seatBindingMismatch("the seat is admitted at its issuer's registry %s, not at team %s's registry %s", machine.RegistryURL, team.ID, team.RegistryURL)
-	}
-	if _, err := checkIssuedSeat(ctx, b, issued, resolver); err != nil {
+	if err := firstAdmissionRegistry(b, b.Issuer.RegistryURL, b.Team.RegistryURL); err != nil {
 		return guardedFetchOutput{}, err
 	}
 	registry, pin, err := admissionRegistry(ctx, home, admission.TeamID, resolver)
@@ -129,15 +119,8 @@ func executeGuardedFetch(ctx context.Context, home standinghome.Home, effect sea
 		}
 		return nil
 	}
-	encoded, err := awid.EncodeTeamCertificateFile(cert)
-	if err != nil {
-		return guardedFetchOutput{}, seatBindingMismatch("the fetched certificate %s cannot be encoded: %v", admission.CertificateID, err)
-	}
-	if err := expect(encoded); err != nil {
-		return guardedFetchOutput{}, err
-	}
-	if cert.CertificateID != admission.CertificateID || cert.Team != admission.TeamID || cert.MemberDIDKey != admission.MemberDIDKey {
-		return guardedFetchOutput{}, seatBindingMismatch("the fetched certificate is not the admission's %s", admission.CertificateID)
+	if refused := checkAdmittedCertificate(cert, admission, awid.ComputeDIDKey(issued.self.key.Public().(ed25519.PublicKey))); refused != nil {
+		return guardedFetchOutput{}, refused
 	}
 	member, err := checkCertificateMember(home, cert)
 	if err != nil {

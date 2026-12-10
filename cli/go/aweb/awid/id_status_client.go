@@ -55,6 +55,7 @@ type idStatusAttempt struct {
 	done  chan struct{}
 	entry *idStatusEntry
 	age   int64
+	err   error // why there is no entry
 }
 
 // NewIDStatusClient reads status through registry and DNS authority through resolver.
@@ -131,7 +132,7 @@ func (c *IDStatusClient) IDChainEvidence(ctx context.Context, bundle map[string]
 // §4), the namespace root's evidence when it issues a local agent, whose
 // did:key is never submitted. Fetch failures never surface as errors.
 func (c *IDStatusClient) NamespaceEvidence(ctx context.Context, domain string) *IDChainEvidence {
-	if !idCertificateDomain(domain) {
+	if !IDCertificateDomain(domain) {
 		return &IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}
 	}
 	return c.evidence(ctx, map[string]any{"v": 1, "domain": domain, "ids": []string{}})
@@ -143,21 +144,27 @@ func (c *IDStatusClient) evidence(ctx context.Context, request map[string]any) *
 	if err != nil {
 		return &IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}
 	}
-	readAt := c.now()
-	cached := c.cachedEntry(key, readAt)
-	if cached != nil {
-		return idStatusEvidence(cached, readAt-cached.fetchedAt)
+	for n := 0; ; n++ {
+		readAt := c.now()
+		cached := c.cachedEntry(key, readAt)
+		if cached != nil {
+			return idStatusEvidence(cached, readAt-cached.fetchedAt)
+		}
+		attempt := c.attempt(key, request)
+		select {
+		case <-attempt.done:
+		case <-ctx.Done():
+			return &IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}
+		}
+		if attempt.entry != nil {
+			return idStatusEvidence(attempt.entry, attempt.age)
+		}
+		// The attempt failed. Its wait is the reader's own, outside the shared
+		// attempt and its timeout.
+		if !waitOutRegistryThrottle(ctx, attempt.err, n) {
+			return &IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}
+		}
 	}
-	attempt := c.attempt(key, request)
-	select {
-	case <-attempt.done:
-	case <-ctx.Done():
-		return &IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}
-	}
-	if attempt.entry != nil {
-		return idStatusEvidence(attempt.entry, attempt.age)
-	}
-	return &IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}
 }
 
 // cachedEntry returns the stored entry while it is fresh. An entry stamped
@@ -233,6 +240,7 @@ func (c *IDStatusClient) refresh(key, domain string, request map[string]any, a *
 		a.entry = entry
 		a.age = c.now() - started
 	}
+	a.err = err
 }
 
 func idStatusCacheKey(request map[string]any) (string, error) {
