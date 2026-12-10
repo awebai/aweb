@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -40,6 +41,9 @@ type completionPeer struct {
 	mutate           func() error
 	mutated          bool
 	requests         atomic.Int32
+	// asked is the registry's requests, by route.
+	askedMu sync.Mutex
+	asked   map[string]int
 }
 type completionRoute struct {
 	target    *url.URL
@@ -210,6 +214,14 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	t.Helper()
 	f.requests.Add(1)
+	if path := r.URL.Path; strings.HasPrefix(path, "/v1/") {
+		f.askedMu.Lock()
+		if f.asked == nil {
+			f.asked = map[string]int{}
+		}
+		f.asked[r.Method+" "+path]++
+		f.askedMu.Unlock()
+	}
 	// Installation has happened, but this public response is still unchanged.
 	// Mutate only the canonical local original at the completion-time wait.
 	if f.mutate != nil && !f.mutated {
@@ -540,4 +552,22 @@ func TestCommandsThatOnlySignShareTheSelectedPerson(t *testing.T) {
 			release()
 		})
 	}
+}
+
+// Finishing a hosted organisation asks the registry each thing once.
+func TestHostedOrganisationAsksTheRegistryOnce(t *testing.T) {
+	f := newCompletionPeer(t, true)
+	if result, err := f.p.CreateOrganisation(t.Context(), "acme", f.options.Directory, false); err != nil || result.Status != "created" {
+		t.Fatalf("create: %+v, %v", result, err)
+	}
+	total := 0
+	for route, count := range f.asked {
+		t.Logf("%d %s", count, route)
+		total += count
+		// The person's status and the organisation's are two questions.
+		if most := map[bool]int{true: 2, false: 1}[route == "POST /v1/id-certificates/status"]; count > most {
+			t.Errorf("%s was asked %d times", route, count)
+		}
+	}
+	t.Logf("%d in all", total)
 }
