@@ -225,7 +225,7 @@ func openPersonRequest(ctx context.Context, p *personSelection, resolver awid.TX
 	if id == "" || personDomain == "" {
 		return nil, usage(personSelectorsRequired)
 	}
-	custody, err := openPersonCustody(ctx, p, resolver)
+	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +241,7 @@ func openPersonRequest(ctx context.Context, p *personSelection, resolver awid.TX
 	if err != nil {
 		return nil, err
 	}
-	if err := custody.checkCurrent(ctx, resolver, personDomain, selected.record.RegistryURL, selected); err != nil {
+	if err := checkPersonCurrent(ctx, resolver, personDomain, selected.record.RegistryURL, selected); err != nil {
 		return nil, err
 	}
 	chain, err := awid.IDChainFromBundle(selected.chain)

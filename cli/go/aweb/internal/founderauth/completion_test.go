@@ -4,22 +4,18 @@ package founderauth
 
 import (
 	"bytes"
-	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -37,15 +33,13 @@ type completionPeer struct {
 	options          orgcreate.Options
 	chain            map[string]any
 	status           map[string]any
-	statuses         map[string]map[string]any
 	certificate      *awid.TeamCertificate
 	record           map[string]any
 	act              awid.TeamKeyActRecord
 	dir, domain, pin string
 	mutate           func() error
 	mutated          bool
-	// statusReads and keyReads count the reads of the person's status and key.
-	statusReads, keyReads atomic.Int32
+	requests         atomic.Int32
 }
 type completionRoute struct {
 	target    *url.URL
@@ -90,7 +84,7 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 	subject := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{3}, 32))
 	admin := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{13}, 32))
 	t.Cleanup(func() { clear(controller); clear(subject); clear(admin) })
-	f := &completionPeer{domain: "example.com", pin: "https://registry.example.test", chain: map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": []any{vectors.Certificates["alice"].Signed}}, status: vectors.Statuses["normal"], statuses: vectors.Statuses}
+	f := &completionPeer{domain: "example.com", pin: "https://registry.example.test", chain: map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": []any{vectors.Certificates["alice"].Signed}}, status: vectors.Statuses["normal"]}
 	if hosted {
 		f.domain = "acme.example.com"
 	}
@@ -215,6 +209,7 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 }
 func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	t.Helper()
+	f.requests.Add(1)
 	// Installation has happened, but this public response is still unchanged.
 	// Mutate only the canonical local original at the completion-time wait.
 	if f.mutate != nil && !f.mutated {
@@ -231,7 +226,6 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 	path := r.URL.Path
 	switch {
 	case path == "/v1/id-certificates/status":
-		f.statusReads.Add(1)
 		var request struct {
 			Domain string `json:"domain"`
 		}
@@ -251,7 +245,6 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 			answer = status
 		}
 	case strings.HasPrefix(path, "/v1/did/"):
-		f.keyReads.Add(1)
 		answer = map[string]any{"did_aw": f.p.ID(), "current_did_key": f.p.Key()}
 	case strings.HasPrefix(path, "/api/v1/cli/sessions/") && strings.Contains(path, "/organizations/"):
 		answer = map[string]any{"domain": f.domain, "state": "active", "registry_origin": f.pin, "namespace": map[string]any{"controller_did": f.act.SignerDIDKey, "epoch": 1}, "admin_team_id": "admin:" + f.domain, "first_admin": map[string]any{"did_aw": f.p.ID()}}
@@ -416,23 +409,11 @@ func TestCompletedFounderAndLoginKeepTheOtherSelectedPerson(t *testing.T) {
 	}
 }
 
-// The command's DNS source must reach both current-identity providers and
-// every later signature. The HTTP peer supplies unchanged signed corpus
-// authority; a later DNS refusal still denies signing with those same bytes.
-type selectedDNS struct {
-	base        awid.TXTResolver
-	calls       int
-	unavailable bool
-}
-
-func (d *selectedDNS) LookupTXT(ctx context.Context, name string) ([]string, error) {
-	d.calls++
-	if d.unavailable {
-		return nil, &net.DNSError{IsNotFound: true}
-	}
-	return d.base.LookupTXT(ctx, name)
-}
-func TestSelectedPersonUsesTheCommandResolverForOpenAndEverySignature(t *testing.T) {
+// A selected person signs with what this machine retains: opening and every
+// signature check it here, and ask neither the registry nor DNS. Whoever
+// accepts the signature checks that the person is current. A record that
+// has changed, or a command that has ended, does not sign.
+func TestSelectedPersonSignsWithoutAskingTheRegistry(t *testing.T) {
 	for _, hosted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("hosted_%v", hosted), func(t *testing.T) {
 			f := newCompletionPeerAt(t, false, true)
@@ -440,95 +421,51 @@ func TestSelectedPersonUsesTheCommandResolverForOpenAndEverySignature(t *testing
 				if result, err := f.p.Enroll(t.Context()); err != nil || result.Status != "registered" {
 					t.Fatalf("prepare hosted original: %+v %v", result, err)
 				}
-			} else {
-				if result, err := orgcreate.Create(t.Context(), f.options); err != nil || result.Status != "created" {
-					t.Fatalf("prepare founder original: %+v %v", result, err)
-				}
+			} else if result, err := orgcreate.Create(t.Context(), f.options); err != nil || result.Status != "created" {
+				t.Fatalf("prepare founder original: %+v %v", result, err)
 			}
 			id, key, domain := f.p.ID(), f.p.Key(), f.p.state.IssuerDomain
-			resolver := &selectedDNS{base: f.p.options.Resolver}
 			f.p.Close()
-			person, err := OpenSelectedPerson(t.Context(), id, domain, resolver)
+			f.requests.Store(0)
+
+			person, err := OpenSelectedPerson(t.Context(), id, domain)
 			if err != nil {
-				t.Fatalf("open with the command resolver: %v", err)
+				t.Fatal(err)
 			}
 			defer person.Close()
-			if resolver.calls == 0 || person.ID != id || person.DIDKey != key || person.Domain != domain {
-				t.Fatal("opening ignored the command's selected original or DNS source")
+			if person.ID != id || person.DIDKey != key || person.Domain != domain {
+				t.Fatal("opening ignored the command's selected original")
 			}
-			before := resolver.calls
-			payload := []byte("selected-person resolver control")
-			did, signature, err := person.Sign(payload, "verify the selected-person DNS seam")
+			payload := []byte("selected person")
+			did, signature, err := person.Sign(payload, "sign with the retained original")
 			public, decodeErr := awid.ExtractPublicKey(key)
-			if err != nil || decodeErr != nil || did != key || !ed25519.Verify(public, payload, signature) || resolver.calls <= before {
-				t.Fatalf("signature did not recheck through the command resolver: %v", err)
+			if err != nil || decodeErr != nil || did != key || !ed25519.Verify(public, payload, signature) {
+				t.Fatalf("the selected person's signature: %v", err)
 			}
-			resolver.unavailable = true
-			if _, signature, err := person.Sign(payload, "refuse after DNS evidence disappears"); err == nil || len(signature) != 0 {
-				t.Fatalf("signed after DNS refusal: %v", err)
+			if asked := f.requests.Load(); asked != 0 {
+				t.Fatalf("opening and signing made %d requests", asked)
+			}
+
+			record, err := awconfig.LoadHumanRecord(domain, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := *record
+			record.CertificateID = "changed"
+			if err := awconfig.SaveHumanRecord(record); err != nil {
+				t.Fatal(err)
+			}
+			if _, signature, err := person.Sign(payload, "after the record changed"); err == nil || len(signature) != 0 {
+				t.Fatalf("signed for a record that changed: %v", err)
+			}
+			if err := awconfig.SaveHumanRecord(&original); err != nil {
+				t.Fatal(err)
 			}
 			person.Close()
 			if _, _, err := person.Sign(payload, "after close"); err == nil {
 				t.Fatal("signed after command close")
 			}
 		})
-	}
-}
-
-// One command reads its person's registry status once, however many times
-// they sign, while that answer is at most 60 seconds old. Past that it reads
-// again, so a person revoked or rotated meanwhile no longer signs.
-func TestSelectedPersonSignaturesShareOneStatusForSixtySeconds(t *testing.T) {
-	for _, hosted := range []bool{false, true} {
-		for _, change := range []string{"none", "alice-revoked-now", "alice-rotated"} {
-			t.Run(fmt.Sprintf("hosted_%v/%s", hosted, change), func(t *testing.T) {
-				f := newCompletionPeerAt(t, false, true)
-				if hosted {
-					if _, err := f.p.Enroll(t.Context()); err != nil {
-						t.Fatal(err)
-					}
-				} else if _, err := orgcreate.Create(t.Context(), f.options); err != nil {
-					t.Fatal(err)
-				}
-				id, domain, resolver := f.p.ID(), f.p.state.IssuerDomain, f.p.options.Resolver
-				f.p.Close()
-				f.statusReads.Store(0)
-				f.keyReads.Store(0)
-				person, err := OpenSelectedPerson(t.Context(), id, domain, resolver)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer person.Close()
-				opened := time.Now().Unix()
-				sign := func() error {
-					_, _, err := person.Sign([]byte("act"), "share the command's status")
-					return err
-				}
-				for range 3 {
-					if err := sign(); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if status, keys := f.statusReads.Load(), f.keyReads.Load(); status != 1 || keys != 0 {
-					t.Fatalf("one open and three signatures read the status %d times and the key %d times, want 1 and 0", status, keys)
-				}
-
-				if change != "none" {
-					f.status = f.statuses[change]
-				}
-				if person.Status == nil {
-					t.Fatal("the command shares no status")
-				}
-				person.Status.Now = func() int64 { return opened + 62 }
-				err = sign()
-				if reads := f.statusReads.Load(); reads != 2 {
-					t.Fatalf("a signature past 60 seconds left %d status reads, want 2", reads)
-				}
-				if (err == nil) != (change == "none") {
-					t.Fatalf("%s, signed past 60 seconds: %v", change, err)
-				}
-			})
-		}
 	}
 }
 
@@ -560,7 +497,7 @@ func TestCommandsThatOnlySignShareTheSelectedPerson(t *testing.T) {
 			} else if _, err := orgcreate.Create(t.Context(), f.options); err != nil {
 				t.Fatal(err)
 			}
-			id, domain, resolver := f.p.ID(), f.p.state.IssuerDomain, options.Resolver
+			id, domain := f.p.ID(), f.p.state.IssuerDomain
 			f.p.Close()
 			before, err := os.Stat(original)
 			if err != nil {
@@ -569,7 +506,7 @@ func TestCommandsThatOnlySignShareTheSelectedPerson(t *testing.T) {
 
 			var people []PersonSigner
 			for i := range 2 {
-				person, err := OpenSelectedPerson(t.Context(), id, domain, resolver)
+				person, err := OpenSelectedPerson(t.Context(), id, domain)
 				if err != nil {
 					t.Fatalf("signing command %d: %v", i+1, err)
 				}
@@ -595,92 +532,12 @@ func TestCommandsThatOnlySignShareTheSelectedPerson(t *testing.T) {
 				t.Fatalf("after every signing command ended: %v", err)
 			}
 			if hosted {
-				if person, err := OpenSelectedPerson(t.Context(), id, domain, resolver); err == nil {
+				if person, err := OpenSelectedPerson(t.Context(), id, domain); err == nil {
 					person.Close()
 					t.Fatal("a command signs with a sign-in another command may be changing")
 				}
 			}
 			release()
-		})
-	}
-}
-
-// Closing a command while its provider waits for public evidence must not
-// let that pending callback resume with a cleared key. This uses the actual
-// providers and signed corpus; only the public DNS read is paused.
-type closingDNS struct {
-	base    awid.TXTResolver
-	wait    atomic.Bool
-	once    sync.Once
-	entered chan struct{}
-	resume  chan struct{}
-}
-
-func (d *closingDNS) LookupTXT(ctx context.Context, name string) ([]string, error) {
-	if d.wait.Load() {
-		d.once.Do(func() { close(d.entered) })
-		select {
-		case <-d.resume:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	return d.base.LookupTXT(ctx, name)
-}
-func TestSelectedPersonClosedDuringCurrentEvidenceDoesNotSign(t *testing.T) {
-	for _, hosted := range []bool{false, true} {
-		t.Run(fmt.Sprintf("hosted_%v", hosted), func(t *testing.T) {
-			f := newCompletionPeerAt(t, false, true)
-			if hosted {
-				if _, err := f.p.Enroll(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				if _, err := orgcreate.Create(t.Context(), f.options); err != nil {
-					t.Fatal(err)
-				}
-			}
-			id, domain := f.p.ID(), f.p.state.IssuerDomain
-			resolver := &closingDNS{base: f.p.options.Resolver, entered: make(chan struct{}), resume: make(chan struct{})}
-			f.p.Close()
-			person, err := OpenSelectedPerson(t.Context(), id, domain, resolver)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer person.Close()
-			resolver.wait.Store(true)
-			type signed struct {
-				did       string
-				signature []byte
-				err       error
-			}
-			done := make(chan signed, 1)
-			go func() {
-				did, signature, err := person.Sign([]byte("act"), "wait for current evidence")
-				done <- signed{did, signature, err}
-			}()
-			select {
-			case <-resolver.entered:
-			case <-time.After(5 * time.Second):
-				t.Fatal("signature did not reach the public evidence wait")
-			}
-			closed := make(chan struct{})
-			go func() { person.Close(); close(closed) }()
-			select {
-			case <-closed:
-			case <-time.After(5 * time.Second):
-				close(resolver.resume)
-				t.Fatal("Close waited for public evidence")
-			}
-			close(resolver.resume)
-			select {
-			case result := <-done:
-				if result.err == nil || !strings.Contains(result.err.Error(), "command has ended") || result.did != "" || len(result.signature) != 0 {
-					t.Fatalf("closed command returned a signature: did=%s bytes=%d err=%v", result.did, len(result.signature), result.err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("closing a pending signer did not finish")
-			}
 		})
 	}
 }

@@ -79,8 +79,7 @@ func newTeamInviteAgentCmd() *cobra.Command {
 
 // executeAgentInvite mints req's invitation for one agent at a hosted team's
 // service as the person p, a member of the team. The agent is the subject
-// its request and its issuer's response prepare, checked current at the
-// issuer domain's registry. The mint is signed once, through p's custody,
+// its request and its issuer's response prepare. The mint is signed once, through p's custody,
 // with p's membership of the team (its certificate and p's chain), after
 // checking that the team's server record names exactly the service. The
 // answer must be the invitation of exactly that agent, its creator and
@@ -107,7 +106,7 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 		return none, err
 	}
 	defer file.discard()
-	prepared, err := preparedAgent(ctx, req.Request, req.Response, resolver)
+	prepared, err := preparedAgent(req.Request, req.Response)
 	if err != nil {
 		return none, err
 	}
@@ -116,7 +115,7 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 		return none, usage("%v", err)
 	}
 
-	custody, err := openPersonCustody(ctx, p, resolver)
+	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return none, err
 	}
@@ -137,9 +136,6 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 		return none, fmt.Errorf("human %s's membership of %s records another service; a membership is bound to one service", selected.record.StableID, membership.teamID)
 	}
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
-		return none, err
-	}
-	if err := custody.checkCurrent(ctx, resolver, personDomain, membership.identityRegistry, selected); err != nil {
 		return none, err
 	}
 	session, err := custody.session(p, selected)
@@ -193,10 +189,9 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 	return result, nil
 }
 
-// preparedAgent is the agent the request and response files name: its
-// issuer, the request's parent, must have issued it, and the issued chain
-// must be current at the registry the issuer domain's _awid record names.
-func preparedAgent(ctx context.Context, requestFile, responseFile string, resolver awid.TXTResolver) (idexchange.AdmissionSubject, error) {
+// preparedAgent is the agent the request and response files name, issued by
+// the request's parent. The service checks that it is current.
+func preparedAgent(requestFile, responseFile string) (idexchange.AdmissionSubject, error) {
 	var none idexchange.AdmissionSubject
 	read := func(flag, path string) ([]byte, error) {
 		if strings.TrimSpace(path) == "" {
@@ -223,24 +218,9 @@ func preparedAgent(ctx context.Context, requestFile, responseFile string, resolv
 	if err != nil {
 		return none, usage("--request: %v", err)
 	}
-	response, err := awid.DecodeIDCertificateResponse(responseRaw)
+	prepared, err := idexchange.OfferedAdmissionSubject(requestRaw, responseRaw, request.Parent().ID())
 	if err != nil {
-		return none, usage("--response: %v", err)
-	}
-	domain := request.Domain()
-	pin, err := registrysel.DomainRegistry(ctx, resolver, domain, "")
-	if err != nil {
-		return none, err
-	}
-	status, err := pinnedStatus(ctx, resolver, domain, pin)
-	if err != nil {
-		return none, err
-	}
-	subject := awid.IDChainSubject{ID: request.ID(), DIDKey: request.SubjectKey()}
-	evidence := status.IDChainEvidence(ctx, response.Chain().Bundle(), subject, domain)
-	prepared, err := idexchange.PrepareAdmissionSubject(requestRaw, responseRaw, request.Parent().ID(), evidence)
-	if err != nil {
-		return none, fmt.Errorf("the request and response do not name a current agent issued by %s: %w", request.Parent().ID(), err)
+		return none, fmt.Errorf("the request and response do not name an agent issued by %s: %w", request.Parent().ID(), err)
 	}
 	return prepared, nil
 }

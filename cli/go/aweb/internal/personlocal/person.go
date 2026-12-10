@@ -24,9 +24,6 @@ type PersonSigner struct {
 	Chain                                   map[string]any
 	Sign                                    awid.InteractiveSigner
 	Close                                   func()
-	// Status reads the person's registry status for the whole command, so
-	// its checks and signatures share one answer while that is fresh.
-	Status *awid.IDStatusClient
 }
 
 // ErrNoSelection identifies a missing selected-person directory or reference.

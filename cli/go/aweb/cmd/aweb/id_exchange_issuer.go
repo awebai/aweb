@@ -261,7 +261,7 @@ func selectPersonIssuer(ctx context.Context, p *personSelection, resolver awid.T
 		return nil, err
 	}
 	if named {
-		if custody, err = openPersonCustody(ctx, p, resolver); err != nil {
+		if custody, err = openPersonCustody(ctx, p); err != nil {
 			return nil, err
 		}
 	}

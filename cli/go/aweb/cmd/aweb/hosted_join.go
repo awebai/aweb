@@ -197,7 +197,7 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		if pinned := join.Pinned(); pinned != nil && pinned.Branch != "existing" {
 			return none, refuse("join_subject_changed", "this invitation's join was started to obtain a new ID; resume it without --human")
 		}
-		custody, err := openPersonCustody(ctx, person, teamServiceResolver)
+		custody, err := openPersonCustody(ctx, person)
 		if err != nil {
 			return none, err
 		}
