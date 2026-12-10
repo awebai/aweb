@@ -567,25 +567,61 @@ func attachConnectIDStanding(ctx context.Context, client *awid.Client, identity 
 	return nil
 }
 
+// connectMaxWaits bounds the times one connect waits for the service.
+const connectMaxWaits = 6
+
 // sendConnect sends the connect request with client and decodes the answer.
+// A service that has not met the holder's registry starts following it at the
+// first connect and answers standing_unavailable until it has read it: connect
+// waits the time the service asks for and tries again.
 func sendConnect(ctx context.Context, client *awid.Client, body connectRequest) (*connectResponse, error) {
+	for waits := 0; ; waits++ {
+		result, again, err := tryConnect(ctx, client, body)
+		if err == nil || again == 0 || waits == connectMaxWaits {
+			return result, err
+		}
+		if waits == 0 {
+			fmt.Fprintln(os.Stderr, "The service is reading your ID's registry; waiting for it.")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(again):
+		}
+	}
+}
+
+// tryConnect is one connect request. A refusal for standing the service cannot
+// check yet also answers how long the service asks to wait.
+func tryConnect(ctx context.Context, client *awid.Client, body connectRequest) (*connectResponse, time.Duration, error) {
 	resp, err := client.DoRaw(ctx, http.MethodPost, "/v1/connect", "application/json", body)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	data, err := awid.ReadAllBounded(resp.Body, awid.MaxResponseSize)
 	if err != nil {
-		return nil, fmt.Errorf("read connect response: %w", err)
+		return nil, 0, fmt.Errorf("read connect response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("POST /v1/connect returned %d: %s", resp.StatusCode, awid.SanitizeErrorText(string(data)))
+		refusal := fmt.Errorf("POST /v1/connect returned %d: %s", resp.StatusCode, awid.SanitizeErrorText(string(data)))
+		var answer struct {
+			Detail struct {
+				Code string `json:"code"`
+			} `json:"detail"`
+		}
+		wait, hinted := retryAfterHint(resp.Header.Get("Retry-After"))
+		if resp.StatusCode == http.StatusServiceUnavailable && hinted && wait <= 10*time.Second &&
+			json.Unmarshal(data, &answer) == nil && answer.Detail.Code == "standing_unavailable" {
+			return nil, wait, refusal
+		}
+		return nil, 0, refusal
 	}
 	var result connectResponse
 	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("decode connect response: %w", err)
+		return nil, 0, fmt.Errorf("decode connect response: %w", err)
 	}
-	return &result, nil
+	return &result, 0, nil
 }
 
 // upsertWorkspaceMembership is aw's upsertWorkspaceMembershipCache
