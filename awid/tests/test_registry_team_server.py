@@ -272,8 +272,9 @@ async def test_publish_sends_service_token_to_configured_registry(database_url):
 async def test_publish_limit_preserves_only_trusted_service_exemption(
     database_url, credential, monkeypatch
 ):
-    # A record already published counts against the address that sends it again.
-    monkeypatch.setitem(ratelimit._BUCKET_DEFAULTS, "team_server_publish", (30, 3600))
+    # The first publish counts against the team; each time the record is sent
+    # again, against the address.
+    monkeypatch.setitem(ratelimit._BUCKET_DEFAULTS, "team_server_publish", (29, 3600))
     key = SigningKey.generate()
     body = signed_team_server_record(
         TEAM_ID, key, server_url=SERVER_URL, issued_at=datetime.now(UTC)
