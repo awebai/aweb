@@ -118,7 +118,8 @@ func TestEncryptionKeySetupPublishesARegisteredIdentityAtItsRegistry(t *testing.
 
 // A valid keyring with no active key is aw's "no active key" state, not a
 // damaged keyring: setup creates and publishes the key, as aw's does, and a
-// read before that reads without decryption with aw's warning.
+// read before that reads without decryption with aw's warning. A home with no
+// keyring was never given keys, and reads plain mail with no warning.
 func TestEncryptionKeySetupInitializesAKeyringWithNoActiveKey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -126,15 +127,22 @@ func TestEncryptionKeySetupInitializesAKeyringWithNoActiveKey(t *testing.T) {
 	w := newTeamWorld(t, ctx)
 	alice, aliceKey, _ := member(t, ctx, w, "alice")
 	_, _, bob := member(t, ctx, w, "bob")
-	if err := awconfig.SaveEncryptionKeyStateTo(filepath.Join(alice.Root, standinghome.KeyringFile), &awconfig.EncryptionKeyState{}); err != nil {
-		t.Fatal(err)
-	}
 	source, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "s", Body: "plain"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	show := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
-		"--identity-home", alice.Root, "--team", w.teamID, "mail", "show", "--message-id", source.MessageID, "--json")
+	read := func() awebRun {
+		t.Helper()
+		return runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+			"--identity-home", alice.Root, "--team", w.teamID, "mail", "show", "--message-id", source.MessageID, "--json")
+	}
+	if show := read(); show.exit != 0 || len(show.stderr) != 0 {
+		t.Fatalf("a read with no keyring: exit %d; stdout=%s stderr=%s", show.exit, show.stdout, show.stderr)
+	}
+	if err := awconfig.SaveEncryptionKeyStateTo(filepath.Join(alice.Root, standinghome.KeyringFile), &awconfig.EncryptionKeyState{}); err != nil {
+		t.Fatal(err)
+	}
+	show := read()
 	if show.exit != 0 || !strings.Contains(string(show.stderr), "E2E decryption unavailable") {
 		t.Fatalf("a read with no active key: exit %d; stdout=%s stderr=%s", show.exit, show.stdout, show.stderr)
 	}
