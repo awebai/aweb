@@ -1966,7 +1966,7 @@ authentication, in the member-invitation mint below with the closed body
 and name exactly S. The answer must be a person's global invitation to T
 whose `aw_inv_v1_` token names S. Answer: `{status: "invited", invite_id,
 team_id, address, alias_hint?, expires_at, invitation}`; the invitation is
-given to the person privately, who accepts it with `aweb team join --hosted`.
+given to the person privately, who accepts it with `aweb team join`.
 The service keeps only the token's digest and does not mint a second
 invitation for an outstanding one (`invitation_already_outstanding`), so the
 client never retries a mint.
@@ -2030,19 +2030,25 @@ refused `team_key_not_current`. Answer:
 `{status: "joined" | "already_joined", team_id, alias, certificate_id,
 member_did_aw, member_did_key, member_domain, membership: "active"}`. A revoked
 certificate, which the registry does not serve, is refused as
-`membership_not_active`. A hosted `aw_inv_`
-token is refused as `invitation_unsupported` without `--hosted`.
+`membership_not_active`. Without `--human` the
+person is the one signed in on this machine, who must be at the terminal,
+whatever their custody: an agent there is never them by leaving it out.
 
-`aweb team join --hosted --address A [--human ID --human-domain D] [--name N]
-[--timeout T] [--json]` joins a hosted team's invitation sent to address A.
+`aweb team join [--address A] [--human ID --human-domain D] [--name N]
+[--timeout T] [--json]` joins a hosted team's invitation sent to address A;
+the `aw_inv_v1_` invitation says it is one, and `--hosted` is not needed. Without
+`--human` it is the person signed in on this machine, at the terminal as above,
+and A is the address they signed in with. It is a new ID when A is another
+address, when `--registry` or `--auth-home` is given, when nobody is signed in,
+or when the invitation's join began as one.
 The `aw_inv_v1_` invitation is read from stdin as one line, then the
 emailed sign-in code from the same input; neither is put in argv or
 written to disk. The service is the invitation's API base without its
-`/api` mount. With `--human` and `--human-domain`, the existing person signs
+`/api` mount. The existing person signs
 in through their own custody: the session is opened for their ID and
 current key with no key generated (`founderauth.OpenSubject`), every session
 request is signed by that custody, and the account is bound to them through
-`person/bind`. Without them, the service issues a new ID first (the
+`person/bind`. For a new ID, the service issues it first (the
 first-person sign-in and enrollment). The intent (service, address, existing
 or new ID, and the chosen ID and key) is pinned per invitation before
 sign-in, in a file named by the token's digest; a resume with any of them
