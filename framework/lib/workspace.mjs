@@ -18,11 +18,12 @@ import { resolvedDeployment } from "./resolved-deployment.mjs";
 import { parseConfigData } from "./config-data.mjs";
 import { oatsError } from "./errors.mjs";
 import * as defaultRemote from "./remote.mjs";
-import { bindRemote, classifyPackageValue, lockedPackageRef } from "./packages.mjs";
+import { bindRemote, classifyPackageValue, lockedPackageRef, standalonePackages } from "./packages.mjs";
 import { manifestContractProblems, locatedContractWarnings } from "./capability-contract.mjs";
 import YAML from "yaml";
 import { BY_TEAM_REMOVED, TEAM_MEMBERSHIP_MOVED, soulsReplacement } from "./teams.mjs";
 import { currentRepoKey, sameRepo } from "./repo-moves.mjs";
+import { officialPackageCatalog } from "./package-catalog.mjs";
 import { ORG_FILE } from "./deployment-path.mjs";
 import { organisationWorkspace, readOrganisation, refuseBeside } from "./organisation.mjs";
 
@@ -536,7 +537,9 @@ async function observeOrganisation(ref, dir, remote) {
     const items = await atCommit(remote, member, commit, "enumerate", () => enumerateRepo(remote, member, key, commit));
     return items.capabilities.map((c) => c.name);
   };
-  const workspace = await organisationWorkspace(readOrganisation(readFileSync(path), path), path, { keyOf: (member) => refKey(remote, member), capabilitiesOf });
+  const { packages: builtin, problems } = standalonePackages(officialPackageCatalog());
+  if (problems.length) throw fail(problems[0].code, problems[0].message, problems[0]);
+  const workspace = await organisationWorkspace(readOrganisation(readFileSync(path), path), path, { keyOf: (member) => refKey(remote, member), capabilitiesOf, builtin });
   checkedWorkspace(workspace, remote, []); // the definition's reader judged it
   const { key, url } = remote.parseRepoRef(ref);
   return { key, url, ref, commit: null, workspace, observedAt: new Date().toISOString() };

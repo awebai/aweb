@@ -26,7 +26,8 @@ checks again that each value's origin (`OATS_SETTINGS_ORIGINS`) is `host`.
 | `team_reader_home` | Optional. The home authorized to read the team's signed server record. Without it, the bound person (`enrollment_person` at `enrollment_domain`) reads it as a member of the team, through their selected sign-in |
 | `team_admission_home` | The team key owner's home that admits a seat. It is never inferred from the machine |
 | `hosted_invitation_file` | For a hosted team, whose key stays with the service: where the seat's invitation arrives during the start. Set it in place of `team_admission_home` |
-| `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file` and `team_admission_handoff`, or none, is refused |
+| `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file`, `team_admission_handoff` and `team_founder_home`, or none, is refused |
+| `team_founder_home` | For a team whose key this operator's own founder home holds: that home, with which the start admits the seat. Set it in place of `team_admission_home` |
 | `membership_handback`, `membership_handback_sha256` | The person's public membership artifact (G5) and its digest |
 
 The team is the soul's default team: `OATS_DEFAULT_TEAM_ID`, as
@@ -54,7 +55,8 @@ order:
    steps `unstarted`. The fully finished receipt is measured first, so it
    always fits one frame.
 5. It runs the preflight `before_create` check on the fresh seat home and
-   the membership artifact. This is the start's one batch of registry reads:
+   the membership artifact. With the server record read in step 2, this is
+   all the registry reading before the seat exists:
    after it, only approve, admit and connect, which create authority, read
    identity status again, live and once each.
 6. It runs each guarded effect in r4's order, from the home the operation
@@ -89,7 +91,10 @@ order:
      instance home, the seat home as the primary and receiving identity, and
      the bound delivery (`session`, by `external-session`). It continues the
      same Admission.
-7. The start is complete, and the spawn goes on.
+7. The start is complete, and the spawn goes on. Every launch of the agent
+   gets `AWEB_STANDING_CLIENT`, the pinned client's path, and
+   `AWEB_STANDING_IDENTITY_HOME`, the seat home: what its instructions run
+   the client with.
 
 Each effect's input is its step's intent file, `NN-intent.json`, under the
 artifact directory. That file is the effect with a new attempt key: the
@@ -113,9 +118,9 @@ the bound team and the bound delivery; the guarded register never replaces
 another registration of the home.
 
 A start that stops after an effect leaves the seat partial. The spawn
-fails, and its rollback asks retire, which reconciles no started step
-(`seat_steps_unreconciled`). The kernel keeps the instance home,
-quarantined, with the seat in it, until `oats retire` finishes it.
+fails, and its rollback asks [retire](#retire), which undoes what the start
+did. When it cannot, the kernel keeps the instance home, quarantined, with the
+seat in it, until a retire finishes it.
 
 Once an effect is published `intended`, only its done answer moves the
 step. A native refusal, a run ended by its limit, or an answer for another
@@ -217,6 +222,12 @@ registration, or any other refusal. On `pending` or `seat_binding_unavailable`
 it runs the same request file again, which continues the same attempt from
 its kept record, and writes the answer when that run settles.
 
+With `team_founder_home` set instead, the key is in a founder home on this
+computer. The binding and the intent are a hand-off's, and the start runs the
+founder's guarded admission of that intent itself
+(`id team add-member --founder-home`), once: a founder home another run holds
+stops it with `seat_binding_unavailable`, admit `intended`.
+
 The answer is read as the controller's admission is (operation `admit`),
 and its exact bytes are the owner's receipt. The Admission the steps after
 it continue also names `intent`, the admit intent that was handed off. The
@@ -260,13 +271,23 @@ codes are:
 
 ## Retire
 
-Retire reconciles only within the receipt it is handed, and it revokes
-nothing.
+An agent's id dies when it is retired. Retire undoes what the receipt it is
+handed proves the start did outside the home, and the kernel then removes the
+home, with the seat's key in it: the recovery copy leaves the seat's identity
+home out.
+- It removes the home's wake registration (`aweb wake deregister`), and
+  revokes the seat's membership with the team's key, in the founder home that
+  admitted it (`aweb id team remove-member --founder-home`). Running either
+  again changes nothing.
+- A step that fails keeps the home, and the next retire goes on:
+  `seat_wake_registered`, `seat_member`. `seat_member` is also the answer for
+  a team no founder home on this computer holds the key of; it names the
+  certificate for whoever holds the key to remove.
+- So does an admission whose outcome is not known (`seat_admission_unsettled`),
+  or whose result is not the one the receipt pins
+  (`seat_admission_unreadable`).
 - With no step started and no seat home, there is `nothing-to-delete`.
-- A started step is an incomplete cleanup that keeps the home:
-  `seat_steps_unreconciled`. That includes a completed start: retire does
-  not disconnect the seat or remove its wake registration.
-- So is a seat home the receipt does not account for
+- An incomplete cleanup that keeps the home is also a seat home the receipt does not account for
   (`seat_home_unaccounted`), a home moved since its binding
   (`binding_instance_home_mismatch`), a receipt whose binding names no seat
   home or another one than this version's fixed `.aweb-standing-seat`
