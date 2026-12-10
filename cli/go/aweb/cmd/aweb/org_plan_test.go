@@ -263,18 +263,20 @@ func TestOrgChangesSaysWhatIsRemovedAsWellAsAdded(t *testing.T) {
 	team := func(name string, machines, operations []any) any {
 		return map[string]any{"team_id": name + ":acme.test", "machine_ids": machines, "operations": operations, "permanent_agents": []any{}}
 	}
-	full := record(true, team("admin", []any{"a", "b"}, []any{"teams.rotate"}), team("product", []any{}, []any{}))
+	full := record(true, team("admin", []any{"a", "b"}, []any{"teams.rotate"}), team("product", []any{"c"}, []any{"members.admit"}))
 	bare := record(false, team("admin", []any{"b"}, []any{}))
 	for _, test := range []struct {
 		current, next map[string]any
-		want          []string
+		want, removes []string
 	}{
-		{full, full, []string{}},
-		{full, bare, []string{"let agents have no person they answer to", "remove machine a from team admin", "take operation teams.rotate from team admin", "remove team product"}},
-		{bare, full, []string{"require every agent to answer to a person", "add machine a to team admin", "give operation teams.rotate to team admin", "add team product"}},
+		{full, full, []string{}, nil},
+		{full, bare, []string{"let agents have no person they answer to", "remove machine a from team admin", "take operation teams.rotate from team admin", "remove machine c from team product", "take operation members.admit from team product", "remove team product"},
+			[]string{"remove machine a from team admin", "take operation teams.rotate from team admin", "remove machine c from team product", "take operation members.admit from team product", "remove team product"}},
+		{bare, full, []string{"require every agent to answer to a person", "add machine a to team admin", "give operation teams.rotate to team admin", "add team product", "add machine c to team product", "give operation members.admit to team product"}, nil},
 	} {
-		if got := orgChanges(test.current, test.next); !slices.Equal(got, test.want) {
-			t.Errorf("got %q, want %q", got, test.want)
+		got, removes := orgChanges(test.current, test.next)
+		if !slices.Equal(got, test.want) || !slices.Equal(removes, test.removes) {
+			t.Errorf("got %q removing %q, want %q removing %q", got, removes, test.want, test.removes)
 		}
 	}
 }
