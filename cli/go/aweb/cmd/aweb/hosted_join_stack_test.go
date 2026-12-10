@@ -115,7 +115,8 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	var out, errOut bytes.Buffer
 	root := newRootCommand(&out, &errOut)
 	root.SetIn(strings.NewReader(token + "\n12345678\n"))
-	root.SetArgs([]string{"team", "join", "--hosted", "--address", "founder@example.test", "--human", selection.ID, "--human-domain", selection.Domain, "--json"})
+	root.SetArgs([]string{"team", "join", "--address", "founder@example.test", "--json"})
+	atTerminal(t, nil)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("the hosted join: %v\n%s%s", err, out.String(), errOut.String())
 	}
