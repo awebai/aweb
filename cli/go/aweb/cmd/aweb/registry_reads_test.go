@@ -299,4 +299,15 @@ func TestRegistryRequestsOfAFounding(t *testing.T) {
 	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", filepath.Join(canonicalDir(t), "requests.jsonl"))
 	founding := newFoundedWorld(t, ctx).founding
 	t.Logf("the founding: %d\n%s", len(founding), counted(founding))
+	status := 0
+	for _, request := range founding {
+		if request == statusRead {
+			status++
+		}
+	}
+	// Status is read to issue the founder's certificate, to see whether it is
+	// registered, and for the result.
+	if len(founding) == 0 || len(founding) > 17 || status > 3 {
+		t.Errorf("the founding asked the registry %d times, %d for status; it may ask 17 and 3", len(founding), status)
+	}
 }
