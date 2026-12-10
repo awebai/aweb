@@ -596,7 +596,8 @@ and starts the server with that:
   version manager's activation, an agent socket an rc exports).
 - **It starts from a fixed seed**, nothing else of the creator: `HOME`,
   `USER`, `LOGNAME` and `SHELL` from the password database, `PATH` as
-  `/usr/bin:/bin:/usr/sbin:/sbin`, `TERM=dumb`, the creator's `LANG`,
+  `/usr/bin:/bin:/usr/sbin:/sbin` (on Linux as login gives it,
+  `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`), `TERM=dumb`, the creator's `LANG`,
   `LC_ALL` and `LC_CTYPE`, and the session variables `SSH_AUTH_SOCK`,
   `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and
   `DBUS_SESSION_BUS_ADDRESS`. Each of those comes from the first source that

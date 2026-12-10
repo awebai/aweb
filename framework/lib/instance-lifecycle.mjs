@@ -22,6 +22,7 @@ import { INSTANCE_COLOR_API, INSTANCE_COLORS, writeInstanceColor } from "./insta
 import { INSTANCE_BACKGROUND_API, writeInstanceBackground } from "./instance-background.mjs";
 import { INSTANCE_PIN_API, writeInstancePin } from "./instance-pin.mjs";
 import { relatedWorkBinding, relatedWorkHeld, writeRelatedWork } from "./instance-related-work.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 import { resolveInstance } from "./instance-address.mjs";
 export { resolveInstance } from "./instance-address.mjs";
 
@@ -405,7 +406,7 @@ export function writeFileSyncAtomic(path, value) {
  *  must not say that something still runs (awebai/oats#963). Fixed sentences; the JSON receipt
  *  is not made from this. */
 export function stopClosingLine(receipt) {
-  if (receipt.ok) return `stopped${receipt.replayed ? " (replayed receipt)" : ""}; home, work, transcript and launch configuration retained — start it again with \`aweb start\``;
+  if (receipt.ok) return `stopped${receipt.replayed ? " (replayed receipt)" : ""}; home, work, transcript and launch configuration retained — start it again with \`${clientCommand()} start\``;
   const mayRun = receipt.results.some((r) => !r.ok && !(Array.isArray(r.stillRunning) && r.stillRunning.length === 0));
   return mayRun ? "some targets are still running; nothing was escalated" : "the stop did not complete its record; nothing is still running";
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ func newMachineCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			person := &personSelection{ID: selection.ID, Domain: selection.Domain, Confirm: awid.TerminalConfirmPrompt(), Show: cmd.ErrOrStderr()}
+			person := &personSelection{ID: selection.ID, Domain: selection.Domain, Address: selection.Address, Confirm: awid.TerminalConfirmPrompt(), Show: cmd.ErrOrStderr()}
 			personAt(person)
 			return runMachineAdd(cmd, person, selection.Registry, &awid.NetTXTResolver{}, hostWakeService)
 		},
@@ -64,9 +65,9 @@ func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string,
 	if err != nil {
 		return err
 	}
-	added := fmt.Sprintf("This machine (%s) is yours: the agents it runs answer to you.\n", out.ID)
+	added := "This machine is yours: the agents it runs answer to you.\n"
 	if out.Status == "already_added" {
-		added = fmt.Sprintf("This machine (%s) is already yours.\n", out.ID)
+		added = "This machine is already yours.\n"
 	}
 	started, err := startWakeService(cmd.Context(), service)
 	var not *refusal
@@ -135,11 +136,16 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 		}
 	}
 	// The request was made here, by this command, so there is nothing for the
-	// person to compare its fingerprint with: they are asked only whether the
-	// machine is theirs.
+	// person to compare its fingerprint with, or to read: they are asked only
+	// whether the machine is theirs.
 	confirm := *person
+	confirm.Show = io.Discard
+	name := person.Address
+	if name == "" {
+		name = "your id " + person.ID
+	}
 	confirm.Confirm = func(string) (bool, error) {
-		return person.Confirm(fmt.Sprintf("Add this machine to your id %s? The agents it runs will be yours. [y/N] ", person.ID))
+		return person.Confirm(fmt.Sprintf("Add this machine to %s? The agents it runs will be yours. [y/N] ", name))
 	}
 	response, read, err := approveIDChild(ctx, issuerSelection{Person: &confirm}, requestID, resolver, nil)
 	if err != nil {
