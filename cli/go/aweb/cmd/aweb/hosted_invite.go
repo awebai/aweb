@@ -170,6 +170,6 @@ func formatHostedInvite(v any) string {
 	if out.AliasHint != "" {
 		fmt.Fprintf(&b, "  name in the team: %s\n", out.AliasHint)
 	}
-	fmt.Fprintf(&b, "Send this invitation to them privately; they join with `aweb team join --hosted`:\n%s\n", out.Invitation)
+	fmt.Fprintf(&b, "Send this invitation to them privately; they join with `aweb team join`:\n%s\n", out.Invitation)
 	return b.String()
 }
