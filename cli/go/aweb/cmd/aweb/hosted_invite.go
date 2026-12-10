@@ -30,6 +30,8 @@ type hostedInviteOutput struct {
 	ExpiresAt  string `json:"expires_at"`
 	Invitation string `json:"invitation"`
 	Service    string `json:"service"`
+	// Replaced is whether an earlier invitation of theirs stopped working.
+	Replaced bool `json:"replaced,omitempty"`
 }
 
 // hostedInviteClaim is the part of the service's claim the CLI checks and
@@ -45,11 +47,11 @@ type hostedInviteClaim struct {
 }
 
 // executeHostedInvite mints req's invitation at the team's hosted service as
-// the selected person p. It signs once, through p's custody, with p's
+// the selected person p. It signs through p's custody, with p's
 // membership of the admission team (its certificate and p's chain), after
-// finding the service the membership's team server record names. It never
-// retries: the service does not mint a second invitation for an outstanding
-// one, and keeps only the token's digest.
+// finding the service the membership's team server record names. An
+// invitation already outstanding is replaced, once: the service keeps only
+// its token's digest, so nobody can be given it again.
 func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInviteRequest, resolver awid.TXTResolver) (hostedInviteOutput, error) {
 	var none hostedInviteOutput
 	personDomain := awconfig.NormalizeDomain(p.Domain)
@@ -62,7 +64,7 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 			return none, err
 		}
 	}
-	mint, err := agentinvitation.BuildMemberInvitation(req.Team, req.Address, req.Name, nil)
+	mint, err := agentinvitation.BuildMemberInvitation(req.Team, req.Address, req.Name, nil, false)
 	if err != nil {
 		return none, usage("%v", err)
 	}
@@ -116,25 +118,46 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 		return none, err
 	}
 	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})
-	answer, err := client.PostAgentInvitation(ctx, awid.MemberInvitationMint, mint.Body())
-	if err != nil {
-		return none, fmt.Errorf("the invitation's mint has no confirmed result, and the service cannot give its token again. Before minting another, have an operator of %s check the organisation's member invitations (GET %s/v1/organisations/member-invitations lists them; DELETE %s/v1/organisations/member-invitations/{invite_id} revokes one; both as this same person): an outstanding one for this address must be revoked first: %w", base, base, base, err)
-	}
-	if answer.StatusCode() != http.StatusOK {
+	post := func(mint agentinvitation.Request) (int, []byte, string, error) {
+		answer, err := client.PostAgentInvitation(ctx, awid.MemberInvitationMint, mint.Body())
+		if err != nil {
+			return 0, nil, "", fmt.Errorf("the service's answer did not arrive, so the invitation may or may not have been made; run the same command again: %w", err)
+		}
 		var refused struct {
 			Code string `json:"code"`
 		}
-		_ = json.Unmarshal(answer.Body(), &refused)
-		if refused.Code == "invitation_already_outstanding" {
-			return none, refuse(refused.Code, "an invitation to %s for this address is outstanding and its token is not kept; revoke it through the organisation's member invitations at %s (DELETE %s/v1/organisations/member-invitations/{invite_id}, as this same person) or ask an operator of the service, then invite again", teamID, base, base)
+		if answer.StatusCode() != http.StatusOK {
+			_ = json.Unmarshal(answer.Body(), &refused)
 		}
-		if refused.Code == "" {
-			refused.Code = "invitation_refused"
+		return answer.StatusCode(), answer.Body(), refused.Code, nil
+	}
+	status, body, code, err := post(mint)
+	if err != nil {
+		return none, err
+	}
+	replaced := code == "invitation_already_outstanding"
+	if replaced {
+		replacement, err := agentinvitation.BuildMemberInvitation(req.Team, req.Address, req.Name, nil, true)
+		if err != nil {
+			return none, err
 		}
-		return none, refuse(refused.Code, "the service refused the invitation (HTTP %d)", answer.StatusCode())
+		if status, body, code, err = post(replacement); err != nil {
+			return none, err
+		}
+	}
+	if status != http.StatusOK {
+		switch {
+		case code == "invitation_already_accepted":
+			return none, refuse(code, "they have already accepted an invitation to %s", teamID)
+		case replaced && (code == "malformed" || code == ""):
+			return none, refuse("invitation_already_outstanding", "they already have an invitation to %s, and this service cannot replace it yet; send them the one you have", teamID)
+		case code == "":
+			code = "invitation_refused"
+		}
+		return none, refuse(code, "the service refused the invitation (HTTP %d)", status)
 	}
 	var claim hostedInviteClaim
-	if err := json.Unmarshal(answer.Body(), &claim); err != nil {
+	if err := json.Unmarshal(body, &claim); err != nil {
 		return none, fmt.Errorf("the service's invitation answer is unreadable: %w", err)
 	}
 	token, err := awid.ParseHostedInvitationToken(claim.Token)
@@ -147,7 +170,7 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	if !sameFixedName(strings.TrimSpace(req.Name), claim.AliasHint) {
 		return none, refuse("invitation_answer_invalid", "the service's invitation to %s does not carry the name you fixed; nothing was given to anyone", teamID)
 	}
-	out := hostedInviteOutput{Status: "invited", InviteID: claim.InviteID, TeamID: claim.TeamID, Address: strings.ToLower(strings.TrimSpace(req.Address)), ExpiresAt: claim.ExpiresAt, Invitation: token.Encoded(), Service: base}
+	out := hostedInviteOutput{Status: "invited", InviteID: claim.InviteID, TeamID: claim.TeamID, Address: strings.ToLower(strings.TrimSpace(req.Address)), ExpiresAt: claim.ExpiresAt, Invitation: token.Encoded(), Service: base, Replaced: replaced}
 	if claim.AliasHint != nil {
 		out.AliasHint = *claim.AliasHint
 	}
@@ -177,6 +200,9 @@ func formatHostedInvite(v any) string {
 	fmt.Fprintf(&b, "Invited %s to %s at %s (until %s)\n", out.Address, out.TeamID, out.Service, out.ExpiresAt)
 	if out.AliasHint != "" {
 		fmt.Fprintf(&b, "  name in the team: %s\n", out.AliasHint)
+	}
+	if out.Replaced {
+		b.WriteString("  the invitation they had before no longer works\n")
 	}
 	fmt.Fprintf(&b, "Send this invitation to them privately; they join with `aweb team join`:\n%s\n", out.Invitation)
 	return b.String()

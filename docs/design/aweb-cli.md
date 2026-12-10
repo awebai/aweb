@@ -1993,18 +1993,22 @@ mailbox binding that is not decided.
 address into an ordinary team T that a hosted service holds. `--hosted` is not
 needed. The inviting person, through their keychain or selected custody, is
 the one `--human` and `--human-domain` select, or the one signed in on this
-machine, as in `team join` below. They sign once, with their membership of M (T's organisation's admin team by
+machine, as in `team join` below. They sign with their membership of M (T's organisation's admin team by
 default): its certificate and their chain, in the existing member request
 authentication, in the member-invitation mint below with the closed body
-`{team: T's bare name, address (trimmed and lowercased), alias_hint?}`. S, the service, is the one M's team server record
+`{team: T's bare name, address (trimmed and lowercased), alias_hint?,
+replace?}`. S, the service, is the one M's team server record
 names, and nothing is sent until that record verifies. A given `--service`
 must be S, or the origin whose `/api` mount S is. The answer must be a person's global invitation to T
 whose `aw_inv_v1_` token names S. Answer: `{status: "invited", invite_id,
 team_id, address, alias_hint?, expires_at, invitation}`; the invitation is
 given to the person privately, who accepts it with `aweb team join`.
 The service keeps only the token's digest and does not mint a second
-invitation for an outstanding one (`invitation_already_outstanding`), so the
-client never retries a mint.
+invitation for an outstanding one (`invitation_already_outstanding`). On that
+answer alone the client mints once more with `"replace": true`, which revokes
+the outstanding one, and says that the earlier invitation no longer works
+(`replaced: true`). One already accepted is refused
+(`invitation_already_accepted`) and stays.
 
 An own-domain founding's admin team is invited into from its founder home:
 `aweb team invite <did:aw> --human-domain D --name A --team admin:<domain>
@@ -2135,7 +2139,8 @@ followed by `/v1/`.
     `/v1/organisations/member-invitations`, and any other base takes the
     whole path (`TestMemberInvitationMintIsATeamAuthenticatedPost` covers
     both).
-  - **Delivery:** one attempt, with no redirect, cookie authority or retry.
+  - **Delivery:** one attempt, with no redirect, cookie authority or retry;
+    a replacement is a request of its own, with its own signature.
 - **Inspect.** `POST /api/v1/cli/sessions/{session_id}/team-invitations/inspect`
   at S's origin, in the person's signed-in session (`founderauth`,
   `InspectTeamInvitation`).
