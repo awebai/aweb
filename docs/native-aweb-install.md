@@ -120,6 +120,7 @@ These help commands read no identity and contact no service:
 "$AWEB" org prepare --help
 "$AWEB" org create --help
 "$AWEB" org check --help
+"$AWEB" org plan --help
 "$AWEB" auth login --help
 "$AWEB" id invite --help
 "$AWEB" id enroll --help
@@ -141,7 +142,8 @@ not make the public hosted service a review venue.
 `org create` writes the organisation's definition, `aweb-org.yaml`. In its
 directory, `org check` says whether the file is valid, or what is wrong, on
 which line, and what to change. It uses no network and no key, and changes
-nothing.
+nothing. `org plan` also reads the registry, and says what applying the file
+would change there. It changes nothing either.
 
 For Bob, distinguish [ID issuance](design/aweb-cli.md#issue-bob-an-acme-id)
 (`id invite`, then `id enroll`) from

@@ -30,6 +30,9 @@ type foundedWorld struct {
 	home   string
 	pin    string
 	person personWorld
+	// founding is what the founding asked the registry, when its requests
+	// are kept.
+	founding []string
 }
 
 func newFoundedWorld(t *testing.T, ctx context.Context) foundedWorld {
@@ -67,7 +70,10 @@ func newFoundedWorld(t *testing.T, ctx context.Context) foundedWorld {
 	}
 	published := publishedRecordStack{realStack: stack, domain: domain, file: record}
 	published.publish(t, ctx, prepared.DNS.Value)
+	asked := registryRequests{receipts: os.Getenv("AW_COMMAND_HTTP_RECEIPTS")}
+	before := len(asked.since(t, 0))
 	created, err := orgcreate.Create(ctx, options)
+	founding := asked.since(t, before)
 	if err != nil {
 		t.Fatalf("found the organisation: %v (code %s)", err, created.Code)
 	}
@@ -80,7 +86,7 @@ func newFoundedWorld(t *testing.T, ctx context.Context) foundedWorld {
 	}
 	person := registeredPerson(t, ctx, stack, stack.TeamRegistryURL, idDomain, idKey)
 	home := filepath.Join(directory, ".aweb-founder", domain)
-	return foundedWorld{stack: stack, domain: domain, home: home, pin: pin, person: person}
+	return foundedWorld{stack: stack, domain: domain, home: home, pin: pin, person: person, founding: founding}
 }
 
 // An own-domain founding's home invites a person into its admin team with
@@ -243,6 +249,22 @@ func selectedFounder(t *testing.T, w foundedWorld) (personlocal.Selection, strin
 		t.Fatal(err)
 	}
 	return selection, invitation
+}
+
+// A team is hosted when the person signed in at a hosted service and the
+// team's organisation is one label under the domain it issues IDs under.
+func TestSelectedExportSaysAHostedServicesTeamIsHosted(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
+	selection := personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:example", Home: filepath.Join(t.TempDir(), "original"), Domain: "hosted.example", Registry: "https://registry.example.test", Origin: "https://cloud.example.test", Address: "alice@example.test"}
+	if err := personlocal.Select(selection); err != nil {
+		t.Fatal(err)
+	}
+	for domain, hosted := range map[string]bool{"acme.hosted.example": true, "hosted.example": false, "a.acme.hosted.example": false, "acme.example": false, "acmehosted.example": false} {
+		_, person, err := selectedExport(noKeychain(t, "", "", &bytes.Buffer{}), domain, "admin", "cert-1")
+		if err != nil || person == nil || person.HostedTeam != hosted || person.FounderHome != "" {
+			t.Errorf("%s: %+v, %v", domain, person, err)
+		}
+	}
 }
 
 // noKeychain is the person as --human selects them, with no terminal and a
