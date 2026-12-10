@@ -211,6 +211,26 @@ optional path prefix, the team server URL rule) and its statement key. An
 invitation pins one of them when it is made. Removing or changing that pin
 refuses the invitation's statements with `mailbox_verifier_untrusted`.
 
+Team admissions let a person's machine add the agents it runs to a team the
+person is in:
+
+- `POST /v1/teams/{team}/admissions` is signed by the machine's own identity
+  key. The body is `{"did_key", "name", "id_chain", "membership"}`: the
+  agent's key and name, its ID chain in the ID-chain header encoding, and the
+  person's team certificate in the team-certificate header encoding. The
+  holder reads live that the agent is directly under that machine, the machine
+  directly under the person, and all of them current, and that the person is a
+  current member of exactly that team. It refuses a machine's request for the
+  admin team, or any team holding one of the organisation's powers, as the
+  organisation's published record names them.
+- The answer is 200 `{"state", "team_id", "certificate"}`: `signed` the first
+  time, then `kept`, with the same certificate. It names the agent's own key
+  alone, and the holder never signs a second for that agent and team. Whether
+  it is registered is the registry's to say.
+
+Which of its souls a team offers is checked where the agent starts; the holder
+decides who may be admitted and for whom.
+
 Replacing a lost enrolled key is not implemented; today a person who loses their only enrolled key is issued a new ID by the operator and enrols again, and the old ID is revoked. Enrol two keys.
 
 Before starting an existing private volume, apply the ordered schema migrations

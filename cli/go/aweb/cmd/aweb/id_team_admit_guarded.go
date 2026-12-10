@@ -116,9 +116,10 @@ func admitEffectArguments(value any) (map[string]any, error) {
 }
 
 // runGuardedAdmit is `id team add-member --did K --local --expected-binding-file F`,
-// in the binding's bound team-key home, or, with --founder-home H, in the
-// own-domain founding's home that answers the binding's hand-off.
-func runGuardedAdmit(cmd *cobra.Command, file, founderHome string, request teamAddMemberRequest) error {
+// in the binding's bound team-key home; or, answering the binding's hand-off,
+// with --founder-home H, in the own-domain founding's home, or with
+// --key-holder URL, through the organisation's key holder.
+func runGuardedAdmit(cmd *cobra.Command, file, founderHome, keyHolder string, request teamAddMemberRequest) error {
 	if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
 		return usage("--expected-binding-file answers only as JSON: pass --json")
 	}
@@ -139,11 +140,16 @@ func runGuardedAdmit(cmd *cobra.Command, file, founderHome string, request teamA
 		(request.Registry != "" && request.Registry != a["registry_url"]) {
 		return seatBindingMismatch("--team, --namespace, --did, --name and --registry are not the effect's arguments")
 	}
-	keeper, err := guardedAdmissionKeeper(cmd, founderHome, effect.binding)
-	if err != nil {
-		return err
+	var out guardedAdmitOutput
+	if cmd.Flags().Changed("key-holder") {
+		out, err = runKeyHolderAdmit(cmd, keyHolder, effect)
+	} else {
+		var keeper admissionKeeper
+		if keeper, err = guardedAdmissionKeeper(cmd, founderHome, effect.binding); err != nil {
+			return err
+		}
+		out, err = executeGuardedAdmit(cmd.Context(), keeper, effect, teamServiceResolver)
 	}
-	out, err := executeGuardedAdmit(cmd.Context(), keeper, effect, teamServiceResolver)
 	if err != nil {
 		return err
 	}
@@ -173,7 +179,7 @@ func guardedAdmissionKeeper(cmd *cobra.Command, founderHome string, b seatBindin
 		return founderAdmissionKeeper(founderHome), nil
 	}
 	if b.Team.Admission == "handoff" {
-		return admissionKeeper{}, seatBindingMismatch("this binding hands its admission off to the holder of team %s's key: run add-member with --founder-home and the founding's home that holds it", b.Team.ID)
+		return admissionKeeper{}, seatBindingMismatch("this binding hands its admission off to the holder of team %s's key: run add-member with --founder-home and the founding's home that holds it, or with --key-holder and the origin of the organisation's key holder", b.Team.ID)
 	}
 	home, err := selectedHome(cmd)
 	if err != nil {
@@ -385,10 +391,20 @@ func founderAdmissionRefusal(home string, err error) error {
 	return seatBindingMismatch("founder home %s cannot admit this seat: %v", home, err)
 }
 
-func executeGuardedAdmit(ctx context.Context, keeper admissionKeeper, effect seatBindingEffect, resolver awid.TXTResolver) (guardedAdmitOutput, error) {
+// checkAdmitArguments requires the effect to admit its binding's seat to its
+// bound team.
+func checkAdmitArguments(effect seatBindingEffect) error {
 	b, a := effect.binding, effect.arguments
 	if a["team"] != b.Team.Name || a["namespace"] != b.Team.Namespace || a["did"] != effect.seat.DIDKey || a["registry_url"] != b.Team.RegistryURL {
-		return guardedAdmitOutput{}, seatBindingMismatch("the admission is of the seat %s to the bound team %s at %s", effect.seat.DIDKey, b.Team.ID, b.Team.RegistryURL)
+		return seatBindingMismatch("the admission is of the seat %s to the bound team %s at %s", effect.seat.DIDKey, b.Team.ID, b.Team.RegistryURL)
+	}
+	return nil
+}
+
+func executeGuardedAdmit(ctx context.Context, keeper admissionKeeper, effect seatBindingEffect, resolver awid.TXTResolver) (guardedAdmitOutput, error) {
+	b := effect.binding
+	if err := checkAdmitArguments(effect); err != nil {
+		return guardedAdmitOutput{}, err
 	}
 	// One run of this binding's admission at a time, for its whole run, the
 	// POST included.
