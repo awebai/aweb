@@ -407,7 +407,7 @@ func TestPersonAcceptIsTheClosedGlobalAcceptOfTheSelectedPerson(t *testing.T) {
 // optional lifetime; nothing else.
 func TestMemberInvitationIsTheClosedAddressMint(t *testing.T) {
 	seconds := uint64(3600)
-	r, err := BuildMemberInvitation("builders:acme.aweb.ai", " Bob@Example.COM ", " Bob_1 ", &seconds)
+	r, err := BuildMemberInvitation("builders:acme.aweb.ai", " Bob@Example.COM ", " Bob_1 ", &seconds, false)
 	if err != nil || r.Operation() != awid.MemberInvitationMint {
 		t.Fatalf("a valid address invitation was refused: %v", err)
 	}
@@ -417,24 +417,28 @@ func TestMemberInvitationIsTheClosedAddressMint(t *testing.T) {
 			t.Errorf("%s is %s, want %s", key, got[key], want)
 		}
 	}
-	r, err = BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "", nil)
+	r, err = BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fields(t, r, "team", "address")
+	r, err = BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "", nil, true)
+	if err != nil || string(fields(t, r, "team", "address", "replace")["replace"]) != "true" {
+		t.Fatalf("a replacing invitation: %v", err)
+	}
 
 	tooLong := uint64(2592001)
 	for name, build := range map[string]func() (Request, error){
-		"not a team id": func() (Request, error) { return BuildMemberInvitation("builders", "bob@example.com", "", nil) },
+		"not a team id": func() (Request, error) { return BuildMemberInvitation("builders", "bob@example.com", "", nil, false) },
 		"admin team": func() (Request, error) {
-			return BuildMemberInvitation("admin:acme.aweb.ai", "bob@example.com", "", nil)
+			return BuildMemberInvitation("admin:acme.aweb.ai", "bob@example.com", "", nil, false)
 		},
-		"not an address": func() (Request, error) { return BuildMemberInvitation("builders:acme.aweb.ai", "bob", "", nil) },
+		"not an address": func() (Request, error) { return BuildMemberInvitation("builders:acme.aweb.ai", "bob", "", nil, false) },
 		"bad name": func() (Request, error) {
-			return BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "-bob", nil)
+			return BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "-bob", nil, false)
 		},
 		"long lifetime": func() (Request, error) {
-			return BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "", &tooLong)
+			return BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "", &tooLong, false)
 		},
 	} {
 		if r, err := build(); err == nil || r.Operation() != 0 {

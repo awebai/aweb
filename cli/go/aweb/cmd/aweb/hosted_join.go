@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,7 +195,11 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 	}
 	out.Admission = hostedJoinAdmission{Status: joined.Status, TeamID: joined.TeamID, Alias: joined.Alias, CertificateID: joined.CertificateID, Membership: joined.Membership}
 	out.Admission.Connected = connectJoined(ctx, selection, strings.TrimSuffix(token.ServiceURL(), "/"), joined.TeamID, teamServiceResolver, cmd.ErrOrStderr())
-	return printOutput(cmd, out, formatHostedJoin)
+	if err := printOutput(cmd, out, formatHostedJoin); err != nil {
+		return err
+	}
+	startJoined(ctx, selection, joined.TeamID, teamServiceResolver, cmd.ErrOrStderr())
+	return nil
 }
 
 // hostedJoiner is who joins when no person is named, and at which address:
@@ -368,6 +373,16 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 	}
 	for {
 		admission, err := profile.AcceptTeamInvitation(ctx, accept.Body(), target)
+		var refused *founderauth.Error
+		if errors.As(err, &refused) && refused.Status == http.StatusConflict && refused.Code == nameTaken {
+			if err := join.ReleaseAcceptance(); err != nil {
+				return none, err
+			}
+			if claim.AliasHint != nil {
+				return none, refuse(nameTaken, "%s already has somebody called %s, the name this invitation gives you; ask who invited you for another", target.TeamID, target.Name)
+			}
+			return none, refuse(nameTaken, "%s already has somebody called %s; run the same join again with another name, as `aweb team join --name NAME`", target.TeamID, target.Name)
+		}
 		if err != nil || admission.Status == "admitted" {
 			return admission, err
 		}
@@ -379,6 +394,10 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		}
 	}
 }
+
+// nameTaken is the service's refusal of an acceptance under a name another
+// member of the team has. It records nothing, so the invitation stays open.
+const nameTaken = "name_taken"
 
 // joinName is the name a person joins under when neither they nor the
 // invitation says one: the one this join was started with, or the part of

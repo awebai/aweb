@@ -355,7 +355,8 @@ skill oats-souls, "Name the instance"
 `--purpose` derives the name from the soul, for
 automations and scripts that know only the soul and a purpose.
 Names are unique per deployment (a workspace-model deployment has one agents
-root): a derived name in use gets `-2`, `-3`…; an explicit `--name` in use is
+root): a derived name in use gets `-2`, `-3`…, and so does one that `aweb spawn`
+finds a member of the agent's team has or had; an explicit `--name` in use is
 refused (`E_INSTANCE_NAME_TAKEN`). The Desktop's spawn dialog sends a typed
 name as typed, lowercased.
 `oats spawn <soul> --preview --suggest-name --task-file <f>` asks the soul's

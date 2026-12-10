@@ -252,6 +252,7 @@ func TestHostedSignInFounderCreatesThroughTheSelectedCustody(t *testing.T) {
 	t.Cleanup(func() { teamServiceResolver = previous })
 	noHomeSelected(t)
 	atTerminal(t, nil)
+	waitForHostedTeam(t, 0)
 	service.answer(http.StatusAccepted, map[string]any{"status": "unsettled", "instruction_id": "instruction-2", "team_id": awid.BuildTeamID(w.domain, "crew")})
 	var stdout, stderr bytes.Buffer
 	if exit := runCLI([]string{"id", "team", "create", "--name", "crew"}, &stdout, &stderr); exit != 0 || !strings.Contains(stdout.String(), "Team crew:"+w.domain+" is being made.") {
