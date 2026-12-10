@@ -16,8 +16,9 @@ const isLost = (i) => i.running === false && i.sessionEnd === SESSION_END.LOST;
  *  null (a server that cannot be read, a Herdr home) is unknown, never idle. */
 export const livenessWord = (i) => i.running === true ? "RUNNING" : i.running === false ? (isLost(i) ? "LOST" : "idle") : "unknown";
 
-/** A row's word: a retire under way wins over its liveness. */
-export const statusWord = (i) => i.retirePending ? "RETIRING" : livenessWord(i);
+/** A row's word: a retire under way wins over its liveness, and so does a start that failed, whose
+ *  home is kept only for what its retire must clean up. */
+export const statusWord = (i) => i.retirePending ? "RETIRING" : i.rollbackIncomplete ? "FAILED" : livenessWord(i);
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 

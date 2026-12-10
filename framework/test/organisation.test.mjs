@@ -287,3 +287,26 @@ test("aweb's agents have a tmux session of their own, whatever OATS's is", async
   assert.equal(JSON.parse(readFileSync(join(result.home, "instance.json"), "utf8")).tmux.session, "aweb-agents");
   assert.notEqual(theirs, "aweb-agents");
 });
+
+test("an agent that did not start reads FAILED, is not started again, and is removed as its message says", async (t) => {
+  const w = await beside(t);
+  const home = spawnHelper(w).result.home;
+  // What a start that failed leaves, when its clean-up did too.
+  writeFileSync(join(home, ".oats-rollback-incomplete.json"), JSON.stringify({ instance: "helper-1", reason: "spawn rolled back and compensation did not complete" }));
+  const said = (...args) => { const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }); return r.stdout + r.stderr; };
+  assert.match(said("status"), /helper-1  FAILED  it did not start: `aweb retire helper-1` removes it/);
+  const { error } = w.aweb(["start", "helper-1"]);
+  assert.equal(error.code, "E_INSTANCE_RETIRING");
+  assert.match(error.message, /`aweb retire helper-1` removes it/);
+});
+
+test("aweb's commands give a person aweb's own usage", async (t) => {
+  const w = await beside(t);
+  for (const verb of ["spawn", "status", "stop", "start", "retire"]) {
+    const r = spawnSync(process.execPath, [LAUNCHER, verb, "--help"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, new RegExp(`^Usage:\\n  aweb ${verb}\\b`));
+    assert.doesNotMatch(r.stdout, /oats/i);
+    if (verb !== "status") assert.match(w.aweb([verb]).error.message, new RegExp(`^usage: aweb ${verb} `));
+  }
+});
