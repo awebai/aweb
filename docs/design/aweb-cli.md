@@ -1908,6 +1908,11 @@ still require their own implementation and proof.
 
 ### 3.7 Hosted team creation (.33)
 
+A person signed in on this machine makes a team with
+`aweb id team create --name NAME` alone. They act as their organisation's admin
+team; its service, or their own-domain founder home, is found from it; and the
+team is private and displayed by its name. The flags below say otherwise.
+
 `aweb id team create --service <B> --team <acting team>`, run by a person
 (`--human`, `--human-domain`) who is a member of the acting team, asks the
 hosted service B to create a team in that team's namespace. The service keeps

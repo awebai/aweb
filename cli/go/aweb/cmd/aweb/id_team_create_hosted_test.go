@@ -895,12 +895,11 @@ func TestHostedTeamCreateOnTheCommandLine(t *testing.T) {
 	create := append([]string{"id", "team", "create", "--name", "builders", "--display-name", "Builders", "--visibility", "private", "--team", w.op.teamID}, person...)
 
 	for name, args := range map[string][]string{
-		"an empty --service":                    append(append([]string{}, create...), "--service", ""),
-		"--namespace beside --service":          append(append([]string{}, create...), "--service", service.base, "--namespace", w.op.domain),
-		"--registry beside --service":           append(append([]string{}, create...), "--service", service.base, "--registry", w.op.pin(t)),
-		"--service without a person":            {"id", "team", "create", "--name", "builders", "--display-name", "Builders", "--visibility", "private", "--team", w.op.teamID, "--service", service.base},
-		"a standing home beside the person":     append(append([]string{}, create...), "--service", service.base, "--identity-home", w.agent),
-		"the hosted operands without --service": append([]string{}, create...),
+		"an empty --service":                append(append([]string{}, create...), "--service", ""),
+		"--namespace beside --service":      append(append([]string{}, create...), "--service", service.base, "--namespace", w.op.domain),
+		"--registry beside --service":       append(append([]string{}, create...), "--service", service.base, "--registry", w.op.pin(t)),
+		"--service without a person":        {"id", "team", "create", "--name", "builders", "--display-name", "Builders", "--visibility", "private", "--team", w.op.teamID, "--service", service.base},
+		"a standing home beside the person": append(append([]string{}, create...), "--service", service.base, "--identity-home", w.agent),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if run := w.hostedRun(t, args...); run.exit == 0 || service.sent() != 0 || strings.Contains(string(run.stderr), "unknown flag") {
@@ -909,7 +908,15 @@ func TestHostedTeamCreateOnTheCommandLine(t *testing.T) {
 		})
 	}
 
+	// A person says only the name: the service is the acting team's own.
+	service.answer(http.StatusForbidden, map[string]any{"code": "not_a_current_holder"})
+	short := append([]string{"id", "team", "create", "--name", "builders", "--team", w.op.teamID}, person...)
+	if run := w.hostedRun(t, short...); run.exit == 0 || service.sent() != 1 || string(service.bodies[0]) != `{"display_name":"builders","name":"builders","visibility":"private"}` {
+		t.Fatalf("exit %d, sent %q: %s", run.exit, service.bodies, run.stdout)
+	}
+
 	service.answer(http.StatusAccepted, map[string]any{"status": "unsettled", "instruction_id": "instruction-1", "team_id": awid.BuildTeamID(w.op.domain, "builders")})
+	prompts = 0
 	run := w.hostedRun(t, append(create, "--service", service.base)...)
 	if run.exit != 0 {
 		t.Fatalf("exit %d: %s %s", run.exit, run.stdout, run.stderr)

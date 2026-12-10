@@ -127,6 +127,14 @@ func TestFounderHomeCreatesASecondTeam(t *testing.T) {
 		}
 	}
 
+	// Signed in here, the founder says only the team's name.
+	noHomeSelected(t)
+	atTerminal(t, nil)
+	var stdout, stderr bytes.Buffer
+	if exit := runCLI([]string{"id", "team", "create", "--name", "plain", "--json"}, &stdout, &stderr); exit != 0 || !strings.Contains(stdout.String(), awid.BuildTeamID(w.domain, "plain")) {
+		t.Fatalf("create by name alone: exit %d, %s%s", exit, stdout.String(), stderr.String())
+	}
+
 	if refused := create("admin", w.domain); refused.exit == 0 || !strings.Contains(string(refused.stdout), "team_name_taken") {
 		t.Fatalf("a second admin team: exit %d, %s", refused.exit, refused.stdout)
 	}
