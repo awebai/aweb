@@ -11735,7 +11735,7 @@ async function dispatchChatEvent(options, dispatched, event) {
     await persistDeliveryMark(options, dispatched, key, messageEvent, lane);
     presentedMessageIds.push(msg.message_id);
   }
-  if (presentedMessageIds.length > 0) {
+  if (options.chatAcknowledgment !== "manual" && presentedMessageIds.length > 0) {
     emitTrace(options, "ack_started", event, lane);
     await markRead(options.client, event.session_id, presentedMessageIds);
     emitTrace(options, "ack_completed", event, lane);
@@ -12059,8 +12059,10 @@ async function main() {
     // The integration acks mail itself once it has handled the message
     // (aweb mail ack), so refused or failed mail stays unread and can be
     // recovered from the inbox. The delivery store keeps this channel from
-    // presenting it again. Chat is marked read on presentation, as core does.
+    // presenting it again. Chat is marked read on presentation, as core does,
+    // unless the integration says it marks that itself too (aweb chat read).
     mailAcknowledgment: "manual",
+    chatAcknowledgment: process.env.AWEB_CHANNEL_CHAT_READ === "manual" ? "manual" : "delivery",
     deliveryStorePath: init.delivery_store_path,
     undeliveredLogPath: init.undelivered_log_path,
     localDecrypt: createLocalAWDecryptProvider({ workdir, awCommand: init.aw_command, identityHome: init.identity_home, teamID: config.teamID }),

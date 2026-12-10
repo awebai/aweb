@@ -69,6 +69,7 @@ describe("the standing relay", () => {
       ["--identity-home", c.home, "channel", "stdio"],
       ["signalled", "SIGTERM"],
     ]);
+    expect(c.chatRead()).toBe("manual");
   });
 
   test("a failed presentation is reported and the relay goes on", async () => {

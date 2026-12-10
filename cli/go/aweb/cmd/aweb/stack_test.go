@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -160,8 +161,14 @@ func startLoopbackProxy() (string, error) {
 	return "http://" + listener.Addr().String(), nil
 }
 
+// networkDown makes every registry named through the proxy unreachable.
+var networkDown atomic.Bool
+
 func proxyConnect(client net.Conn) {
 	defer client.Close()
+	if networkDown.Load() {
+		return
+	}
 	request, err := http.ReadRequest(bufio.NewReader(client))
 	if err != nil {
 		return

@@ -609,6 +609,25 @@ func TestPersonMailsTheirTeam(t *testing.T) {
 		t.Fatalf("the person's show answered %+v", got)
 	}
 
+	// Their own events say that it waits for them, and leave it unread.
+	if run := w.agentRun(t, "mail", "reply", sentID, "--body", "One more thing"); run.exit != 0 {
+		t.Fatalf("the agent's further mail: exit %d: %s", run.exit, run.stdout)
+	}
+	var events, said bytes.Buffer
+	exit := runCLI([]string{"events", "stream", "--timeout", "10", "--human", id, "--human-domain", w.person.Domain, "--json"}, &events, &said)
+	run = commandRun{stdout: events.Bytes(), stderr: said.Bytes(), exit: exit}
+	described(t, run, "aweb events stream")
+	arrived := false
+	for _, event := range eventLines(string(run.stdout)) {
+		arrived = arrived || event["type"] == string(awid.AgentEventActionableMail) && event["conversation_id"] == conversation
+	}
+	if run.exit != 0 || !arrived {
+		t.Fatalf("the person's events: exit %d: %s %s", run.exit, run.stdout, run.stderr)
+	}
+	if got := w.personRun(t, &prompts, "mail", "inbox").inbox(t); len(got.Messages) != 1 || got.Messages[0].Body != "One more thing" {
+		t.Fatalf("after the events the person's inbox shows %+v, want the unread mail", got)
+	}
+
 	run = w.personRun(t, &prompts, "mail", "reply", answerID, "--body", "Thanks")
 	reply := run.answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "status")
 	described(t, run, fmt.Sprintf(`mail to "reply source %s"; subject "read source to determine reply subject"; body sha256 %.12x`, answerID, sha256.Sum256([]byte("Thanks"))))

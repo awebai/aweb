@@ -478,7 +478,7 @@ const STANDING_CHANNEL_STATEMENT = "aweb delivers this agent's mail through Clau
  *  session runs, with no channel. It replaces DEV_CHANNEL_STATEMENT in that start's answer. */
 export const FLAG_IGNORED_WARNING = "Claude reported that channels are not currently available and ignored the development-channel flag, so this instance gets no channel delivery: mail and chat will not wake it. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels; otherwise change the messaging provider's delivery (its readiness warning says where the setting is). See docs/configuration.md#the-development-channel-confirmation.";
 /** The same for aweb's own channel. */
-const STANDING_FLAG_IGNORED_WARNING = "Claude reported that channels are not currently available and ignored the development-channel flag, so this agent gets no mail or chat: its mail stays unread in its inbox, and a chat is marked read without being shown. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels. Then restart the agent; on Claude, aweb delivers no other way. See docs/configuration.md#the-development-channel-confirmation.";
+const STANDING_FLAG_IGNORED_WARNING = "Claude reported that channels are not currently available and ignored the development-channel flag, so this agent gets no mail or chat: what is sent to it stays unread. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels. Then restart the agent; on Claude, aweb delivers no other way. See docs/configuration.md#the-development-channel-confirmation.";
 /** A start's warnings once Claude ignored the flag: the statement that OATS
  *  confirms the prompt is replaced by what the outcome means. */
 const flagIgnoredWarnings = warnings => [...warnings.filter(w => w !== DEV_CHANNEL_STATEMENT && w !== STANDING_CHANNEL_STATEMENT), warnings.includes(STANDING_CHANNEL_STATEMENT) ? STANDING_FLAG_IGNORED_WARNING : FLAG_IGNORED_WARNING];
@@ -534,7 +534,11 @@ function retainedPromptError(home, instance, target, parentLineageCommitted, lau
       ? "OATS sent one Enter to Claude's development-channel confirmation, and the screen then never settled into a session within the 30 s bound; no other key is sent: look at the pane, and if Claude's session is running, it started."
       : "The screen never settled within the 30 s bound, so OATS established no prompt and sent no key: look at the pane, and if Claude's session is running, restart the instance.")
     : "If Claude's development-channel confirmation changed, read the prompt and press Enter yourself, or add its captured wording as a tolerance entry in a reviewed change; never broaden the matcher.";
-  return Object.assign(oatsError("E_SPAWN_INCOMPLETE", `${launchPrompts.reason}; home and pane retained: inspect ${home}, then use oats session start --home ${shellWord(home)}. ${advice}${hint}`), {
+  const name = instance ?? basename(home), socket = target?.socket ? ` -S ${shellWord(target.socket)}` : "";
+  const message = isFrameworkPair()
+    ? `${name} is running, but Claude is not ready (${launchPrompts.reason}). If Claude is not set up on this computer yet, run claude once and sign in. Then start ${name} again: aweb stop ${name}, and aweb start ${name}. To see what Claude shows: tmux${socket} attach -t ${shellWord(target?.session ?? name)}`
+    : `${launchPrompts.reason}; home and pane retained: inspect ${home}, then use oats session start --home ${shellWord(home)}. ${advice}${hint}`;
+  return Object.assign(oatsError("E_SPAWN_INCOMPLETE", message), {
     instance, home, launched: "unknown",
     details: { retained: true, unconfirmed: true, instance, home, launched: "unknown", target, parentLineageCommitted, launchPrompts },
   });
