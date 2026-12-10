@@ -21,7 +21,9 @@ unchanged for the settle window, `SETTLE` (2 s, in `lib/launch-prompts.mjs`),
 because Claude paints transient frames while it starts: then it is `blocked:
 unexpected prompt`. A screen still changing at the 30 s bound never settled, and
 is `blocked: observation timeout`, never a prompt; see
-[configuration](configuration.md#the-development-channel-confirmation). After
+[configuration](configuration.md#the-development-channel-confirmation). Under
+`aweb`, whose person may never have run Claude on this computer, the error says
+to run `claude` and sign in, then stop and start the agent. After
 the Enter, completion takes the same `SETTLE`:
 
 - **completed:** `SETTLE` (2 s) of consecutive clean captures. A clean capture
