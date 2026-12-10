@@ -266,6 +266,7 @@ func beginUnder(o Options, prepare, signing bool) (*operation, func(), error) {
 		return nil, nil, err
 	}
 	s := op.state
+	op.keysHere()
 	if err := requireModernRegistry(s.Registry); err != nil {
 		finish()
 		return nil, nil, err
@@ -308,6 +309,18 @@ func beginUnder(o Options, prepare, signing bool) (*operation, func(), error) {
 		return nil, nil, err
 	}
 	return op, finish, nil
+}
+
+// keysHere has a founding whose home is not where it was made, such as one
+// restored from a backup, use the keys in it. What uses a key checks that it
+// is the founding's.
+func (op *operation) keysHere() {
+	for name, kept := range map[string]*string{"controller": &op.state.ControllerKey, "founder": &op.state.FounderKey, "admin": &op.state.AdminKey} {
+		here := filepath.Join(op.home, name+".key")
+		if _, err := os.Lstat(here); err == nil && filepath.Base(*kept) == name+".key" {
+			*kept = here
+		}
+	}
 }
 
 func (op *operation) initial(prepare bool) (*state, error) {
