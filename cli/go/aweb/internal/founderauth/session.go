@@ -49,6 +49,9 @@ type Options struct {
 	RegistryClient         *awid.RegistryClient
 	Scopes                 []string
 	Client                 *http.Client
+	// signing is a command that only signs with the retained sign-in: it
+	// changes nothing retained, so it runs beside others that only sign.
+	signing bool
 	// Show is where a sign-in tells the person the domain their ID is under;
 	// nil is stderr.
 	Show io.Writer
@@ -138,6 +141,9 @@ func (p *Profile) SessionID() string {
 	return p.state.Session.ID
 }
 func (p *Profile) save() error {
+	if p.options.signing {
+		return errors.New("a command that only signs does not change the retained sign-in")
+	}
 	raw, err := json.Marshal(p.state)
 	if err != nil {
 		return err
@@ -260,7 +266,11 @@ func openProfile(o Options, home func(Options) (string, error)) (p *Profile, req
 	if err := pathpreflight.PreflightFile(lockPath, "hosted founder lock", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
 		return nil, false, err
 	}
-	lock, err := awconfig.TryLockExclusive(lockPath)
+	take := awconfig.TryLockExclusive
+	if o.signing {
+		take = awconfig.TryLockShared
+	}
+	lock, err := take(lockPath)
 	if err != nil {
 		return nil, false, fmt.Errorf("another invocation owns this retained sign-in; resume it after that invocation finishes: %w", err)
 	}
@@ -276,7 +286,7 @@ func Open(o Options) (*Profile, error) {
 	o = p.options
 	fail := func(err error) (*Profile, error) { p.Close(); return nil, err }
 	raw, err := p.store.ReadBounded(131072)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) && !o.signing {
 		keyPath := filepath.Join(o.Home, "signing.key")
 		if _, e := os.Lstat(keyPath); errors.Is(e, os.ErrNotExist) {
 			_, key, e := awid.GenerateKeypair()
@@ -327,8 +337,10 @@ func Open(o Options) (*Profile, error) {
 			}
 			if s.AccountID == "" {
 				s.AccountID = s.Session.AccountID
-				if err := p.save(); err != nil {
-					return fail(err)
+				if !o.signing {
+					if err := p.save(); err != nil {
+						return fail(err)
+					}
 				}
 			}
 		}

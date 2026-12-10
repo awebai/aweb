@@ -159,7 +159,20 @@ func (p *Profile) prepareRequest(ctx context.Context) error {
 	p.state.Request = raw
 	return p.save()
 }
+
+// acceptResponse retains raw, the issuer's response to the original request.
 func (p *Profile) acceptResponse(raw []byte) error {
+	if err := p.checkResponse(raw); err != nil {
+		return err
+	}
+	p.state.Response = append([]byte(nil), raw...)
+	// Save exact bytes before registration or a completion claim.
+	return p.save()
+}
+
+// checkResponse checks that raw is the response to the original request, and
+// the retained one when there is one, and takes its chain.
+func (p *Profile) checkResponse(raw []byte) error {
 	request, err := p.checkRequest()
 	if err != nil {
 		return err
@@ -175,10 +188,8 @@ func (p *Profile) acceptResponse(raw []byte) error {
 	if len(p.state.Response) > 0 && string(raw) != string(p.state.Response) {
 		return refusal("response_bytes_conflict", "The issuer returned different bytes for the original request; no replacement was made. Ask the issuer to recover its original response.")
 	}
-	p.state.Response = append([]byte(nil), raw...)
 	p.state.Chain = response.Chain().Bundle()
-	// Save exact bytes before registration or a completion claim.
-	return p.save()
+	return nil
 }
 func (p *Profile) collectResponse(ctx context.Context) error {
 	if len(p.state.Response) > 0 {
@@ -244,7 +255,7 @@ func (p *Profile) CurrentIdentity(ctx context.Context) error {
 	if len(p.state.Response) == 0 {
 		return fmt.Errorf("the original person approval is not retained; resume login to recover it")
 	}
-	if err := p.acceptResponse(p.state.Response); err != nil {
+	if err := p.checkResponse(p.state.Response); err != nil {
 		return err
 	}
 	_, status, err := p.registry(ctx)

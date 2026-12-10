@@ -532,6 +532,79 @@ func TestSelectedPersonSignaturesShareOneStatusForSixtySeconds(t *testing.T) {
 	}
 }
 
+// Commands that only sign as the selected person run beside one another: none
+// changes the retained original, and none waits. A sign-in or a founding,
+// which may change it, runs alone, and refuses or is refused meanwhile.
+func TestCommandsThatOnlySignShareTheSelectedPerson(t *testing.T) {
+	for _, hosted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hosted_%v", hosted), func(t *testing.T) {
+			f := newCompletionPeerAt(t, false, true)
+			options := f.p.options
+			change := func() (func(), error) {
+				_, err := orgcreate.Create(t.Context(), f.options)
+				return func() {}, err
+			}
+			original := filepath.Join(f.options.Home, "founder.json")
+			if hosted {
+				if _, err := f.p.Enroll(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				change = func() (func(), error) {
+					p, err := OpenExisting(options)
+					if err != nil {
+						return nil, err
+					}
+					return p.Close, nil
+				}
+				original = filepath.Join(options.Home, "login.json")
+			} else if _, err := orgcreate.Create(t.Context(), f.options); err != nil {
+				t.Fatal(err)
+			}
+			id, domain, resolver := f.p.ID(), f.p.state.IssuerDomain, options.Resolver
+			f.p.Close()
+			before, err := os.Stat(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var people []PersonSigner
+			for i := range 2 {
+				person, err := OpenSelectedPerson(t.Context(), id, domain, resolver)
+				if err != nil {
+					t.Fatalf("signing command %d: %v", i+1, err)
+				}
+				defer person.Close()
+				people = append(people, person)
+			}
+			for i, person := range people {
+				if _, _, err := person.Sign([]byte("act"), "sign beside another command"); err != nil {
+					t.Fatalf("signing command %d: %v", i+1, err)
+				}
+			}
+			if after, err := os.Stat(original); err != nil || !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) {
+				t.Fatalf("a signing command rewrote the retained original: %v", err)
+			}
+			if _, err := change(); err == nil {
+				t.Fatal("the original could be changed while commands sign with it")
+			}
+			for _, person := range people {
+				person.Close()
+			}
+			release, err := change()
+			if err != nil {
+				t.Fatalf("after every signing command ended: %v", err)
+			}
+			if hosted {
+				if person, err := OpenSelectedPerson(t.Context(), id, domain, resolver); err == nil {
+					person.Close()
+					t.Fatal("a command signs with a sign-in another command may be changing")
+				}
+			}
+			release()
+		})
+	}
+}
+
 // Closing a command while its provider waits for public evidence must not
 // let that pending callback resume with a cleared key. This uses the actual
 // providers and signed corpus; only the public DNS read is paused.

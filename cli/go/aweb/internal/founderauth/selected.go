@@ -40,7 +40,7 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string, 
 	if selection.Kind != "hosted" {
 		return none, fmt.Errorf("unsupported selected-person custody")
 	}
-	p, err := OpenExisting(Options{Origin: selection.Origin, Address: selection.Address, Home: selection.Home, Registry: selection.Registry, IssuerDomain: selection.Domain, Resolver: resolver})
+	p, err := OpenExisting(Options{Origin: selection.Origin, Address: selection.Address, Home: selection.Home, Registry: selection.Registry, IssuerDomain: selection.Domain, Resolver: resolver, signing: true})
 	if err != nil {
 		return none, err
 	}

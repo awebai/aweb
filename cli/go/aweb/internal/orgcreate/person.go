@@ -24,7 +24,7 @@ func OpenFounderPerson(ctx context.Context, home, domain string, resolver awid.T
 	if err := protected(filepath.Join(home, "founder.json"), false); err != nil {
 		return none, err
 	}
-	op, done, err := begin(Options{Home: home, Domain: domain}, false)
+	op, done, err := beginUnder(Options{Home: home, Domain: domain}, false, true)
 	if err != nil {
 		return none, err
 	}
