@@ -844,7 +844,9 @@ the instance's workspace log, readable with `oats instance events` after the
 home is gone ([Events](desktop-cli-api.md#events)). A required spawn hook that
 fails may return `refusal`, a sentence for whoever spawns: when it is the one
 failure, the spawn's error message is that sentence alone, followed by what
-could not be undone, if anything. A **spawn or
+could not be undone, if anything. A retire hook whose cleanup did not finish
+(`meta.retired: false`) may return one too, for whoever retires: when it is
+all that is left, it is what the retire says. A **spawn or
 launch hook** may also return an `env` object for the launched process;
 returning `env` from a retire or [worktree](#the-worktree-event) hook is an
 explicit contract error.

@@ -70,6 +70,7 @@ test("an agent of a hosted team leaves it with its own key, through the team's s
   assert.deepEqual(r.meta, { retired: true });
   const refused = retire(h, startedSeat(h, "wake", hosted), { env: { OATS_SETTINGS: "{}" }, answer: (argv) => argv.includes("leave") ? { status: 2, json: { error: { code: "roster_reduction_unavailable", message: "no" } } } : { status: 0, json: {} } });
   assert.equal(refused.meta.reason, "seat_member");
+  assert.equal(refused.refusal, undefined);
   assert.match(refused.warning, /aweb id team leave: no;.*home is kept/);
 });
 
@@ -124,6 +125,7 @@ test("what the key holder was asked is asked again, once its time is past; a mem
   assert.deepEqual([started.ran, started.meta], [[deregister(h), leave], { retired: true }]);
   const off = retire(h, startedSeat(h, "wake", team), { env, answer: (argv) => argv.includes("leave") ? { status: 1, json: { error: { code: "key_holder_waiting", message: "Waiting for Ada's computer" } } } : { status: 0, json: {} } });
   assert.equal(off.meta.reason, "seat_member");
+  assert.equal(off.refusal, "Waiting for Ada's computer");
   assert.match(off.warning, /Waiting for Ada's computer.*home is kept/);
 });
 

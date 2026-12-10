@@ -1568,7 +1568,7 @@ export function runLifecycleHooks(event, o) {
  *  each frame, handed the hooks' meta with that frame's receipt in it, for the hook's group, and
  *  what is told when that group survived its ending. */
 function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta = {}, extraEnv = {}, assertRoots, finished, onFinished, receipts }) {
-  const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {} };
+  const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {}, refusals: {} };
   // OATS_SOUL is set for EVERY hook: a caller that does not name the soul (launch,
   // retire) gets the directory the home's spawn recorded.
   if (!soulDir && home) soulDir = instanceSoulDir(home);
@@ -1653,6 +1653,8 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
     else if (o.meta) results.meta[cap.id] = o.meta;
     // A launch hook's answer as given; prepareLaunchHooks validates it.
     if (event === "launch" && o.volatileEnv !== undefined) results.volatileEnv[cap.id] = o.volatileEnv;
+    // What whoever retires is told, when its unfinished cleanup is all that is left: in its own words.
+    if (event === "retire" && typeof o.refusal === "string" && o.refusal.trim()) results.refusals[cap.id] = o.refusal.trim();
     if (o.brief) results.briefs.push(`- ${o.brief}`);
     if (o.warning) results.warnings.push(o.warning);
     if (o.launch && typeof o.launch === "object") for (const [rt, args] of Object.entries(o.launch)) results.launch[rt] = `${results.launch[rt] ? `${results.launch[rt]} ` : ""}${args}`;
@@ -12521,7 +12523,8 @@ function retireSteps(root, name, o, found, at) {
     at.lead = null;
   }
 
-  const result = { retired: name, agent: found.agent.name, workRecovery, retention, extraWorktrees, worktreeRemoved: isWorktree && !!retention && retention.worktree !== "retained", branchDeleted: false, ...(branchDeletedByRetry || branchKeptReason ? { spawnCompensation: { branch: meta.branch, branchDeleted: branchDeletedByRetry, ...(branchKeptReason ? { reason: branchKeptReason } : {}) } } : {}), removedDir: !o.keepDir && (!stillIncomplete || forced), rollbackIncomplete: forced ? undefined : stillIncomplete, forcedIncomplete: forced ? stillIncomplete : undefined, retainedHome: stillIncomplete && !forced ? found.home : undefined, relinked: relinked.length ? relinked : undefined, childrenStopped, capabilityMeta: hookResults?.meta, warnings: (() => {
+  const [refusal] = Object.entries(hookResults?.refusals || {}).filter(([capId]) => hookResults.meta[capId] && !hookCleanupComplete(hookResults.meta[capId])).map(([, said]) => said);
+  const result = { retired: name, agent: found.agent.name, workRecovery, retention, extraWorktrees, worktreeRemoved: isWorktree && !!retention && retention.worktree !== "retained", branchDeleted: false, ...(branchDeletedByRetry || branchKeptReason ? { spawnCompensation: { branch: meta.branch, branchDeleted: branchDeletedByRetry, ...(branchKeptReason ? { reason: branchKeptReason } : {}) } } : {}), removedDir: !o.keepDir && (!stillIncomplete || forced), rollbackIncomplete: forced ? undefined : stillIncomplete, refusal: !forced && stillIncomplete?.length === 1 ? refusal : undefined, forcedIncomplete: forced ? stillIncomplete : undefined, retainedHome: stillIncomplete && !forced ? found.home : undefined, relinked: relinked.length ? relinked : undefined, childrenStopped, capabilityMeta: hookResults?.meta, warnings: (() => {
     const w = [...spawnGroupWarnings, ...(providerStopWarning ? [providerStopWarning] : []), ...(inputInFlightWarning ? [inputInFlightWarning] : []), ...(hookResults?.warnings || []), ...lineageWarnings, ...relinkWarnings];
     // What the retire read from Git about work/ where the record did not say it (#962).
     if (repoFromGit) w.push(`the record names no repository for the work tree at ${workPath}: the retire used the one Git names for it, ${repoFromGit}; the record was not changed`);

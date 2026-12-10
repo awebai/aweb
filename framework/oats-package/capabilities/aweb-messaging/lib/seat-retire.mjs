@@ -23,12 +23,12 @@ function admittedCertificate(receipt, home) {
   } catch { return null; }
 }
 
-/** Runs the bound client; null when it succeeded, else why not. */
+/** Runs the bound client; null when it succeeded, else `why` not, and what it `said` of it. */
 function failed(run, receipt, argv, timeoutMs = NATIVE_TIMEOUT_MS) {
   const answer = run([receipt.binding.client.path, ...argv], { timeoutMs });
   if (answer.status === 0) return null;
   const error = answer.json?.error;
-  return `aweb ${argv.slice(argv[0] === "--identity-home" ? 2 : 0).slice(0, 3).join(" ")}: ${error?.message ?? `exited ${answer.status}`}`;
+  return { said: error?.message, why: `aweb ${argv.slice(argv[0] === "--identity-home" ? 2 : 0).slice(0, 3).join(" ")}: ${error?.message ?? `exited ${answer.status}`}` };
 }
 
 export function retireSeat(env, run = runNative) {
@@ -58,8 +58,8 @@ export function retireSeat(env, run = runNative) {
 function undo(receipt, home, env, run) {
   const { steps, binding } = receipt;
   if (steps.wake.state !== "unstarted") {
-    const why = failed(run, receipt, ["wake", "deregister", "--home", home]);
-    if (why) return incomplete("seat_wake_registered", `${why}; the agent is still registered for wakes, and its home is kept`);
+    const not = failed(run, receipt, ["wake", "deregister", "--home", home]);
+    if (not) return incomplete("seat_wake_registered", `${not.why}; the agent is still registered for wakes, and its home is kept`);
   }
   const s = JSON.parse(env.OATS_SETTINGS || "{}");
   let certificate = null;
@@ -84,9 +84,9 @@ function undo(receipt, home, env, run) {
     // The holder of a key kept elsewhere, a hosted team's service or a founder's computer, ends the membership for the seat's own key.
     const hosted = team.admission === "hosted";
     if (!founder && !keyHolder && !hosted) return incomplete("seat_member", `this agent is a member of ${binding.team.id}, and this retire has no founder home to remove it with: whoever holds the team's key removes the member certificate ${certificate}; the home is kept`);
-    const why = failed(run, receipt, hosted || keyHolder ? ["--identity-home", join(home, SEAT_HOME), "id", "team", "leave", ...named, "--service", team.api_base, ...(hosted ? [] : ["--key-holder"]), "--json"]
+    const not = failed(run, receipt, hosted || keyHolder ? ["--identity-home", join(home, SEAT_HOME), "id", "team", "leave", ...named, "--service", team.api_base, ...(hosted ? [] : ["--key-holder"]), "--json"]
       : ["id", "team", "remove-member", ...named, "--founder-home", founder, "--json"], keyHolder ? KEY_HOLDER_TIMEOUT_MS : NATIVE_TIMEOUT_MS);
-    if (why) return incomplete("seat_member", `${why}; the agent is still a member of ${binding.team.id}, and its home is kept`);
+    if (not) return { ...incomplete("seat_member", `${not.why}; the agent is still a member of ${binding.team.id}, and its home is kept`), ...(keyHolder && not.said ? { refusal: not.said } : {}) };
   }
   return { meta: { retired: true } };
 }

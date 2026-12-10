@@ -40,6 +40,7 @@ const root = process.env.OATS_ROOT, home = process.env.OATS_INSTANCE_HOME;
 const at = (name) => join(root, name);
 if (existsSync(at("unreadable-${cap}"))) { const left = join(home, "left-by-the-hook"); writeFileSync(left, "x\\n"); chmodSync(left, 0o000); }
 const answer = { meta: existsSync(at("incomplete-${cap}")) ? { retired: false, reason: "the provider did not answer" } : { retired: true } };
+if (existsSync(at("refusal-${cap}"))) answer.refusal = readFileSync(at("refusal-${cap}"), "utf8");
 if (existsSync(at("warning-${cap}"))) answer.warning = readFileSync(at("warning-${cap}"), "utf8");
 console.log(JSON.stringify(answer));
 `;
@@ -125,6 +126,23 @@ test("a retire that ends quarantined because a hook reported incomplete cleanup 
   assert.equal(existsSync(d.home), true);
   assert.deepEqual(d.events().filter((e) => e.kind === KIND).map((e) => e.data), [{ message: ACTION }]);
   assert.equal(d.rowsOf(d.homeLog).some((e) => e.kind === KIND), false, "never the home's log");
+});
+
+test("an unfinished retire hook's refusal, when it is all that is left, is what a retire says, and each retry; not beside another's", async (t) => {
+  const d = deployment(t), said = "Waiting for Ada's computer. Retire the agent again when it is on.";
+  await d.spawn();
+  for (const name of [`incomplete-${B}`, `refusal-${B}`]) writeFileSync(join(d.fx.root, name), said);
+  for (const time of ["first", "retry"]) {
+    const r = d.fx.cli(["retire", d.name]);
+    assert.deepEqual([r.status, r.stdout, r.stderr.trim()], [1, "", `oats: ${said}`], time);
+  }
+  assert.equal(d.retire().json().refusal, said);
+  writeFileSync(join(d.fx.root, `incomplete-${A}`), "");
+  const both = d.retire().json();
+  assert.equal(both.rollbackIncomplete.length, 2);
+  assert.equal(both.refusal, undefined);
+  for (const cap of [A, B]) rmSync(join(d.fx.root, `incomplete-${cap}`));
+  assert.equal(d.retire().json().removedDir, true);
 });
 
 test("a retire that refuses after the hooks ran keeps their warnings as rows", { skip: ROOT && "root reads a file nobody may read" }, async (t) => {
