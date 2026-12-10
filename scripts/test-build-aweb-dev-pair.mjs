@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -58,6 +58,37 @@ test(`a ${TARGET.name} pair built on another host: the receipt, the executable a
   assert.equal(receipt.installer, 'aweb-release-pair');
   assert.deepEqual(elf(join(out, 'aweb-release-pair')), { class64: true, machine: TARGET.machine });
   assert.equal(receipt.installer_sha256, sha256(join(out, 'aweb-release-pair')));
+});
+
+// What a person is given (docs/native-aweb-install.md), installed as they install it.
+test('install.sh installs the pair beside it for this user, and a rerun changes nothing', t => {
+  const root = scratch(t), out = join(root, 'pair'), packet = join(root, 'packet'), home = join(root, 'home');
+  const built = spawnSync('bash', [BUILDER, '--version', '0.0.0-test', '--out', out], { encoding: 'utf8' });
+  assert.equal(built.status, 0, built.stderr);
+  const receipt = JSON.parse(readFileSync(join(out, 'build-receipt.json'), 'utf8'));
+  mkdirSync(packet, { mode: 0o700 });
+  mkdirSync(home, { mode: 0o700 });
+  for (const name of [receipt.archive, receipt.installer, 'build-receipt.json']) copyFileSync(join(out, name), join(packet, name));
+  copyFileSync(join(ROOT, 'scripts', 'install-aweb.sh'), join(packet, 'install.sh'));
+  const env = { HOME: home, PATH: process.env.PATH };
+  const install = () => spawnSync('sh', [join(packet, 'install.sh')], { encoding: 'utf8', cwd: '/', env });
+
+  const link = join(home, '.local', 'bin', 'aweb');
+  for (const time of ['first', 'again']) {
+    const run = install();
+    assert.equal(run.status, 0, `${time}: ${run.stderr}`);
+    assert.match(run.stdout, /export PATH=/);
+    assert.equal(realpathSync(link), join(home, '.local', 'share', 'aweb', '0.0.0-test', 'aweb'));
+    const version = spawnSync(link, ['version', '--json'], { encoding: 'utf8', env });
+    assert.equal(JSON.parse(version.stdout).commit, receipt.framework.source_revision);
+  }
+
+  rmSync(link);
+  writeFileSync(link, 'mine');
+  const refused = install();
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /is not a link/);
+  assert.equal(readFileSync(link, 'utf8'), 'mine');
 });
 
 test('a target that is not GOOS/GOARCH is refused before anything is made', t => {

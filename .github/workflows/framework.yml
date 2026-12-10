@@ -17,6 +17,7 @@ on:
       - "scripts/test-framework-bundle.mjs"
       - "scripts/test-aweb-framework-launcher.mjs"
       - "scripts/build-aweb-dev-pair.sh"
+      - "scripts/install-aweb.sh"
       - "scripts/test-build-aweb-dev-pair.mjs"
   pull_request:
     paths:
@@ -26,6 +27,7 @@ on:
       - "scripts/test-framework-bundle.mjs"
       - "scripts/test-aweb-framework-launcher.mjs"
       - "scripts/build-aweb-dev-pair.sh"
+      - "scripts/install-aweb.sh"
       - "scripts/test-build-aweb-dev-pair.mjs"
   workflow_dispatch:
 
