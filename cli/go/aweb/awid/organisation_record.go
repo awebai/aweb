@@ -190,6 +190,16 @@ func VerifyOrganisationRecord(signed map[string]any, domain, registry, controlle
 // additive flag is covered by the v2 body hash. Registries predating this
 // closed-field extension refuse it; there is no fallback to a replacing PATCH.
 func (c *RegistryClient) CreateOrganisationRecordAt(ctx context.Context, registry, domain string, signed map[string]any, key ed25519.PrivateKey) (*RegistryNamespace, error) {
+	return c.writeOrganisationRecord(ctx, registry, domain, signed, map[string]any{"organisation_record": signed, "organisation_record_create_only": true}, key)
+}
+
+// ReplaceOrganisationRecordAt publishes signed as domain's record, in place
+// of any it has.
+func (c *RegistryClient) ReplaceOrganisationRecordAt(ctx context.Context, registry, domain string, signed map[string]any, key ed25519.PrivateKey) (*RegistryNamespace, error) {
+	return c.writeOrganisationRecord(ctx, registry, domain, signed, map[string]any{"organisation_record": signed}, key)
+}
+
+func (c *RegistryClient) writeOrganisationRecord(ctx context.Context, registry, domain string, signed, body map[string]any, key ed25519.PrivateKey) (*RegistryNamespace, error) {
 	if len(key) != ed25519.PrivateKeySize {
 		return nil, fmt.Errorf("controller key is required")
 	}
@@ -197,6 +207,6 @@ func (c *RegistryClient) CreateOrganisationRecordAt(ctx context.Context, registr
 		return nil, err
 	}
 	var out RegistryNamespace
-	err := c.controllerWrite(ctx, http.MethodPatch, registry, "/v1/namespaces/"+urlPathEscape(domain), domain, "update_namespace", nil, map[string]any{"organisation_record": signed, "organisation_record_create_only": true}, KeySigner(key), nil, &out)
+	err := c.controllerWrite(ctx, http.MethodPatch, registry, "/v1/namespaces/"+urlPathEscape(domain), domain, "update_namespace", nil, body, KeySigner(key), nil, &out)
 	return &out, err
 }

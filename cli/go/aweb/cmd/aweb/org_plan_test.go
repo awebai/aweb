@@ -13,8 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/registryoperations"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // foundedOrg is a founded organisation, with the working directory holding
@@ -31,14 +30,18 @@ func foundOrg(t *testing.T) foundedOrg {
 	return foundedOrg{world}
 }
 
+// createTeam runs the command that plan names for a team the registry does
+// not have.
 func (o foundedOrg) createTeam(t *testing.T, name string) {
 	t.Helper()
-	controller, err := awid.LoadSigningKey(filepath.Join(o.home, "controller.key"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := registryoperations.CreateTeam(t.Context(), o.stack.TXTResolver(), o.pin, o.domain, name, name, didOf(newKey(t)), controller); err != nil {
-		t.Fatal(err)
+	previous := teamServiceResolver
+	teamServiceResolver = o.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	var stdout, stderr bytes.Buffer
+	if exit := runCLI([]string{"id", "team", "create", "--name", name, "--namespace", o.domain, "--founder-home", ".aweb-founder/" + o.domain}, &stdout, &stderr); exit != 0 {
+		t.Fatalf("create team %s: exit %d, %s%s", name, exit, stdout.Bytes(), stderr.Bytes())
 	}
 }
 
@@ -56,14 +59,19 @@ func (o foundedOrg) plan(t *testing.T) (string, error) {
 	return out.String(), err
 }
 
-func TestOrgPlanSaysHowTheFileDiffersFromTheRegistry(t *testing.T) {
+func TestOrgPlanAndApply(t *testing.T) {
 	o := foundOrg(t)
+	t.Run("plan says how the file differs from the registry", func(t *testing.T) { checkOrgPlan(t, o) })
+	t.Run("apply signs the file into the registry", func(t *testing.T) { checkOrgApply(t, o) })
+}
+
+func checkOrgPlan(t *testing.T, o foundedOrg) {
 	if out, err := o.plan(t); err != nil || out != "aweb-org.yaml changes nothing in the registry. There is nothing to apply.\n" {
 		t.Fatalf("the file org create wrote: %q, %v", out, err)
 	}
 
 	o.define(t, "  admin: { machines: { build-1: {} } }\n  product: {}\n")
-	if _, err := o.plan(t); err == nil || !strings.Contains(err.Error(), "The registry has no team product") {
+	if _, err := o.plan(t); err == nil || !strings.Contains(err.Error(), "aweb id team create --name product --namespace "+o.domain+" --founder-home .aweb-founder/"+o.domain+",") {
 		t.Fatalf("a team the registry does not have: %v", err)
 	}
 	o.createTeam(t, "product")
