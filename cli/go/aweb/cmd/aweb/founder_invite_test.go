@@ -30,6 +30,9 @@ type foundedWorld struct {
 	home   string
 	pin    string
 	person personWorld
+	// founding is what the founding asked the registry, when its requests
+	// are kept.
+	founding []string
 }
 
 func newFoundedWorld(t *testing.T, ctx context.Context) foundedWorld {
@@ -67,7 +70,10 @@ func newFoundedWorld(t *testing.T, ctx context.Context) foundedWorld {
 	}
 	published := publishedRecordStack{realStack: stack, domain: domain, file: record}
 	published.publish(t, ctx, prepared.DNS.Value)
+	asked := registryRequests{receipts: os.Getenv("AW_COMMAND_HTTP_RECEIPTS")}
+	before := len(asked.since(t, 0))
 	created, err := orgcreate.Create(ctx, options)
+	founding := asked.since(t, before)
 	if err != nil {
 		t.Fatalf("found the organisation: %v (code %s)", err, created.Code)
 	}
@@ -80,7 +86,7 @@ func newFoundedWorld(t *testing.T, ctx context.Context) foundedWorld {
 	}
 	person := registeredPerson(t, ctx, stack, stack.TeamRegistryURL, idDomain, idKey)
 	home := filepath.Join(directory, ".aweb-founder", domain)
-	return foundedWorld{stack: stack, domain: domain, home: home, pin: pin, person: person}
+	return foundedWorld{stack: stack, domain: domain, home: home, pin: pin, person: person, founding: founding}
 }
 
 // An own-domain founding's home invites a person into its admin team with
