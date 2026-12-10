@@ -20,6 +20,17 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
+// askedNames keeps the names its base was asked for.
+type askedNames struct {
+	base  awid.TXTResolver
+	names []string
+}
+
+func (r *askedNames) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	r.names = append(r.names, name)
+	return r.base.LookupTXT(ctx, name)
+}
+
 // keyHolderWorld is an own-domain organisation whose person's machine asks
 // the holder of its ordinary team's key to admit agents.
 type keyHolderWorld struct {
@@ -76,7 +87,11 @@ func (w keyHolderWorld) answerAt(t *testing.T, ctx context.Context, signed []byt
 	if err != nil {
 		t.Fatal(err)
 	}
-	return answerTeamAdmission(ctx, w.founded.home, request, resolver)
+	return answerTeamAdmission(ctx, w.held(), request, resolver)
+}
+
+func (w keyHolderWorld) held() heldTeam {
+	return heldTeam{home: w.founded.home, id: w.binding.Team.ID, didKey: w.teamKey, registryURL: w.founded.pin}
 }
 
 // refuses requires signed to be refused with code, and nothing kept.
@@ -174,7 +189,7 @@ func TestKeyHolderAdmitsAMachinesAgent(t *testing.T) {
 	resolver := w.op.stack.TXTResolver()
 	none := func(map[string]any) {}
 
-	t.Run("a request is its machine's own, for ninety seconds", func(t *testing.T) {
+	t.Run("a request is its machine's own, for sixty seconds", func(t *testing.T) {
 		signed := w.asks(t, effect, time.Now())
 		for name, c := range map[string]struct {
 			signed []byte
@@ -196,6 +211,21 @@ func TestKeyHolderAdmitsAMachinesAgent(t *testing.T) {
 		}
 		if strings.Contains(string(signed), w.binding.Team.ReaderHome) || strings.Contains(string(signed), effect.binding.SeatHome) {
 			t.Error("the request names a path of the person's machine")
+		}
+	})
+
+	t.Run("a request for another team reads nothing", func(t *testing.T) {
+		for name, change := range map[string]func(team map[string]any){
+			"of another organisation": func(team map[string]any) { team["namespace"] = "stranger.example" },
+			"of this organisation":    func(team map[string]any) { team["name"] = "crew" },
+			"under another key":       func(team map[string]any) { team["did_key"] = didOf(newKey(t)) },
+			"at another registry":     func(team map[string]any) { team["registry_url"] = "https://registry.stranger.example" },
+		} {
+			asked := &askedNames{base: resolver}
+			w.waits(t, ctx, resigned(t, w.asks(t, effect, time.Now()), w.machineKey, func(r map[string]any) { change(r["team"].(map[string]any)) }), asked)
+			if len(asked.names) > 0 {
+				t.Errorf("%s: asked for %v", name, asked.names)
+			}
 		}
 	})
 
@@ -244,8 +274,16 @@ func TestKeyHolderAdmitsAMachinesAgent(t *testing.T) {
 
 	t.Run("refused", func(t *testing.T) {
 		signed := w.asks(t, effect, time.Now())
-		w.refuses(t, ctx, resigned(t, signed, w.machineKey, func(r map[string]any) { r["team"].(map[string]any)["name"] = "admin" }), codePersonMustAdmit)
-		w.refuses(t, ctx, resigned(t, signed, w.machineKey, func(r map[string]any) { r["team"].(map[string]any)["did_key"] = didOf(newKey(t)) }), codeSeatBindingMismatch)
+		admin, err := readTeamAdmissionRequest(resigned(t, signed, w.machineKey, func(r map[string]any) { r["team"].(map[string]any)["name"] = "admin" }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := w.held()
+		held.id = awid.BuildTeamID(w.founded.domain, "admin")
+		answer, err := answerTeamAdmission(ctx, held, admin, resolver)
+		if err != nil || answer.refused == nil || answer.refused.code != codePersonMustAdmit {
+			t.Fatalf("to the admin team: answered %+v, %v", answer, err)
+		}
 		stranger := newKey(t)
 		w.refuses(t, ctx, resigned(t, signed, stranger, func(r map[string]any) { r["machine"].(map[string]any)["did_key"] = didOf(stranger) }), codeSeatBindingMismatch)
 		w.refuses(t, ctx, resigned(t, signed, w.machineKey, func(r map[string]any) { r["person"] = w.binding.Issuer.ID }), codeSeatBindingMismatch)
@@ -282,6 +320,9 @@ func TestKeyHolderAdmitsAMachinesAgent(t *testing.T) {
 	teamKey := append(ed25519.PrivateKey{}, opened.Key...)
 	opened.Close()
 
+	namesake := w.agent(t, "2c3d4e5f-6a7b-4c8d-9e8f-1a2b3c4d5e6f")
+	w.refuses(t, ctx, w.asks(t, namesake, time.Now()), nameTaken)
+
 	t.Run("an agent whose certificate was revoked is never let back in", func(t *testing.T) {
 		registry := w.op.registry(t)
 		if err := registry.RevokeCertificate(ctx, w.founded.pin, w.founded.domain, orgcreate.MainTeam, first.certificate.CertificateID, teamKey); err != nil {
@@ -300,6 +341,10 @@ func TestKeyHolderAdmitsAMachinesAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.refuses(t, ctx, w.asks(t, effect, time.Now()), codeAgentAdmittedAlready)
+		// Its name is free again.
+		if answer, err := w.answer(t, ctx, w.asks(t, namesake, time.Now())); err != nil || answer.certificate == nil {
+			t.Fatalf("answered %+v, %v", answer, err)
+		}
 	})
 
 	other := w.agent(t, "1b2c3d4e-5f6a-4b7c-8d8e-0f1a2b3c4d5e")

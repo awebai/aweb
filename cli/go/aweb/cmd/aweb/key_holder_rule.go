@@ -24,7 +24,7 @@ const (
 	teamAdmissionRequestType = "aweb.team-admission-request/1\n"
 	// teamAdmissionRequestLife is how long after it was made a request may
 	// be admitted.
-	teamAdmissionRequestLife = 90 * time.Second
+	teamAdmissionRequestLife = 60 * time.Second
 	// maxTeamAdmissionRequestBytes bounds a signed request.
 	maxTeamAdmissionRequestBytes = seatBindingHandoffAdmitMaxBytes
 )
@@ -193,17 +193,26 @@ type holderFault struct{ err error }
 func (f *holderFault) Error() string { return f.err.Error() }
 func (f *holderFault) Unwrap() error { return f.err }
 
-// answerTeamAdmission is the answer of the founder home at home to request. An
-// error leaves the request unanswered, to be asked again: it has ended, or
-// something the decision reads could not be read. Nothing is signed or
-// registered once the request has ended.
-func answerTeamAdmission(ctx context.Context, home string, request *teamAdmissionRequest, resolver awid.TXTResolver) (teamAdmissionAnswer, error) {
+// heldTeam is a team whose key a founder home holds, as that home knows it.
+type heldTeam struct {
+	home, id, didKey, registryURL string
+}
+
+// answerTeamAdmission is the answer of held's home to request. An error
+// leaves the request unanswered, to be asked again: it names another team, it
+// has ended, or something the decision reads could not be read. Nothing is
+// read for another team, and nothing is signed or registered once the request
+// has ended.
+func answerTeamAdmission(ctx context.Context, held heldTeam, request *teamAdmissionRequest, resolver awid.TXTResolver) (teamAdmissionAnswer, error) {
+	team := request.effect.binding.Team
+	if team.ID != held.id || request.teamDIDKey != held.didKey || !awid.SameRegistryOrigin(team.RegistryURL, held.registryURL) {
+		return teamAdmissionAnswer{}, fmt.Errorf("the request is for team %s at %s, not %s as %s holds it", team.ID, team.RegistryURL, held.id, held.home)
+	}
 	if err := request.live(); err != nil {
 		return teamAdmissionAnswer{}, err
 	}
 	ctx, cancel := context.WithDeadline(ctx, request.ends)
 	defer cancel()
-	team := request.effect.binding.Team
 	refuseWith := func(err error) (teamAdmissionAnswer, error) {
 		var fault *holderFault
 		var refused *refusal
@@ -216,7 +225,7 @@ func answerTeamAdmission(ctx context.Context, home string, request *teamAdmissio
 	if err := checkTeamWithoutPowers(ctx, resolver, team); err != nil {
 		return refuseWith(err)
 	}
-	out, err := executeGuardedAdmit(ctx, keyHolderAdmission(ctx, home, request, resolver), request.effect, resolver)
+	out, err := executeGuardedAdmit(ctx, keyHolderAdmission(ctx, held.home, request, resolver), request.effect, resolver)
 	if err != nil {
 		return refuseWith(err)
 	}
@@ -227,7 +236,7 @@ func answerTeamAdmission(ctx context.Context, home string, request *teamAdmissio
 	default:
 		return refuseWith(refuse(codeAdmissionNotCurrent, "this agent's certificate in %s is no longer current (%s); start a new agent", team.ID, out.Registration))
 	}
-	record, err := readAdmissionRecord(home, request.effect.binding.BindingID)
+	record, err := readAdmissionRecord(held.home, request.effect.binding.BindingID)
 	if err != nil {
 		return teamAdmissionAnswer{}, err
 	}
@@ -241,7 +250,8 @@ func answerTeamAdmission(ctx context.Context, home string, request *teamAdmissio
 // keyHolderAdmission is the founder home's answer to a hand-off, as it answers
 // a request with nobody asked: the key it signs with is the one the request
 // names, for a team that still has no powers over the organisation, and for an
-// agent the team's registry has no certificate of, current or revoked.
+// agent the team's registry has no certificate of, current or revoked, and
+// whose name is free.
 func keyHolderAdmission(ctx context.Context, home string, request *teamAdmissionRequest, resolver awid.TXTResolver) admissionKeeper {
 	keeper := founderAdmissionKeeper(home)
 	open, sign := keeper.issuer, keeper.signing
@@ -267,6 +277,9 @@ func keyHolderAdmission(ctx context.Context, home string, request *teamAdmission
 			for _, certificate := range certificates {
 				if certificate.MemberDIDKey == request.effect.seat.DIDKey {
 					return refuse(codeAgentAdmittedAlready, "team %s already has a certificate of this agent that this key holder did not make; start a new agent", b.Team.ID)
+				}
+				if name := request.effect.arguments["name"]; certificate.Alias == name && certificate.RevokedAt == "" {
+					return refuse(nameTaken, "somebody in %s is already called %s; start the agent under another name", b.Team.ID, name)
 				}
 			}
 			if err := request.live(); err != nil {
