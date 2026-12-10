@@ -360,7 +360,8 @@ var leasedSettings = []string{
 // sharedSettings are the settings of a stack that tests share: those that
 // ask for the same ones share a stack.
 var sharedSettings = []string{
-	"AW_COMMAND_STANDING", "AW_COMMAND_SERVER_HOST", "AW_COMMAND_SERVER_MOUNT", "AW_COMMAND_SERVER_REGISTRY",
+	"AW_COMMAND_STANDING", "AW_COMMAND_SERVER_HOST", "AW_COMMAND_SERVER_MOUNT",
+	"AW_COMMAND_SERVER_PUBLIC_ORIGIN", "AW_COMMAND_SERVER_REGISTRY",
 	"AW_COMMAND_TLS_DIR", "AWEB_MEMBER_STANDING",
 }
 

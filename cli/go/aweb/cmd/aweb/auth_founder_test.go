@@ -27,12 +27,9 @@ import (
 // checking HTTP component peer. Issuance is unavailable, so no registered-ID
 // or hosted end-to-end success is claimed.
 func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
-	for _, entry := range []struct{ name, pkg string }{{"aweb", "."}} {
-		t.Run(entry.name, func(t *testing.T) {
-			binary := filepath.Join(canonicalDir(t), entry.name)
-			if raw, err := exec.Command("go", "build", "-o", binary, entry.pkg).CombinedOutput(); err != nil {
-				t.Fatalf("build %v %s", err, raw)
-			}
+	for _, name := range []string{"aweb"} {
+		t.Run(name, func(t *testing.T) {
+			binary := buildAweb(t, t.Context())
 			userHome := canonicalDir(t)
 			profile := filepath.Join(userHome, "private-login")
 			const attempt = "AbCdefghijklmnop_QRSTUVWXYZ0123-4"
