@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 import { fixtureEnv } from "./fixture-env.mjs";
 // The capture BINARY's argument handling — the one surface the rest of the
 // suite never touches, because it tests library functions directly.

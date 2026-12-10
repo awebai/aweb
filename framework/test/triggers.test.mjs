@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Triggers (kernel 0.28.0, docs/design/2026-09-26-okf-knowledge-operations.md §2.3): event-driven
 // spawns stored beside the schedules (`kind: "trigger"` in oats-schedules.json) and evaluated by the
 // host tick. Source v1 is github.pull_request, polled with the host's `gh` — here a fake `gh` on

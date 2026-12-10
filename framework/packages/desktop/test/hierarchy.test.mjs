@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // hierarchy view — layout + house async-guard regressions.
 import test from "node:test";
 import assert from "node:assert/strict";

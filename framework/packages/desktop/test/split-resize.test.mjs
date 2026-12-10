@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 import test from 'node:test';import assert from 'node:assert/strict';import {JSDOM} from 'jsdom';
 import {updateSplitHandle} from '../renderer/split-resize.mjs';
 test('split separator resizes with keyboard and pointer, preserves node on refresh, and supports both orientations',()=>{

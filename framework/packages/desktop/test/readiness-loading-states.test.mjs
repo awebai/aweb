@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Readiness loading states (desktop/loading-states, Phase A item 4): the first read of a
 // subject is pending ("Loading readiness…", a detail-section skeleton after 150ms, never a
 // false empty), a Refresh keeps the checks and the focused button (aria-disabled, never

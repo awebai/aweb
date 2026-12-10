@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Real API composition callback + real specialized guards, with an inert backendFetch.
 // The generic guard intentionally matches production's URL-only check, so a
 // same-URL subframe proves that normalized aliases need the specialized guard.

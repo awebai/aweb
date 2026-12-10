@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Regression for merged-state round 3: the desktop attach target must be
 // exact-match anchored (=session:=window) — tmux -t prefix-matches by
 // default, so an unanchored target with a stale roster attaches keystrokes
@@ -323,7 +324,7 @@ test("live tmux: viewer construction works under a nonzero base-index (isolated 
   // server (-S socket) so the user's real server/options are untouched.
   const probe = spawnSync("tmux", ["-V"], { encoding: "utf8" });
   if (probe.error || probe.status !== 0) return t.skip("tmux not available");
-  const sock = `/tmp/oatsbi-${process.pid}.sock`;
+  const sock = join(systemTmpdir(), `oatsbi-${process.pid}.sock`);
   const T = (args, out = false) => {
     const r = spawnSync("tmux", ["-S", sock, ...args], { encoding: "utf8", timeout: 5000 });
     if (r.status !== 0) throw new Error(`tmux ${args[0]} failed: ${r.stderr}`);
@@ -473,7 +474,7 @@ test("live tmux: real wheel events through an attached pty client — installed 
     return t.skip(`node-pty can't spawn here (${String(error?.message || error).slice(0, 120)}): not built for this node ABI, `
       + "or its prebuilds/<platform>/spawn-helper is not executable (chmod +x it, or npm rebuild node-pty)");
   }
-  const sock = `/tmp/oatswhl-${process.pid}.sock`;
+  const sock = join(systemTmpdir(), `oatswhl-${process.pid}.sock`);
   const T = (args, out = false) => {
     const r = spawnSync("tmux", ["-S", sock, ...args], { encoding: "utf8", timeout: 5000 });
     if (r.status !== 0) throw new Error(`tmux ${args.join(" ")} failed: ${r.stderr}`);
@@ -542,7 +543,7 @@ test("live tmux (#1502): through a real attached client, C-b [ and Shift+PgUp sc
   } catch (error) {
     return t.skip(`node-pty can't spawn here (${String(error?.message || error).slice(0, 120)})`);
   }
-  const sock = `/tmp/oatspfx-${process.pid}.sock`;
+  const sock = join(systemTmpdir(), `oatspfx-${process.pid}.sock`);
   const T = (args, out = false) => {
     const r = spawnSync("tmux", ["-S", sock, ...args], { encoding: "utf8", timeout: 5000 });
     if (r.status !== 0) throw new Error(`tmux ${args.join(" ")} failed: ${r.stderr}`);
@@ -655,7 +656,7 @@ async function withTwoAttachedViewers(t, body) {
     return t.skip(`node-pty can't spawn here (${String(error?.message || error).slice(0, 120)}): not built for this node ABI, `
       + "or its prebuilds/<platform>/spawn-helper is not executable (chmod +x it, or npm rebuild node-pty)");
   }
-  const sock = `/tmp/oatsdod-${process.pid}.sock`;
+  const sock = join(systemTmpdir(), `oatsdod-${process.pid}.sock`);
   const T = (args, out = false) => {
     const r = spawnSync("tmux", ["-S", sock, ...args], { encoding: "utf8", timeout: 5000 });
     if (r.status !== 0) throw new Error(`tmux ${args.join(" ")} failed: ${r.stderr}`);
@@ -746,7 +747,7 @@ test("live tmux (#520): a plain drag through an attached client selects in copy 
     return t.skip(`node-pty can't spawn here (${String(error?.message || error).slice(0, 120)}): not built for this node ABI, `
       + "or its prebuilds/<platform>/spawn-helper is not executable (chmod +x it, or npm rebuild node-pty)");
   }
-  const sock = `/tmp/oatsdrag-${process.pid}.sock`;
+  const sock = join(systemTmpdir(), `oatsdrag-${process.pid}.sock`);
   const T = (args, out = false) => {
     const r = spawnSync("tmux", ["-S", sock, "-f", "/dev/null", ...args], { encoding: "utf8", timeout: 5000 });
     if (r.status !== 0) throw new Error(`tmux ${args.join(" ")} failed: ${r.stderr}`);

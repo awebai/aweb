@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The Desktop's launch-prompt readers on the REAL kernel (OATS 0.52.0; docs/desktop-cli-api.md § "Launch
 // prompt results" and § "Start and restart"). Nothing here is a hand-written kernel shape: the results come
 // from the kernel's own controller (lib/launch-prompts.mjs `createLaunchPromptController`) over a fake

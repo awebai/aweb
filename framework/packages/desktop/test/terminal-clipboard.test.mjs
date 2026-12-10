@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #520: OSC 52 from the terminal (tmux's copy of a drag selection) reaches the clipboard, write-only:
 // a clipboard query is never answered, nothing oversized or malformed is written.
 import test from 'node:test';

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** The observation store behind `--max-age` (lib/remote.mjs; docs/desktop-cli-api.md "Observation reuse"):
  *  every successful live head observation in a session is recorded (never the url: its digest), a record
  *  is reused only under maxAge and only when the key, the ref args AND the url digest match, a reused

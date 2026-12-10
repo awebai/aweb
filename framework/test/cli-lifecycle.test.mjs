@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // CLI lifecycle surface — the part that survived the workspace model.
 //
 // Phase B triage (workspace model v2, see

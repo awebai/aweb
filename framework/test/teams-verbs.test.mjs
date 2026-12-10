@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The team verbs' writes to oats-local.yaml (lib/teams-verbs.mjs): surgical (comments and styles kept on
 // everything the edit does not change) and from the file as it is NOW (never the command's snapshot).
 import test from "node:test";

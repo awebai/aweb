@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // One native select style (spec B item 4): every <select class="field"> in Desktop, in a view or
 // not, is theme.css's select.field: no platform chrome, the field's frame, a static --muted chevron,
 // and a color-scheme per theme so its open list and scrollbars follow the theme. Pages size a select;

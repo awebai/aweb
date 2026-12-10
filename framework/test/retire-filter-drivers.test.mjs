@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A retire runs no filter driver that the configuration of the instance's repository defines
 // (awebai/oats#1798): an agent working in the worktree can write that configuration, and Git runs
 // a clean or process filter during the `git status` the retire asks for, as whoever retires. The

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The follower: waking the reader per capture batch — baseline semantics,
 // growth threshold, retry on failure, owner scoping, catch-up, and the
 // shipped binary running one live follow pass end to end.

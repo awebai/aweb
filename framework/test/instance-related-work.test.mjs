@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature instance-related-work (the same-work flag of awebai/oats#1577, renamed): an instance's declared "related
 // work" with its parent, else its sibling, in a home file of its own (`.oats-related-work.json`,
 // lib/instance-related-work.mjs) bound to the relation it was set against. Set at spawn (`--related-work`) or by

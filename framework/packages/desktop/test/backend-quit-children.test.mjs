@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The quit path sends the backend's CLI children no signal (server/oats-web.mjs, the owner-lifeline
 // block): a command in flight when the app ends finishes whole. The real server/oats-web.mjs is
 // started through serverSpawnSpec, as main starts it, with a fixture CLI named by

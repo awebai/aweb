@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Every kernel command that rewrites the deployment's oats-local.yaml goes through editLocal
 // (lib/local-edit.mjs; awebai/oats#998): `oats launch-config set|remove` and `oats schedule|trigger
 // enable|disable` as `oats teams` and `oats soul launch` already did. One lock, the file read inside

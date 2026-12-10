@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Every session start and restart holds the home's lifecycle claim (#1602, feature
 // `lifecycle-claim-start`), as a `start` holder, the way a resume holds it as `resume` (#1559).
 // Before, an ordinary start took no claim and could race a retire: it could begin while a retire

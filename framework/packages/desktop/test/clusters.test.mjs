@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // clusters.mjs — connected-component computation for the Active overview.
 import test from "node:test";
 import assert from "node:assert/strict";

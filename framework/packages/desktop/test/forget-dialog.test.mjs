@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1131: the Forget confirmation (renderer/forget-dialog.mjs). Offered only on a `missing` row; opening, Cancel
 // and Escape send nothing; Forget sends exactly one request with the row's own identity, from any entry point;
 // busy keeps focus on the status line; every answer says its sentence and the roster is never edited here (the server re-reads it); an answer

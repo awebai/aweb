@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `dialogClaims` (feature wake-hold, awebai/oats#1670): a spawn or launch hook says whether this
 // session's dialogs become claims, the kernel records it per capability beside `meta`, and
 // `oats session inspect` reads it as `wakeHold`. Fixture capabilities pin the kernel's contract; the

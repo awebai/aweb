@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The sidebar roster's loading states (desktop/loading-states, Phase A #1):
 // a workspace switch and the first read never show "No instances" / "0 running"
 // — the count is a skeleton pill and, after 150ms, five roster-row skeletons

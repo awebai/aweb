@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // One writer for a file the kernel writes through a private file beside it (awebai/oats#1076).
 //
 // The rule, decided on awebai/oats#963: a private file is removed when its write or its rename

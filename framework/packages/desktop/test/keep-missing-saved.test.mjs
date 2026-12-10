@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #472: an add never drops a saved deployment that is missing at that moment (a volume not mounted
 // yet). The served --dir set is only what validates now; the persisted open set (workspace-open.json)
 // keeps every saved path and adds what was opened. Only an explicit remove drops a saved path. The

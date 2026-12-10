@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Live tmux anchoring checks for the Desktop server's exact-target helpers.
 // NATIVE: these create and kill tmux sessions on the fixture's private server
 // (isolateSessionEnvironment), never the operator's. They are kept apart from

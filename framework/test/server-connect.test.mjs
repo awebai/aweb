@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats server connect` (awebai/oats#517, feature server-connect): put this
 // workspace on a machine and register it, in one idempotent run of six steps
 // (ssh, oats, git, deployment, register, readiness), each re-checked every run.

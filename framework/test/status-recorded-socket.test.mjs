@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats status` reads each row's liveness from the tmux socket the row recorded, never from the
 // ambient $TMUX server (#347): a caller outside the agents' tmux (ssh, cron, a plain terminal)
 // gets the same answer as `oats session inspect`. Real tmux servers on private sockets.

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats onboard <dir> --workspace <ref> --check --json` (awebai/oats#517): the
 // read-only form `server connect` asks a host before it onboards there, and
 // `server check` asks of a registered deployment. It writes nothing; it answers

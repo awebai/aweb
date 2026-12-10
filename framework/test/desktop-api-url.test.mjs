@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Regression coverage for the desktop app's privileged API proxy URL shaping
 // (packages/desktop/api-url.mjs) — findings from review de5141c:
 //   1. protocol-relative / backslash pathnames must not steer the privileged

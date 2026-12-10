@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // RecordStore behavior: owner-only append, torn-tail tolerance and repair,
 // dedupe, tombstones, objects, merge.
 

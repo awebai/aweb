@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Capability commands route with `--server <id>` (awebai/oats#517, feature
 // capability-route): `oats <namespace> <command> … --server <id>` runs the same
 // argv, minus `--server <id>`, as `oats <namespace> <command> …` in the

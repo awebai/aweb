@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The command a launch answer suggests (awebai/oats#1049): `oats soul launch set|remove` is rendered by one
 // function, lib/launch-preference.mjs soulLaunchCommand, and the `fix` of a launch refusal names that verb,
 // never an edit of oats-local.yaml `souls.launch`. Which command a `fix` gives follows the layer that

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The shared resume trigger (packages/client/session-resume-trigger.mjs): when a client runs the machine sweep.
 // A fake clock (`now`), a fake run whose answers are deferred promises the test settles, and a fake `cli`, sync or
 // async. Answers and rows come from the shared builder (helpers/resume-sweep.mjs); what an answer settles is

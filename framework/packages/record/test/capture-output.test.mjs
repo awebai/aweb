@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Actual CLI pipes, including a controlled write gate. No live sources/managers.
 import test from "node:test";
 import assert from "node:assert/strict";

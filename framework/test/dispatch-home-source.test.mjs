@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Capability dispatch inside an instance home says which home it is, and what chose it: OATS_INSTANCE_HOME,
 // OATS_HOME or the working directory (a PI_AGENT_HOME in the environment pins nothing). A `--soul` that names
 // another soul than the home's is refused (E_HOME_MISMATCH), never silently ignored; the home's own soul, by

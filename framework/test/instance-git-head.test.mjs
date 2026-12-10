@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The one reader of what a work tree's HEAD names (lib/instance-git.mjs): headName, and worktreeHead,
 // which adds the commit. Plain repositories made here; nothing of a deployment.
 import test from "node:test";

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#1010: a fixture forces its environment on the real process.env, never by replacing
 // the object. A kernel call that starts a child with no `env` option (the tmux lookups, git) gives
 // it the process's environment, and which one that is after `process.env = {…}` depends on the Node

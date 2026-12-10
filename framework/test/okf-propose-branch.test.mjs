@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // oats.okf 6.0: no harvester. The instance proposes its own knowledge with
 // `oats okf propose`, which the kernel dispatches from the instance home to the
 // locked package. Plan, check and apply run against local repositories (gh is a

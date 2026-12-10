@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Workspace model v2 verbs (F2, without package approval): fixed argv, exit
 // semantics, refusal projection, projectors and the server's sync boundary —
 // against kernel-captured fixtures (test/fixtures/workspace-v2/f2,

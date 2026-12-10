@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The bridge records each turn's start and end in <home>/.oats/turn.json, for the home's status row
 // (`activity`, the kernel's feature status-activity, KP-5): turn-start at agent_start, turn-end at
 // agent_end, an aborted run's included, each write replacing the file whole. The kernel reads the

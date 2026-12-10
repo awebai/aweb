@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Team model 3 (feature team-model-3, OATS 0.38.0): the Desktop's decoders for `oats teams --json`
 // (teamsApi 2) and `oats soul teams --json` (soulTeamsApi 2), against REAL captures of this repository's
 // kernel (test/fixtures/team-model-3, provenance.json). teamsApi 1 / soulTeamsApi 1 (team-model-2,

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Cross-package integration needs both root and Desktop dependencies. Keep it
 // outside Desktop's standalone suite, which must run with only its own install.
 import test from "node:test";

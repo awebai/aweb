@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Which kernel the bridge loads (awebai/oats#1604). Inside an instance it is the
 // kernel that launched the home, through the home's shim, whatever PATH pi has;
 // outside one it is OATS_PKG_ROOT, an `oats` on PATH that links into a kernel

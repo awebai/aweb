@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Small deterministic command-inventory tests. These exercise the queue with
 // real capture units; final supervisor/deadline qualification is separate.
 import test from 'node:test';

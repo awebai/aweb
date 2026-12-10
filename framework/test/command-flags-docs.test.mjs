@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The flags each state-changing command defines (lib/command-flags.mjs) are the ones its reference lists
 // (docs/desktop-cli-api.md "The flags a command defines"), with its optional arguments, the flags of more
 // than one word and the answers it gives in its own words, and the ones its usage line names.

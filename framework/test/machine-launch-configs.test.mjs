@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The machine's launch configurations (awebai/oats#1506): `$OATS_HOME_DIR/config/launch-configs.yaml`, else
 // `~/.oats/config/launch-configs.yaml`, holds one key, `launch-configs:`, with the deployment block's schema.
 // Every deployment on the machine reads it under its own oats-local.yaml: an entry of the same name in the

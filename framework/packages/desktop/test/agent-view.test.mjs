@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The agent view (S2-D; contract D30 v4): the board around an agent's terminal, executed on the shipped
 // renderer/agent-board.mjs and agent-board-tabs.mjs in jsdom. One test per behaviour of the spec: the facts strip,
 // the question zone, answering (the id on the input line, unsent; nothing typed without the person's Enter; the

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1246 D2: the read of one deployment a created spawn starts at once (oats-web.mjs, the OATSWEB_SPAWNREAD block),
 // over a fake per-deployment read whose landings the test settles one by one, and fake timers: nothing is timed.
 import test from 'node:test';

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Tests for the Northwind fixture (module contracts §7).
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";

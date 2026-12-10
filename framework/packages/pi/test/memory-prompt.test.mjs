@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A freshly spawned pi home gets no "continue from STATE.md's Next" nudge;
 // a home that has worked gets it on restart (awebai/oats#1251). The bridge
 // decides from pi's own sessions of the home, never from what a knowledge

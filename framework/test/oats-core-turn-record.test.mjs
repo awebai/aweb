@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // oats.core's turn record for Claude Code (KP-5, oats-project/oats#2122): its hooks write each
 // turn's boundary into <home>/.oats/turn.json, which the kernel reads to show a tmux row as
 // `activity: "working"` or `"idle"` (feature status-activity, lib/turn-activity.mjs).

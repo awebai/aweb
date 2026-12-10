@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // The leader and the palette in the store (docs/tui.md, "The leader" and "The palette"; spec T1b,
 // Done 0 to 2): every event carries the number of the read of input it came in, as the loop hands

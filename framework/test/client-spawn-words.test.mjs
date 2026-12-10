@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A spawn's words in the shared home (packages/client/spawn-messages.mjs, #855 6b-2): each problem's shared fact
 // and the act that follows it (`next`, from a closed set), and each transaction outcome's words. A client says
 // the fact as it is and `next` in its own words; the Desktop's own sentences are pinned in

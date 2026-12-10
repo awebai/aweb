@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats session input` on a tmux home, one input at a time (#2124), and never over a permission
 // prompt (#2125). The CLI runs for real against a fake tmux on its PATH that keeps one pane: every
 // paste and every Enter is a line of its log, and `messages` folds the log into what the agent's

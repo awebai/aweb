@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC"; // a clock time on the screen is local: every time here is computed in one zone
 // The store: the state of `oats tui` and reduce(state, event). Every entry here is made by the
 // shared functions (helpers.mjs), every key is pressed with the geometry of the frame drawn before

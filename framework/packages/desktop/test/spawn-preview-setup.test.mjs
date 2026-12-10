@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The spawn dialog's Setup fact (#801, OATS 0.49.0): the capabilities whose `worktree` hook will set up ./work,
 // from the preview's `worktreeHooks`, in order; nothing for [], null, an absent key or a malformed value.
 import test from 'node:test';

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // An organisation's directory: its aweb-org.yaml is the whole definition a start reads (lib/organisation.mjs).
 // Real git remotes and the real CLI; the directory holds nothing but the file.
 import test from "node:test";

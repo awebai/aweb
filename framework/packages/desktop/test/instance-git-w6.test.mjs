@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // W6 Developer tab (Git and GitHub; design): Branch and Changes from a real `oats instance git` /
 // `oats instance diff` capture (the CLI's own JSON, paths under /fixture/base).
 import test from 'node:test';

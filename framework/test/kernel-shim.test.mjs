@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Plain `oats` inside an instance is the kernel that launched it. Every launch
 // (spawn, session start, session restart) writes <home>/.oats/bin/oats, a
 // symlink to the launching kernel's bin/oats.mjs, and runs the harness with

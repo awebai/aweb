@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Terminals draw again after a GPU process restart (#1190): one debounced pass
 // clears the glyph atlas of every live terminal in the window, after the last
 // webglcontextrestored. The real GPU restart needs Electron; these pin the

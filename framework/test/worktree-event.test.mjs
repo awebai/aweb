@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The `worktree` hook event and `oats worktree add|remove` (#796), against a real scratch
 // deployment: the member clone has a bare `origin`, the soul composes a capability whose
 // `worktree` hook records what it saw (cwd, stdin, env) and can be told to fail, sleep, or

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The core carries the work briefings; `requiresLayers` (docs/design/2026-12-07-core-briefings-and-threads.md,
 // sections 1 and 2). Over real workspace-model deployments (test/helpers/v2-deployment.mjs) and real
 // spawns, previews, `inspect` and `doctor --soul`:

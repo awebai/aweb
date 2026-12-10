@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The kernel acts on a home only as the home's owner (docs/trust-model.md, rule 3).
 //
 // A lifecycle command runs what a home contains: its hooks, its harness, the Git of its

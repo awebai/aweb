@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A fresh spawn copies a package's capabilities into the instance home only when the package content
 // at the locked commit is what the lock's `integrity` records (lib/packages.mjs: the contentDigest of
 // the package tree at its path).

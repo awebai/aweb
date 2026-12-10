@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Opening an agent's terminal with the kernel's own viewer, as a second client asks for it
 // (packages/client/session-attach.mjs, attach-exit.mjs): the viewer's arguments for this machine and
 // for another, the two halves of the detach-key gate, the preflight with a key and with a caller's

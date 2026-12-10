@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The terms of the hand-started macOS test workflow (.github/workflows/macos-tests.yml), pinned by
 // reading the file. The workflow runs a branch's code on request, so each term is a line that must
 // not move unnoticed: the one trigger, the read-only token, no secret, no artifact, no cache step, no

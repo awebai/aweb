@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The sidebar's Background section (#1579): the shipped roster paint (shell.mjs renderContextRoster), its heading
 // (background-heading.mjs), the tree keys (onRosterRowKey) and the open state (setBackgroundOpen), run against a
 // stub store. Only while this computer's CLI lists the kernel's feature: one heading at the very end of the list,

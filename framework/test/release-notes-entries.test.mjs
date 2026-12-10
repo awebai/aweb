@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Release-notes entries (docs/release-lane.md, "Release-notes entries"): a
 // pull request writes its entry as one file under docs/release-notes/next/,
 // and scripts/assemble-release-notes.mjs moves the entries into the version's

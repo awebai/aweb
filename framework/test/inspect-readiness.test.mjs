@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // bin/oats.mjs — inspect / readiness / operation run on the workspace model (lead decision 4;
 // contract answers of 2026-09-24): new integers (operationsApi 2, soulsApi 2, readinessApi 2),
 // an instance or soul subject, checks installed | configured | member | providers (trusted is

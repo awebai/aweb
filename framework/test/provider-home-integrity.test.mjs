@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The kernel's part of a provider home's integrity (docs/capabilities.md "Session providers", "What
 // the kernel trusts in a provider home"): the kernel runs only its own copy of the home's modules,
 // kept outside the home, and reads their settings from the home's receipt; nothing the home's

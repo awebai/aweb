@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Team model 3 (docs/design/2026-10-02-team-model-3.md, awebai/oats#484), the kernel half as the CLI
 // exposes it: SHARED teams, the workspace's default and each soul pattern's default and teams committed in
 // oats-workspace.yaml; LOCAL teams and the local default in the deployment's oats-local.yaml where the

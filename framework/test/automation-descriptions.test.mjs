@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Automation descriptions (kernel 0.43.0): one rule (lib/automations.mjs validateDescription) for
 // every schedule and trigger, local or in a workspace file header, plus the description-only
 // update verbs and the `automation-descriptions` feature the Desktop gates its writes on. A label

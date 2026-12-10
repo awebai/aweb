@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The Desktop's teams calls against the REAL kernel of this repository (bin/oats.mjs), team model 3
 // (feature team-model-3). Where a workspace does not allow local teams (no `localTeams: true`), the
 // Desktop offers Remove for local teams still in oats-local.yaml only because the kernel accepts

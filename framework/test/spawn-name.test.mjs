@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // bin/oats.mjs + lib/core.mjs — `oats spawn <soul> --name <slug>` (human decision 2026-09-24):
 // an explicit, unprefixed instance name, and deployment-wide uniqueness for every name.
 //

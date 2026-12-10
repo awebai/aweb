@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A scheduled spawn job keeps its slot while the instance it launched has a home. When that
 // instance's recorded tmux server is gone (a reboot, a crash), the instance reads `stopped` and the
 // job is skipped with what to do, never "still running" with an `unknown` it cannot leave (#921).

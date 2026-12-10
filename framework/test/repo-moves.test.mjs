@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // lib/repo-moves.mjs and what compares through it: the two spellings of a moved repository are one
 // repository wherever two keys meet (docs/workspaces.md "Moved repositories"), and nothing is rewritten.
 // An in-memory remote (REAL parseRepoRef, both spellings reach the moved repo, as GitHub's redirect does) and

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1879 acceptance 6 (the notice, Pepe's condition 2 and Juan's condition 3): while the accepted CLI is above
 // this Desktop's tested bound, the card's place holds one line, the notice: the why, then the held-back core,
 // naming the exact CLI version as the Desktop to install; below it that version's GitHub Release; then Choose

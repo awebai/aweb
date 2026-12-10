@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A link keeps its own mode through the recovery copy (lib/tree-copy.mjs copyTreeSafe), awebai/oats#1360.
 // The exact digest that verifies a worktree recovery holds every link's permission bits; a copy that
 // recreated a link with the platform's default mode was refused ("worktree recovery verification

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The sidebar's plain keys (docs/desktop-keyboard.md, "Sidebar keys"): the TUI's keys of the list
 // (packages/client/keymap.mjs PLAIN_KEYS), one rebindable action each in the `sidebar` context. The
 // context is the shell's (shell.mjs updateActiveContexts, run here as shipped, on the shipped index.html):

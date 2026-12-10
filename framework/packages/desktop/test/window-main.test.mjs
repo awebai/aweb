@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // One Desktop window per workspace (#481): main's shipped window section, run in a vm with the real
 // registry (window-set.mjs) and records (window-records.mjs) over fake BrowserWindows. Covers the window
 // channels (claim in place, open, New Window), the take-over relay (window:release-workspace and its

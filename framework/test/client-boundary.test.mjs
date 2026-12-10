@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The reading test of the shared home (packages/client): who may import what, read from the sources.
 // It reads files and imports none of them, so it runs on a root-only checkout with nothing installed.
 //

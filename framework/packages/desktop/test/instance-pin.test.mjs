@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Pinned instances (feature instance-pin), the Desktop's acts: the backend boundary (server/instance-pin.mjs, on the
 // boundary it shares with the colour and the background: server/instance-record.mjs) over `oats instance pin`, and
 // its argv (cli-adapter.mjs cliInstancePin). The kernel branch is not merged: the fixtures carry the agreed shapes

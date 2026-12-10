@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A routed spawn's task text never travels on a command line (awebai/oats#1788): not in the
 // argv of the local ssh process, and not in the remote command line that ssh carries. It goes to
 // the host on the ssh session's standard input, to its preview and to its apply alike, and the

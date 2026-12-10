@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // K8b — `schedule-read-2` (scheduleHistoryApi 3): run identity by time not outcome; bounded descriptor-safe state reads; per-job isolation; subject truth; session provenance (never a transcript).
 import test from "node:test";
 import assert from "node:assert/strict";

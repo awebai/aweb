@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Regressions for the tab-host mount/close lifecycle (reviews 2fa4b4b and
 // b1d7269): closing a tab while its async mount() is pending must not fall
 // back to the module-wide unmount() mid-flight; a REJECTED mount must never

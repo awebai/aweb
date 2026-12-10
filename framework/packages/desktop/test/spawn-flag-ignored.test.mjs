@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A local spawn that worked while Claude Code ignored the channel option (OATS 0.52.0): a launched spawn's
 // successful answer carries `launchPrompts: {status: "flag-ignored", ...}` in the start's shape. The creation
 // receipt carries the reader's fact for it as `flagIgnored`, the view reads it again at each boundary, and the

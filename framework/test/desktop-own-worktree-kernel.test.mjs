@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `facts.ownWorktree` on the REAL kernel, read the way the Desktop reads it (awebai/oats#1071, the reader
 // of #988; docs/desktop-cli-api.md § "Retire"). A scratch deployment (the repository's own minimal one,
 // test/helpers/v2-deployment.mjs) has four homes, made as the kernel's own test of the fact makes them

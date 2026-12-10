@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Deployments view (UI spec, #482; it replaces the Active overview; the Workspace page's Machines tab since
 // 2026-10-26, views/spawn.mjs mounts it there, workspace-v2-view.test.mjs pins that side): its tabs (All, then one per
 // deployment), All as the overview canvas split into one section per deployment, and a deployment's tab

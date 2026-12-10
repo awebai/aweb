@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The leader's ↑ ↓ over the sidebar's list of workspaces (packages/client/workspace-step.mjs): the next
 // openable row in a direction, passing over the others, from a current row or from none. Without `wrap` (the
 // TUI's) it stops at the ends; with it (the Desktop's) it goes on from the other end.

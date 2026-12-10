@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A retained worktree's destination always fits (awebai/oats#821). Retire re-homes a worktree it
 // keeps (work/, or an extra `.work-*` tree) to <workspace>/.agents/worktrees/<repo>/<leaf>, the
 // leaf being the branch name flattened to one path component. A leaf over the kernel's bound

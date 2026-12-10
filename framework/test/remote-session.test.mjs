@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** lib/remote.mjs read sessions (docs/implementation.md "The remote read path"): the tree index answers
  *  exactly as per-path listings do, the `cat-file --batch` reader fails exactly as per-blob reads do,
  *  and every memo is session-scoped — no session, today's behaviour. Small inline bare repos only. */

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // desktop/loading-states item 6: the Workspace's Capabilities tab — table-row skeletons (the real card
 // rows) after 150ms, tab counts that reserve their width with a pill, a held table that is never set to
 // null by a CLI emit or a sync (it refreshes in place), a failed re-read that keeps the table stale with

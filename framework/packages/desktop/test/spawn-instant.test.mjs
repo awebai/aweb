@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec C: Cmd-Enter spawns instantly. The dialog hands a confirmed press to the background-spawn
 // store (renderer/spawn-jobs.mjs) and closes; the store runs prepare → apply on the real broker,
 // owns the pending roster row and the outcome notice, and keeps the draft for Reopen spawn.

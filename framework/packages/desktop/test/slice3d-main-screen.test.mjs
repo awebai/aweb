@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Desktop UI rework, slice 3d: the main screen looks like the prototype's frame A — the sidebar, the tab strip, the
 // agent view, the key bar and the sheets — in the theme's tokens (pinned acceptance tests). In-memory DOM and CSSOM
 // checks, from the shipped rule text where jsdom can't compute; the live look is the Electron check in the hand-back.

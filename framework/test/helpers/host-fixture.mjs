@@ -8,6 +8,11 @@ import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 import { SYSTEM_TOOL_DIRS } from "../../lib/system-tools.mjs";
 
+// A new test file that does not import the guard fails here, before it can reach a live tmux server
+// or the person's home.
+if (process.env.NODE_TEST_CONTEXT && /\.test\.mjs$/.test(process.argv[1] ?? "") && !globalThis[Symbol.for("oats.test-file-guarded")])
+  throw new Error(`the first line of ${process.argv[1]} must import scripts/test-file-tmpdir.mjs`);
+
 const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 /** The host's own executable of that name: its absolute path on the PATH this process started with. */

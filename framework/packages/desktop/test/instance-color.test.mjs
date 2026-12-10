@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // An instance's colour (#1421 §2): the dot's rule (instance-dot.mjs) and its stylesheet, the backend boundary
 // (server/instance-color.mjs) over `oats instance color`, its argv (cli-adapter.mjs cliInstanceColor), and the name
 // and colour dialog (instance-color-dialog.mjs). The contrast of every colour on every fill a dot is drawn on is

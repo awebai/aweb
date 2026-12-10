@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Main's api proxy lets a Retry's roster read report itself (#1117): POST /api/remote-roster/refresh answers once
 // the server's `oats server roster --json` has landed, and the CLI adapter gives that call its own limit. A
 // proxy that gave up at its ordinary 20 s would fail the Retry while a probe still had time to answer. The

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A lifecycle verb does not need its caller to finish, as a spawn does not
 // (test/spawn-closed-stdout.test.mjs): `oats retire`, `oats session start`, `oats session restart`
 // and `oats instance stop --apply` commit under the home's lifecycle claim, and a caller that closed

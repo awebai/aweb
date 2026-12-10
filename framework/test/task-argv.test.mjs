@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The task text never travels in a launch's argv, where any local user can read it through the process list
 // (awebai/oats#427): claude gets `@TASK.md` (Claude Code inlines the file), codex a fixed pointer to the file,
 // pi `@TASK.md` as before. A home is created 0700 and TASK.md 0600. A command recorded with the earlier

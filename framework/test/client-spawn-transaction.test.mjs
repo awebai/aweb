@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The spawn transaction in the shared home (packages/client/spawn-transaction.mjs, #855 6b-2): prepare, apply the
 // confirmed decision, follow a pending apply, check and recover, each answer classified into one outcome kind.
 // The replies are real /api/spawn views over the Desktop's captured kernel answers, projected by the transaction

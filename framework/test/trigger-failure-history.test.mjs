@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature trigger-failure-history (oats-project/oats#2122, KP-15): a trigger's failed spawns as rows.
 // `failures` (newest first, at most 50, one row per attempt per key) and `failuresTotal` (every failure
 // since the trigger was added) are kept in the trigger's state and answered by `oats trigger status

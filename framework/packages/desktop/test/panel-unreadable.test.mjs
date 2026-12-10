@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec D: a remote the kernel could not read (E_REMOTE_UNREADABLE) no longer erases the roster. The shipped
 // observeDeployment (server/oats-web.mjs, through packages/client/deployment-panel.mjs `failedEntry`) keeps the
 // last observation, marked with the kernel's message and its bounded cause; other failures replace it as before,

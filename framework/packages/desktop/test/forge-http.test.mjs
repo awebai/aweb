@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The shipped HTTP callback and real boundary, with inert injected executors.
 // No listener, native CLI, OAuth, tmux, Electron or browser is started.
 import test from 'node:test';

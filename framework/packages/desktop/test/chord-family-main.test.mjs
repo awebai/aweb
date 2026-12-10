@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // keys.json, main side (chord-family.mjs): the chord family read from this user's file and written
 // when the Shortcuts page asks, and the IPC that hands it to every window. The file system is real,
 // in a temporary OATS_HOME_DIR each test makes and removes, and `home` names a directory that does

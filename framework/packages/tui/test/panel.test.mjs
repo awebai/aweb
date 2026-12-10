@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The panel (lib/panel.mjs): the private tmux server of a run, its control client, the viewer in
 // a window of it, frames, keys, and the sweep of what a crashed run left. Against a FAKE tmux
 // (fixtures/panel/tmux.mjs) behind a shell wrapper in a temp directory: it records every call and

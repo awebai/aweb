@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The two text facts of a roster row (packages/client/roster-row-facts.mjs), shared by the Desktop's sidebar and,
 // later, the Terminal UI's: line 1 the display name, line 2 `<soul>`, with ` · <machine>` for another machine's row (the
 // Desktop UI rework, slice 1; slice 3d: this machine's name only where it says something, as the prototype has it).

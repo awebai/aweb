@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Fetch only what the kernel reads (awebai/oats#384), through the real CLI: a workspace member and a package,
 // each carrying large files nothing reads beside large files a module ships, served with partial fetches
 // (as GitHub serves them) or without (a default git). Sync, discovery, spawn preview and spawn must succeed

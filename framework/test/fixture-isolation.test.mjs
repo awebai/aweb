@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#816: the shared fixture's host isolation. A suite that builds a deployment gets a short
 // base, names and paths sized from that base, an explicit environment for every child it starts, and
 // a check that no process it started still works in the base when it is cleaned up. These pin the

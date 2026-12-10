@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature soul-composed-skills: `oats inspect --soul <soul> --composed-skills` reports every skill an instance
 // of the soul gets — its own and its capabilities' — from the same scratch materialization as --instructions
 // (lib/soul-composition.mjs composeSoulInstructions `inScratch`, lib/instance-inspect.mjs composedSkillsIn,

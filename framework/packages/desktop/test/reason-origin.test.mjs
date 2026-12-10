@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #982: the contract the Desktop's helper hangs its display filter on. A reason's `origin` is there exactly
 // when its sentence is not the shared home's own, so a missing `origin` can never hide a text from outside.
 // Held over generated rows, for every function whose reason the helper (renderer/speaker-line.mjs) is handed:

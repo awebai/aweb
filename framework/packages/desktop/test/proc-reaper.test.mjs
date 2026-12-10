@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Process-group reaper (scripts/proc-reaper.mjs) — the leak-proofing
 // contract from review 4e2667b:
 //   * group ids are RETAINED after leader exit (descendants can outlive the

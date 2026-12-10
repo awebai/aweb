@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Capability warnings (OATS 0.49.0, `hook-event-unsupported`; docs/desktop-cli-api.md § "Capability warnings") on
 // the soul page, the sidebar soul inspector, readiness, the instance Soul tab and the spawn preview: the shared
 // list (capability-warnings.mjs) under a "Warnings" heading, the kernel's words as text, Open capability only

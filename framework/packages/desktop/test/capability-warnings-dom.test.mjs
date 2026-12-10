@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Capability warnings (OATS 0.49.0, hook-event-unsupported) on screen: the one list (capability-warnings.mjs),
 // the capability page's Contents section (`capabilities show`) and Workspace › Setup (id: sources, `workspace
 // status`). jsdom with fixture answers; no CLI, server or GUI.

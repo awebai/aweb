@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // What one deployment's observation becomes for the panel (packages/client/deployment-panel.mjs, #855 1d):
 // the functions the Desktop's server calls between the observer's answer and /api/panel. Pure: every
 // input here is frozen, at every depth, and a function that changed one would throw.

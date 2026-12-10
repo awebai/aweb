@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The synchronized-output gate (#1193, renderer/terminal-sync.mjs): a tmux redraw
 // wrapped in ESC[?2026h … ESC[?2026l reaches xterm in ONE write however the IPC
 // split it, and every other byte reaches it at once and unchanged.

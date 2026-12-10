@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC"; // a clock time on the screen is local: every time here is computed in one zone
 // The model: from the store's state to what is drawn. What it shows is asked of the shared home,
 // so each expected order, word and sentence here is what the shared function answers when it is

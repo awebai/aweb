@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // lib/workspace.mjs — declarations, membership, discovery (module contract §2).
 // Runs against an in-memory fake remote (contract §1 API, REAL parseRepoRef) — no git, no network —
 // plus one integration pass over the Northwind fixture with the real lib/remote.mjs.

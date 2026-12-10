@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Background section (#1579), the shared answer both clients draw: which rows it holds (a row whose own
 // `background` is true, or one under such an ancestor; placement only), the main tree and the section each a
 // tree of its own, the heading's count and wait, and a collapse that hides and rolls up only inside its own

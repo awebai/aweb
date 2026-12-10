@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { instanceId, findRosterInstance, resolveLinkId, clusterInstances } from "../../client/instance-tree.mjs";

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A stop takes the home's claim (awebai/oats#866, #890; feature `lifecycle-claim-stop`).
 //
 // `oats instance stop <name> --apply` holds the lifecycle claim of EVERY target

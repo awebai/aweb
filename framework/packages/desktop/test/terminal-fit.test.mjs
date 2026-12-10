@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The terminal as a native terminal shows it (the operator's review, 2026-10-02):
 // fitTerminal centres the grid in its pane, across and down, with no width kept
 // for a scrollbar tmux never uses; createGlyphRenderer puts xterm on its WebGL

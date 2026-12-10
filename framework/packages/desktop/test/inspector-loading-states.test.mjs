@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // desktop/loading-states, Phase A item 3: the soul inspector (the soul page and the instance
 // sidebar) on the shared data-state model — header and actions at once, detail skeletons after
 // 150ms (never for a fast reply, never a false empty), "Loading soul…" / "Loading instance…";

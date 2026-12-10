@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature instance-board (boardApi 1): the agent's board, the facts it keeps in view for its person and the
 // questions it asks them, in a home file of its own (`.oats-board.json`, lib/instance-board.mjs). Written only by
 // the agent from its own session (`oats instance board set|unset|ask|ask --clear`), read on `oats status --json`

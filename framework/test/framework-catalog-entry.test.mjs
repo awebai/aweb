@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The official catalog's own framework entry (package-catalog.json "oats.framework"), resolved by the
 // real immutable Git resolver against a local stand-in for its repository, built from this checkout's
 // own framework payload (HEAD:./oats-package, the exact candidate tree).

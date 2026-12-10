@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // What the Desktop can show (0.44.0). The Desktop refuses a WHOLE readiness answer whose item reason or remedy
 // is over 1024 characters, or whose team label does not match its grammar (at most 64 characters):
 // readiness clamps every item's text (#725), and a team label is at most 64 characters wherever the kernel

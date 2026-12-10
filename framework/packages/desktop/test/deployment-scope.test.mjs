@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Addressing (#482): every INSTANCE-addressed request resolves only by exact deployment id. A workspace
 // view id (`ws:…`) there never reaches a row and runs nothing; the row's own deployment id resolves inside
 // that deployment only (a home of another deployment of the same view is not admitted). The shipped HTTP

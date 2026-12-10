@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The kernel's own interpreter for every Node child it starts (release-maintainer 40c641b2, 379fc95b,
 // 36811f1a): one answer, kernelNode(), which is process.execPath when the native pair's launcher
 // started this kernel, the inherited OATS_NODE_BIN when it is the very file running this kernel, and

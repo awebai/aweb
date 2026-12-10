@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The machine sweep's lock (lib/session-resume.mjs acquireResumeLock): a claim file (lib/claim.mjs)
 // at `<OATS_HOME_DIR>/session-resume/lock`, held by one sweep at a time, taken over at once from a
 // holder that is verifiably gone or that took it in another boot, never from one that lives or that

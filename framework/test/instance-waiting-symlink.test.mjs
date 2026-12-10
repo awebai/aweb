@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#583: one home, two spellings. A deployment reached through a symlink (or whose
 // agents root is a symlink) has a LEXICAL home, the path as the operator addressed it, and a
 // REAL one, which a session start renders into $OATS_INSTANCE_HOME and writes its boundary

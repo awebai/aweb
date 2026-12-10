@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The sidebar's disclosure (the product owner, 2026-11-19): a row with children shows a chevron and the count of the
 // rows under it, a click on that mark opens or closes the row, and a root of the roster starts collapsed, so the
 // sidebar shows the top-level rows only until one is opened. A waiting row a default collapse hides still rolls up

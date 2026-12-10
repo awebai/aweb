@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A retire and its recorded children, now that a stop takes the home's claim (awebai/oats#866, #890).
 //
 // A retire holds the claim of the home it retires (<instances>/.oats-retirement/claims/<name>.lock,

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // In-memory CSSOM/cascade checks, not browser layout or live-app verification.
 // No scripts, network resources, Electron, CLI or real workspace mutations.
 import test from "node:test";

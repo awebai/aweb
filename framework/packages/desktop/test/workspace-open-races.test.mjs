@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Exercise the shipped shell's async open paths, with controlled request gates
 // instead of Electron imports/IPC. Both successful and rejected stale work lose.
 import test from "node:test";

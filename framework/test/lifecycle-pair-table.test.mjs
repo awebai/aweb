@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The pair table, walked (awebai/oats#866, feature `lifecycle-claim-stop`). A retire, a stop
 // apply, a `session start --resume` (#1559) and every other session start and restart (#1602,
 // feature `lifecycle-claim-start`) hold the home's claim, and `oats worktree add` reads it; a stop apply that cannot WRITE

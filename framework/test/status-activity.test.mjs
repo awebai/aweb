@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature status-activity (KP-5, oats-project/oats#2122): the turn fact. `activity` on `oats status --json`
 // instance rows and on `oats server roster --json` rows: "working" (the harness started a turn that has
 // not ended), "idle" (its last turn ended and no new one started) or null (OATS cannot tell), present

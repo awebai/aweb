@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // What an answer of `oats server roster --json` becomes for a client (packages/client/remote-roster.mjs
 // `remoteRosterState` and `remotePanelEntries`, #855 3a), called as a second client calls them: with what
 // it holds, the outcome of its read and the time of its call. The Desktop's own loop over them is

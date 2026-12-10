@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The Desktop's sync sheet explains E_PACKAGE_INTEGRITY truthfully for each case the REAL kernel refuses
 // (oats-project/oats#1765). `oats sync` uses that one code for several causes and names the case in
 // `details.why` (docs/packages.md, `oats sync`): a pin on a branch, a manifest naming another package id,

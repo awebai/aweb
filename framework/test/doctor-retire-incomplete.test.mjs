@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats doctor` lists every retirement left open as one `retire-incomplete` problem (oats-project/oats#1747):
 // the command that finishes it and the capability whose retire hook failed last. A retirement is
 // open when the home reads quarantined, when its self-retire failed or was interrupted, or when a

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Pure editor-group split model — VS Code semantics (persistent groups,
 // each owning an ordered tab list + active tab; new tabs open into the
 // focused group; the layout survives tab switches).

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Every provider surface gets one stable soul identity (awebai/oats#707): a readiness binding check and
 // a layer operation get OATS_AGENT and OATS_SOUL_ID with the values the soul's hooks and dispatched
 // commands get (#688), from a home and for a soul (--soul), and never an ambient one. Before, a --soul

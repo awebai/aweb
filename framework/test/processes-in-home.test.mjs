@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `processesInHome` answers which live processes work in an instance home, from one scan of the
 // host: /proc on Linux, else one `lsof` listing (#625). Retire removes a home on an empty answer, so a
 // scan counts only when it completed. lsof exits 1 with a full listing when some process could not

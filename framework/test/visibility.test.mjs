@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Visibility (human decision 2026-09-25): souls have no private mode; a private capability is
 // repo-owned — listed with `private: true`, usable only by its own repo's souls.
 //

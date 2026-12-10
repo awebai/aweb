@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Real launchd qualification of the periodic capture service (#1108 D2). Runs
 // only in a dispatched "macOS tests" workflow (fixtures/real-manager.mjs);
 // anywhere else every case skips with that reason, which is not evidence.

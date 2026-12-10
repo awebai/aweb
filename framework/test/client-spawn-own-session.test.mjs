@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A spawn apply runs in a session of its own (packages/client/spawn-apply-cli.mjs `cliSpawnApply`, #855 B),
 // as a lifecycle apply and a start do (client-own-session.test.mjs): a Ctrl-C in the terminal that started a
 // client, or a hang-up when it closes, goes to every process of the client's group, and a spawn that receives

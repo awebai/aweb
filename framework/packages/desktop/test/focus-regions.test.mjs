@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec F, Part 4: F6 / Shift+F6 cycle the window's regions — the sidebar's, top to bottom
 // (workspaces → views, the nav under the list → instance roster), then main → instance panel (2026-10-26) —
 // skipping hidden ones and landing on each region's current item, never <body>. The sidebar's foot (the bar:

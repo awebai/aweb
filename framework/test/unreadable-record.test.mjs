@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // One home's record decides only for that home (awebai/oats#896, first half).
 //
 // A home whose `instance.json` is there and cannot be read as a JSON object (cut off, kept from its

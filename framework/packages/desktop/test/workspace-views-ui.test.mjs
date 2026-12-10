@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Workspace views (#482), renderer side: no deployments block in the sidebar, the roster grouped by
 // deployment ONLY with two or more deployments (one deployment looks exactly as before), the
 // workspace list's one-line entries (unmatched views among them, by name), and the "On <deployment>"

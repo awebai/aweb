@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Messaging identity (decision 27) in the spawn dialog: the choice travels as
 // `--provider <cap> identity.mode=… identity.resident=…` to the soul's
 // messaging provider, gated on spawn-provider-payload, bound by the decision.

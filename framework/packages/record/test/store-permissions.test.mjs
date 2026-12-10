@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // What the record store creates is private to its owner: files 0600,
 // directories 0700 (docs/turn-record-sot.md, "Store layout").
 

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // E_LIFECYCLE_BUSY read by `error.details.holder` (#866): the headline says that waiting ends the refusal
 // only when the kernel says another command runs. Decided from the code, the field and the answering
 // kernel's features, never from the kernel's message.

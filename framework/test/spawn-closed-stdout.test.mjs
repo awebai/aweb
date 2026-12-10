@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A spawn does not depend on its caller to finish. A caller that goes away while `oats spawn` runs
 // (a non-interactive ssh session that ends) closes the spawn's stdout and stderr, and may send it
 // SIGHUP. Whatever the moment, the home ends complete, with its full record, or is rolled back and

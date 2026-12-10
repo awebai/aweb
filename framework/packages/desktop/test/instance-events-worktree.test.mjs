@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The `worktree` event (#801, OATS 0.49.0) in the activity view: the `worktree-added` kind and the `spawned`
 // row's `worktreeHooks`, both read tolerantly (a malformed receipt drops its fact, never the read).
 import test from 'node:test';

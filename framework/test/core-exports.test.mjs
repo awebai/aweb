@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The `./core` export (package.json "exports"; lib/core.mjs) is the kernel's in-process API: the pi
 // adapter, the TUI, packages/record and the Desktop's server import it. Its names, and which of them are
 // async functions, are pinned here: lib/core.mjs moves code into leaves and re-exports it

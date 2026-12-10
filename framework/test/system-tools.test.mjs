@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The one way the kernel finds a system tool (lib/system-tools.mjs): from the system directories,
 // never from the caller's PATH (awebai/oats#915, condition 2).
 import test from "node:test";

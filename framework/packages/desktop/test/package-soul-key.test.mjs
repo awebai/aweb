@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Package souls (feature package-souls, 0.28) in the roster, and the soul key: exactly the kernel's
 // soul-key rule (the owner's decision): a package soul's qualified name `<package>/<soul>`, every
 // other soul's bare name (external included). A row that reports `key` must equal it. Fixtures: team-model-v2/package-souls/, REAL captures (provenance.json) from the

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Private production-entry fixtures; no claim about CLI/manager integration.
 import test from "node:test";
 import assert from "node:assert/strict";

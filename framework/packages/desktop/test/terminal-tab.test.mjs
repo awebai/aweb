@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Shell-composition regressions for the terminal tab (review termlc2): the
 // lifecycle-only tests pass even if the composition performs setup after
 // `await start()` — these drive createTerminalTab, the exact code shell.mjs

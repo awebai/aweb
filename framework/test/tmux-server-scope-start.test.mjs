@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The OATS tmux server's start in a scope of its own (awebai/oats#915, C1-C3), on the fixture's
 // private server: the creator's cgroup and platform are injected, and `systemd-run` is a fake in a
 // fake system directory that records its arguments and runs the command after `--`, as a scope

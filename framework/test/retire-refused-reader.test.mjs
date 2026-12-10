@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The `retire-refused` event (awebai/oats#954), where the kernel's rows meet the Desktop's events
 // reader. This file lives in the root suite because it needs the kernel: the Desktop's own tests
 // run without it.

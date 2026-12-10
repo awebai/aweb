@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Schedules and triggers on a session provider (docs/schedules.md "Kinds" and "Triggers";
 // docs/execution-targets.md "Session providers"): a scheduled wake is the input of a provider
 // home's session (and starts one OATS stopped, as it starts a tmux home), and a scheduled or a

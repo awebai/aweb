@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The spawn dialog scoped to one soul (design board 6): the preview column instead of the
 // chooser, the identity header with "Change soul" switching layouts in place, the segmented
 // Relationship control and the one-border Name field. The dialog is mounted directly with a

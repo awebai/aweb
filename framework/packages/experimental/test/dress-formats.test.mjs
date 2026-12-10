@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // dress reads every capture format: pi and Codex sessions captured by core
 // produce dressable threads. Shares the core fixtures (experimental
 // importing core is the allowed direction); the capture/index assertions

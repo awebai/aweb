@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The harness rename (kernel #194, feature harness, OATS 0.27.0): the Desktop
 // speaks `harness`; with the feature it writes --harness and `harness` keys, and
 // without it (a released kernel) --runtime and `runtime`. Every read takes either

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Static assertions on .github/workflows/release.yml — the binding v0.18.0
 // release sequencing (desktop-dist contract):
 //   * checkout the EXACT tag SHA (github.sha), never a branch ref;

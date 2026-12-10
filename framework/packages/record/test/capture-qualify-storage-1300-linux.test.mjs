@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Storage and durability qualification at 1,300 streams (#1108 checkpoint Q1a):
 // first upgrade over journals the outgoing release made, at production policy;
 // a no-op pass; and a small append to 50 streams. Runs only in a dispatched

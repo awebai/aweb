@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // desktop/loading-states item 8: the context panel's Messaging (Teams) section — the header stays and the
 // body carries the state: compact team-row skeletons after 150ms, a visible failed block with Retry
 // (reads live), the card when the inspection lands, and a re-read when the instance's status identity

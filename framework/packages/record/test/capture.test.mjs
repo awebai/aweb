@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Capture behavior: sessions (idempotence, growth, unparseable lines) and
 // aw client logs (projection, determinism, torn tails).
 

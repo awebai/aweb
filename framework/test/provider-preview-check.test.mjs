@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A preview asks a session provider what the launch will ask it: its `check`, with the launch
 // that is planned, so a spawn or a launch the provider would refuse does not read clean in its
 // preview (found by the bb provider's pre-release run: a preview of a spawn with no full-mode

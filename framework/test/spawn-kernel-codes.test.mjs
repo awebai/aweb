@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats spawn` answers the kernel's own code (awebai/oats#1047, feature spawn-kernel-codes).
 //
 // The kernel stage of a spawn used to answer a regular expression and a dozen names as they were

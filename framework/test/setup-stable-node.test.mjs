@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats setup` hands the turn record's setup the node to write down (awebai/oats#1003): the rule's
 // answer for the node running this kernel, as OATS_NODE_BIN, over whatever the caller's environment
 // held. When the rule has no stable answer the kernel says so, once, in this caller's words.

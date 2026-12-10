@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A home a spawn left (#801, OATS 0.49.0): the retire receipt's `spawnCompensation`, read tolerantly and shown
 // in the result, and the kernel's E_LIFECYCLE_BUSY for a quarantined (`rollbackIncomplete`) row.
 import test from 'node:test';

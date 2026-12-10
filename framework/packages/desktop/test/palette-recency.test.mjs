@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1383: the command palette is the sidebar's tree, ordered by last focus (it supersedes Spec C's flat Recent
 // group; the record is still Spec C's). At every level a node sits where the most recently focused instance of
 // its subtree puts it, never-focused nodes keep the sidebar's order after the rest, and a child stays under its

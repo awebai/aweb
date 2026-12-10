@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // view-local key dispatch — engine-owned effective bindings only.
 // (review 4f57091: the legacy chord-fallback path was removed; the resolver
 // answers exclusively from getBinding — override ?? default ?? registration

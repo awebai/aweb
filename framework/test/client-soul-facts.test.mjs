@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A soul's facts in the shared home (packages/client/soul-facts.mjs): what the Desktop's soul inspector and soul
 // grid say about a soul, as plain data a second client draws the same way. Each sentence is written out here as
 // the Desktop shows it, so a change of wording fails.

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Retire and the home's extra trees (awebai/oats#674). The work-mode briefings let an agent create
 // linked worktrees in its home as `.work-<purpose>`; retirement must never lose what they hold. A
 // verified extra tree is left out of the home's recovery bytes and handled by its own step: removed

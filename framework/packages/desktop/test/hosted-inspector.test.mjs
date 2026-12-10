@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Inert DOM-only ownership checks. The controlled host implements the optional
 // lease contract; it does not stand in for native shell/layout acceptance.
 // F7: the hosted slot now holds INSTANCES (a soul opens as a page in the

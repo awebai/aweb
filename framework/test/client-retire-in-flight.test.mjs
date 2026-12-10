@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The retires a client started, held as Retiring… before the roster says so (awebai/oats#1247,
 // packages/client/retire-in-flight.mjs). A row is held from the send of its retire until the answer is in and a
 // roster read begun after that answer was read; an answer that ran nothing lets it go at once.

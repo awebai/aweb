@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // lib/operator-dispatch.mjs + bin/oats.mjs capabilityCommand — operator-level
 // capability commands from a DEPLOYMENT directory (post-0.25.0 fix B3).
 //

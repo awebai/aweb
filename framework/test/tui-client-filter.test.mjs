@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The kernel's set is the floor of the clients' display filter (awebai/oats#855, section 2,
 // term 7). The kernel never stores or prints a REFUSED_TEXT character in text it did not write
 // (lib/refused-text.mjs); the Desktop and the TUI show such text through the shared

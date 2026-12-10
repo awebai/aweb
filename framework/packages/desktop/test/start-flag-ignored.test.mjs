@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A Start or Restart that worked while Claude Code ignored the channel option (OATS 0.52.0, awebai/oats#917):
 // the start's successful answer carries `launchPrompts: {status: "flag-ignored", ...}` and the kernel's own
 // words as one string among its `warnings`. The start worked, so the dialog closes and the terminal opens as

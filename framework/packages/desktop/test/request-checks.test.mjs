@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // server/request-checks.mjs through its exports, with the file system the one boundary replaced:
 // the refusals no real file on this host can reach (the real server and real files are driven in
 // backend-startup-checks.test.mjs).

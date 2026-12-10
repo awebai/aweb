@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // The Capabilities view as the frame draws it (Spec 7, Done 2 and 3): the list of capabilities in
 // their sections and groups in the sidebar, the selected capability's detail beside it, the bodies of

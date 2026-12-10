@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // oats.core and oats.setup split one surface by audience: oats.core is day-to-day
 // OATS operation from inside an instance; oats.setup is the setup and config of
 // an OATS workspace. oats.core is a default nearly every soul carries, so it must

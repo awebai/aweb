@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The agent view (renderer/agent-board.mjs) meets WCAG AA 4.5:1 on the surface it is painted over, in every built-in
 // theme: computed from the shipped shell.css, resolved through the theme's tokens. Token colours only, and nothing
 // above the text is translucent (no opacity compositing over text; a disabled option is its own token pair).

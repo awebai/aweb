@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature soul-composed-instructions: `oats inspect --soul <soul> --instructions` reports the AGENTS.md
 // a spawn of that soul here (no flags) would write, with where each part of it is
 // (lib/soul-composition.mjs composeSoulInstructions, lib/instance-inspect.mjs withComposedInstructions).

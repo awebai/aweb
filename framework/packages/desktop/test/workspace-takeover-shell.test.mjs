@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A take-over in the shell, both sides. The holder (another window took its workspace over, main's
 // window:release-workspace): the shipped releaseTakenWorkspace answers main first, with the layout it shows of
 // the workspace (layout-handover.mjs describeLayout: its terminals and split), then leaves the workspace

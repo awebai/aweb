@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Caller attribution is independent of lineage. Every launch is scaffold-only;
 // the deployment helper supplies private HOME/cache/tmux paths and inert harnesses.
 import test from "node:test";

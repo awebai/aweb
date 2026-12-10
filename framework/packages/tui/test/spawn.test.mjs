@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // Spawning an agent in the store and the model (docs/tui.md, "Spawning an agent"; Spec 6-spawn):
 // the keys that open the prompt and from where, the picker, the preview's focus ring and fields,

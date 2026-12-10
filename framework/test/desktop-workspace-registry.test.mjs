@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Workspace suggestions + runtime add (phase-2 hook 3) — privileged-side
 // decision tests: bounded discovery, validation, canonicalization,
 // suggestion-set provenance, foreign-server fail-closed, and latest-intent

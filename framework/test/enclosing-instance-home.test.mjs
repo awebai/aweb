@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The instance home a capability command finds from its working directory when the harness
 // stripped the session env (#342): the directory the shell names, so an attached instance's
 // work/ (a symlink into its owner's tree) keeps the instance it belongs to.

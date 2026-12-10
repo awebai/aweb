@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats doctor` lists what retires left behind (#703 part 2a): one information line per recovery
 // copy and per retained worktree, read-only and helper-free, with no new key in --json.
 import test from "node:test";

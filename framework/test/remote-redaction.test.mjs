@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** Remote refusal rendering: synthetic credentials only, no network or shared cache. */
 import test from "node:test";
 import assert from "node:assert/strict";

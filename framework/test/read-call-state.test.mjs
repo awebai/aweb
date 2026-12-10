@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The deployment reads' per-call state (awebai/oats#1630, lib/read-call.mjs READ_STATE): a process that answers
 // `oats status` and `oats workspace status` many times must forget, between calls, everything a one-shot CLI
 // forgets at exit. A tripwire: the reads' import closure (the leaves lib/hot-reads.mjs lists for both reads, and

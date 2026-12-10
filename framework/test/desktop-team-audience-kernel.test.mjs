@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The Teams board's "Default for" / "May join" (packages/desktop/renderer/computer-teams.mjs teamAudience)
 // are derived in the renderer from the committed souls: map; the kernel is the authority on a soul's teams
 // (lib/teams.mjs soulTeams). This pins the one to the other: for each fixture, the kernel builds the

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The checks of a launch read the environment its pane will have (awebai/oats#993): the folder-trust
 // check, the harness-package gate and the remedy it prints, the `harness-trust` readiness item and
 // `oats harness trust` read HOME and the three selectors (CLAUDE_CONFIG_DIR, CODEX_HOME,

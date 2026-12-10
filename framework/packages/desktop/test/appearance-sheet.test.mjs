@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Appearance sheet (renderer/theme-picker.mjs createAppearanceSheet; the Desktop UI rework, slice 4): the theme,
 // the terminals' font and their size in one sheet. It replaces the theme picker and the font picker, whose tests
 // (theme-picker.test.mjs, font-picker.test.mjs) it carries over: the marks, the keys, the focus rules, the

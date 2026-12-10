@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // 0.31 session defaults: oats-local.yaml `session.tmuxSession` and the tmux session a NEW launch opens
 // in, liveness that reads each home's RECORDED tmux session, and a keep-dir self-retire of a pre-0.31
 // home.

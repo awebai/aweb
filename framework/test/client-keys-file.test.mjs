@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // keys.json of the shared home (packages/client/keys-file.mjs): the chord family both clients bind, read from the
 // file's text with no fs, and the text the Desktop writes. Every way the file can fail is the default, Alt; a family
 // the file names stays, Ctrl+Alt included.

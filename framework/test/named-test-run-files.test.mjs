@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // scripts/named-test-run.mjs running files: each alone, one after another, with its counts, its exit
 // status and its duration; a failing file fails the run and the ones after it still run; a file
 // that does not end is killed with its whole process group, reported as timed out, and the run

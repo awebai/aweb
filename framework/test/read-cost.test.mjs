@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The reads' own cost (#1630): one read does each piece of work once, and keeps nothing for the next; under
 // --max-age a status display reuses a recent gh login as it reuses a head (display only: an act asks gh live).
 import test from "node:test";

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The layout a workspace takes with it in a take-over (renderer/layout-handover.mjs): main refuses a
 // descriptor whole unless it is the closed shape within its bounds, the window it comes from describes only
 // its terminals of that workspace, and the window that takes it lays out what it could open again.

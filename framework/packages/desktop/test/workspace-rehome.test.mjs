@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Workspace views (#482): nothing saved is dropped. Per-workspace state keyed by a deployment id (a
 // local path, `remote:<server>:<target>`) — the selection, the tab layout memory, the active-terminal
 // memory, open terminal/view/file tabs, collapsed rows and stored spawn jobs — moves to the view that

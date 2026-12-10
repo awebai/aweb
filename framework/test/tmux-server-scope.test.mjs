@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Whether the OATS tmux server is started in its own systemd scope (awebai/oats#915, C1): only on
 // Linux, only from inside a systemd service or a scope of the user manager, only on the unified cgroup
 // hierarchy; and whether each agent's harness is launched in a scope of its own (agentScope).

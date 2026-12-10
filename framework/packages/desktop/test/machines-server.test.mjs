@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #517: a workspace's own machines on the server side — filtering by the window's key, the one-time
 // backfill of unknown keys, and the check/remove/connect admissions.
 import test from 'node:test';

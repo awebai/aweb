@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats status` text prints a lost session as LOST (#1617): the word of each row (lib/status-words.mjs)
 // from fixture rows, and the line under a LOST row that names the way back, local and `--server`; then
 // the real CLI over homes that read lost, stopped, exited and never launched, here and through a fake

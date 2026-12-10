@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #682: the inspect fixtures carry the briefing a current instance receives. Every composed AGENTS.md string
 // under test/fixtures holds the kernel's instance-boundary and work-mode blocks verbatim between their markers;
 // each must equal what the kernel composes for that block today: its own goldens (test/golden/*/AGENTS.md at the

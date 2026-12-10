@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Soul launch preferences in the views (feature launch-preference, OATS 0.30; docs/desktop-cli-api.md
 // "Launch preferences", oats feat/030-launch-preference @76cd1843; decoders in #287). Consumer-first:
 // the kernel does not emit `launch` yet, so each Launch here is DERIVED (marked) from the contract's

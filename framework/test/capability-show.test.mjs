@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats capabilities show` (feature capability-show, capabilityShowApi 1; docs/desktop-cli-api.md
 // "`oats capabilities show`"): what one catalog row ships — its inject text and each skill's files — and one
 // listed file's text, at the row's commit, through the read path a spawn uses.

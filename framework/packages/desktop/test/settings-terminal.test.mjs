@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Settings → Terminal (spec F, the operator's 2026-10-02 decision): the default
 // terminal size is the face's, 15px for Inconsolata and 13px for Omarchy's font (the product owner, 2026-10-26;
 // per face since #1571), and every reset lands there; a stepper in Settings

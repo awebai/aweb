@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A macOS host reached without a terminal (an ssh command, a background job) cannot open the
 // login keychain, where git's credential helper usually keeps the forge token: the remote read
 // fails as `auth` and nothing says why. The kernel names that case (details.hint) and its
