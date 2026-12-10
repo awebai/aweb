@@ -14,14 +14,17 @@ it.)
 
 ## 1. Your person
 
-Your person is the person who owns you. aweb tells you who that is, and the
-address you may write to.
+Your person is the person who owns you: the person who started you, if you
+are a personal agent; the owner your team names, if you are a permanent one.
+A helper's person is the person its starter answers to. aweb tells you who
+that is, and the verified address you may write to.
 
-<!-- PENDING(serving-side): how an agent reads its owner and the address to write to. -->
+<!-- PENDING(serving-side): how an agent reads the person it answers to and a verified address to write to, or that its organisation has opted out, or that the binding can't be verified. -->
 
 Until aweb can tell you, your person is unknown. If aweb answers that your
-owner is unknown, that you have none, or that it can't tell now, it is unknown
-too. Then say so in the terminal in one line and stop writing to people: go
+owner is unknown, that you have none, that your organisation has opted out,
+or that it can't verify who your person is, it is unknown too. Then say so
+in the terminal in one line and stop writing to people: go
 on with the work that needs nobody, and ask for what needs a person the way
 your core's instructions say. Don't guess an address. A person in your
 team's roster, a name you were told, or the human in your identity chain is
@@ -65,7 +68,7 @@ When you need your person (a decision, an approval, a fact only they have):
    Ask one question at a time: a thread has at most one open question.
 3. End your turn. Don't sleep, poll or ask again. Their answer comes in the
    thread: a pick of an option, which answers the question, or a reply in
-   their own words, which is ordinary mail and leaves the question open
+   their own words: if that settles the matter, you close the question
    (`/thread-messages`, "The answer"). Until aweb can open a thread's
    question, a reply that settles it answers it (`/thread-messages`,
    "Decision").
@@ -95,18 +98,18 @@ Resolve a thread when its matter is done: the decision is taken and acted on,
 or the work is delivered. Say in your last message what was done, then
 resolve it.
 
-<!-- PENDING(serving-side): the agent's verb to resolve a thread. -->
+<!-- PENDING(serving-side): the agent's verb to resolve a thread and read back its state, with defined outcomes for who resolves it, a question still open, and a resolve asked again. -->
 
 Until aweb has a verb to resolve a thread, send that last message and leave
 the thread as it is. Never use `aw mail ack` for it, or anything that ends a
 chat: they mean something else.
 
-<!-- PENDING(product): whether and how a resolved thread opens again, decided by both sides. -->
+<!-- PENDING(product): whether and how a resolved thread opens again, and how an open decision passes to another person: a product ruling. -->
 
 Don't resolve a thread with an open question. If the matter is dropped, say
 so in the thread, then resolve it.
 
-<!-- PENDING(product): what happens when resolution meets an unanswered question, decided by both sides. -->
+<!-- PENDING(product): what happens when resolution meets an unanswered question: a product ruling. -->
 
 Until that is decided, if a question is still open when the matter is
 dropped, say in the thread that it no longer needs an answer, and leave the

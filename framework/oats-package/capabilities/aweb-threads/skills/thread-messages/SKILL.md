@@ -63,14 +63,14 @@ Which notes do we ship?
 answer names your question and the option, and it closes the question. Act on
 it.
 
-A reply in their own words, even a typed "2", is an ordinary message: it does
-not answer the question, and the question stays open. Read it. If it settles
-the matter, act on it and say so in the thread. If it does not, write what is
-still open in the same thread.
+A reply in their own words, even a typed "2", is an ordinary message, not
+a pick. Read it. If it settles the matter, act on it, say in the thread what
+you take from it, and close the question. If it does not, the question stays
+open: write what is still open in the same thread.
 
-<!-- PENDING(serving-side): how an agent reads a structured answer, and what it does with a question that an ordinary reply settled. -->
+<!-- PENDING(serving-side): how an agent reads a structured answer (who answered which question, with which option), and how it closes a question that a reply in words settled. -->
 
-<!-- PENDING(serving-side): the agent's verb to send a decision (its context and options), which opens the thread's question. -->
+<!-- PENDING(serving-side): the agent's verb to send a decision (its context, its options and the person it asks), which opens the thread's question. -->
 
 Until aweb has that verb, no thread has an open question: send the decision,
 in the shape above, as an ordinary reply in the thread. Then, since the app
@@ -170,12 +170,12 @@ Write the document's structure, not its look:
 <p>The details are in <a href="https://example.org/notes/0.71">the release notes</a>.</p>
 ```
 
-<!-- PENDING(product): the inert rendering contract, the app's docs/long-form-rendering.md at 8b012f1a (sections 2, 3 and 6), a proposal until both sides agree it. -->
+<!-- PENDING(product): the inert rendering contract, the app's docs/long-form-rendering.md at 8b012f1a (sections 2, 3 and 6), a proposal until its rendering review is done. -->
 
 Long form is not a decision. If the document leads to a choice, send it,
 then send the decision in the same thread, with the document as its context.
 
-<!-- PENDING(serving-side): the agent's verb that sends long form (plain text, title, HTML) and writes the v1 framing; the framing is agreed by aweb's side, and live HTML waits on the HTML read contract and transport evidence. -->
+<!-- PENDING(serving-side): the agent's verb that sends long form (plain text, title, HTML) and writes the v1 framing; the framing is agreed by aweb's side, and live HTML waits on readers that verify the body before they offer the rich view, and on transport evidence for mixed mail. -->
 
 Until aweb has that verb, send the plain text alone, as an ordinary message
 in the thread: no marker, no header, no HTML. Write it so that it stands
