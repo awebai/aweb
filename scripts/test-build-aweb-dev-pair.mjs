@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -72,6 +72,21 @@ test('install.sh installs the pair beside it for this user, and a rerun changes 
   copyFileSync(join(ROOT, 'scripts', 'install-aweb.sh'), join(packet, 'install.sh'));
   const env = { HOME: home, PATH: process.env.PATH };
   const install = () => spawnSync('sh', [join(packet, 'install.sh')], { encoding: 'utf8', cwd: '/', env });
+
+  // A Node.js its group can write, as nvm makes it under umask 002: aweb would
+  // refuse to run on it, so the install says what fixes every directory.
+  const nvm = join(root, "o'nvm"), version = join(nvm, 'v24'), node = join(version, 'node');
+  mkdirSync(version, { recursive: true });
+  writeFileSync(node, `#!/bin/sh\nexec '${process.execPath}' "$@"\n`);
+  for (const path of [nvm, version, node]) chmodSync(path, 0o775);
+  env.PATH = `${version}:${process.env.PATH}`;
+  const stopped = install();
+  assert.equal(stopped.status, 1, stopped.stdout);
+  assert.equal(existsSync(join(home, '.local')), false);
+  const chmod = stopped.stderr.split('\n').find(line => line.startsWith('  chmod '));
+  assert.ok(chmod, stopped.stderr);
+  for (const path of [nvm, version, node]) assert.ok(chmod.includes(path.replaceAll("'", "'\\''")), chmod);
+  assert.equal(spawnSync('sh', ['-c', chmod]).status, 0);
 
   const link = join(home, '.local', 'bin', 'aweb');
   const releases = join(home, '.local', 'share', 'aweb'), release = join(releases, '0.0.0-test');
