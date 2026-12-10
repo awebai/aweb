@@ -83,6 +83,8 @@ type teamJoinOutput struct {
 	MemberDIDKey  string `json:"member_did_key"`
 	MemberDomain  string `json:"member_domain"`
 	Membership    string `json:"membership"`
+	// Connected is whether the person is connected to the team's service.
+	Connected bool `json:"connected"`
 }
 
 // teamInvitation is what the invited person is given: where their
@@ -111,7 +113,9 @@ func newTeamInviteCmd() *cobra.Command {
 		Use:   "invite <email | did:aw | domain/name>",
 		Short: "Invite a person into a team",
 		Long: "Invite a person into one team, by their email address:\n\n" +
-			"  aweb team invite bob@example.com --team TEAM:DOMAIN\n\n" +
+			"  aweb team invite bob@example.com\n\n" +
+			"They are invited into the team you are in; --team says which when you are in\n" +
+			"several. The organisation's admin team is invited into only by --team.\n\n" +
 			"You invite as the person signed in on this machine (--human and --human-domain\n" +
 			"name another), as a member of the organisation's admin team (--admission-team\n" +
 			"names another). Give the printed invitation to them privately; they accept it\n" +
@@ -172,7 +176,7 @@ func newTeamInviteCmd() *cobra.Command {
 			return printOutput(cmd, out, formatTeamInvite)
 		},
 	}
-	cmd.Flags().StringVar(&request.Team, "team", "", "The team, as name:domain")
+	cmd.Flags().StringVar(&request.Team, "team", "", "The team, as name:domain (by email: the one you are in, besides the admin team)")
 	cmd.Flags().StringVar(&request.HumanDomain, "human-domain", "", "The domain that issued the person's did:aw")
 	cmd.Flags().StringVar(&request.Name, "name", "", "The person's name in the team (an address's name by default)")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
@@ -230,7 +234,8 @@ func newTeamJoinCmd() *cobra.Command {
 			"machine; with nobody signed in, an invitation sent to your email address\n" +
 			"(--address) gets you an ID first, and you enter the code we email you.\n\n" +
 			"--human and --human-domain join as another person on this machine. --name is\n" +
-			"your name in the team, when the invitation leaves it to you." + humanSigningHelp,
+			"your name in the team, when the invitation leaves it to you. Joining connects\n" +
+			"you to the team's service, so your teammates can write to you." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var person *personSelection
@@ -247,6 +252,9 @@ func newTeamJoinCmd() *cobra.Command {
 				if err := personAtTerminal(person); err != nil {
 					return err
 				}
+			}
+			if person != nil {
+				defer askPassphraseOnce(person)()
 			}
 			input := newHostedJoinInput(cmd.InOrStdin(), cmd.ErrOrStderr())
 			raw, err := input.line("Paste the team invitation you were sent: ")
@@ -267,11 +275,13 @@ func newTeamJoinCmd() *cobra.Command {
 				if person, err = selectedOrNamedPerson(cmd, human, humanDomain); err != nil {
 					return err
 				}
+				defer askPassphraseOnce(person)()
 			}
 			out, err := executeTeamJoin(cmd.Context(), person, invitation, teamServiceResolver)
 			if err != nil {
 				return err
 			}
+			out.Connected = connectJoined(cmd.Context(), person, "", out.TeamID, teamServiceResolver, cmd.ErrOrStderr())
 			return printOutput(cmd, out, formatTeamJoin)
 		},
 	}
@@ -298,12 +308,7 @@ func formatTeamInvite(v any) string {
 
 func formatTeamJoin(v any) string {
 	out := v.(teamJoinOutput)
-	verb := "Joined"
-	if out.Status == "already_joined" {
-		verb = "Already joined"
-	}
-	return fmt.Sprintf("%s %s as %s, with %s (%s, issued by %s). Membership: %s.\n",
-		verb, out.TeamID, out.Alias, out.MemberDIDAW, out.MemberDIDKey, out.MemberDomain, out.Membership)
+	return fmt.Sprintf("You are in %s as %s.\n", out.TeamID, out.Alias)
 }
 
 // executeTeamInvite is the invitation from the standing home that holds the

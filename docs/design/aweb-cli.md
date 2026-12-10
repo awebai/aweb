@@ -1908,6 +1908,11 @@ still require their own implementation and proof.
 
 ### 3.7 Hosted team creation (.33)
 
+A person signed in on this machine makes a team with
+`aweb id team create --name NAME` alone. They act as their organisation's admin
+team; its service, or their own-domain founder home, is found from it; and the
+team is private and displayed by its name. The flags below say otherwise.
+
 `aweb id team create --service <B> --team <acting team>`, run by a person
 (`--human`, `--human-domain`) who is a member of the acting team, asks the
 hosted service B to create a team in that team's namespace. The service keeps
@@ -2022,6 +2027,11 @@ team with that key. Beside `--identity-home` or an ambient standing home,
 A self-held person's live roster read of a recipient, such as a mail to an
 alias of a private team, is signed through the person's session, as their
 other member reads are (`RegistryClient.ResolveTeamMemberWithSigner`).
+
+Joining connects the person to the team's service as its last step, with the
+passphrase asked for once. JSON says `connected`; a failed connect leaves them
+in the team, exits 0 and says on stderr how to try again. Creating a hosted
+organisation or team connects its creator the same way.
 
 `aweb team join --human ID --human-domain D [--json]` reads the invitation
 from stdin, one line of at most 4096 bytes. A person whose key is in their

@@ -30,8 +30,8 @@ type hostedTeamCreateRequest struct {
 	Name        string
 	DisplayName string
 	Visibility  string
-	// Service is the acting team's service, the API base its verified server
-	// record names.
+	// Service, when given, must be the acting team's, the one its verified
+	// server record names.
 	Service string
 	// Team is the acting team's canonical id: the person's membership that
 	// holds teams.create.
@@ -47,6 +47,9 @@ type hostedTeamCreateOutput struct {
 	TeamDIDKey    string `json:"team_did_key,omitempty"`
 	ServerURL     string `json:"server_url,omitempty"`
 	RegistryURL   string `json:"registry_url"`
+	// Connected is whether the person, who is in the team, is connected to
+	// its service.
+	Connected bool `json:"connected,omitempty"`
 }
 
 // hostedTeamNamePattern and the bounds below are the service's closed
@@ -170,27 +173,24 @@ var hostedTeamRefusals = map[int]map[string]struct {
 }
 
 // executeHostedTeamCreate is the hosted lane of `aweb id team create`: the
-// person p, at their terminal, asks the service req names to create a team
+// person p, at their terminal, asks their acting team's service to create a team
 // in their acting team's namespace, as their member of that team.
 //
 // Before their key is unlocked, the request must be the service's closed
 // request for a name other than the acting team's, and their record, chain
 // and membership of the acting team must be current at its pin, as for
 // person connect (executePersonConnect). Their one signing session then
-// reads the acting team as its member and its server record must name
-// exactly the service. Before the request is first sent, it is kept in their
+// reads the acting team as its member; its server record names the
+// service, which is the one req gives if it gives one. Before the request is first sent, it is kept in their
 // record (hostedTeamCreateRecord); a kept request with other operands is
 // refused, never replaced. The request is sent once. A pending answer keeps
 // the service's instruction with the request; a registered answer is
-// success only when the registry confirms it (confirmHostedTeam), and is
-// then released. Every answer must name the kept instruction and the team
+// success only when the registry confirms it (confirmHostedTeam) and the
+// person, whom the service admitted, is in it on this machine
+// (installCreatedTeam), and is then released. Every answer must name the kept instruction and the team
 // expected in the acting team's namespace.
 func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hostedTeamCreateRequest, resolver awid.TXTResolver) (hostedTeamCreateOutput, error) {
 	body, err := hostedTeamCreateBody(req)
-	if err != nil {
-		return hostedTeamCreateOutput{}, err
-	}
-	base, err := checkServiceBase(req.Service)
 	if err != nil {
 		return hostedTeamCreateOutput{}, err
 	}
@@ -222,29 +222,30 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 	if req.Name == membership.team {
 		return hostedTeamCreateOutput{}, usage("--name names the acting team %s; the new team needs another name", membership.teamID)
 	}
-	if membership.awebURL != "" && membership.awebURL != base {
-		return hostedTeamCreateOutput{}, fmt.Errorf("human %s's membership of %s records another service; a membership is bound to one service", record.StableID, membership.teamID)
+	if err := checkGivenService(req.Service, record.StableID, membership); err != nil {
+		return hostedTeamCreateOutput{}, err
 	}
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
 		return hostedTeamCreateOutput{}, err
 	}
 	teamID := awid.BuildTeamID(membership.domain, req.Name)
-	attempt := hostedTeamCreateAttempt{
-		Person: record.StableID, PersonDIDKey: record.DIDKey, ActingTeam: membership.teamID,
-		Service: base, Registry: membership.pin, TeamID: teamID, Request: string(body),
-	}
 	kept := hostedTeamCreateRecord(selected.dir, membership.domain, req.Name)
 
 	session, err := custody.session(p, selected)
 	if err != nil {
 		return hostedTeamCreateOutput{}, err
 	}
-	session.operation = "create team " + teamID + " at " + base + " as " + membership.cert.Alias + " of " + membership.teamID
+	session.operation = "create team " + teamID + " as " + membership.cert.Alias + " of " + membership.teamID
 	session.watchSignals()
 	defer session.close()
 	sign := personSigner(session, personDomain, selected)
-	if _, err := verifyTeamServerRead(ctx, resolver, membership.pin, membership.domain, membership.team, membership.teamID, base, personTeamRead(membership, record.DIDKey, sign)); err != nil {
+	base, err := personTeamService(ctx, resolver, req.Service, record.StableID, membership, personTeamRead(membership, record.DIDKey, sign))
+	if err != nil {
 		return hostedTeamCreateOutput{}, err
+	}
+	attempt := hostedTeamCreateAttempt{
+		Person: record.StableID, PersonDIDKey: record.DIDKey, ActingTeam: membership.teamID,
+		Service: base, Registry: membership.pin, TeamID: teamID, Request: string(body),
 	}
 
 	// The original request is kept before it is first sent, and each send is
@@ -363,6 +364,10 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 		if err := confirmHostedTeam(ctx, resolver, membership.pin, membership.domain, req.Name, teamDIDKey, base); err != nil {
 			return hostedTeamCreateOutput{}, err
 		}
+		unchanged := func() error { return personUnchanged(personDomain, selected) }
+		if err := installCreatedTeam(ctx, resolver, selected, membership, req.Name, teamDIDKey, sign, unchanged); err != nil {
+			return hostedTeamCreateOutput{}, err
+		}
 		// Only this create's own original is released: the one it kept,
 		// still the same request answered under this instruction. Another
 		// completion may have released it, and a later run kept its own
@@ -407,11 +412,13 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 	return hostedTeamCreateOutput{}, refuse(code, "team %s: %s", teamID, known.says)
 }
 
-// runHostedTeamCreate is the command line's hosted lane: a nonempty
-// --service, as the person --human and --human-domain select, never a home,
-// in the acting team's namespace and at its registry.
+// runHostedTeamCreate is the command line's hosted lane, as the person
+// --human and --human-domain select or the one signed in here, never a home,
+// in the acting team's namespace and at its registry. Unless they say
+// otherwise they act as their organisation's admin team, and the team is
+// private and displayed by its name.
 func runHostedTeamCreate(cmd *cobra.Command, req hostedTeamCreateRequest, human, humanDomain string) error {
-	if strings.TrimSpace(req.Service) == "" {
+	if cmd.Flags().Changed("service") && strings.TrimSpace(req.Service) == "" {
 		return usage("--service must name the acting team's service")
 	}
 	for _, name := range []string{"namespace", "registry"} {
@@ -419,27 +426,66 @@ func runHostedTeamCreate(cmd *cobra.Command, req hostedTeamCreateRequest, human,
 			return usage("--%s is the local create's; the hosted create uses the acting team's namespace and registry", name)
 		}
 	}
-	if !personRequested(cmd) {
-		return usage("--service creates the team as a person: give --human and --human-domain")
-	}
-	p, err := selectPerson(cmd, human, humanDomain)
+	p, err := selectedOrNamedPerson(cmd, human, humanDomain)
 	if err != nil {
 		return err
 	}
-	req.Team = selectedTeam(cmd)
+	if !cmd.Flags().Changed("display-name") {
+		req.DisplayName = req.Name
+	}
+	if !cmd.Flags().Changed("visibility") {
+		req.Visibility = "private"
+	}
+	defer askPassphraseOnce(p)()
+	if req.Team = selectedTeam(cmd); req.Team == "" {
+		if req.Team, err = onlyAdminTeam(p); err != nil {
+			return err
+		}
+	}
 	out, err := executeHostedTeamCreate(cmd.Context(), p, req, teamServiceResolver)
 	if err != nil {
 		return err
 	}
+	if out.Status == "registered" {
+		out.Connected = connectJoined(cmd.Context(), p, out.ServerURL, out.TeamID, teamServiceResolver, cmd.ErrOrStderr())
+	}
 	return printOutput(cmd, out, formatHostedTeamCreate)
+}
+
+// onlyAdminTeam is the one admin team p is in, which creates their
+// organisation's teams.
+func onlyAdminTeam(p *personSelection) (string, error) {
+	selected, err := loadHumanParent(awconfig.NormalizeDomain(p.Domain), strings.TrimSpace(p.ID))
+	if err != nil {
+		return "", err
+	}
+	state, err := awconfig.LoadTeamStateFromIdentityHome(selected.dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	var teams []string
+	if state != nil {
+		for _, teamID := range state.AvailableTeamIDs() {
+			if _, name, err := awid.ParseTeamID(teamID); err == nil && name == "admin" {
+				teams = append(teams, teamID)
+			}
+		}
+	}
+	switch len(teams) {
+	case 0:
+		return "", usage("you are in no organisation's admin team, which makes its teams; ask somebody who is")
+	case 1:
+		return teams[0], nil
+	}
+	return "", usage("you are in several organisations' admin teams; say which makes this team, with --team: %s", strings.Join(teams, ", "))
 }
 
 func formatHostedTeamCreate(v any) string {
 	out := v.(hostedTeamCreateOutput)
 	if out.Status == "registered" {
-		return fmt.Sprintf("Created team %s (instruction %s)\nTeam key: %s\nService: %s\nConfirmed at registry: %s\n", out.TeamID, out.InstructionID, out.TeamDIDKey, out.ServerURL, out.RegistryURL)
+		return fmt.Sprintf("Team %s is ready, and you are in it.\n", out.TeamID)
 	}
-	return fmt.Sprintf("The service is creating team %s (instruction %s); it is not registered yet.\nRun the same command again to learn its result.\n", out.TeamID, out.InstructionID)
+	return fmt.Sprintf("Team %s is being made. Run the same command again to see whether it is ready.\n", out.TeamID)
 }
 
 // personTeamRead reads the person's team at its pin as the team's member,

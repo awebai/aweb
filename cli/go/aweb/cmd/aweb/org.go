@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/awebai/aw/aweb/internal/foundercli"
@@ -43,7 +44,12 @@ func newOrgCommand() *cobra.Command {
 		return nil
 	}, RunE: func(cmd *cobra.Command, args []string) error {
 		if !cmd.Flags().Changed("root-domain") {
-			return foundercli.RunHostedCreate(cmd, args[0])
+			return foundercli.RunHostedCreate(cmd, args[0], func(ctx context.Context, id, domain, teamID string) bool {
+				person := &personSelection{ID: id, Domain: domain, Show: cmd.ErrOrStderr()}
+				personAt(person)
+				defer askPassphraseOnce(person)()
+				return connectJoined(ctx, person, "", teamID, teamServiceResolver, cmd.ErrOrStderr())
+			})
 		}
 		for _, flag := range []string{"service", "auth-home", "timeout"} {
 			if cmd.Flags().Changed(flag) {
