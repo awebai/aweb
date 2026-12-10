@@ -66,7 +66,7 @@ func TestManagedDeregisterCLIRejectsPendingStop(t *testing.T) {
 	go ServeControl(ctx, broker)
 	waitFor(t, "control ready", func() bool { _, err := Call(store.SocketPath(), ControlRequest{Op: OpStatus}); return err == nil })
 	cmd := exec.Command(bin, "wake", "deregister", "--home", home, "--state-dir", store.Dir(), "--json", "--require-managed-stop", "--expect-registration", expectPath)
-	cmd.Env = append(os.Environ(), "AW_NO_UPDATE_CHECK=1", "AWEB_IDENTITY_HOME=")
+	cmd.Env = append(os.Environ(), "HOME="+root, "AW_NO_UPDATE_CHECK=1", "AWEB_IDENTITY_HOME=")
 	type result struct {
 		out []byte
 		err error
@@ -516,7 +516,7 @@ func TestManagedDeregisterCLIExportAndPositiveReceipt(t *testing.T) {
 	waitFor(t, "control ready", func() bool { _, err := Call(store.SocketPath(), ControlRequest{Op: OpStatus}); return err == nil })
 	run := func(args ...string) ([]byte, error) {
 		cmd := exec.Command(bin, args...)
-		cmd.Env = append(os.Environ(), "AW_NO_UPDATE_CHECK=1", "AWEB_IDENTITY_HOME=")
+		cmd.Env = append(os.Environ(), "HOME="+root, "AW_NO_UPDATE_CHECK=1", "AWEB_IDENTITY_HOME=")
 		return cmd.CombinedOutput()
 	}
 	out, err := run("wake", "status", "--state-dir", store.Dir(), "--json")
