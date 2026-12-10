@@ -23,6 +23,8 @@ STEPS = [
 ]
 ARTIFACTS = ".aweb-seat-binding-v1"
 SEAT_HOME = ".aweb-standing-seat"
+# How a Claude agent gets its mail: the start's launch of aweb's own channel plugin (seat-start.mjs).
+CHANNEL = "plugin:aweb-channel-standing@inline"
 SETTLED = {"admitted", "recovered", "already_admitted"}
 # The kernel's hook has 120 s; the spawn around it, its sync and its readback get more.
 SPAWN_TIMEOUT = 300
@@ -91,16 +93,39 @@ def check_registered(result: dict, status: dict, home: str, team_id: str) -> dic
     return rows[0]
 
 
-def check_started(files: dict, admission: dict, binding_id: str, team_id: str) -> None:
-    """The seat start's kept results: one for every step; the admit's is the settled admission handed back; the
-    certificate step installed exactly that certificate for this binding."""
-    missing = [
+def check_channel(launch: dict, status: dict, home: str) -> None:
+    """A Claude agent's mail comes through its own channel: its recorded LAUNCH loads the plugin and says so to
+    the agent, and the installed client's `wake status --home HOME --json` has no registration of HOME. No broker
+    runs, so its one verdict is daemon_not_running, registered or not: the row is what tells."""
+    hooks = launch.get("hooks") or {}
+    if (
+        CHANNEL not in (hooks.get("launch") or {}).get("claude", "").split()
+        or (hooks.get("env") or {}).get("AWEB_DELIVERY") != "channel"
+    ):
+        raise Refused(f"the launch {hooks} loads no {CHANNEL}")
+    readiness = status.get("readiness") or {}
+    if (
+        readiness.get("home") != home
+        or readiness.get("code") != "daemon_not_running"
+        or status.get("registration_faults")
+        or any(row.get("home") == home for row in status.get("instances") or [])
+    ):
+        raise Refused(f"wake status for {home} is {status}; expected no registration")
+
+
+def check_started(
+    files: dict, admission: dict, binding_id: str, team_id: str, channel: bool = False
+) -> None:
+    """The seat start's kept results: one for every step, the wake left out where Claude's CHANNEL delivers; the
+    admit's is the settled admission handed back; the certificate step installed exactly that certificate for this
+    binding."""
+    steps = [
         f"{i:02d}-result.json"
-        for i in range(1, len(STEPS) + 1)
-        if f"{i:02d}-result.json" not in files
+        for i, step in enumerate(STEPS, 1)
+        if not (channel and step == "wake")
     ]
-    if missing:
-        raise Refused(f"the seat start kept no {missing}")
+    if sorted(files) != steps:
+        raise Refused(f"the seat start kept {sorted(files)}, not {steps}")
     created = (files["01-result.json"].get("seat") or {}).get("did_key")
     if created != admission.get("member_did_key"):
         raise Refused(

@@ -2965,34 +2965,40 @@ class Journey:
         # S2: she adds this computer, signing with no unlock.
         self.add_own_machine(founder)
         # S3: her first agent starts as org create says, and is a member of main that answers to her.
-        one = self.start_agent("s3", first, here)
+        one = self.start_agent("s3", first, here, "claude")
         self.roster(first, agents=[one])
+        homes = here / f"agents/{FIRST_SOUL}/instances"
         home = f"/w/cwd/agents/{FIRST_SOUL}/instances/{one['alias']}"
         seat_home = f"{home}/{seat_case.SEAT_HOME}"
         asked = self.native_raw(
             "s3-who", [CLI, "--identity-home", seat_home, "who", "--json"]
         )
         check_answers_to(self.answer_of("s3-who", asked), asked.returncode, founder)
-        # And its home is registered for wakes.
-        status = self.native_ok(
-            "s3-wake-status", [CLI, "wake", "status", "--home", home, "--json"]
-        )
-        registered = here / f"agents/{FIRST_SOUL}/instances" / one["alias"]
-        seat_case.check_registered(
-            json.loads(
-                (registered / seat_case.ARTIFACTS / "10-result.json").read_text()
-            ),
-            status,
+        # And its mail comes through Claude's channel.
+        seat_case.check_channel(
+            json.loads((homes / one["alias"] / "instance.json").read_text())["launch"],
+            self.wake_status("s3-wake-status", home),
             home,
-            f"main:{DOMAIN}",
         )
         # S4: of two teams that offer the soul, the start takes the one she is in, and refuses to choose between
         # two. A stranger is in neither.
         path = here / "aweb-org.yaml"
         path.write_text(offered_by_crew_too(path.read_text(encoding="utf-8")))
         self.spawn_refused("s4-spawn-stranger", "E_TEAM_MEMBERSHIP", home="/w/stranger")
-        two = self.start_agent("s4", first, here)
+        two = self.start_agent("s4", first, here, "codex")
         self.roster(first, agents=[one, two])
+        # On any other program, its home is registered for wakes.
+        home = f"/w/cwd/agents/{FIRST_SOUL}/instances/{two['alias']}"
+        seat_case.check_registered(
+            json.loads(
+                (
+                    homes / two["alias"] / seat_case.ARTIFACTS / "10-result.json"
+                ).read_text()
+            ),
+            self.wake_status("s4-wake-status", home),
+            home,
+            f"main:{DOMAIN}",
+        )
         created = self.native_ok(
             "s4-create-crew",
             [
@@ -3022,11 +3028,16 @@ class Journey:
         self.join_second(first)
         self.spawn_refused("s5-spawn-second", "E_TEAM_ADMISSION", cwd="cwd-second")
 
-    def start_agent(self, step: str, first: dict, directory: Path) -> dict:
-        """The founder starts an agent in DIRECTORY, her organisation's, naming no team: one new home, whose start
-        kept every step of admitting it to main; its row in main's roster."""
+    def wake_status(self, name: str, home: str) -> dict:
+        return self.native_ok(name, [CLI, "wake", "status", "--home", home, "--json"])
+
+    def start_agent(
+        self, step: str, first: dict, directory: Path, harness: str
+    ) -> dict:
+        """The founder starts an agent on HARNESS in DIRECTORY, her organisation's, naming no team: one new home,
+        whose start kept every step of admitting it to main; its row in main's roster."""
         before = self.agent_homes(directory)
-        result = self.spawn(f"{step}-spawn")
+        result = self.spawn(f"{step}-spawn", harness=harness)
         if result.returncode:
             raise Unexpected(
                 f"the start exited {result.returncode}: {result.stdout.strip()[-800:]} {result.stderr.strip()[-800:]}"
@@ -3042,14 +3053,18 @@ class Journey:
         admitted = files.get("07-result.json", {})
         admission = admitted.get("admission") or {}
         seat_case.check_started(
-            files, admission, admitted.get("binding_id"), f"main:{DOMAIN}"
+            files,
+            admission,
+            admitted.get("binding_id"),
+            f"main:{DOMAIN}",
+            channel=harness == "claude",
         )
         # The kernel admits an agent under its instance's name, its home's.
         return seat_row(first, admission, new[0].name)
 
     def prepare_spawner(self) -> None:
-        """What the founder's computer has before she starts an agent: a `claude` on PATH, which no start here runs. The world has no outside network, so git reads FRAMEWORK_URL, where a pair
-        takes its framework package, from a local repository holding the pair's source revision."""
+        """What the founder's computer has before she starts an agent: a `claude` and a `codex` on PATH, which no
+        start here runs. The world has no outside network, so git reads FRAMEWORK_URL, where a pair takes its framework package, from a local repository holding the pair's source revision."""
         source = self.fs / "aweb.git"
         source.mkdir()
         seat_case.git("init", "-q", "--bare", cwd=source)
@@ -3074,7 +3089,7 @@ class Journey:
                 "-eu",
                 "-c",
                 f"git config --system url.file:///w/aweb.git.insteadOf {FRAMEWORK_URL}; "
-                "ln -s /bin/false /usr/local/bin/claude",
+                "ln -s /bin/false /usr/local/bin/claude; ln -s /bin/false /usr/local/bin/codex",
             ],
         )
         if prepared.returncode:
@@ -3088,6 +3103,7 @@ class Journey:
         home: str = "/w/user",
         cwd: str = "cwd",
         team: str | None = None,
+        harness: str = "claude",
     ) -> subprocess.CompletedProcess:
         """`aweb spawn` of the first soul in CWD as whoever HOME is, into TEAM when it names one, launching nothing;
         its raw result."""
@@ -3107,7 +3123,7 @@ class Journey:
                 FIRST_SOUL,
                 *(["--team", team] if team else []),
                 "--harness",
-                "claude",
+                harness,
                 "--no-launch",
             ],
             timeout=seat_case.SPAWN_TIMEOUT,
