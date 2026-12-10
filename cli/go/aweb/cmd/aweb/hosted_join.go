@@ -195,7 +195,11 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 	}
 	out.Admission = hostedJoinAdmission{Status: joined.Status, TeamID: joined.TeamID, Alias: joined.Alias, CertificateID: joined.CertificateID, Membership: joined.Membership}
 	out.Admission.Connected = connectJoined(ctx, selection, strings.TrimSuffix(token.ServiceURL(), "/"), joined.TeamID, teamServiceResolver, cmd.ErrOrStderr())
-	return printOutput(cmd, out, formatHostedJoin)
+	if err := printOutput(cmd, out, formatHostedJoin); err != nil {
+		return err
+	}
+	startJoined(ctx, selection, joined.TeamID, teamServiceResolver, cmd.ErrOrStderr())
+	return nil
 }
 
 // hostedJoiner is who joins when no person is named, and at which address:

@@ -384,10 +384,21 @@ func InitialOrganisationRecord(domain, registry string, main bool) map[string]an
 // Definition is the aweb-org.yaml of InitialOrganisationRecord's
 // organisation. Its first team offers the soul that ships with aweb.
 func Definition(name, domain string, main bool) []byte {
-	teams := "  admin: {}\n"
 	if main {
-		teams += "  " + MainTeam + ": {souls: [" + FirstSoul + "]}\n"
+		return TeamDefinition(name, domain, MainTeam)
 	}
+	return definition(name, domain, "")
+}
+
+// TeamDefinition is the aweb-org.yaml of somebody in an organisation's team:
+// it names the admin team, and theirs, which offers the soul that ships
+// with aweb.
+func TeamDefinition(name, domain, team string) []byte {
+	return definition(name, domain, "  "+team+": {souls: ["+FirstSoul+"]}\n")
+}
+
+func definition(name, domain, teams string) []byte {
+	teams = "  admin: {}\n" + teams
 	return []byte("# " + name + "\norganization: " + domain + "\nrepositories: []\npackages: {}\ndefaults:\n  capabilities: []\nrules:\n  every-agent-answers-to-a-person: true\nteams:\n" + teams)
 }
 
