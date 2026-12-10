@@ -320,7 +320,7 @@ class Evidence(Base):
             if p.is_file()
         )
         self.assertEqual(kept, ["exchange/bob-join.out", "journey.json"])
-        for name in ("k8.json", "k9.json", "k10.json", "k10-gateway.json"):
+        for name in ("k8.json", "k9.json"):
             self.assertIn(name, lane.PUBLIC_CASE_FILES)
         everything = "".join(
             p.read_text(encoding="utf-8")

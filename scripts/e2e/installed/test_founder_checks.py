@@ -1438,8 +1438,6 @@ class Machine(unittest.TestCase):
                     self.assertEqual(call["prompts"], [])
         approve = by["machine-approve"]["prompts"]
         self.assertEqual([p[0] for p in approve], ["fingerprint", "unlock"])
-        import re
-
         self.assertRegex(
             "Fingerprint AB-CD. Does it match what did:aw:M told you? [y/N] ",
             approve[0][1],
@@ -1542,9 +1540,7 @@ class Machine(unittest.TestCase):
             ["docker", "exec", "-it", "-w", "/exchange", "p-machine", "aweb", "id"],
         )
 
-    def test_case_k_ends_with_bob_s_machine_his_team_agent_its_wake_and_its_reply(
-        self,
-    ):
+    def test_case_k_ends_with_bob_s_machine_his_team_agent_and_its_wake(self):
         import ast
         import inspect
         import textwrap
@@ -1552,13 +1548,12 @@ class Machine(unittest.TestCase):
         tree = ast.parse(textwrap.dedent(inspect.getsource(fj.Journey.k)))
         body = tree.body[0].body
         self.assertEqual(
-            [ast.unparse(statement) for statement in body[-5:]],
+            [ast.unparse(statement) for statement in body[-4:]],
             [
                 "self.start_machine()",
                 "machine, enrollment = self.add_machine(bob, PERSON_DOMAIN)",
-                "seat, home, request = self.start_seat(bob, certificate, machine, enrollment)",
+                "seat, home = self.start_seat(bob, certificate, machine, enrollment)",
                 "self.wake_registered(seat, home)",
-                "self.agent_replies(bob, seat, home, request)",
             ],
         )
 

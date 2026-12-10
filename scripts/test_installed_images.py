@@ -154,11 +154,7 @@ class Build(unittest.TestCase):
             c for c in builds if str(self.out / "machine" / "Dockerfile") in c
         )
         self.assertEqual(machine[-1], str(self.out / "machine"))
-        for arg in (
-            f"NODE_IMAGE={images.MACHINE_NODE_IMAGE}",
-            f"HERMES_SOURCE_SHA={images.HERMES_SOURCE_SHA}",
-        ):
-            self.assertIn(arg, machine)
+        self.assertIn(f"NODE_IMAGE={images.MACHINE_NODE_IMAGE}", machine)
         for build in builds:
             self.assertIn("linux/amd64", build)
         archive = next(c for c in docker.calls if "archive" in c)
@@ -363,16 +359,6 @@ class Build(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class HermesPins(unittest.TestCase):
-    """The machine's Hermes is the one the Hermes stage runs: the Makefile's HERMES_SOURCE_SHA, so the repository
-    pins Hermes in one place."""
-
-    def test_the_machine_s_hermes_is_the_makefile_s(self):
-        root = Path(__file__).resolve().parents[1]
-        makefile = (root / "Makefile").read_text(encoding="utf-8")
-        self.assertIn(f"HERMES_SOURCE_SHA := {images.HERMES_SOURCE_SHA}\n", makefile)
 
 
 class CommittedRecipes(unittest.TestCase):

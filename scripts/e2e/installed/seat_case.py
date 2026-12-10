@@ -18,7 +18,6 @@ import hashlib
 import json
 import stat
 import subprocess
-import time
 from pathlib import Path
 
 # aweb.messaging lib/receipt.mjs STEPS: the seat start's steps, in order; step N's files are NN-intent.json and
@@ -41,11 +40,6 @@ SOUL = "seat"
 LAUNCH = "no-harness"
 SURFACE = {"name": "standing-seat-binding", "version": 1}
 SETTLED = {"admitted", "recovered", "already_admitted"}
-# The Hermes platform for a standing seat, in the pair's source; Hermes itself, in the machine image
-# (machine.Dockerfile): its home, as its own installer leaves it, and its command.
-PLATFORM = "packages/hermes-aweb-platform-standing"
-HERMES_HOME = "/home/machine/.hermes"
-HERMES = f"{HERMES_HOME}/hermes-agent/.hermes/bin/hermes"
 # The kernel's hook has 120 s; the spawn around it, its sync and its readback get more.
 SPAWN_TIMEOUT = 300
 
@@ -148,9 +142,6 @@ class Seat:
             f"{installed}/framework/aweb-framework",
         )
         self.oats = f"{home}/oats"
-        # The journey's own record of the gateway it starts, apart from HERMES_HOME, where Hermes keeps files of
-        # its own by the same names.
-        self.gateway = f"{home}/gateway"
         self.deployment = f"{self.oats}/deployment"
 
     def exec(
@@ -270,170 +261,6 @@ class Seat:
             raise Refused(f"the spawn made the instance homes {homes}, not one")
         return f"{self.deployment}/agents/{SOUL}/instances/{homes[0]}"
 
-    def hermes(
-        self, name: str, hermes_home: str, *argv: str, environment: tuple[str, ...] = ()
-    ) -> str:
-        """Hermes as the machine user, in its own HERMES_HOME."""
-        command = [
-            "env",
-            f"HERMES_HOME={hermes_home}",
-            "HERMES_SKIP_UPDATE_CHECK=1",
-            *environment,
-            HERMES,
-            *argv,
-        ]
-        return self.ok(name, self.exec(*command))
-
-    def install_platform(
-        self, hermes_home: str, repository: str, seat_home: str
-    ) -> None:
-        """The standing platform installed from the git repository REPOSITORY, as its README says, for the seat
-        home SEAT_HOME through the pair's aweb, with strict team access."""
-        self.hermes(
-            "hermes-plugin-install",
-            hermes_home,
-            "plugins",
-            "install",
-            f"file://{repository}",
-            "--enable",
-            environment=("AWEB_STANDING_PLATFORM_ENABLED=true",),
-        )
-        for key, value in (
-            ("AWEB_STANDING_PLATFORM_ENABLED", "true"),
-            ("AWEB_STANDING_IDENTITY_HOME", seat_home),
-            ("AWEB_STANDING_CLIENT", self.aweb),
-            ("AWEB_STANDING_ALLOW_ALL_USERS", "false"),
-            ("AWEB_STANDING_ALLOWED_USERS", ""),
-            ("AWEB_STANDING_ALLOW_TEAM", "true"),
-        ):
-            self.hermes(
-                f"hermes-config-{key}", hermes_home, "config", "set", key, value
-            )
-
-    def start_gateway(self, hermes_home: str) -> None:
-        """`hermes gateway run`, detached: in self.gateway, its output in out, its pid in pid and, once it ends,
-        its exit status in exit. Returns once the pid is recorded."""
-        script = (
-            'mkdir -p "$3"; cd "$1"; nohup sh -c \''
-            'HERMES_HOME="$1" HERMES_SKIP_UPDATE_CHECK=1 "$2" gateway run > "$3/out" 2>&1 < /dev/null &'
-            ' echo $! > "$3/pid.part"; mv "$3/pid.part" "$3/pid";'
-            ' wait $!; echo $? > "$3/exit"\' sh "$1" "$2" "$3" > /dev/null 2>&1 &'
-            ' i=0; while [ ! -s "$3/pid" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done;'
-            ' test -s "$3/pid"'
-        )
-        self.ok(
-            "hermes-gateway-start",
-            self.exec(
-                "sh", "-eu", "-c", script, "sh", hermes_home, HERMES, self.gateway
-            ),
-        )
-
-    def gateway_state(self, hermes_home: str) -> tuple[bool, dict, str]:
-        """Outside the numbered calls: whether the gateway's process is alive, its gateway_state.json (empty until
-        written) and the end of its output."""
-        script = (
-            'if kill -0 "$(cat "$2/pid")" 2>/dev/null; then echo alive; else echo dead; fi;'
-            ' cat "$1/gateway_state.json" 2>/dev/null; echo; echo "--- output"; tail -n 30 "$2/out" 2>/dev/null'
-        )
-        out = subprocess.run(
-            self.exec("sh", "-u", "-c", script, "sh", hermes_home, self.gateway),
-            capture_output=True,
-            encoding="utf-8",
-            # Read while the gateway writes it: its last character may not be whole yet.
-            errors="replace",
-        ).stdout
-        head, _, tail = out.partition("--- output\n")
-        alive, _, state = head.partition("\n")
-        try:
-            parsed = json.loads(state) if state.strip() else {}
-        except json.JSONDecodeError:
-            parsed = {}
-        return (
-            alive.strip() == "alive",
-            parsed if isinstance(parsed, dict) else {},
-            tail,
-        )
-
-    def wait_connected(self, hermes_home: str, timeout: float) -> dict:
-        """The gateway's state once the standing platform's stream is connected, read each second for at most
-        TIMEOUT seconds. A gateway that exits first, or never connects, stops the journey with its output."""
-        deadline = time.monotonic() + timeout
-        while True:
-            alive, state, tail = self.gateway_state(hermes_home)
-            if stream_connected(state):
-                return state
-            if not alive:
-                raise Refused(
-                    f"the Hermes gateway exited before its stream connected: {tail.strip()[-1500:]}"
-                )
-            if time.monotonic() > deadline:
-                raise Refused(
-                    f"the Hermes gateway's stream did not connect in {timeout} s: {state} {tail.strip()[-1500:]}"
-                )
-            time.sleep(1)
-
-    def wait_replied(
-        self,
-        hermes_home: str,
-        seat_home: str,
-        conversation_id: str,
-        sent_id: str,
-        timeout: float,
-    ) -> None:
-        """Returns once the seat's reply to SENT_ID is in CONVERSATION_ID at the service, for at most TIMEOUT
-        seconds: Hermes's log says it is sending its response there, then the seat reads its own conversation,
-        which acknowledges nothing. Looked at each second, outside the numbered calls. A gateway that exits first
-        stops the journey with its output."""
-        sending = rf"Sending response \([0-9]+ chars\) to mail:{conversation_id}$"
-        log = f"{hermes_home}/logs/gateway.log"
-        read = [self.aweb, "--identity-home", seat_home, "mail", "show"]
-        read += ["--conversation-id", conversation_id, "--json"]
-        deadline = time.monotonic() + timeout
-        responded, said = False, ""
-        while True:
-            responded = responded or not (
-                subprocess.run(
-                    self.exec("grep", "-qE", sending, log), capture_output=True
-                ).returncode
-            )
-            if responded:
-                shown = subprocess.run(self.exec(*read), capture_output=True, text=True)
-                said = f"{shown.stdout.strip()[-600:]} {shown.stderr.strip()[-600:]}"
-                try:
-                    answer = json.loads(shown.stdout)
-                except json.JSONDecodeError:
-                    answer = {}
-                if replied(answer, conversation_id, sent_id):
-                    return
-            alive, _, tail = self.gateway_state(hermes_home)
-            if not alive:
-                raise Refused(
-                    f"the Hermes gateway exited before it replied: {tail.strip()[-1500:]}"
-                )
-            if time.monotonic() > deadline:
-                raise Refused(
-                    f"no reply in {timeout} s (Hermes sent a response: {responded}): {said} {tail.strip()[-1500:]}"
-                )
-            time.sleep(1)
-
-    def stop_gateway(self, hermes_home: str) -> dict:
-        """The gateway stopped: whether it was still running, its exit status if it ended, and the
-        end of its output and of Hermes's log, which says why a stream was refused."""
-        script = (
-            'pid="$(cat "$1/pid" 2>/dev/null)";'
-            ' if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo running; kill "$pid"; else echo exited; fi;'
-            ' i=0; while [ ! -s "$1/exit" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done;'
-            ' if [ -s "$1/exit" ]; then echo "exit $(cat "$1/exit")"; else echo "exit none"; fi;'
-            ' echo "--- output"; tail -n 60 "$1/out" 2>/dev/null;'
-            ' echo "--- log"; tail -n 80 "$2/logs/gateway.log" 2>/dev/null || true'
-        )
-        return stop_report(
-            self.ok(
-                "hermes-gateway-stop",
-                self.exec("sh", "-u", "-c", script, "sh", self.gateway, hermes_home),
-            )
-        )
-
     def wake_status(self, home: str) -> dict:
         """The installed client's own read of HOME's wake registration and readiness."""
         return json.loads(
@@ -532,120 +359,6 @@ def check_admitted(answer: dict, exit_code: int, request: dict, team_id: str) ->
             f"the admission exited {exit_code} with {answer}; expected {request['seat']} admitted to {team_id}"
         )
     return admission
-
-
-def stage_platform(repo: Path, revision: str, dest: Path) -> dict:
-    """The Hermes standing platform at REVISION of REPO as a git repository at DEST, as its README installs it: the
-    plugin directory and the repository LICENSE, committed, readable by every user. Its commit, and the source
-    tree it was checked against (every file of the plugin at REVISION, byte for byte)."""
-    dest.mkdir(parents=True)
-    archive = subprocess.run(
-        ["git", "archive", f"{revision}:{PLATFORM}"],
-        cwd=repo,
-        check=True,
-        capture_output=True,
-    ).stdout
-    subprocess.run(["tar", "-x", "-C", str(dest)], input=archive, check=True)
-    (dest / "LICENSE").write_bytes(
-        subprocess.run(
-            ["git", "show", f"{revision}:LICENSE"],
-            cwd=repo,
-            check=True,
-            capture_output=True,
-        ).stdout
-    )
-    git("init", "-q", cwd=dest)
-    git("add", "-A", cwd=dest)
-    git("commit", "-qm", f"{PLATFORM} at {revision}", cwd=dest)
-    source = git("ls-tree", "-r", f"{revision}:{PLATFORM}", cwd=repo)
-    staged = "\n".join(
-        line
-        for line in git("ls-tree", "-r", "HEAD", cwd=dest).splitlines()
-        if not line.endswith("\tLICENSE")
-    )
-    if staged != source:
-        raise Refused(f"the staged platform is not {revision}'s {PLATFORM}")
-    readable(dest)
-    return dict(
-        commit=git("rev-parse", "HEAD", cwd=dest),
-        source_tree=git("rev-parse", f"{revision}:{PLATFORM}", cwd=repo),
-    )
-
-
-def check_delivered(answer: dict, exit_code: int, seat_did: str) -> tuple[str, str]:
-    """A person's `mail send` to the seat: delivered to the seat's own key. Its message and conversation ids."""
-    if (
-        exit_code != 0
-        or answer.get("status") != "delivered"
-        or answer.get("recipient_did") != seat_did
-        or not answer.get("message_id")
-        or not answer.get("conversation_id")
-    ):
-        raise Refused(
-            f"the mail to the seat exited {exit_code} with {answer}; expected delivered to {seat_did}"
-        )
-    return answer["message_id"], answer["conversation_id"]
-
-
-def answers_in(answer: dict, conversation_id: str, sent_id: str) -> list[dict]:
-    return [
-        m
-        for m in answer.get("messages") or []
-        if isinstance(m, dict)
-        and m.get("conversation_id") == conversation_id
-        and m.get("message_id") != sent_id
-    ]
-
-
-def replied(answer: dict, conversation_id: str, sent_id: str) -> bool:
-    """Whether a read holds any other message in the conversation SENT_ID started."""
-    return bool(answers_in(answer, conversation_id, sent_id))
-
-
-def check_replied(
-    answer: dict,
-    exit_code: int,
-    conversation_id: str,
-    sent_id: str,
-    alias: str,
-    seat_did: str,
-) -> dict:
-    """The person's inbox after the seat's runtime handled their mail: one reply in that conversation, from the
-    seat's alias and own key, verified, with a body. The wording is the runtime's and is not judged. The reply."""
-    found = answers_in(answer, conversation_id, sent_id)
-    if (
-        exit_code != 0
-        or len(found) != 1
-        or found[0].get("from_alias") != alias
-        or found[0].get("from_did") != seat_did
-        or found[0].get("verification_status") != "verified"
-        or not str(found[0].get("body") or "").strip()
-    ):
-        raise Refused(
-            f"the inbox exited {exit_code} with {found or answer}; expected one verified reply from {alias}"
-        )
-    return found[0]
-
-
-def stream_connected(state: dict) -> bool:
-    """Whether Hermes's gateway_state.json says the standing platform is connected. The adapter marks it
-    connected only once its stream reports connected (adapter.py _stream_health); until then it is retrying
-    (Hermes gateway/platforms/base.py _mark_connected, gateway/status.py platforms.<platform>.state)."""
-    platform = (state.get("platforms") or {}).get("aweb_standing")
-    return isinstance(platform, dict) and platform.get("state") == "connected"
-
-
-def stop_report(text: str) -> dict:
-    """stop_gateway's printout as whether the gateway was running when stopped, its exit status if known, and
-    the end of its output."""
-    head, _, output = text.partition("--- output\n")
-    lines = head.split("\n")
-    status = lines[1].removeprefix("exit ").strip() if len(lines) > 1 else "none"
-    return dict(
-        running_at_stop=lines[0].strip() == "running",
-        exit=None if status == "none" else int(status),
-        output=output,
-    )
 
 
 def check_holds_no_team_key(names: list[str], where: str) -> None:

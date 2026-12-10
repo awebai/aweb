@@ -9,8 +9,7 @@ working tree. Built for linux/amd64, each by its source-owned recipe:
 - server: server/Dockerfile, the stock aweb server (case K);
 - person: installed/person.Dockerfile, the person role's Secret Service and session bus;
 - operator: installed/operator.Dockerfile over the export's awid, key-holder and mailbox-verifier (case m);
-- machine: installed/machine.Dockerfile, the computer a person adds: node for the pair's framework and Hermes,
-  which answers the started agent's mail (case k);
+- machine: installed/machine.Dockerfile, the computer a person adds: node for the pair's framework (cases k, s);
 and founder-read (cli/go/aweb/cmd/founder-read), the independent reader, with Go.
 
 Each image is named by the id its own build wrote (--iidfile), read back from the engine as that id and
@@ -43,8 +42,6 @@ MACHINE_NODE_IMAGE = (
     "node:22-bookworm-slim"
     "@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d"
 )
-# Hermes as the Hermes stage runs it: the Makefile's HERMES_SOURCE_SHA.
-HERMES_SOURCE_SHA = "3b421578588243f920886e6fe79a6faa87ea026e"
 IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
 BUILD_TIMEOUT = 1800
 
@@ -369,10 +366,7 @@ def build_all(
             machine,
             out,
             run,
-            build_args=(
-                f"NODE_IMAGE={MACHINE_NODE_IMAGE}",
-                f"HERMES_SOURCE_SHA={HERMES_SOURCE_SHA}",
-            ),
+            build_args=(f"NODE_IMAGE={MACHINE_NODE_IMAGE}",),
         ),
     }
     reader = out / "founder-read"

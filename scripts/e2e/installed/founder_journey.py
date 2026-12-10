@@ -112,9 +112,6 @@ SPAWN_SOUL = "helper"
 KERNEL_RECORDS = (".oats-native-record", ".oats-retirement")
 # Where the pair's package catalog has oats.framework (framework/package-catalog.json).
 FRAMEWORK_URL = "https://github.com/awebai/aweb.git"
-# K10: seconds the gateway has to report its stream connected before Bob sends, and then to reply.
-GATEWAY_CONNECT = 120
-GATEWAY_REPLY = 120
 REPO_ROOT = HERE.parents[2]
 ADAPTER = HERE / "e5-person-pty.py"
 # The world a case runs in, held by the lane (scripts/e2e/installed_world.py).
@@ -2674,7 +2671,7 @@ class Journey:
 
     def start_seat(
         self, bob: str, certificate: str, machine: str, enrollment: dict
-    ) -> tuple["seat_case.Seat", str, dict]:
+    ) -> tuple["seat_case.Seat", str]:
         """K8: Bob's machine starts his team agent with the kernel's own spawn (seat_case.Seat), and the founder,
         on her own computer, admits it by hand-off. Bob exports his membership at his terminal (one unlock); the
         machine reads the admin team with its own home; the seat start hands its admit request to a private
@@ -2822,7 +2819,7 @@ class Journey:
             + "\n",
             encoding="utf-8",
         )
-        return seat, home, request
+        return seat, home
 
     def wake_registered(self, seat: "seat_case.Seat", home: str) -> None:
         """K9: the seat's home is registered with the standing wake broker for the seat's own identity in the
@@ -2835,102 +2832,6 @@ class Journey:
         )
         (self.work / "k9.json").write_text(
             json.dumps(dict(result=result, row=row), indent=2) + "\n", encoding="utf-8"
-        )
-
-    def agent_replies(
-        self, bob: str, seat: "seat_case.Seat", home: str, request: dict
-    ) -> None:
-        """K10, delivery plus a client reply, not product step 7. Hermes, in the machine image, runs the standing
-        platform from the pair's source revision on the seat's home through the pair's aweb, installed as its
-        README says. Bob mails the seat by its alias at his terminal; the gateway receives it and, with no model
-        credentials, Hermes answers with its own missing-provider text through aweb. Once the seat's own read of the
-        conversation shows it, Bob's inbox, read once at his terminal, must hold exactly one verified reply from the
-        seat in the same conversation. Bob sends only once Hermes reports the platform's stream connected (gateway_state.json), so a
-        slow start is not read as no reply, and a gateway that exits first stops the journey with its output. The
-        gateway is stopped whatever happens, recording whether it was still running and how it ended."""
-        staged = seat_case.stage_platform(
-            REPO_ROOT, self.revision, self.exchange / "k10-platform"
-        )
-        repository = f"{MACHINE_USER_HOME}/hermes-platform"
-        hermes_home, seat_home = seat_case.HERMES_HOME, f"{home}/{seat_case.SEAT_HOME}"
-        # The machine user's own copy: git serves a file:// repository only to its owner.
-        seat.ok(
-            "k10-platform-copy",
-            seat.exec("cp", "-a", "/exchange/k10-platform", repository),
-        )
-        hermes = seat.hermes("k10-hermes-version", hermes_home, "--version")
-        seat.install_platform(hermes_home, repository, seat_home)
-        alias, seat_did = request["alias"], request["seat"]
-        seat.start_gateway(hermes_home)
-        try:
-            connected = seat.wait_connected(hermes_home, GATEWAY_CONNECT)
-            answer, terminal = self.person_command(
-                "k10-bob-send",
-                bob,
-                [
-                    "mail",
-                    "send",
-                    "--human",
-                    bob,
-                    "--human-domain",
-                    PERSON_DOMAIN,
-                    "--team",
-                    f"admin:{DOMAIN}",
-                    "--to",
-                    alias,
-                    "--subject",
-                    "Hello agent",
-                    "--body",
-                    "From Bob to his agent",
-                    "--json",
-                ],
-            )
-            check_unlocks(terminal["stdout"], bob, 1)
-            sent, conversation = seat_case.check_delivered(
-                answer, terminal["exit"], seat_did
-            )
-            seat.wait_replied(hermes_home, seat_home, conversation, sent, GATEWAY_REPLY)
-            answer, terminal = self.person_command(
-                "k10-bob-inbox",
-                bob,
-                [
-                    "mail",
-                    "inbox",
-                    "--human",
-                    bob,
-                    "--human-domain",
-                    PERSON_DOMAIN,
-                    "--team",
-                    f"admin:{DOMAIN}",
-                    "--json",
-                ],
-            )
-            check_unlocks(terminal["stdout"], bob, 1)
-            reply = seat_case.check_replied(
-                answer, terminal["exit"], conversation, sent, alias, seat_did
-            )
-        finally:
-            gateway = seat.stop_gateway(hermes_home)
-            (self.work / "k10-gateway.json").write_text(
-                json.dumps(gateway, indent=2) + "\n", encoding="utf-8"
-            )
-        (self.work / "k10.json").write_text(
-            json.dumps(
-                dict(
-                    label="delivery plus a client reply, not product step 7",
-                    bundle_sha256=self.bundle_sha256,
-                    source_revision=self.revision,
-                    platform=staged,
-                    hermes=hermes.strip(),
-                    sent=sent,
-                    conversation_id=conversation,
-                    connected=connected,
-                    reply=reply,
-                ),
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
         )
 
     def handed_off(
@@ -3228,11 +3129,9 @@ class Journey:
         self.start_machine()
         machine, enrollment = self.add_machine(bob, PERSON_DOMAIN)
         # K8, "your domain, your servers" step 5: Bob's machine starts his team agent; the founder admits it.
-        seat, home, request = self.start_seat(bob, certificate, machine, enrollment)
+        seat, home = self.start_seat(bob, certificate, machine, enrollment)
         # K9: the seat's home is registered for wakes.
         self.wake_registered(seat, home)
-        # K10: delivery plus a client reply, not product step 7: Bob mails his agent and its Hermes answers.
-        self.agent_replies(bob, seat, home, request)
 
     def s(self) -> None:
         service = self.service()
