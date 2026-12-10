@@ -58,9 +58,9 @@ func TestPersonReadsTheirTeamsServerRecord(t *testing.T) {
 	}
 	names := []string{}
 	for _, member := range listed.Members {
-		names = append(names, member.Alias)
+		names = append(names, member.Alias+" "+member.Kind)
 	}
-	if listed.TeamID != adminID || len(names) != 2 || !slices.Contains(names, "alice") {
+	if listed.TeamID != adminID || len(names) != 2 || !slices.Contains(names, "alice human") {
 		t.Fatalf("%s's members are %v; want its founder and alice", listed.TeamID, names)
 	}
 	domain, name, err := awid.ParseTeamID(adminID)

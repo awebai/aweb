@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"text/tabwriter"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -52,6 +53,9 @@ type teamMemberItem struct {
 	IdentityScope string `json:"identity_scope"`
 	IssuedAt      string `json:"issued_at"`
 	RevokedAt     string `json:"revoked_at,omitempty"`
+	// Kind is "human" or "agent", in a person's list alone: absent where it
+	// could not be established.
+	Kind string `json:"kind,omitempty"`
 }
 
 type teamMembersOutput struct {
@@ -94,7 +98,8 @@ func newTeamMembersCmd() *cobra.Command {
 		Long: "List a team's members from AWID certificates.\n\n" +
 			"With --human DID --human-domain D, or signed in on this machine with no home\n" +
 			"selected, the person reads it as a member of the team, at the registry their\n" +
-			"membership pins.",
+			"membership pins, and each member's kind, human or agent, is given where their ID\n" +
+			"establishes it.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			person, err := actingPerson(cmd)
@@ -257,12 +262,43 @@ func executePersonTeamMembers(ctx context.Context, p *personSelection, teamID, r
 	defer session.close()
 	certs, err := client.ListCertificatesWithSigner(ctx, membership.pin, membership.domain, membership.team, !includeRevoked, selected.record.DIDKey, personSigner(session, personDomain, selected))
 	if err != nil {
-		if friendly := friendlyTeamReadError(err, membership.teamID, true); friendly != err {
-			return teamMembersOutput{}, friendly
+		if awid.IsTeamPrivateError(err) {
+			return teamMembersOutput{}, refuse("team_private", "%s is private, and %s is not one of its members now", membership.teamID, selected.record.StableID)
 		}
 		return teamMembersOutput{}, fmt.Errorf("list team members for %s: %w", membership.teamID, err)
 	}
-	return teamMembers(membership.teamID, certs), nil
+	out := teamMembers(membership.teamID, certs)
+	nameKinds(ctx, out.Members, membership.pin, resolver)
+	return out, nil
+}
+
+// nameKinds gives each member its kind: a local member is an agent, and
+// what a member with an ID of its own is, its current ID certificate says,
+// read and verified at pin. A revoked membership's is not asked.
+func nameKinds(ctx context.Context, members []teamMemberItem, pin string, resolver awid.TXTResolver) {
+	var wait sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	for i := range members {
+		member := &members[i]
+		if member.IdentityScope == awid.IdentityModeLocal {
+			member.Kind = string(awid.IDCertificateKindAgent)
+			continue
+		}
+		if member.MemberDIDAW == "" || member.RevokedAt != "" {
+			continue
+		}
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			verdict, err := verifyOwnIdentity(ctx, &awconfig.WorktreeIdentity{DID: member.MemberDIDKey, StableID: member.MemberDIDAW, RegistryURL: pin}, nil, resolver)
+			if err == nil && verdict.IdentityValid != nil && *verdict.IdentityValid && verdict.Kind != nil {
+				member.Kind = *verdict.Kind
+			}
+		}()
+	}
+	wait.Wait()
 }
 
 // teamMembers is the answer for teamID's certificates.
