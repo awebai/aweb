@@ -288,6 +288,10 @@ Claude's banner then says `plugin not installed`: it lists installed plugins
 only, and the channel works. Mail that arrives while Claude shows a question,
 or works, waits, and Claude takes it afterwards.
 
+Where Claude ignores the channel (a telemetry opt-out, or an account with no
+channels), mail is marked read and never shown, and the start [warns of
+it](configuration.md#the-development-channel-confirmation).
+
 On any other harness the wake broker delivers (`session`). The harness of the
 spawn decides: an agent spawned on Claude and later started on another gets no
 wake there, and one spawned on another and later started on Claude keeps the

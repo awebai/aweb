@@ -235,6 +235,11 @@ statement that OATS confirms the prompt:
 
 > Claude reported that channels are not currently available and ignored the development-channel flag, so this instance gets no channel delivery: mail and chat will not wake it. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels; otherwise change the messaging provider's delivery (its readiness warning says where the setting is). See docs/configuration.md#the-development-channel-confirmation.
 
+For aweb's own channel (`plugin:aweb-channel-standing@inline`), whose plugin
+runs and marks mail read all the same, they say:
+
+> Claude reported that channels are not currently available and ignored the development-channel flag, so this agent gets no mail or chat, and what is sent to it is marked read without being shown. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels. Then restart the agent; on Claude, aweb delivers no other way. See docs/configuration.md#the-development-channel-confirmation.
+
 Every start says so until the cause is removed or delivery changes. The kernel's readiness shows no `launch-prompt` warning for it; the
 messaging provider's readiness reports the missing channel. A notice in a wording
 no entry holds is an unknown screen and blocks.
@@ -247,7 +252,7 @@ start stays `blocked: unexpected prompt` (no key, the home retained). When the
 blocked screen starts with Claude's running-session banner (`Claude Code
 v<semver>` after the logo, which may be caught mid-animation), the error and the readiness remedy add:
 
-> Claude may have reported that channels are not currently available and ignored the development-channel flag, its notice hidden behind another one: look at the pane. If the session is running, restart the instance, and the notice will then show. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC), then whether this Claude account offers channels; otherwise change the messaging provider's delivery (its readiness warning says where the setting is). See docs/configuration.md#the-development-channel-confirmation.
+> Claude may have reported that channels are not currently available and ignored the development-channel flag, its notice hidden behind another one: look at the pane. If the session is running, restart the instance, and the notice will then show. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC), then whether this Claude account offers channels; otherwise change the messaging provider's delivery, where it has that setting. See docs/configuration.md#the-development-channel-confirmation.
 
 A restart where the notice shows records `flag-ignored`.
 
