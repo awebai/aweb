@@ -79,9 +79,10 @@ if [[ "${1:-}" == "--isolated-suite" ]]; then
   exit "$stage_status"
 fi
 
-all_stages="static checks user-paths installed-journeys unit artifacts integration"
-# installed-journeys runs only when it is named: it needs a delivered release pair.
-requested="${1:-static checks user-paths unit artifacts integration}"
+all_stages="static checks user-paths unit artifacts integration"
+# Runs only when it is named: it needs a delivered release pair.
+named_stages="installed-journeys"
+requested="${1:-$all_stages}"
 selected=" "
 for stage in $requested; do
   case "$stage" in static|checks|user-paths|installed-journeys|unit|artifacts|integration) ;; *) echo "unknown candidate stage: $stage" >&2; exit 2;; esac
@@ -197,7 +198,7 @@ prepare_cli() {
 suite_status=0
 static_failed=0
 : > "$summary"
-for stage in $all_stages; do
+for stage in $all_stages $named_stages; do
   [[ "$selected" == *" $stage "* ]] || continue
   if [[ "$static_failed" == 1 ]]; then
     mark_suite stage "$stage" not-run 'static FAILED'

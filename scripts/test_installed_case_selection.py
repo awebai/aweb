@@ -3,6 +3,7 @@ ledger key, and noted on every row it records, so it never stands for the whole 
 
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -71,13 +72,23 @@ class NamedStage(unittest.TestCase):
                 )
                 self.assertEqual(done.returncode, code, done.stderr)
 
-    def test_the_suite_run_with_no_stage_leaves_it_out(self):
+    def test_the_suite_declares_the_wrapper_s_stages_and_run_with_none_leaves_it_out(
+        self,
+    ):
         suite = (ROOT / "scripts/candidate-suite.sh").read_text(encoding="utf-8")
-        default = suite.split("requested=", 1)[1].split("\n", 1)[0]
-        done = bash(f'requested={default}\nprintf %s "$requested"')
-        self.assertEqual(
-            done.stdout, "static checks user-paths unit artifacts integration"
-        )
+
+        def declared(text, name):
+            return re.findall(rf'^{name}="([^"$]*)"$', text, flags=re.MULTILINE)
+
+        for wrapper, name in (
+            ("CANDIDATE_STAGES", "all_stages"),
+            ("NAMED_STAGES", "named_stages"),
+        ):
+            stages = declared(suite, name)
+            self.assertEqual(len(stages), 1, name)
+            self.assertEqual(stages, declared(WRAPPER, wrapper))
+        self.assertEqual(declared(suite, "named_stages"), ["installed-journeys"])
+        self.assertIn('\nrequested="${1:-$all_stages}"\n', suite)
 
 
 class Admission(unittest.TestCase):
