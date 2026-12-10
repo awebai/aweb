@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 PINS = {
@@ -25,6 +26,15 @@ PINS = {
     "receipt": "AWEB_GATE_PAIR_RECEIPT_SHA256",
     "executable": "AWEB_GATE_PAIR_EXECUTABLE_SHA256",
 }
+
+
+# What a pair is built from (build-aweb-dev-pair.sh).
+BUILT_FROM = (
+    "framework",
+    "cli/go",
+    "scripts/framework-bundle.mjs",
+    "scripts/build-aweb-dev-pair.sh",
+)
 
 
 class PairRefused(RuntimeError):
@@ -68,6 +78,28 @@ def admitted_pair(pair_dir: Path, environ=os.environ) -> dict:
         "bundle_sha256": receipt["framework"]["bundle_sha256"],
         "target": receipt["target"],
     }
+
+
+def check_source(pair: dict, repo: Path) -> None:
+    """PAIR was built from the source REPO's HEAD holds: everything in BUILT_FROM is the same in both commits."""
+    revision = pair["source_revision"]
+
+    def holds(commit: str, path: str) -> str:
+        read = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{commit}:{path}"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+        )
+        if read.returncode:
+            raise PairRefused(f"{repo} has no {path} at {commit} {read.stderr.strip()}")
+        return read.stdout.strip()
+
+    changed = [p for p in BUILT_FROM if holds(revision, p) != holds("HEAD", p)]
+    if changed:
+        raise PairRefused(
+            f"the pair was built from {revision}, whose {', '.join(changed)} is not this commit's"
+        )
 
 
 def manifest(pair: dict) -> dict:

@@ -33,7 +33,14 @@ BUILT = {
 }
 
 
-def pair(directory: Path) -> dict:
+REPO = Path(__file__).resolve().parents[1]
+# The candidate's own commit: a pair built from it is the candidate's.
+HEAD = subprocess.run(
+    ["git", "rev-parse", "HEAD"], cwd=REPO, check=True, capture_output=True, text=True
+).stdout.strip()
+
+
+def pair(directory: Path, source_revision: str = HEAD) -> dict:
     archive, installer = (
         directory / "aweb-0.0.0-dev.x-linux-amd64.tar.gz",
         directory / "aweb-release-pair",
@@ -51,7 +58,7 @@ def pair(directory: Path) -> dict:
         "installer_sha256": digest[installer],
         "target": "linux/amd64",
         "framework": {
-            "source_revision": "r" * 40,
+            "source_revision": source_revision,
             "source_tree": "t" * 40,
             "bundle_sha256": "sha256-b",
         },
@@ -171,7 +178,7 @@ class Base(unittest.TestCase):
         with redirect_stdout(printed):
             code = lane.lane(
                 self.pair_dir,
-                Path("/repo"),
+                REPO,
                 self.out,
                 self.evidence,
                 run=journeys,
@@ -593,7 +600,7 @@ class Pair(unittest.TestCase):
         with self.assertRaises(lane.PairRefused):
             lane.lane(
                 self.directory,
-                Path("/repo"),
+                REPO,
                 Path(tempfile.mkdtemp()) / "lane",
                 Path(tempfile.mkdtemp()) / "evidence",
                 run=Journeys(),
@@ -643,7 +650,7 @@ class CompletionBound(Base):
             with redirect_stdout(io.StringIO()):
                 code = lane.lane(
                     self.pair_dir,
-                    Path("/repo"),
+                    REPO,
                     self.out,
                     self.evidence,
                     run=journey,
@@ -785,7 +792,7 @@ class CleanupBound(Base):
             with redirect_stdout(io.StringIO()):
                 code = lane.lane(
                     self.pair_dir,
-                    Path("/repo"),
+                    REPO,
                     self.out,
                     self.evidence,
                     run=journey,
@@ -850,6 +857,37 @@ class CleanupBound(Base):
         self.assertIn("completion is unknown", row["reason"])
         self.assertTrue((self.evidence / "lane.json").exists())
         self.assertFalse((self.out / "cases" / "w1").exists())
+
+
+class PairSource(Base):
+    """The whole lane judges a pair built from the candidate's own source; one selected case may take another."""
+
+    def run_main(self):
+        self.built, self.journeys = [], Journeys()
+        with redirect_stdout(io.StringIO()):
+            code = lane.main(
+                [str(self.pair_dir), str(self.out), str(self.evidence)],
+                environ=self.environ,
+                run=self.journeys,
+                held=World(),
+                build=lambda *a, **k: self.built.append(1) or BUILT,
+                clock=Clock(),
+            )
+        return code, json.loads((self.evidence / "lane.json").read_text())
+
+    def test_a_pair_from_source_this_checkout_lacks_is_refused_before_any_build(self):
+        self.environ = pair(self.pair_dir, "0" * 40)
+        code, record = self.run_main()
+        self.assertEqual((code, self.built, self.journeys.cases), (1, [], []))
+        self.assertEqual(record["verdict"], "FAILED")
+        self.assertIn("0" * 40, record["reason"])
+
+    def test_one_selected_case_takes_a_pair_from_other_source(self):
+        self.environ = pair(self.pair_dir, "0" * 40)
+        self.environ["AWEB_GATE_INSTALLED_CASE"] = "k"
+        code, record = self.run_main()
+        self.assertEqual((code, self.journeys.cases), (0, ["k"]))
+        self.assertEqual(record["verdict"], "SELECTED-PASSED")
 
 
 class SelectedCase(Base):

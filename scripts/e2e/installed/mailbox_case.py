@@ -28,13 +28,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dialogue  # noqa: E402
 
 D = "alice-org.test"
-NAMESPACES = ["awebai.org", D]
 H = f"https://holder.{D}"
 B = f"https://verify.{D}/mailbox"
 MAIL_FROM = f"verify@{D}"
 SUBJECT = "Your verification code"
 DID_KEY = re.compile(r"^did:key:z[1-9A-HJ-NP-Za-km-z]+$")
-DID_AW = re.compile(r"^did:aw:[1-9A-HJ-NP-Za-km-z]+$")
 # Operator processes, in the operator image (mailbox/build-operator.sh): each project's own environment, synced
 # from the candidate's lock when the image was built, run by its entry point. They run as the host user that owns
 # their private 0700 state directories, so no uv cache (the image user's) is written.

@@ -27,6 +27,41 @@ def bash(script, **environ):
     )
 
 
+class NamedStage(unittest.TestCase):
+    """The complete gate does not run installed-journeys, which needs a pair; naming it does."""
+
+    def test_only_naming_it_requests_it(self):
+        request = WRAPPER.split('CANDIDATE_STAGES="', 1)[1].split("if [[ -z", 1)[0]
+        loop = WRAPPER.split("for stage in $REQUESTED; do\n", 1)[1].split("\n", 1)[0]
+        for named, expected in (
+            ("", "static checks user-paths unit artifacts integration"),
+            ("installed-journeys", "installed-journeys"),
+            ("installed", None),
+        ):
+            with self.subTest(named=named):
+                done = bash(
+                    'refuse() { echo "refused: $*" >&2; exit 2; }\nCANDIDATE_STAGES="'
+                    + request
+                    + f"for stage in $REQUESTED; do\n{loop}\ndone\n"
+                    + 'printf %s "$REQUESTED"',
+                    AWEB_CANDIDATE_STAGES=named,
+                )
+                if expected is None:
+                    self.assertEqual(done.returncode, 2, done.stdout)
+                else:
+                    self.assertEqual(
+                        (done.returncode, done.stdout), (0, expected), done.stderr
+                    )
+
+    def test_the_suite_run_with_no_stage_leaves_it_out(self):
+        suite = (ROOT / "scripts/candidate-suite.sh").read_text(encoding="utf-8")
+        default = suite.split("requested=", 1)[1].split("\n", 1)[0]
+        done = bash(f'requested={default}\nprintf %s "$requested"')
+        self.assertEqual(
+            done.stdout, "static checks user-paths unit artifacts integration"
+        )
+
+
 class Admission(unittest.TestCase):
     def admit(self, requested="installed-journeys", **environ):
         block = WRAPPER.split(BEGIN, 1)[1].split("\nfi\n", 1)[0] + "\nfi\n"

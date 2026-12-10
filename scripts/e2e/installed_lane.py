@@ -6,7 +6,9 @@ every required case, each in its own fresh world.
 
 PAIR_DIR holds the admitted pair: the archive, aweb-release-pair and build-receipt.json. Their sha256 pins come
 from AWEB_GATE_PAIR_ARCHIVE_SHA256, AWEB_GATE_PAIR_INSTALLER_SHA256 and AWEB_GATE_PAIR_RECEIPT_SHA256, the
-receipt must name AWEB_GATE_PAIR_EXECUTABLE_SHA256, and nothing runs unless all four match. The images and founder-read are built once from the candidate's committed
+receipt must name AWEB_GATE_PAIR_EXECUTABLE_SHA256, and nothing runs unless all four match. The whole lane also
+refuses a pair built from source other than the candidate's (stage_installed_pair.check_source); one selected case
+may take one. The images and founder-read are built once from the candidate's committed
 tree (installed_images.py). Then each case in REQUIRED_CASES, in order and one at a time, gets a fresh world
 (installed_world.held) shaped by its CASES entry, and its journey (installed/founder_journey.py) runs against it.
 
@@ -44,12 +46,17 @@ import installed_images  # noqa: E402
 import installed_world  # noqa: E402
 
 sys.path.insert(0, str(HERE.parent))
-from stage_installed_pair import PairRefused, admitted_pair, manifest  # noqa: E402
+from stage_installed_pair import (  # noqa: E402
+    PairRefused,
+    admitted_pair,
+    check_source,
+    manifest,
+)
 
 JOURNEY_TIMEOUT = 3600
-# The whole lane, its images and every case, ends within LANE_DEADLINE seconds, inside the gate run's own limit;
+# The whole lane, its images and every case, ends within LANE_DEADLINE seconds, inside a VM gate run's default 7200;
 # a case starts only with CASE_MINIMUM left. Each world's teardown keeps its own bounds (installed_world).
-LANE_DEADLINE = 10800
+LANE_DEADLINE = 6000
 CASE_MINIMUM = 600
 # Held back from LANE_DEADLINE for the last world's teardown at its own bound (every installed_world.down call
 # at COMMAND_TIMEOUT) plus headroom for the runtime's removal and the receipts, so every journey must complete by
@@ -268,6 +275,8 @@ def lane(
     out.mkdir(parents=True)
     evidence.mkdir(parents=True, exist_ok=True)
     pair = admitted_pair(pair_dir, environ)
+    if not selected:
+        check_source(pair, repo)
     try:
         built = build(
             repo,

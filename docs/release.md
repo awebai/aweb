@@ -210,7 +210,9 @@ release command use that same ledger. The key includes the source tree,
 effective CLI/A2A versions, explicit per-container resource overrides, and three
 parts of synchronized main that a stage reads: its product-table write
 ceilings, its `cli/go/cmd/aw` tree (`check-aw-frozen`) and its aw wake bundle
-(freshness holds the candidate's bundle to main's). Commit metadata, main's commit,
+(freshness holds the candidate's bundle to main's). A run given an installed
+release pair adds that pair's identity, and one given a single installed case
+(`AWEB_GATE_INSTALLED_CASE`) adds the case. Commit metadata, main's commit,
 stage selection and log paths do not create another key. `AWEB_GATE_LEDGER` and `AWEB_GATE_LOG_DIR` relocate the ledger and
 retained logs; all callers must share them.
 
@@ -222,6 +224,14 @@ checks neither types nor style.
 For focused pre-landing checks, use `AWEB_CANDIDATE_STAGES='checks unit' make
 candidate-gate`. Release candidates always require all six stages, even if that
 environment variable is set. Passes are reused across callers with equal inputs.
+
+One more stage, `installed-journeys`, runs only when it is named. It installs a
+release pair as a customer does and takes it through every case in
+`scripts/e2e/installed_cases.py`, or through the one that
+`AWEB_GATE_INSTALLED_CASE` names. The pair is delivered in `AWEB_GATE_PAIR_DIR`
+with the four pins `scripts/stage_installed_pair.py` lists; without it the stage
+fails. A full run also needs the pair to be built from the candidate's source.
+
 A recorded failure blocks every stage for those inputs: fix the code and gate
 the changed tree. For infrastructure failures only, the coordinator removes the
 failed stage ledger lines and supplies `GATE_RERUN_REASON='<reason>'`; the next recorded

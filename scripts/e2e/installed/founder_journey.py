@@ -120,16 +120,6 @@ ADAPTER_SHA256 = "bed0114bbfa7afb7a6c9a84739d75c2b1eca0471abafcd760446c54d4f95d4
 # The issuer of the person's namespace: its own root identity home and user home in the CLI container.
 ISSUER_HOME = "HOME=/w/issuer"
 ISSUER_ROOT = "/w/rx"
-ROSTER = (
-    "domain",
-    "name",
-    "team_did_key",
-    "certificate_id",
-    "member_did_key",
-    "member_did_aw",
-    "alias",
-    "identity_scope",
-)
 
 
 class Unexpected(Exception):

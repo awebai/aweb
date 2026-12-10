@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 import io
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,70 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import stage_installed_pair as staging  # noqa: E402
 from test_installed_lane import pair  # noqa: E402
+
+
+class Source(unittest.TestCase):
+    """A pair is the candidate's when everything it was built from is the same in both commits."""
+
+    def setUp(self):
+        self.repo = Path(tempfile.mkdtemp())
+        self.git("init", "-q")
+        for path in (*staging.BUILT_FROM, "other.txt"):
+            self.change(path)
+        self.built = self.commit()
+
+    def git(self, *argv):
+        identity = ("-c", "user.name=t", "-c", "user.email=t@invalid")
+        return subprocess.run(
+            ["git", *identity, *argv],
+            cwd=self.repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    def change(self, path, text="first"):
+        target = self.repo / path
+        if not target.suffix:
+            target = target / "file"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def check(self):
+        staging.check_source({"source_revision": self.built}, self.repo)
+
+    def test_a_pair_from_an_earlier_commit_with_the_same_source_is_the_candidate_s(
+        self,
+    ):
+        self.check()
+        self.change("other.txt", "second")
+        self.commit()
+        self.check()
+
+    def test_a_pair_from_other_source_is_refused(self):
+        for path in staging.BUILT_FROM:
+            with self.subTest(path=path):
+                self.change(path, f"changed {path}")
+                self.commit()
+                with self.assertRaisesRegex(staging.PairRefused, path):
+                    self.check()
+                self.built = self.git("rev-parse", "HEAD")
+                self.check()
+
+    def test_a_pair_from_a_commit_the_checkout_lacks_is_refused(self):
+        self.built = "0" * 40
+        with self.assertRaisesRegex(staging.PairRefused, "0" * 40):
+            self.check()
+
+    def test_everything_the_builder_reads_is_compared(self):
+        builder = Path(__file__).with_name("build-aweb-dev-pair.sh").read_text()
+        for path in staging.BUILT_FROM[:3]:
+            self.assertIn(path, builder)
 
 
 class Stage(unittest.TestCase):

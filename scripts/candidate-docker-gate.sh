@@ -89,7 +89,9 @@ LOG_DIR="${log_root%/}/aweb-candidate-gate-$SOURCE_SHA-$run_id"
   || refuse "source checkout HEAD differs from selected SHA"
 # Focused pre-landing proof uses the same stages and ledger. Release candidates
 # always request the complete list and retain the origin/main requirement.
-CANDIDATE_STAGES="static checks user-paths installed-journeys unit artifacts integration"
+CANDIDATE_STAGES="static checks user-paths unit artifacts integration"
+# Runs only when it is named: it needs a delivered release pair.
+NAMED_STAGES="installed-journeys"
 STAGES="${AWEB_CANDIDATE_STAGES:-}"
 REQUESTED="${STAGES:-$CANDIDATE_STAGES}"
 if [[ -z "$STAGES" ]]; then
@@ -215,7 +217,7 @@ fi
 pending=""
 reused=""
 for stage in $REQUESTED; do
-  [[ " $CANDIDATE_STAGES " == *" $stage "* ]] || refuse "unknown stage '$stage'"
+  [[ " $CANDIDATE_STAGES $NAMED_STAGES " == *" $stage "* ]] || refuse "unknown stage '$stage'"
   if [[ "$(recorded "$stage" | cut -f3)" == passed ]]; then
     reused="${reused:+$reused }$stage"
     printf 'gate: tree %s already passed %s; original log %s\n' "$TREE" "$stage" "$(recorded "$stage" | cut -f6)"

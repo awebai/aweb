@@ -80,7 +80,8 @@ if [[ "${1:-}" == "--isolated-suite" ]]; then
 fi
 
 all_stages="static checks user-paths installed-journeys unit artifacts integration"
-requested="${1:-$all_stages}"
+# installed-journeys runs only when it is named: it needs a delivered release pair.
+requested="${1:-static checks user-paths unit artifacts integration}"
 selected=" "
 for stage in $requested; do
   case "$stage" in static|checks|user-paths|installed-journeys|unit|artifacts|integration) ;; *) echo "unknown candidate stage: $stage" >&2; exit 2;; esac
