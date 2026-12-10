@@ -38,10 +38,10 @@ export const NATIVE_TIMEOUT_MS = 30_000;
 export const EFFECT_TIMEOUT_MS = 75_000;
 /** How long the seat's invitation stays open: the whole start runs inside the hook's budget. */
 export const INVITE_EXPIRES_SECONDS = 3600;
-/** The kernel's time limit for this hook (framework/lib/core.mjs SPAWN_HOOK_TIMEOUT_MS), the
+/** The kernel's time limit for this hook (framework/lib/core.mjs RECEIPT_HOOK_TIMEOUT_MS), the
  *  budget a run's start is decided against. The kernel starts its timer earlier and stays the hard
  *  limit. */
-export const HOOK_BUDGET_MS = 120_000;
+export const HOOK_BUDGET_MS = 240_000;
 /** The time a run leaves after its limit for the receipt frame that follows it and the hook's exit. */
 export const AFTER_RUN_MS = 5_000;
 /** The limit of one hosted accept run: short enough that a pending accept can run again inside the
@@ -50,6 +50,10 @@ export const ACCEPT_TIMEOUT_MS = 30_000;
 /** The limit of one asking of the team's key holder: past the 30 seconds in which the client
  *  answers (docs/design/aweb-cli.md). */
 export const KEY_HOLDER_TIMEOUT_MS = 35_000;
+/** The limit of each step after a key holder's admission (certificate, connect and wake). An asking
+ *  starts only with all three left: an agent it admits is one that starts. */
+export const FINISH_TIMEOUT_MS = 30_000;
+const FINISH_MS = 3 * FINISH_TIMEOUT_MS;
 /** The key holder's computer has not answered yet, or the service both reach has not: ask again. */
 const ASK_AGAIN = new Set(["key_holder_waiting", "seat_binding_unavailable"]);
 /** How often the start looks for the hand-off's answer while it waits. */
@@ -158,7 +162,7 @@ const admissionNotCurrent = (binding, seat, registration) => refuse("seat_admiss
  *  with a current registration is done, and its exact stdout is the owner's receipt. Pending is not
  *  done yet, and the same intent continues it; not current is the operator's. Each of those leaves
  *  the step intended. */
-function admittedSeat(binding, seat, operation = "admit") {
+export function admittedSeat(binding, seat, operation = "admit") {
   return (answer, { bindingId, attemptKey, intentSha256 }) => {
     const json = answer.json;
     const differs = stampDiffers(json, { mode: "effect", operation, binding_id: bindingId, attempt_key: attemptKey, intent_sha256: intentSha256 });
@@ -281,7 +285,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
   // A run starts only when its whole limit, and the time after it, is left of the hook's budget.
   const outOfTime = (before, limitMs, after) => (leaves(limitMs) ? null : refuse(
     "seat_start_out_of_time",
-    `the seat stops ${before}: less than its ${limitMs / 1000} s limit and ${AFTER_RUN_MS / 1000} s after it are left of the spawn hook's ${HOOK_BUDGET_MS / 1000} s, and the kernel would end the hook inside it. ${after}`,
+    `the seat stops ${before}: less than the ${limitMs / 1000} s it needs and ${AFTER_RUN_MS / 1000} s after it are left of the spawn hook's ${HOOK_BUDGET_MS / 1000} s, and the kernel would end the hook inside it. ${after}`,
   ));
   const local = checkLocal(JSON.parse(env.OATS_SETTINGS || "{}"), env);
   if (!local.ok) return local;
@@ -364,9 +368,9 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     // answer to the bytes kept as the step's result, or says why it is not one, or that it is
     // pending. An effect that `replays` runs the same intent again after a pending answer's wait,
     // while a whole run still fits, and so does one whose refusal's code is in `askAgain`; any other
-    // pending answer stops it.
-    const effect = (step, { operation = step, seat, args, prior = null, withMembership = false, evidence, limitMs = EFFECT_TIMEOUT_MS, replays = false, askAgain, argv, dispatch, read }) => {
-      const early = outOfTime(`before ${step}`, limitMs, step === "create" ? "Create was not run, and no seat exists." : `${step} was not run.`);
+    // pending answer stops it. `keepMs` is what each run leaves of the budget for the steps after it.
+    const effect = (step, { operation = step, seat, args, prior = null, withMembership = false, evidence, limitMs = EFFECT_TIMEOUT_MS, replays = false, askAgain, keepMs = 0, argv, dispatch, read }) => {
+      const early = outOfTime(`before ${step}`, limitMs + keepMs, step === "create" ? "Create was not run, and no seat exists." : `${step} was not run.`);
       if (early) return early;
       const attemptKey = randomUUID();
       const input = JSON.stringify({ surface: SURFACE, mode: "effect", binding, seat, call: { operation, attempt_key: attemptKey, arguments: args }, prior, membership: withMembership ? membership : null, ...(evidence ? { evidence } : {}) }, null, 2) + "\n";
@@ -375,7 +379,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       receipt = withStep(receipt, step, { state: "intended", attempt_key: attemptKey, intent });
       publish(receipt);
       // The kernel's acknowledgement of the intent may itself take time: the budget is read again.
-      const late = outOfTime(`before ${step}`, limitMs, `${step} was not run; its intent stays published, intended, and nothing of it was dispatched.`);
+      const late = outOfTime(`before ${step}`, limitMs + keepMs, `${step} was not run; its intent stays published, intended, and nothing of it was dispatched.`);
       if (late) return late;
       const stays = (r) => ({ ...r, message: `${r.message}; ${step} stays intended, for its native owner's record of this attempt` });
       let done;
@@ -383,9 +387,9 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
         // A wait may overrun: the budget is read again before each run after one.
         if (done?.pending && !leaves(limitMs)) return stays(done.pending.refusal);
         const answer = dispatch ? dispatch(input) : native(`seat ${step}`, argv(intentPath), limitMs);
-        if (!answer.ok && askAgain?.has(answer.code) && leaves(PENDING_RETRY_MS + limitMs)) {
+        if (!answer.ok && askAgain?.has(answer.code) && leaves(PENDING_RETRY_MS + limitMs + keepMs)) {
           sleep(PENDING_RETRY_MS);
-          if (leaves(limitMs)) continue;
+          if (leaves(limitMs + keepMs)) continue;
         }
         // Whoever starts an agent is told what the key holder's command says, as it says it.
         if (!answer.ok) return askAgain && answer.said ? refuse(answer.code, answer.said) : stays(answer);
@@ -489,7 +493,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       };
       admitted = effect("admit", {
         seat, args: admitArgs, withMembership: true, evidence, read: admittedSeat(binding, seat, "admit"),
-        ...(keyHolder ? { limitMs: KEY_HOLDER_TIMEOUT_MS, askAgain: ASK_AGAIN } : {}),
+        ...(keyHolder ? { limitMs: KEY_HOLDER_TIMEOUT_MS, keepMs: FINISH_MS, askAgain: ASK_AGAIN } : {}),
         argv: (f) => ["id", "team", "add-member", "--team", admitArgs.team, "--namespace", admitArgs.namespace, "--did", admitArgs.did, "--name", admitArgs.name, "--local", "--expected-binding-file", f, ...(keyHolder ? ["--key-holder"] : ["--founder-home", founder]), "--json"],
         dispatch: founder || keyHolder ? undefined : (input) => {
           writeDurable(handoff, request, input);
@@ -521,10 +525,12 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     // record on this computer to be checked against, so the intent binds it to this attempt.
     const admission = { team_id, registry_url, member_did_key, certificate_id, certificate_sha256, owner_receipt: admitted.result, ...(handoff || founder || keyHolder ? { intent: admitted.intent } : {}) };
 
+    const finish = keyHolder ? { limitMs: FINISH_TIMEOUT_MS } : {};
+
     // certificate, in the seat's home: the guarded fetch installs the admitted certificate.
     const fetchArgs = { team: binding.team.name, namespace: binding.team.namespace, certificate_id };
     const installed = effect("certificate", {
-      operation: "fetch", seat, args: fetchArgs, prior: admission, read: installedCertificate(binding, admission, alias),
+      ...finish, operation: "fetch", seat, args: fetchArgs, prior: admission, read: installedCertificate(binding, admission, alias),
       argv: (f) => ["--identity-home", seatHome, "id", "team", "fetch-cert", "--team", fetchArgs.team, "--namespace", fetchArgs.namespace, "--cert-id", certificate_id, "--expected-binding-file", f, "--json"],
     });
     if (!installed.ok) return installed;
@@ -533,7 +539,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     // (docs/design/aweb-cli.md, the guarded connect row), continuing the same Admission.
     const connectArgs = { team_id: binding.team.id, api_base: binding.team.api_base };
     const connected = effect("connect", {
-      seat, args: connectArgs, prior: admission, read: doneWith(CONNECTED, { team_id: binding.team.id, aweb_url: binding.team.api_base }),
+      ...finish, seat, args: connectArgs, prior: admission, read: doneWith(CONNECTED, { team_id: binding.team.id, aweb_url: binding.team.api_base }),
       argv: (f) => ["--identity-home", seatHome, "workspace", "connect", "--team", connectArgs.team_id, "--service", connectArgs.api_base, "--expected-binding-file", f, "--json"],
     });
     if (!connected.ok) return connected;
@@ -550,7 +556,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     const registration = JSON.stringify({ home: binding.instance_home, identity_home: seatHome, delivery: delivery.mode, runtime_delivery: delivery.runtime_owner, primary_identity_home: delivery.primary_identity_home }, null, 2) + "\n";
     const W = writeDurable(refs.dir, "10-registration.json", registration);
     const registered = effect("wake", {
-      seat, args: { registration_file: { path: W, sha256: sha256(registration) } }, prior: admission,
+      ...finish, seat, args: { registration_file: { path: W, sha256: sha256(registration) } }, prior: admission,
       read: doneWith(REGISTERED, { home: binding.instance_home, identity_home: seatHome, team_id: binding.team.id, delivery: delivery.mode, runtime_delivery: delivery.runtime_owner }),
       argv: (f) => ["wake", "register", "--registration-json", W, "--expected-binding-file", f, "--json"],
     });

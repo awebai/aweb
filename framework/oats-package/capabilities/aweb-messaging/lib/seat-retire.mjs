@@ -8,7 +8,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { runNative } from "./native.mjs";
 import { SEAT_HOME, STEPS, artifactRefs } from "./receipt.mjs";
-import { KEY_HOLDER_TIMEOUT_MS, NATIVE_TIMEOUT_MS } from "./seat-start.mjs";
+import { KEY_HOLDER_TIMEOUT_MS, NATIVE_TIMEOUT_MS, admittedSeat } from "./seat-start.mjs";
 
 const incomplete = (reason, warning) => ({ meta: { retired: false, reason }, warning: `aweb.messaging: ${warning}` });
 const NOTHING = { meta: { retired: false, reason: "nothing-to-delete" } };
@@ -24,8 +24,8 @@ function admittedCertificate(receipt, home) {
 }
 
 /** Runs the bound client; null when it succeeded, else why not. */
-function failed(run, receipt, argv) {
-  const answer = run([receipt.binding.client.path, ...argv], { timeoutMs: NATIVE_TIMEOUT_MS });
+function failed(run, receipt, argv, timeoutMs = NATIVE_TIMEOUT_MS) {
+  const answer = run([receipt.binding.client.path, ...argv], { timeoutMs });
   if (answer.status === 0) return null;
   const error = answer.json?.error;
   return `aweb ${argv.slice(argv[0] === "--identity-home" ? 2 : 0).slice(0, 3).join(" ")}: ${error?.message ?? `exited ${answer.status}`}`;
@@ -66,9 +66,11 @@ function undo(receipt, home, env, run) {
   if (steps.admit.state === "intended" && s.team_key_holder) {
     // The key holder was asked, for a short time: past it, asking the same again says whether it answered.
     const { arguments: a } = JSON.parse(readFileSync(steps.admit.intent.path)).call;
-    const { status, json } = run([binding.client.path, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", steps.admit.intent.path, "--key-holder", "--json"], { timeoutMs: KEY_HOLDER_TIMEOUT_MS });
-    certificate = status === 0 ? json?.admission?.certificate_id : null;
-    if (!certificate && json?.error?.code !== "key_holder_unanswered") return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${json?.error?.message ?? `exited ${status}`}); the home is kept`);
+    const answer = run([binding.client.path, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", steps.admit.intent.path, "--key-holder", "--json"], { timeoutMs: KEY_HOLDER_TIMEOUT_MS });
+    const { attempt_key: attemptKey, intent: { sha256: intentSha256 } } = steps.admit;
+    const admitted = answer.status === 0 && admittedSeat(binding, { did_key: a.did })(answer, { bindingId: binding.binding_id, attemptKey, intentSha256 });
+    if (admitted && admitted.kept !== undefined) certificate = admitted.json.admission.certificate_id;
+    if (!certificate && answer.json?.error?.code !== "key_holder_unanswered") return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${answer.json?.error?.message ?? `exited ${answer.status}`}); the home is kept`);
   } else if (steps.admit.state === "intended") {
     return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known; the home is kept`);
   }
@@ -83,7 +85,7 @@ function undo(receipt, home, env, run) {
     const hosted = team.admission === "hosted";
     if (!holder && !hosted) return incomplete("seat_member", `this agent is a member of ${binding.team.id}, and this retire has no founder home to remove it with: whoever holds the team's key removes the member certificate ${certificate}; the home is kept`);
     const why = failed(run, receipt, hosted ? ["--identity-home", join(home, SEAT_HOME), "id", "team", "leave", ...named, "--service", team.api_base, "--json"]
-      : ["id", "team", "remove-member", ...named, ...holder, "--json"]);
+      : ["id", "team", "remove-member", ...named, ...holder, "--json"], s.team_key_holder ? KEY_HOLDER_TIMEOUT_MS : NATIVE_TIMEOUT_MS);
     if (why) return incomplete("seat_member", `${why}; the agent is still a member of ${binding.team.id}, and its home is kept`);
   }
   return { meta: { retired: true } };

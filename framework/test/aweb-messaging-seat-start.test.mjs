@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, renameSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, KEY_HOLDER_TIMEOUT_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, ANSWER_POLL_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, PENDING_RETRY_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
+import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, FINISH_TIMEOUT_MS, KEY_HOLDER_TIMEOUT_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, ANSWER_POLL_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, PENDING_RETRY_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const MACHINE_KEY = "did:key:z6MkMachine";
@@ -689,7 +689,7 @@ test("the default clock is monotonic", (t) => {
 
 test("the hook's time is the kernel's limit for a spawn hook that publishes its receipt", () => {
   const core = readFileSync(new URL("../lib/core.mjs", import.meta.url), "utf8");
-  assert.equal(HOOK_BUDGET_MS, Number(core.match(/const SPAWN_HOOK_TIMEOUT_MS = ([0-9_]+);/)[1].replaceAll("_", "")));
+  assert.equal(HOOK_BUDGET_MS, Number(core.match(/const RECEIPT_HOOK_TIMEOUT_MS = ([0-9_]+);/)[1].replaceAll("_", "")));
 });
 
 test("incomplete settings refuse before any call or frame", (t) => {
@@ -1120,6 +1120,24 @@ test("a colleague's start asks the key holder the same until it admits the seat"
   assert.equal(w.frames[0].binding.team.admission, "handoff");
 });
 
+test("an agent the key holder admits is one whose start completes: each asking leaves the steps after it their time", (t) => {
+  // Each asking takes all it may, and so does each step after it.
+  for (let waits = 0, stopped = false; !stopped; waits++) {
+    const w = world(t, { keyHolder: true });
+    const admitted = w.answers.admit;
+    let asked = 0;
+    w.answers.admit = (f, bytes) => asked++ < waits ? { status: 1, json: { error: { code: "key_holder_waiting", message: "waiting" } } } : admitted(f, bytes);
+    const c = clocked();
+    const run = (argv, options) => { const a = w.run(argv, options); if (asked > 0) c.at += options.timeoutMs; return a; };
+    const answer = startSeat({ env: w.env, run, publish: w.publish, now: c.now, sleep: c.sleep });
+    stopped = !answer.ok;
+    if (!stopped) continue;
+    assert.equal(answer.code, "key_holder_waiting");
+    assert.ok(waits > 2, `stopped after ${waits} waits`);
+    assert.equal(w.frames.at(-1).steps.admit.state, "intended");
+  }
+});
+
 test("a key holder that does not answer in time ends the start, saying whose computer it waits for; one that refuses ends it at once", (t) => {
   const w = world(t, { keyHolder: true });
   w.answers.admit = () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: "waiting for Ada's computer to let this agent into crew" } } });
@@ -1128,7 +1146,8 @@ test("a key holder that does not answer in time ends the start, saying whose com
   assert.deepEqual([answer.ok, answer.code, answer.message], [false, "key_holder_waiting", "waiting for Ada's computer to let this agent into crew"]);
   assert.ok(w.calls.filter((a) => a.includes("add-member")).length > 1);
   const end = HOOK_BUDGET_MS - c.at;
-  assert.ok(end >= AFTER_RUN_MS && end < KEY_HOLDER_TIMEOUT_MS + AFTER_RUN_MS + PENDING_RETRY_MS + 2_000, `stopped with ${end} ms left`);
+  const needs = KEY_HOLDER_TIMEOUT_MS + 3 * FINISH_TIMEOUT_MS + AFTER_RUN_MS;
+  assert.ok(end < needs + 2 * PENDING_RETRY_MS, `stopped with ${end} ms left`);
 
   const refused = world(t, { keyHolder: true });
   refused.answers.admit = () => ({ status: 2, json: { error: { code: "not_in_team", message: "no" } } });

@@ -1216,7 +1216,7 @@ that lists that feature, so an older kernel refuses it with
 other hooks, and every other capability's, run as above.
 
 - **How it runs.** The hook runs, cwd the home, in a process group of its own,
-  within the time limit of every spawn hook (120 s). It is handed **fd 3**,
+  within its own time limit (240 s). It is handed **fd 3**,
   on which it writes frames, and **fd 4**, on which it reads the kernel's
   acks. A legacy hook has neither. Nothing in the environment, the marker or
   the record grants a write.

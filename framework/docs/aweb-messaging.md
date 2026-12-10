@@ -250,10 +250,11 @@ is read.
 
 Each native run has a limit: every guarded effect 75 s, past the create's
 own 60-second deadline for its checks, except a hosted accept, 30 s, so that
-a pending accept can run again inside the hook; every other run 30 s. The hook
-has the kernel's 120 s. A run starts only when its limit, and 5 s for the
-receipt and exit after it, is left of those 120 s, measured on a monotonic
-clock. Otherwise the start stops with `seat_start_out_of_time`. For an
+a pending accept can run again inside the hook, and those after a key
+holder's admission, 30 s; one asking of a key holder 35 s; every other run
+30 s. The hook has the kernel's 240 s. A run starts only when its limit, and 5 s for the
+receipt and exit after it, is left of those 240 s, measured on a monotonic
+clock. An asking of a key holder also leaves the 90 s of the steps after it. Otherwise the start stops with `seat_start_out_of_time`. For an
 effect, that check runs before its intent is published, and again after the
 kernel acknowledges it. A stop after the acknowledgement leaves the intent
 published and runs no effect. The kernel starts its timer earlier and is

@@ -1501,14 +1501,16 @@ function voidedDialogClaims(ran) {
 }
 /** A lifecycle hook's time limit. */
 const SPAWN_HOOK_TIMEOUT_MS = 120_000;
-/** The time limit of a spawn hook that publishes its receipt: SPAWN_HOOK_TIMEOUT_MS, or the test
- *  seam's value (a positive integer of milliseconds) when there is one. */
+/** The time limit of a spawn hook that publishes its receipt, which may ask another computer and wait
+ *  for its answer. */
+const RECEIPT_HOOK_TIMEOUT_MS = 240_000;
+/** That limit, or the test seam's value (a positive integer of milliseconds) when there is one. */
 function receiptHookTimeoutMs(env = process.env) {
   const seam = Number(env.OATS_TEST_RECEIPT_HOOK_TIMEOUT_MS);
-  return Number.isSafeInteger(seam) && seam > 0 ? seam : SPAWN_HOOK_TIMEOUT_MS;
+  return Number.isSafeInteger(seam) && seam > 0 ? seam : RECEIPT_HOOK_TIMEOUT_MS;
 }
 /** Run a spawn hook that publishes its receipt (`spawnReceipt`), in a process group of its own
- *  (lib/worktree-hooks.mjs runHookGroup), cwd the home, with the limit of every spawn hook. Each
+ *  (lib/worktree-hooks.mjs runHookGroup), cwd the home, with its own limit. Each
  *  frame it sends is committed, then acknowledged: `receipts.commit` writes the marker, durably,
  *  with the hooks' meta and this receipt for the capability, and only then is that receipt the
  *  capability's in `results.meta`. A write that renamed the marker and failed after (its directory

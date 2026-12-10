@@ -95,14 +95,27 @@ test("what the key holder was asked is asked again, once its time is past; a mem
   const h = home(t), env = { OATS_SETTINGS: JSON.stringify({ team_key_holder: true }) };
   const intent = join(h, "admit.json");
   writeFileSync(intent, JSON.stringify({ call: { arguments: { team: "admin", namespace: "acme.example", did: "did:key:z6MkSeat", name: "dev-1" } } }));
-  const asked = withStep(startedSeat(h, "import"), "admit", { state: "intended", attempt_key: "k", intent: { path: intent, sha256: "0".repeat(64) } });
+  const asked = withStep(startedSeat(h, "import", { registry_url: "https://registry.example" }), "admit", { state: "intended", attempt_key: "k", intent: { path: intent, sha256: "0".repeat(64) } });
+  const { binding } = asked;
+  const answered = (fields = {}) => {
+    const json = {
+      surface: { name: "standing-seat-binding", version: 1 }, mode: "effect", operation: "admit", binding_id: binding.binding_id, attempt_key: "k", intent_sha256: "0".repeat(64),
+      status: "already_admitted", registration: "current", ...fields,
+      admission: { team_id: binding.team.id, registry_url: "https://registry.example", member_did_key: "did:key:z6MkSeat", certificate_id: CERTIFICATE },
+    };
+    return { status: 0, json, stdout: `${JSON.stringify(json)}\n` };
+  };
   const again = ["/pair/aweb", "id", "team", "add-member", "--team", "admin", "--namespace", "acme.example", "--did", "did:key:z6MkSeat", "--name", "dev-1", "--local", "--expected-binding-file", intent, "--key-holder", "--json"];
   const removed = [...remove.slice(0, -3), "--key-holder", "--json"];
 
   const none = retire(h, asked, { env, answer: () => ({ status: 1, json: { error: { code: "key_holder_unanswered", message: "no" } } }) });
   assert.deepEqual([none.ran, none.meta], [[again], { retired: true }]);
-  const late = retire(h, asked, { env, answer: (argv) => ({ status: 0, json: argv.includes("add-member") ? { status: "already_admitted", admission: { certificate_id: CERTIFICATE } } : {} }) });
+  const late = retire(h, asked, { env, answer: (argv) => argv.includes("add-member") ? answered() : { status: 0, json: {} } });
   assert.deepEqual([late.ran, late.meta], [[again, removed], { retired: true }]);
+  for (const not of [{ status: "pending", registration: "unknown" }, { attempt_key: "another" }]) {
+    const kept = retire(h, asked, { env, answer: () => answered(not) });
+    assert.deepEqual([kept.ran, kept.meta.reason], [[again], "seat_admission_unsettled"]);
+  }
   const unknown = retire(h, asked, { env, answer: () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: "waiting for Ada" } } }) });
   assert.equal(unknown.meta.reason, "seat_admission_unsettled");
   assert.match(unknown.warning, /waiting for Ada/);
