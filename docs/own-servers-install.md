@@ -18,7 +18,7 @@ You need:
 - A Linux server on the internet that does nothing else, with nothing using
   ports 80 and 443, and both open to everybody. Its clock must be kept right,
   as hosting companies set it up.
-- On that server, Git, and Docker with Compose 2.24 or later. Install Docker as
+- On that server, Git, and Docker with Compose 2.24.4 or later. Install Docker as
   [its guide says](https://docs.docker.com/engine/install/).
 - A way to change your domain's DNS, as in
   [Your own domain](own-domain-install.md#before-you-start).
@@ -130,13 +130,16 @@ put your copies of `.env`, `aweb.sql` and `standing.pem` in `aweb/server`.
 Do not write a new `.env`. There, run:
 
 ```sh
-docker compose up -d --wait postgres
-docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U aweb aweb < aweb.sql
-docker compose run --rm -T --no-deps --entrypoint sh registry-key -c 'umask 077; cat > /keys/standing.pem; chown 1001:1001 /keys/standing.pem' < standing.pem
+docker compose up -d --wait postgres &&
+docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U aweb aweb < aweb.sql &&
+docker compose run --rm -T --no-deps --entrypoint sh registry-key -c 'umask 077; cat > /keys/standing.pem; chown 1001:1001 /keys/standing.pem' < standing.pem &&
 docker compose up --build -d
 ```
 
 Then check the services as in step 3.
+
+The copy brings back any agent you removed after making it. Remove those
+again.
 
 ## Later: a new version
 
