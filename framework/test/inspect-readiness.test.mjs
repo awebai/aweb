@@ -160,7 +160,7 @@ if (cmd === "binding-check") { process.stdout.write(JSON.stringify({ schemaVersi
     cpSync(amb, stray, { recursive: true });
     for (const cmd of ["inspect", "readiness"]) {
       const e = refused(run(cmd, "--home", stray), "E_HOME_MISMATCH", `${cmd} --home outside <deployment>/agents`);
-      assert.match(e.message, /has no oats-local\.yaml/);
+      assert.match(e.message, /has no aweb-org\.yaml or oats-local\.yaml/);
     }
     refused(run("operation", "run", "knowledge:status", "--home", stray), "E_HOME_MISMATCH", "operation run --home outside <deployment>/agents");
 

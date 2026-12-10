@@ -1,0 +1,483 @@
+// Package wakeservice keeps `aweb wake run` running as the person's own
+// service: a launchd agent on macOS, a systemd --user unit on Linux
+// (docs/design/aweb-cli.md section 2.8). It is oats-aweb's
+// lib/wake-service.mjs and lib/custody-unit.mjs (v1.49.2) for the standing
+// broker.
+package wakeservice
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/awebai/aw/aweb/internal/atomicfile"
+)
+
+const (
+	// Label is the service's name, beside the released aw's ai.aweb.wake.
+	Label = "ai.aweb.standing-wake"
+
+	CodeUnsupported  = "wake_service_unsupported"
+	CodeConflict     = "wake_service_conflict"
+	CodeUnsupervised = "wake_service_unsupervised"
+	CodeManager      = "wake_service_manager"
+	CodeNotRunning   = "wake_service_not_running"
+
+	// marker is in every unit this package writes, and only those are
+	// changed or removed.
+	marker     = "Written by aweb wake service install"
+	markerLine = marker + "; rerun it to update this unit, and aweb wake service remove to remove it."
+
+	commandLimit = 30 * time.Second
+	// unloadLimit is past launchd's default ExitTimeOut (20 s), after which
+	// launchd kills a job that has not exited on SIGTERM.
+	unloadLimit = 30 * time.Second
+	verifyLimit = 30 * time.Second
+	pollEvery   = 250 * time.Millisecond
+
+	// launchdNotFound is launchctl print's exit status for a job its domain
+	// does not have: the only answer that confirms a job is gone.
+	launchdNotFound = 113
+)
+
+// fallbackPath ends the unit's PATH. Homebrew's prefix comes first, so an
+// Apple Silicon Mac's tmux is found.
+var fallbackPath = []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}
+
+// Error is a refusal or failure with its code.
+type Error struct{ Code, Message string }
+
+func (e *Error) Error() string { return e.Message }
+
+func fail(code, format string, args ...any) error {
+	return &Error{Code: code, Message: fmt.Sprintf(format, args...)}
+}
+
+// Host is the machine and the user the service runs as.
+type Host struct {
+	GOOS string
+	UID  int
+	User string
+	Home string
+}
+
+// Daemon is the broker that answers now.
+type Daemon struct {
+	Running bool   `json:"running"`
+	PID     int    `json:"pid,omitempty"`
+	Version string `json:"version,omitempty"`
+	Commit  string `json:"commit,omitempty"`
+}
+
+// Service is the wake service of one user of this machine. Program, Version
+// and Commit are the broker it runs, and Broker asks the one that answers.
+type Service struct {
+	Host
+	Program []string
+	Version string
+	Commit  string
+	Broker  func() (Daemon, error)
+}
+
+// Status is what the manager and the broker say of the service.
+type Status struct {
+	Path      string `json:"path"`
+	Installed bool   `json:"installed"`
+	PID       int    `json:"pid,omitempty"`
+	Broker    Daemon `json:"broker"`
+}
+
+// UnitPath is where the manager finds the unit.
+func (h Host) UnitPath() string {
+	if h.GOOS == "darwin" {
+		return filepath.Join(h.Home, "Library", "LaunchAgents", Label+".plist")
+	}
+	config := os.Getenv("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(config) {
+		config = filepath.Join(h.Home, ".config")
+	}
+	return filepath.Join(config, "systemd", "user", Label+".service")
+}
+
+func (h Host) logPath() string {
+	return filepath.Join(h.Home, "Library", "Logs", Label+".log")
+}
+
+func (h Host) logStep() string {
+	if h.GOOS == "darwin" {
+		return "read its log in " + h.logPath()
+	}
+	return "read its log with `journalctl --user -u " + Label + ".service -n 50`"
+}
+
+func (h Host) launchdTarget() string { return fmt.Sprintf("gui/%d/%s", h.UID, Label) }
+
+func (h Host) supported() error {
+	command := map[string]string{"darwin": "launchctl", "linux": "systemctl"}[h.GOOS]
+	if command != "" {
+		if _, err := exec.LookPath(command); err == nil {
+			return nil
+		}
+	}
+	return fail(CodeUnsupported, "this machine has neither launchd nor systemd to keep the wake service running: run `aweb wake run --framework-node` with your Node.js's real path under a supervisor of your own")
+}
+
+// Install writes the unit and starts it, and reports whether it did: a
+// service already running this release is left alone. The warnings are for
+// the person.
+func (s Service) Install(ctx context.Context) (started bool, warnings []string, err error) {
+	if err := s.supported(); err != nil {
+		return false, nil, err
+	}
+	text, err := s.unit()
+	if err != nil {
+		return false, nil, err
+	}
+	installed, err := s.installed()
+	if err != nil {
+		return false, nil, err
+	}
+	pid := s.pid(ctx)
+	broker, err := s.Broker()
+	if err != nil {
+		return false, nil, err
+	}
+	if broker.Running && broker.PID != pid {
+		return false, nil, fail(CodeUnsupervised, "a wake broker started by hand is already running (pid %d); stop it, then rerun", broker.PID)
+	}
+	warnings = s.warnings(ctx)
+	if installed == text && s.runs(broker, pid) {
+		return false, warnings, nil
+	}
+	if installed != text {
+		if err := s.write(text); err != nil {
+			return false, nil, err
+		}
+	}
+	if err := s.start(ctx); err != nil {
+		return false, nil, err
+	}
+	for until := time.Now().Add(verifyLimit); ; {
+		if broker, err = s.Broker(); err == nil && s.runs(broker, s.pid(ctx)) {
+			return true, warnings, nil
+		}
+		if time.Now().After(until) {
+			return false, nil, fail(CodeNotRunning, "the wake service is in place at %s, but its broker is not running: %s, fix the cause, then rerun", s.UnitPath(), s.logStep())
+		}
+		if err := pause(ctx); err != nil {
+			return false, nil, err
+		}
+	}
+}
+
+// runs reports whether broker is this release's, and is the unit's process.
+func (s Service) runs(broker Daemon, pid int) bool {
+	return broker.Running && pid != 0 && broker.PID == pid && broker.Version == s.Version && broker.Commit == s.Commit
+}
+
+// Remove stops the service and removes its unit, and reports whether there
+// was one.
+func (s Service) Remove(ctx context.Context) (bool, error) {
+	if err := s.supported(); err != nil {
+		return false, err
+	}
+	installed, err := s.installed()
+	if err != nil || installed == "" {
+		return false, err
+	}
+	if s.GOOS == "darwin" {
+		if s.run(ctx, "launchctl", "print", s.launchdTarget()).err == nil {
+			if err := s.unload(ctx); err != nil {
+				return false, err
+			}
+		}
+		return true, os.Remove(s.UnitPath())
+	}
+	if err := s.must(ctx, "systemctl", "--user", "disable", "--now", Label+".service"); err != nil {
+		return false, err
+	}
+	if err := os.Remove(s.UnitPath()); err != nil {
+		return false, err
+	}
+	return true, s.must(ctx, "systemctl", "--user", "daemon-reload")
+}
+
+// Status reads the service and changes nothing.
+func (s Service) Status(ctx context.Context) (Status, error) {
+	status := Status{Path: s.UnitPath()}
+	installed, err := s.installed()
+	if err != nil {
+		return Status{}, err
+	}
+	status.Installed = installed != ""
+	if s.supported() == nil {
+		status.PID = s.pid(ctx)
+	}
+	status.Broker, err = s.Broker()
+	return status, err
+}
+
+// installed is the text of the unit this package wrote, empty when there is
+// none. A file there that it did not write is refused.
+func (s Service) installed() (string, error) {
+	data, err := os.ReadFile(s.UnitPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !strings.Contains(string(data), marker) {
+		return "", fail(CodeConflict, "%s was not written by aweb: stop that service and remove the file, then rerun", s.UnitPath())
+	}
+	return string(data), nil
+}
+
+func (s Service) write(text string) error {
+	path := s.UnitPath()
+	dirs := []string{filepath.Dir(path)}
+	if s.GOOS == "darwin" {
+		dirs = append(dirs, filepath.Dir(s.logPath()))
+	}
+	for _, dir := range dirs {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	return atomicfile.Write(path, []byte(text), 0o644)
+}
+
+// start loads the unit on disk and starts it, or starts it again. Every
+// step is run each time, so a rerun completes one that stopped part way.
+func (s Service) start(ctx context.Context) error {
+	if s.GOOS == "darwin" {
+		// A bootstrap starts the job (RunAtLoad) and reads the program's code
+		// requirement again. A kickstart does not, so the job of a replaced
+		// program exits 78 ("needs LWCR update").
+		if s.run(ctx, "launchctl", "print", s.launchdTarget()).err == nil {
+			if err := s.unload(ctx); err != nil {
+				return err
+			}
+		}
+		return s.must(ctx, "launchctl", "bootstrap", fmt.Sprintf("gui/%d", s.UID), s.UnitPath())
+	}
+	for _, args := range [][]string{{"daemon-reload"}, {"enable", s.UnitPath()}, {"restart", Label + ".service"}} {
+		if err := s.must(ctx, "systemctl", append([]string{"--user"}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// unload boots the launchd job out and waits until launchd says it is gone:
+// bootout returns before the job has exited, and a bootstrap until then
+// fails and leaves it unloaded. The wait decides, whatever bootout exits.
+func (s Service) unload(ctx context.Context) error {
+	s.run(ctx, "launchctl", "bootout", s.launchdTarget())
+	for until := time.Now().Add(unloadLimit); ; {
+		r := s.run(ctx, "launchctl", "print", s.launchdTarget())
+		var exit *exec.ExitError
+		if errors.As(r.err, &exit) && exit.ExitCode() == launchdNotFound {
+			return nil
+		}
+		if time.Now().After(until) {
+			return fail(CodeManager, "launchd has not unloaded the wake service %s after launchctl bootout %s; rerun once `launchctl print %s` no longer finds it", unloadLimit, s.launchdTarget(), s.launchdTarget())
+		}
+		if err := pause(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+var (
+	launchdRunning = regexp.MustCompile(`(?m)^\tstate = running$`)
+	launchdPID     = regexp.MustCompile(`(?m)^\tpid = (\d+)$`)
+)
+
+// pid is the unit's running process, 0 when it has none. Loaded is not
+// running: a unit that keeps exiting is loaded.
+func (s Service) pid(ctx context.Context) int {
+	if s.GOOS == "darwin" {
+		out := s.run(ctx, "launchctl", "print", s.launchdTarget()).out
+		if match := launchdPID.FindStringSubmatch(out); match != nil && launchdRunning.MatchString(out) {
+			pid, _ := strconv.Atoi(match[1])
+			return pid
+		}
+		return 0
+	}
+	values := map[string]string{}
+	for _, line := range strings.Split(s.run(ctx, "systemctl", "--user", "show", "-p", "ActiveState,SubState,MainPID", Label+".service").out, "\n") {
+		key, value, _ := strings.Cut(line, "=")
+		values[key] = value
+	}
+	if values["ActiveState"] != "active" || values["SubState"] != "running" {
+		return 0
+	}
+	pid, _ := strconv.Atoi(values["MainPID"])
+	return pid
+}
+
+// warnings are what the person should know of a service that still runs.
+func (s Service) warnings(ctx context.Context) []string {
+	var warnings []string
+	if _, err := exec.LookPath("tmux"); err != nil {
+		warnings = append(warnings, "tmux is not on PATH, so mail cannot wake the agents that run in it: install tmux, then rerun.")
+	}
+	if s.GOOS == "linux" {
+		if _, err := exec.LookPath("loginctl"); err == nil {
+			r := s.run(ctx, "loginctl", "show-user", s.User, "--property=Linger")
+			if r.err != nil || strings.TrimSpace(r.out) != "Linger=yes" {
+				warnings = append(warnings, fmt.Sprintf("the wake service stops when you log out of this machine: run `loginctl enable-linger %s` to keep it running.", s.User))
+			}
+		}
+	}
+	return warnings
+}
+
+// unit is the unit's text: Program, with PATH its only environment.
+func (s Service) unit() (string, error) {
+	path := s.searchPath()
+	for _, value := range append([]string{path, s.Home}, s.Program...) {
+		if value == "" || strings.ContainsFunc(value, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			return "", fail(CodeManager, "the wake service cannot name %q", value)
+		}
+	}
+	if s.GOOS == "darwin" {
+		var program strings.Builder
+		for _, arg := range s.Program {
+			fmt.Fprintf(&program, "    <string>%s</string>\n", xmlText(arg))
+		}
+		return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ` + markerLine + ` -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>` + Label + `</string>
+  <key>ProgramArguments</key>
+  <array>
+` + program.String() + `  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>` + xmlText(path) + `</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>` + xmlText(s.logPath()) + `</string>
+  <key>StandardErrorPath</key>
+  <string>` + xmlText(s.logPath()) + `</string>
+</dict>
+</plist>
+`, nil
+	}
+	program := make([]string, len(s.Program))
+	for i, arg := range s.Program {
+		// systemd expands $ in ExecStart= and not in Environment=.
+		program[i] = strings.ReplaceAll(systemdQuoted(arg), "$", "$$")
+	}
+	return `# ` + markerLine + `
+[Unit]
+Description=aweb wake broker
+
+[Service]
+Type=simple
+Environment=` + systemdQuoted("PATH="+path) + `
+ExecStart=` + strings.Join(program, " ") + `
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+`, nil
+}
+
+// searchPath is the unit's PATH: the directories of the program's own
+// executables and of tmux, then the system's. The broker's session commands
+// find tmux and ps on it.
+func (s Service) searchPath() string {
+	var dirs []string
+	for _, arg := range s.Program {
+		if filepath.IsAbs(arg) {
+			dirs = append(dirs, filepath.Dir(arg))
+		}
+	}
+	if tmux, err := exec.LookPath("tmux"); err == nil && filepath.IsAbs(tmux) {
+		dirs = append(dirs, filepath.Dir(tmux))
+	}
+	var unique []string
+	for _, dir := range append(dirs, fallbackPath...) {
+		if !slices.Contains(unique, dir) {
+			unique = append(unique, dir)
+		}
+	}
+	return strings.Join(unique, ":")
+}
+
+var xmlEscapes = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&apos;")
+
+func xmlText(value string) string { return xmlEscapes.Replace(value) }
+
+var systemdEscapes = strings.NewReplacer("%", "%%", `\`, `\\`, `"`, `\"`)
+
+func systemdQuoted(value string) string { return `"` + systemdEscapes.Replace(value) + `"` }
+
+type result struct {
+	out, errOut string
+	err         error
+}
+
+// run runs a manager's command with PATH, HOME and what systemctl --user
+// and loginctl find the user's manager by.
+func (s Service) run(ctx context.Context, command string, args ...string) result {
+	ctx, cancel := context.WithTimeout(ctx, commandLimit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, command, args...)
+	cmd.Env = []string{"HOME=" + s.Home}
+	for _, name := range []string{"PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"} {
+		if value, ok := os.LookupEnv(name); ok {
+			cmd.Env = append(cmd.Env, name+"="+value)
+		}
+	}
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	return result{out: out.String(), errOut: strings.TrimSpace(errOut.String()), err: err}
+}
+
+func (s Service) must(ctx context.Context, command string, args ...string) error {
+	r := s.run(ctx, command, args...)
+	if r.err == nil {
+		return nil
+	}
+	message := fmt.Sprintf("%s %s failed: %v", command, strings.Join(args, " "), r.err)
+	if r.errOut != "" {
+		message += ": " + r.errOut
+	}
+	if command == "launchctl" {
+		message += " (rerun from this Mac's own desktop, not over ssh)"
+	}
+	return fail(CodeManager, "%s", message)
+}
+
+func pause(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(pollEvery):
+		return nil
+	}
+}

@@ -158,7 +158,7 @@ import { START_ENV_FILE, START_ENV_KEY_FILE, START_ENV_TMP, checkStartEnv, launc
 import { watchResumeConfirmation } from "./launch-prompt-resume.mjs";
 import { lastConversation } from "../packages/record/lib/last-conversation.mjs";
 import { PKG_ROOT } from "./version.mjs";
-import { canonicalDeploymentPath } from "./deployment-path.mjs";
+import { canonicalDeploymentPath, isDeployment } from "./deployment-path.mjs";
 import { INSTANCE_NAME_RE, RESERVED, capabilityAgentDirs, enclosingInstanceHome, findInstanceHomes, listAgents, logicalCwd, readSoul, soulOf, stripInternalAnnotations, withConfigFile, yamlKey } from "./soul-listing.mjs";
 import { endpointAgrees, providerHomeOf } from "./session-inspect.mjs";
 import { RETIRE_BASELINE_VERSION, authorityMismatch, findRetirementBaseline, inspectInstanceSession, instanceSessionTarget, instancesRetirementRoot, isPlainObject, launchStateAgrees, missingSessionReceipt, readJsonOrUndefined, receiptHomeIdentity, receiptRecordsHome, recordsHerdr, refuseHerdrHome, retirementBaselinePath, runtimeAuthorityOf } from "./session-inspect.mjs";
@@ -207,15 +207,19 @@ export function readableInstanceHomes(root) {
   return { code: "home-readable", homes, fix,
     message: `${homes.length} instance home${homes.length === 1 ? " can" : "s can"} be read by other users on this machine (${homes.length === 1 ? "it holds" : "they hold"} identity keys, TASK.md and transcripts); fix: ${fix}` };
 }
+/** The tmux session of the agents an organisation's directory holds. */
+const ORGANISATION_TMUX_SESSION = "aweb-agents";
 /**
  * The tmux session a NEW tmux launch opens its window in (0.31): the caller's, else the deployment's
  * oats-local.yaml `session.tmuxSession`, else OATS_TMUX_SESSION, else PI_AGENTS_TMUX_SESSION, else
  * oats-agents, read from `env` at call time. A launched home keeps the session it recorded: session
- * start/restart never read this.
+ * start/restart never read this. In an organisation's directory it is ORGANISATION_TMUX_SESSION,
+ * whatever the environment says: aweb's agents share no session with OATS's, whose shell this may be.
  */
 export function sessionDefaults(dir, { tmuxSession } = {}, env = process.env) {
   let local = null;
   try { local = loadLocal(dir); } catch (e) { if (e?.code !== "E_LOCAL_MISSING") throw e; }
+  if (local?.local?.organisation) return { tmuxSession: tmuxSession || ORGANISATION_TMUX_SESSION };
   const declared = local?.local?.session ?? {};
   return { tmuxSession: tmuxSession || declared.tmuxSession || env.OATS_TMUX_SESSION || env.PI_AGENTS_TMUX_SESSION || "oats-agents" };
 }
@@ -748,7 +752,7 @@ export function capabilityManifests(startDir) {
   // resolver): a store entry answers with its own manifest, trusted like an
   // instance module (the lock pinned the package before the fetch).
   if (startDir && basename(dirname(startDir)) === "modules" && basename(dirname(dirname(startDir))) === ".oats"
-      && existsSync(join(dirname(dirname(dirname(startDir))), "oats-local.yaml")) && existsSync(join(startDir, "oats.json"))) {
+      && isDeployment(dirname(dirname(dirname(startDir)))) && existsSync(join(startDir, "oats.json"))) {
     const m = loadManifestAt(startDir, `module:${startDir}`);
     if (m) add(m);
     return out;
@@ -3081,11 +3085,11 @@ export function launchShellCommand(command, home, harness) {
 }
 
 /** The deployment directory a home belongs to: the one its spawn recorded, else the nearest
- *  ancestor holding oats-local.yaml, else the agents root's parent. */
+ *  ancestor that is a deployment, else the agents root's parent. */
 function deploymentOfHome(home, meta) {
   if (typeof meta?.workspace?.deployment === "string" && meta.workspace.deployment) return realPathOrNearest(meta.workspace.deployment);
   for (let d = dirname(resolve(home)); ; d = dirname(d)) {
-    if (existsSync(join(d, "oats-local.yaml"))) return realPathOrNearest(d);
+    if (isDeployment(d)) return realPathOrNearest(d);
     if (dirname(d) === d) return realPathOrNearest(dirname(dirname(dirname(dirname(resolve(home))))));
   }
 }

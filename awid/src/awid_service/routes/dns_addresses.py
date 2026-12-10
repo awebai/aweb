@@ -37,7 +37,7 @@ from awid.log import (
     sha256_hex as awid_sha256_hex,
 )
 from awid.pagination import encode_cursor, validate_pagination_params
-from awid.ratelimit import rate_limit_dep
+from awid.ratelimit import count_signer, rate_limit_dep
 from awid.registry_types import ADDRESS_NOT_FOUND
 from awid.signing import verify_did_key_signature
 from awid_service.deps import get_db, get_domain_verifier
@@ -656,6 +656,7 @@ async def register_address(
     ns_row = await _require_namespace(db, domain)
     ns_row = await _ensure_fresh_verification(db, ns_row, domain, verify_domain)
     _require_controller(caller_did, ns_row)
+    await count_signer(request, f"namespace:{domain}")
 
     async with db.transaction() as tx:
         # Re-fetch namespace with lock to prevent concurrent deletion
@@ -799,6 +800,7 @@ async def claim_identity_address(
             namespace_controller_did=ns_row["controller_did"],
         )
     )
+    await count_signer(request, f"namespace:{fields.domain}")
     did_log_proof = _validated_did_log_proof(body.did_log_proof, fields=fields)
 
     logger.info(
@@ -1217,6 +1219,7 @@ async def update_address(
     ns_row = await _require_namespace(db, domain)
     ns_row = await _ensure_fresh_verification(db, ns_row, domain, verify_domain)
     _require_controller(caller_did, ns_row)
+    await count_signer(request, f"namespace:{domain}")
 
     async with db.transaction() as tx:
         # Lock namespace to prevent concurrent deletion
@@ -1300,6 +1303,7 @@ async def delete_address(
 
     ns_row = await _require_namespace(db, domain)
     _require_controller(caller_did, ns_row)
+    await count_signer(request, f"namespace:{domain}")
 
     async with db.transaction() as tx:
         row = await tx.fetch_one(
@@ -1390,6 +1394,7 @@ async def reassign_address(
     ns_row = await _require_namespace(db, domain)
     ns_row = await _ensure_fresh_verification(db, ns_row, domain, verify_domain)
     _require_controller(caller_did, ns_row)
+    await count_signer(request, f"namespace:{domain}")
 
     async with db.transaction() as tx:
         # Lock namespace to prevent concurrent deletion

@@ -26,6 +26,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -70,6 +71,30 @@ func selectPerson(cmd *cobra.Command, human, humanDomain string) (*personSelecti
 	return p, nil
 }
 
+// selectedOrNamedPerson is selectPerson for a command only a person runs:
+// with neither selector given it is signedInPerson.
+func selectedOrNamedPerson(cmd *cobra.Command, human, humanDomain string) (*personSelection, error) {
+	if personRequested(cmd) {
+		return selectPerson(cmd, human, humanDomain)
+	}
+	selection, err := personlocal.Selected()
+	if err != nil {
+		return nil, err
+	}
+	return signedInPerson(cmd, selection)
+}
+
+// signedInPerson is the person selection names, when nobody named them. They
+// must be at the terminal, whatever their custody: an agent on their machine
+// is never them by leaving the selectors out.
+func signedInPerson(cmd *cobra.Command, selection personlocal.Selection) (*personSelection, error) {
+	p, err := selectPerson(cmd, selection.ID, selection.Domain)
+	if err != nil {
+		return nil, err
+	}
+	return p, p.Terminal()
+}
+
 // personAt gives a selected person this machine's keychain, the controlling
 // terminal's passphrase prompt and the check that a person is at that
 // terminal (humanAtTerminal); a test gives its own.
@@ -111,7 +136,7 @@ func newPersonMessaging(ctx context.Context, cmd *cobra.Command, use keyUse) (me
 func personMessaging(ctx context.Context, p *personSelection, team, operation string) (messaging, error) {
 	id := strings.TrimSpace(p.ID)
 	personDomain := awconfig.NormalizeDomain(p.Domain)
-	custody, err := openPersonCustody(ctx, p, teamServiceResolver)
+	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return messaging{}, err
 	}
@@ -333,7 +358,7 @@ func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, t
 	if id == "" || personDomain == "" {
 		return connectOutput{}, usage(personSelectorsRequired)
 	}
-	custody, err := openPersonCustody(ctx, p, resolver)
+	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return connectOutput{}, err
 	}
@@ -351,9 +376,6 @@ func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, t
 		return connectOutput{}, fmt.Errorf("human %s's membership of %s already records another service; a membership is bound to one service", record.StableID, membership.teamID)
 	}
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
-		return connectOutput{}, err
-	}
-	if err := checkPersonCurrent(ctx, resolver, personDomain, membership.identityRegistry, selected); err != nil {
 		return connectOutput{}, err
 	}
 	session, err := custody.session(p, selected)

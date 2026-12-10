@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -24,32 +23,9 @@ import (
 // The standing wake commands, run through the production binary
 // (docs/vectors/standing-wake-delta-v1.json; B9 §2.7).
 
-var (
-	wakeBinOnce sync.Once
-	wakeBin     string
-	wakeBinErr  error
-)
-
 func awebBinary(t *testing.T) string {
 	t.Helper()
-	wakeBinOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "aweb-wake-bin-")
-		if err != nil {
-			wakeBinErr = err
-			return
-		}
-		wakeBin = filepath.Join(dir, "aweb.exe")
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-		defer cancel()
-		if out, err := exec.CommandContext(ctx, "go", "build", "-o", wakeBin, ".").CombinedOutput(); err != nil {
-			wakeBinErr = err
-			wakeBin = string(out)
-		}
-	})
-	if wakeBinErr != nil {
-		t.Fatalf("build aweb: %v\n%s", wakeBinErr, wakeBin)
-	}
-	return wakeBin
+	return buildAweb(t, t.Context())
 }
 
 type wakeWorld struct {

@@ -5,10 +5,11 @@ import (
 	"path/filepath"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-// FounderTeamAuthority opens only the retained admin key of one completed
-// founding. It supplies no current DNS/registry or membership verdict: the
+// FounderTeamAuthority opens one team key a completed founding's home
+// keeps: its admin team's, or that of a team the home created. It supplies no current DNS/registry or membership verdict: the
 // caller must check the team's pin and current authority before its act.
 type FounderTeamAuthority struct {
 	TeamID, Domain, Registry string
@@ -16,7 +17,7 @@ type FounderTeamAuthority struct {
 	Close                    func()
 }
 
-// FounderTeam is one completed founding's admin team, held under the
+// FounderTeam is one team of a completed founding, held under the
 // founder lock without its key: what a writer of the founder home's own
 // records needs, and nothing that signs.
 type FounderTeam struct {
@@ -24,8 +25,38 @@ type FounderTeam struct {
 	Close                    func()
 }
 
-// LockFounderTeam holds the founder lock of home for its exact admin team,
-// as OpenFounderTeamAuthority does, without reading the admin key.
+// FounderController is a completed founding's namespace controller, which
+// creates the domain's teams. It supplies no current DNS or registry
+// verdict: the caller checks both before its act.
+type FounderController struct {
+	Domain, Registry, DID string
+	Key                   ed25519.PrivateKey
+	Close                 func()
+}
+
+// OpenFounderController opens the namespace controller home's founding of
+// domain retained, under the founder lock until Close.
+func OpenFounderController(home, domain string) (FounderController, error) {
+	op, done, err := openFounding(home, domain)
+	if err != nil {
+		return FounderController{}, err
+	}
+	s := op.state
+	key, err := loadKey(s.ControllerKey)
+	if err == nil && did(key) != s.ControllerDID {
+		clear(key)
+		err = refuse("founder_key_changed", "The retained namespace controller key differs from the original; restore that original key.")
+	}
+	if err != nil {
+		done()
+		return FounderController{}, err
+	}
+	close := closeOnce(func() { clear(key); done() })
+	return FounderController{Domain: s.Domain, Registry: s.Registry, DID: s.ControllerDID, Key: key, Close: close}, nil
+}
+
+// LockFounderTeam holds the founder lock of home for teamID, as
+// OpenFounderTeamAuthority does, without reading the team key.
 func LockFounderTeam(home, teamID string) (FounderTeam, error) {
 	op, done, err := openFounderTeam(home, teamID)
 	if err != nil {
@@ -42,6 +73,17 @@ func OpenFounderTeamAuthority(home, teamID string) (FounderTeamAuthority, error)
 	}
 	fail := func(err error) (FounderTeamAuthority, error) { done(); return none, err }
 	s := op.state
+	if _, name, _ := awid.ParseTeamID(teamID); name != "admin" {
+		if err := protected(standinghome.TeamKeyPath(op.home, s.Domain, name), false); err != nil {
+			return fail(err)
+		}
+		key, err := standinghome.LoadTeamKey(op.home, s.Domain, name)
+		if err != nil {
+			return fail(err)
+		}
+		close := closeOnce(func() { clear(key); done() })
+		return FounderTeamAuthority{TeamID: teamID, Domain: s.Domain, Registry: s.Registry, Key: key, Close: close}, nil
+	}
 	// The path may be an explicitly retained preprovisioned key reference from
 	// direct create; it is protected by the same owner as HOME/admin.key.
 	key, err := loadKey(s.AdminKey)
@@ -57,13 +99,39 @@ func OpenFounderTeamAuthority(home, teamID string) (FounderTeamAuthority, error)
 }
 
 // openFounderTeam takes home's founder lock and reads its founding, which
-// must be completed and whose admin team must be exactly teamID. The caller
-// releases the lock with done.
+// must be completed and must hold teamID's key: its admin team's, or one the
+// home created. The caller releases the lock with done.
 func openFounderTeam(home, teamID string) (*operation, func(), error) {
 	domain, name, err := awid.ParseTeamID(teamID)
-	if err != nil || name != "admin" {
-		return nil, nil, refuse("founder_team_mismatch", "The original founder home can authorise only its exact admin team; select that team explicitly.")
+	if err != nil {
+		return nil, nil, refuse("founder_team_mismatch", "Name the team as NAME:DOMAIN, in the founding's domain.")
 	}
+	op, done, err := openFounding(home, domain)
+	if err != nil {
+		return nil, nil, err
+	}
+	s := op.state
+	if name != "admin" {
+		held, err := standinghome.TeamKeyExists(op.home, s.Domain, name)
+		if err == nil && !held {
+			err = refuse("founder_team_mismatch", "This founder home holds no key for team "+teamID+": it authorises its admin team and the teams it created.")
+		}
+		if err != nil {
+			done()
+			return nil, nil, err
+		}
+		return op, done, nil
+	}
+	if teamID != "admin:"+s.Domain || s.AdminCertificate == nil || s.AdminCertificate.Team != teamID || s.AdminCertificate.TeamDIDKey != s.AdminDID {
+		done()
+		return nil, nil, refuse("founder_team_mismatch", "The requested team differs from the retained founding's admin team; no other authority was opened.")
+	}
+	return op, done, nil
+}
+
+// openFounding takes home's founder lock and reads its completed founding
+// of domain. The caller releases the lock with done.
+func openFounding(home, domain string) (*operation, func(), error) {
 	if err := protected(home, true); err != nil {
 		return nil, nil, err
 	}
@@ -74,14 +142,9 @@ func openFounderTeam(home, teamID string) (*operation, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	s := op.state
-	if !s.Completed {
+	if !op.state.Completed {
 		done()
-		return nil, nil, refuse("founder_incomplete", "Finish the original founding and its current verification before using its admin team key.")
-	}
-	if teamID != "admin:"+s.Domain || s.AdminCertificate == nil || s.AdminCertificate.Team != teamID || s.AdminCertificate.TeamDIDKey != s.AdminDID {
-		done()
-		return nil, nil, refuse("founder_team_mismatch", "The requested team differs from the retained founding's admin team; no other authority was opened.")
+		return nil, nil, refuse("founder_incomplete", "Finish the original founding and its current verification before using its keys.")
 	}
 	return op, done, nil
 }

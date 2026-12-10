@@ -506,6 +506,16 @@ test("auto-add: a kernel command that resolves an unlisted deployment lists it v
   assert.equal(f.ok(["deployments"]).deployments.some((row) => row.path === zeta), false);
 });
 
+test("auto-add: start and stop by an agent's name list the deployment", { skip: OUTSIDE ?? false }, (t) => {
+  const f = fixture(t, { outside: true });
+  for (const verb of ["start", "stop"]) {
+    const dir = f.deployment(`by-${verb}`);
+    mkdirSync(join(dir, "agents"));
+    f.oats([verb, "nobody", "--json"], { cwd: dir });
+    assert.ok(f.ok(["deployments"]).deployments.some((d) => d.path === dir), verb);
+  }
+});
+
 test("auto-add: never on --server, never for a command outside the table, never for --help; a broken list never changes the command", { skip: OUTSIDE ?? false }, (t) => {
   const f = fixture(t, { outside: true });
   const acme = f.deployment("acme");

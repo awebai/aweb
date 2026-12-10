@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -46,8 +47,8 @@ const teamInvitationPrefix = "aweb_team_invitation_v1_"
 // teamInvitationMaxBytes bounds the invitation a join reads.
 const teamInvitationMaxBytes = 4096
 
-// afterTeamJoinInstall runs between a join's install and its final read of
-// the installed certificate; a test sets it to change the team there.
+// afterTeamJoinInstall runs between a join's install and its last check of
+// the installed certificate; a test sets it to change the record there.
 var afterTeamJoinInstall func()
 
 type teamInviteRequest struct {
@@ -119,7 +120,7 @@ func newTeamInviteCmd() *cobra.Command {
 			"service (--service, its API base) holds. You invite as the person --human and\n" +
 			"--human-domain select, signing with your membership of --admission-team (the\n" +
 			"organisation's admin team by default). The service mints the invitation; give\n" +
-			"it to the person privately; they accept it with `aweb team join --hosted`.",
+			"it to the person privately; they accept it with `aweb team join`.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			request.Recipient = args[0]
@@ -175,7 +176,7 @@ func newTeamInviteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.HumanDomain, "human-domain", "", "The domain that issued the person's did:aw")
 	cmd.Flags().StringVar(&request.Name, "name", "", "The person's name in the team (an address's name by default)")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
-	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Invite into an own-domain founding's admin team with the key its founder home retained")
+	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Invite into an own-domain founding's team with the key its founder home keeps")
 	cmd.Flags().BoolVar(&hosted, "hosted", false, "Invite an email address into a team a hosted service holds")
 	cmd.Flags().StringVar(&human, "human", "", "With --hosted: your did:aw, the inviting person (with --human-domain, your domain)")
 	cmd.Flags().StringVar(&service, "service", "", "With --hosted: the team's service API base")
@@ -211,49 +212,47 @@ func newTeamJoinCmd() *cobra.Command {
 		Use:   "join",
 		Short: "Join a team you were invited to, with the ID you hold",
 		Long: "Join a team you were invited to, with the ID you hold.\n\n" +
-			"Reads the invitation from stdin. As the self-held person --human and\n" +
-			"--human-domain select, reads your certificate at the team's registry, installs\n" +
-			"it into your record on this machine, and shows your membership.\n\n" +
-			"With --hosted, the invitation is a hosted team's invitation sent to your\n" +
-			"email address (--address). You sign in with the emailed code, read on stdin\n" +
-			"after the invitation. With --human and --human-domain you join with that\n" +
-			"existing ID, signing through its own custody; without them the service\n" +
-			"issues you a new ID first. --name is your name in the team when the\n" +
-			"invitation leaves it to you." + humanSigningHelp,
+			"Paste the invitation when asked. You join as the person signed in on this\n" +
+			"machine; with nobody signed in, an invitation sent to your email address\n" +
+			"(--address) gets you an ID first, and you enter the code we email you.\n\n" +
+			"--human and --human-domain join as another person on this machine. --name is\n" +
+			"your name in the team, when the invitation leaves it to you." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if hosted {
-				var person *personSelection
-				if (strings.TrimSpace(human) != "" || strings.TrimSpace(humanDomain) != "") && (hostedFlags.Registry != "" || hostedFlags.AuthHome != "") {
+			var person *personSelection
+			if personRequested(cmd) {
+				if hostedFlags.Registry != "" || hostedFlags.AuthHome != "" {
 					return usage("--registry and --auth-home choose a new ID's sign-in; give them without --human")
 				}
-				if strings.TrimSpace(human) != "" || strings.TrimSpace(humanDomain) != "" {
-					selected, err := selectPerson(cmd, human, humanDomain)
-					if err != nil {
-						return err
-					}
-					if err := personAtTerminal(selected); err != nil {
-						return err
-					}
-					person = selected
+				var err error
+				if person, err = selectPerson(cmd, human, humanDomain); err != nil {
+					return err
 				}
-				return runHostedJoin(cmd, person, address, name, hostedFlags, timeout)
+				// A keychain person joins only at a terminal, checked before
+				// stdin is read; a selected custody needs none (personCustody).
+				if err := personAtTerminal(person); err != nil {
+					return err
+				}
+			}
+			input := newHostedJoinInput(cmd.InOrStdin(), cmd.ErrOrStderr())
+			raw, err := input.line("Paste the team invitation you were sent: ")
+			if err != nil {
+				return usage("give the invitation on stdin, one line, as `aweb team invite` printed it")
+			}
+			if hosted || strings.HasPrefix(raw, hostedInvitationPrefix) {
+				return runHostedJoin(cmd, input, raw, person, address, name, hostedFlags, timeout)
 			}
 			if address != "" || name != "" || hostedFlags != (hostedJoinFlags{}) {
 				return usage("--address, --name, --service, --registry and --auth-home apply only with --hosted")
 			}
-			person, err := selectPerson(cmd, human, humanDomain)
+			invitation, err := readTeamInvitation(strings.NewReader(raw))
 			if err != nil {
 				return err
 			}
-			// A keychain person joins only at a terminal, checked before
-			// stdin is read; a selected custody needs none (personCustody).
-			if err := personAtTerminal(person); err != nil {
-				return err
-			}
-			invitation, err := readTeamInvitation(cmd.InOrStdin())
-			if err != nil {
-				return err
+			if person == nil {
+				if person, err = selectedOrNamedPerson(cmd, human, humanDomain); err != nil {
+					return err
+				}
 			}
 			out, err := executeTeamJoin(cmd.Context(), person, invitation, teamServiceResolver)
 			if err != nil {
@@ -263,7 +262,7 @@ func newTeamJoinCmd() *cobra.Command {
 		},
 	}
 	addPersonFlags(cmd, &human, &humanDomain, "Join")
-	cmd.Flags().BoolVar(&hosted, "hosted", false, "Join a hosted team's invitation sent to your email address")
+	cmd.Flags().BoolVar(&hosted, "hosted", false, "The invitation is a hosted team's; join knows one without being told")
 	cmd.Flags().StringVar(&address, "address", "", "With --hosted: the email address the invitation was sent to")
 	cmd.Flags().StringVar(&name, "name", "", "With --hosted: your name in the team, when the invitation leaves it to you")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "With --hosted: how long to wait for sign-in and admission")
@@ -299,8 +298,8 @@ func executeTeamInvite(ctx context.Context, home standinghome.Home, request team
 	return inviteToTeam(ctx, request, resolver, homeTeamController(home, request.Registry, "team invite", resolver))
 }
 
-// founderTeamController is the invite's controller from an own-domain
-// founding's retained admin team key, for exactly that team
+// founderTeamController is the invite's controller from a team key an
+// own-domain founding's home keeps, for exactly that team
 // (founderTeamAuthority): the founding's pinned registry, allowed by the team
 // namespace's _awid record and pinning that key, checked before the member
 // certificate is issued.
@@ -477,7 +476,7 @@ func executeTeamJoin(ctx context.Context, p *personSelection, encoded string, re
 	if err != nil {
 		return teamJoinOutput{}, err
 	}
-	if err := checkMembershipActive(ctx, resolver, invitation, domain, team); err != nil {
+	if _, err := registrysel.CheckPin(ctx, resolver, domain, invitation.RegistryURL); err != nil {
 		return teamJoinOutput{}, err
 	}
 	// The person as join selects them; its success names this selection only.
@@ -486,13 +485,20 @@ func executeTeamJoin(ctx context.Context, p *personSelection, encoded string, re
 		return teamJoinOutput{}, err
 	}
 	installed, err := executePersonInstallCert(ctx, p, domain, team, invitation.CertificateID, invitation.RegistryURL, false, resolver)
+	var refused *awid.RegistryError
+	if errors.As(err, &refused) && refused.StatusCode == http.StatusConflict {
+		// The registry serves no revoked certificate: say that it is one.
+		if inactive := checkMembershipActive(ctx, resolver, invitation, domain, team); inactive != nil {
+			err = inactive
+		}
+	}
 	if err != nil {
 		return teamJoinOutput{}, err
 	}
 	if afterTeamJoinInstall != nil {
 		afterTeamJoinInstall()
 	}
-	if err := checkJoinedCertificateCurrent(ctx, resolver, invitation, domain, personDomain, selected); err != nil {
+	if err := checkJoinedCertificate(invitation, personDomain, selected); err != nil {
 		return teamJoinOutput{}, err
 	}
 	record := selected.record
@@ -506,19 +512,14 @@ func executeTeamJoin(ctx context.Context, p *personSelection, encoded string, re
 	}, nil
 }
 
-// checkJoinedCertificateCurrent is join's final success decision, for the
-// person join selected. Under the person's lock, the person must still be
-// that selection (personUnchanged), and the certificate installed in their
-// record must be the invited one, naming that person at their key, globally,
-// in the team (checkPersonCertificate). That exact certificate must then be
-// current at the team's registry, which the team namespace's record must
-// allow, under the team's current key and unrevoked
-// (RegistryClient.CheckCurrentTeamCertificate, as install-cert decides). A
-// status of active alone means only not revoked: a certificate under a
-// rotated-out team key still answers it.
-func checkJoinedCertificateCurrent(ctx context.Context, resolver awid.TXTResolver, invitation teamInvitation, domain, personDomain string, selected *humanParent) error {
-	var cert *awid.TeamCertificate
-	err := humanRecordLock(selected.dir)(func() error {
+// checkJoinedCertificate is join's last check, for the person join selected.
+// Under the person's lock, the person must still be that selection
+// (personUnchanged), and the certificate installed in their record must be
+// the invited one, naming that person at their key, globally, in the team
+// (checkPersonCertificate). The fetch it was installed from already required
+// it current at the team's registry, under the team's current key.
+func checkJoinedCertificate(invitation teamInvitation, personDomain string, selected *humanParent) error {
+	return humanRecordLock(selected.dir)(func() error {
 		if err := personUnchanged(personDomain, selected); err != nil {
 			return err
 		}
@@ -529,32 +530,13 @@ func checkJoinedCertificateCurrent(ctx context.Context, resolver awid.TXTResolve
 		if installed.CertificateID != invitation.CertificateID {
 			return refuse("certificate_conflict", "the person's record holds certificate %s of %s, not the invited %s", installed.CertificateID, invitation.TeamID, invitation.CertificateID)
 		}
-		if err := checkPersonCertificate(installed, invitation.TeamID, selected.record); err != nil {
-			return err
-		}
-		cert = installed
-		return nil
+		return checkPersonCertificate(installed, invitation.TeamID, selected.record)
 	})
-	if err != nil {
-		return err
-	}
-	if _, err := registrysel.CheckPin(ctx, resolver, domain, invitation.RegistryURL); err != nil {
-		return err
-	}
-	registry, err := registrysel.Client(resolver, invitation.RegistryURL)
-	if err != nil {
-		return err
-	}
-	if err := registry.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: invitation.RegistryURL, Certificate: cert}); err != nil {
-		return currentCertificateRefusal(err)
-	}
-	return nil
 }
 
 // checkMembershipActive reads the certificate's status at the team's
 // registry, which the team namespace's record must allow, and requires it
-// active. It is join's check before install, so a revoked certificate is
-// never installed; the final decision is checkJoinedCertificateCurrent.
+// active.
 func checkMembershipActive(ctx context.Context, resolver awid.TXTResolver, invitation teamInvitation, domain, team string) error {
 	if _, err := registrysel.CheckPin(ctx, resolver, domain, invitation.RegistryURL); err != nil {
 		return err

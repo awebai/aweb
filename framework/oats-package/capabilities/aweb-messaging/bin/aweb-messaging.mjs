@@ -35,6 +35,8 @@ if (event === "spawn") {
     console.log(JSON.stringify({ warning: reason }));
     process.exit(1);
   }
+  // Every launch of the agent has these: its client, and the home it speaks from.
+  console.log(JSON.stringify({ env: answer.env }));
 } else if (event === "retire") {
   console.log(JSON.stringify(retireSeat(process.env)));
 } else if (event === "binding-check" || event === "binding-normalize" || event === "binding-bind") {

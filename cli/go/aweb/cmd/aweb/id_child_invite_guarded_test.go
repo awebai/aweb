@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
@@ -10,6 +13,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 const inviteAttempt = "7a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
@@ -33,7 +37,25 @@ func (w seatBindingMembershipWorld) exchangeEffect(t *testing.T, binding map[str
 		ref := handbackRef(t, encodeMembershipHandback(w.handback))
 		effect["membership"] = map[string]any{"path": ref.Path, "sha256": ref.SHA256}
 	}
+	if team, _ := binding["team"].(map[string]any); operation == "admit" && team["admission"] == "handoff" {
+		effect["evidence"] = handoffEvidence(t, binding["seat_home"].(string), encodeMembershipHandback(w.handback))
+	}
 	return effect
+}
+
+// handoffEvidence is what a seat start hands off with its admit request: the
+// seat home's installed chain as an ID chain header, and the hand-back's
+// exact bytes in standard base64.
+func handoffEvidence(t *testing.T, seatHome string, handback []byte) map[string]any {
+	t.Helper()
+	chain, err := os.ReadFile(filepath.Join(seatHome, standinghome.InstalledChainFile))
+	if err != nil {
+		t.Fatalf("the seat's installed chain: %v", err)
+	}
+	return map[string]any{
+		"seat_chain": base64.RawURLEncoding.EncodeToString(chain),
+		"membership": base64.StdEncoding.EncodeToString(handback),
+	}
 }
 
 func inviteArguments() map[string]any {

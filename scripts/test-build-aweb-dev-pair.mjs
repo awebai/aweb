@@ -7,12 +7,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const BUILDER = fileURLToPath(new URL('./build-aweb-dev-pair.sh', import.meta.url));
 
 // The builder installs into its --out, whose parent chain must pass the
@@ -45,6 +46,11 @@ test(`a ${TARGET.name} pair built on another host: the receipt, the executable a
 
   const receipt = JSON.parse(readFileSync(join(out, 'build-receipt.json'), 'utf8'));
   assert.equal(receipt.target, TARGET.name);
+  // The staged catalog names the pair's own commit, and is otherwise the committed one.
+  const { source_revision: revision, component_version: component } = receipt.framework;
+  const catalog = JSON.parse(readFileSync(join(ROOT, 'framework', 'package-catalog.json'), 'utf8'));
+  catalog.packages['oats.framework'].pair = { version: `${component}+${revision.slice(0, 12)}`, commit: revision };
+  assert.deepEqual(JSON.parse(readFileSync(join(out, 'stage', 'framework', 'package-catalog.json'), 'utf8')), catalog);
   assert.equal(receipt.archive, `aweb-0.0.0-test-${TARGET.file}.tar.gz`);
   assert.equal(receipt.archive_sha256, sha256(join(out, receipt.archive)));
   assert.deepEqual(elf(join(out, 'stage', 'aweb')), { class64: true, machine: TARGET.machine });
@@ -52,6 +58,57 @@ test(`a ${TARGET.name} pair built on another host: the receipt, the executable a
   assert.equal(receipt.installer, 'aweb-release-pair');
   assert.deepEqual(elf(join(out, 'aweb-release-pair')), { class64: true, machine: TARGET.machine });
   assert.equal(receipt.installer_sha256, sha256(join(out, 'aweb-release-pair')));
+});
+
+// What a person is given (docs/native-aweb-install.md), installed as they install it.
+test('install.sh installs the pair beside it for this user, and a rerun changes nothing', t => {
+  const root = scratch(t), out = join(root, 'pair'), packet = join(root, 'packet'), home = join(root, 'home');
+  const built = spawnSync('bash', [BUILDER, '--version', '0.0.0-test', '--out', out], { encoding: 'utf8' });
+  assert.equal(built.status, 0, built.stderr);
+  const receipt = JSON.parse(readFileSync(join(out, 'build-receipt.json'), 'utf8'));
+  mkdirSync(packet, { mode: 0o700 });
+  mkdirSync(home, { mode: 0o700 });
+  for (const name of [receipt.archive, receipt.installer, 'build-receipt.json']) copyFileSync(join(out, name), join(packet, name));
+  copyFileSync(join(ROOT, 'scripts', 'install-aweb.sh'), join(packet, 'install.sh'));
+  const env = { HOME: home, PATH: process.env.PATH };
+  const install = () => spawnSync('sh', [join(packet, 'install.sh')], { encoding: 'utf8', cwd: '/', env });
+
+  const link = join(home, '.local', 'bin', 'aweb');
+  const releases = join(home, '.local', 'share', 'aweb'), release = join(releases, '0.0.0-test');
+  // What an install that was killed left behind.
+  mkdirSync(join(releases, '.installing', 'framework'), { recursive: true, mode: 0o700 });
+  for (const time of ['first', 'again']) {
+    const run = install();
+    assert.equal(run.status, 0, `${time}: ${run.stderr}`);
+    assert.match(run.stdout, /export PATH=/);
+    assert.equal(realpathSync(link), join(release, 'aweb'));
+    assert.deepEqual(readdirSync(releases), ['0.0.0-test']);
+    const version = spawnSync(link, ['version', '--json'], { encoding: 'utf8', env });
+    assert.equal(JSON.parse(version.stdout).commit, receipt.framework.source_revision);
+  }
+
+  const refused = (reason) => {
+    const run = install();
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stderr, reason);
+  };
+  // Another program's command, as uv installs the server's.
+  rmSync(link);
+  symlinkSync('/usr/bin/true', link);
+  refused(/not this installer's/);
+  assert.equal(readlinkSync(link), '/usr/bin/true');
+  rmSync(link);
+  writeFileSync(link, 'mine');
+  refused(/not this installer's/);
+  assert.equal(readFileSync(link, 'utf8'), 'mine');
+  rmSync(link);
+
+  // Another build of the same version.
+  writeFileSync(join(release, 'aweb'), 'another build');
+  refused(/another build/);
+  rmSync(join(release, 'aweb'));
+  refused(/another build/);
+  assert.equal(existsSync(link), false);
 });
 
 test('a target that is not GOOS/GOARCH is refused before anything is made', t => {

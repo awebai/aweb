@@ -1,0 +1,253 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/wakeservice"
+	"github.com/spf13/cobra"
+)
+
+// machineAddOutput is a machine's own id, the person it answers to, and what
+// starting its wake service did.
+type machineAddOutput struct {
+	Status  string `json:"status"`
+	ID      string `json:"did_aw"`
+	HumanID string `json:"human_id"`
+
+	WakeService wakeServiceOutput `json:"wake_service"`
+}
+
+// machineInvitationExpiry is how long the machine's invitation stays open:
+// the one command that makes it also uses it.
+const machineInvitationExpiry = time.Hour
+
+// newMachineCommand is `aweb machine add`: the person signed in on this
+// machine adds it (product spec section 10).
+func newMachineCommand() *cobra.Command {
+	machine := &cobra.Command{Use: "machine", Short: "The machine your agents run on"}
+	machine.AddCommand(&cobra.Command{
+		Use:   "add",
+		Short: "Add this machine: you sign for it once, and the agents it runs are yours",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
+				return usage("machine add takes no --identity-home: a machine has one identity")
+			}
+			selection, err := personlocal.Selected()
+			if err != nil {
+				return err
+			}
+			person := &personSelection{ID: selection.ID, Domain: selection.Domain, Confirm: awid.TerminalConfirmPrompt(), Show: cmd.ErrOrStderr()}
+			personAt(person)
+			return runMachineAdd(cmd, person, selection.Registry, &awid.NetTXTResolver{}, hostWakeService)
+		},
+	})
+	return machine
+}
+
+// runMachineAdd adds this machine, then installs and starts the wake service
+// given names. A machine that cannot have the service is added with a
+// warning. One whose service fails to start says both, and the next add
+// tries the service again.
+func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string, resolver awid.TXTResolver, service func() (wakeservice.Service, error)) error {
+	out, err := executeMachineAdd(cmd.Context(), person, registry, resolver)
+	if err != nil {
+		return err
+	}
+	added := fmt.Sprintf("This machine (%s) is yours: the agents it runs answer to you.\n", out.ID)
+	if out.Status == "already_added" {
+		added = fmt.Sprintf("This machine (%s) is already yours.\n", out.ID)
+	}
+	started, err := startWakeService(cmd.Context(), service)
+	var not *refusal
+	if errors.As(err, &not) && (not.code == wakeservice.CodeUnsupported || not.code == codeWakeServiceHome) {
+		started, err = wakeServiceOutput{Warnings: []string{not.message + "."}}, nil
+	}
+	if err != nil {
+		if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
+			fmt.Fprint(cmd.OutOrStdout(), added)
+		}
+		return err
+	}
+	out.WakeService = started
+	return printOutput(cmd, out, func(any) string { return added + started.lines() })
+}
+
+// machineHomePath is the one home of this machine's identity, for this user.
+func machineHomePath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if home, err = filepath.EvalSymlinks(home); err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "aw", "machine"), nil
+}
+
+// executeMachineAdd gives this machine its identity, registered at registry,
+// and the person's signature for it: the machine's own `id create
+// --no-address`, the person's `id child invite`, the machine's `id parent
+// request`, the person's receive and approve, and the machine's import. The
+// person confirms once, at their terminal, and an add stopped after that goes
+// on with what they signed. A machine already theirs answers so, and one that
+// answers to somebody else is refused.
+func executeMachineAdd(ctx context.Context, person *personSelection, registry string, resolver awid.TXTResolver) (machineAddOutput, error) {
+	root, err := machineHomePath()
+	if err != nil {
+		return machineAddOutput{}, err
+	}
+	if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); err == nil {
+		return addedMachine(ctx, root, person.ID, resolver)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return machineAddOutput{}, err
+	}
+	// Before anything is made: the person signs for the machine in person.
+	if err := person.Terminal(); err != nil {
+		return machineAddOutput{}, err
+	}
+	machineID, machineKey, err := machineIdentity(ctx, root, registry, resolver)
+	if err != nil {
+		return machineAddOutput{}, err
+	}
+	machine, err := standinghome.Resolve(root, &root)
+	if err != nil {
+		return machineAddOutput{}, err
+	}
+	issuer := issuerSelection{Person: person}
+	requestID, err := issuedRequest(ctx, machine, issuer, person.Domain, resolver)
+	if err != nil {
+		return machineAddOutput{}, err
+	}
+	if requestID == "" {
+		if requestID, err = machineRequest(ctx, machine, machineID, machineKey, issuer, resolver); err != nil {
+			return machineAddOutput{}, err
+		}
+	}
+	// The request was made here, by this command, so there is nothing for the
+	// person to compare its fingerprint with: they are asked only whether the
+	// machine is theirs.
+	confirm := *person
+	confirm.Confirm = func(string) (bool, error) {
+		return person.Confirm(fmt.Sprintf("Add this machine to your id %s? The agents it runs will be yours. [y/N] ", person.ID))
+	}
+	response, read, err := approveIDChild(ctx, issuerSelection{Person: &confirm}, requestID, resolver, nil)
+	if err != nil {
+		return machineAddOutput{}, err
+	}
+	if _, err := executeIDParentImport(ctx, machine, response, idParentImportInput{Domain: person.Domain, Resolver: resolver, Issuer: read}); err != nil {
+		return machineAddOutput{}, err
+	}
+	return machineAddOutput{Status: "added", ID: machineID, HumanID: person.ID}, nil
+}
+
+// machineRequest is the request the machine makes of the person, and the
+// person has received.
+func machineRequest(ctx context.Context, machine standinghome.Home, machineID, machineKey string, issuer issuerSelection, resolver awid.TXTResolver) (string, error) {
+	person := issuer.Person
+	invitation, err := executeIDChildInvite(ctx, issuer, idChildInviteRequest{Kind: "agent", Recipient: machineID, SubjectID: machineID, SubjectKey: machineKey, Expires: machineInvitationExpiry, Resolver: resolver})
+	if err != nil {
+		return "", err
+	}
+	requested, request, err := executeIDParentRequest(machine, idParentRequestInput{InvitationID: invitation.InvitationID, Parent: person.ID, Domain: person.Domain})
+	if err != nil {
+		return "", err
+	}
+	if _, err := executeIDChildReceive(ctx, issuer, request, resolver); err != nil {
+		return "", err
+	}
+	return requested.RequestID, nil
+}
+
+// issuedRequest is the machine's outstanding request that the person has
+// already signed, from an add stopped before its chain was installed, or
+// empty: approving it again answers the same certificate and asks nothing.
+func issuedRequest(ctx context.Context, machine standinghome.Home, issuer issuerSelection, domain string, resolver awid.TXTResolver) (string, error) {
+	r, err := selectRequester(machine, domain, resolver)
+	if err != nil {
+		return "", err
+	}
+	defer r.close()
+	made, err := r.requests().Requests()
+	if err != nil {
+		return "", err
+	}
+	for _, request := range made {
+		if request.State != awconfig.IDRequestOutstanding {
+			continue
+		}
+		selected, err := selectChildIssuer(ctx, issuer, resolver)
+		if err != nil {
+			return "", err
+		}
+		received, err := awid.FindIDInvitationForRequest(selected.invitations, request.RequestID)
+		selected.close()
+		if err != nil {
+			return "", err
+		}
+		if received != nil && received.Request.State == awid.IDRequestIssued {
+			return request.RequestID, nil
+		}
+	}
+	return "", nil
+}
+
+// machineIdentity is the registered identity in root, and its key, created
+// when root holds none; an add stopped before its certificate goes on with it.
+func machineIdentity(ctx context.Context, root, registry string, resolver awid.TXTResolver) (id, key string, err error) {
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml"))
+	if err == nil {
+		if !awid.SameRegistryOrigin(registry, identity.RegistryURL) {
+			return "", "", refuse("machine_registry", "this machine's id is at the registry %s, not yours, %s", identity.RegistryURL, registry)
+		}
+		return identity.StableID, identity.DID, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
+		return "", "", err
+	}
+	home, err := standinghome.Resolve(filepath.Dir(root), &root)
+	if err != nil {
+		return "", "", err
+	}
+	create, err := newUnaddressedCreate(resolver, registry)
+	if err != nil {
+		return "", "", err
+	}
+	created, err := executeUnaddressedCreate(ctx, home, create)
+	if err != nil {
+		return "", "", err
+	}
+	return created["did_aw"].(string), created["did_key"].(string), nil
+}
+
+// addedMachine is the machine in root when its nearest person is personID.
+func addedMachine(ctx context.Context, root, personID string, resolver awid.TXTResolver) (machineAddOutput, error) {
+	home, err := standinghome.Resolve(root, &root)
+	if err != nil {
+		return machineAddOutput{}, err
+	}
+	who, err := executeWho(ctx, home, "", resolver)
+	if err != nil {
+		return machineAddOutput{}, err
+	}
+	if who.Outcome != string(awid.IDChainOutcomeNearestHuman) || who.HumanID == nil {
+		return machineAddOutput{}, refuse("machine_unverified", "this machine's id could not be verified now: %s", who.Reason)
+	}
+	if *who.HumanID != personID {
+		return machineAddOutput{}, refuse("machine_not_yours", "this machine was added by %s, not by you (%s)", *who.HumanID, personID)
+	}
+	return machineAddOutput{Status: "already_added", ID: who.ID, HumanID: *who.HumanID}, nil
+}

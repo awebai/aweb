@@ -52,6 +52,6 @@ func newOrgCommand() *cobra.Command {
 	}}
 	foundercli.AddFlags(create, true)
 	foundercli.AddHostedOrgFlags(create)
-	org.AddCommand(prepare, create)
+	org.AddCommand(prepare, create, newOrgCheckCommand(), newOrgPlanCommand(), newOrgApplyCommand())
 	return org
 }

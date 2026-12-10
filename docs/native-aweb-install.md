@@ -1,157 +1,141 @@
-# Install the native aweb review candidate
+# Install aweb
 
-The new implementation runs as `aweb`. This guide installs the development
-review build supplied by the review owner. The npm package `@awebai/aw` and
-`cli/go/install.sh` install the existing `aw` line; they do not install the
-new implementation.
+This installs `aweb`, the new client, on macOS (Apple silicon) or Linux
+(x86-64). It changes nothing in an `aw` you already have.
 
-## Get the review inputs
+## Before you start
 
-The review owner supplies these three files for your operating system and
-architecture through a trusted handoff:
-
-- the archive named in `build-receipt.json`: the application and its private
-  `framework/` directory;
-- `aweb-release-pair`: the installer for that same platform;
-- `build-receipt.json`: the version, source, framework binding and artifact
-  hashes.
-
-The handoff also supplies trusted SHA-256 pins for all three files, in a
-checksum file with filenames relative to the packet directory. Keep that
-pins file separately from the packet. There is no public download URL for
-this development candidate. Obtain the packet and pins from the review
-owner; installing it does not qualify it as a release.
-
-## Check the packet
-
-The examples use Python 3 to read JSON, plus `sha256sum` on Linux or
-`shasum` on macOS. No existing aweb identity or administrator access is
-needed. Put the received files in a directory you own. Replace both paths
-below with absolute paths to your packet and its trusted pins file:
+You need Node.js, Git and tmux. On macOS, with Homebrew:
 
 ```sh
-REVIEW_DIR="/absolute/path/to/your/review-packet"
-PINS_FILE="/absolute/path/to/your/review-pins.sha256"
-(
-    cd "$REVIEW_DIR"
-    if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum -c "$PINS_FILE"
-    else
-        shasum -a 256 -c "$PINS_FILE"
-    fi
-)
+brew install node git tmux
 ```
 
-Stop if any file is missing or mismatched. Continue only after all three
-checks say `OK`. These checks bind the packet to the trusted handoff; the
-receipt inside it is the source of its version, source and bundle values.
-Read that verified receipt and confirm that its `target` matches your
-operating system and architecture:
+On Ubuntu or Debian, get Node.js 24 from
+[nodejs.org](https://nodejs.org/en/download), and the rest with:
 
 ```sh
-python3 -m json.tool "$REVIEW_DIR/build-receipt.json"
-receipt_field() {
-    python3 -c '
-import json, sys
-value = json.load(open(sys.argv[1]))
-for key in sys.argv[2].split("."):
-    value = value[key]
-print(value)
-' "$REVIEW_DIR/build-receipt.json" "$1"
-}
-VERSION="$(receipt_field version)"
-ARCHIVE="$REVIEW_DIR/$(receipt_field archive)"
-BUNDLE_SHA256="$(receipt_field framework.bundle_sha256)"
-DEST="$HOME/.local/share/aweb/$VERSION"
+sudo apt install git tmux
 ```
 
-## Install in your own home
-
-Use a fresh destination. This subshell keeps `umask` local to installation:
+Tell Git who you are:
 
 ```sh
-(
-    set -e
-    umask 077
-    mkdir -p "$HOME/.local/share/aweb"
-    chmod u+x "$REVIEW_DIR/aweb-release-pair"
-    "$REVIEW_DIR/aweb-release-pair" install "$ARCHIVE" "$DEST" "$BUNDLE_SHA256"
-)
-AWEB="$DEST/aweb"
+git config --global user.name "Your Name"
+git config --global user.email you@example.com
 ```
 
-`DEST` must not already exist. Its directory chain must be owned by you or
-root and must not be writable by other users. For example, a destination
-under `/tmp` or a group-writable directory is refused. The installer
-extracts into that fresh directory and verifies the framework digest. Keep
-`aweb` and `framework/` together; copying the executable alone loses its
-paired framework. See the [bundle contract](design/aweb-cli.md#281-version-2-of-the-standing-wake-unit-the-framework-launcher-proposed-amendment).
+Your first agent runs in Claude Code. Install it as
+[its guide says](https://code.claude.com/docs/en/setup), run `claude` once,
+and sign in.
 
-Check the installed executable's hash and its actual `version --json`
-answer against the verified receipt:
+The person giving you aweb sends you four files, and their checksums,
+`SHA256SUMS`, in a message. Do not take the checksums from where the files
+are: whoever could change the files there could change the checksums too. If
+you fetch the files yourself, use `scp` rather than a browser: macOS blocks
+this build when a browser downloaded it.
+
+## 1. Check the files
+
+Save `SHA256SUMS` beside the four files. In a terminal, go to that directory
+and run this on macOS:
 
 ```sh
-python3 - "$REVIEW_DIR/build-receipt.json" "$AWEB" <<'PYTHON'
-import hashlib, json, pathlib, subprocess, sys
-receipt = json.loads(pathlib.Path(sys.argv[1]).read_text())
-executable = pathlib.Path(sys.argv[2])
-if hashlib.sha256(executable.read_bytes()).hexdigest() != receipt["executable_sha256"]:
-    raise SystemExit("installed aweb hash mismatch")
-answer = json.loads(subprocess.check_output([str(executable), "version", "--json"], text=True))
-expected = {"version": receipt["version"], "commit": receipt["framework"]["source_revision"],
-            "commit_repo": "github.com/awebai/aweb"}
-for field, value in expected.items():
-    if answer.get(field) != value:
-        raise SystemExit(f"{field} mismatch")
-print(json.dumps(answer, indent=2))
-PYTHON
+shasum -a 256 -c SHA256SUMS
 ```
 
-Stop on a mismatch. Use this absolute `AWEB` path to avoid selecting an
-older command from `PATH`. This procedure changes no existing `aw`
-installation.
-
-## Find the founder and Bob commands
-
-These help commands read no identity and contact no service:
+or this on Linux:
 
 ```sh
-"$AWEB" --help
-"$AWEB" org prepare --help
-"$AWEB" org create --help
-"$AWEB" auth login --help
-"$AWEB" id invite --help
-"$AWEB" id enroll --help
-"$AWEB" team invite --help
-"$AWEB" team join --help
-"$AWEB" id team register --help
-"$AWEB" id team set-server --help
-"$AWEB" workspace connect --help
-"$AWEB" mail --help
+sha256sum -c SHA256SUMS
 ```
 
-For a fresh own-domain founder, start with `org prepare --root-domain DOMAIN`
-and follow its DNS and `org create` instructions. The
-[founder flow](design/aweb-cli.md#founding-an-organisation) explains protected
-custody, reruns and the separate hosted `auth login` path. A hosted service
-and registry must be supplied by the review owner; installation alone does
-not make the public hosted service a review venue.
+Stop unless there are four lines and each says `OK`.
 
-For Bob, distinguish [ID issuance](design/aweb-cli.md#issue-bob-an-acme-id)
-(`id invite`, then `id enroll`) from
-[team membership](design/aweb-cli.md#38-inviting-a-person-who-holds-an-id-into-one-team-1162)
-(`team invite`, then `team join`). An ID invitation grants no team access.
-Enter private ID invitations only at the terminal prompt; do not put them
-in command arguments or logs. The keychain person uses a real terminal for
-key/passphrase and mailbox prompts; an exactly selected founder can use
-their protected custody without a terminal. Use the command-specific help
-and the review world's supplied origins, not a token from the existing
-`aw` line.
+## 2. Install
 
-The [founder service-binding flow](design/aweb-cli.md#38-inviting-a-person-who-holds-an-id-into-one-team-1162)
-covers `--founder-home`, register/set-server, connect and mail. It requires
-the review's actual service binding and membership. Installing the pair and
-reading help prove neither onboarding nor mail delivery. Native person
-enrollment also needs the platform's supported keychain service; framework
-commands need the host Node version stated in the
-[framework contract](design/aweb-cli.md#281-version-2-of-the-standing-wake-unit-the-framework-launcher-proposed-amendment).
+```sh
+sh install.sh
+```
+
+If it refuses a directory because its group can write to it, as some Linux
+systems set up `~/.local`, run `chmod g-w` on that directory and try again.
+
+## 3. Put it on your PATH
+
+Run the line that step 2 printed, and add it to `~/.zshrc` (macOS) or
+`~/.bashrc` (Linux), so that new terminals find `aweb` too. If it printed no
+line, there is nothing to do. Then this shows the version you installed:
+
+```sh
+aweb version
+```
+
+## 4. Sign in and make your organization
+
+Choose a short name for your organization, such as `acme`. Make a new directory
+for it, outside any other team's directory:
+
+```sh
+mkdir -p ~/acme
+cd ~/acme
+aweb auth login you@example.com
+aweb org create acme
+```
+
+`auth login` emails you a code. Type it when it asks. `org create` writes
+`aweb-org.yaml` there. Run the rest of this guide in this directory.
+
+## 5. Add this machine
+
+```sh
+aweb machine add
+```
+
+Answer `y`. You do this once. The agents this machine runs answer to you.
+
+## 6. Start an agent
+
+An agent starts from a soul: a directory in a Git repository that says what the
+agent is for. This makes a repository with one soul, `helper`:
+
+```sh
+mkdir -p ~/acme-agents/souls/helper
+cd ~/acme-agents
+cat > souls/helper/soul.yaml <<'SOUL'
+schemaVersion: 2
+name: helper
+description: Our first agent
+work: directory
+SOUL
+echo 'You are the helper of this team.' > souls/helper/AGENTS.md
+git init -b main && git add -A && git commit -m "Our first soul" &&
+  echo "file://$PWD"
+cd ~/acme
+```
+
+In `aweb-org.yaml`, change two lines, using the address it printed:
+
+```yaml
+repositories: [file:///Users/you/acme-agents]
+```
+
+```yaml
+  admin: {souls: [helper]}
+```
+
+Then check the file and start the agent:
+
+```sh
+aweb org check
+aweb spawn helper --team admin --harness claude
+aweb status
+```
+
+`aweb status` lists the agent and says whether it runs. `aweb stop` and
+`aweb start` stop and start it by the name `status` shows.
+
+## Later: a new version
+
+Do steps 1 to 3 with the new files, then run `aweb wake service install`. Keep
+the old version's directory while any agent you started with it is still there.

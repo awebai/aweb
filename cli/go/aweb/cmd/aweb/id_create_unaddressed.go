@@ -171,7 +171,7 @@ func keyOnlyIdentityRecord(didKey string) *awconfig.WorktreeIdentity {
 // c.RegistryURL and confirms it there.
 func registerUnaddressedIdentity(ctx context.Context, c unaddressedCreate, key ed25519.PrivateKey, didKey, stableID string) error {
 	// An earlier run may already have registered it; the read-back decides.
-	_, err := c.Registry.RegisterIdentity(ctx, c.RegistryURL, didKey, stableID, key)
+	err := c.Registry.RegisterIdentitySigned(ctx, c.RegistryURL, didKey, stableID, awid.KeySigner(key))
 	var registered *awid.AlreadyRegisteredError
 	if err != nil && !errors.As(err, &registered) {
 		return fmt.Errorf("register %s at %s: %w", stableID, c.RegistryURL, err)
