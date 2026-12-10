@@ -132,7 +132,7 @@ func TestHandoffAdmitCarriesItsEvidence(t *testing.T) {
 	})
 
 	t.Run("no other operation carries evidence", func(t *testing.T) {
-		input := seatBindingTestActivation(t)
+		input := seatBindingTestCreate(t)
 		input["evidence"] = map[string]any{"seat_chain": "x", "membership": ""}
 		_, err := readSeatBindingInput(writeSeatBindingJSON(t, input))
 		requireSeatBindingInputRefusal(t, err)

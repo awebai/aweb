@@ -75,7 +75,7 @@ func TestHostedJoinResumeNeverReplacesThePinnedNewPerson(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := join.Pin(hostedJoinContext{Origin: "https://app.example.test", Address: "bob@example.com", Branch: "new",
-		Subject: &hostedJoinSubject{ID: "did:aw:bobOriginal", Key: "did:key:z6MkbobOriginal", Domain: "aweb.ai", Custody: gone}}); err != nil {
+		Subject: &hostedJoinSubject{ID: "did:aw:bobOriginal", Key: "did:key:z6MkbobOriginal", Custody: gone}}); err != nil {
 		t.Fatal(err)
 	}
 	join.Close()
