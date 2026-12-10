@@ -78,7 +78,9 @@ const { PI_BRIDGE, piBridgeFolders, piBridgeSkewWarnings, planPiBridges, piBridg
 const { loadLocal, validateWorkspace, validateLocal, discoverPackageSouls, unlockedPackages, workspaceWarnings, memberRowByKey } = await kernelImport("workspace", () => import("../lib/workspace.mjs"));
 const { discoveredTeamKeys, isTeamRefusal, localTeamsClosedProblem, recordedTeams, reportRows, soulKeyOf, soulTeams, teamKeyOf, teamModel } = await kernelImport("teams", () => import("../lib/teams.mjs"));
 const { LAUNCH_KEY_UNCHECKED, LAUNCH_PREFERENCE_UNMATCHED, LAUNCH_PROBLEM_TEXT_MAX, launchKeyQuoted, launchKeysUnmatched, launchLayers, soulLaunchCommand, uncheckedSentences, unmatchedKeyMessage } = await kernelImport("launch-preference", () => import("../lib/launch-preference.mjs"));
-const { ORG_FILE, isDeployment } = await kernelImport("deployment-path", () => import("../lib/deployment-path.mjs"));
+const { ORG_FILE, canonicalDeploymentPath, deploymentAbove, isDeployment } = await kernelImport("deployment-path", () => import("../lib/deployment-path.mjs"));
+const { readHomeRecord } = await kernelImport("instance-listing", () => import("../lib/instance-listing.mjs"));
+const { isFrameworkPair } = await kernelImport("framework-pair", () => import("../lib/framework-pair.mjs"));
 const { safeText, terminalText } = await kernelImport("refused-text", () => import("../lib/refused-text.mjs"));
 const { disabledEntriesUnmatched, qualifiedSoulName, soulCandidates, soulsOffered } = await kernelImport("instance-resolution", () => import("../lib/instance-resolution.mjs"));
 const { parseConfigData } = await kernelImport("config-data", () => import("../lib/config-data.mjs"));
@@ -124,6 +126,8 @@ const HELP_WORDS = new Set(["help", "--help", "-h"]);
 const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "operation", "package", "readiness", "souls", "soul", "teams", "settings", "launch-config", "experimental", "host", "onboard", "pane", "reader", "recall", "retire", "root", "schedule", "server", "session", "setup", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
 /** Commands whose argv another parser reads (packages/record, packages/experimental and packages/tui parse process.argv). */
 const OWN_ARGV_COMMANDS = new Set(["capture", "recall", "setup", "experimental", "tui"]);
+/** The commands aweb hands its framework (requireOrganisation). */
+const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "retire"]);
 /** Commands `--server <id>` runs on a registered server. */
 const ROUTED_COMMANDS = new Set(["spawn", "retire", "status", "session", "okf", "schedule", "inspect", "operation", "launch-config", "readiness", "instance"]);
 const flag = (name) => flagValue(args, inlineValues, name);
@@ -3302,6 +3306,7 @@ function retireCmd() {
     dropAmbientRoot();
     let root; try { root = ensureRoot(dirFlag()); } catch (e) { return lifecycleFail(e, "E_NO_ROOT"); }
     try {
+      refuseOthersAgents(root, name);
       const plan = planRetire(dirFlag(), root, name, { home: homeFlag, force: args.includes("--force") });
       if (args.includes("--json")) { jsonOk(plan); return; }
       console.log(`retire ${name} — plan ${plan.planRevision}`);
@@ -3319,6 +3324,7 @@ function retireCmd() {
   if (!isSelf && args.includes("--self")) die(`--self given but "${name}" is not the calling instance`);
   outliveReader();
   const root = ensureRoot(dirFlag());
+  refuseOthersAgents(root, name);
   // K3: a GUI-driven Remove carries the plan revision it showed and an
   // idempotency key. The revision is revalidated against a fresh plan
   // (E_PLAN_STALE with that plan attached — re-confirm, never act on the old
@@ -3845,7 +3851,38 @@ async function sessionCmd() {
 function namedInstance(name) {
   const home = flag("home");
   if (home === true || (home !== undefined && !isAbsolute(home))) throw Object.assign(new Error("--home needs an absolute instance home"), { code: "E_BAD_ARGS" });
-  return resolveInstanceForCli(dirFlag(), ensureRoot(dirFlag()), name, home !== undefined ? { home } : {});
+  const root = ensureRoot(dirFlag());
+  refuseOthersAgents(root, name);
+  return resolveInstanceForCli(dirFlag(), root, name, home !== undefined ? { home } : {});
+}
+
+/** In an organisation's directory, refuses `name` when a home of that name, or one of the agents it started,
+ *  is not the organisation's: its record names a workspace read from a repository, or none, as a home the
+ *  directory held before its aweb-org.yaml does. A home with no record is a start cut short, and may be retired. */
+function refuseOthersAgents(root, name) {
+  if (!existsSync(join(dirname(root), ORG_FILE))) return;
+  for (const { home } of [...findInstanceHomes(root, name), ...descendantsOf(root, name)]) {
+    const record = readHomeRecord(home);
+    if (record.state === "absent") continue;
+    const from = record.meta?.workspace;
+    if (from?.commit === null && from.standalone === false) continue;
+    throw Object.assign(new Error(`${home} is not an agent of this organisation${record.state === "unreadable" ? `: its record cannot be read (${record.reason})` : ", so aweb leaves it alone"}`), { code: "E_HOME_MISMATCH" });
+  }
+}
+
+/** The commands aweb hands its framework (cli/go/aweb/cmd/aweb/spawn.go) act on the agents of the organisation
+ *  whose directory they run in, and on no others: an OATS deployment's, here or on a server, are OATS's. */
+function requireOrganisation() {
+  if (flag("server") !== undefined) return cmdFail("E_BAD_ARGS", "--server names a machine's OATS deployment: aweb runs the agents of an organisation, on this machine");
+  const deployment = deploymentAbove(dirFlag());
+  if (deployment && existsSync(join(deployment, ORG_FILE))) {
+    // In a Git worktree the homes are the primary checkout's, which may be no organisation's.
+    let primary;
+    try { primary = dirname(canonicalDeploymentPath(join(deployment, "agents"))); } catch (e) { return cmdFail(e.code ?? "E_NO_CANONICAL_ROOT", e.message, e.details); }
+    if (existsSync(join(primary, ORG_FILE))) return;
+    return cmdFail("E_NO_CANONICAL_ROOT", `${deployment} is in a Git worktree, and its agents' homes would be in ${primary}, which has no ${ORG_FILE}. Run this in an organisation's directory that is not in a Git worktree`);
+  }
+  cmdFail("E_LOCAL_MISSING", `${dirFlag()} is not in an organisation's directory${deployment ? `: ${deployment} is an OATS deployment` : ""}. Run this in your organisation's directory; aweb org create makes one`);
 }
 
 /** `oats start <instance>`: session start, by the agent's name. */
@@ -5151,6 +5188,7 @@ if (cmd === "spawn") { const task = spawnTaskAsFlag(args); if (task.problem) cmd
 { const deprecated = sameWorkDeprecation(rawArgs); if (deprecated) process.stderr.write(`oats: ${deprecated}\n`); }
 // Session resume is local only (#1559, D1): a server resumes its own instances.
 if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && args.includes("--resume")) cmdFail("E_BAD_ARGS", RESUME_LOCAL_ONLY);
+if (AWEB_COMMANDS.has(cmd) && isFrameworkPair()) requireOrganisation();
 if (flag("server") !== undefined && ROUTED_COMMANDS.has(cmd)) await serverRouteCmd();
 else if (cmd === "server") await serverCmd();
 else if (cmd === "deployments") deploymentsCmd();

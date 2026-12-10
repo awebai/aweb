@@ -207,15 +207,19 @@ export function readableInstanceHomes(root) {
   return { code: "home-readable", homes, fix,
     message: `${homes.length} instance home${homes.length === 1 ? " can" : "s can"} be read by other users on this machine (${homes.length === 1 ? "it holds" : "they hold"} identity keys, TASK.md and transcripts); fix: ${fix}` };
 }
+/** The tmux session of the agents an organisation's directory holds. */
+const ORGANISATION_TMUX_SESSION = "aweb-agents";
 /**
  * The tmux session a NEW tmux launch opens its window in (0.31): the caller's, else the deployment's
  * oats-local.yaml `session.tmuxSession`, else OATS_TMUX_SESSION, else PI_AGENTS_TMUX_SESSION, else
  * oats-agents, read from `env` at call time. A launched home keeps the session it recorded: session
- * start/restart never read this.
+ * start/restart never read this. In an organisation's directory it is ORGANISATION_TMUX_SESSION,
+ * whatever the environment says: aweb's agents share no session with OATS's, whose shell this may be.
  */
 export function sessionDefaults(dir, { tmuxSession } = {}, env = process.env) {
   let local = null;
   try { local = loadLocal(dir); } catch (e) { if (e?.code !== "E_LOCAL_MISSING") throw e; }
+  if (local?.local?.organisation) return { tmuxSession: tmuxSession || ORGANISATION_TMUX_SESSION };
   const declared = local?.local?.session ?? {};
   return { tmuxSession: tmuxSession || declared.tmuxSession || env.OATS_TMUX_SESSION || env.PI_AGENTS_TMUX_SESSION || "oats-agents" };
 }

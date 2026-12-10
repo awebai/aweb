@@ -292,7 +292,7 @@ class AttendedStageVerdict(AttendedStage):
             stage.begin()
             keeps, readback, stages = own_run()
             failed = dict(
-                command="aweb spawn --no-launch", exit=1, stdout="", stderr="no"
+                command="oats spawn --no-launch", exit=1, stdout="", stderr="no"
             )
             stages["spawn"] = dict(ok=False, failed=failed)
             del stages["exchange"]
@@ -302,11 +302,11 @@ class AttendedStageVerdict(AttendedStage):
             self.assertEqual(verdict["status"], "FAILED")
             self.assertEqual(verdict["first_failure"]["stage"], "spawn")
             self.assertEqual(
-                verdict["first_failure"]["command"], "aweb spawn --no-launch"
+                verdict["first_failure"]["command"], "oats spawn --no-launch"
             )
             summary = (stage.stack.EVIDENCE / "attended/summary.txt").read_text()
             self.assertIn(
-                "first failure: spawn (aweb spawn --no-launch, exit 1)", summary
+                "first failure: spawn (oats spawn --no-launch, exit 1)", summary
             )
 
 
@@ -429,7 +429,7 @@ class AttendedMain(AttendedStage):
             elif name in stages:
                 answer = stages[name]
                 if how == "report":
-                    answer = dict(ok=False, failed=dict(command="aweb spawn", exit=1))
+                    answer = dict(ok=False, failed=dict(command="oats spawn", exit=1))
                 (work / f"attended/{name}.json").write_text(json.dumps(answer))
                 if how == "report":
                     raise subprocess.CalledProcessError(1, command, "", "")
@@ -508,7 +508,7 @@ class AttendedMain(AttendedStage):
                     verdict["first_failure"]["stage"],
                     verdict["first_failure"]["command"],
                 ),
-                ("spawn", "aweb spawn"),
+                ("spawn", "oats spawn"),
             )
 
     def test_a_failed_install_runs_nothing_after_it(self):
