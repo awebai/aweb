@@ -49,4 +49,4 @@ jobs:
       - name: Install, kill, reboot and remove the wake service
         env:
           AWEB_TEST_SERVICE_MANAGER: "1"
-        run: go test ./cmd/aweb -run '^TestTheWakeServiceUnderTheRealManager$' -count=1 -v -timeout 15m
+        run: go test ./cmd/aweb -run '^(TestTheWakeServiceUnderTheRealManager|TestAUserWithNoEntryHasNoWakeService)$' -count=1 -v -timeout 15m
