@@ -62,12 +62,15 @@ func formatAnswer(out orgcreate.Result) string {
 			fmt.Fprintf(&b, "\nThen start your first one:\n\n  aweb spawn %s\n", orgcreate.FirstSoul)
 		}
 	} else if out.Code == "dns_pending" {
+		if out.Name != "" {
+			fmt.Fprintf(&b, "%s is not ready: the DNS record is not there yet.\n\n", out.Name)
+		}
 		fmt.Fprintf(&b, "Add this record to the DNS of %s, where you manage the domain (often the company you bought it from):\n\n", out.Domain)
 		fmt.Fprintf(&b, "  Type:   TXT\n  Name:   %s\n  Value:  %s\n\n", out.DNS.Name, out.DNS.Value)
 		b.WriteString("Some of them add the domain to the name themselves; leave it off there.\n")
 		fmt.Fprintf(&b, "Once it is there, which can take a while, run:\n\n  %s\n", out.FinishCommand)
 		if out.Name == "" {
-			b.WriteString("\nNAME is what to call your organisation.\n")
+			b.WriteString("\nNAME is what to call your organisation, in lowercase letters, digits and hyphens.\n")
 		}
 	} else if out.Code == "founding_unavailable" && out.FinishCommand != "" {
 		// What failed, such as a registry out of reach, may be gone next time.
