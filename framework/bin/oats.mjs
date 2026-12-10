@@ -2884,7 +2884,7 @@ function printStatus({ root, agents: data, ws, problems }, verbose) {
     for (const i of a.instances) {
       if (i.rollbackIncomplete && !i.retirePending) { console.log(`      • ${i.instance}  ${statusWord(i)}  its start or its removal did not finish: run \`${clientCommand()} retire ${i.instance}\``); continue; }
       // Feature instance-background: the row is marked; it is listed like any other.
-      console.log(`      • ${i.instance}${i.background === true ? " [background]" : ""}  ${statusWord(i)}  (branch ${i.branch || "?"}, ${i.work || "?"}${i.session ? `, on ${i.backend}` : ""})${i.runtimeError ? `  ${i.runtimeError}` : ""}`);
+      console.log(`      • ${i.instance}${i.background === true ? " [background]" : ""}  ${statusWord(i)}  (${i.work === "directory" && !i.branch ? "" : `branch ${i.branch || "?"}, `}${i.work || "?"}${i.session ? `, on ${i.backend}` : ""})${i.runtimeError ? `  ${i.runtimeError}` : ""}`);
       { const lost = lostLine(i); if (lost) console.log(`          ${lost}`); }
       // Feature provider-outside-oats: a harness runs in a provider home OATS recorded stopped.
       if (i.outsideOats) console.log(`          ! ${i.outsideOats.message}`);
@@ -3883,7 +3883,8 @@ function refuseOthersAgents(root, name) {
   for (const { home } of [...findInstanceHomes(root, name), ...descendantsOf(root, name)]) {
     const record = readHomeRecord(home);
     if (record.state === "absent") continue;
-    const from = record.meta?.workspace;
+    // A spawn that failed wrote no more of its record than its modules: its marker says whose it is.
+    const from = record.meta?.workspace ?? readRetireFacts(home).rollbackIncomplete?.cleanup?.workspace;
     if (from?.commit === null && from.standalone === false) continue;
     throw Object.assign(new Error(`${home} is not an agent of this organisation${record.state === "unreadable" ? `: its record cannot be read (${record.reason})` : ", so aweb leaves it alone"}`), { code: "E_HOME_MISMATCH" });
   }
