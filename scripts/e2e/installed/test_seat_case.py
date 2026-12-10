@@ -499,6 +499,90 @@ class Gateway(unittest.TestCase):
         )
 
 
+class Seat(unittest.TestCase):
+    """A seat whose container is this machine: each exec runs its command here."""
+
+    def seat(self):
+        seat = sc.Seat(None, "c", "/home/machine", "/pair")
+        seat.exec = lambda *argv, **_: list(argv)
+        return seat
+
+    def home(self, log=""):
+        import tempfile
+        from pathlib import Path
+
+        home = Path(tempfile.mkdtemp())
+        (home / "logs").mkdir()
+        (home / "logs" / "gateway.log").write_text(log)
+        (home / "gateway.out").write_text("the last thing it printed\n")
+        return home
+
+    def test_a_failed_call_says_what_it_printed_on_either_stream(self):
+        import subprocess
+
+        for streams in (("the error", ""), ("", "the error")):
+            seat = self.seat()
+            seat.call = lambda *a, streams=streams, **k: subprocess.CompletedProcess(
+                [], 1, *streams
+            )
+            with self.subTest(streams=streams):
+                with self.assertRaisesRegex(sc.Refused, "n: exited 1: .*the error"):
+                    seat.ok("n", [])
+
+    def test_a_reply_is_sent_once_hermes_sends_its_response_and_the_service_has_it(
+        self,
+    ):
+        import json
+        import os
+
+        sending = (
+            "INFO base: [Aweb (standing)] Sending response (285 chars) to mail:{}\n"
+        )
+        sent = {"message_id": "m-1", "conversation_id": "c-1"}
+        reply = {"message_id": "m-2", "conversation_id": "c-1"}
+        for log, messages, replies in (
+            (sending.format("c-1"), [sent, reply], True),
+            (sending.format("c-1"), [sent], False),
+            (sending.format("c-2"), [sent, reply], False),
+            ("", [sent, reply], False),
+        ):
+            with self.subTest(log=log, messages=messages):
+                home, seat = self.home(log), self.seat()
+                (home / "gateway.pid").write_text(str(os.getpid()))
+                answer = home / "answer.json"
+                answer.write_text(json.dumps({"messages": messages}))
+                client = home / "aweb"
+                client.write_text(
+                    f'#!/bin/sh\necho "$@" > {home}/asked\ncat {answer}\n'
+                )
+                client.chmod(0o700)
+                seat.aweb = str(client)
+                if replies:
+                    seat.wait_replied(str(home), "/seat", "c-1", "m-1", 0.1)
+                    self.assertEqual(
+                        (home / "asked").read_text().split(),
+                        "--identity-home /seat mail show --conversation-id c-1 --json".split(),
+                    )
+                else:
+                    with self.assertRaisesRegex(
+                        sc.Refused, "the last thing it printed"
+                    ):
+                        seat.wait_replied(str(home), "/seat", "c-1", "m-1", 0.1)
+
+    def test_a_gateway_that_died_before_replying_is_not_waited_for(self):
+        import subprocess
+        import time
+
+        ended = subprocess.Popen(["true"])
+        ended.wait()
+        home = self.home()
+        (home / "gateway.pid").write_text(str(ended.pid))
+        began = time.monotonic()
+        with self.assertRaisesRegex(sc.Refused, "exited before it replied"):
+            self.seat().wait_replied(str(home), "/seat", "c-1", "m-1", 60)
+        self.assertLess(time.monotonic() - began, 30)
+
+
 class Platform(unittest.TestCase):
     def test_the_platform_is_the_source_s_plugin_and_license_committed_and_readable(
         self,

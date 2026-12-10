@@ -38,16 +38,13 @@ PYTHON_IMAGE = (
     "@sha256:97983fa8cc88343512862c62307159a82261c3528dc025f79e5a3f7af43e50b4"
 )
 UV_IMAGE = "ghcr.io/astral-sh/uv:0.9.22@sha256:1ffe3dc06d4a9a2116279620f21dd1fdb7e3c2b2ca80095010bde524c61dfabd"
-# The machine image's bases: the framework container's node (framework/container/agent/Dockerfile), and the uv
-# the Hermes stage installs Hermes with (scripts/e2e/user_paths_hermes.Dockerfile), by its index digest.
+# The machine image's base: the framework container's node (framework/container/agent/Dockerfile).
 MACHINE_NODE_IMAGE = (
     "node:22-bookworm-slim"
     "@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d"
 )
-MACHINE_UV_IMAGE = "ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e597550000edbe78fdc2594d5cd8de1a217f504c"
-# Hermes as the Hermes stage runs it: the Makefile's HERMES_SOURCE_SHA on the stage image's Python.
+# Hermes as the Hermes stage runs it: the Makefile's HERMES_SOURCE_SHA.
 HERMES_SOURCE_SHA = "3b421578588243f920886e6fe79a6faa87ea026e"
-HERMES_PYTHON = "3.14.6"
 IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
 BUILD_TIMEOUT = 1800
 
@@ -374,9 +371,7 @@ def build_all(
             run,
             build_args=(
                 f"NODE_IMAGE={MACHINE_NODE_IMAGE}",
-                f"UV_IMAGE={MACHINE_UV_IMAGE}",
                 f"HERMES_SOURCE_SHA={HERMES_SOURCE_SHA}",
-                f"HERMES_PYTHON={HERMES_PYTHON}",
             ),
         ),
     }

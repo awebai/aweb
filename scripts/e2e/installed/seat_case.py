@@ -41,9 +41,11 @@ SOUL = "seat"
 LAUNCH = "no-harness"
 SURFACE = {"name": "standing-seat-binding", "version": 1}
 SETTLED = {"admitted", "recovered", "already_admitted"}
-# The Hermes platform for a standing seat, in the pair's source; Hermes itself, in the machine image.
+# The Hermes platform for a standing seat, in the pair's source; Hermes itself, in the machine image
+# (machine.Dockerfile): its home, as its own installer leaves it, and its command.
 PLATFORM = "packages/hermes-aweb-platform-standing"
-HERMES = "/opt/hermes/.venv/bin/hermes"
+HERMES_HOME = "/home/machine/.hermes"
+HERMES = f"{HERMES_HOME}/hermes-agent/.hermes/bin/hermes"
 # The kernel's hook has 120 s; the spawn around it, its sync and its readback get more.
 SPAWN_TIMEOUT = 300
 
@@ -171,7 +173,7 @@ class Seat:
         result = self.call(name, argv, stdin, timeout=timeout)
         if result.returncode:
             raise Refused(
-                f"{name}: exited {result.returncode}: {result.stderr.strip()[:600]}"
+                f"{name}: exited {result.returncode}: {result.stderr.strip()[:600]} {result.stdout.strip()[-600:]}"
             )
         return result.stdout
 
@@ -363,6 +365,50 @@ class Seat:
                 )
             time.sleep(1)
 
+    def wait_replied(
+        self,
+        hermes_home: str,
+        seat_home: str,
+        conversation_id: str,
+        sent_id: str,
+        timeout: float,
+    ) -> None:
+        """Returns once the seat's reply to SENT_ID is in CONVERSATION_ID at the service, for at most TIMEOUT
+        seconds: Hermes's log says it is sending its response there, then the seat reads its own conversation,
+        which acknowledges nothing. Looked at each second, outside the numbered calls. A gateway that exits first
+        stops the journey with its output."""
+        sending = rf"Sending response \([0-9]+ chars\) to mail:{conversation_id}$"
+        log = f"{hermes_home}/logs/gateway.log"
+        read = [self.aweb, "--identity-home", seat_home, "mail", "show"]
+        read += ["--conversation-id", conversation_id, "--json"]
+        deadline = time.monotonic() + timeout
+        responded, said = False, ""
+        while True:
+            responded = responded or not (
+                subprocess.run(
+                    self.exec("grep", "-qE", sending, log), capture_output=True
+                ).returncode
+            )
+            if responded:
+                shown = subprocess.run(self.exec(*read), capture_output=True, text=True)
+                said = f"{shown.stdout.strip()[-600:]} {shown.stderr.strip()[-600:]}"
+                try:
+                    answer = json.loads(shown.stdout)
+                except json.JSONDecodeError:
+                    answer = {}
+                if replied(answer, conversation_id, sent_id):
+                    return
+            alive, _, tail = self.gateway_state(hermes_home)
+            if not alive:
+                raise Refused(
+                    f"the Hermes gateway exited before it replied: {tail.strip()[-1500:]}"
+                )
+            if time.monotonic() > deadline:
+                raise Refused(
+                    f"no reply in {timeout} s (Hermes sent a response: {responded}): {said} {tail.strip()[-1500:]}"
+                )
+            time.sleep(1)
+
     def stop_gateway(self, hermes_home: str) -> dict:
         """The gateway stopped: whether it was still running, its exit status if it ended (gateway.exit), and the
         end of its output."""
@@ -544,7 +590,7 @@ def answers_in(answer: dict, conversation_id: str, sent_id: str) -> list[dict]:
 
 
 def replied(answer: dict, conversation_id: str, sent_id: str) -> bool:
-    """Whether an inbox read holds any other message in the conversation SENT_ID started."""
+    """Whether a read holds any other message in the conversation SENT_ID started."""
     return bool(answers_in(answer, conversation_id, sent_id))
 
 

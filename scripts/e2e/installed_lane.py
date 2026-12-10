@@ -61,7 +61,16 @@ TEARDOWN_RESERVE = (
 # recorded calls, a lost-answer record, and the person's command answers (EXCHANGE_ANSWERS) for independent
 # judging. Never its world directory (TLS keys), private directory (env-files, the signer), the rest of its CLI file
 # system (homes, custody, invitations) or the resolved Compose overlay.
-PUBLIC_CASE_FILES = ("journey.json", "state.json", "teardown.json", "services.json")
+PUBLIC_CASE_FILES = (
+    "journey.json",
+    "state.json",
+    "teardown.json",
+    "services.json",
+    "k8.json",
+    "k9.json",
+    "k10.json",
+    "k10-gateway.json",
+)
 PUBLIC_CASE_DIRECTORIES = ("calls", "loss")
 EXCHANGE_ANSWERS = "*.out"
 
