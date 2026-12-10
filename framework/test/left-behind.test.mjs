@@ -75,6 +75,18 @@ test("a passing test file that leaves a directory in the temporary directory fai
   assert.equal(existsSync(dirname(own)), false, "the run's directory is removed when the run has ended");
 });
 
+test("a test file, and what it starts, has a home of its own: never the person's", (t) => {
+  const SHOWS = `import { homedir } from "node:os";\ntest("shows its home", () => { const started = spawnSync(process.execPath, ["-p", "os.homedir()"], { encoding: "utf8" }); assert.equal(started.stdout.trim(), homedir()); mkdirSync(join(homedir(), ".config")); console.log("@@HOME " + homedir() + " " + dirname(tmpdir())); });\n`;
+  const home = fixtureBase("oats-lb-home-");
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const r = rootRun(t, { "home.test.mjs": `import { dirname } from "node:path";\n${HEAD}${SHOWS}` }, { env: { HOME: home } });
+  assert.equal(r.status, 0, says(r));
+  const [, own, run] = r.stdout.match(/@@HOME (\S+) (\S+)/) ?? [];
+  assert.equal(dirname(own ?? ""), run, says(r));
+  assert.deepEqual(readdirSync(home), []);
+  assert.equal(existsSync(own), false, "it is removed with the run's directory");
+});
+
 test("a base a file leaves in /var/tmp, named for the run and the file (test/helpers/outside-temporary.mjs), fails the run, which names the file and removes the base", { skip: outsideTemporaryUnavailable() ?? false }, (t) => {
   const MAKES = `import { basename, dirname } from "node:path";\nimport { chmodSync } from "node:fs";\ntest("leaves a base outside the temporary directories", () => { const own = tmpdir(); const base = mkdtempSync(join("/var/tmp", "oats-deployments-test-" + basename(dirname(own)) + "." + basename(own) + "-")); writeFileSync(join(base, "file"), "x"); mkdirSync(join(base, "locked")); writeFileSync(join(base, "locked", "file"), "x"); chmodSync(join(base, "locked"), 0o500); console.log("@@BASE " + base); });\n`;
   const r = rootRun(t, { "outside.test.mjs": `${HEAD}${MAKES}`, "clean.test.mjs": `${HEAD}test("passes and leaves nothing", () => {});\n` });

@@ -20,7 +20,7 @@ import (
 )
 
 func newMailCommand() *cobra.Command {
-	mail := &cobra.Command{Use: "mail", Short: "Mail for the selected home's team"}
+	mail := &cobra.Command{Use: "mail", Short: "Send and read your team's mail"}
 	mail.AddCommand(newMailShowCmd())
 	mail.AddCommand(newMailReplyCmd())
 	mail.AddCommand(newMailSendCmd())
