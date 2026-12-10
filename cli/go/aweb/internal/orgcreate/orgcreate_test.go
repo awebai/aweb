@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -106,6 +107,34 @@ func TestPrepareOriginalCustodyAndOffline(t *testing.T) {
 		t.Fatal("missing DNS initiated public effects")
 	}
 }
+
+// An organisation's directory goes to GitHub, and may become a repository only
+// after its founding: adding all of it then takes none of the founding's keys.
+func TestARepositoryMadeAfterTheFoundingTakesNoKeys(t *testing.T) {
+	for _, given := range []string{"", "keys"} {
+		o := options(t)
+		o.Home = ""
+		if given != "" {
+			o.Home = filepath.Join(o.Directory, given)
+		}
+		if _, err := Prepare(o); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(o.Directory, "aweb-org.yaml"), []byte("organization: acme.example\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
+			if out, err := exec.Command("git", append([]string{"-C", o.Directory}, args...)...).CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+		}
+		added, err := exec.Command("git", "-C", o.Directory, "ls-files").Output()
+		if err != nil || string(added) != "aweb-org.yaml\n" {
+			t.Fatalf("home %q: git took %q, %v", given, added, err)
+		}
+	}
+}
+
 func TestDirectCreateWithoutPrepareAndProofRetention(t *testing.T) {
 	original := options(t)
 	if _, err := Prepare(original); err != nil {

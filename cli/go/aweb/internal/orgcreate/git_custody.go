@@ -87,3 +87,21 @@ func protectGitCustody(home string) error {
 	}
 	return nil
 }
+
+// ignoredByGit has home ignore itself and everything in it, so a repository
+// made around it later does not take its keys. A .gitignore already there is
+// left as it is.
+func ignoredByGit(home string) error {
+	f, err := os.OpenFile(filepath.Join(home, ".gitignore"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if os.IsExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString("*\n")
+	if closed := f.Close(); err == nil {
+		err = closed
+	}
+	return err
+}
