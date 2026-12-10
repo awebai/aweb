@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
@@ -32,6 +33,7 @@ from awid.team_certificate import (
 )
 from fastapi import HTTPException
 
+from awid.log import canonical_server_origin
 from awid.standing_clock import (
     KERNEL_CLOCK_CEILING,
     QualifiedClock,
@@ -40,6 +42,8 @@ from awid.standing_clock import (
     kernel_clock_report,
 )
 from awid.member_standing import (
+    MAX_NAMED_REGISTRY_DENIES,
+    STATEMENT_LIFETIME,
     FeedFollower,
     RegistryFeedReader,
     FeedView,
@@ -56,6 +60,11 @@ from aweb.team_auth import certificate_refusal
 logger = logging.getLogger(__name__)
 
 RETRY_AFTER_SECONDS = "5"
+
+# The registries followed beside this server's own and its pinned ones, and
+# how long one stays followed after the last request that needed it.
+MAX_NAMED_REGISTRIES_FOLLOWED = 32
+NAMED_REGISTRY_IDLE_SECONDS = STATEMENT_LIFETIME.total_seconds()
 
 _UNAVAILABLE = frozenset(
     {
@@ -119,7 +128,12 @@ def _statement_refusal(refusal: StandingRefusal, role: str) -> HTTPException:
 
 
 class StandingFeeds:
-    """This process's feed followers, one per registry issuer."""
+    """This process's feed followers, one per registry issuer.
+
+    ``home`` is the registry this server is configured with. It and the pinned
+    registries are followed for good; any other, named by a member's domain,
+    is followed while requests need it, up to a limit.
+    """
 
     def __init__(
         self,
@@ -128,8 +142,14 @@ class StandingFeeds:
         reader_for: Callable[[str], object] | None = None,
         pins: Mapping[str, bytes] | None = None,
         poll_interval: float = 5.0,
+        home: str | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.clock = clock
+        self._home = home
+        self._monotonic = monotonic
+        # When each named registry was last needed.
+        self._needed: dict[str, float] = {}
         self._reader_for = reader_for
         self._pins = dict(pins or {})
         self._poll_interval = poll_interval
@@ -140,20 +160,47 @@ class StandingFeeds:
         self._followers[follower.issuer] = follower
 
     def follower(self, issuer: str) -> FeedFollower | None:
-        """The issuer's follower, starting one in the background if none."""
+        """The issuer's follower, starting one in the background if none.
+
+        None when that would follow more named registries than the limit.
+        """
         follower = self._followers.get(issuer)
+        kept = issuer == self._home or issuer in self._pins
         if follower is None and self._reader_for is not None:
+            if not kept and len(self._needed) >= MAX_NAMED_REGISTRIES_FOLLOWED:
+                logger.warning(
+                    "Not following %s: %d registries are followed already",
+                    issuer,
+                    len(self._needed),
+                )
+                return None
             follower = FeedFollower(
                 issuer=issuer,
                 reader=self._reader_for(issuer),
                 clock=self.clock,
                 pinned_key=self._pins.get(issuer),
+                max_denies=None if kept else MAX_NAMED_REGISTRY_DENIES,
             )
             self._followers[issuer] = follower
             self._tasks[issuer] = asyncio.get_running_loop().create_task(
-                follower.run(poll_interval=self._poll_interval)
+                self._run(follower, kept=kept)
             )
+        if issuer in self._tasks and not kept:
+            self._needed[issuer] = self._monotonic()
         return follower
+
+    async def _run(self, follower: FeedFollower, *, kept: bool) -> None:
+        issuer = follower.issuer
+
+        def wanted() -> bool:
+            idle = self._monotonic() - self._needed.get(issuer, 0.0)
+            return kept or idle < NAMED_REGISTRY_IDLE_SECONDS
+
+        try:
+            await follower.run(poll_interval=self._poll_interval, wanted=wanted)
+        finally:
+            if not kept:
+                del self._followers[issuer], self._tasks[issuer], self._needed[issuer]
 
     async def aclose(self) -> None:
         tasks = list(self._tasks.values())
@@ -406,4 +453,5 @@ def build_standing_feeds(registry_client) -> StandingFeeds:
         ),
         reader_for=lambda issuer: RegistryFeedReader(registry_client, issuer),
         pins=member_standing_key_pins(),
+        home=canonical_server_origin(registry_client.registry_url),
     )

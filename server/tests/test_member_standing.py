@@ -849,3 +849,71 @@ def test_a_deny_is_retained_from_the_latest_possible_time(registry, member_key):
     surely_past = retained_until + timedelta(seconds=1)
     view.apply(registry.range(1, observed=surely_past), now=_around(surely_past, 0.5))
     assert handle not in view._denies
+
+
+def _applied(view, registry, *, after, at):
+    view.apply(registry.range(after, observed=at), now=_at(at))
+
+
+def test_the_denies_of_a_registry_this_server_does_not_run_are_bounded(
+    registry, member_key
+):
+    """Past the bound the view refuses, and what it keeps does not grow."""
+    view = FeedView(
+        issuer=registry.issuer, registry_key=registry.verify_key, max_denies=3
+    )
+    denied = registry.new_handle()
+    for handle in (denied, registry.new_handle(), registry.new_handle()):
+        registry.invalidate(handle)
+    _applied(view, registry, after=0, at=OBSERVED)
+    other = _verify(
+        registry,
+        registry.statement(
+            cut=3, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    view.admit(other, now=_at(OBSERVED), generation=view.generation)
+
+    registry.invalidate(registry.new_handle())
+    for _ in range(2):
+        _refused(
+            StandingRefusalReason.BAD_RANGE,
+            lambda: _applied(view, registry, after=3, at=OBSERVED),
+        )
+    assert view.resume_after() == 3
+    _refused(
+        StandingRefusalReason.INCOMPLETE,
+        lambda: view.admit(other, now=_at(OBSERVED), generation=view.generation),
+    )
+    # A head with nothing new does not make the refused view whole.
+    _refused(
+        StandingRefusalReason.BAD_RANGE,
+        lambda: _applied(view, registry, after=3, at=OBSERVED),
+    )
+
+
+def test_one_handle_repeated_counts_each_time(registry):
+    view = FeedView(
+        issuer=registry.issuer, registry_key=registry.verify_key, max_denies=3
+    )
+    handle = registry.new_handle()
+    for _ in range(4):
+        registry.invalidate(handle)
+    _refused(
+        StandingRefusalReason.BAD_RANGE,
+        lambda: _applied(view, registry, after=0, at=OBSERVED),
+    )
+
+
+def test_denies_that_expired_make_room(registry):
+    view = FeedView(
+        issuer=registry.issuer, registry_key=registry.verify_key, max_denies=3
+    )
+    for _ in range(3):
+        registry.invalidate(registry.new_handle())
+    _applied(view, registry, after=0, at=OBSERVED)
+    later = OBSERVED + timedelta(minutes=31)
+    registry.invalidate(registry.new_handle())
+    _applied(view, registry, after=3, at=later)
+    assert view.resume_after() == 4

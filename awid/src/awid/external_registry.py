@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import socket
 import ssl
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 from urllib.parse import urlsplit
@@ -49,15 +50,22 @@ class RegistryHTTP(Protocol):
     async def aclose(self) -> None: ...
 
 
+# A lookup outlives the read that gave up on it. Lookups of names that others
+# choose have threads of their own, so slow ones never take the event loop's.
+_LOOKUPS = ThreadPoolExecutor(max_workers=32, thread_name_prefix="registry-lookup")
+
+
 class SystemHostResolver:
     async def resolve_all(self, hostname: str) -> tuple[str, ...]:
         try:
-            results = await asyncio.get_running_loop().getaddrinfo(
+            results = await asyncio.get_running_loop().run_in_executor(
+                _LOOKUPS,
+                socket.getaddrinfo,
                 hostname,
                 None,
-                family=socket.AF_UNSPEC,
-                type=socket.SOCK_STREAM,
-                proto=socket.IPPROTO_TCP,
+                socket.AF_UNSPEC,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
             )
         except OSError as exc:
             raise FederationAuthorityError("sender_registry_unavailable") from exc
