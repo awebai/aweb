@@ -21,6 +21,12 @@ CERT = {
     "issued_at": "2026-12-08T00:00:00Z",
     "signature": "sig",
 }
+MAIN_CERT = {
+    **CERT,
+    "certificate_id": "cert-m",
+    "team_id": "main:awebai.org",
+    "team_did_key": "did:key:zM",
+}
 PREPARED = {
     "status": "pending",
     "code": "dns_pending",
@@ -38,6 +44,8 @@ PREPARED = {
     "proof_requested": False,
     "creation_grade": "unproved",
     "admin_certificate": CERT,
+    "main_team_id": "main:awebai.org",
+    "main_certificate": MAIN_CERT,
     "organisation": {"v": 1, "domain": DOMAIN, "signature": "o"},
 }
 CREATED = {
@@ -256,6 +264,58 @@ class Roster(unittest.TestCase):
     def test_exactly_the_original_first_admin_passes(self):
         fj.check_roster([self.ROW], CREATED)
 
+    def test_the_founder_is_in_main_by_its_own_certificate(self):
+        row = {
+            **self.ROW,
+            "name": "main",
+            "team_did_key": "did:key:zM",
+            "certificate_id": "cert-m",
+        }
+        fj.check_roster([row], CREATED, team="main")
+        for rows in ([], [self.ROW], [{**row, "certificate_id": "cert-1"}]):
+            with self.subTest(rows=rows), self.assertRaises(fj.Unexpected):
+                fj.check_roster(rows, CREATED, team="main")
+
+    def test_both_teams_are_read_and_judged(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        main = {
+            **self.ROW,
+            "name": "main",
+            "team_did_key": "did:key:zM",
+            "certificate_id": "cert-m",
+        }
+        for admin, rows, passes in (
+            ([self.ROW], [main], True),
+            ([self.ROW], [], False),
+            ([], [main], False),
+        ):
+            journey = fj.Journey.__new__(fj.Journey)
+            journey.work = journey.calls = Path(tempfile.mkdtemp())
+            journey.step, asked = 0, []
+
+            def world(name, *args, admin=admin, rows=rows, asked=asked):
+                asked.append((name, args[2:4]))
+                kept = admin if args[3] == "admin" else rows
+                Path(args[-1]).write_text(json.dumps(kept))
+
+            journey.world = world
+            with self.subTest(admin=admin, main=rows):
+                if passes:
+                    journey.roster(CREATED)
+                    self.assertEqual(
+                        asked,
+                        [
+                            ("roster-admin", (DOMAIN, "admin")),
+                            ("roster-main", (DOMAIN, "main")),
+                        ],
+                    )
+                else:
+                    with self.assertRaises(fj.Unexpected):
+                        journey.roster(CREATED)
+
     def test_another_count_or_coordinate_is_refused(self):
         cases = [[], [self.ROW, {**self.ROW, "certificate_id": "cert-2"}]]
         cases += [[{**self.ROW, key: "x"}] for key in self.ROW]
@@ -309,7 +369,7 @@ class Cases(unittest.TestCase):
             self.assertEqual(fj.CASES[name]["origin"], "https://api.awdid.org")
         self.assertEqual(
             {name for name, case in fj.CASES.items() if case.get("loss")},
-            {f"l{i}" for i in range(1, 7)},
+            {f"l{i}" for i in range(1, 8)},
         )
 
     def test_the_chain_is_issued_after_the_namespace_and_before_every_later_write(self):
@@ -974,20 +1034,14 @@ class Spawn(unittest.TestCase):
 
     WRITTEN = (
         "# founders\norganization: awebai.org\nrepositories: []\npackages: {}\ndefaults:\n  capabilities: []\n"
-        "rules:\n  every-agent-answers-to-a-person: true\nteams:\n  admin: {}\n"
+        "rules:\n  every-agent-answers-to-a-person: true\nteams:\n  admin: {}\n  main: {souls: [aweb-agent]}\n"
     )
 
-    def test_the_written_definition_gets_one_repository_and_one_offered_soul(self):
-        edited = fj.offering(self.WRITTEN)
-        self.assertEqual(
-            edited,
-            self.WRITTEN.replace(
-                "repositories: []", "repositories: [file:///w/souls]"
-            ).replace("admin: {}", "admin: {souls: [helper]}"),
-        )
-        for other in (edited, self.WRITTEN.replace("  admin: {}\n", "")):
-            with self.subTest(other=other), self.assertRaises(fj.Unexpected):
-                fj.offering(other)
+    def test_the_written_definition_gets_a_second_team_that_offers_the_first_soul(self):
+        edited = fj.offered_by_crew_too(self.WRITTEN)
+        self.assertEqual(edited, self.WRITTEN + "  crew: {souls: [aweb-agent]}\n")
+        with self.assertRaises(fj.Unexpected):
+            fj.offered_by_crew_too(self.WRITTEN.replace("  main:", "  other:"))
 
     def test_a_start_is_refused_only_by_its_code(self):
         import json
@@ -1022,7 +1076,7 @@ class Spawn(unittest.TestCase):
             journey = fj.Journey.__new__(fj.Journey)
             journey.fs = Path(tempfile.mkdtemp())
 
-            def spawn(name, home, cwd, journey=journey, leaves=leaves):
+            def spawn(name, home, cwd, team, journey=journey, leaves=leaves):
                 if leaves:
                     (journey.fs / cwd / "agents/helper/instances/helper-1").mkdir(
                         parents=True
@@ -1068,11 +1122,11 @@ class Spawn(unittest.TestCase):
     def test_the_agent_s_row_is_a_local_member_s(self):
         created = {
             "domain": DOMAIN,
-            "admin_certificate": {"team_did_key": "did:key:T"},
+            "main_certificate": {"team_did_key": "did:key:T"},
         }
         # The admit's public commitment (aweb id_team_admit_guarded.go admissionCommitment) names no alias.
         admission = {
-            "team_id": f"admin:{DOMAIN}",
+            "team_id": f"main:{DOMAIN}",
             "registry_url": REGISTRY,
             "member_did_key": "did:key:S",
             "certificate_id": "c-1",
@@ -1082,7 +1136,7 @@ class Spawn(unittest.TestCase):
             fj.seat_row(created, admission, "helper-1"),
             {
                 "domain": DOMAIN,
-                "name": "admin",
+                "name": "main",
                 "team_did_key": "did:key:T",
                 "certificate_id": "c-1",
                 "member_did_key": "did:key:S",
@@ -1129,12 +1183,14 @@ class Spawn(unittest.TestCase):
         calls = []
         journey.call = lambda name, argv, timeout=None: calls.append(argv)
         journey.spawn("n", "/w/stranger")
+        journey.spawn("n", team="admin")
         self.assertEqual(
-            calls[0],
-            (
-                "docker exec -w /w/cwd -e HOME=/w/stranger p-cli aweb --json spawn helper --team admin "
-                "--harness claude --no-launch"
-            ).split(),
+            calls,
+            [
+                f"docker exec -w /w/cwd -e HOME={home} p-cli aweb --json spawn aweb-agent "
+                f"{team}--harness claude --no-launch".split()
+                for home, team in (("/w/stranger", ""), ("/w/user", "--team admin "))
+            ],
         )
 
 

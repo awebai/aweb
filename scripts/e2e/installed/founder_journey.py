@@ -70,13 +70,22 @@ ORIGINAL = (
     "registry_url",
     "dns",
     "admin_certificate",
+    "main_team_id",
+    "main_certificate",
     "organisation",
 )
-# The case table: each world's origin; for l1-l6 the one write whose answer is lost, and whether the founder chain
+# The case table: each world's origin; for l1-l7 the one write whose answer is lost, and whether the founder chain
 # was already issued before it (orgcreate finish: the chain after the namespace registration, before the subject
 # mapping), so that the failed answer must carry it.
-# A direct create signs its admin certificate and organisation itself; the keys and IDs are the prepared ones.
-DIRECT = ("founder_id", "founder_key", "admin_team_id", "registry_url", "dns")
+# A direct create signs its teams' certificates and organisation itself; the keys and IDs are the prepared ones.
+DIRECT = (
+    "founder_id",
+    "founder_key",
+    "admin_team_id",
+    "main_team_id",
+    "registry_url",
+    "dns",
+)
 # Every native, reader, Docker and world call is bounded; a call past it is kept as timed out, its effect unknown.
 CALL_TIMEOUT = 600
 # The joined case (j): the second founding's domain and the outside person's issuer namespace, both served by the
@@ -103,8 +112,8 @@ MACHINE_IMAGE_ENV = "INSTALLED_MACHINE_IMAGE"
 MACHINE_USER_HOME = "/home/machine"
 MACHINE_INSTALLED = f"{MACHINE_USER_HOME}/aweb-pair"
 MACHINE_HOME = f"{MACHINE_USER_HOME}/identity"
-# Case s: the soul the founder's team offers.
-SPAWN_SOUL = "helper"
+# Case s: the soul that ships with aweb, which the first team offers.
+FIRST_SOUL = "aweb-agent"
 KERNEL_RECORDS = (".oats-native-record", ".oats-retirement")
 # Where the pair's package catalog has oats.framework (framework/package-catalog.json).
 FRAMEWORK_URL = "https://github.com/awebai/aweb.git"
@@ -243,13 +252,19 @@ def check_reader(
 
 
 def check_roster(
-    rows: list, answer: dict, others=(), original: bool = True, domain: str = DOMAIN
+    rows: list,
+    answer: dict,
+    others=(),
+    original: bool = True,
+    domain: str = DOMAIN,
+    team: str = "admin",
 ) -> None:
-    """DOMAIN's admin team's unrevoked certificates: exactly the original founder's (unless revoked) and OTHERS."""
-    certificate = answer.get("admin_certificate") or {}
+    """The unrevoked certificates of DOMAIN's TEAM, admin or main: exactly the original founder's (unless revoked)
+    and OTHERS."""
+    certificate = answer.get(f"{team}_certificate") or {}
     founder = {
         "domain": domain,
-        "name": "admin",
+        "name": team,
         "team_did_key": certificate.get("team_did_key"),
         "certificate_id": certificate.get("certificate_id"),
         "member_did_key": answer.get("founder_key"),
@@ -262,7 +277,7 @@ def check_roster(
     )
     if sorted(rows, key=lambda row: row.get("certificate_id", "")) != want:
         raise Unexpected(
-            f"the admin team's unrevoked certificates are {rows}; expected exactly {want}"
+            f"the {team} team's unrevoked certificates are {rows}; expected exactly {want}"
         )
 
 
@@ -617,17 +632,13 @@ def person_row(
     }
 
 
-def offering(definition: str) -> str:
-    """DEFINITION, the aweb-org.yaml `aweb org create` writes (orgcreate.Definition), with the founder's souls as its
-    repository and SPAWN_SOUL offered by the admin team."""
-    for written, edited in (
-        ("\nrepositories: []\n", "\nrepositories: [file:///w/souls]\n"),
-        ("\n  admin: {}\n", f"\n  admin: {{souls: [{SPAWN_SOUL}]}}\n"),
-    ):
-        if definition.count(written) != 1:
-            raise Unexpected(f"aweb-org.yaml has no one {written!r}: {definition!r}")
-        definition = definition.replace(written, edited)
-    return definition
+def offered_by_crew_too(definition: str) -> str:
+    """DEFINITION, the aweb-org.yaml `aweb org create` writes (orgcreate.Definition), with a team crew that offers
+    the first soul, as main does."""
+    main = f"\n  main: {{souls: [{FIRST_SOUL}]}}\n"
+    if definition.count(main) != 1:
+        raise Unexpected(f"aweb-org.yaml has no one {main!r}: {definition!r}")
+    return definition.replace(main, f"{main}  crew: {{souls: [{FIRST_SOUL}]}}\n")
 
 
 def check_spawn_refused(stdout: str, exit_code: int, stderr: str, code: str) -> None:
@@ -674,12 +685,12 @@ def check_machine_added(answer: dict, person: str) -> None:
 
 
 def seat_row(created: dict, admission: dict, alias: str) -> dict:
-    """The admin team's unrevoked certificate row for the agent ALIAS that ADMISSION admitted: a local member, by its
+    """The main team's unrevoked certificate row for the agent ALIAS that ADMISSION admitted: a local member, by its
     key."""
     return {
         "domain": created["domain"],
-        "name": "admin",
-        "team_did_key": created["admin_certificate"]["team_did_key"],
+        "name": "main",
+        "team_did_key": created["main_certificate"]["team_did_key"],
         "certificate_id": admission.get("certificate_id"),
         "member_did_key": admission.get("member_did_key"),
         "member_did_aw": "",
@@ -782,33 +793,35 @@ def check_unlocks(text: str, person: str, want: int) -> None:
         raise Unexpected(f"{person} was asked to unlock {seen} times; expected {want}")
 
 
-def check_k1(answer: dict, exit_code: int, service: str) -> str:
-    """K1 `id team register --service S`: created on a fresh world (service_registration.py:215-217) for the admin
-    team at exactly S, not a dry run (id_team_server.go:39-47, 355-361); the admin team's controller, which K2's
+def check_k1(answer: dict, exit_code: int, service: str, team: str = "admin") -> str:
+    """K1 `id team register --service S`: created on a fresh world (service_registration.py:215-217) for TEAM
+    at exactly S, not a dry run (id_team_server.go:39-47, 355-361); the team's controller, which K2's
     record must name."""
     ok = (
         exit_code == 0
         and answer.get("status") == "created"
         and str(answer.get("controller_did") or "")
-        and answer.get("awid_team_id") == f"admin:{DOMAIN}"
+        and answer.get("awid_team_id") == f"{team}:{DOMAIN}"
         and answer.get("service_url") == service
         and answer.get("dry_run") is False
     )
     if not ok:
         raise Unexpected(
-            f"the registration exited {exit_code} with {answer}; expected created for admin:{DOMAIN} "
+            f"the registration exited {exit_code} with {answer}; expected created for {team}:{DOMAIN} "
             f"at {service} with its controller"
         )
     return answer["controller_did"]
 
 
-def check_k2(answer: dict, exit_code: int, service: str, controller: str) -> None:
+def check_k2(
+    answer: dict, exit_code: int, service: str, controller: str, team: str = "admin"
+) -> None:
     """K2 `id team set-server`: published and read back through the founder authority's signed team read
-    (id_team_server.go:409-448): the admin team, exactly S, under K1's key, with its audience, time and registry."""
+    (id_team_server.go:409-448): TEAM, exactly S, under K1's key, with its audience, time and registry."""
     ok = (
         exit_code == 0
         and answer.get("status") == "published"
-        and answer.get("team_id") == f"admin:{DOMAIN}"
+        and answer.get("team_id") == f"{team}:{DOMAIN}"
         and answer.get("server_url") == service
         and answer.get("team_did_key") == controller
         and all(answer.get(k) for k in ("audience", "issued_at", "registry_url"))
@@ -816,7 +829,7 @@ def check_k2(answer: dict, exit_code: int, service: str, controller: str) -> Non
     if not ok:
         raise Unexpected(
             f"set-server exited {exit_code} with {answer}; expected {service} published for "
-            f"admin:{DOMAIN} under {controller}"
+            f"{team}:{DOMAIN} under {controller}"
         )
 
 
@@ -944,6 +957,11 @@ CASES = {
     "l5": {
         "origin": DEFAULT_ORIGIN,
         "loss": ("POST", f"/v1/namespaces/{DOMAIN}/teams/admin/certificates"),
+        "chain": True,
+    },
+    "l7": {
+        "origin": DEFAULT_ORIGIN,
+        "loss": ("POST", f"/v1/namespaces/{DOMAIN}/teams/main/certificates"),
         "chain": True,
     },
     "l6": {
@@ -1308,17 +1326,25 @@ class Journey:
         )
 
     def roster(
-        self, answer: dict, others=(), original: bool = True, domain: str = DOMAIN
+        self,
+        answer: dict,
+        others=(),
+        original: bool = True,
+        domain: str = DOMAIN,
+        agents=(),
     ) -> None:
-        out = self.calls / f"{self.step + 1:02d}-roster.json"
-        self.world("roster", "roster", str(self.work), domain, str(out))
-        check_roster(
-            json.loads(out.read_text(encoding="utf-8")),
-            answer,
-            others,
-            original,
-            domain,
-        )
+        """The organisation's two teams: its admin team has its founder (unless revoked there) and OTHERS, and main
+        has its founder and AGENTS."""
+        for team, founder, rest in (
+            ("admin", original, others),
+            ("main", True, agents),
+        ):
+            out = self.calls / f"{self.step + 1:02d}-roster-{team}.json"
+            self.world(
+                f"roster-{team}", "roster", str(self.work), domain, team, str(out)
+            )
+            rows = json.loads(out.read_text(encoding="utf-8"))
+            check_roster(rows, answer, rest, founder, domain, team)
 
     def native(self, name: str, argv: list[str]) -> tuple[dict, int]:
         """A native call other than org prepare/create: its one JSON answer and exit, judged by the caller."""
@@ -1366,6 +1392,9 @@ class Journey:
             domain,
             "--home",
             f"/w/homes/{home}",
+            # The account the container runs as is nobody's.
+            "--member-name",
+            "founder",
         ]
         if registry != DEFAULT_ORIGIN:
             argv += ["--registry", registry]
@@ -1579,6 +1608,8 @@ class Journey:
             source["founder_id"],
             "--home",
             "/w/homes/direct",
+            "--member-name",
+            "founder",
         ]
         self.created(
             "create-direct",
@@ -2689,11 +2720,17 @@ class Journey:
         self.founder_join("founder-join", first)
         return first
 
-    def bind_admin_team(self, service: str) -> None:
-        """K1 and K2: the admin team registered with SERVICE and its server record published."""
-        # K1: the admin team registered with the service; the founder home holds no team key of its own.
-        if (self.fs / "homes" / "main" / "team-keys").exists():
-            raise Unexpected("the founder home already holds team-keys before K1")
+    def bind_team(self, team: str, service: str) -> None:
+        """K1 and K2: TEAM registered with SERVICE and its server record published, by the founder home, whose own
+        team keys the commands leave as they were."""
+        keys = self.fs / "homes" / "main" / "team-keys"
+
+        def held() -> list[str]:
+            return sorted(str(k.relative_to(keys)) for k in keys.glob("*/*.key"))
+
+        if held() != [f"{DOMAIN}/main.key"]:
+            raise Unexpected(f"the founder home holds the team keys {held()} before K1")
+        # K1: the team registered with the service.
         registered = self.native_raw(
             "k1-register",
             [
@@ -2702,7 +2739,7 @@ class Journey:
                 "team",
                 "register",
                 "--team",
-                f"admin:{DOMAIN}",
+                f"{team}:{DOMAIN}",
                 "--service",
                 service,
                 "--founder-home",
@@ -2711,7 +2748,10 @@ class Journey:
             ],
         )
         controller = check_k1(
-            self.answer_of("k1-register", registered), registered.returncode, service
+            self.answer_of("k1-register", registered),
+            registered.returncode,
+            service,
+            team,
         )
         # K2: the team's server record published and read back by set-server itself.
         published = self.native_raw(
@@ -2722,7 +2762,7 @@ class Journey:
                 "team",
                 "set-server",
                 "--team",
-                "admin",
+                team,
                 "--namespace",
                 DOMAIN,
                 "--url",
@@ -2737,10 +2777,10 @@ class Journey:
             published.returncode,
             service,
             controller,
+            team,
         )
-        # What the commands did: neither copied a team key into the founder home.
-        if (self.fs / "homes" / "main" / "team-keys").exists():
-            raise Unexpected("the founder home holds team-keys after K1 and K2")
+        if held() != [f"{DOMAIN}/main.key"]:
+            raise Unexpected(f"the founder home holds the team keys {held()} after K2")
 
     def connect_founder(self, first: dict, service: str) -> None:
         """K4: the founder connects to SERVICE for her admin team."""
@@ -2816,7 +2856,7 @@ class Journey:
             certificate,
         )
         self.roster(first, [person_row(first, certificate, bob, bob_key)])
-        self.bind_admin_team(service)
+        self.bind_team("admin", service)
         team = ["--service", service, "--team", f"admin:{DOMAIN}", "--json"]
         # K3: Bob connects at his terminal, one unlock.
         answer, terminal = self.person_command(
@@ -2906,51 +2946,56 @@ class Journey:
         service = self.service()
         self.prepare_spawner()
         first = self.founded_and_joined()
-        self.bind_admin_team(service)
-        self.connect_founder(first, service)
-        founder = first["founder_id"]
-        self.offer_soul(self.fs / "cwd")
-        # S1: a HOME where nobody has signed in, and S2: the founder's own, before her machine is added.
+        self.bind_team("main", service)
+        founder, here = first["founder_id"], self.fs / "cwd"
+        # S1: a HOME where nobody has signed in, the founder's own before her machine is added, and the admin team.
         (self.fs / "stranger").mkdir(mode=0o700)
         self.spawn_refused("s1-spawn-stranger", "E_TEAM_MEMBERSHIP", home="/w/stranger")
-        self.spawn_refused("s2-spawn-no-machine", "E_MACHINE_NOT_ADDED")
-        # S3: she adds this computer, signing with no unlock.
+        self.spawn_refused("s1-spawn-no-machine", "E_MACHINE_NOT_ADDED")
+        self.spawn_refused("s1-spawn-admin", "E_TEAM_ADMIN", team="admin")
+        # S2: she adds this computer, signing with no unlock.
         self.add_own_machine(founder)
-        # S4: her agent starts, and is a member of her team that answers to her.
-        result = self.spawn("s4-spawn")
-        if result.returncode:
-            raise Unexpected(
-                f"the start exited {result.returncode}: {result.stdout.strip()[-800:]} {result.stderr.strip()[-800:]}"
-            )
-        self.answer_of("s4-spawn", result)
-        homes = self.agent_homes(self.fs / "cwd")
-        if len(homes) != 1:
-            raise Unexpected(f"the start left the agent homes {homes}, not one")
-        files = {
-            path.name: json.loads(path.read_text(encoding="utf-8"))
-            for path in (homes[0] / seat_case.ARTIFACTS).glob("*-result.json")
-        }
-        admitted = files.get("07-result.json", {})
-        admission = admitted.get("admission") or {}
-        seat_case.check_started(
-            files, admission, admitted.get("binding_id"), f"admin:{DOMAIN}"
-        )
-        # The kernel admits an agent under its instance's name, its home's.
-        self.roster(first, [seat_row(first, admission, homes[0].name)])
-        home = f"/w/{homes[0].relative_to(self.fs)}"
+        # S3: her first agent starts as org create says, and is a member of main that answers to her.
+        one = self.start_agent("s3", first, here)
+        self.roster(first, agents=[one])
+        home = f"/w/cwd/agents/{FIRST_SOUL}/instances/{one['alias']}"
         seat_home = f"{home}/{seat_case.SEAT_HOME}"
         asked = self.native_raw(
-            "s4-who", [CLI, "--identity-home", seat_home, "who", "--json"]
+            "s3-who", [CLI, "--identity-home", seat_home, "who", "--json"]
         )
-        check_answers_to(self.answer_of("s4-who", asked), asked.returncode, founder)
+        check_answers_to(self.answer_of("s3-who", asked), asked.returncode, founder)
         # And its home is registered for wakes.
         status = self.native_ok(
-            "s4-wake-status", [CLI, "wake", "status", "--home", home, "--json"]
+            "s3-wake-status", [CLI, "wake", "status", "--home", home, "--json"]
         )
+        registered = here / f"agents/{FIRST_SOUL}/instances" / one["alias"]
         seat_case.check_registered(
-            files["10-result.json"], status, home, f"admin:{DOMAIN}"
+            json.loads(
+                (registered / seat_case.ARTIFACTS / "10-result.json").read_text()
+            ),
+            status,
+            home,
+            f"main:{DOMAIN}",
         )
-        # S5: in another organisation's admin team, which she joins, nothing here can admit an agent.
+        # S4: of two teams that offer the soul, the start takes the one she is in, and refuses to choose between
+        # two. A stranger is in neither.
+        path = here / "aweb-org.yaml"
+        path.write_text(offered_by_crew_too(path.read_text(encoding="utf-8")))
+        self.spawn_refused("s4-spawn-stranger", "E_TEAM_MEMBERSHIP", home="/w/stranger")
+        two = self.start_agent("s4", first, here)
+        self.roster(first, agents=[one, two])
+        created = self.native_ok(
+            "s4-create-crew",
+            [
+                *(CLI, "id", "team", "create", "--name", "crew"),
+                *("--namespace", DOMAIN, "--founder-home", "/w/homes/main", "--json"),
+            ],
+        )
+        if created.get("status") != "created":
+            raise Unexpected(f"the crew team's create answered {created}")
+        self.join_as_guest("s4", first, f"crew:{DOMAIN}", "/w/homes/main")
+        self.spawn_refused("s4-spawn-either", "E_BAD_ARGS")
+        # S5: in another organisation's main team, which she joins, nothing here can admit an agent.
         second = self.prepare(
             "second-org", name="s5-prepare", domain=SECOND_DOMAIN, cwd="/w/cwd-second"
         )
@@ -2965,13 +3010,36 @@ class Journey:
         )
         check_originals(second, created, ORIGINAL)
         check_retained_other(created, first)
-        self.join_second(first)
-        self.offer_soul(self.fs / "cwd-second")
+        self.join_as_guest("s5", first, f"main:{SECOND_DOMAIN}", "/w/homes/second-org")
         self.spawn_refused("s5-spawn-second", "E_TEAM_ADMISSION", cwd="cwd-second")
 
+    def start_agent(self, step: str, first: dict, directory: Path) -> dict:
+        """The founder starts an agent in DIRECTORY, her organisation's, naming no team: one new home, whose start
+        kept every step of admitting it to main; its row in main's roster."""
+        before = self.agent_homes(directory)
+        result = self.spawn(f"{step}-spawn")
+        if result.returncode:
+            raise Unexpected(
+                f"the start exited {result.returncode}: {result.stdout.strip()[-800:]} {result.stderr.strip()[-800:]}"
+            )
+        self.answer_of(f"{step}-spawn", result)
+        new = [home for home in self.agent_homes(directory) if home not in before]
+        if len(new) != 1:
+            raise Unexpected(f"the start left the new agent homes {new}, not one")
+        files = {
+            path.name: json.loads(path.read_text(encoding="utf-8"))
+            for path in (new[0] / seat_case.ARTIFACTS).glob("*-result.json")
+        }
+        admitted = files.get("07-result.json", {})
+        admission = admitted.get("admission") or {}
+        seat_case.check_started(
+            files, admission, admitted.get("binding_id"), f"main:{DOMAIN}"
+        )
+        # The kernel admits an agent under its instance's name, its home's.
+        return seat_row(first, admission, new[0].name)
+
     def prepare_spawner(self) -> None:
-        """What the founder's computer has before she starts an agent: a repository with one soul, and a `claude` on
-        PATH, which no start here runs. The world has no outside network, so git reads FRAMEWORK_URL, where a pair
+        """What the founder's computer has before she starts an agent: a `claude` on PATH, which no start here runs. The world has no outside network, so git reads FRAMEWORK_URL, where a pair
         takes its framework package, from a local repository holding the pair's source revision."""
         source = self.fs / "aweb.git"
         source.mkdir()
@@ -2985,16 +3053,6 @@ class Journey:
             f"{self.revision}:refs/heads/main",
             cwd=source,
         )
-        souls = self.fs / "souls"
-        soul = souls / "souls" / SPAWN_SOUL
-        soul.mkdir(parents=True)
-        (soul / "soul.yaml").write_text(
-            f"schemaVersion: 2\nname: {SPAWN_SOUL}\ndescription: The founder's team agent\nwork: directory\n"
-        )
-        (soul / "AGENTS.md").write_text("# Helper\n\nThe founder's team agent.\n")
-        seat_case.git("init", "-q", "-b", "main", cwd=souls)
-        seat_case.git("add", "-A", cwd=souls)
-        seat_case.git("commit", "-qm", "the founder's souls", cwd=souls)
         prepared = self.call(
             "s-computer",
             [
@@ -3015,16 +3073,15 @@ class Journey:
                 f"the founder's computer was not prepared: {prepared.stderr.strip()}"
             )
 
-    def offer_soul(self, directory: Path) -> None:
-        """The aweb-org.yaml `aweb org create` wrote in DIRECTORY, edited as its owner edits it: the repository with
-        the soul, which the admin team offers."""
-        path = directory / "aweb-org.yaml"
-        path.write_text(offering(path.read_text(encoding="utf-8")), encoding="utf-8")
-
     def spawn(
-        self, name: str, home: str = "/w/user", cwd: str = "cwd"
+        self,
+        name: str,
+        home: str = "/w/user",
+        cwd: str = "cwd",
+        team: str | None = None,
     ) -> subprocess.CompletedProcess:
-        """`aweb spawn` in CWD as whoever HOME is, launching nothing; its raw result."""
+        """`aweb spawn` of the first soul in CWD as whoever HOME is, into TEAM when it names one, launching nothing;
+        its raw result."""
         return self.call(
             name,
             [
@@ -3038,9 +3095,8 @@ class Journey:
                 CLI,
                 "--json",
                 "spawn",
-                SPAWN_SOUL,
-                "--team",
-                "admin",
+                FIRST_SOUL,
+                *(["--team", team] if team else []),
                 "--harness",
                 "claude",
                 "--no-launch",
@@ -3057,11 +3113,16 @@ class Journey:
         )
 
     def spawn_refused(
-        self, name: str, code: str, home: str = "/w/user", cwd: str = "cwd"
+        self,
+        name: str,
+        code: str,
+        home: str = "/w/user",
+        cwd: str = "cwd",
+        team: str | None = None,
     ) -> None:
         """A start refused with CODE, leaving no new home under CWD's agents/."""
         before = self.agent_homes(self.fs / cwd)
-        result = self.spawn(name, home, cwd)
+        result = self.spawn(name, home, cwd, team)
         check_spawn_refused(result.stdout, result.returncode, result.stderr, code)
         after = self.agent_homes(self.fs / cwd)
         if after != before:
@@ -3069,7 +3130,10 @@ class Journey:
 
     def add_own_machine(self, founder: str) -> None:
         """The founder adds the computer she is on, answering one question at her terminal."""
-        question = f"Add this machine to your id {founder}? The agents it runs will be yours. [y/N] "
+        question = (
+            f"Add this machine to your id {founder}? The agents it runs will be yours, and Claude will trust their "
+            "folders. [y/N] "
+        )
         added = self.at_terminal(
             "machine-add",
             [
@@ -3088,11 +3152,11 @@ class Journey:
         )
         check_machine_added(self.terminal_answer("machine-add", added), founder)
 
-    def join_second(self, first: dict) -> None:
-        """The second organisation invites the first's founder, who joins its admin team with no terminal."""
-        team = f"admin:{SECOND_DOMAIN}"
+    def join_as_guest(self, step: str, first: dict, team: str, home: str) -> None:
+        """The founder home HOME invites the first organisation's founder into its TEAM, who joins with no
+        terminal."""
         invited = self.native_raw(
-            "s5-invite",
+            f"{step}-invite",
             [
                 CLI,
                 "team",
@@ -3105,11 +3169,11 @@ class Journey:
                 "--team",
                 team,
                 "--founder-home",
-                "/w/homes/second-org",
+                home,
                 "--json",
             ],
         )
-        invite = self.answer_of("s5-invite", invited)
+        invite = self.answer_of(f"{step}-invite", invited)
         certificate = check_invited(
             invite,
             invited.returncode,
@@ -3120,7 +3184,7 @@ class Journey:
             "guest",
         )
         joined = self.native_raw(
-            "s5-join",
+            f"{step}-join",
             [
                 CLI,
                 "team",
@@ -3134,7 +3198,7 @@ class Journey:
             stdin=invite["invitation"] + "\n",
         )
         check_person_joined(
-            self.answer_of("s5-join", joined),
+            self.answer_of(f"{step}-join", joined),
             joined.returncode,
             joined.stderr,
             "joined",

@@ -968,7 +968,7 @@ class Roster(unittest.TestCase):
         work = Path(tempfile.mkdtemp()) / "world"
         docker = Docker(roster=self.ROWS)
         world.up(work, AWID, CLI, ORIGIN, NAMESPACES, run=docker, clock=Clock())
-        rows = world.roster(work, "awebai.org", run=docker)
+        rows = world.roster(work, "awebai.org", "admin", run=docker)
         self.assertEqual(
             rows,
             [
@@ -986,14 +986,17 @@ class Roster(unittest.TestCase):
         )
         read = next(c for c in docker.calls if "psql" in c)
         self.assertIn("registry-db", read)
-        self.assertIn("t.domain='awebai.org'", read[-1])
+        self.assertIn("t.domain='awebai.org' AND t.name='admin'", read[-1])
 
     def test_a_domain_that_is_not_a_plain_name_is_refused_and_other_columns_are_refused(
         self,
     ):
         for domain in ("awebai.org'; drop", "AWEBAI.org", ""):
             with self.assertRaises(world.Refused):
-                world.roster_sql(domain)
+                world.roster_sql(domain, "admin")
+        for team in ("admin'; drop", "Admin", ""):
+            with self.assertRaises(world.Refused):
+                world.roster_sql("awebai.org", team)
         with self.assertRaises(world.WorldFailed):
             world.roster_rows("domain,name\nawebai.org,admin\n")
 
@@ -1031,7 +1034,8 @@ class CommandLine(unittest.TestCase):
         out = self.work.parent / "roster.json"
         self.assertEqual(
             world.main(
-                ["roster", str(self.work), "awebai.org", str(out)], run=self.docker
+                ["roster", str(self.work), "awebai.org", "main", str(out)],
+                run=self.docker,
             ),
             0,
         )
