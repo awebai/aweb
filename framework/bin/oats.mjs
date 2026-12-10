@@ -20,6 +20,7 @@
  * `migrate` / `trust` / `inject` are gone with the installed-capability tier.
  */
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { constants as osConstants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -120,7 +121,7 @@ const rawArgs = process.argv.slice(2);
 const { argv: args, problem: argvProblem, inline: inlineValues } = expandInlineValues(rawArgs);
 let cmd = args[0];
 const HELP_WORDS = new Set(["help", "--help", "-h"]);
-const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "operation", "package", "readiness", "souls", "soul", "teams", "settings", "launch-config", "experimental", "host", "onboard", "pane", "reader", "recall", "retire", "root", "schedule", "server", "session", "setup", "spawn", "status", "sync", "tui", "update", "version", "workspace", "worktree"]);
+const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "operation", "package", "readiness", "souls", "soul", "teams", "settings", "launch-config", "experimental", "host", "onboard", "pane", "reader", "recall", "retire", "root", "schedule", "server", "session", "setup", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
 /** Commands whose argv another parser reads (packages/record, packages/experimental and packages/tui parse process.argv). */
 const OWN_ARGV_COMMANDS = new Set(["capture", "recall", "setup", "experimental", "tui"]);
 /** Commands `--server <id>` runs on a registered server. */
@@ -1733,12 +1734,7 @@ async function instanceCmd() {
       if (rev === true || key === true || grace === true) return bail("E_BAD_ARGS", usage);
       outliveReader();
       const receipt = applyStop(dirFlag(), root, name, { home: homeOpt, recursive, planRevision: rev, idempotencyKey: key, ...(grace !== undefined ? { graceMs: Number(grace) } : {}) });
-      // Not part of the receipt, whose shape is contract: on stderr in both modes.
-      for (const w of receipt[STOP_WARNINGS] || []) console.error(`oats: warning: ${w}`);
-      if (JSON_MODE) { jsonOk(receipt); return; }
-      for (const r of receipt.results) console.log(`  ${r.instance}: ${r.ok ? (r.stopped ? "stopped" : `already ${r.state}`) : `${r.code} — ${r.message}`}`);
-      console.log(stopClosingLine(receipt));
-      if (!receipt.ok) process.exit(1);
+      stopAnswer(receipt);
       return;
     } catch (e) {
       // The error's own details (a claim's holder; a defect's cause) beside the plan it was refused with.
@@ -3833,7 +3829,7 @@ async function sessionCmd() {
     } else throw Object.assign(new Error("usage: oats session inspect|input|attach|start|restart|receive|upload --home /absolute/home [--text-file path] [--detach-key key] [--no-status-line] [--model id] [--launch-config name|none | --reselect-launch] [--harness pi|claude|codex] [--yolo|--no-yolo] [--stop-grace seconds] [--name file] [--file path] [--json]"), { code: "E_BAD_ARGS" });
     if (JSON_MODE) jsonOk(result);
     else {
-      console.log(JSON.stringify(result, null, 2));
+      console.log(cmd === "start" ? `${result.instance}: started` : JSON.stringify(result, null, 2));
       // A start's launch-hook warnings, as spawn prints its own (stderr keeps stdout one JSON document).
       for (const w of result?.warnings || []) console.error(`  WARNING: ${terminalText(w)}`);
       if (result?.drift?.length) {
@@ -3843,6 +3839,50 @@ async function sessionCmd() {
       }
     }
   } catch (e) { lifecycleFail(e, "E_SESSION_FAILED", e.details); }
+}
+
+/** The agent named `name` here, as { root, home }; `--home` says which when two share the name. */
+function namedInstance(name) {
+  const home = flag("home");
+  if (home === true || (home !== undefined && !isAbsolute(home))) throw Object.assign(new Error("--home needs an absolute instance home"), { code: "E_BAD_ARGS" });
+  return resolveInstanceForCli(dirFlag(), ensureRoot(dirFlag()), name, home !== undefined ? { home } : {});
+}
+
+/** `oats start <instance>`: session start, by the agent's name. */
+async function startCmd() {
+  const name = args[1];
+  if (!name || name.startsWith("--")) return cmdFail("E_USAGE", commandFlags(args).usage);
+  let home;
+  try { home = namedInstance(name).home; } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.candidates ? { candidates: e.candidates } : e.details); }
+  args.splice(0, 2, "session", "start", ...(flag("home") === undefined ? ["--home", home] : []));
+  await sessionCmd();
+}
+
+/** `oats stop <instance>`: instance stop's plan, applied at once. */
+function stopCmd() {
+  const name = args[1];
+  if (!name || name.startsWith("--")) return cmdFail("E_USAGE", commandFlags(args).usage);
+  let receipt;
+  try {
+    const { root, home } = namedInstance(name), recursive = !args.includes("--no-recursive");
+    const { planRevision } = planStop(dirFlag(), root, name, { home, recursive });
+    outliveReader();
+    receipt = applyStop(dirFlag(), root, name, { home, recursive, planRevision, idempotencyKey: randomUUID() });
+  } catch (e) {
+    const details = { ...e.details, ...(e.plan ? { plan: e.plan } : {}), ...(e.candidates ? { candidates: e.candidates } : {}) };
+    return lifecycleFail(e, "E_LIFECYCLE_FAILED", Object.keys(details).length ? details : undefined);
+  }
+  stopAnswer(receipt);
+}
+
+/** Prints a stop's receipt. */
+function stopAnswer(receipt) {
+  // Not part of the receipt, whose shape is contract: on stderr in both modes.
+  for (const w of receipt[STOP_WARNINGS] || []) console.error(`oats: warning: ${w}`);
+  if (JSON_MODE) { jsonOk(receipt); return; }
+  for (const r of receipt.results) console.log(`  ${r.instance}: ${r.ok ? (r.stopped ? "stopped" : `already ${r.state}`) : `${r.code} — ${r.message}`}`);
+  console.log(stopClosingLine(receipt));
+  if (!receipt.ok) process.exit(1);
 }
 
 async function paneCmd() {
@@ -5086,7 +5126,7 @@ try {
 // the canonical root when the command resolved one (lib/resolved-deployment.mjs; lib/deployments.mjs
 // listResolved): a listed deployment costs one bounded read of the list. Never on --server (the remote's path is not this computer's), never for
 // help, and silent: no output, no change to the command's answer or exit status.
-const LISTS_ITS_DEPLOYMENT = new Set(["automations", "capabilities", "doctor", "harness", "inspect", "instance", "launch-config", "operation", "package", "pane", "readiness", "retire", "schedule", "session", "settings", "soul", "souls", "spawn", "status", "sync", "teams", "trigger", "update", "workspace", "worktree"]);
+const LISTS_ITS_DEPLOYMENT = new Set(["automations", "capabilities", "doctor", "harness", "inspect", "instance", "launch-config", "operation", "package", "pane", "readiness", "retire", "schedule", "session", "settings", "soul", "souls", "spawn", "start", "status", "stop", "sync", "teams", "trigger", "update", "workspace", "worktree"]);
 // `instance suggest-name` records nothing (#1490 §2): the oats-local.yaml it reads is not listed.
 // `session resume` reads the list and never writes it (#1559).
 if (LISTS_ITS_DEPLOYMENT.has(cmd) && flag("server") === undefined && !(cmd === "instance" && args[1] === "suggest-name") && !(cmd === "session" && args[1] === "resume") && !args.slice(1).some((a) => a === "--help" || a === "-h")) observeResolvedDeployment(listResolved);
@@ -5141,6 +5181,8 @@ else if (cmd === "tui") await tuiCmd();
 else if (cmd === "version" || cmd === "--version" || cmd === "-v") versionCmd();
 else if (cmd === "reader") await readerCmd();
 else if (cmd === "session") await sessionCmd();
+else if (cmd === "start") await startCmd();
+else if (cmd === "stop") stopCmd();
 else if (cmd === "schedule") await scheduleCmd();
 else if (cmd === "host") await hostCmd();
 else if (cmd === "trigger") await triggerCmd();
@@ -5330,6 +5372,10 @@ Usage:
                                             {path, bytes, sha256}; never types into the session
   oats session receive --home <abs> --name   store attachment bytes read from stdin (the routed
       <file> [--json]                       upload's remote half)
+  oats start <instance> [--resume]          start a stopped agent again, by its name; the
+      [--home <abs>] [--dir <d>] [--json]    other flags of session start work here too
+  oats stop <instance> [--no-recursive]     stop an agent, and the agents it started
+      [--home <abs>] [--dir <d>] [--json]
   oats session start --home <absolute-home>  start a STOPPED instance again in its existing home
       [--model m] [--launch-config n|none]  (recorded recipe as is; a selection re-resolves it
       [--harness r] [--yolo|--no-yolo]      against the scope; a named configuration is a unit)

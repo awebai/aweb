@@ -1429,6 +1429,10 @@ bounded authority. A prompt receipt does not assert receive readiness.
 
 ### Stop
 
+`aweb stop <instance>` stops an agent and the agents it started, and `aweb
+start <instance>` starts it again. They are `oats instance stop`, planned and
+applied at once, and `oats session start`, by name.
+
 `oats instance stop <instance> --plan` reports the session state, recorded
 children and uncommitted work, with a `planRevision`. `--apply --plan-revision
 <rev> --idempotency-key <key>` stops the instance and its recorded children
