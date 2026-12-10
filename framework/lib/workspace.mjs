@@ -761,7 +761,8 @@ export function packageSoulAgentName(id, soul) { return `${String(id).replace(/[
 /**
  * Package souls (0.28.0): the souls the lock records for each package the workspace STILL declares,
  * read at the locked commit. A package soul is listed like a member soul, with its package origin
- * (`package`, `version`) and its qualified name `<package>/<soul>`. A package soul.yaml still carrying
+ * (`package`, `version`) and its qualified name `<package>/<soul>`. One that comes with aweb
+ * (`workspace.shipped`, lib/organisation.mjs) has its own name for its directory and its agents. A package soul.yaml still carrying
  * `team:` (removed in 0.30: team membership is local) is invalid and not listed.
  * Nothing here trusts the lock's digests — a spawn verifies the fetched soul against them.
  * `lock` null (or no workspace) → nothing. → { souls: [SoulEntry], problems, skipped: [package id] }:
@@ -797,7 +798,7 @@ export async function discoverPackageSouls(workspace, lock, { remote: injected, 
       if (definition.name !== locked.name) { problem("E_WORKSPACE_SCHEMA", `${file}#/name`, `soul name ${show(definition.name)} does not match its directory ${show(locked.name)}`); skipped.add(id); continue; }
       souls.push({
         name: locked.name, path, repoKey: key, ref, commit: entry.commit, private: false, definition,
-        package: id, version: entry.version, qualifiedName: `${id}/${locked.name}`, agentName: packageSoulAgentName(id, locked.name), digest: locked.digest,
+        package: id, version: entry.version, qualifiedName: `${id}/${locked.name}`, agentName: workspace.shipped?.includes(id) ? locked.name : packageSoulAgentName(id, locked.name), digest: locked.digest,
       });
     }
   }

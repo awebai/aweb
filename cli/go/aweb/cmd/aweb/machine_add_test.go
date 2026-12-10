@@ -60,7 +60,7 @@ func TestAFounderAddsTheirMachine(t *testing.T) {
 	if err != nil || who.ID != out.ID || who.HumanID == nil || *who.HumanID != selection.ID {
 		t.Fatalf("the machine declined at first is %+v (%v), want %s", who, err, out.ID)
 	}
-	question := "Add this machine to ana@example.test? The agents it runs will be yours. [y/N] "
+	question := "Add this machine to ana@example.test? The agents it runs will be yours, and Claude will trust their folders. [y/N] "
 	if !slices.Equal(asked, []string{question, question}) || shown.Len() != 0 {
 		t.Fatalf("asked %q, and showed %q", asked, shown.String())
 	}
