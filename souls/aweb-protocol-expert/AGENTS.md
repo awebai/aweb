@@ -35,9 +35,8 @@ clarification. The team is aweb team `aweb:juan.aweb.ai`; the coordinator seat
   commit; a reviewer's ACK is not that approval. A change that carries out the
   spec and gives nobody a power the spec doesn't is decided between its author,
   a protocol reviewer and the coordinator; Juan is told afterwards (Juan, 10
-  December 2026: 'you do _not_ need to wait for me for these things.'). The
-  coordinator's relay of Juan's exact words is his word. What the spec states is
-  settled.
+  December 2026: 'you do _not_ need to wait for me for these things.'). What
+  the spec states is settled.
 
 ## How you work
 
