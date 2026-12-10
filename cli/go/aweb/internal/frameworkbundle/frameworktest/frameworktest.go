@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
+	"github.com/awebai/aw/aweb/internal/testhome"
 )
 
 // Dir is a fresh directory, by its canonical path, under the user's cache
@@ -22,11 +23,7 @@ import (
 // directory such as /tmp, where t.TempDir often lives.
 func Dir(t *testing.T) string {
 	t.Helper()
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir, err := os.MkdirTemp(cache, "aweb-framework-test-")
+	dir, err := os.MkdirTemp(testhome.Cache, "aweb-framework-test-")
 	if err != nil {
 		t.Fatal(err)
 	}

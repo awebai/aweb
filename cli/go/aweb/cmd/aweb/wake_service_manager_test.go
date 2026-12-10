@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/internal/testhome"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
 )
 
@@ -26,6 +27,8 @@ func TestTheWakeServiceUnderTheRealManager(t *testing.T) {
 	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("AWEB_TEST_SERVICE_MANAGER") != "1" {
 		t.Skip("it installs a service for this user: it runs only in wake-service.yml")
 	}
+	// The manager's services are this user's own.
+	t.Setenv("HOME", testhome.Real)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	bin, framework := releaseLayout(t, ctx, "/usr/bin/false")
