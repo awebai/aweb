@@ -444,6 +444,46 @@ class InstalledHeadTests(PairFixture, unittest.TestCase):
         )
 
 
+class NamedInstalledHeadTests(PairFixture, unittest.TestCase):
+    """A head that runs installed-journeys only when named: a full run needs no pair, a named one does."""
+
+    def setUp(self):
+        super().setUp()
+        from test_source import git
+
+        six = "static checks user-paths unit artifacts integration"
+        (self.repo / "scripts/candidate-suite.sh").write_text(
+            f'all_stages="{six}"\nnamed_stages="installed-journeys"\n'
+        )
+        (self.repo / "scripts/candidate-docker-gate.sh").write_text(
+            f'CANDIDATE_STAGES="{six}"\nNAMED_STAGES="installed-journeys"\n'
+        )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "named installed-journeys")
+        self.sha = git(self.repo, "rev-parse", "HEAD")
+
+    def test_a_full_run_needs_no_pair(self):
+        status, result = self.run_with("--target", "merak")
+        self.assertEqual(status, 0, result)
+        self.assertEqual(self.runs[0]["command"], "make candidate-gate")
+
+    def test_the_named_stage_needs_its_pair_and_runs_with_it(self):
+        named = ("--target", "merak", "--stages", "installed-journeys")
+        status, result = self.run_with(*named)
+        self.assertEqual(status, Refused.exit_code, result)
+        self.assertIn("--pair", result["error"])
+        self.assertEqual(self.runs, [])
+        status, result = self.run_with(
+            *named, "--pair", str(self.pair), "--pair-receipt-sha256", self.pin
+        )
+        self.assertEqual(status, 0, result)
+        self.assertTrue(
+            self.runs[0]["command"].endswith(
+                "AWEB_CANDIDATE_STAGES=installed-journeys make candidate-gate"
+            )
+        )
+
+
 class IndexedRebindingHeadTests(PairFixture, unittest.TestCase):
     """An indexed write to a selector after its literal is refused before any machine."""
 

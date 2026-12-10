@@ -161,3 +161,68 @@ class SelectorBindingTests(unittest.TestCase):
     def test_an_undecodable_contract_refuses(self):
         with self.assertRaises(Refused):
             aweb.head_stages(lambda path: b"\xff\xfe".decode("utf-8"))
+
+
+class NamedStagesTests(unittest.TestCase):
+    """A head may declare stages that run only when a selection names them, in its suite and wrapper alike."""
+
+    SIX = "static checks user-paths unit artifacts integration"
+
+    def reader(self, suite, wrapper):
+        def lines(default, name, named):
+            named = f'{name}="{named}"\necho "${name}"\n' if named is not None else ""
+            return f'{default}="{self.SIX}"\n{named}'
+
+        files = {
+            "scripts/candidate-suite.sh": lines("all_stages", "named_stages", suite),
+            "scripts/candidate-docker-gate.sh": lines(
+                "CANDIDATE_STAGES", "NAMED_STAGES", wrapper
+            ),
+        }
+        return lambda path: files[path]
+
+    def test_a_head_that_declares_none_has_none(self):
+        self.assertEqual(aweb.named_stages(self.reader(None, None), aweb.STAGES), ())
+
+    def test_a_named_stage_is_outside_the_heads_complete_list(self):
+        read = self.reader("installed-journeys", "installed-journeys")
+        self.assertEqual(aweb.head_stages(read), aweb.STAGES)
+        self.assertEqual(aweb.named_stages(read, aweb.STAGES), ("installed-journeys",))
+
+    def test_a_one_sided_unknown_duplicate_empty_or_already_complete_list_is_refused(
+        self,
+    ):
+        for suite, wrapper in (
+            ("installed-journeys", None),
+            (None, "installed-journeys"),
+            ("nightly", "nightly"),
+            ("installed-journeys installed-journeys",) * 2,
+            ("unit", "unit"),
+            ("", ""),
+        ):
+            with self.subTest(suite=suite, wrapper=wrapper):
+                with self.assertRaises(Refused):
+                    aweb.named_stages(self.reader(suite, wrapper), aweb.STAGES)
+
+    def test_it_runs_only_when_named(self):
+        named = ("installed-journeys",)
+        self.assertEqual(command(named=named), "make candidate-gate")
+        self.assertEqual(
+            command(stages="installed-journeys", named=named),
+            "AWEB_CANDIDATE_STAGES=installed-journeys make candidate-gate",
+        )
+        self.assertEqual(
+            command(stages="user-paths installed-journeys unit", named=named),
+            "AWEB_CANDIDATE_STAGES='user-paths installed-journeys unit' make candidate-gate",
+        )
+        with self.assertRaises(Refused):
+            command(stages="unit installed-journeys", named=named)
+
+    def test_a_train_is_the_heads_complete_list_and_takes_no_named_stage(self):
+        named = ("installed-journeys",)
+        self.assertEqual(
+            command(intent="train", named=named),
+            f"AWEB_CANDIDATE_STAGES='{self.SIX}' make candidate-gate",
+        )
+        with self.assertRaises(Refused):
+            command(intent="train", stages="installed-journeys", named=named)

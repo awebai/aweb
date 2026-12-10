@@ -24,6 +24,11 @@ DECLARATIONS = (
     ("scripts/candidate-suite.sh", "all_stages"),
     ("scripts/candidate-docker-gate.sh", "CANDIDATE_STAGES"),
 )
+# The same two files' lists of stages a run includes only when its selection names them. A head may declare neither.
+NAMED_DECLARATIONS = (
+    ("scripts/candidate-suite.sh", "named_stages"),
+    ("scripts/candidate-docker-gate.sh", "NAMED_STAGES"),
+)
 # The supported profile of a selector in its file: exactly one literal NAME="..." line, and otherwise only reads,
 # $NAME or ${NAME...}. Every other occurrence of the bare name (an assignment in any spelling, an indexed write, a
 # builtin or anything else) is one the reader cannot account for, so it refuses; nothing is evaluated.
@@ -31,12 +36,12 @@ OCCURRENCE = r"(?<![\w$])(?<!\$\{{){name}(?!\w)"
 LITERAL = r'^{name}="([^"\n]*)"$'
 
 
-def head_stages(read):
-    """The head's complete candidate stage list. READ(path) returns a file of the admitted SHA as text. Each
-    declaration must appear exactly once, both must name the same list, and the list must be known stages, each
-    once, in their order."""
+def declared(read, declarations, optional=False):
+    """The stages DECLARATIONS name, as READ(path) returns each file of the admitted SHA as text. Each declaration
+    must appear exactly once, both must name the same list, and the list must be known stages, each once, in their
+    order. OPTIONAL allows a head that has none of them, giving ()."""
     found = []
-    for path, name in DECLARATIONS:
+    for path, name in declarations:
         try:
             source = read(path)
         except Exception:
@@ -48,6 +53,9 @@ def head_stages(read):
             m.start() for m in re.finditer(LITERAL.format(name=name), source, re.M)
         ]
         values = re.findall(LITERAL.format(name=name), source, re.M)
+        if optional and not occurrences:
+            found.append(None)
+            continue
         if len(literals) != 1 or occurrences != literals:
             raise Refused(
                 f"{path} binds {name} {len(occurrences)} times outside $-reads; "
@@ -57,11 +65,26 @@ def head_stages(read):
     if found[0] != found[1]:
         raise Refused(f"the head's suite declares {found[0]}, its wrapper {found[1]}")
     stages = found[0]
+    if stages is None:
+        return ()
     if not stages or stages != tuple(s for s in KNOWN_STAGES if s in stages):
         raise Refused(
             f"the head declares unknown, duplicate or out-of-order stages {stages}"
         )
     return stages
+
+
+def head_stages(read):
+    """The head's complete candidate stage list."""
+    return declared(read, DECLARATIONS)
+
+
+def named_stages(read, head):
+    """The stages the head runs only when a selection names them: none of its complete list HEAD."""
+    named = declared(read, NAMED_DECLARATIONS, optional=True)
+    if set(named) & set(head):
+        raise Refused(f"the head's named stages {named} are already in its list {head}")
+    return named
 
 
 def selected(stages, focused, head):
@@ -71,7 +94,7 @@ def selected(stages, focused, head):
     return tuple(stages.split()) if stages is not None else tuple(head)
 
 
-def command(*, stages=None, focused=None, intent="branch", head=STAGES):
+def command(*, stages=None, focused=None, intent="branch", head=STAGES, named=()):
     if focused is not None and stages is not None:
         raise Refused("choose stages or a focused command")
     if intent == "train":
@@ -84,7 +107,8 @@ def command(*, stages=None, focused=None, intent="branch", head=STAGES):
     if stages is None:
         return "make candidate-gate"
     names = stages.split()
-    if not names or names != [x for x in head if x in names]:
+    allowed = {*head, *named}
+    if not names or names != [x for x in KNOWN_STAGES if x in allowed and x in names]:
         raise Refused("unknown, duplicate or out-of-order gate stages")
     return (
         "AWEB_CANDIDATE_STAGES=" + shlex.quote(" ".join(names)) + " make candidate-gate"

@@ -140,15 +140,18 @@ def main(argv=None, *, factory=None, out=None):
                 select_manifest(config, args.target)
                 if args.timeout <= 0:
                     raise Refused("timeout must be positive")
+
                 # The head's own complete stage list, read from its Git objects before anything is allocated.
-                head = aweb.head_stages(
-                    lambda path: git(repo, "show", f"{sha}:{path}").stdout
-                )
+                def read(path):
+                    return git(repo, "show", f"{sha}:{path}").stdout
+
+                head = aweb.head_stages(read)
                 invocation = aweb.command(
                     stages=args.stages,
                     focused=args.command,
                     intent=args.intent,
                     head=head,
+                    named=aweb.named_stages(read, head),
                 )
                 if (
                     aweb.INSTALLED in aweb.selected(args.stages, args.command, head)
@@ -161,7 +164,7 @@ def main(argv=None, *, factory=None, out=None):
                     invocation = aweb.one_case(
                         invocation,
                         args.installed_case,
-                        lambda path: git(repo, "show", f"{sha}:{path}").stdout,
+                        read,
                     )
                 if args.pair:
                     # The installed-journeys lane's pair: admitted here, before any machine, against the guest's
