@@ -20,7 +20,7 @@ const NAMES = [
   "capabilityExecutablePath", "capabilityManifest", "capabilityManifests", "capabilityTrust",
   "capturedHomeCapabilities", "capturedHomeRefusal", "capturedProviders", "checkLaunchExecutable",
   "claimHomeFor", "cloneOfMember", "compareVersionTriples", "completeDeferredRetirement",
-  "composeInstanceAgentsMd", "copyRegularFile", "copyTreeSafe", "declaredLaunchEnv", "defaultRepo",
+  "composeInstanceAgentsMd", "copyRegularFile", "copyTreeSafe", "declaredLaunchEnv", "defaultHarness", "defaultRepo",
   "deferredRetireResultPath", "describeLaunchCommand", "enclosingInstanceHome", "ensureOatsTmuxSession",
   "ensureRoot", "exactTreeDigest", "explicitInstanceName", "extraWorktreePlan", "findAgent", "findAgentAt",
   "findInstanceHome", "findInstanceHomes", "findRetirementBaseline", "findRoot", "fingerprintTree",
