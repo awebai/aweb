@@ -148,6 +148,9 @@ class Seat:
             f"{installed}/framework/aweb-framework",
         )
         self.oats = f"{home}/oats"
+        # The journey's own record of the gateway it starts, apart from HERMES_HOME, where Hermes keeps files of
+        # its own by the same names.
+        self.gateway = f"{home}/gateway"
         self.deployment = f"{self.oats}/deployment"
 
     def exec(
@@ -308,30 +311,32 @@ class Seat:
             )
 
     def start_gateway(self, hermes_home: str) -> None:
-        """`hermes gateway run`, detached: its output in HERMES_HOME/gateway.out, its pid in gateway.pid and, once
-        it ends, its exit status in gateway.exit. Returns once the pid is recorded."""
+        """`hermes gateway run`, detached: in self.gateway, its output in out, its pid in pid and, once it ends,
+        its exit status in exit. Returns once the pid is recorded."""
         script = (
-            'cd "$1"; nohup sh -c \''
-            'HERMES_HOME="$1" HERMES_SKIP_UPDATE_CHECK=1 "$2" gateway run > "$1/gateway.out" 2>&1 < /dev/null &'
-            ' echo $! > "$1/gateway.pid.part"; mv "$1/gateway.pid.part" "$1/gateway.pid";'
-            ' wait $!; echo $? > "$1/gateway.exit"\' sh "$1" "$2" > /dev/null 2>&1 &'
-            ' i=0; while [ ! -s "$1/gateway.pid" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done;'
-            ' test -s "$1/gateway.pid"'
+            'mkdir -p "$3"; cd "$1"; nohup sh -c \''
+            'HERMES_HOME="$1" HERMES_SKIP_UPDATE_CHECK=1 "$2" gateway run > "$3/out" 2>&1 < /dev/null &'
+            ' echo $! > "$3/pid.part"; mv "$3/pid.part" "$3/pid";'
+            ' wait $!; echo $? > "$3/exit"\' sh "$1" "$2" "$3" > /dev/null 2>&1 &'
+            ' i=0; while [ ! -s "$3/pid" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done;'
+            ' test -s "$3/pid"'
         )
         self.ok(
             "hermes-gateway-start",
-            self.exec("sh", "-eu", "-c", script, "sh", hermes_home, HERMES),
+            self.exec(
+                "sh", "-eu", "-c", script, "sh", hermes_home, HERMES, self.gateway
+            ),
         )
 
     def gateway_state(self, hermes_home: str) -> tuple[bool, dict, str]:
         """Outside the numbered calls: whether the gateway's process is alive, its gateway_state.json (empty until
         written) and the end of its output."""
         script = (
-            'if kill -0 "$(cat "$1/gateway.pid")" 2>/dev/null; then echo alive; else echo dead; fi;'
-            ' cat "$1/gateway_state.json" 2>/dev/null; echo; echo "--- output"; tail -c 2000 "$1/gateway.out" 2>/dev/null'
+            'if kill -0 "$(cat "$2/pid")" 2>/dev/null; then echo alive; else echo dead; fi;'
+            ' cat "$1/gateway_state.json" 2>/dev/null; echo; echo "--- output"; tail -c 2000 "$2/out" 2>/dev/null'
         )
         out = subprocess.run(
-            self.exec("sh", "-u", "-c", script, "sh", hermes_home),
+            self.exec("sh", "-u", "-c", script, "sh", hermes_home, self.gateway),
             capture_output=True,
             text=True,
         ).stdout
@@ -409,20 +414,20 @@ class Seat:
                 )
             time.sleep(1)
 
-    def stop_gateway(self, hermes_home: str) -> dict:
-        """The gateway stopped: whether it was still running, its exit status if it ended (gateway.exit), and the
+    def stop_gateway(self) -> dict:
+        """The gateway stopped: whether it was still running, its exit status if it ended, and the
         end of its output."""
         script = (
-            'pid="$(cat "$1/gateway.pid" 2>/dev/null)";'
+            'pid="$(cat "$1/pid" 2>/dev/null)";'
             ' if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo running; kill "$pid"; else echo exited; fi;'
-            ' i=0; while [ ! -s "$1/gateway.exit" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done;'
-            ' if [ -s "$1/gateway.exit" ]; then echo "exit $(cat "$1/gateway.exit")"; else echo "exit none"; fi;'
-            ' echo "--- output"; tail -c 4000 "$1/gateway.out" 2>/dev/null || true'
+            ' i=0; while [ ! -s "$1/exit" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done;'
+            ' if [ -s "$1/exit" ]; then echo "exit $(cat "$1/exit")"; else echo "exit none"; fi;'
+            ' echo "--- output"; tail -c 4000 "$1/out" 2>/dev/null || true'
         )
         return stop_report(
             self.ok(
                 "hermes-gateway-stop",
-                self.exec("sh", "-u", "-c", script, "sh", hermes_home),
+                self.exec("sh", "-u", "-c", script, "sh", self.gateway),
             )
         )
 

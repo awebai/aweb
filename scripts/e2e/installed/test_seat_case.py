@@ -8,6 +8,7 @@ import hashlib
 import json
 import shlex
 import unittest
+import unittest.mock
 
 import seat_case as sc
 
@@ -507,15 +508,52 @@ class Seat(unittest.TestCase):
         seat.exec = lambda *argv, **_: list(argv)
         return seat
 
-    def home(self, log=""):
+    def home(self, seat, pid, log=""):
+        """Hermes's home, holding its own gateway.pid, and SEAT's own record of a gateway whose process is PID."""
         import tempfile
         from pathlib import Path
 
         home = Path(tempfile.mkdtemp())
         (home / "logs").mkdir()
         (home / "logs" / "gateway.log").write_text(log)
-        (home / "gateway.out").write_text("the last thing it printed\n")
+        (home / "gateway.pid").write_text('{"pid": 1, "kind": "hermes-gateway"}')
+        seat.gateway = tempfile.mkdtemp()
+        (Path(seat.gateway) / "pid").write_text(f"{pid}\n")
+        (Path(seat.gateway) / "out").write_text("the last thing it printed\n")
         return home
+
+    def test_a_gateway_started_read_and_stopped_keeps_out_of_hermes_s_own_files(self):
+        import subprocess
+        import tempfile
+        import time
+        from pathlib import Path
+
+        seat = self.seat()
+        seat.call = lambda name, argv, stdin=None, **_: subprocess.run(
+            argv, capture_output=True, text=True
+        )
+        home, seat.gateway = Path(tempfile.mkdtemp()), tempfile.mkdtemp() + "/gateway"
+        # What Hermes does at startup: the file it finds at gateway.pid is not its own, and it writes its own.
+        hermes = home / "hermes"
+        hermes.write_text(
+            '#!/bin/sh\nrm -f "$HERMES_HOME/gateway.pid"\n'
+            'echo \'{"pid": 1}\' > "$HERMES_HOME/gateway.pid"\necho "ran $*"\nexec sleep 30\n'
+        )
+        hermes.chmod(0o700)
+        with unittest.mock.patch.object(sc, "HERMES", str(hermes)):
+            seat.start_gateway(str(home))
+            deadline = time.monotonic() + 10
+            while not (home / "gateway.pid").exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            alive, state, tail = seat.gateway_state(str(home))
+            report = seat.stop_gateway()
+        self.assertEqual((alive, state, tail), (True, {}, "ran gateway run\n"))
+        self.assertEqual(
+            report, dict(running_at_stop=True, exit=143, output="ran gateway run\n")
+        )
+        self.assertEqual(
+            sorted(p.name for p in home.iterdir()), ["gateway.pid", "hermes"]
+        )
 
     def test_a_failed_call_says_what_it_printed_on_either_stream(self):
         import subprocess
@@ -547,8 +585,8 @@ class Seat(unittest.TestCase):
             ("", [sent, reply], False),
         ):
             with self.subTest(log=log, messages=messages):
-                home, seat = self.home(log), self.seat()
-                (home / "gateway.pid").write_text(str(os.getpid()))
+                seat = self.seat()
+                home = self.home(seat, os.getpid(), log)
                 answer = home / "answer.json"
                 answer.write_text(json.dumps({"messages": messages}))
                 client = home / "aweb"
@@ -575,11 +613,11 @@ class Seat(unittest.TestCase):
 
         ended = subprocess.Popen(["true"])
         ended.wait()
-        home = self.home()
-        (home / "gateway.pid").write_text(str(ended.pid))
+        seat = self.seat()
+        home = self.home(seat, ended.pid)
         began = time.monotonic()
         with self.assertRaisesRegex(sc.Refused, "exited before it replied"):
-            self.seat().wait_replied(str(home), "/seat", "c-1", "m-1", 60)
+            seat.wait_replied(str(home), "/seat", "c-1", "m-1", 60)
         self.assertLess(time.monotonic() - began, 30)
 
 
