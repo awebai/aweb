@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -81,21 +79,14 @@ func parseMembershipHandback(raw []byte) (awid.MembershipHandback, error) {
 	return h, nil
 }
 
-// checkSeatBindingPerson verifies person as a registered human whose current
-// key is didKey, at the issuer's pin checked against the domain's _awid
-// record: the person's registered chain, read from status and verified
-// against that same status (VerifyIDChain's nil-bundle plan, whose subject
-// key must be the key status holds current), then the person's current
-// certificate as status commits to it. The person's identity authority is
-// the issuer's, never the team's registry.
-func checkSeatBindingPerson(ctx context.Context, issuer seatBindingIssuer, person, didKey string, resolver awid.TXTResolver) (seatBindingPersonFacts, error) {
-	status, err := pinnedStatus(ctx, resolver, issuer.Domain, issuer.RegistryURL)
-	if err != nil {
-		return seatBindingPersonFacts{}, seatBindingUnavailable("read person %s's status at %s: %v", person, issuer.RegistryURL, err)
-	}
+// checkSeatBindingPerson holds person, at didKey, to the registry's status:
+// a registered human whose current key is didKey, by the registered chain
+// that status holds (VerifyIDChain's nil-bundle plan), with the current
+// certificate it commits to. The person's identity authority is the
+// issuer's, never the team's registry.
+func checkSeatBindingPerson(domain, person, didKey string, status *awid.IDChainEvidence) (seatBindingPersonFacts, error) {
 	subject := awid.IDChainSubject{ID: person, DIDKey: didKey}
-	evidence := status.IDChainEvidence(ctx, nil, subject, issuer.Domain)
-	verdict := awid.VerifyIDChain(nil, subject, evidence, issuer.Domain)
+	verdict := awid.VerifyIDChain(nil, subject, status, domain)
 	if verdict.IdentityValid == nil {
 		return seatBindingPersonFacts{}, seatBindingUnavailable("person %s could not be verified: %s", person, verdict.Reason)
 	}
@@ -105,63 +96,69 @@ func checkSeatBindingPerson(ctx context.Context, issuer seatBindingIssuer, perso
 	if verdict.Kind == nil || *verdict.Kind != "human" || verdict.HumanID == nil || *verdict.HumanID != person {
 		return seatBindingPersonFacts{}, seatBindingMismatch("%s is not a registered human", person)
 	}
-	head, err := awid.RegisteredIDHead(evidence, issuer.Domain, person)
+	head, err := awid.RegisteredIDHead(status, domain, person)
 	if err != nil {
 		return seatBindingPersonFacts{}, seatBindingUnavailable("person %s's registered head could not be read: %v", person, err)
 	}
 	return seatBindingPersonFacts{ID: person, DIDKey: didKey, Kind: "human", CertificateID: head, Verified: true}, nil
 }
 
-// checkSeatBindingMembership is G5 at before_create: the membership Ref's
-// file, under the input's file policy and at its digest, holds the person's
-// handed-back certificate, which names the bound person at their verified
-// current key, globally, in the bound team, and is current at the team's
-// pin, checked against its namespace's _awid record. The certificate's
-// member key is read only to be verified as the person's current key.
-func checkSeatBindingMembership(ctx context.Context, ref seatBindingRef, b seatBinding, resolver awid.TXTResolver) (seatBindingMembershipFacts, seatBindingPersonFacts, error) {
-	raw, err := readSeatBindingFileBytes(ref.Path, membershipHandbackMaxBytes)
-	if err != nil {
-		return seatBindingMembershipFacts{}, seatBindingPersonFacts{}, seatBindingInputRefusal("read the membership artifact: %v", err)
-	}
-	return checkSeatBindingMembershipBytes(ctx, raw, "the membership artifact "+ref.Path, ref.SHA256, b, resolver)
+// boundMembership is a membership artifact read as the bound person's in the
+// bound team, with no network read: the person's current key and the
+// certificate's currency are still to be checked.
+type boundMembership struct {
+	handback awid.MembershipHandback
+	cert     *awid.TeamCertificate
 }
 
-// checkSeatBindingMembershipBytes is G5 on the membership artifact's bytes,
-// raw, named name: they are the referenced digest, then everything
-// checkSeatBindingMembership checks of them. The seat reads them from its
-// Ref; a hand-off carries them to the team key's holder.
-func checkSeatBindingMembershipBytes(ctx context.Context, raw []byte, name, digest string, b seatBinding, resolver awid.TXTResolver) (seatBindingMembershipFacts, seatBindingPersonFacts, error) {
+// readMembership reads the membership Ref's file, under the input's file
+// policy and at its digest, as b's membership.
+func readMembership(ref seatBindingRef, b seatBinding) (boundMembership, error) {
+	raw, err := readSeatBindingFileBytes(ref.Path, membershipHandbackMaxBytes)
+	if err != nil {
+		return boundMembership{}, seatBindingInputRefusal("read the membership artifact: %v", err)
+	}
+	return readMembershipBytes(raw, "the membership artifact "+ref.Path, ref.SHA256, b)
+}
+
+// readMembershipBytes reads the membership artifact's bytes, raw, named name:
+// the referenced digest, holding the person's handed-back certificate, which
+// names the bound person globally in the bound team. The seat reads them
+// from its Ref; a hand-off carries them to the team key's holder.
+func readMembershipBytes(raw []byte, name, digest string, b seatBinding) (boundMembership, error) {
 	sum := sha256.Sum256(raw)
 	if hex.EncodeToString(sum[:]) != digest {
-		return seatBindingMembershipFacts{}, seatBindingPersonFacts{}, seatBindingInputRefusal("%s is not the referenced digest %s", name, digest)
+		return boundMembership{}, seatBindingInputRefusal("%s is not the referenced digest %s", name, digest)
 	}
 	handback, err := parseMembershipHandback(raw)
 	if err != nil {
-		return seatBindingMembershipFacts{}, seatBindingPersonFacts{}, err
+		return boundMembership{}, err
 	}
 	claimed, err := awid.DecodeTeamCertificateHeader(strings.TrimSpace(handback.Certificate))
 	if err != nil {
-		return seatBindingMembershipFacts{}, seatBindingPersonFacts{}, seatBindingInputRefusal("the handed-back certificate is not a team certificate: %v", err)
+		return boundMembership{}, seatBindingInputRefusal("the handed-back certificate is not a team certificate: %v", err)
 	}
-	person, err := checkSeatBindingPerson(ctx, b.Issuer, b.Person, claimed.MemberDIDKey, resolver)
+	// The member key is read only to be checked as the person's current key.
+	cert, err := handback.Check(awid.ExpectedMembership{
+		RegistryURL: b.Team.RegistryURL, TeamID: b.Team.ID, PersonDIDAW: b.Person, PersonDIDKey: claimed.MemberDIDKey,
+	})
+	if err != nil {
+		return boundMembership{}, membershipRefusal(err)
+	}
+	return boundMembership{handback: handback, cert: cert}, nil
+}
+
+// check is G5 on what the registry says: the certificate's member key is the
+// bound person's current key, and the certificate is current.
+func (m boundMembership) check(b seatBinding, read seatEvidence) (seatBindingMembershipFacts, seatBindingPersonFacts, error) {
+	person, err := checkSeatBindingPerson(b.Issuer.Domain, b.Person, m.cert.MemberDIDKey, read.status)
 	if err != nil {
 		return seatBindingMembershipFacts{}, seatBindingPersonFacts{}, err
 	}
-
-	if _, err := registrysel.CheckPin(ctx, resolver, b.Team.Namespace, b.Team.RegistryURL); err != nil {
-		return seatBindingMembershipFacts{}, seatBindingPersonFacts{}, seatBindingUnavailable("check team %s's registry %s: %v", b.Team.ID, b.Team.RegistryURL, err)
-	}
-	registry, err := registrysel.Client(resolver, b.Team.RegistryURL)
-	if err != nil {
-		return seatBindingMembershipFacts{}, seatBindingPersonFacts{}, seatBindingUnavailable("team %s's registry %s: %v", b.Team.ID, b.Team.RegistryURL, err)
-	}
-	cert, err := registry.CheckMembershipHandback(ctx, handback, awid.ExpectedMembership{
-		RegistryURL: b.Team.RegistryURL, TeamID: b.Team.ID, PersonDIDAW: person.ID, PersonDIDKey: person.DIDKey,
-	})
-	if err != nil {
+	if err := awid.CheckTeamCertificateStatus(awid.CurrentTeamCertificateCheck{RegistryURL: b.Team.RegistryURL, Certificate: m.cert}, read.membership, read.membershipErr); err != nil {
 		return seatBindingMembershipFacts{}, seatBindingPersonFacts{}, membershipRefusal(err)
 	}
-	return seatBindingMembershipFacts{TeamID: cert.Team, CertificateID: cert.CertificateID, CertificateSHA256: handback.CertificateSHA256, Verified: true, TeamDIDKey: cert.TeamDIDKey}, person, nil
+	return seatBindingMembershipFacts{TeamID: m.cert.Team, CertificateID: m.cert.CertificateID, CertificateSHA256: m.handback.CertificateSHA256, Verified: true, TeamDIDKey: m.cert.TeamDIDKey}, person, nil
 }
 
 // membershipRefusal maps a handback refusal to the preflight's: what the

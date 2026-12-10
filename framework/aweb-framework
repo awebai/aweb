@@ -4,7 +4,16 @@
 // native pair, so every Node child the kernel starts runs ABS_NODE as given
 // (lib/framework-pair.mjs), then imports the CLI. The CLI makes the Node check
 // itself before it loads any other framework module.
+//
+// `org-definition` is aweb's own private command, not an oats one: it reads an
+// aweb-org.yaml on stdin and prints what it says as one JSON line
+// (lib/org-definition.mjs). It exits 0 whether or not the file is valid.
 import { enterFrameworkPair } from "./lib/framework-pair.mjs";
 
 enterFrameworkPair();
-await import("./bin/oats.mjs");
+if (process.argv[2] === "org-definition" && process.argv.length === 3) {
+  const { parseOrgDefinition } = await import("./lib/org-definition.mjs");
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  process.stdout.write(`${JSON.stringify(parseOrgDefinition(Buffer.concat(chunks)))}\n`);
+} else await import("./bin/oats.mjs");

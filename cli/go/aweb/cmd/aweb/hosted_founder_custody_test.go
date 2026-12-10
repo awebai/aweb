@@ -70,7 +70,7 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(raw, &body)
 		h.scopes = body.Scopes
-		reply(http.StatusAccepted, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8})
+		reply(http.StatusAccepted, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": h.world.Domain})
 	case "POST /api/v1/cli/sign-in/complete", "GET " + sessionPath:
 		reply(http.StatusOK, h.session())
 	case "POST " + sessionPath + "/person/prepare":

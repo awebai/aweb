@@ -1,0 +1,292 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// registryRequests is what the stack's registries were asked: every request
+// they received, in order, as "METHOD route". The server's poll of the
+// revocation feed is left out: it runs on the server's clock, whatever the
+// members do.
+type registryRequests struct{ receipts string }
+
+const (
+	revocationFeed = "/v1/revocation-feed"
+	statusRead     = "POST /v1/id-certificates/status"
+)
+
+// routeParts are the parts of a registry path that name one identity, team
+// or certificate rather than a route.
+var routeParts = regexp.MustCompile(`(/v1/did/|/v1/namespaces/|/teams/|/certificates/|/addresses/)[^/]+`)
+
+// since is the requests after the first n the registries received.
+func (r registryRequests) since(t *testing.T, n int) []string {
+	t.Helper()
+	raw, err := os.ReadFile(r.receipts)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var request struct{ Service, Method, Path string }
+		if line == "" {
+			continue
+		}
+		if err := json.Unmarshal([]byte(line), &request); err != nil {
+			t.Fatalf("%v: %s", err, line)
+		}
+		if (request.Service == "registry" || request.Service == "team_registry") && request.Path != revocationFeed {
+			found = append(found, request.Method+" "+routeParts.ReplaceAllString(request.Path, "$1{}"))
+		}
+	}
+	return found[min(n, len(found)):]
+}
+
+// startStep is one command of an agent's start and what it asked.
+type startStep struct {
+	Step     string `json:"step"`
+	Requests []string
+	From, To int
+}
+
+// startScript runs the messaging capability's own start of a seat, with its
+// commands run by the client, and reports each command with how many lines
+// the registry's receipts held before and after it.
+const startScript = `
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+const { module, receipts, env } = JSON.parse(process.env.AWEB_TEST_START);
+const { startSeat } = await import(module);
+const lines = () => { try { return readFileSync(receipts, "utf8").split("\n").filter((l) => /"service": "(team_)?registry"/.test(l) && !l.includes("/v1/revocation-feed")).length; } catch { return 0; } };
+const steps = [];
+const run = ([client, ...args], { timeoutMs }) => {
+  const from = lines();
+  const done = spawnSync(client, args, { encoding: "utf8", timeout: timeoutMs });
+  const words = args.filter((a, i) => !a.startsWith("-") && !(args[i - 1] ?? "").startsWith("--"));
+  const file = args[args.indexOf("--expected-binding-file") + 1];
+  let stage = "";
+  if (words.includes("preflight")) { const input = JSON.parse(readFileSync(file, "utf8")); stage = " " + (input.stage ?? input.mode); }
+  steps.push({ step: words.join(" ").replace(/did:\S+|\/\S+|\b[0-9a-f]{8}-[0-9a-f-]{27}\b/g, "").trim() + stage, from, to: lines(), stderr: done.stderr });
+  let json; try { json = JSON.parse(done.stdout); } catch {}
+  return { status: done.status, json, stdout: done.stdout };
+};
+const result = startSeat({ env, run, publish: () => {} });
+console.log(JSON.stringify({ result, steps }));
+`
+
+// startAgent starts an agent's seat in w through the capability's own start
+// and returns its commands.
+func (w seatBindingMembershipWorld) startAgent(t *testing.T, ctx context.Context, asked registryRequests) []startStep {
+	t.Helper()
+	client, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, err := filepath.Abs("../../../../../framework/oats-package/capabilities/aweb-messaging/lib/seat-start.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance := canonicalDir(t)
+	if err := os.WriteFile(filepath.Join(instance, "instance.json"), []byte(`{"resolutionRevision":"rev-1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	enrollment := filepath.Join(canonicalDir(t), "enrollment.json")
+	if err := os.WriteFile(enrollment, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handback := handbackRef(t, encodeMembershipHandback(w.handback))
+	settings := map[string]string{
+		"enrollment_identity_home": w.binding.Issuer.IdentityHome, "enrollment_id": w.binding.Issuer.ID,
+		"enrollment_domain": w.binding.Issuer.Domain, "enrollment_registry_url": w.binding.Issuer.RegistryURL,
+		"enrollment_person": w.binding.Person, "enrollment_result": enrollment, "enrollment_result_sha256": fileSHA256(t, enrollment),
+		"client_path": client, "client_sha256": fileSHA256(t, client),
+		"membership_handback": handback.Path, "membership_handback_sha256": handback.SHA256,
+		"team_reader_home": w.binding.Team.ReaderHome, "team_admission_home": resolvedHome(t, w.op.home).Root,
+	}
+	origins := map[string]any{}
+	for key := range settings {
+		origins["/"+key] = map[string]string{"kind": "host"}
+	}
+	encoded := func(v any) string {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	start := encoded(map[string]any{"module": "file://" + module, "receipts": asked.receipts, "env": map[string]string{
+		"OATS_SETTINGS": encoded(settings), "OATS_SETTINGS_ORIGINS": encoded(origins), "OATS_DEFAULT_TEAM_ID": w.binding.Team.ID,
+		"OATS_INSTANCE": "agent-1", "OATS_INSTANCE_HOME": instance, "OATS_SOUL_ID": "aweb/agent",
+	}})
+	node := exec.CommandContext(ctx, "node", "--input-type=module", "-e", startScript)
+	node.Env = append(os.Environ(), "AWEB_TEST_START="+start, clientZoneEnv+"="+w.op.stack.zoneAddress())
+	var stdout, stderr bytes.Buffer
+	node.Stdout, node.Stderr = &stdout, &stderr
+	if err := node.Run(); err != nil {
+		t.Fatalf("run the start: %v\n%s", err, stderr.String())
+	}
+	var answer struct {
+		Result struct {
+			OK            bool
+			Code, Message string
+		}
+		Steps []startStep
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil {
+		t.Fatalf("the start's answer: %v\n%s", err, stdout.String())
+	}
+	all := asked.since(t, 0)
+	for i, step := range answer.Steps {
+		answer.Steps[i].Requests = all[step.From:step.To]
+	}
+	if !answer.Result.OK {
+		t.Errorf("the start stopped: %s: %s", answer.Result.Code, answer.Result.Message)
+	}
+	return answer.Steps
+}
+
+// client runs the aweb client in its own process, as a member's command is
+// run, and returns its JSON answer and what it asked.
+func (w seatBindingMembershipWorld) client(t *testing.T, ctx context.Context, asked registryRequests, home string, args ...string) (map[string]any, []string) {
+	t.Helper()
+	before := len(asked.since(t, 0))
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(ctx, binary, append([]string{"--identity-home", home, "--json"}, args...)...)
+	command.Env = append(os.Environ(), clientZoneEnv+"="+w.op.stack.zoneAddress())
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("%v: %v\n%s%s", args, err, stdout.String(), stderr.String())
+	}
+	var answer map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil {
+		t.Fatalf("%v: %v\n%s", args, err, stdout.String())
+	}
+	return answer, asked.since(t, before)
+}
+
+// counted is requests by route, most first.
+func counted(requests []string) string {
+	counts := map[string]int{}
+	for _, request := range requests {
+		counts[request]++
+	}
+	var lines []string
+	for request, n := range counts {
+		lines = append(lines, fmt.Sprintf("%3d %s", n, request))
+	}
+	slices.SortFunc(lines, func(a, b string) int { return strings.Compare(b, a) })
+	return strings.Join(lines, "\n")
+}
+
+// startRequests is the most each command of an agent's start may ask the
+// registry. One read of the identities' status serves the whole start; the
+// commands that create authority, approve, admit and connect, read it once
+// more. Connect's are its own and the server's.
+var startRequests = map[string]struct{ requests, status int }{
+	"id team show-server":                     {2, 0},
+	"id seat-binding preflight before_create": {2, 1},
+	"id child approve":                        {1, 1},
+	"id team add-member":                      {4, 1},
+	"id team fetch-cert":                      {2, 0},
+	"workspace connect":                       {6, 1},
+}
+
+// An agent's start asks the registry no more than its commands need.
+func TestRegistryRequestsOfAnAgentStart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	asked := registryRequests{receipts: filepath.Join(canonicalDir(t), "requests.jsonl")}
+	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", asked.receipts)
+	w := newSeatBindingMembershipWorld(t, ctx)
+
+	// What aweb spawn reads for a start's settings before it.
+	for _, read := range []struct {
+		name string
+		run  func() error
+	}{
+		{"id team fetch-cert --export", func() error {
+			_, _, err := w.export(t, ctx, w.person.personAtTerminal(true, nil).Person, w.op.stack.TXTResolver())
+			return err
+		}},
+		{"who", func() error {
+			_, err := executeWho(ctx, w.machine, "", w.op.stack.TXTResolver())
+			return err
+		}},
+	} {
+		before := len(asked.since(t, 0))
+		if err := read.run(); err != nil {
+			t.Fatalf("%s: %v", read.name, err)
+		}
+		requests := asked.since(t, before)
+		t.Logf("%3d  %s\n%s", len(requests), read.name, counted(requests))
+	}
+
+	var total []string
+	for _, step := range w.startAgent(t, ctx, asked) {
+		t.Logf("%3d  %s\n%s", len(step.Requests), step.Step, counted(step.Requests))
+		total = append(total, step.Requests...)
+		status := 0
+		for _, request := range step.Requests {
+			if request == statusRead {
+				status++
+			}
+		}
+		if most := startRequests[step.Step]; len(step.Requests) > most.requests || status > most.status {
+			t.Errorf("%s asked the registry %d times, %d for status; it may ask %d and %d", step.Step, len(step.Requests), status, most.requests, most.status)
+		}
+	}
+	t.Logf("the start: %d\n%s", len(total), counted(total))
+}
+
+// Two connected members' messages ask the registry nothing once their
+// evidence is fresh, as it is the second time.
+func TestRegistryRequestsOfMessages(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	asked := registryRequests{receipts: filepath.Join(canonicalDir(t), "requests.jsonl")}
+	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", asked.receipts)
+	for _, setting := range []string{"AWEB_MEMBER_STANDING", "AW_COMMAND_STANDING"} {
+		t.Setenv(setting, "true")
+	}
+	w := newSeatBindingMembershipWorld(t, ctx)
+	ann, bob := w.binding.Team.ReaderHome, resolvedHome(t, w.op.teamWorld(t).memberNamed(t, ctx, "bob")).Root
+	for _, home := range []string{ann, bob} {
+		w.client(t, ctx, asked, home, "workspace", "connect", "--service", w.binding.Team.APIBase, "--team", w.binding.Team.ID)
+	}
+	step := func(round, home string, args ...string) map[string]any {
+		answer, requests := w.client(t, ctx, asked, home, args...)
+		name := strings.Join(args[:2], " ")
+		t.Logf("%s %3d  %s\n%s", round, len(requests), name, counted(requests))
+		if round == "second" && len(requests) > 0 {
+			t.Errorf("%s asked the registry with fresh evidence:\n%s", name, counted(requests))
+		}
+		return answer
+	}
+	for _, round := range []string{"first", "second"} {
+		step(round, ann, "mail", "send", "--to", "bob", "--subject", "hello "+round, "--body", "hello")
+		inbox := step(round, bob, "mail", "inbox")
+		messages, _ := inbox["messages"].([]any)
+		if len(messages) == 0 {
+			t.Fatalf("bob's inbox: %v", inbox)
+		}
+		step(round, bob, "mail", "reply", messages[0].(map[string]any)["message_id"].(string), "--body", "hello yourself")
+		step(round, ann, "mail", "inbox")
+		step(round, ann, "chat", "send-and-leave", "bob", "hello", "--start-conversation")
+		step(round, bob, "chat", "pending")
+	}
+}

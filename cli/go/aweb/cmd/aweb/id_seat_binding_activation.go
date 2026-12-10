@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,38 +15,20 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-// before_activation (seat-binding r4 §3 and §6.1): before the seat installs
+// A seat's activation (seat-binding r4 §3 and §6.1): before the seat installs
 // its team certificate, the Admission must be this binding's one current O4
 // admission. Read locally first: the owner's receipt is a closed admit
 // answer with a current status naming exactly this Admission, and the bound
 // team-key home's kept record (read without its signing key) is that same
-// original attempt and commitment; a hand-off has no such home to read. Then, after the machine, team and seat
-// reads, the seat's own exact fetch of the registered certificate must be
-// those bytes. Nothing is written, installed or granted.
-
-type seatBindingActivationFacts struct {
-	CertificateID     string `json:"certificate_id"`
-	CertificateSHA256 string `json:"certificate_sha256"`
-	Verified          bool   `json:"verified"`
-}
-
-type seatBindingActivationCheckOK struct {
-	Surface   seatBindingSurface         `json:"surface"`
-	Mode      string                     `json:"mode"`
-	Stage     string                     `json:"stage"`
-	BindingID string                     `json:"binding_id"`
-	Machine   seatBindingMachineFacts    `json:"machine"`
-	Team      seatBindingTeamFacts       `json:"team"`
-	Seat      seatBindingSeatFacts       `json:"seat"`
-	Admission seatBindingActivationFacts `json:"admission"`
-}
+// original attempt and commitment; a hand-off has no such home to read. Then the guarded
+// fetch's own exact fetch of the registered certificate must be those bytes.
 
 // commitment is the Admission as the admit answer names it.
 func (a seatBindingAdmission) commitment() admissionCommitment {
 	return admissionCommitment{TeamID: a.TeamID, RegistryURL: a.RegistryURL, MemberDIDKey: a.MemberDIDKey, CertificateID: a.CertificateID, CertificateSHA256: a.CertificateSHA256}
 }
 
-// readActivation is before_activation's local precondition: the Admission
+// readActivation is an activation's local precondition: the Admission
 // names this binding's team and seat, its receipt is the owner's closed
 // current answer for it, and the team-key home keeps that original
 // admission.
@@ -104,33 +84,6 @@ func readActivation(b seatBinding, seat seatBindingSeat, a seatBindingAdmission)
 	return nil
 }
 
-// checkActivationCertificate is the seat's own exact fetch, signed with its
-// key, of the registered certificate at the seat's admission registry: the
-// registry checks it current, and its file bytes must be the Admission's.
-func checkActivationCertificate(ctx context.Context, b seatBinding, seat issuedSeat, a seatBindingAdmission, resolver awid.TXTResolver) error {
-	registry, pin, err := admissionRegistry(ctx, seat.self.home, a.TeamID, resolver)
-	if err != nil {
-		if standinghome.CrossedRegistry(err) {
-			return seatBindingMismatch("the seat's own records disagree on %s's registry: %v", a.TeamID, err)
-		}
-		return seatBindingUnavailable("select the seat's admission registry for %s: %v", a.TeamID, err)
-	}
-	if !awid.SameRegistryOrigin(pin, a.RegistryURL) {
-		return seatBindingMismatch("the seat admits %s at %s, not the admission's %s", a.TeamID, pin, a.RegistryURL)
-	}
-	cert, err := registry.FetchTeamCertificate(ctx, pin, b.Team.Namespace, b.Team.Name, a.CertificateID, seat.self.key)
-	if err != nil {
-		if fetchUnavailable(err) {
-			return seatBindingUnavailable("fetch certificate %s of %s: %v", a.CertificateID, a.TeamID, err)
-		}
-		return seatBindingMismatch("certificate %s of %s is not current for the seat: %v", a.CertificateID, a.TeamID, err)
-	}
-	if r := checkAdmittedCertificate(cert, a, awid.ComputeDIDKey(seat.self.key.Public().(ed25519.PublicKey))); r != nil {
-		return r
-	}
-	return nil
-}
-
 // checkAdmittedCertificate is what the seat's fetched certificate must be,
 // whichever admitter signed it: the Admission's bytes, of its team, to the
 // seat's own key (compared to the key itself, not only to the Admission),
@@ -167,13 +120,13 @@ func fetchUnavailable(err error) bool {
 	return errors.As(err, &transport) || errors.As(err, &network)
 }
 
-// readHandoffActivation is before_activation's local precondition for a
+// readHandoffActivation is an activation's local precondition for a
 // hand-off. It names no admitter, and whoever holds the team key keeps its
 // record on its own computer, so nothing of that is read. The receipt is
 // bound to this start's own attempt instead: the admit intent the seat
 // handed off, at its digest, is this binding's admit of this seat to the
 // bound team, and the receipt answers exactly that attempt and intent. The
-// seat's own fetch, after the network reads, is the proof of admission.
+// seat's own fetch is the proof of admission.
 func readHandoffActivation(b seatBinding, seat seatBindingSeat, a seatBindingAdmission, receipt guardedAdmitOutput) error {
 	if a.Intent == nil {
 		return seatBindingMismatch("a hand-off's admission must name the admit intent the seat handed off")

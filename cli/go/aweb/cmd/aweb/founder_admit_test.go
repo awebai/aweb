@@ -498,7 +498,7 @@ func TestFounderHomeAdmitsAHandedOffSeat(t *testing.T) {
 	})
 }
 
-// withIntent is before_activation's input for a hand-off: the admission also
+// withIntent is the guarded fetch's file for a hand-off: the admission also
 // names the admit intent the seat handed off.
 func withIntent(t *testing.T, check, intent string) string {
 	t.Helper()
@@ -511,12 +511,12 @@ func withIntent(t *testing.T, check, intent string) string {
 		t.Fatal(err)
 	}
 	if intent != "" {
-		input["admission"].(map[string]any)["intent"] = map[string]any{"path": intent, "sha256": fileSHA256(t, intent)}
+		input["prior"].(map[string]any)["intent"] = map[string]any{"path": intent, "sha256": fileSHA256(t, intent)}
 	}
 	return writeSeatBindingJSON(t, input)
 }
 
-// TestHandedOffSeatActivatesByItsOwnFetch: before_activation for a hand-off
+// TestHandedOffSeatActivatesByItsOwnFetch: a hand-off's activation
 // reads no admitter's record. Its proof is the owner's receipt, one closed
 // current admit answer that is this start's own (the admit intent it handed
 // off, by binding, attempt and intent), and the seat's own fetch of that
@@ -540,11 +540,9 @@ func TestHandedOffSeatActivatesByItsOwnFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out := w.preflight(t, withIntent(t, activationCheck(t, binding, key, receipt, answer), intent)).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat", "admission")
+	seat := binding["seat_home"].(string)
 	admission := answer["admission"].(map[string]any)
-	if out["stage"] != "before_activation" || !reflect.DeepEqual(out["admission"], map[string]any{"certificate_id": admission["certificate_id"], "certificate_sha256": admission["certificate_sha256"], "verified": true}) {
-		t.Fatalf("answer %v", out)
-	}
+	certificateID := admission["certificate_id"].(string)
 	other := map[string]any{}
 	for k, v := range binding {
 		other[k] = v
@@ -552,23 +550,30 @@ func TestHandedOffSeatActivatesByItsOwnFetch(t *testing.T) {
 	other["binding_id"] = "c5d6e7f8-0912-4a3b-84c5-d6e7f8091a2b"
 	for name, input := range map[string]func(t *testing.T) string{
 		"a receipt of another attempt": func(t *testing.T) string {
-			return withIntent(t, activationCheck(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) { a["attempt_key"] = "b4c5d6e7-f809-4a1b-b2c3-d4e5f6071829" }), answer), intent)
+			return withIntent(t, w.fetchEffect(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) { a["attempt_key"] = "b4c5d6e7-f809-4a1b-b2c3-d4e5f6071829" }), answer), intent)
 		},
 		"a receipt with another intent": func(t *testing.T) string {
-			return withIntent(t, activationCheck(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) { a["intent_sha256"] = sha256Hex([]byte("another intent")) }), answer), intent)
+			return withIntent(t, w.fetchEffect(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) { a["intent_sha256"] = sha256Hex([]byte("another intent")) }), answer), intent)
 		},
 		"a pending receipt": func(t *testing.T) string {
-			return withIntent(t, activationCheck(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) { a["status"], a["registration"] = admissionStatusPending, registrationUnknown }), answer), intent)
+			return withIntent(t, w.fetchEffect(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) { a["status"], a["registration"] = admissionStatusPending, registrationUnknown }), answer), intent)
 		},
 		"an intent of another binding": func(t *testing.T) string {
-			return withIntent(t, activationCheck(t, binding, key, receipt, answer), w.admitEffect(t, other, key, admitAttempt))
+			return withIntent(t, w.fetchEffect(t, binding, key, receipt, answer), w.admitEffect(t, other, key, admitAttempt))
 		},
 		"no intent": func(t *testing.T) string {
-			return withIntent(t, activationCheck(t, binding, key, receipt, answer), "")
+			return withIntent(t, w.fetchEffect(t, binding, key, receipt, answer), "")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			requireGuardRefusal(t, w.preflight(t, input(t)), codeSeatBindingMismatch, 2)
+			requireGuardRefusal(t, w.guardedFetch(t, seat, certificateID, input(t)), codeSeatBindingMismatch, 2)
 		})
+	}
+
+	file := withIntent(t, w.fetchEffect(t, binding, key, receipt, answer), intent)
+	var out map[string]any
+	fetched := w.guardedFetch(t, seat, certificateID, file)
+	if err := json.Unmarshal(fetched.stdout, &out); err != nil || fetched.exit != 0 || out["status"] != string(certificateInstalled) || out["certificate_id"] != certificateID {
+		t.Fatalf("fetch: exit %d; stdout %s", fetched.exit, fetched.stdout)
 	}
 }

@@ -85,11 +85,7 @@ func TestSeatBindingPreflight(t *testing.T) {
 	defer cancel()
 	w := newSeatBindingMembershipWorld(t, ctx)
 	resolver := w.op.stack.TXTResolver()
-	machine, err := checkSeatBindingMachine(ctx, w.binding.Issuer, w.binding.Person, resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	team, err := checkSeatBindingTeam(ctx, w.binding.Team, resolver)
+	machine, err := machineFactsNow(ctx, w.binding.Issuer, w.binding.Person, resolver)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,10 +99,10 @@ func TestSeatBindingPreflight(t *testing.T) {
 	}
 
 	t.Run("before_create answers the facts it verified", func(t *testing.T) {
-		out := w.preflight(t, create(t, w.bindingJSON(t))).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat_home", "membership")
+		out := w.preflight(t, create(t, w.bindingJSON(t))).answer(t, "surface", "mode", "stage", "binding_id", "machine", "seat_home", "membership")
 		want := map[string]any{
 			"surface": surface, "mode": "check", "stage": "before_create", "binding_id": "0b6f0f5e-6a0e-4c4b-9a52-2c3a4f1b7d10",
-			"machine": asJSONObject(t, machine), "team": asJSONObject(t, team), "seat_home": "fresh",
+			"machine": asJSONObject(t, machine), "seat_home": "fresh",
 			"membership": map[string]any{"team_id": w.op.teamID, "certificate_id": w.handback.CertificateID, "certificate_sha256": w.handback.CertificateSHA256, "verified": true},
 		}
 		if !reflect.DeepEqual(out, want) {
@@ -119,8 +115,8 @@ func TestSeatBindingPreflight(t *testing.T) {
 		expected := asJSONObject(t, bound)
 		expected["issuer"].(map[string]any)["did_key"] = nil
 		file := writeSeatBindingJSON(t, map[string]any{"surface": seatBindingTestSurface(), "mode": "resolve", "expected": expected})
-		out := w.preflight(t, file).answer(t, "surface", "mode", "binding", "machine", "team")
-		want := map[string]any{"surface": surface, "mode": "resolve", "binding": bound, "machine": asJSONObject(t, machine), "team": asJSONObject(t, team)}
+		out := w.preflightWith(t, failingTXTResolver{}, file).answer(t, "surface", "mode", "binding")
+		want := map[string]any{"surface": surface, "mode": "resolve", "binding": bound}
 		if !reflect.DeepEqual(out, want) {
 			t.Fatalf("answer %v\nwant %v", out, want)
 		}
@@ -225,14 +221,14 @@ func TestSeatBindingPreflightRefusesTheKnownRegistrySplit(t *testing.T) {
 	machineBefore := treeOf(t, machine.Root)
 	resolver := cross.stack.TXTResolver()
 
-	t.Run("each fact verifies on its own, and resolve reports them", func(t *testing.T) {
-		if _, _, err := checkSeatBindingMembership(ctx, handbackRef(t, encodeMembershipHandback(w.handback)), w.binding, resolver); err != nil {
+	t.Run("the membership verifies on its own, and resolve answers the binding", func(t *testing.T) {
+		if _, _, err := membershipFactsNow(ctx, handbackRef(t, encodeMembershipHandback(w.handback)), w.binding, resolver); err != nil {
 			t.Fatalf("the split membership: %v", err)
 		}
 		expected := asJSONObject(t, bound)
 		expected["issuer"].(map[string]any)["did_key"] = nil
 		file := writeSeatBindingJSON(t, map[string]any{"surface": seatBindingTestSurface(), "mode": "resolve", "expected": expected})
-		w.preflight(t, file).answer(t, "surface", "mode", "binding", "machine", "team")
+		w.preflight(t, file).answer(t, "surface", "mode", "binding")
 	})
 
 	t.Run("before_create refuses the split", func(t *testing.T) {
