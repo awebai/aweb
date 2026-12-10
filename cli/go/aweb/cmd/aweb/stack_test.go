@@ -389,11 +389,14 @@ var sharedSettings = []string{
 var sharedStacks = map[string]*stackRun{}
 
 // sharedStackKey names the shared stack that serves settings. A test whose
-// settings change how the services behave, or that writes zone files at
-// start, has a stack of its own.
+// settings change how the services behave, or that has any in its
+// environment, where a lease does not look, has a stack of its own.
 func sharedStackKey(settings map[string]string) (string, bool) {
-	if os.Getenv("AW_COMMAND_DNS_ZONE_DIR") != "" {
-		return "", false
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "AW_COMMAND_") || slices.Contains(sharedSettings, name) {
+			return "", false
+		}
 	}
 	var key []string
 	for name, value := range settings {
