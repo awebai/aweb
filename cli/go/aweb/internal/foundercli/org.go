@@ -50,7 +50,11 @@ func Options(cmd *cobra.Command, name, identityHome string) (orgcreate.Options, 
 func formatAnswer(out orgcreate.Result) string {
 	var b strings.Builder
 	if out.Status == "created" {
-		fmt.Fprintf(&b, "%s is ready, at %s. Its settings are in aweb-org.yaml, in this directory.\n", out.Name, out.Domain)
+		settings := "Its settings are in aweb-org.yaml, in this directory."
+		if out.DefinitionMissing {
+			settings = "Its settings have changed since you made it: put your copy of its aweb-org.yaml in this directory."
+		}
+		fmt.Fprintf(&b, "%s is ready, at %s. %s\n", out.Name, out.Domain, settings)
 		if out.Selection != nil {
 			fmt.Fprintln(&b, out.Selection.Message)
 		}

@@ -68,6 +68,9 @@ type Result struct {
 	Registry      string `json:"registry_url,omitempty"`
 	DNS           DNS    `json:"dns"`
 	FinishCommand string `json:"finish_command"`
+	// DefinitionMissing is whether the directory has no aweb-org.yaml, and the
+	// organisation has changed since its founding, whose file would undo that.
+	DefinitionMissing bool `json:"definition_missing,omitempty"`
 	// KeysDirectory holds an own-domain organisation's keys.
 	KeysDirectory  string `json:"keys_directory,omitempty"`
 	ProofRequested bool   `json:"proof_requested"`
@@ -634,7 +637,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if err := pathpreflight.PreflightFile(definitionPath, "organisation definition", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
 		return result, err
 	}
-	if raw, err := os.ReadFile(definitionPath); err == nil && !bytesEqual(raw, definition) {
+	if raw, err := os.ReadFile(definitionPath); err == nil && !s.Completed && !bytesEqual(raw, definition) {
 		return result, refuse("definition_conflict", "aweb-org.yaml already holds another definition; keep it unchanged and choose a fresh target directory.")
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return result, err
@@ -755,13 +758,17 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 			return result, err
 		}
 	}
-	if raw, err := os.ReadFile(definitionPath); errors.Is(err, os.ErrNotExist) {
+	raw, err := os.ReadFile(definitionPath)
+	switch {
+	case errors.Is(err, os.ErrNotExist) && s.Completed && !op.recordIsFirst(ns):
+		result.DefinitionMissing = true
+	case errors.Is(err, os.ErrNotExist):
 		if err := atomicfile.WriteExclusive(definitionPath, definition, 0644); err != nil {
 			return result, err
 		}
-	} else if err != nil {
+	case err != nil:
 		return result, err
-	} else if !bytesEqual(raw, definition) {
+	case !s.Completed && !bytesEqual(raw, definition):
 		return result, refuse("definition_conflict", "The target definition changed during founding; it was not overwritten.")
 	}
 	s.Completed = true
@@ -808,6 +815,9 @@ func (op *operation) namespace(ns *awid.RegistryNamespace) error {
 	}
 	return nil
 }
+
+// record checks the organisation's public record: the one this founding made
+// until it is complete, and then whichever its controller has signed since.
 func (op *operation) record(ns *awid.RegistryNamespace) error {
 	signed, err := awid.DecodeOrganisationRecord(ns.OrganisationRecord)
 	if err != nil {
@@ -816,10 +826,17 @@ func (op *operation) record(ns *awid.RegistryNamespace) error {
 	if err := awid.VerifyOrganisationRecord(signed, op.state.Domain, op.state.Registry, op.state.ControllerDID); err != nil {
 		return err
 	}
-	if !equal(signed, op.state.Organisation) {
+	if !op.state.Completed && !op.recordIsFirst(ns) {
 		return refuse("organisation_already_founded", "The current organisation differs from this founding original; no replacement was attempted.")
 	}
 	return nil
+}
+
+// recordIsFirst is whether the organisation's record is the one its founding
+// made.
+func (op *operation) recordIsFirst(ns *awid.RegistryNamespace) bool {
+	signed, err := awid.DecodeOrganisationRecord(ns.OrganisationRecord)
+	return err == nil && equal(signed, op.state.Organisation)
 }
 func (op *operation) checkArtifacts(keys []ed25519.PrivateKey) error {
 	s := op.state

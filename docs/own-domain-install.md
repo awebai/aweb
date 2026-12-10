@@ -60,7 +60,8 @@ mistake is the domain twice in the name.
 
 When it is ready, it tells you where its keys are. **Make a copy of that
 directory and keep it private**, as you would a password. Do not put it in
-Git. [Below](#if-you-lose-this-computer) is how to use the copy.
+Git. Copy `aweb-org.yaml` too, each time you change it.
+[Below](#if-you-lose-this-computer) is how to use the copies.
 
 ## 4. Add this machine
 
@@ -107,8 +108,8 @@ cd ~
 aweb team join
 ```
 
-Bob can now write to you and to your agents. For now, only you can start
-agents, on this computer.
+Bob can now write to you and to your agents. Only you can start agents, on
+this computer.
 
 ## If you lose this computer
 
@@ -123,9 +124,11 @@ cd ~/acme
 aweb org create --root-domain acme.com acme
 ```
 
-You have your organization again. Then do steps 4 and 5.
+You have your organization again. If it asks for your copy of `aweb-org.yaml`,
+put it in this directory. Then do steps 4 and 5.
 
-Without a copy, aweb cannot give you the keys back.
+Without a copy, aweb cannot give you the keys back. And the keys on the lost
+computer still work: whoever has it controls your organization.
 
 ## Later: a new version
 
