@@ -10,6 +10,7 @@ import json
 import logging
 import time
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import InitVar, asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -88,7 +89,7 @@ from awid.organisation_record import (
 from awid.ratelimit import normalize_service_token
 from awid.registry_auth import RegistryRequestAuth, path_signature_headers
 from awid.registry_paths import address_segment
-from awid.registry_transport import RegistryOverrideTransport
+from awid.registry_transport import NamedRegistryReads, RegistryOverrideTransport
 from awid.registry_types import (
     DIDKeyNotFoundError as DIDKeyNotFoundError,
 )
@@ -130,6 +131,10 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 MAX_REGISTRY_RESPONSE_BYTES = 10 * 1024 * 1024
 MAX_REGISTRY_ERROR_BYTES = 64 * 1024
+# An answer of a registry other than the configured one: room for a page of 200
+# team certificates, and times MAX_NAMED_REGISTRY_READS what such registries can
+# make this process hold.
+MAX_NAMED_REGISTRY_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REGISTRY_PAGES = 500
 
 
@@ -579,6 +584,7 @@ async def _stream_registry_request(
     json: dict[str, Any] | None,
     content: bytes | None,
     request_kind: _RegistryRequestKind,
+    max_response_bytes: int,
 ) -> _RegistryHTTPResponse:
     """Close one bounded response before any retry wait; never read a throttled read body."""
     async with client.stream(
@@ -588,9 +594,7 @@ async def _stream_registry_request(
             response_content = b""
         else:
             succeeded = 200 <= response.status_code < 300
-            max_bytes = (
-                MAX_REGISTRY_RESPONSE_BYTES if succeeded else MAX_REGISTRY_ERROR_BYTES
-            )
+            max_bytes = max_response_bytes if succeeded else MAX_REGISTRY_ERROR_BYTES
             try:
                 response_content = await _read_bounded_response(response, max_bytes)
             except ValueError as exc:
@@ -657,6 +661,9 @@ class RegistryClient:
     _http_client: httpx.AsyncClient = field(init=False, repr=False, compare=False)
     _override_http_client: httpx.AsyncClient | None = field(
         init=False, repr=False, compare=False
+    )
+    _named_registry_reads: NamedRegistryReads = field(
+        default_factory=NamedRegistryReads, init=False, repr=False, compare=False
     )
 
     def __post_init__(self, domain_verifier: DomainVerifier | None = None) -> None:
@@ -996,15 +1003,24 @@ class RegistryClient:
                                 signed_by_caller=caller_proof,
                             )
                         )
-                    response = await _stream_registry_request(
-                        client=http_client,
-                        method=method,
-                        url=f"{self._resolved_base_url(registry_url=registry_url)}{path}",
-                        headers=request_headers,
-                        json=json,
-                        content=content,
-                        request_kind=request_kind,
-                    )
+                    origin = self._resolved_base_url(registry_url=registry_url)
+                    with (
+                        nullcontext()
+                        if home_registry
+                        else self._named_registry_reads.one(origin)
+                    ):
+                        response = await _stream_registry_request(
+                            client=http_client,
+                            method=method,
+                            url=f"{origin}{path}",
+                            headers=request_headers,
+                            json=json,
+                            content=content,
+                            request_kind=request_kind,
+                            max_response_bytes=MAX_REGISTRY_RESPONSE_BYTES
+                            if home_registry
+                            else MAX_NAMED_REGISTRY_RESPONSE_BYTES,
+                        )
                     response_content = response.content
                     if response.status_code != 429 or not read_request:
                         break
@@ -1053,12 +1069,15 @@ class RegistryClient:
             )
         parsed = {}
         if response_content:
-            parsed = json_loads(
-                response_content,
-                object_pairs_hook=_unique_json_object
-                if reject_duplicate_members
-                else None,
-            )
+            try:
+                parsed = json_loads(
+                    response_content,
+                    object_pairs_hook=_unique_json_object
+                    if reject_duplicate_members
+                    else None,
+                )
+            except RecursionError as exc:
+                raise ValueError("the JSON answer is nested too deeply") from exc
         # Cancellation is delivered at awaits. Also enforce the same original
         # budget after synchronous JSON decoding, before returning authority.
         if _read_retry_now() >= deadline:
