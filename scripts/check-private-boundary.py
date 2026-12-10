@@ -90,6 +90,10 @@ HOSTED_ENDPOINT_BASELINE = {
     "/api/v1/spawn/agent-invitations",
     "/api/v1/spawn/agent-invitations/inspect",
     "/api/v1/spawn/agent-invitations/accept",
+    # The agent's own key ends its own hosted membership (docs/design/
+    # aweb-cli.md, Own leave). Deliberate public interface: only its team and
+    # certificate ids are sent.
+    "/api/v1/spawn/agent-leave",
     # Hosted team creation by a member of the acting team (aweb O8 .33;
     # docs/design/aweb-cli.md section 3.7). Deliberate new public operator
     # interface: the service keeps the new team's key, and the client confirms
