@@ -477,6 +477,20 @@ func (c *RegistryClient) ListCertificates(
 	activeOnly bool,
 	signingKey ed25519.PrivateKey,
 ) ([]RegistryCertificate, error) {
+	return c.listCertificates(ctx, registryURL, domain, name, activeOnly, func(path string) (map[string]string, error) {
+		return optionalSignedPathHeaders(http.MethodGet, path, signingKey), nil
+	})
+}
+
+// ListCertificatesWithSigner is ListCertificates signed by a member whose key
+// stays in interactive custody, as GetTeamWithSigner signs the team's read.
+func (c *RegistryClient) ListCertificatesWithSigner(ctx context.Context, registryURL, domain, name string, activeOnly bool, did string, sign InteractiveSigner) ([]RegistryCertificate, error) {
+	return c.listCertificates(ctx, registryURL, domain, name, activeOnly, func(path string) (map[string]string, error) {
+		return interactiveSignedPathHeaders(http.MethodGet, path, did, sign, "list the members of "+strings.TrimSpace(name)+":"+canonicalizeDomain(domain))
+	})
+}
+
+func (c *RegistryClient) listCertificates(ctx context.Context, registryURL, domain, name string, activeOnly bool, headers func(path string) (map[string]string, error)) ([]RegistryCertificate, error) {
 	domain = canonicalizeDomain(domain)
 	name = strings.TrimSpace(name)
 	teamID := BuildTeamID(domain, name)
@@ -493,8 +507,12 @@ func (c *RegistryClient) ListCertificates(
 		if cursor != "" {
 			path += "&cursor=" + urlQueryEscape(cursor)
 		}
+		signed, err := headers(path)
+		if err != nil {
+			return nil, err
+		}
 		var out certificateListResponse
-		if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, optionalSignedPathHeaders(http.MethodGet, path, signingKey), nil, &out); err != nil {
+		if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, signed, nil, &out); err != nil {
 			return nil, err
 		}
 		certificates = append(certificates, out.Certificates...)
