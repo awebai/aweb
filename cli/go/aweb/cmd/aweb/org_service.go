@@ -9,6 +9,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 )
 
 // serveFounding has a service serve the teams of the own-domain founding
@@ -53,6 +54,41 @@ func serveFounding(ctx context.Context, out *orgcreate.Result, service string, r
 		out.Connected = connectJoined(ctx, person, "", out.MainTeamID, resolver, errOut)
 	}
 	return nil
+}
+
+// serveFounderTeam has the service of the admin team of the founding at home,
+// if it has one, serve teamID too, and connects the founder, where they are
+// the person signed in here. It answers the service that serves teamID.
+func serveFounderTeam(ctx context.Context, home, teamID string, resolver awid.TXTResolver, errOut io.Writer) (string, error) {
+	domain, name, err := awid.ParseTeamID(teamID)
+	if err != nil {
+		return "", err
+	}
+	source := founderTeamAuthority(home, resolver)
+	var none *teamServerRecordMissing
+	service, err := publishedServer(ctx, domain, "admin", resolver, source)
+	if err != nil && !errors.As(err, &none) {
+		return "", err
+	}
+	if err := serveTeam(ctx, teamID, service, false, resolver, source); err != nil {
+		return "", err
+	}
+	serving, err := publishedServer(ctx, domain, name, resolver, source)
+	if errors.As(err, &none) {
+		return "", nil
+	}
+	if err != nil || !foundedHere(domain) {
+		return serving, err
+	}
+	selection, err := personlocal.Selected()
+	if err != nil {
+		return "", err
+	}
+	person := &personSelection{ID: selection.ID, Domain: selection.Domain, Show: errOut}
+	personAt(person)
+	defer askPassphraseOnce(person)()
+	connectJoined(ctx, person, "", teamID, resolver, errOut)
+	return serving, nil
 }
 
 // serveTeam registers teamID with service and publishes that it serves it. A

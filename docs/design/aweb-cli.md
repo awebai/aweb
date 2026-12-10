@@ -2045,6 +2045,9 @@ controller at its pinned registry, once the domain's `_awid` record names
 both. The new team's key is kept in HOME's `team-keys/`, and `--founder-home`
 then acts for that team as it does for the admin team: invite, register,
 set-server and the hand-off admission. The founder lock is held throughout.
+The service the domain's admin team publishes then serves the team too, as
+`service_url` says, and the founder, if signed in here, is connected to it;
+with none, the team is left unserved. The same command again finishes it.
 Beside `--service`, `--registry`, `--identity-home` or an ambient standing
 home it is usage.
 

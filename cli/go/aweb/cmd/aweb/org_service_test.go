@@ -79,3 +79,31 @@ func TestAFoundingsTeamsAreServed(t *testing.T) {
 	}
 	served(base)
 }
+
+// A team the founder makes later is served where their admin team is, with
+// them connected to it, so an agent can start in it.
+func TestAFoundersLaterTeamIsServed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	founder, _, run := w.mailing(t, ctx)
+	noHomeSelected(t)
+	for _, again := range []string{"first", "again"} {
+		made := run("id", "team", "create", "--name", "crew").answer(t, "registry_url", "service_url", "status", "team_did_key", "team_id", "team_key_path")
+		if made["service_url"] != w.stack.ServerURL {
+			t.Fatalf("%s: the team is served at %v, want %s", again, made["service_url"], w.stack.ServerURL)
+		}
+	}
+	serving, err := publishedServer(ctx, w.domain, "crew", w.stack.TXTResolver(), founderTeamAuthority(w.home, w.stack.TXTResolver()))
+	if err != nil || serving != w.stack.ServerURL {
+		t.Fatalf("the team publishes %q, %v", serving, err)
+	}
+	selected, err := loadHumanParent(founder.Domain, founder.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	membership, err := readPersonMembership(selected, awid.BuildTeamID(w.domain, "crew"))
+	if err != nil || membership.awebURL == "" {
+		t.Fatalf("the founder is not connected to the team: %+v, %v", membership, err)
+	}
+}
