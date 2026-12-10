@@ -630,7 +630,8 @@ warned of, and the founding stands.
 already runs this release, `machine add` does nothing to it. When it cannot
 start, the machine stays added, and the command says so and fails; running
 `aweb machine add` again tries again. On a machine with neither launchd nor
-systemd, or under another `HOME`, the machine is added and the command warns.
+systemd running (a container may have only `systemctl`), or under another
+`HOME`, the machine is added and the command warns.
 
 **Commands.** `aweb wake service install | status | remove [--json]`:
 - `install` is what `machine add` runs, and is how an upgraded aweb replaces
@@ -676,7 +677,7 @@ changed:
 | `wake_service_state_dir` | `install`: `AWEB_STANDING_WAKE_STATE_DIR` is set, and the unit would not carry it |
 | `wake_service_home` | `install`, `remove`: `HOME` is not the user's own, whose one service launchd and systemd would replace |
 | `wake_service_path` | `install`: the framework or the host's Node.js fails its proof (section 2.8.1) |
-| `wake_service_unsupported` | the machine has neither launchd nor systemd |
+| `wake_service_unsupported` | the machine has neither launchd nor systemd running |
 | `wake_service_conflict` | the file at the unit's path was not written by `install` |
 | `wake_service_unsupervised` | `install`: a broker started by hand is running |
 

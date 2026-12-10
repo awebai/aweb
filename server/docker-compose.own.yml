@@ -1,0 +1,65 @@
+# What docker-compose.yml lacks for a server on the internet, at two names of
+# your domain: TLS, and the registry's signing key. docs/own-servers-install.md
+# is how to run it.
+services:
+  front:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      AWEB_HOSTNAME: ${AWEB_HOSTNAME:?AWEB_HOSTNAME is required, the server's name, such as aweb.acme.com}
+      REGISTRY_HOSTNAME: ${REGISTRY_HOSTNAME:?REGISTRY_HOSTNAME is required, the registry's name, such as registry.acme.com}
+    volumes:
+      - ./Caddyfile.own:/etc/caddy/Caddyfile:ro
+      # The TLS certificates, so that a restart does not ask for new ones.
+      - front_data:/data
+    networks:
+      default:
+        # The server reaches the registry by its public name, without leaving
+        # this machine.
+        aliases:
+          - ${AWEB_HOSTNAME}
+          - ${REGISTRY_HOSTNAME}
+
+  # Makes the key the registry signs its feed with, once.
+  registry-key:
+    image: redis:7-alpine
+    user: "0:0"
+    network_mode: none
+    entrypoint: ["sh", "/make-key.sh", "/keys"]
+    volumes:
+      - ./make-registry-key.sh:/make-key.sh:ro
+      - registry_key:/keys
+
+  awid:
+    # Nothing outside reaches it but through the front.
+    ports: !reset []
+    environment:
+      APP_ENV: production
+      AWID_PUBLIC_ORIGINS: https://${REGISTRY_HOSTNAME}
+      AWID_STANDING_SIGNING_KEY_FILE: /run/registry-key/standing.pem
+      # Only the front and the server reach it; the front says who asks
+      # (docs/awid-sot.md, "Client IP rate attribution").
+      FORWARDED_ALLOW_IPS: "*"
+    volumes:
+      - registry_key:/run/registry-key:ro
+    depends_on:
+      registry-key:
+        condition: service_completed_successfully
+
+  aweb:
+    ports: !reset []
+    environment:
+      APP_ENV: production
+      AWEB_PUBLIC_ORIGIN: https://${AWEB_HOSTNAME}
+      AWID_REGISTRY_URL: https://${REGISTRY_HOSTNAME}
+      AWID_PUBLIC_REGISTRY_URL: https://${REGISTRY_HOSTNAME}
+    depends_on:
+      front:
+        condition: service_started
+
+volumes:
+  front_data:
+  registry_key:
