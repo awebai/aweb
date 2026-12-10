@@ -3,14 +3,21 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // A hosted sign-in person who is a member of a team reads that team's
@@ -62,6 +69,11 @@ func TestPersonReadsTheirTeamsServerRecord(t *testing.T) {
 	}
 	if listed.TeamID != adminID || len(names) != 2 || !slices.Contains(names, "alice human") {
 		t.Fatalf("%s's members are %v; want its founder and alice", listed.TeamID, names)
+	}
+	// A start reads it too, to give its agent a name of its own, and needs
+	// nobody at a terminal: it may be an agent's, or the desktop app's.
+	if taken := namesAStartReads(t, ctx, w, adminID, selection); !slices.Contains(taken, "alice") || len(taken) != 2 {
+		t.Fatalf("a start reads the names %v in %s; want its founder's and alice", taken, adminID)
 	}
 	domain, name, err := awid.ParseTeamID(adminID)
 	if err != nil {
@@ -131,4 +143,57 @@ func (r overriddenTXT) LookupTXT(ctx context.Context, name string) ([]string, er
 		return []string{r.value}, nil
 	}
 	return r.TXTResolver.LookupTXT(ctx, name)
+}
+
+// namesAStartReads is what the framework's namesIn reads for a start in
+// teamID as the selected person, run by an agent, with no terminal.
+func namesAStartReads(t *testing.T, ctx context.Context, w foundedWorld, teamID string, selection personlocal.Selection) []string {
+	t.Helper()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The framework runs the aweb beside it: here, this test binary.
+	pair := canonicalDir(t)
+	framework := filepath.Join(pair, "framework")
+	if err := os.CopyFS(filepath.Join(framework, "lib"), os.DirFS("../../../../../framework/lib")); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := os.ReadFile("../../../../../framework/package.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(framework, "package.json"), manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source, err := filepath.Abs("../../../../../framework")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for target, link := range map[string]string{
+		filepath.Join(source, "node_modules"): filepath.Join(framework, "node_modules"),
+		filepath.Join(source, "packages"):     filepath.Join(framework, "packages"),
+		binary:                                filepath.Join(pair, "aweb"),
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	node := exec.CommandContext(ctx, "node", "--input-type=module", "-e",
+		`const { namesIn } = await import(process.argv[1]);
+console.log(JSON.stringify(namesIn(process.argv[2], { did_aw: process.argv[3], domain: process.argv[4] })));`,
+		"file://"+filepath.Join(framework, "lib", "seat-settings.mjs"), teamID, selection.ID, selection.Domain)
+	node.Env = append(os.Environ(), clientZoneEnv+"="+w.stack.zoneAddress(), "CLAUDECODE=1", standinghome.EnvVar+"="+pair)
+	node.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	var stderr bytes.Buffer
+	node.Stderr = &stderr
+	answer, err := node.Output()
+	if err != nil {
+		t.Fatalf("read the names as a start does: %v\n%s", err, stderr.String())
+	}
+	var names []string
+	if err := json.Unmarshal(answer, &names); err != nil {
+		t.Fatalf("the names a start reads: %v\n%s", err, answer)
+	}
+	return names
 }

@@ -44,10 +44,10 @@ function memberIn(team) {
   return { person: json.person, kept, sha256 };
 }
 
-/** The name of each member `team` has or has had, read as the person. A member's who left is kept by the team's
- *  service, and its mail with it, so it is nobody else's. */
-export function namesIn(team) {
-  const { json, why } = ask(nativeClient(), ["id", "team", "members", "--team-id", team, "--include-revoked", "--json"]);
+/** The name of each member `team` has or has had, read as `person`, whom nothing here asks to be at a terminal.
+ *  A member's who left is kept by the team's service, and its mail with it, so it is nobody else's. */
+export function namesIn(team, person) {
+  const { json, why } = ask(nativeClient(), ["id", "team", "members", "--team-id", team, "--include-revoked", "--human", person.did_aw, "--human-domain", person.domain, "--json"]);
   if (why) throw fail("E_TEAM_MEMBERSHIP", `the names taken in ${team} could not be read: ${why}`);
   return json.members.map((m) => m.alias);
 }
@@ -68,8 +68,8 @@ export function chooseTeam(asked) {
 /** chooseTeam over `teams` (a resolution's). */
 export const ownTeam = (teams) => chooseTeam(teams.map(({ label, team }) => ({ label, member: memberIn(team) })));
 
-/** aweb.messaging's settings for a start of `resolution` (lib/instance-resolution.mjs), or null when the
- *  soul takes no messaging. `member` is the person's membership, when ownTeam has read it. */
+/** aweb.messaging's settings for a start of `resolution` (lib/instance-resolution.mjs), and the person they are
+ *  for, or null when the soul takes no messaging. `member` is the person's membership, when ownTeam has read it. */
 export function seatSettings(resolution, member) {
   if (resolution.slots.messaging !== MESSAGING) return null;
   const team = resolution.defaultTeam?.team;
@@ -99,7 +99,7 @@ export function seatSettings(resolution, member) {
     mkdirSync(invitations, { recursive: true, mode: 0o700 });
     admission = { hosted_invitation_file: join(invitations, randomUUID()) };
   } else throw fail("E_TEAM_ADMISSION", `you cannot start an agent in ${team} here: its key is on its founder's computer, so ask its founder to start the agent there`);
-  return {
+  const settings = {
     enrollment_identity_home: machine, enrollment_id: who.json.id, enrollment_domain: who.json.domain,
     enrollment_registry_url: person.registry_url, enrollment_person: person.did_aw,
     enrollment_result: enrollment, enrollment_result_sha256: digest(enrollment),
@@ -107,4 +107,5 @@ export function seatSettings(resolution, member) {
     membership_handback: member.kept, membership_handback_sha256: member.sha256,
     ...admission,
   };
+  return { settings, person };
 }
