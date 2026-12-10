@@ -125,17 +125,21 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 	teamKey := append(ed25519.PrivateKey{}, authority.Key...)
 	authority.Close()
 	registry := w.op.registry(t)
-	listed, err := registry.ListCertificates(ctx, w.founded.pin, w.founded.domain, orgcreate.MainTeam, true, teamKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, certificate := range listed {
-		if certificate.MemberDIDKey == key {
-			if err := registry.RevokeCertificate(ctx, w.founded.pin, w.founded.domain, orgcreate.MainTeam, certificate.CertificateID, teamKey); err != nil {
-				t.Fatal(err)
+	leaves := func(key string) {
+		t.Helper()
+		listed, err := registry.ListCertificates(ctx, w.founded.pin, w.founded.domain, orgcreate.MainTeam, true, teamKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, certificate := range listed {
+			if certificate.MemberDIDKey == key {
+				if err := registry.RevokeCertificate(ctx, w.founded.pin, w.founded.domain, orgcreate.MainTeam, certificate.CertificateID, teamKey); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 	}
+	leaves(key)
 
 	t.Run("a request that ended", func(t *testing.T) {
 		late, file := w.newAgent(t, "3d4e5f6a-7b8c-4d9e-8f9a-2b3c4d5e6f7a")
@@ -155,6 +159,49 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 			t.Fatalf("answered %+v, %v", answer, err)
 		}
 		admitted(over(), late)
+		leaves(late)
+	})
+
+	t.Run("a request that ended, which the service no longer has", func(t *testing.T) {
+		binding, gone := w.handedOff(t, "6a7b8c9d-0e1f-4a2b-9c2d-5e6f7a8b9c0d")
+		file := w.admitEffect(t, binding, gone, admitAttempt)
+		effect, err := readSeatBindingEffect(file, "admit")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file+".request", w.asks(t, effect, time.Now().Add(-2*teamAdmissionRequestLife)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refused(w.askHolder(t, gone, file), 2, codeKeyHolderUnanswered, "No answer from")
+		if answer, err := w.answer(t, ctx, w.asks(t, effect, time.Now())); err != nil || answer.certificate == nil {
+			t.Fatalf("answered %+v, %v", answer, err)
+		}
+		admitted(w.askHolder(t, gone, file), gone)
+		leaves(gone)
+	})
+
+	t.Run("two computers with the team's key", func(t *testing.T) {
+		both, file := w.newAgent(t, "7b8c9d0e-1f2a-4b3c-8d3e-6f7a8b9c0d1e")
+		refused(w.askHolder(t, both, file), 1, codeKeyHolderWaiting, "")
+		signed, err := os.ReadFile(file + ".request")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answer, err := w.answer(t, ctx, signed); err != nil || answer.certificate == nil {
+			t.Fatalf("the first answered %+v, %v", answer, err)
+		}
+		request, err := readTeamAdmissionRequest(signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The second has no record of it.
+		if err := admissionRecordFile(w.founded.home, request.effect.binding.BindingID).Remove(); err != nil {
+			t.Fatal(err)
+		}
+		holder.answerAll(ctx)
+		admitted(w.askHolder(t, both, file), both)
+		leaves(both)
+		refused(w.askHolder(t, both, file), 2, codeAgentAdmittedAlready, "")
 	})
 
 	t.Run("a team with powers takes no request", func(t *testing.T) {

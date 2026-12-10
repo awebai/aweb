@@ -306,15 +306,20 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 		Answer *signedAnswer `json:"answer"`
 		Holder string        `json:"holder"`
 	}
-	if err := postToService(ctx, "team admission request", base, teamAdmissionPath, signed, &out); err != nil {
-		if code := awid.RefusalCode(err); code != "" && !serviceFault(err) {
-			message := err.Error()
-			if _, said, coded := awid.CodedRefusal(err); coded {
-				message = said
-			}
-			return guardedAdmitOutput{}, &refusal{code: code, message: message, exit: 2}
+	asking := postToService(ctx, "team admission request", base, teamAdmissionPath, signed, &out)
+	if code := awid.RefusalCode(asking); asking != nil && (code == "" || serviceFault(asking)) {
+		asking = seatBindingUnavailable("%v", asking)
+	} else if asking != nil {
+		message := asking.Error()
+		if _, said, coded := awid.CodedRefusal(asking); coded {
+			message = said
 		}
-		return guardedAdmitOutput{}, seatBindingUnavailable("%v", err)
+		asking = &refusal{code: code, message: message, exit: 2}
+	}
+	// The service keeps a request that has ended only for a while: what it
+	// says of one it no longer has settles nothing.
+	if asking != nil && !ended {
+		return guardedAdmitOutput{}, asking
 	}
 	if !asked {
 		if err := kept.Write(signed); err != nil {
@@ -323,6 +328,17 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 	}
 	if out.Answer != nil {
 		cert, err := out.Answer.certificate(request, member.cert.TeamDIDKey, origin)
+		var refused *refusal
+		if errors.As(err, &refused) && refused.code == codeAgentAdmittedAlready {
+			// By another computer with the same key, which answered second.
+			found, registryErr := registeredOf(ctx, effect, resolver)
+			if registryErr != nil {
+				return guardedAdmitOutput{}, registryErr
+			}
+			if found != nil {
+				cert, err = found, nil
+			}
+		}
 		if err != nil {
 			return guardedAdmitOutput{}, err
 		}
@@ -343,6 +359,10 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 	}
 	if cert != nil {
 		return admittedByHolder(ctx, effect, cert, resolver)
+	}
+	var unavailable *refusal
+	if errors.As(asking, &unavailable) && unavailable.code == codeSeatBindingUnavailable {
+		return guardedAdmitOutput{}, asking
 	}
 	return guardedAdmitOutput{}, refuse(codeKeyHolderUnanswered, "No answer from %s. Start the agent again when it is on.", whose)
 }
@@ -462,6 +482,7 @@ func startKeyHolder(ctx context.Context, service func() (wakeservice.Service, er
 		fmt.Fprintf(errOut, "Warning: %v. Until the wake service runs here, the agents that other members start wait for this computer; aweb machine add starts it.\n", err)
 		return
 	}
+	fmt.Fprintln(errOut, "While this computer is on, it lets the agents that members start into ordinary teams, without asking anybody.")
 	for _, warning := range out.Warnings {
 		fmt.Fprintf(errOut, "Warning: %s\n", warning)
 	}
