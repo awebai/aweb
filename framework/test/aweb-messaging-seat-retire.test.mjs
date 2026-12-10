@@ -70,6 +70,7 @@ test("an agent of a hosted team leaves it with its own key, through the team's s
   assert.deepEqual(r.meta, { retired: true });
   const refused = retire(h, startedSeat(h, "wake", hosted), { env: { OATS_SETTINGS: "{}" }, answer: (argv) => argv.includes("leave") ? { status: 2, json: { error: { code: "roster_reduction_unavailable", message: "no" } } } : { status: 0, json: {} } });
   assert.equal(refused.meta.reason, "seat_member");
+  assert.equal(refused.refusal, undefined);
   assert.match(refused.warning, /aweb id team leave: no;.*home is kept/);
 });
 
@@ -89,6 +90,43 @@ test("a step that fails keeps the home, saying why", (t) => {
   const member = retire(h, startedSeat(h, "wake"), failing("remove-member"));
   assert.equal(member.meta.reason, "seat_member");
   assert.match(member.warning, /rate limit exceeded/);
+});
+
+test("what the key holder was asked is asked again, once its time is past; a member it admitted leaves through it, with its own key", (t) => {
+  const h = home(t), env = { OATS_SETTINGS: JSON.stringify({ team_key_holder: true }) };
+  const team = { admission: "handoff", registry_url: "https://registry.example", api_base: "https://aweb.example" };
+  const intent = join(h, "admit.json");
+  writeFileSync(intent, JSON.stringify({ call: { arguments: { team: "admin", namespace: "acme.example", did: "did:key:z6MkSeat", name: "dev-1" } } }));
+  const asked = withStep(startedSeat(h, "import", team), "admit", { state: "intended", attempt_key: "k", intent: { path: intent, sha256: "0".repeat(64) } });
+  const { binding } = asked;
+  const answered = (fields = {}) => {
+    const json = {
+      surface: { name: "standing-seat-binding", version: 1 }, mode: "effect", operation: "admit", binding_id: binding.binding_id, attempt_key: "k", intent_sha256: "0".repeat(64),
+      status: "already_admitted", registration: "current", ...fields,
+      admission: { team_id: binding.team.id, registry_url: "https://registry.example", member_did_key: "did:key:z6MkSeat", certificate_id: CERTIFICATE },
+    };
+    return { status: 0, json, stdout: `${JSON.stringify(json)}\n` };
+  };
+  const again = ["/pair/aweb", "id", "team", "add-member", "--team", "admin", "--namespace", "acme.example", "--did", "did:key:z6MkSeat", "--name", "dev-1", "--local", "--expected-binding-file", intent, "--key-holder", "--json"];
+  const leave = ["/pair/aweb", "--identity-home", join(h, SEAT_HOME), "id", "team", "leave", "--team", "admin", "--namespace", "acme.example", "--cert-id", CERTIFICATE, "--service", "https://aweb.example", "--key-holder", "--json"];
+
+  const none = retire(h, asked, { env, answer: () => ({ status: 1, json: { error: { code: "key_holder_unanswered", message: "no" } } }) });
+  assert.deepEqual([none.ran, none.meta], [[again], { retired: true }]);
+  const late = retire(h, asked, { env, answer: (argv) => argv.includes("add-member") ? answered() : { status: 0, json: {} } });
+  assert.deepEqual([late.ran, late.meta], [[again, leave], { retired: true }]);
+  for (const not of [{ status: "pending", registration: "unknown" }, { attempt_key: "another" }]) {
+    const kept = retire(h, asked, { env, answer: () => answered(not) });
+    assert.deepEqual([kept.ran, kept.meta.reason], [[again], "seat_admission_unsettled"]);
+  }
+  const unknown = retire(h, asked, { env, answer: () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: "waiting for Ada" } } }) });
+  assert.equal(unknown.meta.reason, "seat_admission_unsettled");
+  assert.match(unknown.warning, /waiting for Ada/);
+  const started = retire(h, startedSeat(h, "wake", team), { env });
+  assert.deepEqual([started.ran, started.meta], [[deregister(h), leave], { retired: true }]);
+  const off = retire(h, startedSeat(h, "wake", team), { env, answer: (argv) => argv.includes("leave") ? { status: 1, json: { error: { code: "key_holder_waiting", message: "Waiting for Ada's computer" } } } : { status: 0, json: {} } });
+  assert.equal(off.meta.reason, "seat_member");
+  assert.equal(off.refusal, "Waiting for Ada's computer");
+  assert.match(off.warning, /Waiting for Ada's computer.*home is kept/);
 });
 
 test("an admission whose outcome is not known, or not the receipt's, keeps the home", (t) => {

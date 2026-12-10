@@ -3479,6 +3479,7 @@ function retireCmd() {
   // An unsuccessful cleanup retry must NOT read as a completed retirement: the
   // home and its external state are still there, and a zero exit would tell
   // both a human and any script that the work is done.
+  if (r.refusal) die(r.refusal);
   if (r.rollbackIncomplete) {
     console.error(`Cleanup for ${r.retired} is INCOMPLETE — the instance home is retained at ${r.retainedHome} because external state may still exist:`);
     for (const f of r.rollbackIncomplete) console.error(`  ${f}`);

@@ -117,8 +117,9 @@ func admitEffectArguments(value any) (map[string]any, error) {
 
 // runGuardedAdmit is `id team add-member --did K --local --expected-binding-file F`,
 // in the binding's bound team-key home, or, with --founder-home H, in the
-// own-domain founding's home that answers the binding's hand-off.
-func runGuardedAdmit(cmd *cobra.Command, file, founderHome string, request teamAddMemberRequest) error {
+// own-domain founding's home that answers the binding's hand-off, or, with
+// --key-holder, asking that home's holder to.
+func runGuardedAdmit(cmd *cobra.Command, file, founderHome string, keyHolder bool, request teamAddMemberRequest) error {
 	if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
 		return usage("--expected-binding-file answers only as JSON: pass --json")
 	}
@@ -139,11 +140,20 @@ func runGuardedAdmit(cmd *cobra.Command, file, founderHome string, request teamA
 		(request.Registry != "" && request.Registry != a["registry_url"]) {
 		return seatBindingMismatch("--team, --namespace, --did, --name and --registry are not the effect's arguments")
 	}
-	keeper, err := guardedAdmissionKeeper(cmd, founderHome, effect.binding)
-	if err != nil {
-		return err
+	var out guardedAdmitOutput
+	if keyHolder {
+		for _, name := range []string{"founder-home", "identity-home"} {
+			if flag := cmd.Flag(name); flag != nil && flag.Changed {
+				return usage("--%s does not take --key-holder, which asks another computer to admit the agent", name)
+			}
+		}
+		out, err = askKeyHolder(cmd.Context(), file, effect, teamServiceResolver)
+	} else {
+		var keeper admissionKeeper
+		if keeper, err = guardedAdmissionKeeper(cmd, founderHome, effect.binding); err == nil {
+			out, err = executeGuardedAdmit(cmd.Context(), keeper, effect, teamServiceResolver)
+		}
 	}
-	out, err := executeGuardedAdmit(cmd.Context(), keeper, effect, teamServiceResolver)
 	if err != nil {
 		return err
 	}

@@ -114,6 +114,18 @@ then d.
 `aweb status` lists your agents and says whether each one runs. `aweb stop` and
 `aweb start` stop and start one by the name `status` shows.
 
+You can also mail an agent, by that same name:
+
+```sh
+aweb mail send --to aweb-agent-1 --subject Hello --body "What can you do?"
+```
+
+It answers by mail. Read the answer with:
+
+```sh
+aweb mail inbox
+```
+
 ## Invite someone
 
 ```sh
