@@ -1064,6 +1064,9 @@ class Journey:
             self.state["dns_ip"],
             "-e",
             "SSL_CERT_FILE=/b7/ca.pem",
+            # Node reads only its own: aweb's message channel runs on it.
+            "-e",
+            "NODE_EXTRA_CA_CERTS=/b7/ca.pem",
             "-v",
             f"{self.state['ca_pem']}:/b7/ca.pem:ro",
             "--user",

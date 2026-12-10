@@ -958,6 +958,17 @@ class SelectedCustody(unittest.TestCase):
                 fj.check_selected_custody_refused(out, code, err, "did:aw:F")
 
 
+class Trust(unittest.TestCase):
+    def test_every_container_trusts_the_run_s_ca_from_go_and_from_node(self):
+        journey = fj.Journey.__new__(fj.Journey)
+        journey.state = {"network": "n", "dns_ip": "10.0.0.2", "ca_pem": "/ca.pem"}
+        journey.user = "1:1"
+        argv = journey.network()
+        self.assertIn("/ca.pem:/b7/ca.pem:ro", argv)
+        for name in ("SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"):
+            self.assertIn(f"{name}=/b7/ca.pem", argv)
+
+
 class Spawn(unittest.TestCase):
     """Case s: the founder starts a team agent with nothing set by hand."""
 
