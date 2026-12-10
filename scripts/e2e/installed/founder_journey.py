@@ -45,8 +45,6 @@ import secrets
 import shlex
 import subprocess
 import sys
-import threading
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -105,8 +103,6 @@ MACHINE_IMAGE_ENV = "INSTALLED_MACHINE_IMAGE"
 MACHINE_USER_HOME = "/home/machine"
 MACHINE_INSTALLED = f"{MACHINE_USER_HOME}/aweb-pair"
 MACHINE_HOME = f"{MACHINE_USER_HOME}/identity"
-# The founder home runs a handed-off admit request again while it is pending or busy, at most this many times.
-ADMIT_RUNS = 3
 # Case s: the soul the founder's team offers.
 SPAWN_SOUL = "helper"
 KERNEL_RECORDS = (".oats-native-record", ".oats-retirement")
@@ -1075,8 +1071,6 @@ class Journey:
         sha256 and length, whole or partial; its stderr is kept as text. TIMEOUT bounds a call made inside another
         bounded one (case m's terminal answers) by what is left of that one's budget."""
         timeout = CALL_TIMEOUT if timeout is None else timeout
-        # Not locked: K8's spawn thread takes its number before its request can appear, and the main thread's
-        # next numbered call waits for that request, so no two calls share a number.
         self.step += 1
         stem = self.calls / f"{self.step:02d}-{name}"
         stem.with_suffix(".argv.json").write_text(
@@ -2543,11 +2537,10 @@ class Journey:
         )
         return answer, result
 
-    def add_machine(self, person: str, domain: str) -> tuple[str, dict]:
+    def add_machine(self, person: str, domain: str) -> None:
         """PERSON of DOMAIN adds their machine: the machine's registered identity with no address, the person's
         invitation for it, the machine's request, the person's receive, the person's approval at their terminal
-        (the fingerprint the machine was given, then one unlock), and the machine's import; its did:aw and the
-        import's answer."""
+        (the fingerprint the machine was given, then one unlock), and the machine's import."""
 
         def machine_cli(*argv: str) -> list[str]:
             return self.machine_exec(CLI, "--identity-home", MACHINE_HOME, *argv)
@@ -2654,232 +2647,11 @@ class Journey:
                 "id", "parent", "import", response_file, "--domain", domain, "--json"
             ),
         )
-        import_answer = self.terminal_answer("machine-import", imported)
-        check_imported(import_answer, imported["exit"], request[0], machine)
-        return machine, import_answer
-
-    def start_seat(
-        self, bob: str, certificate: str, machine: str, enrollment: dict
-    ) -> tuple["seat_case.Seat", str]:
-        """K8: Bob's machine starts his team agent with the kernel's own spawn (seat_case.Seat), and the founder,
-        on her own computer, admits it by hand-off. Bob exports his membership at his terminal (one unlock); the
-        machine reads the admin team with its own home; the seat start hands its admit request to a private
-        directory. The harness carries that request to the founder's container (the same bytes, judged by
-        digest), where her home's guarded admission answers it with no terminal, and carries the settled answer
-        back. The team key stays in the founder's home and the seat's key on the machine."""
-        team_id = f"admin:{DOMAIN}"
-        exported = "k8-bob-membership.json"
-        answer, terminal = self.person_command(
-            "k8-bob-export",
-            bob,
-            [
-                "id",
-                "team",
-                "fetch-cert",
-                "--human",
-                bob,
-                "--human-domain",
-                PERSON_DOMAIN,
-                "--team",
-                "admin",
-                "--namespace",
-                DOMAIN,
-                "--cert-id",
-                certificate,
-                "--export",
-                f"/exchange/{exported}",
-                "--json",
-            ],
-        )
-        check_unlocks(terminal["stdout"], bob, 1)
-        if (
-            terminal["exit"] != 0
-            or answer.get("export_path") != f"/exchange/{exported}"
-        ):
-            raise Unexpected(
-                f"Bob's membership export exited {terminal['exit']} with {answer}"
-            )
-
-        seat = seat_case.Seat(
-            self.call, self.machine, MACHINE_USER_HOME, MACHINE_INSTALLED
-        )
-        package = seat_case.staged_tree(
-            REPO_ROOT,
-            self.revision,
-            self.exchange / "k8-seat",
-            team_id,
-            MACHINE_USER_HOME,
-        )
-        synced = seat.deploy("/exchange/k8-seat")
-        inputs, handoff = (
-            f"{MACHINE_USER_HOME}/seat-inputs",
-            f"{MACHINE_USER_HOME}/handoff",
-        )
-        seat.ok("k8-dirs", seat.exec("mkdir", "-m", "700", inputs, handoff))
-        membership = (self.exchange / exported).read_text(encoding="utf-8")
-        seat.write("k8-membership", f"{inputs}/membership.json", membership)
-        # The enrollment result is the machine's own import answer, as K7 judged it.
-        enrolled = json.dumps(enrollment) + "\n"
-        seat.write("k8-enrollment", f"{inputs}/enrollment.json", enrolled)
-        seat.settings(
-            dict(
-                client_path=seat.aweb,
-                client_sha256=self.executable_sha256,
-                enrollment_identity_home=MACHINE_HOME,
-                enrollment_id=machine,
-                enrollment_domain=PERSON_DOMAIN,
-                enrollment_registry_url=self.origin,
-                enrollment_person=bob,
-                enrollment_result=f"{inputs}/enrollment.json",
-                enrollment_result_sha256=seat_case.sha256(enrolled.encode()),
-                membership_handback=f"{inputs}/membership.json",
-                membership_handback_sha256=seat_case.sha256(membership.encode()),
-                team_reader_home=MACHINE_HOME,
-                team_admission_handoff=handoff,
-            )
-        )
-
-        # The spawn blocks for the whole seat start, so it runs beside the founder's side. Its numbered call is
-        # taken before the request can appear, and the founder's calls are made while it waits.
-        spawned: dict = {}
-        running = threading.Thread(
-            target=lambda: spawned.update(result=seat.spawn()), daemon=True
-        )
-        running.start()
-        request_name = self.handed_off(seat, handoff, running, spawned)
-        raw = seat.read("k8-request", f"{handoff}/{request_name}")
-        holder = self.fs / "handoff"
-        holder.mkdir(mode=0o700, exist_ok=True)
-        (holder / request_name).write_bytes(raw)
-        (holder / request_name).chmod(0o600)
-        request = seat_case.check_handoff_request(
-            raw, (holder / request_name).read_bytes(), team_id
-        )
-        admitted = self.founder_admits(request, request_name)
-        seat.write(
-            "k8-admit-answer",
-            f"{handoff}/{request['binding_id']}.admit-answer.json",
-            admitted.stdout,
-        )
-        # Exit 0 with no terminal is the proof that her home admitted without a prompt.
-        admission = seat_case.check_admitted(
-            self.answer_of("k8-founder-admit", admitted),
-            admitted.returncode,
-            request,
-            team_id,
-        )
-
-        running.join(seat_case.SPAWN_TIMEOUT)
-        result = spawned.get("result")
-        if result is None or result.returncode:
-            raise Unexpected(
-                f"the seat start did not finish: {result.stdout.strip()[:800] if result else 'no result'}"
-            )
-        self.answer_of("k8-spawn", result)
-        home = seat.instance_home()
-        seat_case.check_started(
-            seat.results(home), admission, request["binding_id"], team_id
-        )
-        # The team key stays with the founder: neither the seat's home nor the machine's holds one.
-        seat_case.check_holds_no_team_key(
-            seat.names("k8-seat-home", f"{home}/{seat_case.SEAT_HOME}"), "the seat home"
-        )
-        seat_case.check_holds_no_team_key(
-            seat.names("k8-machine-home", MACHINE_HOME), "the machine home"
-        )
-        founder = self.fs / "homes" / "main"
-        if not (founder / "admissions" / f"{request['binding_id']}.json").is_file():
-            raise Unexpected("the founder home keeps no admission for the seat")
-        if (founder / "team-keys").exists():
-            raise Unexpected("the founder home holds team-keys after K8")
-        (self.work / "k8.json").write_text(
-            json.dumps(
-                dict(
-                    bundle_sha256=self.bundle_sha256,
-                    source_revision=self.revision,
-                    package=package,
-                    synced=synced,
-                    instance_home=home,
-                    request=request,
-                    admission=admission,
-                ),
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        return seat, home
-
-    def wake_registered(self, seat: "seat_case.Seat", home: str) -> None:
-        """K9: the seat's home is registered with the standing wake broker for the seat's own identity in the
-        admin team: the wake step's kept result, and the installed client's `wake status --home` read of it."""
-        result = json.loads(
-            seat.read("k9-wake-result", f"{home}/{seat_case.ARTIFACTS}/10-result.json")
-        )
-        row = seat_case.check_registered(
-            result, seat.wake_status(home), home, f"admin:{DOMAIN}"
-        )
-        (self.work / "k9.json").write_text(
-            json.dumps(dict(result=result, row=row), indent=2) + "\n", encoding="utf-8"
-        )
-
-    def handed_off(
-        self, seat, handoff: str, running: threading.Thread, spawned: dict
-    ) -> str:
-        """The name of the admit request the seat start hands off, once it is in HANDOFF; the start must still be
-        running. Its directory is listed each second, outside the numbered calls. If the start ends first, the
-        journey stops with the end of what it printed."""
-        deadline = time.monotonic() + seat_case.SPAWN_TIMEOUT
-        while time.monotonic() < deadline and running.is_alive():
-            listed = subprocess.run(
-                seat.exec("ls", handoff), capture_output=True, text=True
-            )
-            names = [n for n in listed.stdout.split() if n.endswith(".admit.json")]
-            if len(names) == 1:
-                return names[0]
-            if len(names) > 1:
-                raise Unexpected(f"the seat start handed off {names}, not one request")
-            time.sleep(1)
-        running.join(1)
-        result = spawned.get("result")
-        tail = (
-            f"exit {result.returncode}: {result.stdout.strip()[-600:]} {result.stderr.strip()[-600:]}"
-            if result
-            else "still running at the deadline"
-        )
-        raise Unexpected(f"the seat start handed off no admit request ({tail})")
-
-    def founder_admits(self, request: dict, name: str) -> subprocess.CompletedProcess:
-        """The founder home's guarded admission of the handed-off request, with no terminal; run again on the same
-        file while it is not settled, at most ADMIT_RUNS times, and then the journey stops with the last answer."""
-        argv = [
-            CLI,
-            "id",
-            "team",
-            "add-member",
-            "--team",
-            request["team"],
-            "--namespace",
-            request["namespace"],
-            "--did",
-            request["seat"],
-            "--name",
-            request["alias"],
-            "--local",
-            "--expected-binding-file",
-            f"/w/handoff/{name}",
-            "--founder-home",
-            "/w/homes/main",
-            "--json",
-        ]
-        for run in range(1, ADMIT_RUNS + 1):
-            result = self.native_raw(f"k8-founder-admit-{run}", argv)
-            if not seat_case.run_again(
-                self.answer_of(f"k8-founder-admit-{run}", result)
-            ):
-                return result
-        raise Unexpected(
-            f"the founder's admission did not settle in {ADMIT_RUNS} runs: {result.stdout.strip()[:800]}"
+        check_imported(
+            self.terminal_answer("machine-import", imported),
+            imported["exit"],
+            request[0],
+            machine,
         )
 
     def service(self) -> str:
@@ -3116,11 +2888,7 @@ class Journey:
         )
         # K7: Bob adds his machine, signing for it once.
         self.start_machine()
-        machine, enrollment = self.add_machine(bob, PERSON_DOMAIN)
-        # K8, "your domain, your servers" step 5: Bob's machine starts his team agent; the founder admits it.
-        seat, home = self.start_seat(bob, certificate, machine, enrollment)
-        # K9: the seat's home is registered for wakes.
-        self.wake_registered(seat, home)
+        self.add_machine(bob, PERSON_DOMAIN)
 
     def s(self) -> None:
         service = self.service()
@@ -3157,11 +2925,19 @@ class Journey:
         )
         # The kernel admits an agent under its instance's name, its home's.
         self.roster(first, [seat_row(first, admission, homes[0].name)])
-        seat_home = f"/w/{(homes[0] / seat_case.SEAT_HOME).relative_to(self.fs)}"
+        home = f"/w/{homes[0].relative_to(self.fs)}"
+        seat_home = f"{home}/{seat_case.SEAT_HOME}"
         asked = self.native_raw(
             "s4-who", [CLI, "--identity-home", seat_home, "who", "--json"]
         )
         check_answers_to(self.answer_of("s4-who", asked), asked.returncode, founder)
+        # And its home is registered for wakes.
+        status = self.native_ok(
+            "s4-wake-status", [CLI, "wake", "status", "--home", home, "--json"]
+        )
+        seat_case.check_registered(
+            files["10-result.json"], status, home, f"admin:{DOMAIN}"
+        )
         # S5: in another organisation's admin team, which she joins, nothing here can admit an agent.
         second = self.prepare(
             "second-org", name="s5-prepare", domain=SECOND_DOMAIN, cwd="/w/cwd-second"

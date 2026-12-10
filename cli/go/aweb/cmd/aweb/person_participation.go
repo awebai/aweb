@@ -26,6 +26,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -68,6 +69,30 @@ func selectPerson(cmd *cobra.Command, human, humanDomain string) (*personSelecti
 	p := &personSelection{ID: human, Domain: humanDomain, Show: cmd.ErrOrStderr()}
 	personAt(p)
 	return p, nil
+}
+
+// selectedOrNamedPerson is selectPerson for a command only a person runs:
+// with neither selector given it is signedInPerson.
+func selectedOrNamedPerson(cmd *cobra.Command, human, humanDomain string) (*personSelection, error) {
+	if personRequested(cmd) {
+		return selectPerson(cmd, human, humanDomain)
+	}
+	selection, err := personlocal.Selected()
+	if err != nil {
+		return nil, err
+	}
+	return signedInPerson(cmd, selection)
+}
+
+// signedInPerson is the person selection names, when nobody named them. They
+// must be at the terminal, whatever their custody: an agent on their machine
+// is never them by leaving the selectors out.
+func signedInPerson(cmd *cobra.Command, selection personlocal.Selection) (*personSelection, error) {
+	p, err := selectPerson(cmd, selection.ID, selection.Domain)
+	if err != nil {
+		return nil, err
+	}
+	return p, p.Terminal()
 }
 
 // personAt gives a selected person this machine's keychain, the controlling

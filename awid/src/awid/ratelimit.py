@@ -253,11 +253,39 @@ _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
 }
 
 
-def _rate_config(bucket: str) -> tuple[int, int]:
+def parse_rate_limits(raw: str | None) -> dict[str, int]:
+    """A deployment's own limits: ``bucket=requests`` pairs, comma-separated.
+
+    Each replaces the number of requests its bucket allows; the bucket's window
+    stays. An unknown bucket, a repeated one or a number below 1 is refused, so
+    a mistake stops startup instead of leaving the default in force.
+    """
+    limits: dict[str, int] = {}
+    for entry in (raw or "").split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        bucket, _, number = (part.strip() for part in entry.partition("="))
+        if bucket not in _BUCKET_DEFAULTS:
+            raise ValueError(f"AWID_RATE_LIMITS: unknown rate limit {bucket!r}")
+        if bucket in limits:
+            raise ValueError(f"AWID_RATE_LIMITS: {bucket} is set twice")
+        if not (number.isascii() and number.isdecimal()) or int(number) < 1:
+            raise ValueError(
+                f"AWID_RATE_LIMITS: {bucket} must be a whole number of at least 1, "
+                f"got {number!r}"
+            )
+        limits[bucket] = int(number)
+    return limits
+
+
+def _rate_config(request: Request, bucket: str) -> tuple[int, int]:
     cfg = _BUCKET_DEFAULTS.get(bucket)
     if cfg is None:
         raise ValueError(f"unknown rate limit bucket: {bucket}")
-    return cfg
+    limit, window = cfg
+    own: dict[str, int] = getattr(request.app.state, "rate_limits", None) or {}
+    return own.get(bucket, limit), window
 
 
 def _extract_client_ip(request: Request) -> str:
@@ -299,7 +327,7 @@ async def enforce_rate_limit(
     key: str,
 ) -> None:
     limiter = await get_rate_limiter(request)
-    limit, window = _rate_config(bucket)
+    limit, window = _rate_config(request, bucket)
     decision = await limiter.hit(
         bucket=bucket,
         key=key,
@@ -353,7 +381,7 @@ async def count_signer(request: Request, signer: str) -> None:
         request, charge.response, bucket=f"{charge.bucket}_signer", key=signer
     )
     limiter = await get_rate_limiter(request)
-    _, window = _rate_config(charge.bucket)
+    _, window = _rate_config(request, charge.bucket)
     await limiter.release(
         bucket=charge.bucket,
         key=charge.key,
@@ -404,7 +432,7 @@ def rate_limit_dep(
                     bucket,
                 )
 
-        limit, window = _rate_config(bucket)
+        limit, window = _rate_config(request, bucket)
         key = key_extractor(request)
         decision = await limiter.hit(
             bucket=bucket, key=key, limit=limit, window_seconds=window
