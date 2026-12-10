@@ -136,7 +136,7 @@ const AWEB_USAGE = {
     "      --model <model>     the model it uses",
     "      --name <name>       what it is called; otherwise the soul's name and a number",
   ],
-  status: ["  aweb status", "      Your agents here, and whether each is running."],
+  status: ["  aweb status", "      Your agents here, and whether each is running.", "      --json --watch      the same as JSON, a line now and one at each change"],
   stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone"],
   start: ["  aweb start <agent>", "      Start a stopped agent again.", "      --resume            carry on from where it was, after a crash or a restart"],
   retire: ["  aweb retire <agent>", "      End an agent: its id stops being valid, and its files are removed."],
@@ -2861,16 +2861,41 @@ function soulRepoLabel(a, ws) {
 }
 const short7 = (oid) => (typeof oid === "string" ? oid.slice(0, 7) : "?");
 
-/** `oats status [--dir] [--verbose] [--json]`. The read is lib/roster-read.mjs's; `--team` is refused
+/** `oats status [--dir] [--verbose] [--watch] [--json]`. The read is lib/roster-read.mjs's; `--team` is refused
  *  before --dir is read. */
 async function status() {
   const team = args.includes("--team");
   const ctx = { dir: team ? null : dirFlag(), team, maxAge: maxAgeGiven, session: commandSession, cacheDir: remoteCacheDir() };
+  if (args.includes("--watch")) return watchStatus(ctx);
   if (JSON_MODE) return sayRead(await statusAnswer(ctx), { indent: 2 });
   const read = await statusView(ctx);
   if (read.exit) return sayRead(read);
   printStatus(read.view, args.includes("--verbose"));
   process.stderr.write(read.stderr);
+}
+/** How often `status --watch` looks at this machine's instances. */
+const STATUS_WATCH_MS = 2000;
+/** `status --watch --json`: status's answer, a refusal included, on one line, now and whenever an
+ *  instance's row changes. It ends with the process that started it, whose end it cannot otherwise
+ *  learn while nothing changes. */
+async function watchStatus(ctx) {
+  if (!JSON_MODE) cmdFail("E_BAD_ARGS", "--watch goes with --json");
+  if (ctx.team) return sayRead(await statusAnswer(ctx));
+  const startedBy = process.ppid;
+  for (let shown; process.ppid === startedBy; await new Promise((next) => setTimeout(next, STATUS_WATCH_MS))) {
+    let rows;
+    try { rows = JSON.stringify(listInstances(ensureRoot(ctx.dir), undefined, undefined, { askProviders: false })); }
+    catch (e) { rows = e.message; }
+    if (rows === shown) continue;
+    shown = rows;
+    // Its remote budget is each read's own.
+    const session = callSession({ maxAge: maxAgeGiven, budgetMs: readBudgetMs });
+    try {
+      const read = await statusAnswer({ ...ctx, session: () => session });
+      console.log(JSON.stringify(read.answer));
+      process.stderr.write(read.stderr);
+    } finally { session.closeNow(); }
+  }
 }
 function printStatus({ root, agents: data, ws, problems }, verbose) {
   console.log(`${clientCommand()} status — agents root ${shortPath(root)}\n`);
@@ -5223,6 +5248,7 @@ if (cmd === "spawn") { const task = spawnTaskAsFlag(args); if (task.problem) cmd
 // Session resume is local only (#1559, D1): a server resumes its own instances.
 if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && args.includes("--resume")) cmdFail("E_BAD_ARGS", RESUME_LOCAL_ONLY);
 if (AWEB_COMMANDS.has(cmd) && isFrameworkPair()) requireOrganisation();
+if (cmd === "status" && flag("server") !== undefined && args.includes("--watch")) cmdFail("E_BAD_ARGS", "--watch is of this machine's instances: it takes no --server");
 if (flag("server") !== undefined && ROUTED_COMMANDS.has(cmd)) await serverRouteCmd();
 else if (cmd === "server") await serverCmd();
 else if (cmd === "deployments") deploymentsCmd();
@@ -5318,7 +5344,7 @@ function usageText() {
 Usage:
   oats version [--json]                      kernel version; --json emits the
                                             Desktop CLI API v1 probe payload
-  oats status [--json]                       agents, souls, running instances
+  oats status [--json [--watch]]             agents, souls, running instances; --watch: again at each change
       [--max-age <s>]                        reuse head observations up to <s> s old (below)
   oats reader --stdio                        the warm reader: a client starts it as its child and
                                             asks it status and workspace status reads, one JSON

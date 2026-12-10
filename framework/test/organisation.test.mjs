@@ -8,7 +8,9 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createInterface } from "node:readline";
+import { isDeepStrictEqual } from "node:util";
 import { chooseTeam } from "../lib/seat-settings.mjs";
 
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
@@ -248,6 +250,31 @@ test("an organisation's agents are its own directory's, not the nearest agents/ 
   mkdirSync(join(below, "agents"), { recursive: true });
   assert.equal(w.aweb(["stop", "helper-1"], { cwd: below }).ok, true);
   w.untouched();
+});
+
+test("status --watch says what status says, and again at each change, until who started it ends", { timeout: 60_000 }, async (t) => {
+  let app;
+  t.after(() => app?.kill("SIGKILL"));
+  const w = await beside(t);
+  // A shell that starts it and waits, as an app would: killed, it says nothing to its child.
+  app = spawn("/bin/sh", ["-c", '"$@" & echo $!; wait', "sh", process.execPath, LAUNCHER, "status", "--watch", "--json"], { cwd: w.dir, env: w.fx.env, stdio: ["ignore", "pipe", "inherit"] });
+  const lines = createInterface({ input: app.stdout })[Symbol.asyncIterator]();
+  const next = async () => JSON.parse((await lines.next()).value);
+  const watcher = await next();
+  assert.equal((await next()).error?.code, "E_NO_DEPLOYMENT");
+  assert.equal(spawnHelper(w).error, undefined);
+  const names = (answer) => answer.agents?.flatMap((agent) => agent.instances.map((row) => row.instance));
+  // The spawn makes its home in steps, each of which it may see.
+  let said;
+  do said = await next(); while (!isDeepStrictEqual(said, w.aweb(["status"])));
+  assert.deepEqual(names(said), ["helper-1"]);
+  assert.equal(spawnSync(process.execPath, [LAUNCHER, "retire", "helper-1", "--force"], { cwd: w.dir, env: w.fx.env }).status, 0);
+  do said = await next(); while (names(said)?.length !== 0);
+  app.kill("SIGKILL");
+  // Its end of the output closes only when the watcher itself has ended.
+  assert.equal((await lines.next()).done, true);
+  assert.throws(() => process.kill(watcher, 0), { code: "ESRCH" });
+  assert.equal(w.aweb(["status", "--watch", "--server", "x"]).error.code, "E_BAD_ARGS");
 });
 
 test("PI_AGENTS_ROOT and OATS_ROOT, which an OATS agent's shell carries, name no agent of aweb's", async (t) => {
