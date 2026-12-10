@@ -835,8 +835,9 @@ router entry.
 |-------|---------|
 | `POST /v1/connect` | Agent connects with certificate. Auto-provisions team + agent if needed. Returns workspace binding info. Called by `aw init` under the hood. |
 | `GET /v1/team` | Get team info (team_id, team_did_key, member count). |
-| `POST /v1/teams/admission-requests` | A member's machine asks the holder of the team's key to admit an agent of theirs, and reads the answer by sending the same body again. |
+| `POST /v1/teams/admission-requests` | A member's machine asks the holder of the team's key to admit an agent of theirs, or an agent to let it leave, and reads the answer by sending the same body again. |
 | `POST /v1/teams/admission-requests/holder` | The holder of the team's key gives its signed answers and takes the requests that wait for one. |
+| `GET /v1/usage` | Per-team usage metrics. Query params: `team_id`, `since`, `until`. Returns `{messages_sent, active_agents}`. Auth: dashboard JWT via `X-Dashboard-Token`, not team certificate. Intended for operator billing and metering rather than agent traffic. |
 
 A team admission request is signed by the machine and ends sixty seconds after
 it was made. The service keeps one for each agent, only from a machine directly
@@ -848,7 +849,11 @@ text opens with its own type (`aweb.team-admission-request/1`, `-list/1` and
 A request dated more than thirty seconds from the service's time is refused as
 `clock_wrong`. `teams.key_holder_name` is what the holder calls itself, so that
 a machine can say whose computer it waits for.
-| `GET /v1/usage` | Per-team usage metrics. Query params: `team_id`, `since`, `until`. Returns `{messages_sent, active_agents}`. Auth: dashboard JWT via `X-Dashboard-Token`, not team certificate. Intended for operator billing and metering rather than agent traffic. |
+
+An agent leaves by the same routes: its own key signs a request
+(`aweb.team-leave-request/1`) that carries its certificate in the team, local
+and current. The holder's answer to it names no certificate; the team's
+registry says whether it has left.
 
 ### Messaging
 

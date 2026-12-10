@@ -98,17 +98,9 @@ func readTeamAdmissionRequest(signed []byte) (*teamAdmissionRequest, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
-	team := newSeatBindingFields(object["team"], "request.team", "namespace", "name", "did_key", "registry_url", "server_url")
-	namespace, registry := team.domain("namespace"), team.registryURL("registry_url")
-	name, teamDIDKey := team.text("name", seatBindingMaxNameBytes), team.didKey("did_key", false)
-	server := team.text("server_url", seatBindingMaxURLBytes)
-	if team.err == nil {
-		if canonical, err := teamName(name); err != nil || canonical != name {
-			team.refuse("name", "must be a lowercase team name")
-		}
-	}
-	if team.err != nil {
-		return nil, team.err
+	team, teamDIDKey, err := readRequestTeam(object["team"])
+	if err != nil {
+		return nil, err
 	}
 	machine := newSeatBindingFields(object["machine"], "request.machine", "id", "did_key", "domain", "registry_url")
 	issuer := seatBindingIssuer{ID: machine.registeredID("id"), DIDKey: machine.didKey("did_key", false), Domain: machine.domain("domain"), RegistryURL: machine.registryURL("registry_url")}
@@ -129,13 +121,9 @@ func readTeamAdmissionRequest(signed []byte) (*teamAdmissionRequest, error) {
 	if err != nil || !ed25519.Verify(key, []byte(teamAdmissionRequestType+text), signature) {
 		return nil, seatBindingMismatch("the request is not signed by the machine it names")
 	}
-	madeAt, err := time.Parse(time.RFC3339, made)
+	endsAt, err := requestEnds(made, ends)
 	if err != nil {
-		return nil, seatBindingInputRefusal("request.made_at is not a time")
-	}
-	endsAt, err := time.Parse(time.RFC3339, ends)
-	if err != nil || !endsAt.After(madeAt) || endsAt.Sub(madeAt) > teamAdmissionRequestLife {
-		return nil, seatBindingInputRefusal("request.ends_at is not within %s of request.made_at", teamAdmissionRequestLife)
+		return nil, err
 	}
 
 	artifact, err := base64.StdEncoding.Strict().DecodeString(membership)
@@ -150,8 +138,7 @@ func readTeamAdmissionRequest(signed []byte) (*teamAdmissionRequest, error) {
 	}
 	// The admission is the agent's own in its team, so asking again, however
 	// often and from whichever start, is asking for the same one.
-	teamID := awid.BuildTeamID(namespace, name)
-	admission := sha256.Sum256([]byte(teamAdmissionRequestType + teamID + "\n" + did))
+	admission := sha256.Sum256([]byte(teamAdmissionRequestType + team.ID + "\n" + did))
 	id := hex.EncodeToString(admission[:])
 	bindingID := fmt.Sprintf("%s-%s-%s-%s-%s", id[:8], id[8:12], id[12:16], id[16:20], id[20:32])
 	digest := sha256.Sum256(signed)
@@ -159,22 +146,53 @@ func readTeamAdmissionRequest(signed []byte) (*teamAdmissionRequest, error) {
 		teamDIDKey: teamDIDKey, ends: endsAt, digest: hex.EncodeToString(digest[:]),
 		effect: seatBindingEffect{
 			operation: "admit", attemptKey: bindingID, intent: id, seat: seatBindingSeat{DIDKey: did}, membership: &ref, evidence: evidence,
-			arguments: map[string]any{"team": name, "namespace": namespace, "did": did, "name": alias, "registry_url": registry},
-			binding: seatBinding{BindingID: bindingID, Issuer: issuer, Person: person, Team: seatBindingTeam{
-				ID: teamID, Namespace: namespace, Name: name, RegistryURL: registry, Admission: "handoff", APIBase: server,
-			}},
+			arguments: map[string]any{"team": team.Name, "namespace": team.Namespace, "did": did, "name": alias, "registry_url": team.RegistryURL},
+			binding:   seatBinding{BindingID: bindingID, Issuer: issuer, Person: person, Team: team},
 		},
 	}, nil
 }
 
+// readRequestTeam is the team a request names, and its key.
+func readRequestTeam(value any) (seatBindingTeam, string, error) {
+	team := newSeatBindingFields(value, "request.team", "namespace", "name", "did_key", "registry_url", "server_url")
+	namespace, registry := team.domain("namespace"), team.registryURL("registry_url")
+	name, teamDIDKey := team.text("name", seatBindingMaxNameBytes), team.didKey("did_key", false)
+	server := team.text("server_url", seatBindingMaxURLBytes)
+	if team.err == nil {
+		if canonical, err := teamName(name); err != nil || canonical != name {
+			team.refuse("name", "must be a lowercase team name")
+		}
+	}
+	if team.err != nil {
+		return seatBindingTeam{}, "", team.err
+	}
+	return seatBindingTeam{ID: awid.BuildTeamID(namespace, name), Namespace: namespace, Name: name, RegistryURL: registry, Admission: "handoff", APIBase: server}, teamDIDKey, nil
+}
+
+// requestEnds is when a request made at made, and no longer than it may be,
+// ends.
+func requestEnds(made, ends string) (time.Time, error) {
+	madeAt, err := time.Parse(time.RFC3339, made)
+	if err != nil {
+		return time.Time{}, seatBindingInputRefusal("request.made_at is not a time")
+	}
+	endsAt, err := time.Parse(time.RFC3339, ends)
+	if err != nil || !endsAt.After(madeAt) || endsAt.Sub(madeAt) > teamAdmissionRequestLife {
+		return time.Time{}, seatBindingInputRefusal("request.ends_at is not within %s of request.made_at", teamAdmissionRequestLife)
+	}
+	return endsAt, nil
+}
+
 // live refuses a request that has ended, or whose end is further off than a
 // request made now may have.
-func (r *teamAdmissionRequest) live() error {
-	switch left := r.ends.Sub(seatEvidenceNow()); {
+func (r *teamAdmissionRequest) live() error { return requestLive(r.ends) }
+
+func requestLive(ends time.Time) error {
+	switch left := ends.Sub(seatEvidenceNow()); {
 	case left <= 0:
-		return fmt.Errorf("the request ended at %s", r.ends.Format(time.RFC3339))
+		return fmt.Errorf("the request ended at %s", ends.Format(time.RFC3339))
 	case left > teamAdmissionRequestLife:
-		return fmt.Errorf("the request, which ends at %s, is dated in the future", r.ends.Format(time.RFC3339))
+		return fmt.Errorf("the request, which ends at %s, is dated in the future", ends.Format(time.RFC3339))
 	}
 	return nil
 }
@@ -198,6 +216,14 @@ type heldTeam struct {
 	home, id, didKey, registryURL string
 }
 
+// mustBe refuses another team than held, as a request names it.
+func (held heldTeam) mustBe(team seatBindingTeam, teamDIDKey string) error {
+	if team.ID != held.id || teamDIDKey != held.didKey || !awid.SameRegistryOrigin(team.RegistryURL, held.registryURL) {
+		return fmt.Errorf("the request is for team %s at %s, not %s as %s holds it", team.ID, team.RegistryURL, held.id, held.home)
+	}
+	return nil
+}
+
 // answerTeamAdmission is the answer of held's home to request. An error
 // leaves the request unanswered, to be asked again: it names another team, it
 // has ended, or something the decision reads could not be read. Nothing is
@@ -205,8 +231,8 @@ type heldTeam struct {
 // has ended.
 func answerTeamAdmission(ctx context.Context, held heldTeam, request *teamAdmissionRequest, resolver awid.TXTResolver) (teamAdmissionAnswer, error) {
 	team := request.effect.binding.Team
-	if team.ID != held.id || request.teamDIDKey != held.didKey || !awid.SameRegistryOrigin(team.RegistryURL, held.registryURL) {
-		return teamAdmissionAnswer{}, fmt.Errorf("the request is for team %s at %s, not %s as %s holds it", team.ID, team.RegistryURL, held.id, held.home)
+	if err := held.mustBe(team, request.teamDIDKey); err != nil {
+		return teamAdmissionAnswer{}, err
 	}
 	if err := request.live(); err != nil {
 		return teamAdmissionAnswer{}, err

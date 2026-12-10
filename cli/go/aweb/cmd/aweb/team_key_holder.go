@@ -188,24 +188,39 @@ func (h *teamKeyHolder) answerTeam(ctx context.Context, team orgcreate.HeldTeam)
 func (h *teamKeyHolder) answer(ctx context.Context, held heldTeam, service heldService, signed string, key ed25519.PrivateKey) (signedAnswer, error) {
 	sum := sha256.Sum256([]byte(signed))
 	text := teamAdmissionAnswerText{TeamID: held.id, ServiceURL: service.origin, RequestSHA256: hex.EncodeToString(sum[:])}
-	request, err := readTeamAdmissionRequest([]byte(signed))
+	answer, err := decide(ctx, held, []byte(signed), h.resolver)
 	if err != nil {
 		return signedAnswer{}, err
 	}
-	answer, err := answerTeamAdmission(ctx, held, request, h.resolver)
-	if err != nil {
-		return signedAnswer{}, err
-	}
-	if answer.refused != nil {
+	switch {
+	case answer.refused != nil:
 		text.Refused = &teamAdmissionRefused{Code: answer.refused.code, Message: answer.refused.message}
-	} else if text.Certificate, err = awid.EncodeTeamCertificateHeader(answer.certificate); err != nil {
-		return signedAnswer{}, err
+	case answer.certificate != nil:
+		if text.Certificate, err = awid.EncodeTeamCertificateHeader(answer.certificate); err != nil {
+			return signedAnswer{}, err
+		}
 	}
 	raw, err := json.Marshal(text)
 	if err != nil {
 		return signedAnswer{}, err
 	}
 	return signedAnswer{Answer: string(raw), Signature: signaturewire.SignStd(key, []byte(teamAdmissionAnswerType+string(raw)))}, nil
+}
+
+// decide is held's home's answer to the request signed, of either kind.
+func decide(ctx context.Context, held heldTeam, signed []byte, resolver awid.TXTResolver) (teamAdmissionAnswer, error) {
+	if asksToLeave(signed) {
+		request, err := readTeamLeaveRequest(signed)
+		if err != nil {
+			return teamAdmissionAnswer{}, err
+		}
+		return answerTeamLeave(ctx, held, request, resolver)
+	}
+	request, err := readTeamAdmissionRequest(signed)
+	if err != nil {
+		return teamAdmissionAnswer{}, err
+	}
+	return answerTeamAdmission(ctx, held, request, resolver)
 }
 
 // hold gives the service answers, and is the requests that wait for team.
@@ -302,20 +317,8 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 	}
 
 	ended := !seatEvidenceNow().Before(request.ends)
-	var out struct {
-		Answer *signedAnswer `json:"answer"`
-		Holder string        `json:"holder"`
-	}
-	asking := postToService(ctx, "team admission request", base, teamAdmissionPath, signed, &out)
-	if code := awid.RefusalCode(asking); asking != nil && (code == "" || serviceFault(asking)) {
-		asking = seatBindingUnavailable("%v", asking)
-	} else if asking != nil {
-		message := asking.Error()
-		if _, said, coded := awid.CodedRefusal(asking); coded {
-			message = said
-		}
-		asking = &refusal{code: code, message: message, exit: 2}
-	}
+	var out teamAdmissionAsked
+	asking := askService(ctx, base, signed, &out)
 	// The service keeps a request that has ended only for a while: what it
 	// says of one it no longer has settles nothing.
 	if asking != nil && !ended {
@@ -344,10 +347,7 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 		}
 		return admittedByHolder(ctx, effect, cert, resolver)
 	}
-	whose := "the computer of whoever set up " + b.Team.Namespace
-	if out.Holder != "" {
-		whose = out.Holder + "'s computer"
-	}
+	whose := holdersComputer(out.Holder, b.Team.Namespace)
 	if !ended {
 		return guardedAdmitOutput{}, &refusal{code: codeKeyHolderWaiting, exit: 1,
 			message: fmt.Sprintf("Waiting for %s to let this agent into %s. If it is off, start the agent again when it is on.", whose, b.Team.Name)}
@@ -367,27 +367,46 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 	return guardedAdmitOutput{}, refuse(codeKeyHolderUnanswered, "No answer from %s. Start the agent again when it is on.", whose)
 }
 
+// teamAdmissionAsked is the service's answer to a request.
+type teamAdmissionAsked struct {
+	Answer *signedAnswer `json:"answer"`
+	Holder string        `json:"holder"`
+}
+
+// askService posts the request signed to the service at base. Its refusal has
+// its own code and words, and a failure that may pass is
+// seat_binding_unavailable.
+func askService(ctx context.Context, base string, signed []byte, out *teamAdmissionAsked) error {
+	err := postToService(ctx, "team admission request", base, teamAdmissionPath, signed, out)
+	if err == nil {
+		return nil
+	}
+	code := awid.RefusalCode(err)
+	if code == "" || serviceFault(err) {
+		return seatBindingUnavailable("The team's service could not be reached; try again in a while: %v", err)
+	}
+	message := err.Error()
+	if _, said, coded := awid.CodedRefusal(err); coded {
+		message = said
+	}
+	return &refusal{code: code, message: message, exit: 2}
+}
+
+// holdersComputer says which computer holds the keys of domain's teams, whose
+// holder calls itself name, if it ever asked.
+func holdersComputer(name, domain string) string {
+	if name == "" {
+		return "the computer of whoever set up " + domain
+	}
+	return name + "'s computer"
+}
+
 // certificate is the one a answers request with, for the agent it names; a
 // refusal is the error.
 func (a signedAnswer) certificate(request *teamAdmissionRequest, teamDIDKey, origin string) (*awid.TeamCertificate, error) {
-	team, err := awid.ExtractPublicKey(teamDIDKey)
+	text, err := a.read(request.effect.binding.Team.ID, teamDIDKey, origin, request.digest)
 	if err != nil {
 		return nil, err
-	}
-	signature, err := signaturewire.DecodeStdStrict(a.Signature)
-	if err != nil || !ed25519.Verify(team, []byte(teamAdmissionAnswerType+a.Answer), signature) {
-		return nil, seatBindingMismatch("the answer to the request is not signed by the team's key")
-	}
-	var text teamAdmissionAnswerText
-	if err := json.Unmarshal([]byte(a.Answer), &text); err != nil {
-		return nil, seatBindingMismatch("the answer to the request: %v", err)
-	}
-	b := request.effect.binding
-	if text.TeamID != b.Team.ID || text.ServiceURL != origin || text.RequestSHA256 != request.digest {
-		return nil, seatBindingMismatch("the answer is another request's")
-	}
-	if text.Refused != nil {
-		return nil, refuse(text.Refused.Code, "%s", text.Refused.Message)
 	}
 	cert, err := awid.DecodeTeamCertificateHeader(text.Certificate)
 	if err != nil {
@@ -397,6 +416,30 @@ func (a signedAnswer) certificate(request *teamAdmissionRequest, teamDIDKey, ori
 		return nil, seatBindingMismatch("the answer's certificate is under another key than the team's")
 	}
 	return cert, nil
+}
+
+// read is what a says of the request whose digest is given, signed by the
+// key of teamID for the service at origin; a refusal is the error.
+func (a signedAnswer) read(teamID, teamDIDKey, origin, digest string) (teamAdmissionAnswerText, error) {
+	var text teamAdmissionAnswerText
+	team, err := awid.ExtractPublicKey(teamDIDKey)
+	if err != nil {
+		return text, err
+	}
+	signature, err := signaturewire.DecodeStdStrict(a.Signature)
+	if err != nil || !ed25519.Verify(team, []byte(teamAdmissionAnswerType+a.Answer), signature) {
+		return text, seatBindingMismatch("the answer to the request is not signed by the team's key")
+	}
+	if err := json.Unmarshal([]byte(a.Answer), &text); err != nil {
+		return text, seatBindingMismatch("the answer to the request: %v", err)
+	}
+	if text.TeamID != teamID || text.ServiceURL != origin || text.RequestSHA256 != digest {
+		return text, seatBindingMismatch("the answer is another request's")
+	}
+	if text.Refused != nil {
+		return text, refuse(text.Refused.Code, "%s", text.Refused.Message)
+	}
+	return text, nil
 }
 
 // admittedByHolder is the admission cert is of effect's agent, which the

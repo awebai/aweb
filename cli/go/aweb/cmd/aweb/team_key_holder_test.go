@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/signaturewire"
@@ -202,6 +204,99 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 		admitted(w.askHolder(t, both, file), both)
 		leaves(both)
 		refused(w.askHolder(t, both, file), 2, codeAgentAdmittedAlready, "")
+	})
+
+	t.Run("an agent leaves with its own key", func(t *testing.T) {
+		binding, agent := w.handedOff(t, "8c9d0e1f-2a3b-4c4d-8e4f-7a8b9c0d1e2f")
+		file := w.admitEffect(t, binding, agent, admitAttempt)
+		refused(w.askHolder(t, agent, file), 1, codeKeyHolderWaiting, "")
+		holder.answerAll(ctx)
+		run := w.askHolder(t, agent, file)
+		admitted(run, agent)
+		var out struct {
+			Admission struct {
+				CertificateID string `json:"certificate_id"`
+			} `json:"admission"`
+		}
+		if err := json.Unmarshal(run.stdout, &out); err != nil || out.Admission.CertificateID == "" {
+			t.Fatalf("%s: %v", run.stdout, err)
+		}
+		id := out.Admission.CertificateID
+		seat := binding["seat_home"].(string)
+		leave := func(home string) commandRun {
+			return runCommandLine(t, w.op.stack.TXTResolver(), home, "id", "team", "leave", "--team", w.binding.Team.Name, "--namespace", w.binding.Team.Namespace, "--cert-id", id, "--service", w.op.base, "--key-holder")
+		}
+		keyHolderLeaves, keyHolderLeaveAsks = 0, 10*time.Millisecond
+		defer func() { keyHolderLeaves, keyHolderLeaveAsks = 20*time.Second, time.Second }()
+		refused(leave(seat), 1, codeKeyHolderWaiting, "founder's computer to take this agent off main")
+		// Nobody leaves for another.
+		refused(leave(w.machine.Root), 1, codeSeatBindingUnavailable, "not readable by this DID")
+
+		key, err := awid.LoadSigningKey(filepath.Join(seat, "signing.key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, header, err := registry.FetchTeamCertificateHeaderWithSigner(ctx, w.founded.pin, w.founded.domain, orgcreate.MainTeam, id, agent, func(payload []byte, _ string) (string, []byte, error) {
+			return awid.KeySigner(key)(payload)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		person, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{
+			Team: w.binding.Team.ID, MemberDIDKey: agent, MemberDIDAW: w.person.Person.StableID, Alias: "person", IdentityScope: awid.IdentityModeGlobal,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		global, err := awid.EncodeTeamCertificateHeader(person)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, c := range map[string]struct {
+			key    ed25519.PrivateKey
+			header string
+			at     time.Time
+		}{
+			"signed by another key": {newKey(t), header, time.Now()},
+			"a person's":            {key, global, time.Now()},
+			"dated in the future":   {key, header, time.Now().Add(time.Hour)},
+			"ended":                 {key, header, time.Now().Add(-teamAdmissionRequestLife)},
+		} {
+			signed, err := signTeamLeaveRequest(cert, c.header, w.founded.pin, w.op.base, c.key, c.at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if answer, err := decide(ctx, w.held(), signed, w.op.stack.TXTResolver()); err == nil {
+				t.Errorf("%s: decided %+v", name, answer)
+			} else if refused, ok := err.(*refusal); c.at.Before(time.Now()) && name != "ended" && (!ok || refused.code != codeSeatBindingMismatch) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		other := w.held()
+		other.id = awid.BuildTeamID(w.founded.domain, "crew")
+		if signed, err := signTeamLeaveRequest(cert, header, w.founded.pin, w.op.base, key, time.Now()); err != nil {
+			t.Fatal(err)
+		} else if answer, err := decide(ctx, other, signed, w.op.stack.TXTResolver()); err == nil {
+			t.Errorf("a holder of another team's key decided %+v", answer)
+		}
+
+		keyHolderLeaves = time.Minute
+		on, off := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for on.Err() == nil {
+				holder.answerAll(ctx)
+			}
+		}()
+		for range 2 {
+			run := leave(seat)
+			if out := run.answer(t, "status", "team_id", "certificate_id"); out["status"] != "left" {
+				t.Errorf("it answered %s", run.stdout)
+			}
+		}
+		off()
+		<-done
 	})
 
 	t.Run("a team with powers takes no request", func(t *testing.T) {

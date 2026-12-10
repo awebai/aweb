@@ -1,7 +1,8 @@
 """Team admission requests: a member's machine asks for an agent of theirs to
-join a team whose key its owner holds, and the holder of that key answers.
+join a team whose key its owner holds, or an agent that did to leave it, and
+the holder of that key answers.
 
-The service carries both, signed by the machine and by the team's key, and
+The service carries both, signed by who asks and by the team's key, and
 decides neither: it only refuses what no holder could admit.
 """
 
@@ -40,6 +41,7 @@ router = APIRouter(prefix="/v1/teams/admission-requests", tags=["team-admission"
 # What each signature covers opens with its own type, so that it reads as no
 # other statement of the same key.
 REQUEST_TYPE = b"aweb.team-admission-request/1\n"
+LEAVE_TYPE = b"aweb.team-leave-request/1\n"
 LIST_TYPE = b"aweb.team-admission-list/1\n"
 ANSWER_TYPE = b"aweb.team-admission-answer/1\n"
 
@@ -87,8 +89,16 @@ class _Request(_Closed):
     membership: str
 
 
+class _Leave(_Closed):
+    made_at: str
+    ends_at: str
+    team: _Team
+    certificate: str
+
+
 class _SignedRequest(_Closed):
-    request: str
+    request: str | None = None
+    leave: str | None = None
     signature: str
 
 
@@ -157,7 +167,7 @@ def _verify(did_key: str, opens: bytes, text: str, signature: str, what: str) ->
         ) from None
 
 
-def _check_times(request: _Request, now: datetime) -> datetime:
+def _check_times(request: _Request | _Leave, now: datetime) -> datetime:
     """When request ends. A request whose times its machine's clock got wrong
     is refused as that, since no holder would ever answer it."""
     try:
@@ -171,19 +181,17 @@ def _check_times(request: _Request, now: datetime) -> datetime:
         raise _refuse(
             422,
             "clock_wrong",
-            "This computer's clock is wrong. Set it, then start the agent again.",
+            "This computer's clock is wrong. Set it, then try again.",
         )
     return ends
 
 
 async def _check_membership(
-    request: _Request, team_id: str, team_did_key: str, registry
+    header: str, team_id: str, team_did_key: str, registry, *, scope: str
 ) -> str:
-    """The key of the member whose certificate the request carries, which must
-    be the team's and current."""
+    """The key of the member whose certificate header is, which must be the
+    team's, of scope, and current."""
     try:
-        artifact = json.loads(base64.b64decode(request.membership, validate=True))
-        header = artifact["certificate"]
         claims = json.loads(base64.b64decode(header, validate=True))
         member_did_key = claims["member_did_key"]
         checked = verify_team_certificate_claims(
@@ -193,7 +201,7 @@ async def _check_membership(
         raise certificate_refusal(exc) from exc
     except (binascii.Error, ValueError, KeyError, TypeError):
         raise _malformed("request's membership") from None
-    if checked["team_id"] != team_id:
+    if checked["team_id"] != team_id or checked.get("identity_scope") != scope:
         raise _refuse(
             403, "not_a_member", f"The request's certificate is not {team_id}'s."
         )
@@ -210,6 +218,15 @@ async def _check_membership(
             403, "not_a_member", f"The request's certificate in {team_id} has ended."
         )
     return member_did_key
+
+
+def _handed_back(membership: str) -> str:
+    """The certificate that a person's membership, handed back to their
+    machine, holds."""
+    try:
+        return json.loads(base64.b64decode(membership, validate=True))["certificate"]
+    except (binascii.Error, ValueError, KeyError, TypeError):
+        raise _malformed("request's membership") from None
 
 
 async def _check_machine(request: _Request, member_did_key: str, registry) -> None:
@@ -260,14 +277,19 @@ async def _check_machine(request: _Request, member_did_key: str, registry) -> No
 
 @router.post("", response_model=AskResponse)
 async def ask(request: Request, db=Depends(get_db)) -> AskResponse:
-    """POST /v1/teams/admission-requests: keep a machine's signed request, the
-    exact body, until its holder answers; the same body again reads the
-    answer."""
+    """POST /v1/teams/admission-requests: keep a signed request, the exact
+    body, until its holder answers; the same body again reads the answer."""
     raw = await request.body()
     if len(raw) > MAX_REQUEST_BYTES:
         raise _malformed("request")
     signed = _read(_SignedRequest, raw, "request")
-    asked = _read(_Request, signed.request, "request")
+    asked: _Request | _Leave
+    if signed.request is not None and signed.leave is None:
+        text, asked = signed.request, _read(_Request, signed.request, "request")
+    elif signed.leave is not None and signed.request is None:
+        text, asked = signed.leave, _read(_Leave, signed.leave, "request")
+    else:
+        raise _malformed("request")
     team_id = f"{asked.team.name}:{asked.team.namespace}"
     digest = hashlib.sha256(raw).hexdigest()
     aweb = db.get_manager("aweb")
@@ -280,20 +302,16 @@ async def ask(request: Request, db=Depends(get_db)) -> AskResponse:
     kept = await aweb.fetch_one(
         """
         SELECT answer, ends_at FROM {{tables.team_admission_requests}}
-        WHERE team_id = $1 AND agent_did_key = $2 AND request_sha256 = $3
+        WHERE team_id = $1 AND request_sha256 = $2
         """,
         team_id,
-        asked.agent.did_key,
         digest,
     )
     if kept is None:
-        _verify(
-            asked.machine.did_key,
-            REQUEST_TYPE,
-            signed.request,
-            signed.signature,
-            "request",
-        )
+        if isinstance(asked, _Request):
+            _verify(
+                asked.machine.did_key, REQUEST_TYPE, text, signed.signature, "request"
+            )
         now = datetime.now(UTC)
         ends = _check_times(asked, now)
         here = _service_base(request, _public_service_url(request))
@@ -311,8 +329,22 @@ async def ask(request: Request, db=Depends(get_db)) -> AskResponse:
                 f"The request names another key for {team_id}.",
             )
         registry = application_registry_client(request.app.state)
-        member = await _check_membership(asked, team_id, team_did_key, registry)
-        await _check_machine(asked, member, registry)
+        if isinstance(asked, _Request):
+            member = await _check_membership(
+                _handed_back(asked.membership),
+                team_id,
+                team_did_key,
+                registry,
+                scope="global",
+            )
+            await _check_machine(asked, member, registry)
+            agent = asked.agent.did_key
+        else:
+            # Its own certificate says whose key an agent leaves with.
+            agent = await _check_membership(
+                asked.certificate, team_id, team_did_key, registry, scope="local"
+            )
+            _verify(agent, LEAVE_TYPE, text, signed.signature, "request")
         await aweb.execute(
             "DELETE FROM {{tables.team_admission_requests}} WHERE ends_at < $1",
             now - ANSWER_KEPT,
@@ -329,7 +361,7 @@ async def ask(request: Request, db=Depends(get_db)) -> AskResponse:
                 answer = NULL
             """,
             team_id,
-            asked.agent.did_key,
+            agent,
             digest,
             raw.decode(),
             ends,

@@ -6,6 +6,7 @@ import hashlib
 import json
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -20,6 +21,7 @@ from awid.id_certificates import (
 from awid.signing import canonical_json_bytes, sign_message
 from test_cross_domain_human_membership import _enroll_and_admit, _signer
 from test_dashboard_privacy import TEAM, TEAM_NAME, privacy_stack
+from test_messages_http import _encode_certificate, _make_certificate
 
 SERVICE = "https://aweb.example.test"
 PERSON_DOMAIN = "people.test"
@@ -107,6 +109,55 @@ class World:
                     bytes(key or self.machine_key),
                     b"aweb.team-admission-request/1\n" + text.encode(),
                 ),
+            }
+        )
+
+    async def member(self, *, scope="local"):
+        """An agent of the team: its key, and its certificate as it carries it."""
+        key = SigningKey.generate()
+        certificate = _make_certificate(
+            self.env.team_sk,
+            self.env.team_did,
+            _did(key),
+            team_id=TEAM,
+            alias=f"agent-{uuid4().hex[:8]}",
+            identity_scope=scope,
+            certificate_id=str(uuid4()),
+        )
+        await self.env.registry.add_certificate(
+            certificate, team_key=SigningKey(self.env.team_sk)
+        )
+        return key, certificate["certificate_id"], _encode_certificate(certificate)
+
+    def leave(
+        self,
+        member,
+        *,
+        key=None,
+        opens=b"aweb.team-leave-request/1\n",
+        change=lambda leave: None,
+    ):
+        """The exact bytes an agent posts to leave its team."""
+        own, _, certificate = member
+        at = datetime.now(UTC)
+        leave = {
+            "made_at": _at(at),
+            "ends_at": _at(at + timedelta(seconds=60)),
+            "team": {
+                "namespace": "example.test",
+                "name": TEAM_NAME,
+                "did_key": self.env.team_did,
+                "registry_url": "http://registry.test",
+                "server_url": SERVICE,
+            },
+            "certificate": certificate,
+        }
+        change(leave)
+        text = canonical_json_bytes(leave).decode()
+        return canonical_json_bytes(
+            {
+                "leave": text,
+                "signature": sign_message(bytes(key or own), opens + text.encode()),
             }
         )
 
@@ -408,3 +459,47 @@ async def test_only_the_teams_key_takes_requests_and_answers(world):
         422,
         "clock_wrong",
     )
+
+
+@pytest.mark.asyncio
+async def test_an_agent_asks_to_leave_with_its_own_key(world):
+    agent = await world.member()
+    signed = world.leave(agent)
+    waiting = await world.ask(signed)
+    assert waiting.status_code == 200, waiting.text
+    assert [r.encode() for r in (await world.hold()).json()["requests"]] == [signed]
+    answer = world.answer(signed)
+    await world.hold(answer)
+    assert (await world.ask(signed)).json()["answer"] == answer
+
+    async def refused(signed, status, code):
+        response = await world.ask(signed)
+        assert (response.status_code, _code(response)) == (status, code), response.text
+
+    other = await world.member()
+    await refused(world.leave(other, key=agent[0]), 403, "invalid_signature")
+    await refused(
+        world.leave(other, opens=b"aweb.team-admission-request/1\n"),
+        403,
+        "invalid_signature",
+    )
+    await refused(
+        world.leave(
+            other, change=lambda leave: leave["team"].update(did_key=_did(agent[0]))
+        ),
+        403,
+        "team_key_mismatch",
+    )
+    # A person leaves for themselves.
+    await refused(world.leave(await world.member(scope="global")), 403, "not_a_member")
+    both = {**json.loads(world.leave(other)), **json.loads(await world.request())}
+    await refused(canonical_json_bytes(both), 422, "validation_error")
+    await refused(b'{"signature": "x"}', 422, "validation_error")
+
+    await world.env.app.state.awid_registry_client.revoke_team_certificate(
+        "example.test",
+        TEAM_NAME,
+        team_controller_signing_key=world.env.team_sk,
+        certificate_id=other[1],
+    )
+    await refused(world.leave(other), 403, "not_a_member")
