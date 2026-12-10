@@ -1958,6 +1958,15 @@ verified under the domain's controller, is the one it asked for. `base` makes
 a repeat safe, so the client keeps nothing: after a lost answer the person
 runs the command again.
 
+Hosted or own-domain, `aweb org apply` asks before it removes anything: when
+the file would remove a team, or a machine, an operation or a permanent agent
+of one, the command names each and asks at the terminal. A no is
+`apply_not_confirmed`. With no person at a terminal, or inside an agent
+runtime, it refuses with `confirmation_required`, naming them. On an own
+domain, where publishing replaces whatever record is there, a record that
+changed while the person answered is `organization_changed`. Each applies
+nothing. A file that removes nothing is not asked about.
+
 ### 3.8 Inviting a person who holds an ID into one team (.11.6.2)
 
 The product spec's rows 6 and 7 for a person who already holds an ID: the
