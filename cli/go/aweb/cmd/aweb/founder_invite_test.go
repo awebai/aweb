@@ -146,8 +146,8 @@ func TestFounderHomeRemovesAMemberOfItsAdminTeam(t *testing.T) {
 	}
 }
 
-// The founder home authorises only its own admin team: another team of the
-// domain is refused before anything is read about the person or signed.
+// The founder home authorises only a team whose key it keeps: another team
+// of the domain is refused before anything is read about the person or signed.
 func TestFounderHomeInvitesOnlyIntoItsAdminTeam(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
