@@ -89,11 +89,18 @@ test("a mail Claude took is marked read with the pinned client", () => {
   expect(c.calls()).toEqual([["--identity-home", c.home, "mail", "ack", "--", "m-1"]]);
 });
 
+test("a chat Claude took is marked read with the pinned client", () => {
+  const c = client({});
+  expect(tookPrompt(c, taken('type="chat" from="alice" session_id="s-1" message_id="m-1"'))).toMatchObject({ status: 0, stdout: "", stderr: "" });
+  expect(c.calls()).toEqual([["--identity-home", c.home, "chat", "read", "--session-id=s-1", "--message-id=m-1"]]);
+});
+
 test.each([
-  ["a chat", taken('type="chat" from="alice" message_id="m-1"')],
+  ["a room's post", taken('type="room" from="alice" room_id="r-1" message_id="m-1"')],
+  ["a chat that could not be decrypted", taken('type="chat" content_withheld="true" encrypted="true" decrypted="false" message_id="m-1" session_id="s-1"')],
   ["a mail that could not be decrypted", taken('type="mail" content_withheld="true" encrypted="true" decrypted="false" message_id="m-1"')],
   ["another plugin's message", taken('type="mail" message_id="m-1"', "hello", "plugin:aweb-channel:aweb-channel")],
-  ["a message whose body holds a tag", taken('type="chat" from="alice"', taken('type="mail" message_id="m-1"'))],
+  ["a message whose body holds a tag", taken('type="control" from="alice"', taken('type="mail" message_id="m-1"'))],
   ["a person's prompt", `look at ${taken('type="mail" message_id="m-1"')}`],
 ])("%s marks nothing read", (_, prompt) => {
   const c = client({});

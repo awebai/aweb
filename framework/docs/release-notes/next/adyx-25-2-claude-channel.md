@@ -7,4 +7,4 @@
   development channels. Agents spawned before keep the wake, as do agents on
   other harnesses ([aweb.messaging](../aweb-messaging.md#how-mail-reaches-the-agent)).
   Where Claude ignores the channel (a telemetry opt-out, or an account with no
-  channels), mail stays unread in the agent's inbox and the start warns of it.
+  channels), mail and chat stay unread and the start warns of it.

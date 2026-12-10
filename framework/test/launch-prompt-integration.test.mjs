@@ -364,7 +364,7 @@ test("Claude ignoring aweb's own channel says what becomes of its mail", async t
   const { fx, home } = fixture(t);
   const { warnings } = await fx.spawn('dev', { name: 'dev-standing', launchConfig: 'standingIgnored', launch: true });
   assert.equal(meta(home('dev-standing')).launchPrompts.status, 'flag-ignored');
-  assert.deepEqual(warnings.filter(w => /channel/.test(w)).map(w => /mail stays unread in its inbox/.test(w)), [true]);
+  assert.deepEqual(warnings.filter(w => /channel/.test(w)).map(w => /what is sent to it stays unread/.test(w)), [true]);
 });
 
 test('a running session with the notice hidden stays blocked, and the error and readiness say the flag may have been ignored', async t => {

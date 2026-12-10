@@ -23315,7 +23315,7 @@ var DIAGNOSTIC_MAX = 300;
 function runStandingRelay(options) {
   const { seat, signal } = options;
   return new Promise((resolve, reject) => {
-    const child = spawn2(seat.client, ["--identity-home", seat.identityHome, "channel", "stdio"], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn2(seat.client, ["--identity-home", seat.identityHome, "channel", "stdio"], { env: { ...process.env, AWEB_CHANNEL_CHAT_READ: "manual" }, stdio: ["pipe", "pipe", "pipe"] });
     const ended = new AbortController();
     let lastDiagnostic = "";
     let relayed = Promise.resolve();

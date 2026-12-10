@@ -69,13 +69,13 @@ const DIAGNOSTIC_MAX = 300;
  * Either end is bounded: it waits for no notification and presents no queued
  * line.
  *
- * The relay marks no mail read: a sent notification does not say whether
+ * Nothing is marked read here: a sent notification does not say whether
  * Claude showed it. The plugin's hook does (channel-standing hooks/mark-read.mjs).
  */
 export function runStandingRelay(options: StandingRelayOptions): Promise<void> {
   const { seat, signal } = options;
   return new Promise<void>((resolve, reject) => {
-    const child = spawn(seat.client, ["--identity-home", seat.identityHome, "channel", "stdio"], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(seat.client, ["--identity-home", seat.identityHome, "channel", "stdio"], { env: { ...process.env, AWEB_CHANNEL_CHAT_READ: "manual" }, stdio: ["pipe", "pipe", "pipe"] });
     const ended = new AbortController();
     let lastDiagnostic = "";
     let relayed: Promise<void> = Promise.resolve();
