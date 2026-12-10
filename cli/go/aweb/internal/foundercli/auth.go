@@ -164,7 +164,13 @@ func RunEmailStatus(cmd *cobra.Command, address string) error {
 	}
 	defer p.Close()
 	result, err := p.Status(cmd.Context())
-	return writeAuth(cmd, options.Address, result, err)
+	if err := writeAuth(cmd, options.Address, result, err); err != nil {
+		return err
+	}
+	if asJSON, _ := cmd.Root().PersistentFlags().GetBool("json"); !asJSON {
+		fmt.Fprintf(cmd.OutOrStdout(), "Your ID is %s.\n", result.ID)
+	}
+	return nil
 }
 func RunEmailLogout(cmd *cobra.Command, address string) error {
 	options, err := authOptions(cmd, address)

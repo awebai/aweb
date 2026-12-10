@@ -54,11 +54,17 @@ func formatAnswer(out orgcreate.Result) string {
 			fmt.Fprintln(&b, out.Selection.Message)
 		}
 		b.WriteString("\nNext, so your agents can run on this computer:\n\n  aweb machine add\n")
-	} else if out.DNS.Name != "" {
+	} else if out.Code == "dns_pending" {
 		fmt.Fprintf(&b, "Add this record to the DNS of %s, where you manage the domain (often the company you bought it from):\n\n", out.Domain)
 		fmt.Fprintf(&b, "  Type:   TXT\n  Name:   %s\n  Value:  %s\n\n", out.DNS.Name, out.DNS.Value)
 		b.WriteString("Some of them add the domain to the name themselves; leave it off there.\n")
 		fmt.Fprintf(&b, "Once it is there, which can take a while, run:\n\n  %s\n", out.FinishCommand)
+		if out.Name == "" {
+			b.WriteString("\nNAME is what to call your organisation.\n")
+		}
+	} else if out.Code == "founding_unavailable" && out.FinishCommand != "" {
+		// What failed, such as a registry out of reach, may be gone next time.
+		fmt.Fprintf(&b, "To try again, run:\n\n  %s\n", out.FinishCommand)
 	}
 	return b.String()
 }
