@@ -145,6 +145,19 @@ func TestSpawnHandsEveryArgumentToTheFramework(t *testing.T) {
 	}
 }
 
+// The other everyday verbs reach the framework as spawn does.
+func TestTheEverydayVerbsReachTheFramework(t *testing.T) {
+	for _, args := range [][]string{{"status"}, {"stop", "helper-1"}, {"start", "helper-1", "--resume"}} {
+		oats, record := recordingOats(t)
+
+		handedOff(t, oats, t.TempDir(), "", nil, args...)
+
+		if got := recordedArgs(t, record); !reflect.DeepEqual(got, args) {
+			t.Fatalf("framework argv = %q, want %q", got, args)
+		}
+	}
+}
+
 func TestSpawnExitsZeroWhenTheFrameworkDoes(t *testing.T) {
 	oats := filepath.Join(t.TempDir(), "oats")
 	if err := os.WriteFile(oats, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {

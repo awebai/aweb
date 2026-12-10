@@ -52,7 +52,6 @@ var frameworkVerbs = map[string]string{
 	"status": "The agents here, and whether each runs",
 	"stop":   "Stop an agent",
 	"start":  "Start a stopped agent again",
-	"retire": "Retire an agent: its id ends",
 }
 
 // newFrameworkCommand is the framework's own verb, such as `aweb spawn`

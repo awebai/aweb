@@ -3829,7 +3829,7 @@ async function sessionCmd() {
     } else throw Object.assign(new Error("usage: oats session inspect|input|attach|start|restart|receive|upload --home /absolute/home [--text-file path] [--detach-key key] [--no-status-line] [--model id] [--launch-config name|none | --reselect-launch] [--harness pi|claude|codex] [--yolo|--no-yolo] [--stop-grace seconds] [--name file] [--file path] [--json]"), { code: "E_BAD_ARGS" });
     if (JSON_MODE) jsonOk(result);
     else {
-      console.log(JSON.stringify(result, null, 2));
+      console.log(cmd === "start" ? `${result.instance}: started` : JSON.stringify(result, null, 2));
       // A start's launch-hook warnings, as spawn prints its own (stderr keeps stdout one JSON document).
       for (const w of result?.warnings || []) console.error(`  WARNING: ${terminalText(w)}`);
       if (result?.drift?.length) {
@@ -3841,11 +3841,11 @@ async function sessionCmd() {
   } catch (e) { lifecycleFail(e, "E_SESSION_FAILED", e.details); }
 }
 
-/** The home of the one agent named `name` here, or of `--home` when two share the name. */
-function namedHome(name) {
+/** The agent named `name` here, as { root, home }; `--home` says which when two share the name. */
+function namedInstance(name) {
   const home = flag("home");
   if (home === true || (home !== undefined && !isAbsolute(home))) throw Object.assign(new Error("--home needs an absolute instance home"), { code: "E_BAD_ARGS" });
-  return resolveInstanceForCli(dirFlag(), ensureRoot(dirFlag()), name, home !== undefined ? { home } : {}).home;
+  return resolveInstanceForCli(dirFlag(), ensureRoot(dirFlag()), name, home !== undefined ? { home } : {});
 }
 
 /** `oats start <instance>`: session start, by the agent's name. */
@@ -3853,7 +3853,7 @@ async function startCmd() {
   const name = args[1];
   if (!name || name.startsWith("--")) return cmdFail("E_USAGE", commandFlags(args).usage);
   let home;
-  try { home = namedHome(name); } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.candidates ? { candidates: e.candidates } : e.details); }
+  try { home = namedInstance(name).home; } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.candidates ? { candidates: e.candidates } : e.details); }
   args.splice(0, 2, "session", "start", ...(flag("home") === undefined ? ["--home", home] : []));
   await sessionCmd();
 }
@@ -3864,7 +3864,7 @@ function stopCmd() {
   if (!name || name.startsWith("--")) return cmdFail("E_USAGE", commandFlags(args).usage);
   let receipt;
   try {
-    const home = namedHome(name), root = ensureRoot(dirFlag()), recursive = !args.includes("--no-recursive");
+    const { root, home } = namedInstance(name), recursive = !args.includes("--no-recursive");
     const { planRevision } = planStop(dirFlag(), root, name, { home, recursive });
     outliveReader();
     receipt = applyStop(dirFlag(), root, name, { home, recursive, planRevision, idempotencyKey: randomUUID() });
