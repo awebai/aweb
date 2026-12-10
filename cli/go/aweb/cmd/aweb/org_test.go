@@ -53,6 +53,11 @@ func TestNativeEntrypointPreparesFounderWithoutTerminal(t *testing.T) {
 		t.Fatalf("native retry replaced identity: %v %s", err, raw)
 	}
 
+	pending, raw, err := run("org", "create", "--root-domain", "acme.example", "acme", "--service", "https://aweb.acme.example/api/", "--json")
+	if err == nil || !strings.Contains(raw, "--service") {
+		t.Fatalf("a service's address that is not exact: %v %v %s", pending, err, raw)
+	}
+
 	absent := filepath.Join(repo, "no-name")
 	_, raw, err = run("org", "create", "--root-domain", "acme.example", "--home", absent, "--json")
 	if err == nil || !strings.Contains(raw, "Usage:") {

@@ -2046,7 +2046,15 @@ set-server and the hand-off admission. The founder lock is held throughout.
 Beside `--service`, `--registry`, `--identity-home` or an ambient standing
 home it is usage.
 
-The founding binds that admin team to its messaging service from the same
+Own-domain `org create` ends by having a service serve the founding's teams:
+for each that publishes no server record it does the two commands below, then
+it connects the founder to the first team. The service is `--service BASE`, or
+without it the hosted one, `https://dashboard.aweb.ai/api`, for an
+organization that the hosted registry records; with another registry and no
+`--service` the teams are left unserved. A team already served is left as it
+is, and `--service` naming another service refuses as `team_served_elsewhere`.
+
+The founding binds a team to its messaging service from the same
 founder home: `aweb id team register --team admin:<domain> --service BASE
 --founder-home HOME` and `aweb id team set-server --team admin --namespace
 <domain> --url BASE --founder-home HOME`. They use the same retained-key

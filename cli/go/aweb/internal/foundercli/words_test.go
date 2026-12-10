@@ -36,7 +36,17 @@ func TestPeopleAreToldInWords(t *testing.T) {
 			"Add this record to the DNS of bobco.example, where you manage the domain (often the company you bought it from):\n\n" +
 				"  Type:   TXT\n  Name:   _awid.bobco.example\n  Value:  awid=v1; controller=did:key:zC;\n\n" +
 				"Some of them add the domain to the name themselves; leave it off there.\n" +
-				"Once it is there, which can take a while, run:\n\n  aweb org create --root-domain bobco.example NAME\n\nNAME is what to call your organisation.\n", false},
+				"Once it is there, which can take a while, run:\n\n  aweb org create --root-domain bobco.example NAME\n\nNAME is what to call your organisation, in lowercase letters, digits and hyphens.\n", false},
+		"a record that is not there yet": {func(cmd *cobra.Command) error {
+			asked := dns
+			asked.Name, asked.FinishCommand = "bobco", "aweb org create --root-domain bobco.example bobco"
+			return WriteAnswer(cmd, false, asked, nil)
+		},
+			"bobco is not ready: the DNS record is not there yet.\n\n" +
+				"Add this record to the DNS of bobco.example, where you manage the domain (often the company you bought it from):\n\n" +
+				"  Type:   TXT\n  Name:   _awid.bobco.example\n  Value:  awid=v1; controller=did:key:zC;\n\n" +
+				"Some of them add the domain to the name themselves; leave it off there.\n" +
+				"Once it is there, which can take a while, run:\n\n  aweb org create --root-domain bobco.example bobco\n", false},
 		"a failure after the record is there": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, dns, errors.New("the registry can't be reached"))
 		}, "To try again, run:\n\n  aweb org create --root-domain bobco.example NAME\n", true},
