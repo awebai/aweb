@@ -352,11 +352,12 @@ order, and from signed content alone:
   `verified_legacy` mail does not. An act with any other status is not settled:
   the thread's state is unknown from there, and nothing that depends on it is
   sent.
-- What counted is saved by its message ID and the digest of what was signed,
-  under `threads/` in the agent's home or the person's record, once it is a
-  minute old, and is not decided again: verification is against the sender's
-  current key, so a new key would undo it. On a machine that saved
-  nothing, an act from before the change leaves the state unknown.
+- What counted is saved, each act by its message ID and the digest of what was
+  signed, in the user's state directory under `threads/`, once it is a minute
+  old. Verification is against the sender's current key, so a new key would
+  undo it. On a machine that saved nothing, an act from before the change
+  leaves the state unknown. So does a server that later shows another outcome
+  for a question than the one saved.
 
 The order is the server's, so a server that is not honest can reorder or
 withhold mail. An answer is a message and never an approval: it stands in for
@@ -366,7 +367,8 @@ nothing that needs a person's own confirmation.
 `thread`, whatever part of its mail it shows: `resolved`, the `questions`, each
 with its `message_id`, `choices`, `state` (`open`, `answered` or `withdrawn`),
 and, once closed, `closed_by` and the `choice`; and `unknown`, which says why,
-when the state cannot be told. `aweb mail threads --state --json` answers it
+when the state cannot be told. Read `unknown` first: with it, nothing in
+`questions` is to be acted on. `aweb mail threads --state --json` answers it
 for each thread.
 
 ### Inbox and read state

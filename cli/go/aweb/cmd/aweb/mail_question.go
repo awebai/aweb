@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/termtext"
@@ -78,57 +79,60 @@ func (s *threadState) question(messageID string) *threadQuestion {
 	return nil
 }
 
-// savedThread is what this identity has accepted in a thread, which nothing
-// read later decides again: the acts that counted, each by its message ID
-// and the digest of what was signed, and the message that closed each
-// question.
-type savedThread struct {
-	Accepted map[string]string `json:"accepted"`
-	Closed   map[string]string `json:"closed"`
+// savedAct is an act this identity has accepted: the digest of what was
+// signed, and the question it closed. Nothing read later decides it again.
+type savedAct struct {
+	Digest string `json:"digest"`
+	Closes string `json:"closes,omitempty"`
 }
 
 // threadStateOf is the state of the thread conversationID, whose whole mail
-// is messages in the server's order, and what of it was accepted. A message
-// of another conversation is none of its mail, and one the server repeats
-// counts once.
-func threadStateOf(conversationID string, messages []awid.InboxMessage, saved savedThread) (threadState, savedThread) {
+// is messages in the server's order, and the acts that counted, by message
+// ID. A message of another conversation is none of its mail, and one the
+// server repeats counts once.
+func threadStateOf(conversationID string, messages []awid.InboxMessage, saved map[string]savedAct) (threadState, map[string]savedAct) {
 	state := threadState{Questions: []threadQuestion{}}
-	accepted := savedThread{Accepted: map[string]string{}, Closed: map[string]string{}}
+	accepted := map[string]savedAct{}
 	for _, message := range messages {
+		id := message.MessageID
+		if _, counted := accepted[id]; counted || message.ConversationID != conversationID {
+			continue
+		}
 		act := message.ThreadAct()
 		if act == nil || message.VerificationStatus == awid.Failed || message.VerificationStatus == awid.VerifiedLegacy {
 			continue
 		}
-		id := message.MessageID
-		if message.ConversationID != conversationID || accepted.Accepted[id] != "" {
-			continue
-		}
 		sum := sha256.Sum256([]byte(message.SignedPayload + "\n" + message.Signature))
 		digest := hex.EncodeToString(sum[:])
-		if message.VerificationStatus != awid.Verified && message.VerificationStatus != awid.VerifiedCustodial && saved.Accepted[id] != digest {
+		if message.VerificationStatus != awid.Verified && message.VerificationStatus != awid.VerifiedCustodial && saved[id].Digest != digest {
 			// What comes after it waits for it.
 			state.Unknown = fmt.Sprintf("message %s cannot be checked (%s)", id, message.VerificationStatus)
 			break
 		}
-		if state.apply(id, act, saved.Closed) {
-			accepted.Accepted[id] = digest
+		if !state.apply(id, act) {
+			continue
 		}
+		counted := savedAct{Digest: digest}
+		if question := state.question(act.Question); question != nil && question.ClosedBy == id {
+			counted.Closes = act.Question
+		}
+		accepted[id] = counted
 	}
-	for _, question := range state.Questions {
-		if question.ClosedBy != "" {
-			accepted.Closed[question.MessageID] = question.ClosedBy
-		} else if closer := saved.Closed[question.MessageID]; closer != "" && state.Unknown == "" {
-			state.Unknown = fmt.Sprintf("question %s was closed by message %s, which the server does not show now", question.MessageID, closer)
+	// What closed a question is not decided again: a server that now shows
+	// another, or none, leaves the thread's state unknown.
+	for id, act := range saved {
+		if question := state.question(act.Closes); act.Closes != "" && state.Unknown == "" && (question == nil || question.ClosedBy != id) {
+			state.Unknown = fmt.Sprintf("question %s was closed by message %s, and the server's mail now says otherwise", act.Closes, id)
 		}
 	}
 	return state, accepted
 }
 
 // apply reports whether the act counts, having counted it.
-func (s *threadState) apply(id string, act *awid.SignedThreadAct, closed map[string]string) bool {
+func (s *threadState) apply(id string, act *awid.SignedThreadAct) bool {
 	sender := threadIdentity{act.FromDID, act.FromStableID}
 	open := s.open()
-	closes := open != nil && open.MessageID == act.Question && (closed[open.MessageID] == "" || closed[open.MessageID] == id)
+	closes := open != nil && open.MessageID == act.Question
 	switch act.Act {
 	case awid.ThreadAsk:
 		person := threadIdentity{act.ToDID, act.ToStableID}
@@ -160,12 +164,13 @@ func (s *threadState) apply(id string, act *awid.SignedThreadAct, closed map[str
 	return true
 }
 
-// threadSettled is how long after a question is closed this identity saves
-// what closed it: the server orders mail by when it received it, and two
-// that cross may be stored a moment out of that order.
+// threadSettled is how old an act is before this identity saves it: the
+// server orders mail by when it received it, and two that cross may be
+// stored a moment out of that order.
 const threadSettled = time.Minute
 
-var conversationUUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+// messageUUID is a message ID, or a conversation ID.
+var messageUUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 // mailThreadAnswer is a window of a conversation's mail, and its thread.
 type mailThreadAnswer struct {
@@ -209,7 +214,7 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 // readThread is the whole mail of a conversation, in the server's order, and
 // the state of its thread. It marks nothing read.
 func readThread(ctx context.Context, c messaging, conversationID string) ([]awid.InboxMessage, threadState, error) {
-	if !conversationUUID.MatchString(conversationID) {
+	if !messageUUID.MatchString(conversationID) {
 		return nil, threadState{}, usage("%q is not a conversation ID", conversationID)
 	}
 	var messages []awid.InboxMessage
@@ -229,59 +234,79 @@ func readThread(ctx context.Context, c messaging, conversationID string) ([]awid
 		}
 		seen[cursor] = true
 	}
-	path := filepath.Join(c.State, "threads", conversationID+".json")
-	saved := savedThread{}
-	raw, err := os.ReadFile(path)
-	if err == nil {
-		err = json.Unmarshal(raw, &saved)
-	} else if errors.Is(err, os.ErrNotExist) {
-		err = nil
+	dir, err := savedThreadDir(c, conversationID)
+	if err != nil {
+		return nil, threadState{}, err
 	}
+	saved, err := loadThread(dir)
 	if err != nil {
 		return nil, threadState{}, fmt.Errorf("read what this thread has settled: %w", err)
 	}
 	state, accepted := threadStateOf(conversationID, messages, saved)
-	if err := saveThread(path, saved, accepted, messages); err != nil {
+	if err := saveThread(dir, saved, accepted, messages); err != nil {
 		return nil, threadState{}, fmt.Errorf("save what this thread has settled: %w", err)
 	}
 	return messages, state, nil
 }
 
-// saveThread adds what was accepted, and has settled, to what is saved.
-func saveThread(path string, saved, accepted savedThread, messages []awid.InboxMessage) error {
-	settled := map[string]bool{}
-	for _, message := range messages {
-		at, err := time.Parse(time.RFC3339Nano, message.CreatedAt)
-		settled[message.MessageID] = err == nil && time.Since(at) > threadSettled
-	}
-	if saved.Accepted == nil {
-		saved.Accepted = map[string]string{}
-	}
-	if saved.Closed == nil {
-		saved.Closed = map[string]string{}
-	}
-	changed := false
-	for id, digest := range accepted.Accepted {
-		if settled[id] && saved.Accepted[id] != digest {
-			saved.Accepted[id], changed = digest, true
-		}
-	}
-	for question, closer := range accepted.Closed {
-		if settled[closer] && saved.Closed[question] != closer {
-			saved.Closed[question], changed = closer, true
-		}
-	}
-	if !changed {
-		return nil
-	}
-	raw, err := json.Marshal(saved)
+// savedThreadDir holds what c's identity has accepted in a thread, a file
+// for each act, in this user's state.
+func savedThreadDir(c messaging, conversationID string) (string, error) {
+	threads, err := awconfig.PathInUserState("threads")
 	if err != nil {
-		return err
+		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+	identity := sha256.Sum256([]byte(firstNonEmpty(c.StableID(), c.DID())))
+	return filepath.Join(threads, hex.EncodeToString(identity[:]), conversationID), nil
+}
+
+func loadThread(dir string) (map[string]savedAct, error) {
+	files, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
-	return atomicfile.Write(path, raw, 0o600)
+	saved := map[string]savedAct{}
+	for _, file := range files {
+		id, isAct := strings.CutSuffix(file.Name(), ".json")
+		if !isAct || !messageUUID.MatchString(id) {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, file.Name()))
+		if err != nil {
+			return nil, err
+		}
+		var act savedAct
+		if err := json.Unmarshal(raw, &act); err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Join(dir, file.Name()), err)
+		}
+		saved[id] = act
+	}
+	return saved, nil
+}
+
+// saveThread saves each act that was accepted, and has settled.
+func saveThread(dir string, saved, accepted map[string]savedAct, messages []awid.InboxMessage) error {
+	for _, message := range messages {
+		act, counted := accepted[message.MessageID]
+		if _, already := saved[message.MessageID]; !counted || already || !messageUUID.MatchString(message.MessageID) {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, message.CreatedAt)
+		if err != nil || time.Since(at) <= threadSettled {
+			continue
+		}
+		raw, err := json.Marshal(act)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		if err := atomicfile.Write(filepath.Join(dir, message.MessageID+".json"), raw, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // threadActAnswer is what an act's command answers: the mail it sent, none
@@ -649,6 +674,9 @@ func formatThreadAct(v any) string {
 // formatThreadState is what a thread's questions have come to, or "" for one
 // where nothing was asked.
 func formatThreadState(state threadState) string {
+	if state.Unknown != "" {
+		return "What this thread's questions have come to cannot be told now: " + termtext.Line(state.Unknown) + "\n"
+	}
 	var sb strings.Builder
 	for _, question := range state.Questions {
 		id := termtext.Line(question.MessageID)
@@ -663,9 +691,6 @@ func formatThreadState(state threadState) string {
 	}
 	if state.Resolved {
 		sb.WriteString("This thread is resolved.\n")
-	}
-	if state.Unknown != "" {
-		sb.WriteString("The state of this thread cannot be told now: " + termtext.Line(state.Unknown) + "\n")
 	}
 	return sb.String()
 }

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -143,11 +146,16 @@ func TestAgentAsksItsPerson(t *testing.T) {
 
 	// Mail is shown where what its thread has settled cannot be read, and
 	// nothing that depends on it is sent.
-	settled := filepath.Join(seat.Root, "threads", conversation+".json")
-	if err := os.MkdirAll(filepath.Dir(settled), 0o700); err != nil {
+	key := sha256.Sum256([]byte(didKeyOfHome(t, seat)))
+	threads, err := awconfig.PathInUserState("threads")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(settled, []byte("{"), 0o600); err != nil {
+	settled := filepath.Join(threads, hex.EncodeToString(key[:]), conversation)
+	if err := os.MkdirAll(settled, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settled, asked.MessageID+".json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got := agent("show", "--conversation-id", conversation).thread(t); got.Thread.Unknown == "" || len(got.Messages) == 0 {
@@ -235,26 +243,61 @@ func TestThreadState(t *testing.T) {
 		"resolved by another":          {[]awid.InboxMessage{ask, answer, threadMailOf("r", other, agent, awid.ThreadAct{Act: awid.ThreadResolve})}, "q answered 2 a"},
 		"asked once resolved":          {[]awid.InboxMessage{ask, answer, threadMailOf("r", agent, person, awid.ThreadAct{Act: awid.ThreadResolve}), named("q2", ask)}, "q answered 2 a resolved"},
 	} {
-		if state, _ := threadStateOf("thread", c.messages, savedThread{}); said(state) != c.want {
+		if state, _ := threadStateOf("thread", c.messages, nil); said(state) != c.want {
 			t.Errorf("%s: %q, want %q", name, said(state), c.want)
 		}
 	}
 
 	// Once accepted, an answer stands: when its sender's key has changed
-	// since, and when the server shows a withdrawal before it, or not at all.
-	_, saved := threadStateOf("thread", []awid.InboxMessage{ask, answer}, savedThread{})
+	// since. A server that then shows a withdrawal before it, or does not show
+	// it, leaves the state unknown, never the other outcome.
+	_, saved := threadStateOf("thread", []awid.InboxMessage{ask, answer}, nil)
 	mismatch := []awid.InboxMessage{as(ask, awid.IdentityMismatch), as(answer, awid.IdentityMismatch)}
 	for name, c := range map[string]struct {
 		messages []awid.InboxMessage
 		want     string
 	}{
 		"old keys":  {mismatch, "q answered 2 a"},
-		"reordered": {[]awid.InboxMessage{ask, withdraw, answer}, "q answered 2 a"},
-		"withheld":  {[]awid.InboxMessage{ask, withdraw}, "q open unknown"},
+		"reordered": {[]awid.InboxMessage{ask, withdraw, answer}, "q withdrawn 0 w unknown"},
+		"withheld":  {[]awid.InboxMessage{ask, withdraw}, "q withdrawn 0 w unknown"},
 		"altered":   {[]awid.InboxMessage{ask, as(raw(answer, `"body":""`, `"body":"x"`), awid.IdentityMismatch)}, "q open unknown"},
 	} {
 		if state, _ := threadStateOf("thread", c.messages, saved); said(state) != c.want {
 			t.Errorf("saved, %s: %q, want %q", name, said(state), c.want)
+		}
+	}
+}
+
+// What is saved is each act that has settled, and is read back; a later
+// save adds to it.
+func TestThreadIsSaved(t *testing.T) {
+	agent, person := threadIdentity{"did:key:agent", ""}, threadIdentity{"did:key:person", "did:aw:person"}
+	at := func(age time.Duration, message awid.InboxMessage) awid.InboxMessage {
+		message.CreatedAt = time.Now().Add(-age).UTC().Format(time.RFC3339Nano)
+		return message
+	}
+	const q, a = "11fa5443-b4e4-4640-844c-8648c491731b", "04aaafff-1551-496e-9fc8-b5cb071f7c40"
+	ask := at(time.Hour, threadMailOf(q, agent, person, awid.ThreadAct{Act: awid.ThreadAsk, Choices: []string{"A"}}))
+	answer := threadMailOf(a, person, agent, awid.ThreadAct{Act: awid.ThreadAnswer, Question: q, Choice: 1, Text: "A"})
+	dir := filepath.Join(t.TempDir(), "thread")
+	for _, c := range []struct {
+		age   time.Duration
+		saved int
+	}{{time.Second, 1}, {time.Hour, 2}} {
+		messages := []awid.InboxMessage{ask, at(c.age, answer)}
+		saved, err := loadThread(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, accepted := threadStateOf("thread", messages, saved)
+		if err := saveThread(dir, saved, accepted, messages); err != nil {
+			t.Fatal(err)
+		}
+		if saved, err = loadThread(dir); err != nil || len(saved) != c.saved {
+			t.Fatalf("an answer %s old: %v, %v; want %d saved", c.age, saved, err, c.saved)
+		}
+		if c.saved == 2 && (saved[a].Closes != q || !reflect.DeepEqual(saved, accepted)) {
+			t.Fatalf("saved %v, accepted %v", saved, accepted)
 		}
 	}
 }

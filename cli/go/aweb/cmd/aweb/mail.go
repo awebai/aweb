@@ -243,7 +243,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keyring, keys)
-	m := messaging{Client: c, Keys: keys, Service: service, Home: home, State: home.Root}
+	m := messaging{Client: c, Keys: keys, Service: service, Home: home}
 	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
 	return m, nil
 }
@@ -255,12 +255,9 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 // client's member standing source, which signs through that session.
 type messaging struct {
 	*aweb.Client
-	Keys    *standinghome.EncryptionKey
-	Service standinghome.Service
-	Home    standinghome.Home
-	// State is the directory that holds what the identity keeps here: the
-	// home, or a person's record.
-	State    string
+	Keys     *standinghome.EncryptionKey
+	Service  standinghome.Service
+	Home     standinghome.Home
 	person   *humanSigningSession
 	standing *teamStandingSource
 }

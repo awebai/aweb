@@ -260,7 +260,7 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 	identity := newPersonIDStatementSource(signed.Identity, selected.chain, record.DIDKey, sign, membership.identityRegistry, identityPinResolver)
 	standing := &teamStandingSource{signed: signed, sign: sign, identity: identity}
 	c.SetMemberStandingSource(standing)
-	return messaging{Client: c, Service: signed.Service, State: selected.dir, person: session, standing: standing}, nil
+	return messaging{Client: c, Service: signed.Service, person: session, standing: standing}, nil
 }
 
 // executePersonInstallCert is fetch-cert's person form: the person's member
