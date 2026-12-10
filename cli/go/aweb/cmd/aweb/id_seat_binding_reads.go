@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
@@ -18,16 +19,39 @@ type seatEvidence struct {
 	// membershipErr why it was not read.
 	membership    *awid.TeamCertificateStatus
 	membershipErr error
+	// statusAt is when status was read.
+	statusAt time.Time
+}
+
+// seatEvidenceLive is how long status read live may decide an act that
+// creates authority (docs/id-certificates.md, R-1).
+const seatEvidenceLive = 30 * time.Second
+
+// seatEvidenceNow is the clock that bounds it, moved by a test.
+var seatEvidenceNow = time.Now
+
+// statusReadAt is when status, just read, was read.
+func statusReadAt(status *awid.IDChainEvidence) time.Time {
+	at := seatEvidenceNow()
+	if status.AgeSeconds != nil {
+		at = at.Add(-time.Duration(*status.AgeSeconds * float64(time.Second)))
+	}
+	return at
+}
+
+// requireLiveStatus refuses to create authority on status read at readAt
+// once it is no longer live.
+func requireLiveStatus(readAt time.Time) error {
+	if age := seatEvidenceNow().Sub(readAt); age >= seatEvidenceLive {
+		return seatBindingUnavailable("the identity status this decision read is %d seconds old, and may decide only under %d: run it again", int(age.Seconds()), int(seatEvidenceLive.Seconds()))
+	}
+	return nil
 }
 
 // readSeatEvidence reads b's evidence: the identity status of chain and its
 // subject, at the issuer's registry, and the status of the person's
 // membership, at the team's.
 func readSeatEvidence(ctx context.Context, b seatBinding, chain map[string]any, subject awid.IDChainSubject, membership boundMembership, resolver awid.TXTResolver) (seatEvidence, error) {
-	status, err := readSeatStatus(ctx, b.Issuer, chain, subject, resolver)
-	if err != nil {
-		return seatEvidence{}, err
-	}
 	if _, err := registrysel.CheckPin(ctx, resolver, b.Team.Namespace, b.Team.RegistryURL); err != nil {
 		return seatEvidence{}, seatBindingUnavailable("check team %s's registry %s: %v", b.Team.ID, b.Team.RegistryURL, err)
 	}
@@ -35,8 +59,13 @@ func readSeatEvidence(ctx context.Context, b seatBinding, chain map[string]any, 
 	if err != nil {
 		return seatEvidence{}, seatBindingUnavailable("team %s's registry %s: %v", b.Team.ID, b.Team.RegistryURL, err)
 	}
-	read := seatEvidence{status: status}
+	var read seatEvidence
 	read.membership, read.membershipErr = registry.GetTeamCertificateStatus(ctx, b.Team.RegistryURL, b.Team.Namespace, b.Team.Name, membership.cert.CertificateID)
+	// The status is read last, so no other read's wait ages it.
+	if read.status, err = readSeatStatus(ctx, b.Issuer, chain, subject, resolver); err != nil {
+		return seatEvidence{}, err
+	}
+	read.statusAt = statusReadAt(read.status)
 	return read, nil
 }
 

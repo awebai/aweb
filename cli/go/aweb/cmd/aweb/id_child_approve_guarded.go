@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -123,6 +124,7 @@ func executeGuardedApprove(ctx context.Context, home standinghome.Home, effect s
 		return nil, err
 	}
 	var check func(*awid.IDChainEvidence) error
+	var statusAt time.Time
 	if !kept {
 		if err := checkSeatCreated(b, effect.seat); err != nil {
 			return nil, err
@@ -132,6 +134,7 @@ func executeGuardedApprove(ctx context.Context, home standinghome.Home, effect s
 			return nil, err
 		}
 		check = func(status *awid.IDChainEvidence) error {
+			statusAt = statusReadAt(status)
 			if _, err := machine.check(b.Issuer, b.Person, status); err != nil {
 				return err
 			}
@@ -147,8 +150,11 @@ func executeGuardedApprove(ctx context.Context, home standinghome.Home, effect s
 	return executeIDChildApproveWith(ctx, issuerSelection{Home: home}, effect.prior.RequestID, resolver, &idChildApproveGuard{
 		Check: check,
 		Decide: func(store awid.IDInvitationStore) error {
-			_, err := approvable(store)
-			return err
+			kept, err := approvable(store)
+			if err != nil || kept {
+				return err
+			}
+			return requireLiveStatus(statusAt)
 		},
 		Options: []awid.IDExchangeOption{awid.WithEffectStamp(effect.stamp())},
 	})

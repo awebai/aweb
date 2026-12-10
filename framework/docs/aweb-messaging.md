@@ -49,17 +49,18 @@ order:
    `<home>/.aweb-seat-binding-v1/` (mode 0700, every file synced and renamed
    into place) and runs `id seat-binding preflight` in mode `resolve`. The
    answer may differ from the expected binding only in the machine's key.
+   It reads the machine's home and no registry.
 4. It publishes receipt frame 1, `{v: 1, binding, steps}`, with all ten
    steps `unstarted`. The fully finished receipt is measured first, so it
    always fits one frame.
 5. It runs the preflight `before_create` check on the fresh seat home and
-   the membership artifact.
+   the membership artifact. This is the start's one batch of registry reads:
+   after it, only approve, admit and connect, which create authority, read
+   identity status again, live and once each.
 6. It runs each guarded effect in r4's order, from the home the operation
    belongs to (docs/design/aweb-cli.md, the guarded rows):
    - create, `id create --local`, from the seat home
      `<home>/.aweb-standing-seat`;
-   - the preflight `before_issue` check, on the seat at the key create
-     answered;
    - invite, `id child invite --kind agent`, from the machine's home, for the
      recipient `seat <binding_id>`, open for 3600 s;
    - request, `id parent request`, from the seat home, for that invitation.
@@ -72,17 +73,14 @@ order:
      the response file;
    - import, `id parent import`, from the seat home, of that response at its
      digest;
-   - the preflight `before_admission` check, on the issued seat;
    - admit, `id team add-member --local`, from the team key owner's home
      (`team_admission_home`): the seat's key, to the bound team at its
      registry, under the instance's name. For a hosted team, admit is
      instead the seat's accept of its invitation (see "A hosted team");
-   - the preflight `before_activation` check, on the seat and its
-     Admission: admit's commitment, with admit's kept output as the owner's
-     receipt. It carries no membership;
    - the certificate step, `id team fetch-cert` (operation `fetch`), from the
-     seat home, of the Admission's certificate, which it continues as its
-     prior;
+     seat home, of the certificate of its Admission: admit's commitment, with
+     admit's kept output as the owner's receipt. It continues that Admission
+     as its prior;
    - connect, `workspace connect --team <team id> --service <api_base>`,
      from the seat home, to the bound team at the bound service. It
      continues the same Admission;
@@ -188,7 +186,7 @@ a service that holds it. With `team_admission_handoff` set, the binding's
 team names `admission: "handoff"` and `admission_home: null`. The binding
 names nothing about who admits.
 
-After the check before admission, admit is published `intended` as for a
+After import, admit is published `intended` as for a
 controller, with the same intent: the bound team, the namespace, the seat's
 key, the instance's name and the bound registry, with the membership
 reference. A hand-off's intent also carries `evidence`: the seat's
@@ -222,7 +220,7 @@ its kept record, and writes the answer when that run settles.
 The answer is read as the controller's admission is (operation `admit`),
 and its exact bytes are the owner's receipt. The Admission the steps after
 it continue also names `intent`, the admit intent that was handed off. The
-answer is not authority on its own: the check before activation reads it as
+answer is not authority on its own: the certificate step reads it as
 one closed answer of this binding, answering that intent's attempt and
 digest, and then makes the seat's own fetch of the certificate at the bound
 registry. That certificate must verify under the

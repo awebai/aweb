@@ -404,6 +404,9 @@ func executeIDChildApproveWith(ctx context.Context, sel issuerSelection, request
 			}
 		}
 		if evidence, err = issuer.evidence(ctx, childID, child.SubjectKey()); err != nil {
+			if guard != nil {
+				return nil, seatBindingUnavailable("read the issuer's identity status: %v", err)
+			}
 			return nil, err
 		}
 		if guard != nil && guard.Check != nil {
