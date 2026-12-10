@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec C: a background spawn's pending row in the sidebar roster. Executes the shipped roster
 // render (shell.mjs renderContextRoster + pendingSpawnRow + announceSpawn) against a stub store;
 // no shell startup, HTTP, Electron, CLI or session.

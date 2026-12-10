@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Workspace › Teams page after the v4.1 board (design/v4.1/Teams.dc.html): the page's own
 // fg/bg pairings hold computed AA in the three themes (the same approach as theme-contrast.test.mjs:
 // the declared token pair on the element, then its effective contrast), and the shared control rules

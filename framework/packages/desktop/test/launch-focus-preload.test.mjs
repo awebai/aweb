@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A launch's ask to select an instance (window:focus-instance, D3 of #1665), the preload side: it is heard from the
 // page's start, and one that comes before the shell subscribes (onLaunchFocus) is kept for the first subscriber.
 // Only the latest is kept: a later launch's ask replaces an earlier one. Shipped preload.cjs, in a vm.

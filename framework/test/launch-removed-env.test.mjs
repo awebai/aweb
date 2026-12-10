@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A launch gets exactly its providers' declared environment (awebai/oats#1123): a name a provider
 // declares in its manifest `environment` and leaves out of its payload is removed from the launch,
 // never inherited from the pane's ambient environment (the tmux server's or session's, a login

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Historical target-index helper tests, retained for pure bookkeeping coverage.
 // This simulator is NOT the current main terminal authority or an end-to-end
 // security proof. Production owns MAX_TERMINALS global slots through terminal-owner.mjs;

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The state of the holder a lock record names (identityHolderState): the one place the rule "gone when
 // taken in another boot, else what the process says" is composed, for the kernel's cache write lock
 // (lib/remote.mjs) and this package's capture and stream locks (lib/lock-holder.mjs).

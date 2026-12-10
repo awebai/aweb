@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** The read path stays linear in members: over an in-memory remote with M members (~3.3 souls, ~1.5
  *  capabilities each), discovery plus the souls / capabilities / status assembly (soulSpawnability per
  *  soul, memberRef + capabilityProvides per capability, driftOf / soulDriftOf per instance) calls

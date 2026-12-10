@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Remote terminal reconnect (spec 03): a remote tab whose ssh link dies (exit 255) keeps its
 // view, goes inert and re-opens a lease for the same target with backoff. Driven through
 // createTerminalTab, the exact code shell.mjs runs, with a fake desk and a fake clock.

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { launchPromptOutcome, launchPromptDiffered, retainedSpawnDetails, retainedSpawnMessage, boundedWarnings, boundedWarningsValid, launchFlagIgnored, FLAG_IGNORED_WARNINGS, FLAG_IGNORED_UNITS } from '../../client/launch-prompt-outcome.mjs';

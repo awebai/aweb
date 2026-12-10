@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #517: a workspace's own machines — the shared contract (gates, defaults, validation, step rows).
 import test from 'node:test';
 import assert from 'node:assert/strict';

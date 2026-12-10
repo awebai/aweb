@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Servers per workspace (awebai/oats#517, feature servers-per-workspace): a
 // registration records the canonical key of the workspace its host deployment
 // realizes (`workspaceKey`), learned from the host's own `status --json`

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The terms of the hand-started Linux test workflow (.github/workflows/linux-tests.yml), pinned by
 // reading the file: the macOS workflow's terms (test/helpers/named-tests-workflow.mjs), and what is
 // Linux's own: its name as the contract test files guard on, the runner image, and the two steps that

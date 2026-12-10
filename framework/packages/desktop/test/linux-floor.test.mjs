@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // linux-floor — the Linux installers' glibc floor (#1050).
 //
 // Pins:

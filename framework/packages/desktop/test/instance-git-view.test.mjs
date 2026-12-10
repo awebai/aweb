@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Inert DTO/DOM tests plus static source/CSS reads. No CLI, HTTP server, native window or Git. One test reads
 // the server boundary's reply to an injected CLI answer.
 import test from 'node:test';

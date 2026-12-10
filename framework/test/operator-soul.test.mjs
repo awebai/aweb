@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // An operator capability command naming --soul runs with OATS_SOUL: the soul's source at the resolved
 // commit, read as a spawn preview reads it (the per-commit cache a spawn left, else a temporary fetch that
 // is removed when the command ends). It never runs with OATS_SOUL unset (awebai/oats#423: okf's

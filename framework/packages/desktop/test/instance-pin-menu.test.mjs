@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Pinned instances (feature instance-pin), the Desktop's acts and marks: the row menu's Pin to top / Unpin
 // (renderer/instance-pin-menu.mjs in instance-actions.mjs; its gate is instance-record-gate.mjs), the route's roster
 // re-read through the shipped HTTP handler (oats-web.mjs, as workspace-views-fixture.mjs loads it), the palette's

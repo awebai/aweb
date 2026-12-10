@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Session providers in the Desktop (spec C1): a roster row whose `backend` is a provider's name ("bb") runs in no
 // terminal. What the Desktop draws of it (renderer/provider-row.mjs), on the shipped roster paint (shell.mjs
 // renderContextRoster, its row menu and the menu's handler), the row's tooltip and the instance panel's Session

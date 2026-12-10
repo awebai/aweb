@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature launch-choices (KP-14, oats-project/oats#2122): provider-declared launch choices. A session
 // provider declares the names it takes (`sessionProviders.<name>.launchChoices`); `--launch-choice
 // <name>=<value>` on spawn, start and restart gives a value; the kernel knows no choice's meaning,

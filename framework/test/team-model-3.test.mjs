@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Team model 3 (awebai/oats#484, prepared in 0.36.x by #485): the workspace commits its default team
 // (`defaultTeam`), whether deployments may declare their own teams (`localTeams`) and, per soul pattern,
 // the default and the other teams a soul may join (`souls:`).

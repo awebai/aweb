@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // One retire per instance at a time (awebai/oats#863). A retire holds its home's claim
 // (<instances>/.oats-retirement/claims/<name>.lock, lib/claim.mjs) from the moment the home is
 // resolved; any other retire of that home is refused as E_LIFECYCLE_BUSY before it stops, copies or

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The inspect boundary of the shared home (packages/client/inspect-boundary.mjs) and the inspect cache it reads
 // (packages/client/inspect-cache.mjs). A client makes its own boundary with its own cache, and two share nothing:
 // a flight, a held entry, an epoch or an invalidation of one is not seen by the other. The boundary holds nothing

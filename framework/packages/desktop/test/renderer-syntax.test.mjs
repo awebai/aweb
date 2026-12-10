@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Production renderer modules must PARSE — the shell is loaded by Electron,
 // not by the unit suite, so a syntax error can hide behind green tests
 // (review 40cde0b blocker: shell.mjs shipped unparseable). node --check

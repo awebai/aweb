@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A workspace switch puts the keyboard back where it was in that workspace (docs/desktop.md, "Tabs belong to their
 // window"; renderer/focus-place.mjs). The shipped restoreWorkspaceTabs takes the place of the workspace left (the
 // focus now, else the last focus outside the transit surfaces while it was shown) and focusArrival applies the

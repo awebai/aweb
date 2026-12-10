@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Native picker starting directories (awebai/oats#460): the pure decision
 // main.mjs passes as showOpenDialog's defaultPath.
 import test from "node:test";

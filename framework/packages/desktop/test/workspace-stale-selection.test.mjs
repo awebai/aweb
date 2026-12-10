@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A persisted workspace selection the server no longer serves (a deleted
 // deployment) must not lock the operator out: both roster paths adopt the
 // served workspace, exactly like an empty selection. A served selection

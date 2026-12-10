@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // #1630 (option C): the warm reader dies with the bundled server that started it, however the server ends.
 // The server holds the only write end of the reader's stdin (packages/client/warm-reader.mjs) and the reader
 // exits on its EOF, so a SIGKILLed server (no cleanup code runs) ends it, and so does a SIGKILLed app: the

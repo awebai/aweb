@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #461: no silent pending, and a non-deployment folder never drops the open set.
 //  - the open set: a non-deployment is never persisted, never written over the saved set, and a
 //    restart after an add carries the whole validated set;

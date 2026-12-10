@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // OATS_NODE_BIN (awebai/oats#997): the kernel hands every hook, provider check and dispatched
 // command the node to write into anything that outlives the process, by the one rule of
 // lib/stable-node.mjs (a Homebrew keg's opt link, else the same node on PATH, else the path as it

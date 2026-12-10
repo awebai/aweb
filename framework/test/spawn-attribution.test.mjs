@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature spawn-attribution (awebai/oats#1665): the kernel validates who spawned (`spawnedBy`, the spawn
 // hooks' OATS_SPAWNER_HOME) and reads a messaging identity's attributed human through the messaging slot
 // (`attributedHuman` on status rows). Spawns are scaffold-only (--no-launch); a live spawner is a home

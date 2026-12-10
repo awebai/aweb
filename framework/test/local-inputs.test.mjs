@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** lib/local-inputs.mjs (spec Addendum 4): a no-op until activated, then a 24-hex digest of the local
  *  configuration inputs recorded — canonical paths (a symlinked directory is one input), the first bytes
  *  recorded for a path win, absent differs from present, and the revision names no path or content. */

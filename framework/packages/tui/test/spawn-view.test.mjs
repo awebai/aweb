@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // The spawn prompt as the frame draws it (Spec 6-spawn, Done 2, 3 and 6; Settled 1, 2 and 9): the
 // soul picker, the preview, the keys they offer (the cheat sheet beside them, or their first row on a

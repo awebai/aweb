@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The dialog's settled-answer cache in front of the spawn preview (Spec B, seamless spawn form):
 // keyed by the admission identity, 60 s for the dialog, answers and name refusals only, re-admitted against
 // the current context, dropped per workspace on invalidation, never refilled by a flight that was in the air

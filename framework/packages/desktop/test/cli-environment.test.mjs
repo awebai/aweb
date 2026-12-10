@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // What a program the Desktop starts receives (cli-environment.mjs, #602): the user's environment,
 // without what the Desktop or its packaging added. The function case by case; the order in which
 // a Desktop process that runs as Node cleans itself, read from the sources; and the login shell's

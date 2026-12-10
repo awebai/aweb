@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // This computer's deployments (awebai/oats#1390; docs/workspaces.md "This computer's deployments"):
 // `~/.oats/config/deployments.json` and `oats deployments [list]|add|remove|import`, the first-use
 // `~/Agents` import, the five E_DEPLOYMENTS_* codes, and the auto-add a kernel command does in an

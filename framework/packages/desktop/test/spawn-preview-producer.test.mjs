@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Kernel spawn previews (test/fixtures/workspace-v2/f3, main's kernel 0.25.9 on a
 // scratch Northwind build) replayed as inert bytes through the real adapter
 // and boundary. The Desktop's argv must be the argv the kernel was captured with.

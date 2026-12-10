@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Kernel #217 desktop facts on the Setup tab (views only): the workspace and
 // membership files, this computer's clones, available package versions,
 // disabled souls and the lock file, read from the real capture through the

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // The views of `oats tui`, drawn as the main loop draws them (helpers.mjs `draw`): the store's state
 // through the real model, the frame and the screen's cell buffer. What a test claims about the

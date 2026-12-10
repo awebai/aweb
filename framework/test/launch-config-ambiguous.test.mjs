@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // An ambiguous launch configuration refuses a spawn (E_LAUNCH_CONFIG_AMBIGUOUS): the resolved harness has more
 // than one launch configuration here, none is its `default: true`, and the spawn named none. Naming one
 // (`--launch-config <name>`, `--launch-config none`, or a souls.launch string) decides it; an inline preference

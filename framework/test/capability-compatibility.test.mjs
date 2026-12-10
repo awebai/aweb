@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A capability's own kernel range (its manifest's `compatibility.oats`) is enforced on the
 // workspace model: a module written for another kernel is refused where a soul resolves
 // (spawn --preview, inspect --soul) with E_CAPABILITY_INCOMPATIBLE, and `inspect` shows each

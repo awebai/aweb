@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A tree object missing or unreadable in the remote cache is a listing failure, never an absent directory
 // (awebai/oats#455). It was read as "souls/ is absent", so a member enumerated to zero souls with no
 // problem, and that item was persisted in the parsed cache: every later command hid the member's souls

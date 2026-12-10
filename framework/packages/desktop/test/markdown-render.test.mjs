@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Markdown viewer's render pipeline, exported for the capability page's
 // Contents reader: sanitising, link routing, rooted links, strict mode for
 // untrusted capability text, code files and post-render decoration.

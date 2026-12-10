@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Actual supervised worker integration for the source queue and run accounting.
 // Fixtures explicitly stop at source-stage completion; index/discovery/service
 // acceptance belongs to the full command scheduler tests.

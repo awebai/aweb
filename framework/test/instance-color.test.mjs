@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature instance-color (awebai/oats#1421 §2): an instance's colour, presentation only, in a home file of its
 // own (`.oats-color.json`, lib/instance-color.mjs), set and cleared by `oats instance color`, read on status rows,
 // `inspect --home` and the remote roster.

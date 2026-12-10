@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Soul launch preferences (feature launch-preference, OATS 0.30; docs/desktop-cli-api.md "Soul
 // launch preferences"). The REAL kernel's documents (fixtures/launch-preference, main with #290:
 // every from layer, a drift, a missing harness) are the ground truth below; the shape-edge cases are

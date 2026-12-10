@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A spawn killed after its spawn hooks started and before its record is written (SIGKILL, a
 // container stop, a dropped connection), and the retire of the home it leaves. The spawn hook of
 // the fixture's capability takes a seat outside the home (a file under OATS_ROOT) and its retire

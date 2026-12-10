@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A scheduled self-retire that does not complete says so, and keeps its marker only when the home
 // is owed a retire (awebai/oats#954).
 //

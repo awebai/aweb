@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Split panes + hideable sidebar — shell wiring pins (keybindings-wiring
 // house style: source-level assertions without booting Electron) plus the
 // engine's default chords and shipped pane-selection behavior.

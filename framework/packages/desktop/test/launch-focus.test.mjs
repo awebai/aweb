@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A launch's --instance (renderer/launch-focus.mjs, D3 of #1665): the workspace's window selects the named
 // instance's roster row as "show in roster" does, once a roster read of the --dir deployment lists it, and
 // opens its terminal if observed running. It waits LAUNCH_FOCUS_PENDING_MS for a spawn still finishing, then says

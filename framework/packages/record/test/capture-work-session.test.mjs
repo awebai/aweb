@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Supervised fixture intentions for the private session, not ordinary-command,
 // manager or full-service qualification.
 import test from 'node:test';

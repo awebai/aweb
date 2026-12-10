@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Non-layout CSS/DOM contracts: jsdom does not measure font boxes, paint tree
 // guides or capture screenshots. Execute only the shipped roster render function;
 // no shell startup, HTTP, Electron, IPC, CLI or real terminal/session operations.

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A schedule's job slot (lib/schedule.mjs acquireJobLock, jobLockInfo, releaseJobLock): the
 // directory `<deployment>/.agents/schedules/locks/<id>/` and its record `owner.json`, which
 // stands for a run until that run's instance ends. It is no process mutex: the host lock

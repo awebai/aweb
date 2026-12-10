@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Server registry and remote routing (lib/servers.mjs, `oats server`,
 // `--server`). The SSH contract is exercised locally: a fake `ssh` on PATH
 // records how it was called and runs the remote command through `sh -c`

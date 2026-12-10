@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Direct terminal jumps retain explicit content focus; restoration stays
 // focus-neutral. The shipped-shell DOM/async ownership regressions live in
 // selection-ownership.test.mjs, with lifecycle cleanup in terminal-tab.test.mjs.

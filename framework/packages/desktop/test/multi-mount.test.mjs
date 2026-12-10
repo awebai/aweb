@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Multi-mount regression (review de387d1): the shell opens several markdown
 // tabs at once — mounting a second tab
 // must not empty the first, and disposing one must not blank the other.

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // What the inspection reads and leaves out: a file that cannot be read, the home entries a capability
 // declares disposable, the plan and its notes, Git settings that would redirect the reads, and refusals after
 // the hooks. One part of what was retire-work-safety.test.mjs (awebai/oats#1061); the fixtures it shares with

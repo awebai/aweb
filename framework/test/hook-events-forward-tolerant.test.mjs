@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Forward-tolerant hook events (0.49.0, lab-oats-workspace#22). A capability declaring a hook event this
 // kernel does not run (a newer kernel's) still composes: the event never runs, and every reader that
 // shows the capability carries the warning `hook-event-unsupported` (capabilities show, inspect, doctor,

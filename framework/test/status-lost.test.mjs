@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats status` text prints a lost session as LOST (#1617): the word of each row (lib/status-words.mjs)
 // from fixture rows, and the line under a LOST row that names the way back, local and `--server`; then
 // the real CLI over homes that read lost, stopped, exited and never launched, here and through a fake
@@ -5,6 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { fixtureBase } from "./helpers/host-fixture.mjs";
 import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fakeBin } from "./helpers/fake-ssh.mjs";
@@ -70,7 +72,7 @@ test("CLI: oats status prints LOST and the way back for a lost home only", async
   const fx = v2Deployment();
   t.after(() => fx.cleanup());
   // Short: the recorded tmux socket path must fit in 104 bytes.
-  const scratch = realpathSync(mkdtempSync("/tmp/oats-slt-")); t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const scratch = fixtureBase("oats-slt-"); t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const socket = join(scratch, "no-server.sock");
   const homes = {};
   for (const [name, ends] of [["s-lost", "lost"], ["s-stopped", "stopped"], ["s-exited", "exited"], ["s-never", null]]) {

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // E_LAUNCH_CONFIG_AMBIGUOUS (OATS 0.52.0, awebai/oats#917): the harness has several launch configurations
 // here, none is the default, and the spawn names none. The refusal is hand-written from the documented
 // shape at kernel head 881ecc1f (lib/launch-preference.mjs `launchConfigAmbiguous`, docs/desktop-cli-api.md):

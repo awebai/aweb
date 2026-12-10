@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // runtime → harness (0.27.0, human vocabulary; lead decisions on the harness rename).
 // Outputs speak the new names only (JSON fields, `version.harnesses`, error codes).
 // Every input written before 0.27.0 keeps working — read either, write new (lead

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // W6 forge facts (the maintainer's items 2, 3 and 5): closing issues, unresolved review
 // threads and check start/finish times, projected from real, read-only gh reads of the
 // public github.com/cli/cli (test/fixtures/forge-w6, provenance.json).

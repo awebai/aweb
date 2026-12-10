@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A spawn writes the home's record through a private file renamed over it (#1659), the last time
 // after the session has started: a status, a Desktop listing or a start that reads the record meets
 // it before or after a write, never part of one. Each write is held by test/helpers/fs-gate-preload.mjs

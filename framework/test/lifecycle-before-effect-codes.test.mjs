@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The codes a stop and a retire answer only BEFORE any effect (awebai/oats#895). A client reads each
 // of them as "refused, nothing happened": no process was signalled, no hook ran, nothing of a home
 // was written, copied or removed. That reading used to be a list each client kept for itself, and a

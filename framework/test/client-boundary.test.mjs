@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The reading test of the shared home (packages/client): who may import what, read from the sources.
 // It reads files and imports none of them, so it runs on a root-only checkout with nothing installed.
 //
@@ -415,6 +416,7 @@ function tuiProblems(tree, surface = SURFACE) {
       if (spec.startsWith("node:")) continue;
       if (!isRelative(spec)) { problems.push(`${path}: imports "${spec}", which is not a Node builtin (node:…), a file of its own or the shared home`); continue; }
       const target = resolve(path, spec);
+      if (path.endsWith(".test.mjs") && target === "scripts/test-file-tmpdir.mjs") continue; // the guard of every test file
       if (under(target, TUI)) { if (!tree.has(target)) problems.push(`${path}: "${spec}" is ${target}, which does not exist`); continue; }
       if (!under(target, HOME)) { if (form !== "url") problems.push(`${path}: "${spec}" leaves packages/tui for ${target}, which is not the shared home`); continue; }
       // A path into the home that is not an import is how a program is started as a child: nothing is imported.

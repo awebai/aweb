@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** lib/remote.mjs read-session deadline (the module header's DEADLINE; `oats status` and `oats workspace
  *  status` only): every remote step gets what is left of it — git timeouts, the write lock's wait, the
  *  half-initialised cache's wait, the batch readers — and ends as a `timeout`; a wait it cuts never steals a

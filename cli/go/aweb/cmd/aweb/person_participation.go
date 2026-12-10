@@ -455,7 +455,14 @@ func personTeamService(ctx context.Context, resolver awid.TXTResolver, given, pe
 // verified a human, in the team, under the certificate's name. Under the person's lock, the record,
 // chain and membership must still be the ones selected before the service is
 // recorded for the membership.
+// The team becomes the one the person acts in.
 func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, teamID string, resolver awid.TXTResolver) (connectOutput, error) {
+	return connectPerson(ctx, p, serviceURL, teamID, true, resolver)
+}
+
+// connectPerson is executePersonConnect, making the team the one the person
+// acts in only if active is set or they act in none.
+func connectPerson(ctx context.Context, p *personSelection, serviceURL, teamID string, active bool, resolver awid.TXTResolver) (connectOutput, error) {
 	id := strings.TrimSpace(p.ID)
 	personDomain := awconfig.NormalizeDomain(p.Domain)
 	if id == "" || personDomain == "" {
@@ -542,7 +549,9 @@ func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, t
 		recorded := state.Membership(membership.teamID)
 		recorded.Alias = resp.Alias
 		recorded.AwebURL = base
-		state.ActiveTeam = membership.teamID
+		if active || state.ActiveTeam == "" {
+			state.ActiveTeam = membership.teamID
+		}
 		return awconfig.SaveTeamStateToIdentityHome(selected.dir, state)
 	})
 	if err != nil {

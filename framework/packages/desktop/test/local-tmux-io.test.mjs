@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The local viewer attaches with tmux's `sync` client feature where tmux has client
 // features (3.2 and later), so tmux wraps each redraw in synchronized output (#1193).
 // No real tmux: execFileSync and spawnPty are recorders.

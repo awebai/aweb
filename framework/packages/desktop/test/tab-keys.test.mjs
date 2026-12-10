@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Host-level regression for review 3cfc66d: a reopen requested while the
 // closed tab's deferred cleanup is still pending must QUEUE behind the
 // cleanup and mount afterwards — not be silently dropped, and not mount

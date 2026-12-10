@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `session inspect`'s `running` (feature session-inspect-running) and the fixed field labels of a
 // metadata/receipt disagreement (E_RUNTIME_AUTHORITY_MISMATCH `details.fields`), awebai/oats#1346.
 // Every home is a real spawn whose instance.json and independent session receipt are then written

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #461 against the shipped server and the scripted fake kernel (helpers/load-path-server.mjs):
 // with more deployments than the observer admits at once, every one is still read each cycle,
 // never more than MAX_DEPLOYMENT_OBSERVATIONS at a time, and a slow deployment holds one slot while

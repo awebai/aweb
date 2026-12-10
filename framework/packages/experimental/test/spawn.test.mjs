@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // spawn: compiling an outfit into a native pi session file — mapping
 // fidelity, INDISTINGUISHABILITY (the dressed agent's session contains
 // exactly what a lived session would contain, nothing else), chain

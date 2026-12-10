@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // One Desktop window per workspace (#481): the workspace list's Open in new window and the window that has no
 // workspace yet. No button is drawn for it: ⌘Enter (macOS) / Ctrl+Enter on a row does it, the rows'
 // aria-describedby hint says so, and the row's context menu (the page's own popover, one menuitem) offers it.

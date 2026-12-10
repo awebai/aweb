@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** The member prefetch (spec Addendum 3; lib/workspace.mjs prefetchMembers, lib/remote.mjs
  *  prefetchObservation): a whole-workspace discovery starts its members' head observations with the host's,
  *  from the member list at the host's last observed commit. The answer is exactly the one without it, a

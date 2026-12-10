@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // lib/instance-resolution.mjs#ensureWorkspaceSoul + lib/core.mjs spawnBody (soul link) — the
 // per-commit soul cache (0.25.1, finding M1: a running instance's soul changed under it).
 //

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Native terminal geometry (060de502; the human's 2026-09-29 direction over
 // the Redesign v3 "transcript rhythm"): xterm's default line height,
 // horizontal-only 12px gutters. Spec F item 6 made the face the bundled

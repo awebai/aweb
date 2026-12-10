@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Rollback qualification of the hooks and the periodic service (#1165 B1,
 // extending #1108 Q3). The tested tree is packed and installed into an npm
 // prefix, and that install's setup installs the periodic service and writes

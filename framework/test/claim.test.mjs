@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The claim protocol's own edges, lib/claim.mjs (awebai/oats#870, #874): a holder that is a zombie,
 // a path that exists and never reads as a claim, a gone holder whose file cannot be taken over, and
 // a takeover that fails once it has ended the holder's step. Units of acquireClaim and of withClaim

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The effects of the TUI (lib/read.mjs): the reads of every served deployment, the roster of other
 // machines, the looks at the file system and the exec of the start's one kernel call, with real
 // child processes wherever the behaviour is about processes. The kernel and the collector are

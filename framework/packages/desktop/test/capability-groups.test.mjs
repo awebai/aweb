@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The shared repository groups (packages/client/capability-rows.mjs groupCapabilities), which the Terminal UI still
 // draws. The Desktop's Capabilities tab lists every capability as one flat list since the UI rework's slice 3b: its
 // repository pills and group headings are gone (capabilities-rows.test.mjs pins the list).

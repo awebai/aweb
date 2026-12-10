@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Workspace triggers and schedules (kernel 0.29.0, docs/design/2026-09-26-okf-knowledge-operations.md
 // §2.3a): declared in Git in a confirmed member, discovered by `oats sync` into a snapshot, and run
 // ONLY on the host named by runsOn, logged in (gh) as owner. Each kind keeps its own module, its own

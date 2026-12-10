@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A package is locked under its own id (oats-project/oats#1759): `oats sync` and `oats sync --plan`
 // refuse a `packages:` key whose pinned oats-package.json names another package id, with
 // E_PACKAGE_INTEGRITY why:"package-id" and a fix that names the manifest's id, before the lock is

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The smoke's headless backend phase (scripts/smoke-probes.mjs runBackendProbe, #634), run
 // against the SOURCE tree under plain Node: process.execPath stands in for the packaged
 // executable, server/oats-web.mjs for the asar's entry and ../client/liveness-main.mjs for the

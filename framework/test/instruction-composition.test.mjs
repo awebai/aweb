@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // renderInstructionParts (feature soul-composed-instructions): the one renderer, and the ranges
 // it reports tile its text exactly (inspect --soul --instructions reads them as-is).
 import test from "node:test";

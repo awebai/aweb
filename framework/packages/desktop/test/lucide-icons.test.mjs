@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The shell's icon set is generated data from the pinned `lucide` package.
 // No network, GUI, CLI or Electron: regenerate in memory and compare.
 import test from 'node:test';

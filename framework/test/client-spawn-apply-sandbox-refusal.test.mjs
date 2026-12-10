@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The confirmed-spawn transport (packages/client/spawn-apply-cli.mjs cliSpawnApply) and a kernel refusal
 // that says what a person does next: E_SANDBOX_PLACEMENT (feature sandboxes, the sandboxes record's
 // D-S1-4). A spawn into a sandbox is bound and keyed by the kernel itself, so the Desktop's confirmed apply

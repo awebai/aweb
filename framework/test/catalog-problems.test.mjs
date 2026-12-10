@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Exercise the real CLI and Git discovery with disposable deployments and remotes.
 import test from "node:test";
 import assert from "node:assert/strict";

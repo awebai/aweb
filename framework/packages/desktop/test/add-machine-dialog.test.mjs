@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #517: "Add a machine to this workspace…" — the fields (Name's default; Folder empty and required, #1390), the CLI's steps as rows
 // (every status), "Check again", success, failure and focus.
 import test from 'node:test';

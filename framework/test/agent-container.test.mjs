@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 import assert from "node:assert/strict";
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";

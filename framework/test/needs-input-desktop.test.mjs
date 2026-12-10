@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Needs input, where the kernel's answers meet the Desktop's readers. These tests live in the
 // root suite because they need the kernel: the Desktop's own tests run without it (#577).
 //

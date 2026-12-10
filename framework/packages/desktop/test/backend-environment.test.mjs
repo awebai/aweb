@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The programs the backend and its collector start get the user's environment (#602), against
 // the shipped server as a real process (helpers/load-path-server.mjs): a scripted fake `oats` and
 // a fake `tmux`, each recording the environment it was started with. The server is started as

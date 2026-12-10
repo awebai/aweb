@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #517: the kernel's own JSON (test/fixtures/machines-517, relayed from spec A's fake-host runs) through
 // the Desktop's contract, server module and dialog.
 import test from 'node:test';

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Desktop's spawn sentences are byte-identical after the split of #855 (6b-2): the shared home answers a fact
 // and a `next` code (packages/client/spawn-messages.mjs), and the Desktop composes its sentence from them with its
 // own words (renderer/spawn-words.mjs). Every sentence below is pinned as the base commit 643447e2 wrote it: its

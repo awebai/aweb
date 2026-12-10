@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec C1b: the Schedules form edits a schedule that spawns on a session provider. The form offers the soul's
 // session providers (its inspection's `sessionProviders`), keeps a stored one, sets YOLO for a provider that
 // launches only in full mode, and drops an Edit that is still reading when anything else moves on.

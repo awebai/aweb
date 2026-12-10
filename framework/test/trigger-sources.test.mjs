@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Capability trigger sources end to end (#669 PR 2b; docs/schedules.md "Trigger sources",
 // docs/capabilities.md "Trigger sources"): a member capability declares a source in its manifest,
 // a real script on disk answers the wire, and real ticks (the child `oats trigger poll`, real

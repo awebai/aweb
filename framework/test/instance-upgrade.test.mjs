@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** Package upgrades use real committed package trees and spawned scratch homes. Provider
  * hooks leave adoption evidence in the home, so rollback and forward-only retries are
  * checked against effects rather than a mocked composer or lifecycle implementation. */

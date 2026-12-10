@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Start… and Restart with… wait for the instance's row to be terminal-ready (#525). The row they pass
 // is a roster row, whose `deployment` is an object (#482); the wait matches it by the deployment's id.
 import test from "node:test";

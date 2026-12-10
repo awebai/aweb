@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The palette's "Instance: name and colour…" (shell.mjs), activated through the real palette: the palette closes
 // before its command runs and leaves focus nowhere (overlay-picker.mjs activate: the command owns it), so the entry
 // first hands focus back where the palette was opened (takePickerFocusReturn), as "Workspaces: show only the current

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // layers.<layer>.from (feature layers-from): `oats inspect --json` names where each filled slot's
 // capability came from — "soul" | "workspace" (no team origin since 0.30). A soul answers from its resolution;
 // a home answers what its spawn recorded (instance.json workspace.layers), never re-derived.

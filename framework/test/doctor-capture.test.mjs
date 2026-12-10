@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Doctor owns transport/presentation only; package fixtures own diagnosis.
 import test from "node:test";
 import assert from "node:assert/strict";

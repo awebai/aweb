@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A machine that stops answering keeps its place in its workspace (packages/client/remote-identity-memory.mjs,
 // #855 3a): the rule of the Desktop's remembered remote identities as two pure functions over Maps a client
 // holds, called here as a second client calls them. The Desktop's store over them, with its file, is

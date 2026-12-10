@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // F7 side panels (human direction; Phase F boundary doc F7): the terminal-side
 // context panel shows only what the instance reported, in the spawn modal's
 // design language; Instance · Soul · Developer (Developer last); Teams folded into

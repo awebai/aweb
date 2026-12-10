@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #672: a terminal tab selects natively. The far side's mouse-tracking requests are recorded, not
 // obeyed, so xterm's selection keeps the buttons; the wheel is reported to the far side the way
 // xterm 5.5 reports it, so tmux's wheel scrollback and an app's own wheel work as before.

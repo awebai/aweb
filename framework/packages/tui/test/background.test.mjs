@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // The Background section (awebai/oats#1579) in the TUI: the rows the shared placement puts there are
 // drawn in a tree of their own, after the main one, under a heading that can be selected and opens and

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats retire` of a launched instance establishes that the instance's window is gone before it
 // copies or removes anything: it kills the window, then lists the session's windows on the socket
 // the spawn recorded. A recorded server that is lost has no window, whether it was killed and left

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Session providers: the manifest's `sessionProviders` (its validator, the published schema, what
 // `oats capabilities show` and `oats inspect` answer), the feature and the routed gate, the same
 // name declared twice, and what a kernel from before the contract does with a provider home that

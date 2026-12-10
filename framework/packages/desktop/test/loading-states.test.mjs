@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The shared loading-state primitive (desktop/loading-states): one state model
 // for every data region — pending (skeleton after 150ms, never a false empty),
 // ready, refreshing (content kept, "Refreshing…" after 400ms), stale (content

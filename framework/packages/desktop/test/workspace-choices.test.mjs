@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The words a workspace switcher shows for a view (packages/client/workspace-choices.mjs, #855 3a): the rule
 // of the Desktop's workspace list as pure functions, called here as a second client calls them, and then held
 // against the list the Desktop draws from them. The list itself (its DOM, focus and keys) is

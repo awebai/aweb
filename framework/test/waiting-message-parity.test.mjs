@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The waiting --message rule, pinned by a fixture the kernel and the Desktop share:
 // test/fixtures/waiting-message-parity.json. This test asserts the kernel's predicate
 // (validWaitingMessage) gives each case's `valid`; the Desktop's test reads the same file

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Many small inputs expose whole-map costs independently of a large transcript.
 import assert from "node:assert/strict";
 import fs from "node:fs";

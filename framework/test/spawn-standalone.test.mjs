@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The standalone case end to end (decisions 10, 25, 26): an operator who can read a
 // MEMBER repo but not the workspace host still gets that member's souls — its
 // `from: here` capabilities plus the kernel's `oats.core` default, resolved from

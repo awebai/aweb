@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // lib/core.mjs — the KERNEL half of a prepared (workspace-model) spawn, in-process over the
 // Northwind fixture (adversarial-review fix round, findings H1 M1 M3 M11 S1).
 //

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createInspectCache, inspectKey, INSPECT_CACHE_LIMIT } from '../../client/inspect-cache.mjs';

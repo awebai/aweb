@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The deployment fixture's repositories never start background git (awebai/oats#451). A commit runs
 // `git maintenance run --auto --detach` (Git >= 2.47), a daemon that outlives the commit and can repack into
 // the member clone while a fast test's cleanup removes the deployment: ENOTEMPTY on the base directory. The

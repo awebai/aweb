@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The start's line for package modules an upgrade cannot move (lib/upgrade-state.mjs packageRespawnWarning):
 // for every package, a module whose package is no longer locked, or no longer provides the capability,
 // is kept by an upgrade, so the line names it and says to respawn. Pure: hand-built instance.json and lock.

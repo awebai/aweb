@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The server's startup refusals (a credential it can trust, a socket directory private to this
 // user, no TCP listener), and the token file never served. The real server process, its exit code,
 // its stderr and the file system after it: never its source.

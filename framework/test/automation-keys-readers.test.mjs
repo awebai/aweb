@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The client readers of the answers KP-15 and KP-16 add keys to (oats-project/oats#2122; the readers are
 // listed in its comment 7164756965): each reads by name and must decode the same result with the new keys
 // present and absent (the remote roster's reader passes a row's unnamed fields on: the same row, plus the key). `automation` on `oats status --json` and `oats server roster --json` rows and in

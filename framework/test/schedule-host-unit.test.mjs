@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The host timer's unit files (lib/schedule-host.mjs): wall-clock firing, the PATH and node they
 // carry, and what status says about an installed unit. Unit files live in a fixture `unitDir` and
 // the OS is a stub `exec`: the real ai.oats.schedule-tick / oats-schedule-tick is never touched.

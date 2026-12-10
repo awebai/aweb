@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The door, hardened (awebai/oats#892, with #874 item 3, #891 and #866). Every answer of the
 // lifecycle verbs goes through one door (bin/oats.mjs lifecycleFail, lib/errors.mjs): a kernel code,
 // and, for a retire, what the retire had done by then (`error.details.reached`). Three edges of

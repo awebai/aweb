@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats server roster` relays a host row's `sessionEnd` and prints a lost row as LOST (#1628).
 // rosterGroups relays the key only when the host's status row has one of the contract's values
 // (lib/session-resume-contract.mjs SESSION_END), as it relays `retire`; the CLI half runs the real

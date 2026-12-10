@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Team model v2 (feature team-model-2, OATS 0.30) decoders (D1b): `oats teams`, `oats soul teams`,
 // the souls/preview/status teams + defaultTeam, readiness team items, and the argv adapters.
 // Fixtures: team-model-v2/ are REAL captures from the K1 kernel (provenance.json: oats

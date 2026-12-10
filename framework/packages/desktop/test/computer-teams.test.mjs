@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Team model v2 (0.30, D2 screen 1; layout: the v4.1 Teams board): the Workspace Teams page, on the REAL
 // 0.30 kernel: K1 (feat/030-team-model @bba0a9b8) captured by the engineer in
 // test/fixtures/team-model-v2 (#269; provenance.json), decoded by teamsData exactly as the

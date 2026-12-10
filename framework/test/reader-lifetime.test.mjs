@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The warm reader's lifetime (awebai/oats#1630 D8; docs/desktop-cli-api.md "The warm reader"; lib/reader.mjs).
 // A reader lives as long as its client holds it: stdin EOF, EPIPE on stdout or SIGTERM/SIGINT/SIGHUP end it at
 // once, and a request in flight is then not answered: its read session is closed from the `exit` handler, which

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Automation summaries (kernel 0.43, feature automation-descriptions): the list row's summary line
 // (authored, derived from the prompt, or "No summary"; never from argv), the detail page's cards
 // (what it sends, Spawns, Run state, Invalid/Unreadable, Comes from) and Edit summary, the feature

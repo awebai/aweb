@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The terminal colour screen (test/fixtures/terminal-colors.mjs, #602): what a
 // person runs in a Desktop terminal tab to look at the contrast floor in each
 // theme. Held here to the groups of cases it must show. The module is imported

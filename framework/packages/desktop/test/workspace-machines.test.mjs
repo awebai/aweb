@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #517 and the Desktop UI rework's slice 3b: the Workspace's Machines section — this computer and this workspace's
 // registrations with what the last check said, one background check per machine per run, Enter opens one with Check
 // and Remove (confirmed), and Add a machine.

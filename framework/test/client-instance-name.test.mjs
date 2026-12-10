@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The clients' instance-name grammar (packages/client/instance-name.mjs validInstanceName) agrees with the kernel's
 // own --name check on every case.
 import test from "node:test";

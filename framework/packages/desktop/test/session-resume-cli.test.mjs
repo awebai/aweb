@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The sweep's runner (packages/client/session-resume-cli.mjs): the gate (a compatible CLI and the
 // `session-resume` feature, or nothing runs), the one call it makes (argv, cwd '/', the environment cleaned,
 // no timeout), and every answer it resolves: the kernel's envelope, the kernel's refusal at any exit, or a code

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats soul launch set|remove` (feature soul-launch, awebai/oats#990): the supported writer of
 // oats-local.yaml `souls.launch`, and the one function that decides which of its keys name no soul
 // (lib/launch-preference.mjs launchKeysUnmatched, awebai/oats#989), from the description of a read of

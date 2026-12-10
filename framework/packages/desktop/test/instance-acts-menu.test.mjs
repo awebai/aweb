@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Decide, then build: the roster row's context menu is drawn from packages/client/instance-acts.mjs, and it
 // is the menu it was. The proof is a capture: fixtures/instance-menu/before-instance-acts.json is what
 // helpers/instance-menu-probe.mjs reported for every row of its table on the code before the rebuild (the

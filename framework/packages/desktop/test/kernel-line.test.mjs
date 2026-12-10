@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Desktop's kernel line (F2b): the floor is 0.26.0, and a 0.69 Desktop's tested bound is 0.69 (#1879). Its
 // floor is the first kernel the Desktop's feature gates let through: 0.26.0 is
 // the first to advertise packages-no-approval beside workspace-v2. A 0.25

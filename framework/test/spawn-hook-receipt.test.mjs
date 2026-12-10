@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A capability's spawn hook that publishes its receipt as it goes (`"spawnReceipt": true`): frames on
 // fd 3, the kernel's acks on fd 4, each frame durably in the home's marker before its ack.
 import test from "node:test";

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The disclosure's pure rules (roster-disclosure.mjs, the product owner, 2026-11-19): which rows have children in
 // their own section, which rows are drawn collapsed (those closed by hand, and the roots of each section not opened
 // by hand), how many rows sit under a row, and how opening or closing a row by hand is kept.

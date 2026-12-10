@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#991, #852, #1011: `oats doctor` and `oats update` over every pi folder of a deployment,
 // through the real CLI in a fixture deployment, with a fake `pi` and a fake `npm` first on PATH
 // and the fixture's HOME. Nothing here reaches the registry or the host's own pi.

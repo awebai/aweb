@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The workspace list's keys, through the shipped shell (docs/desktop-keyboard.md, "The leader"; spec PR 3):
 // - Ctrl+X then ↑ / ↓ (keymap.mjs LEADER_TABLE workspace-previous / workspace-next) reach the list's
 //   step(-1 / 1) by the shipped path: the engine's one keydown listener, app.leader, the leader's onSettle,

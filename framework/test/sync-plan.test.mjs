@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats sync --plan` (#731): the same discovery, resolution and report as `oats sync`, written nowhere. And
 // `oats sync` refuses a flag or a positional it does not read, before anything is written: `--plan` was once
 // such a flag, silently ignored, and the "preview" applied.

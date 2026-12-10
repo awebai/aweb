@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The roster read asks only for the open windows' workspaces (#1124, the Desktop half). With a CLI that
 // lists `roster-workspace-key`, the one read passes `--workspace-key=<key>` once per distinct usable key of
 // the views the open windows show, and the kernel then probes those workspaces' registrations, those of

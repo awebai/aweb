@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A take-over's ask to release this window's workspace (window:release-workspace, #1488), the preload
 // side: it is heard from the page's start. One that comes while the page is still loading, before the
 // shell subscribes (onWorkspaceRelease, at the end of shell.mjs's top level), is kept and handed to the

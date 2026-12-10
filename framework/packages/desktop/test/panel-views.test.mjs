@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The deployments a client holds and the views over them (packages/client/panel-views.mjs, #855 1d), called
 // directly with a `held` of the test's own: what a second client does. The Desktop's own call shape (its
 // `held`, its terms, every route) is test/workspace-views-server.test.mjs, over the same fixtures.

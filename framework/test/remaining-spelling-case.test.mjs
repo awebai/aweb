@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#789 (the remaining comparisons): on a case-insensitive filesystem (APFS, the macOS
 // default) a path git, Claude or Codex reports, or one an operator wrote in oats-local.yaml, is
 // compared with the caller's spelling of the same directory, or written for a tool that compares it

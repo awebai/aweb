@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Shell navigation reachability + Instances-stage ABSENCE pins.
 //
 // History: PR #29 shipped a first-class "Instances" nav stage

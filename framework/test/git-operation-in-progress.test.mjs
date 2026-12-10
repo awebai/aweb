@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A Git operation is "in progress" in a tree by what Git itself reads for it (awebai/oats#1008).
 // One function answers the question (gitOperationInProgress, lib/core.mjs) for the three places
 // that ask it: a retire's extra trees, the recovery of the instance's own tree, and the listing of

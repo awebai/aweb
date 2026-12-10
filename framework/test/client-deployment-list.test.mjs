@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The shared reader of this computer's deployments list (packages/client/deployment-list.mjs, #1390):
 // the result of `oats deployments --json` into rows of { path, name, state }, every refusal, and the
 // answers of add, remove and import; and the four verbs run through the kernel (deployment-list-cli.mjs).

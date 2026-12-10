@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** The parsed cache (lib/remote.mjs memoAtCommit): values derived from the bytes at (repo key, commit)
  *  kept on disk per kernel fingerprint — the revived value is deepStrictEqual to the computed one for
  *  every item kind, a corrupt entry is a miss, writes are atomic, the store is bounded (LRU, count and

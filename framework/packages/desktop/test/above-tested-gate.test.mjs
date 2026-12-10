@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1879 acceptance 3 (allowlist enforcement): with the accepted CLI above the Desktop's tested bound, every
 // held-back operation is refused where it enters the backend, before anything that runs the CLI is called, and
 // its refusal carries the notice sentence; every allowlisted operation still reaches the CLI.

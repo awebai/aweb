@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Session resume (#1559) on real tmux: the fixture's own `oats` server in a private TMUX_TMPDIR,
 // stand-in harnesses (one node script, named by absolute path in each deployment's launch
 // configurations) that record the argv and environment they were started with, write a transcript

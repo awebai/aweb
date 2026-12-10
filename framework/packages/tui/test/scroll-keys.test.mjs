@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The viewer's scroll keys through a TUI tab (docs/tui.md, "Tabs"; awebai/oats#1502 part E): each
 // tab runs the kernel's viewer, so the TUI adds no key of its own. Ctrl+B then `[`, Shift+PgUp and
 // the copy-mode keys typed after them reach the viewer as the bytes a terminal sends without the

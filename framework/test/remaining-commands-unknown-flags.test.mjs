@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The rest of the kernel's state-changing commands refuse a flag they do not define before anything
 // happens (oats-project/oats#1791, after #1813), through the one declaration (lib/command-flags.mjs).
 //

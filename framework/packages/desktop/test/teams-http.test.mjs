@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Team model v2 routes (0.30 D1b): /api/workspace-teams and /api/workspace-soul-teams, through the
 // SHIPPED server handler (sliced from server/oats-web.mjs), the real boundary and the real argv
 // adapters, with only the kernel process faked: it answers with the REAL K1 kernel documents

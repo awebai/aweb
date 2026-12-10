@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Capability warnings (OATS 0.49.0, `hook-event-unsupported`), review regressions for three fixes, in jsdom with
 // fixture answers (no CLI, server or GUI):
 //  1. the sidebar inspector's readiness Open capability, end to end through the REAL Workspace host (spawn.mjs wires

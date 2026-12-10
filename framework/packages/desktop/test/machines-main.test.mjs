@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #517: main's api proxy lets the machine commands report themselves: `server connect` may install OATS
 // and clone on the host (the CLI allows 15 minutes, `aweb connect` 5), a check 60 s, each after a list read.
 import test from 'node:test';

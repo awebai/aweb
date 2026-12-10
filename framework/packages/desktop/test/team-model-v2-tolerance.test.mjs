@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Team model v2 (0.30) tolerance, consumer-first (D1a): the Desktop's readers accept the 0.30
 // shapes additively BEFORE the kernel/provider pins move, and keep reading 0.29 unchanged.
 // Documents: the REAL 0.29 captures, with 0.29-only keys removed and the v2 keys added

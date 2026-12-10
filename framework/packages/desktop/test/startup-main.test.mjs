@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A Finder launch (cwd `/`, no --dir) runs main's shipped startup in a vm (#518): the real registry,
 // records and window code over a real userData folder and real deployment folders, with Electron and
 // the backend process faked at their boundary. What the backend is spawned with (argv, cwd and stdio, through

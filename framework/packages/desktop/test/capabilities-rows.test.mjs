@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Workspace › Capabilities as one flat list (the Desktop UI rework, slice 3b; guide tour step 34): core capabilities
 // first with a dim "core" tag, no sections, no tiles or two-letter marks; each row its name, who made it (✓ or
 // "by <source>"), one line of what it does and its "default" tag; the defaults said in one sentence above the list.

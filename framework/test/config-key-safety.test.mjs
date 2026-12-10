@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Config keys are attacker-reachable strings. Every table they index must
 // answer for its OWN entries and nothing else: `Object.prototype` supplies
 // `constructor`, `toString`, `valueOf`, `hasOwnProperty` … to a plain-object

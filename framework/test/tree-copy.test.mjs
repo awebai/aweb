@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // copyTreeSafe: the kernel's catchable recursive copy (spawn, retire and work
 // recovery use it). The artifact publication and digest it once served were
 // the captured path's, removed in 0.26.

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The harness-package gate has one name, E_HARNESS_RESOURCE_MISSING (awebai/oats#1047).
 //
 // A spawn calls the gate itself and answers its code. A start, a restart and a launch plan's

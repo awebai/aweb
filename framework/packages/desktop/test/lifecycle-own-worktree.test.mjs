@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Whose tree `work/` is, read from a retire plan's `facts.ownWorktree` (awebai/oats#1071, the reader of #988).
 // The record's work mode can disagree with what is at `work/` (#962, #973), so a kernel that lists the feature
 // `retire-plan-own-worktree` says it as a fact, and one function of the shared home answers it for every

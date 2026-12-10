@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Re-review B #1 (security): an automation's `model` reached the spawn child as `--model <value>`,
 // and the child expands `--x=y` with the first flag winning — so `model: "--task-file=<secret>"`
 // made that file the TASK.md, and `--work=checkout` / `--allow-child-spawns` slipped past the

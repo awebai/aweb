@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Effective-colour contrast for the loading states (desktop/loading-states):
 // the status-line, refreshing, stale and failed texts meet WCAG AA 4.5:1 on the
 // backgrounds they are actually painted over in every theme, computed from

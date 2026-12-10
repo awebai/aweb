@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Artifact inventory — dormant-surface absence proof (desktop-dist contract).
 //
 // Desktop 0.18 deletes the dormant Diff and Jira surfaces entirely: modules,

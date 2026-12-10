@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A window with no workspace (#481) reads nothing, but its switcher's choices follow what main serves
 // (#521): the shell's roster poll, while choosing, asks main for the choices and repaints the switcher.
 // The shipped shell functions run in a vm.

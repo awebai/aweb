@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // RecordIndex.update work tracks candidate streams and new bytes: a stream
 // whose validation checkpoint and search cursor prove it current takes no
 // lock, no validation and no capture.db connection of its own, while every

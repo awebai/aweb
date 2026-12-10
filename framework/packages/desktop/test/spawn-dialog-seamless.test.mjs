@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec B: editing the spawn form never waits on the kernel. Previews read in the background
 // (a newer choice starts its own read at once, only the latest ticket settles), the form stays
 // interactive and the preview column keeps the last settled facts, marked Updating…, until the

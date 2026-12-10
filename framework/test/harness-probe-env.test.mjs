@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The Claude package probe's environment (#1246): `claude plugin list --json` runs with
 // DISABLE_TELEMETRY=1 added for its own run (Claude then skips its telemetry flush at exit), and
 // with every other name exactly as the gate gave it: PATH, HOME and CLAUDE_CONFIG_DIR, which select

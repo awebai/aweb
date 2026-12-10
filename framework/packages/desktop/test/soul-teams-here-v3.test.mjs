@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Team model 3 (feature team-model-3, OATS 0.38): the soul page's "Teams here" is read only, on the REAL 0.38
 // kernel's `oats soul teams --json` (soulTeamsApi 2; test/fixtures/team-model-3, provenance.json), decoded by
 // soulTeamsData as /api/workspace-soul-teams answers it. Which teams a soul may join, and its default, are the

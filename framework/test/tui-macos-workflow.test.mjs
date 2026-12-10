@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The terms of the TUI's tests on macOS at pull-request time (.github/workflows/tui-macos.yml),
 // pinned by reading the file: the one trigger and its paths, the read-only token, no secret, no
 // artifact, the runner, tmux, a test command that runs every TUI test file, one at a time, and the

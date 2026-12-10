@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A row keeps its roster group under a filter and a collapse (#971). rosterGroups decides a
 // cluster's group on the FULL roster: more than one member there is a group under the cluster's
 // name, exactly one goes into a run of single instances, an "independent" group in place (#1262), keyed by

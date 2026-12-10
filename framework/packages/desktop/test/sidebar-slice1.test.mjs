@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Slice 1 of the Desktop UI rework: the sidebar and the roster (the spec's pinned acceptance, by name). Executes the
 // shipped roster paint (shell.mjs renderContextRoster), the shipped foot (sidebar-foot.mjs, and the shell's
 // focusFirstNeedingYou), the shipped nav build with its Automations failure mark, the shipped palette command list and

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The capability catalog of the shared home (packages/client/capability-catalog.mjs): a client makes its own
 // catalog, with its own terms, and its default kernel read runs through the exec it is given.
 import test from 'node:test';

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A capture lock whose owner died on this host is reclaimed by the next pass (awebai/oats#437): a capture
 // killed mid-pass (a hook or caller timeout) runs no finally, and its lock used to make every later pass skip.
 // Only a dead owner is reclaimed, under a guard: one judged by the boot and process start its record names

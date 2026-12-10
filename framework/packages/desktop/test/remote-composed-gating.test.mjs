@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec R, part RD: a routed soul page's composed AGENTS.md. `instructions` reaches `inspect --server` only when this
 // computer's CLI advertises soul-composed-instructions and server-probe-features AND the roster row the server holds
 // for that workspace has `probe.features` (an array) naming soul-composed-instructions. Unknown is not supported.

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats server forget <id> --instance <name> --json`: the answer the Desktop
 // reads (docs/desktop-cli-api.md, "Forget a saved route"), pinned against the
 // real CLI. The Desktop runs it for a remote roster row whose host no longer

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Capability warnings on the REAL kernel (docs/desktop-cli-api.md § "Capability warnings
 // (`hook-event-unsupported`, OATS 0.49.0)"; docs/capabilities.md#manifest). A scratch workspace (the
 // repository's own minimal deployment, test/helpers/v2-deployment.mjs) has one member capability,

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The related-work lines, the clients' half: which lines a roster draws (packages/client/related-work.mjs: no flag,
 // no line), the order under one parent that follows from it, and how the kernel's `relatedWork` (and an older
 // host's `sameWork`) flag and the gate's answer reach every row through the shared readers (deployment-data.mjs,

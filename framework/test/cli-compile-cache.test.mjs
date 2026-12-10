@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The CLI keeps Node's compile cache in $OATS_HOME_DIR/compile-cache (awebai/oats#1630,
 // lib/compile-cache.mjs): made 0700 there by default; the caller's NODE_COMPILE_CACHE or
 // NODE_DISABLE_COMPILE_CACHE wins and nothing is written under OATS_HOME_DIR; and a cache that

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Pin ordinary native launch and complete OATS home composition. No native
 // harness/model/backend/auth runs; the scaffold case executes the fixture
 // module's hooks only, with tripwires in place of harness/backend executables.

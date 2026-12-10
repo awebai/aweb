@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A retire in progress, as the shared home reads it (awebai/oats#1247): the kernel's row field `retire` (feature
 // `status-retire-state`, packages/client/retire-state.mjs), the held home every client draws from it
 // (instance-tree.mjs `heldHome`), the acts it offers (instance-acts.mjs) and the places that carry it from a roster

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The derived icon set is a pure function of the ONE committed source
 // artwork. Pixels (not deflate bytes) are compared, so a different zlib build
 // cannot fail this; a hand-edited or stale icon, or a swapped source, does.

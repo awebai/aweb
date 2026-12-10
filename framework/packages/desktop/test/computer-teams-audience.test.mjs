@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec A (Teams says whose default it is): teamAudience reads, from the committed souls: map alone, whose
 // default a team is and who else may join it (docs/design/2026-10-02-team-model-3.md: a soul's teams come from
 // its most specific key, its default from the most specific key that sets one), and each card says so in two

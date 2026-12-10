@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats worktree remove` runs no filter driver that the repository's configuration defines
 // (awebai/oats#1798): its own status of the tree, the clean check inside `git worktree remove`, and
 // the comparison of an unregistered tree's surviving files with the recorded branch all read the

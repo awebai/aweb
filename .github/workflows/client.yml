@@ -1,0 +1,192 @@
+# The client package, the registry and the server, in shards that run at the
+# same time, each with the runner's own PostgreSQL and Redis. GitHub runs twenty
+# of the organisation's jobs at once, and one landing's Framework CI, Wake
+# service and this run fit in them together.
+name: Client CI
+
+on:
+  push:
+    paths:
+      - "cli/go/**"
+      - "server/**"
+      - "awid/**"
+      - "key-holder/**"
+      - "mailbox-verifier/**"
+      - "scripts/test-egress/**"
+      # What the suites also read or run.
+      - "framework/**"
+      - "packages/**"
+      - "docs/**"
+      - "test-vectors/**"
+      - "deploy/team/**"
+      - ".github/workflows/client.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A branch's newer push cancels its older run; a run in progress on one-organisation finishes.
+  group: client-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' }}
+
+env:
+  PGHOST: localhost
+  PGUSER: postgres
+  PGPASSWORD: postgres
+  # The Python suites create databases only on a server the run names.
+  TEST_DB_HOST: localhost
+  TEST_DB_PORT: "5432"
+  PRODUCTION_AWID_PROJECT: ${{ github.workspace }}/scripts/test-egress/production-awid
+  REDIS_URL: redis://localhost:6379/0
+
+jobs:
+  # one-organisation runs every suite. A branch runs the suites its own change touches, which is
+  # none for a plain merge of one-organisation. Two things a branch's run leaves to
+  # one-organisation's: the client suite runs the framework, and the server suite runs the aw and
+  # aweb binaries, but a branch that changes only the framework runs neither suite, and one that
+  # changes only the client does not run the server's.
+  changes:
+    name: Which suites does this branch touch?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.decide.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - id: decide
+        run: |
+          touches() {
+            test "$GITHUB_EVENT_NAME" != push && return 0
+            test "$GITHUB_REF" = refs/heads/one-organisation && return 0
+            ! git diff --quiet origin/one-organisation...HEAD -- .github/workflows/client.yml "$@"
+          }
+          shards() { for n in $(seq "$2"); do echo "{\"suite\":\"$1\",\"shard\":$n,\"of\":$2}"; done; }
+          {
+            if touches cli/go server/src awid/src key-holder mailbox-verifier scripts/test-egress docs/vectors test-vectors; then shards client 3; fi
+            if touches awid docs/vectors test-vectors; then shards awid 1; fi
+            if touches server awid/src scripts/test-egress docs test-vectors deploy/team packages; then shards server 7; fi
+          } | jq -cs . > "$RUNNER_TEMP/shards"
+          cat "$RUNNER_TEMP/shards"
+          echo "shards=$(cat "$RUNNER_TEMP/shards")" >> "$GITHUB_OUTPUT"
+
+  tests:
+    name: ${{ matrix.suite }} (shard ${{ matrix.shard }}/${{ matrix.of }})
+    needs: changes
+    if: needs.changes.outputs.shards != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.shards) }}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cli/go/go.mod
+          cache-dependency-path: cli/go/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Install what the tests use offline
+        run: |
+          for project in server awid key-holder mailbox-verifier; do
+            uv sync --frozen --project "$project"
+          done
+          make production-awid-sync
+          (cd cli/go && go mod download)
+          (cd framework && npm ci --ignore-scripts)
+
+      - name: Install the redis-server the tests start
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends redis-server
+          sudo systemctl stop redis-server || true
+
+      - name: Install the server tests' database client and Node packages
+        if: matrix.suite == 'server'
+        run: |
+          sudo bash scripts/test-egress/install-postgres-client.sh
+          make prepare-server-node
+          (cd cli/go && go build -o "$RUNNER_TEMP/aw" ./cmd/aw && go build -o "$RUNNER_TEMP/aweb" ./aweb/cmd/aweb)
+          echo "AW_TEST_CLI_BINARY=$RUNNER_TEMP/aw" >> "$GITHUB_ENV"
+          echo "AWEB_TEST_CLI_BINARY=$RUNNER_TEMP/aweb" >> "$GITHUB_ENV"
+          echo "127.0.0.1 127.0.0.1.nip.io signer.example.com" | sudo tee -a /etc/hosts
+
+      - name: Client tests
+        if: matrix.suite == 'client'
+        working-directory: cli/go/aweb
+        run: |
+          listed="$(go test ./cmd/aweb -list '^Test')"
+          names="$(printf '%s\n' "$listed" | grep '^Test' | sort | awk -v s=${{ matrix.shard }} -v of=${{ matrix.of }} 'NR % of == s % of' | paste -sd '|' -)"
+          test -n "$names"
+          go test ./cmd/aweb -run "^($names)\$" -count=1 -timeout 40m -v
+
+      - name: The client's other packages
+        if: ${{ !cancelled() && matrix.suite == 'client' && matrix.shard == 1 }}
+        working-directory: cli/go/aweb
+        run: |
+          listed="$(go list ./...)"
+          packages="$(printf '%s\n' "$listed" | grep -v '/cmd/aweb$')"
+          go test $packages -count=1 -timeout 40m
+
+      - name: Registry or server tests
+        if: matrix.suite != 'client'
+        working-directory: ${{ matrix.suite }}
+        env:
+          UV_OFFLINE: "1"
+        run: |
+          files="$(git ls-files 'tests/test_*.py' 'tests/**/test_*.py' | sort -u | awk -v s=${{ matrix.shard }} -v of=${{ matrix.of }} 'NR % of == s % of')"
+          test -n "$files"
+          python3 ../scripts/test-egress/native.py -- uv run --offline --no-sync pytest -q $files
+
+  # The one check to wait on.
+  gate:
+    name: Client CI passed
+    needs: [changes, tests]
+    if: ${{ !cancelled() && needs.changes.outputs.shards != '[]' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every shard passed
+        run: |
+          test "${{ needs.changes.result }}" = success
+          test "${{ needs.tests.result }}" = success

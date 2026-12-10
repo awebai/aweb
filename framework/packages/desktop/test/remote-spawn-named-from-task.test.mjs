@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A spawn on another machine named from its task (awebai/oats#1490 §2 and §3): this computer's CLI names it
 // (`oats instance suggest-name`, feature instance-suggest-name), else the host names it on the apply
 // (`--suggest-name`, feature spawn-apply-suggest-name, read from its roster row), else the host numbers it.

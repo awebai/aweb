@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A dialog an extension opens raises the home's waiting claim, reason `question`,
 // and closing it clears the claim. The events are those of pi 1.5.2
 // (core/extensions/runner.js withUIPrompt): `ui_prompt_start` with the dialog's

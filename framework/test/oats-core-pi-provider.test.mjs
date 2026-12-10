@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // oats.core's warning for a pi with no provider: pi's own words count, and nothing else does.
 import test from "node:test";
 import assert from "node:assert/strict";

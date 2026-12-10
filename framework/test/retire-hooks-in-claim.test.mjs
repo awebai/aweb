@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A retire that takes over from one that was killed does not run again the retire hooks that one
 // had finished. A retire records each hook that ended, with the `meta` it answered, in the claim
 // it holds (lib/claim.mjs recordInClaim: `retireHooks`, and `retireHooksFor`, the incarnation of

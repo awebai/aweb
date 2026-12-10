@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Retirement of an instance whose work tree makes git talk more than Node's
 // default 1 MiB child buffer (cjr: ~9500 tracked long paths): every git call
 // on the retirement path must be bounded well above that, or the spawn dies

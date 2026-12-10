@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A warm reader never answers from an install that changed under it (awebai/oats#1630, lib/install-stamp.mjs;
 // docs/desktop-cli-api.md "The warm reader"). A reader started from a copy of this kernel answers a request; then a
 // file of the copy changes, and the next two requests, sent in one write so that one is queued, are both refused

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // aweb.messaging's host settings: every key the seat binding reads from the machine, set only in
 // the deployment's own oats-local.yaml, all present or none used (seat-binding r4 §2).
 import test from "node:test";

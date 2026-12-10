@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Reader compatibility for command batches interleaved across AW accounts.
 // This qualifies readers, not the final supervisor's scheduling/fairness policy.
 import test from 'node:test';

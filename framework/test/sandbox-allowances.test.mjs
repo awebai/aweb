@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Sandbox allowances (spec K2; docs/capabilities.md "Sandbox allowances"): the rule, as the pure
 // function a launch calls (lib/sandbox-allowances.mjs). What a spawn does with it is in
 // test/session-providers-sandbox.test.mjs.

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Operator-shaped first upgrade at 1300 streams (#1108 checkpoint Q, B): most
 // bytes in sessions over 8 MiB on the retained path, beside the small-session
 // tail, scaled by a stated F. Runs only in a dispatched "Linux tests" workflow

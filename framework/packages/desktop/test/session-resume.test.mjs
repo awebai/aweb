@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The machine sweep's reader (packages/client/session-resume.mjs): `oats session resume --json` read into one of
 // four readings, and the trigger's settlement helpers. The answers are hand-written from the agreed kernel
 // contract; their warnings and messages are examples, not the kernel's sentences.

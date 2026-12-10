@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The loading proof of the shared home (packages/client): the kernel readers the Desktop shares
 // with other clients load under plain Node, on a checkout with nothing of the Desktop installed.
 // The Desktop's own suite proves where the package carries them (packages/desktop/test/

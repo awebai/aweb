@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // An instance attached to a tree of its owner is not left with a link to nowhere without being told
 // (awebai/oats#964). Its `work` is a link to the owner's `work/` or to one of the owner's extra
 // trees. When the owner is retired, a tree that is re-homed takes its attached children with it

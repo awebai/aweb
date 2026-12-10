@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** The deployment reads' remote budget (bin/oats.mjs readBudgetMs; lib/remote.mjs DEADLINE): `oats status` and
  *  `oats workspace status` finish their remote work within it, a member not read by then degrades as any
  *  unreadable member does, and its git is gone; every other verb reads with no budget. A member that never

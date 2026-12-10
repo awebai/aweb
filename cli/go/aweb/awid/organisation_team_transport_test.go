@@ -17,7 +17,7 @@ import (
 	"testing"
 )
 
-// Real HTTP and signature controls for the hosted team create's transport, as
+// Real HTTP and signature controls for the hosted team create's and apply's transport, as
 // for the agent invitation's (agent_invitation_transport_test.go). The test
 // service does not model the organisation or its instructions.
 func TestOrganisationTeamTransportSignsAsTheActingTeamsMember(t *testing.T) {
@@ -28,9 +28,17 @@ func TestOrganisationTeamTransportSignsAsTheActingTeamsMember(t *testing.T) {
 	did := ComputeDIDKey(pub)
 	cert := testTeamCertificate(t, key, "creator")
 	body := []byte(`{"display_name":"Builders","name":"builders","visibility":"private"}`)
-	for _, mount := range []string{"", "/api", "/mount/api"} {
-		t.Run(mount, func(t *testing.T) {
-			wantPath := strings.TrimSuffix(mount, "/api") + "/api/v1/organisations/teams"
+	posts := map[string]func(*Client, context.Context, []byte) (int, []byte, error){
+		"/v1/organisations/teams":  (*Client).PostOrganisationTeam,
+		"/v1/organisations/record": (*Client).PostOrganisationRecord,
+	}
+	for _, target := range []struct{ mount, path string }{
+		{"", "/v1/organisations/teams"}, {"/api", "/v1/organisations/teams"}, {"/mount/api", "/v1/organisations/teams"},
+		{"", "/v1/organisations/record"}, {"/api", "/v1/organisations/record"}, {"/mount/api", "/v1/organisations/record"},
+	} {
+		t.Run(target.mount+target.path, func(t *testing.T) {
+			mount := target.mount
+			wantPath := strings.TrimSuffix(mount, "/api") + "/api" + target.path
 			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
@@ -74,7 +82,7 @@ func TestOrganisationTeamTransportSignsAsTheActingTeamsMember(t *testing.T) {
 			locator, _ := url.Parse(server.URL)
 			jar.SetCookies(locator, []*http.Cookie{{Name: "ambient-session", Value: "fixture-session"}})
 			client.httpClient.Jar = jar
-			status, answer, e := client.PostOrganisationTeam(context.Background(), body)
+			status, answer, e := posts[target.path](client, context.Background(), body)
 			if e != nil || status != http.StatusAccepted || string(answer) != `{"status":"unsettled"}` || requests.Load() != 1 {
 				t.Fatalf("status=%d answer=%q err=%v requests=%d", status, answer, e, requests.Load())
 			}

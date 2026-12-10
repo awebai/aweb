@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Run in background (#1579), the Desktop's actions: the backend boundary (server/instance-background.mjs, on the
 // boundary it shares with the colour: server/instance-record.mjs) over `oats instance background`, its argv
 // (cli-adapter.mjs cliInstanceBackground), the row menu's Move to background / Move out of background

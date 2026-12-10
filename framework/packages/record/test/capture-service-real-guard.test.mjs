@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The real-manager files run launchctl/systemctl for real; their guard must
 // keep them out of pull-request CI and developer machines (#1108 D2).
 import test from "node:test";

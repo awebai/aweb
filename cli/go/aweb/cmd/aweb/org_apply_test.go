@@ -15,7 +15,7 @@ import (
 func (o foundedOrg) apply(t *testing.T, home string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
-	err := runOrgApply(t.Context(), &out, o.stack.TXTResolver(), home, false)
+	err := runOrgApply(t.Context(), &out, o.stack.TXTResolver(), orgApply{home: home}, false)
 	return out.String(), err
 }
 
@@ -54,6 +54,9 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 	}
 	if teams := o.published(t)["teams"].([]any); len(teams) != 2 {
 		t.Fatalf("a refused apply changed the record: %v", teams)
+	}
+	if err := runOrgApply(t.Context(), &bytes.Buffer{}, o.stack.TXTResolver(), orgApply{named: true}, false); err == nil || !strings.Contains(err.Error(), "--human") {
+		t.Fatalf("a person named for a domain whose key is held here: %v", err)
 	}
 	want := "add team product\nadd machine build-1 to team product\ngive operation teams.rotate to team product\nApplied.\n"
 	if out, err := o.apply(t, ""); err != nil || out != want {

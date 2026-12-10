@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1879 acceptance 4 (inventory): every POST (route, action) the server accepts, every operation main runs
 // the CLI for, and every module that executes the CLI is classified in packages/client/above-tested.mjs as
 // read, allowlisted or held back. An unclassified one fails here, so a new operation cannot land without a

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // desktop/loading-states item 5: the Souls grid's data states — pending (card skeletons after 150ms,
 // never an empty message), ready, refreshing (cards stay), stale (cards kept, "Couldn't refresh souls"
 // with Retry above the grid), failed (cause + Retry in the grid), empty only after a successful zero

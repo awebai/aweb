@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // dress: deterministic budgeted selection, opener retention, omitted-list
 // escape hatch, --since cut, manifest logging, session-thread rendering.
 

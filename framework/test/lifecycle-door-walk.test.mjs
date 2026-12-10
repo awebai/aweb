@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The walk of the door (awebai/oats#892, with #874 item 3, #891 and #866). The lifecycle verbs
 // (`oats retire`, `oats instance stop`, `oats session inspect|start|restart`, `oats worktree
 // add|remove`) answered a thrown error that had a `code` with that code, so a home the kernel could

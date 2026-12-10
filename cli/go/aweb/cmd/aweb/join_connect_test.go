@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
 )
 
 // A person who joins a team is connected to its service by the same command,
@@ -63,5 +64,36 @@ func TestJoiningConnects(t *testing.T) {
 	teams, err := awconfig.LoadTeamStateFromIdentityHome(dir)
 	if err != nil || teams.Membership(w.op.teamID).AwebURL != w.op.base {
 		t.Fatalf("recorded: %+v, %v", teams, err)
+	}
+
+	// A second team joined and connected leaves them acting in the first.
+	if _, err := w.op.teamCreate(t, ctx, "second", resolver); err != nil {
+		t.Fatal(err)
+	}
+	second := awid.BuildTeamID(w.op.domain, "second")
+	w.op.run(t, w.op.home, "id", "team", "register", "--team", second, "--service", w.op.base).answer(t, registerKeys...)
+	w.op.run(t, w.op.home, "id", "team", "set-server", "--team", "second", "--namespace", w.op.domain, "--url", w.op.base).answer(t, serverKeys...)
+	invited, err = executeTeamInvite(ctx, resolvedHome(t, w.op.home), teamInviteRequest{
+		Recipient: w.person.Person.StableID, HumanDomain: w.person.Domain, Team: second, Name: "bob", Registry: w.op.pin(t),
+	}, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeTeamJoin(ctx, person, invited.Invitation, resolver); err != nil {
+		t.Fatal(err)
+	}
+	if !connectJoined(ctx, person, "", second, resolver, &errOut) {
+		t.Fatalf("connect the second team: %s", errOut.String())
+	}
+	teams, err = awconfig.LoadTeamStateFromIdentityHome(dir)
+	if err != nil || teams.ActiveTeam != w.op.teamID || teams.Membership(second).AwebURL != w.op.base {
+		t.Fatalf("after the second team: %+v, %v", teams, err)
+	}
+	// Connecting by name is choosing it.
+	if _, err := executePersonConnect(ctx, person, "", second, resolver); err != nil {
+		t.Fatal(err)
+	}
+	if teams, err = awconfig.LoadTeamStateFromIdentityHome(dir); err != nil || teams.ActiveTeam != second {
+		t.Fatalf("after workspace connect: %+v, %v", teams, err)
 	}
 }

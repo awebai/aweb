@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // oats operation run — the generic runner on the workspace model (lead decision 4):
 // the provider filling a layer is the home's own module copy, run in the home (or
 // the deployment, context scope) with its recorded payload as OATS_SETTINGS; its

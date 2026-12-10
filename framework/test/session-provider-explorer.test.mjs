@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The explorer: schedules the hand-written tables (test/session-provider-lifecycle.test.mjs) do not
 // list one by one. For each verb of a provider home, the kernel is KILLED at each seam it passes
 // (every point between two writes, and each provider call: before it, during it, after it); then

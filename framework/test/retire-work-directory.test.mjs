@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // What is at `<home>/work`, for the retire and for its plan alike (awebai/oats#962). One function
 // answers it (core instanceWork): the instance's own tree, a directory of the home, or what the
 // record says. A real directory that is not the instance's own tree is bytes of the home: the

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // The list of workspaces at the top of the sidebar (docs/tui.md, "The list of workspaces"): its
 // rows (one line each, a workspace's name) and dot as the frame draws them, its window, the leader's Up and Down between
