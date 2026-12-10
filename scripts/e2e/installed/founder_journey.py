@@ -107,8 +107,7 @@ MACHINE_INSTALLED = f"{MACHINE_USER_HOME}/aweb-pair"
 MACHINE_HOME = f"{MACHINE_USER_HOME}/identity"
 # The founder home runs a handed-off admit request again while it is pending or busy, at most this many times.
 ADMIT_RUNS = 3
-# Case s's computer: the machine's identity home, where `aweb spawn` looks for it, and the soul its team offers.
-SPAWN_MACHINE_HOME = "/w/user/.config/aw/machine"
+# Case s: the soul the founder's team offers.
 SPAWN_SOUL = "helper"
 KERNEL_RECORDS = (".oats-native-record", ".oats-retirement")
 # Where the pair's package catalog has oats.framework (framework/package-catalog.json).
@@ -677,6 +676,18 @@ def check_answers_to(answer: dict, exit_code: int, person: str) -> None:
     ):
         raise Unexpected(
             f"the agent's who exited {exit_code} with {answer}; expected it to answer to {person}"
+        )
+
+
+def check_machine_added(answer: dict, person: str) -> None:
+    """`aweb machine add`: this machine, which nobody had added, is now PERSON's (aweb machine_add.go)."""
+    if (
+        answer.get("status") != "added"
+        or answer.get("human_id") != person
+        or not str(answer.get("did_aw", "")).startswith("did:aw:")
+    ):
+        raise Unexpected(
+            f"machine add answered {answer}; expected it added by {person}"
         )
 
 
@@ -2544,7 +2555,10 @@ class Journey:
         return answer, result
 
     def add_machine(self, person: str, domain: str) -> tuple[str, dict]:
-        """PERSON of DOMAIN adds their machine, another computer, unlocking their key to approve it."""
+        """PERSON of DOMAIN adds their machine: the machine's registered identity with no address, the person's
+        invitation for it, the machine's request, the person's receive, the person's approval at their terminal
+        (the fingerprint the machine was given, then one unlock), and the machine's import; its did:aw and the
+        import's answer."""
 
         def machine_cli(*argv: str) -> list[str]:
             return self.machine_exec(CLI, "--identity-home", MACHINE_HOME, *argv)
@@ -2562,22 +2576,6 @@ class Journey:
                 home=self.homes[person],
             )
 
-        unlock = (
-            "unlock",
-            re.escape("Passphrase for that human key: "),
-            self.passphrases[person],
-        )
-        return self.machine_added(
-            person, domain, MACHINE_HOME, machine_cli, person_cli, [unlock]
-        )
-
-    def machine_added(
-        self, person: str, domain: str, home: str, machine_cli, person_cli, unlock=()
-    ) -> tuple[str, dict]:
-        """PERSON of DOMAIN adds the machine whose identity home is HOME: the machine's registered identity with no
-        address, the person's invitation for it, the machine's request, the person's receive, the person's
-        approval at their terminal (the fingerprint the machine was given, then UNLOCK's prompts), and the
-        machine's import; its did:aw and the import's answer."""
         created = self.at_terminal(
             "machine-create",
             machine_cli(
@@ -2587,7 +2585,7 @@ class Journey:
         machine = check_machine_created(
             self.terminal_answer("machine-create", created),
             created["exit"],
-            home,
+            MACHINE_HOME,
             self.origin,
         )
         invited = self.at_terminal(
@@ -2654,7 +2652,11 @@ class Journey:
                     ),
                     "y",
                 ),
-                *unlock,
+                (
+                    "unlock",
+                    re.escape("Passphrase for that human key: "),
+                    self.passphrases[person],
+                ),
             ],
         )
         imported = self.at_terminal(
@@ -3387,20 +3389,25 @@ class Journey:
             raise Unexpected(f"the refused start left the agent homes {after}")
 
     def add_own_machine(self, founder: str) -> None:
-        """The founder adds the computer she is on, its identity in SPAWN_MACHINE_HOME."""
-
-        def here(*argv: str) -> list[str]:
-            return ["docker", "exec", "-it", "-w", "/w/exchange", self.cli, CLI, *argv]
-
-        def machine_cli(*argv: str) -> list[str]:
-            return here("--identity-home", SPAWN_MACHINE_HOME, *argv)
-
-        def person_cli(*argv: str) -> list[str]:
-            return here(
-                "id", "child", "--human", founder, "--human-domain", DOMAIN, *argv
-            )
-
-        self.machine_added(founder, DOMAIN, SPAWN_MACHINE_HOME, machine_cli, person_cli)
+        """The founder adds the computer she is on, answering one question at her terminal."""
+        question = f"Add this machine to your id {founder}? The agents it runs will be yours. [y/N] "
+        added = self.at_terminal(
+            "machine-add",
+            [
+                "docker",
+                "exec",
+                "-it",
+                "-w",
+                "/w/cwd",
+                self.cli,
+                CLI,
+                "machine",
+                "add",
+                "--json",
+            ],
+            [("add", re.escape(question), "y")],
+        )
+        check_machine_added(self.terminal_answer("machine-add", added), founder)
 
     def join_second(self, first: dict) -> None:
         """The second organisation invites the first's founder, who joins its admin team with no terminal."""

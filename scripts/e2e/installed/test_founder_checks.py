@@ -1081,27 +1081,36 @@ class Spawn(unittest.TestCase):
             },
         )
 
-    def test_the_founder_adds_the_computer_she_is_on_with_no_unlock(self):
-        home = fj.SPAWN_MACHINE_HOME
-        enrolment = Machine()
-        answers = enrolment.answers()
-        answers["machine-create"] = enrolment.created(identity_home=home)
-        answers["machine-invite"] = enrolment.invited(
-            parent={"kind": "identity", "id": "did:aw:F"}, domain=DOMAIN
-        )
-        journey, calls = enrolment.journey(answers)
+    def test_the_founder_adds_the_computer_she_is_on_with_one_yes(self):
+        journey = fj.Journey.__new__(fj.Journey)
         journey.cli = "p-cli"
+        calls = []
+
+        def at_terminal(name, argv, prompts=()):
+            calls.append((name, argv, [p[0] for p in prompts]))
+            return {"exit": 0}
+
+        answer = {"status": "added", "did_aw": "did:aw:M", "human_id": "did:aw:F"}
+        journey.at_terminal = at_terminal
+        journey.terminal_answer = lambda name, result: answer
         journey.add_own_machine("did:aw:F")
-        self.assertTrue(
-            all(
-                c["argv"][:7]
-                == ["docker", "exec", "-it", "-w", "/w/exchange", "p-cli", "aweb"]
-                for c in calls
-            )
+        self.assertEqual(
+            calls,
+            [
+                (
+                    "machine-add",
+                    "docker exec -it -w /w/cwd p-cli aweb machine add --json".split(),
+                    ["add"],
+                )
+            ],
         )
-        prompts = {c["name"]: [p[0] for p in c["prompts"]] for c in calls}
-        self.assertEqual(prompts["machine-approve"], ["fingerprint"])
-        self.assertIn(home, calls[0]["argv"])
+        for change in (
+            {"status": "already_added"},
+            {"human_id": "did:aw:X"},
+            {"did_aw": ""},
+        ):
+            with self.subTest(change=change), self.assertRaises(fj.Unexpected):
+                fj.check_machine_added({**answer, **change}, "did:aw:F")
 
     def test_a_start_sets_nothing_by_hand(self):
         journey = fj.Journey.__new__(fj.Journey)
