@@ -202,7 +202,11 @@ func TestOrgFounderGitLogicalParentDoesNotExposeCustody(t *testing.T) {
 
 func buildFounderNative(t *testing.T, ctx context.Context, bin string) {
 	t.Helper()
-	if raw, err := exec.CommandContext(ctx, "go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build installed entrypoint: %v %s", err, raw)
+	raw, err := os.ReadFile(buildAweb(t, ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, raw, 0o755); err != nil {
+		t.Fatalf("install the entrypoint: %v", err)
 	}
 }
