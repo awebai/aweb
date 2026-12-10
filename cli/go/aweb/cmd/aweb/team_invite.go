@@ -283,7 +283,11 @@ func newTeamJoinCmd() *cobra.Command {
 				return err
 			}
 			out.Connected = connectJoined(cmd.Context(), person, "", out.TeamID, teamServiceResolver, cmd.ErrOrStderr())
-			return printOutput(cmd, out, formatTeamJoin)
+			if err := printOutput(cmd, out, formatTeamJoin); err != nil {
+				return err
+			}
+			startJoined(cmd.Context(), out.TeamID, teamServiceResolver, cmd.ErrOrStderr())
+			return nil
 		},
 	}
 	addPersonFlags(cmd, &human, &humanDomain, "Join")
