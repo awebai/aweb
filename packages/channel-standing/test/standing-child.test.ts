@@ -83,11 +83,11 @@ function tookPrompt(c: StandingClient, prompt: string): { status: number | null;
 const taken = (meta: string, body = "hello", source = "plugin:aweb-channel-standing:aweb-channel-standing") => `<channel source="${source}" ${meta}>\n${body}\n</channel>`;
 
 // Claude's own banner says of a plugin loaded from a directory that it is not installed.
-test("a session opens with the plugin saying that it runs", () => {
+test("a session opens with the plugin saying that it is loaded", () => {
   const [{ hooks: [hook] }] = JSON.parse(readFileSync(join(standingRoot, "hooks", "hooks.json"), "utf8")).hooks.SessionStart;
   const ran = spawnSync("sh", ["-c", hook.command], { cwd: workdir(), encoding: "utf8", input: "{}", env: childEnvironment({ CLAUDE_PLUGIN_ROOT: standingRoot }) });
   expect(ran).toMatchObject({ status: 0, stderr: "" });
-  expect(JSON.parse(ran.stdout)).toEqual({ systemMessage: expect.stringMatching(/^aweb's mail plugin is running\. If Claude says it is "not installed"/) });
+  expect(JSON.parse(ran.stdout)).toEqual({ systemMessage: expect.stringMatching(/^aweb's mail plugin is loaded\. If Claude says it is "not installed"/) });
 });
 
 test("a mail Claude took is marked read with the pinned client", () => {

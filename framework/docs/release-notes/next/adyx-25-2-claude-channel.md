@@ -9,4 +9,4 @@
   Where Claude ignores the channel (a telemetry opt-out, or an account with no
   channels), mail and chat stay unread and the start warns of it. Claude's
   banner says of the plugin that it is not installed, as it was loaded from
-  the agent's own folder; the plugin says beside it that it is running.
+  the agent's own folder; the plugin says beside it that it is loaded.
