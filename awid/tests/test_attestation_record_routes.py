@@ -569,7 +569,7 @@ async def test_record_publishes_are_limited_per_team_only_after_authentication(
 
     env = controller_app
     monkeypatch.setitem(
-        ratelimit._BUCKET_DEFAULTS, "attestation_record_publish_team", (2, 3600)
+        ratelimit._BUCKET_DEFAULTS, "attestation_record_publish_signer", (2, 3600)
     )
     for _ in range(3):
         assert (
@@ -592,7 +592,7 @@ async def test_the_service_token_is_exempt_from_the_team_publish_limit(
 
     env = controller_app
     monkeypatch.setitem(
-        ratelimit._BUCKET_DEFAULTS, "attestation_record_publish_team", (1, 3600)
+        ratelimit._BUCKET_DEFAULTS, "attestation_record_publish_signer", (1, 3600)
     )
     token = "attestation-test-service-token-0123456789"
     env.app.state.awid_service_token = token

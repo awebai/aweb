@@ -59,6 +59,12 @@ class RateLimiter:
     ) -> RateLimitDecision:
         raise NotImplementedError
 
+    async def release(
+        self, *, bucket: str, key: str, window_seconds: int, reset_epoch_seconds: int
+    ) -> None:
+        """Take back one hit of the window that ends at ``reset_epoch_seconds``."""
+        raise NotImplementedError
+
 
 class NoOpRateLimiter(RateLimiter):
     """Always allows — for local development and e2e tests."""
@@ -72,6 +78,11 @@ class NoOpRateLimiter(RateLimiter):
             remaining=limit,
             reset_epoch_seconds=int(time.time()) + window_seconds,
         )
+
+    async def release(
+        self, *, bucket: str, key: str, window_seconds: int, reset_epoch_seconds: int
+    ) -> None:
+        return None
 
 
 class MemoryFixedWindowRateLimiter(RateLimiter):
@@ -113,6 +124,16 @@ class MemoryFixedWindowRateLimiter(RateLimiter):
             reset_epoch_seconds=reset_epoch,
         )
 
+    async def release(
+        self, *, bucket: str, key: str, window_seconds: int, reset_epoch_seconds: int
+    ) -> None:
+        window_id = reset_epoch_seconds // window_seconds - 1
+        map_key = f"{bucket}:{key}"
+        async with self._lock:
+            stored = self._counts.get(map_key)
+            if stored is not None and stored[0] == window_id and stored[1] > 0:
+                self._counts[map_key] = (window_id, stored[1] - 1)
+
 
 class RedisFixedWindowRateLimiter(RateLimiter):
     def __init__(self, *, redis) -> None:
@@ -121,6 +142,12 @@ class RedisFixedWindowRateLimiter(RateLimiter):
             "local v = redis.call('INCR', KEYS[1]);"
             "if v == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end;"
             "return v;"
+        )
+        # DECR keeps the key's expiry; an expired window has nothing to take back.
+        self._release_lua = (
+            "if redis.call('EXISTS', KEYS[1]) == 1 then "
+            "return redis.call('DECR', KEYS[1]); end;"
+            "return 0;"
         )
 
     async def hit(
@@ -142,58 +169,87 @@ class RedisFixedWindowRateLimiter(RateLimiter):
             reset_epoch_seconds=reset_epoch,
         )
 
+    async def release(
+        self, *, bucket: str, key: str, window_seconds: int, reset_epoch_seconds: int
+    ) -> None:
+        window_id = reset_epoch_seconds // window_seconds - 1
+        redis_key = f"aweb:rl:{bucket}:{key}:{window_id}"
+        await self._redis.eval(self._release_lua, 1, redis_key, int(window_seconds) + 2)
+
 
 _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
     # bucket_name: (limit, window_seconds) — per-IP fixed-window limits
     "did_register": (10, 3600),
-    "did_update": (30, 3600),
+    "did_update": (300, 3600),
     "did_key": (60, 60),
-    "did_encryption_key_publish": (30, 3600),
+    "did_encryption_key_publish": (300, 3600),
     "did_addresses": (60, 60),
     "did_log": (30, 60),
     "did_head": (120, 60),
     "did_full": (30, 60),
     "namespace_register": (10, 3600),
     "namespace_get": (60, 60),
-    "namespace_rotate": (30, 3600),
+    "namespace_rotate": (300, 3600),
     "namespace_reverify": (10, 3600),
-    "namespace_update": (30, 3600),
+    "namespace_update": (300, 3600),
     "namespace_list": (30, 60),
-    "namespace_delete": (10, 3600),
-    "address_register": (30, 3600),
+    "namespace_delete": (300, 3600),
+    "address_register": (300, 3600),
     "address_get": (60, 60),
     "address_list": (60, 60),
     "address_occupancy": (60, 60),
-    "address_update": (30, 3600),
-    "address_delete": (30, 3600),
-    "address_reassign": (30, 3600),
-    "address_atomic_claim": (30, 3600),
+    "address_update": (300, 3600),
+    "address_delete": (300, 3600),
+    "address_reassign": (300, 3600),
+    "address_atomic_claim": (300, 3600),
     "a2a_delegation_publish": (30, 3600),
     "a2a_publication_publish": (30, 3600),
     "a2a_publication_get": (120, 60),
     "custody_sign": (60, 60),
-    "team_create": (10, 3600),
+    "team_create": (300, 3600),
     "team_list": (60, 60),
     "team_get": (60, 60),
     "team_member_get": (60, 60),
     "team_delete": (300, 3600),
-    "team_rotate": (10, 3600),
+    "team_rotate": (300, 3600),
     "team_update": (300, 3600),
-    "certificate_register": (30, 3600),
+    "certificate_register": (300, 3600),
     "id_certificate_register": (300, 3600),
     "id_certificate_revoke": (300, 3600),
     "id_certificate_status": (60, 60),
     "certificate_list": (60, 60),
     "certificate_fetch": (60, 60),
     "certificate_status": (60, 60),
-    "team_server_publish": (30, 3600),
+    "team_server_publish": (300, 3600),
     "team_server_get": (120, 60),
     "certificate_revoke": (1000, 3600),
     "revocation_list": (60, 60),
     "attestation_record_publish": (3000, 3600),
-    "attestation_record_publish_team": (2500, 3600),
     "attestation_record_get": (60, 60),
     "attestation_record_list": (60, 60),
+    # Per-signer limits (count_signer). An operation with one counts a write
+    # whose signer has proved its authority here, under that signer, and only
+    # its other writes in the per-IP bucket above.
+    "did_update_signer": (30, 3600),
+    "did_encryption_key_publish_signer": (30, 3600),
+    "namespace_rotate_signer": (30, 3600),
+    "namespace_update_signer": (30, 3600),
+    "namespace_delete_signer": (10, 3600),
+    "address_register_signer": (1000, 3600),
+    "address_update_signer": (1000, 3600),
+    "address_delete_signer": (1000, 3600),
+    "address_reassign_signer": (1000, 3600),
+    "address_atomic_claim_signer": (1000, 3600),
+    "team_create_signer": (300, 3600),
+    "team_delete_signer": (300, 3600),
+    "team_rotate_signer": (30, 3600),
+    "team_update_signer": (300, 3600),
+    "team_server_publish_signer": (30, 3600),
+    "certificate_register_signer": (1000, 3600),
+    "certificate_revoke_signer": (1000, 3600),
+    "id_certificate_register_signer": (300, 3600),
+    "id_certificate_revoke_signer": (300, 3600),
+    "attestation_record_publish_signer": (2500, 3600),
 }
 
 
@@ -266,6 +322,46 @@ async def enforce_rate_limit(
     )
 
 
+@dataclass(frozen=True)
+class _AddressCharge:
+    """The hit this request made on its address's bucket."""
+
+    bucket: str
+    key: str
+    decision: RateLimitDecision
+    response: Response
+
+
+async def count_signer(request: Request, signer: str) -> None:
+    """Count a write under ``signer`` instead of the caller's address.
+
+    Call it once the signer's authority is verified and before the write. The
+    signer's own allowance is charged, and the hit on the address taken back;
+    past the signer's allowance the request is refused with 429 and stays
+    charged to the address, so refusals are bounded too. A request exempted by
+    the service token was never charged, and is not charged here.
+
+    ``signer`` names an authority the registry already holds (a team, a
+    namespace, a registered identity). A key it has never seen is not one:
+    anybody can make keys, so such a write stays with its address.
+    """
+    charge: _AddressCharge | None = getattr(request.state, "address_charge", None)
+    if charge is None:
+        return
+    request.state.address_charge = None
+    await enforce_rate_limit(
+        request, charge.response, bucket=f"{charge.bucket}_signer", key=signer
+    )
+    limiter = await get_rate_limiter(request)
+    _, window = _rate_config(charge.bucket)
+    await limiter.release(
+        bucket=charge.bucket,
+        key=charge.key,
+        window_seconds=window,
+        reset_epoch_seconds=charge.decision.reset_epoch_seconds,
+    )
+
+
 def _record_trusted_service_exemption(request: Request, bucket: str) -> None:
     counts = getattr(request.app.state, "awid_service_exempt_counts", None)
     if counts is None:
@@ -317,6 +413,9 @@ def rate_limit_dep(
             response.headers[k] = v
 
         if decision.allowed:
+            request.state.address_charge = _AddressCharge(
+                bucket, key, decision, response
+            )
             return
 
         retry_after = decision.retry_after_seconds()

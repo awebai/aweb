@@ -605,6 +605,6 @@ func newWakeCommand() *cobra.Command {
 			return &refusal{code: "error", message: err.Error(), exit: 1}
 		}
 	}
-	cmd.AddCommand(register, deregister, pause, resume, status, runCmd)
+	cmd.AddCommand(register, deregister, pause, resume, status, runCmd, newWakeServiceCommand())
 	return cmd
 }
