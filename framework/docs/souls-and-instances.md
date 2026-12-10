@@ -1219,8 +1219,8 @@ again because the home is. The home's comparison after the hooks holds every
 entry the home copy carries, as its bytes and permission bits, the kernel's
 own records included: `.oats-events.jsonl`, `.oats-stop.json`,
 `.oats-stop-receipt.json` and `.oats-stop-receipt.*.json`,
-`.oats-restart.json`, `.oats-agents-md.*.previous`, `.claude/settings.json`,
-and every field of `instance.json`. A hook that writes one of them has the
+`.oats-restart.json`, `.oats-rollback-incomplete.json`,
+`.oats-agents-md.*.previous`, `.claude/settings.json`, and every field of `instance.json`. A hook that writes one of them has the
 home copied again. Those records are left out only of the comparison with the
 spawn baseline, which decides whether the home has anything to preserve at
 all. When a hook moved only the work, the recovery holds them as of the

@@ -6356,7 +6356,8 @@ function retireGitProbe(repo, args, { encoding } = {}) {
 // launched home whose harness ever ended holds it.
 // `.oats-start-env.json` and its key (lib/start-env.mjs) are written at every start that renders a
 // recipe, after the spawn's baseline: every launched home holds them.
-const KERNEL_HOME_RECEIPTS = new Set([".oats-events.jsonl", ".oats-stop.json", ".oats-stop-receipt.json", ".oats-restart.json", ".oats-color.json", ".oats-background.json", PIN_FILE, BOARD_FILE, BOARD_LOCK, RELATED_WORK_FILE, SAME_WORK_FILE, START_EXITED_FILE, START_ENV_FILE, START_ENV_KEY_FILE]);
+// `.oats-rollback-incomplete.json` (buildQuarantineMarker) is what a retire that did not finish leaves for the next.
+const KERNEL_HOME_RECEIPTS = new Set([".oats-events.jsonl", ".oats-rollback-incomplete.json", ".oats-stop.json", ".oats-stop-receipt.json", ".oats-restart.json", ".oats-color.json", ".oats-background.json", PIN_FILE, BOARD_FILE, BOARD_LOCK, RELATED_WORK_FILE, SAME_WORK_FILE, START_EXITED_FILE, START_ENV_FILE, START_ENV_KEY_FILE]);
 // `instance.json.tmp-<pid>` is what a process killed between the two steps of writeJsonAtomic leaves
 // of the record: not a hidden name, so a capability cannot declare it (disposableHomeRootProblem).
 const KERNEL_HOME_RECEIPT_PATTERNS = [/^\.oats-stop-receipt\..+\.json$/, /^\.oats-agents-md\..+\.previous$/, /^instance\.json\.tmp-\d+$/, START_ENV_TMP, LAUNCH_ENV_HANDOFF];

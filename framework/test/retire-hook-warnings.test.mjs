@@ -142,7 +142,9 @@ for (const work of ["directory", "worktree"]) test(`an unfinished retire hook's 
   assert.equal(both.rollbackIncomplete.filter((item) => item.startsWith("retire hook ")).length, 2);
   assert.equal(both.refusal, undefined);
   for (const cap of [A, B]) rmSync(join(d.fx.root, `incomplete-${cap}`));
-  assert.equal(d.retire().json().removedDir, true);
+  const done = d.retire().json();
+  assert.equal(done.removedDir, true);
+  assert.deepEqual(done.workRecovery ?? null, null, "what the unfinished retire left in the home is not the agent's work");
 });
 
 test("a retire that refuses after the hooks ran keeps their warnings as rows", { skip: ROOT && "root reads a file nobody may read" }, async (t) => {
