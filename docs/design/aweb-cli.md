@@ -669,6 +669,26 @@ that failed and what it said, and `wake_service_not_running` names the log.
 Two warnings do not stop it: `tmux` is not on `PATH`, and, on Linux, systemd
 lingering is off, so the service stops when the user logs out.
 
+**Beside the released aw's wake daemon.** Both can run for one user on one
+machine, and neither reads, starts or stops the other:
+
+| | Released `aw` | This service |
+| --- | --- | --- |
+| Label | `ai.aweb.wake` | `ai.aweb.standing-wake` |
+| Store, with its lock and control socket | `~/.config/aw/wake` | `~/.config/aweb-standing/wake`, which refuses the released one |
+| Log | `~/Library/Logs/ai.aweb.wake.log` | `~/Library/Logs/ai.aweb.standing-wake.log` |
+| Trust pins | `~/.config/aw/known_agents.yaml` | `~/.config/aweb-standing/known_agents.yaml` |
+
+Their workers' temporary copies share a name pattern in the system's temporary
+directory. Each is a fresh directory, and neither daemon removes one that is
+locked in use.
+
+An agent is woken by the daemon its home is registered with: an agent the
+released `oats` started by the released one, and an agent `aweb spawn` started
+by this one. This one refuses a released home. The released daemon does not
+refuse one of ours, so registering such a home with `aw wake register`, by
+hand, would deliver its mail twice: never do that.
+
 ### 2.8.1 The framework the wake service runs
 
 **The release layout.** `ABS_AWEB` is the real path of the executable running
