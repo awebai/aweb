@@ -2394,7 +2394,7 @@ standing home's create, signed with the founding's retained namespace
 controller at its pinned registry, once the domain's `_awid` record names
 both. The new team's key is kept in HOME's `team-keys/`, and `--founder-home`
 then acts for that team as it does for the admin team: invite, register,
-set-server and the admission below. The founder lock is held throughout.
+set-server and the hand-off admission. The founder lock is held throughout.
 Beside `--service`, `--registry`, `--identity-home` or an ambient standing
 home it is usage.
 
