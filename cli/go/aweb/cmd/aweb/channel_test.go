@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -202,9 +203,6 @@ func (w *wakeWorld) runChannel(home string, frozen *recordingService, wait time.
 	defer cancel()
 	cmd := exec.CommandContext(ctx, awebBinary(w.t), "channel", "stdio", "--identity-home", home)
 	cmd.Dir = w.instance
-	// Stop it as an integration would: an interrupt, then the pipes close.
-	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
-	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = []string{"HOME=" + w.home, "PATH=" + path,
 		"AWEB_URL=" + frozen.URL, "AWID_REGISTRY_URL=" + frozen.URL, "AWEB_IDENTITY_HOME=" + w.frozen, "AW_BIN=/nonexistent/aw"}
 	var stdout, stderr bytes.Buffer
@@ -213,7 +211,10 @@ func (w *wakeWorld) runChannel(home string, frozen *recordingService, wait time.
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	defer stdin.Close()
+	// Stop it as an integration would: an interrupt, then its input closes.
+	// The channel's node reads its input, and ends when that does.
+	cmd.Cancel = func() error { return errors.Join(cmd.Process.Signal(os.Interrupt), stdin.Close()) }
+	cmd.WaitDelay = 5 * time.Second
 	exit := 0
 	if err := cmd.Run(); err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
