@@ -841,7 +841,10 @@ a home with none recorded gives `{}`. A final JSON line may return `meta`,
 launch hook's preview answer may add `volatileEnv` (below). A retire hook's
 `warning` is in the retire's `warnings` and, as a `retire-warning` event, in
 the instance's workspace log, readable with `oats instance events` after the
-home is gone ([Events](desktop-cli-api.md#events)). A **spawn or
+home is gone ([Events](desktop-cli-api.md#events)). A required spawn hook that
+fails may return `refusal`, a sentence for whoever spawns: when it is the one
+failure, the spawn's error message is that sentence alone, followed by what
+could not be undone, if anything. A **spawn or
 launch hook** may also return an `env` object for the launched process;
 returning `env` from a retire or [worktree](#the-worktree-event) hook is an
 explicit contract error.
@@ -1216,7 +1219,7 @@ that lists that feature, so an older kernel refuses it with
 other hooks, and every other capability's, run as above.
 
 - **How it runs.** The hook runs, cwd the home, in a process group of its own,
-  within the time limit of every spawn hook (120 s). It is handed **fd 3**,
+  within its own time limit (240 s). It is handed **fd 3**,
   on which it writes frames, and **fd 4**, on which it reads the kernel's
   acks. A legacy hook has neither. Nothing in the environment, the marker or
   the record grants a write.

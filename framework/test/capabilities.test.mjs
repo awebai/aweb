@@ -2280,6 +2280,21 @@ test("a required worktree spawn rolls back the worktree and branch too", async (
   } finally { process.env.PATH = oldPath; }
 });
 
+test("a required spawn hook's refusal is the whole message of a spawn that is undone, and what could not be undone follows it", async (t) => {
+  const said = "No answer from Ada's computer. Start the agent again when it is on.";
+  const hook = `if (process.argv[2] === "retire") process.exit(1);
+    console.log(JSON.stringify({ warning: "acme: code: words", refusal: ${JSON.stringify(said)} }));
+    process.exit(1);`;
+  for (const retire of [undefined, "hook.mjs retire"]) {
+    const fx = v2Dev(t, { "acme.chan": cap({ hooks: { spawn: { command: "hook.mjs spawn", required: true }, ...(retire ? { retire } : {}) } }, { "hook.mjs": hook }) });
+    const r = fx.cli(["spawn", "dev", "--name", "dev-refused", "--harness", "pi", "--no-launch", "--json"], { env: { PATH: fakeHarnesses(fx.base) } });
+    const { error } = r.json();
+    assert.equal(error.code, "E_REQUIRED_HOOK_FAILED");
+    if (!retire) assert.equal(error.message, said);
+    else assert.match(error.message, /^No answer from Ada's computer\. Start the agent again when it is on\. — rollback INCOMPLETE/);
+  }
+});
+
 test("a clean rollback reports no verification problems (probe stderr regression)", async (t) => {
   const fx = v2Dev(t, { "acme.chan": cap({ hooks: { spawn: { command: "hook.mjs spawn", required: true } } }, { "hook.mjs": "process.exit(1);" }) });
   const { base, root } = fx;

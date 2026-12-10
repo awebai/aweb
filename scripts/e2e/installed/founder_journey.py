@@ -3010,7 +3010,8 @@ class Journey:
             raise Unexpected(f"the crew team's create answered {created}")
         # Whoever creates a team is in it.
         self.spawn_refused("s4-spawn-either", "E_BAD_ARGS")
-        # S5: in another organisation's main team, which she joins, nothing here can admit an agent.
+        # S5: in another organisation's main team, which she joins, the start asks its founder's key holder: none
+        # answers here, and nothing of the agent is left.
         second = self.prepare(
             "second-org", name="s5-prepare", domain=SECOND_DOMAIN, cwd="/w/cwd-second"
         )
@@ -3026,7 +3027,9 @@ class Journey:
         check_originals(second, created, ORIGINAL)
         check_retained_other(created, first)
         self.join_second(first)
-        self.spawn_refused("s5-spawn-second", "E_TEAM_ADMISSION", cwd="cwd-second")
+        self.spawn_refused(
+            "s5-spawn-second", "E_REQUIRED_HOOK_FAILED", cwd="cwd-second"
+        )
 
     def wake_status(self, name: str, home: str) -> dict:
         return self.native_ok(name, [CLI, "wake", "status", "--home", home, "--json"])
