@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"text/tabwriter"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -52,6 +53,9 @@ type teamMemberItem struct {
 	IdentityScope string `json:"identity_scope"`
 	IssuedAt      string `json:"issued_at"`
 	RevokedAt     string `json:"revoked_at,omitempty"`
+	// Kind is "human" or "agent", in a person's list alone: absent where it
+	// could not be established.
+	Kind string `json:"kind,omitempty"`
 }
 
 type teamMembersOutput struct {
@@ -86,13 +90,29 @@ func newTeamListCmd() *cobra.Command {
 }
 
 func newTeamMembersCmd() *cobra.Command {
-	var teamID, registry string
+	var teamID, registry, human, humanDomain string
 	var includeRevoked bool
 	cmd := &cobra.Command{
 		Use:   "members",
 		Short: "List a team's members from AWID certificates",
-		Args:  cobra.NoArgs,
+		Long: "List a team's members from AWID certificates.\n\n" +
+			"With --human DID --human-domain D, or signed in on this machine with no home\n" +
+			"selected, the person reads it as a member of the team, at the registry their\n" +
+			"membership pins, and each member's kind, human or agent, is given where their ID\n" +
+			"establishes it.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			person, err := actingPerson(cmd)
+			if err != nil {
+				return err
+			}
+			if person != nil {
+				out, err := executePersonTeamMembers(cmd.Context(), person, teamID, registry, includeRevoked, &awid.NetTXTResolver{})
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatTeamMembers)
+			}
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
@@ -104,9 +124,10 @@ func newTeamMembersCmd() *cobra.Command {
 			return printOutput(cmd, out, formatTeamMembers)
 		},
 	}
-	cmd.Flags().StringVar(&teamID, "team-id", "", "Team ID (team:domain); defaults to the home's active team")
-	cmd.Flags().StringVar(&registry, "registry", "", "Registry origin; it must equal the home's pinned registry")
+	cmd.Flags().StringVar(&teamID, "team-id", "", "Team ID (team:domain); defaults to the home's or person's active team")
+	cmd.Flags().StringVar(&registry, "registry", "", "Registry origin; it must equal the home's or person's pinned registry")
 	cmd.Flags().BoolVar(&includeRevoked, "include-revoked", false, "Include revoked certificates")
+	addPersonFlags(cmd, &human, &humanDomain, "Read")
 	return cmd
 }
 
@@ -202,6 +223,86 @@ func executeTeamMembers(ctx context.Context, home standinghome.Home, teamID, reg
 		}
 		return teamMembersOutput{}, fmt.Errorf("list team members for %s: %w", teamID, err)
 	}
+	return teamMembers(teamID, certs), nil
+}
+
+// executePersonTeamMembers is executeTeamMembers for a person, signed through
+// their custody as executePersonTeamShowServer signs its read.
+func executePersonTeamMembers(ctx context.Context, p *personSelection, teamID, registry string, includeRevoked bool, resolver awid.TXTResolver) (teamMembersOutput, error) {
+	personDomain := awconfig.NormalizeDomain(p.Domain)
+	custody, err := openPersonCustody(ctx, p)
+	if err != nil {
+		return teamMembersOutput{}, err
+	}
+	defer custody.close()
+	selected, err := loadHumanParent(personDomain, strings.TrimSpace(p.ID))
+	if err != nil {
+		return teamMembersOutput{}, err
+	}
+	membership, err := readPersonMembership(selected, teamID)
+	if err != nil {
+		return teamMembersOutput{}, err
+	}
+	if registry = strings.TrimSpace(registry); registry != "" && registry != membership.pin {
+		return teamMembersOutput{}, usage("--registry %s is not %s, where %s is", registry, membership.pin, membership.teamID)
+	}
+	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
+		return teamMembersOutput{}, err
+	}
+	client := awid.NewAWIDRegistryClient(nil, resolver)
+	if err := client.Resolver.TrustRegistryOrigin(membership.pin); err != nil {
+		return teamMembersOutput{}, err
+	}
+	session, err := custody.session(p, selected)
+	if err != nil {
+		return teamMembersOutput{}, err
+	}
+	session.operation = "list the members of " + membership.teamID + " as " + membership.cert.Alias
+	session.watchSignals()
+	defer session.close()
+	certs, err := client.ListCertificatesWithSigner(ctx, membership.pin, membership.domain, membership.team, !includeRevoked, selected.record.DIDKey, personSigner(session, personDomain, selected))
+	if err != nil {
+		if awid.IsTeamPrivateError(err) {
+			return teamMembersOutput{}, refuse("team_private", "%s is private, and %s is not one of its members now", membership.teamID, selected.record.StableID)
+		}
+		return teamMembersOutput{}, fmt.Errorf("list team members for %s: %w", membership.teamID, err)
+	}
+	out := teamMembers(membership.teamID, certs)
+	nameKinds(ctx, out.Members, membership.pin, resolver)
+	return out, nil
+}
+
+// nameKinds gives each member its kind: a local member is an agent, and
+// what a member with an ID of its own is, its current ID certificate says,
+// read and verified at pin. A revoked membership's is not asked.
+func nameKinds(ctx context.Context, members []teamMemberItem, pin string, resolver awid.TXTResolver) {
+	var wait sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	for i := range members {
+		member := &members[i]
+		if member.IdentityScope == awid.IdentityModeLocal {
+			member.Kind = string(awid.IDCertificateKindAgent)
+			continue
+		}
+		if member.MemberDIDAW == "" || member.RevokedAt != "" {
+			continue
+		}
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			verdict, err := verifyOwnIdentity(ctx, &awconfig.WorktreeIdentity{DID: member.MemberDIDKey, StableID: member.MemberDIDAW, RegistryURL: pin}, nil, resolver)
+			if err == nil && verdict.IdentityValid != nil && *verdict.IdentityValid && verdict.Kind != nil {
+				member.Kind = *verdict.Kind
+			}
+		}()
+	}
+	wait.Wait()
+}
+
+// teamMembers is the answer for teamID's certificates.
+func teamMembers(teamID string, certs []awid.RegistryCertificate) teamMembersOutput {
 	items := make([]teamMemberItem, 0, len(certs))
 	for _, cert := range certs {
 		items = append(items, teamMemberItem{
@@ -221,7 +322,7 @@ func executeTeamMembers(ctx context.Context, home standinghome.Home, teamID, reg
 		right := strings.ToLower(firstNonEmpty(items[j].Alias, items[j].MemberAddress, items[j].MemberDIDAW, items[j].MemberDIDKey, items[j].CertificateID))
 		return left < right
 	})
-	return teamMembersOutput{TeamID: teamID, Members: items}, nil
+	return teamMembersOutput{TeamID: teamID, Members: items}
 }
 
 // teamRegistry is the registry of teamID, chosen as aw chooses it

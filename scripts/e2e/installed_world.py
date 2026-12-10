@@ -906,21 +906,24 @@ ROSTER_COLUMNS = [
     "alias",
     "identity_scope",
 ]
+TEAM_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 DOMAIN_NAME = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
 )
 
 
-def roster_sql(domain: str) -> str:
-    """The admin team of DOMAIN: its unrevoked certificates, public identifiers only, from the registry's own
+def roster_sql(domain: str, team: str) -> str:
+    """TEAM of DOMAIN: its unrevoked certificates, public identifiers only, from the registry's own
     schema (compose.test.yaml: AWID_DB_SCHEMA awid)."""
     if not DOMAIN_NAME.fullmatch(domain):
         raise Refused(f"{domain!r} is not a lower-case domain name")
+    if not TEAM_NAME.fullmatch(team):
+        raise Refused(f"{team!r} is not a lower-case team name")
     return (
         "SELECT t.domain, t.name, t.team_did_key, tc.certificate_id, tc.member_did_key, tc.member_did_aw, "
         "tc.alias, tc.identity_scope FROM awid.teams AS t "
         "JOIN awid.team_certificates AS tc ON tc.team_uuid=t.team_uuid "
-        f"WHERE t.domain='{domain}' AND t.name='admin' AND t.deleted_at IS NULL AND tc.revoked_at IS NULL "
+        f"WHERE t.domain='{domain}' AND t.name='{team}' AND t.deleted_at IS NULL AND tc.revoked_at IS NULL "
         "ORDER BY tc.certificate_id;"
     )
 
@@ -934,7 +937,7 @@ def roster_rows(text: str) -> list[dict]:
     return [dict(zip(ROSTER_COLUMNS, row, strict=True)) for row in rows[1:]]
 
 
-def roster(work: Path, domain: str, run=subprocess.run) -> list[dict]:
+def roster(work: Path, domain: str, team: str, run=subprocess.run) -> list[dict]:
     state = json.loads((work / "state.json").read_text(encoding="utf-8"))
     read = call(
         run,
@@ -953,7 +956,7 @@ def roster(work: Path, domain: str, run=subprocess.run) -> list[dict]:
             "ON_ERROR_STOP=1",
             "--csv",
             "-c",
-            roster_sql(domain),
+            roster_sql(domain, team),
         ),
         work,
         state,
@@ -1034,16 +1037,16 @@ def publish(
 
 def main(argv: list[str], run=subprocess.run) -> int:
     """A held world's changes from a case's process, one call each:
-    publish|replace WORK NAME VALUE, roster WORK DOMAIN OUT."""
+    publish|replace WORK NAME VALUE, roster WORK DOMAIN TEAM OUT."""
     if len(argv) == 4 and argv[0] in ("publish", "replace"):
         publish(Path(argv[1]), argv[2], argv[3], run=run, replace=argv[0] == "replace")
         return 0
-    if len(argv) == 4 and argv[0] == "roster":
-        rows = roster(Path(argv[1]), argv[2], run=run)
-        Path(argv[3]).write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+    if len(argv) == 5 and argv[0] == "roster":
+        rows = roster(Path(argv[1]), argv[2], argv[3], run=run)
+        Path(argv[4]).write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
         return 0
     raise SystemExit(
-        "usage: installed_world.py publish|replace WORK NAME VALUE | roster WORK DOMAIN OUT"
+        "usage: installed_world.py publish|replace WORK NAME VALUE | roster WORK DOMAIN TEAM OUT"
     )
 
 

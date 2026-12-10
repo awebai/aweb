@@ -58,6 +58,9 @@ Stop unless there are four lines and each says `OK`.
 sh install.sh
 ```
 
+If it stops and prints a `chmod` command, run that command, then run step 2
+again. Node.js installed with nvm on Ubuntu needs this.
+
 If it refuses a directory because its group can write to it, as some Linux
 systems set up `~/.local`, run `chmod g-w` on that directory and try again.
 
@@ -97,7 +100,7 @@ Answer `y`. You do this once. The agents this machine runs answer to you.
 ## 6. Start an agent
 
 ```sh
-aweb spawn aweb-agent --harness claude
+aweb spawn aweb-agent
 ```
 
 This starts the agent that comes with aweb. Near the end it prints

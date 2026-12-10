@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,31 @@ func TestPersonReadsTheirTeamsServerRecord(t *testing.T) {
 	}
 	if service.sent() != 0 {
 		t.Fatalf("the service was sent %d requests; the record is the registry's", service.sent())
+	}
+
+	// They read who is in it, which is private, the same way; nobody
+	// reads it unsigned.
+	listed, err := executePersonTeamMembers(ctx, noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{}), adminID, "", false, resolver)
+	if err != nil {
+		t.Fatalf("the person lists %s's members: %v", adminID, err)
+	}
+	names := []string{}
+	for _, member := range listed.Members {
+		names = append(names, member.Alias+" "+member.Kind)
+	}
+	if listed.TeamID != adminID || len(names) != 2 || !slices.Contains(names, "alice human") {
+		t.Fatalf("%s's members are %v; want its founder and alice", listed.TeamID, names)
+	}
+	domain, name, err := awid.ParseTeamID(adminID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anonymous := awid.NewAWIDRegistryClient(nil, resolver)
+	if err := anonymous.Resolver.TrustRegistryOrigin(w.pin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := anonymous.ListCertificates(ctx, w.pin, domain, name, true, nil); !awid.IsTeamPrivateError(err) {
+		t.Fatalf("an unsigned read of %s's members: %v; want it refused as private", adminID, err)
 	}
 
 	// A seat binding with no reader home reads the same record as its
