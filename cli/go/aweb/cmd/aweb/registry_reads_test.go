@@ -290,3 +290,13 @@ func TestRegistryRequestsOfMessages(t *testing.T) {
 		step(round, bob, "chat", "pending")
 	}
 }
+
+// Founding an organisation asks the registry what is already there, writes
+// the rest, and reads the result once.
+func TestRegistryRequestsOfAFounding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", filepath.Join(canonicalDir(t), "requests.jsonl"))
+	founding := newFoundedWorld(t, ctx).founding
+	t.Logf("the founding: %d\n%s", len(founding), counted(founding))
+}

@@ -296,9 +296,16 @@ func answerSession(p *Profile) sessionAnswer {
 	return a
 }
 
-func TestBothCompletionTailsRefuseChangedCanonicalOriginals(t *testing.T) {
+// A hosted completion asks the service once more after it installs, and
+// refuses originals changed meanwhile. A self-hosted one waits for nothing
+// once it has installed.
+func TestCompletionRefusesOriginalsChangedWhileItWaits(t *testing.T) {
 	for _, hosted := range []bool{false, true} {
-		for _, mode := range []string{"unchanged", "record", "chain", "membership", "certificate"} {
+		modes := []string{"unchanged"}
+		if hosted {
+			modes = append(modes, "record", "chain", "membership", "certificate")
+		}
+		for _, mode := range modes {
 			t.Run(fmt.Sprintf("hosted_%v/%s", hosted, mode), func(t *testing.T) {
 				f := newCompletionPeer(t, hosted)
 				changedPath := ""
@@ -554,20 +561,36 @@ func TestCommandsThatOnlySignShareTheSelectedPerson(t *testing.T) {
 	}
 }
 
-// Finishing a hosted organisation asks the registry each thing once.
-func TestHostedOrganisationAsksTheRegistryOnce(t *testing.T) {
-	f := newCompletionPeer(t, true)
-	if result, err := f.p.CreateOrganisation(t.Context(), "acme", f.options.Directory, false); err != nil || result.Status != "created" {
-		t.Fatalf("create: %+v, %v", result, err)
+// Finishing an organisation reads the registry's evidence once. Self-hosted,
+// it reads once to decide what is left to write, and once when all is written.
+func TestFinishingAnOrganisationReadsItsEvidenceOnce(t *testing.T) {
+	for _, hosted := range []bool{true, false} {
+		t.Run(fmt.Sprintf("hosted_%v", hosted), func(t *testing.T) {
+			f := newCompletionPeer(t, hosted)
+			var result orgcreate.Result
+			var err error
+			if hosted {
+				result, err = f.p.CreateOrganisation(t.Context(), "acme", f.options.Directory, false)
+			} else {
+				result, err = orgcreate.Create(t.Context(), f.options)
+			}
+			if err != nil || result.Status != "created" {
+				t.Fatalf("create: %+v, %v", result, err)
+			}
+			total := 0
+			for route, count := range f.asked {
+				t.Logf("%d %s", count, route)
+				total += count
+				most := 2
+				// The person's status and the organisation's are two questions.
+				if hosted && route != "POST /v1/id-certificates/status" {
+					most = 1
+				}
+				if count > most {
+					t.Errorf("%s was asked %d times", route, count)
+				}
+			}
+			t.Logf("%d in all", total)
+		})
 	}
-	total := 0
-	for route, count := range f.asked {
-		t.Logf("%d %s", count, route)
-		total += count
-		// The person's status and the organisation's are two questions.
-		if most := map[bool]int{true: 2, false: 1}[route == "POST /v1/id-certificates/status"]; count > most {
-			t.Errorf("%s was asked %d times", route, count)
-		}
-	}
-	t.Logf("%d in all", total)
 }
