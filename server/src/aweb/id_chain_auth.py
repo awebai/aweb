@@ -91,16 +91,34 @@ async def _observe_optional_chain(
                 del backoff[next(iter(backoff))]
 
 
-def _live_reader(client):
-    """The evidence owner, asked to acquire the status live."""
-    read_evidence = getattr(client, "id_chain_evidence", None)
-    if not callable(read_evidence):
-        return client
+class LiveStatus:
+    """One decision's live ID-tree status (docs/id-certificates.md R-1).
 
-    async def read_live(bundle, subject, *, domain, refresh=True):
-        return await read_evidence(bundle, subject, domain=domain, fresh=True)
+    The evidence owner acquires it after the decision starts. The decision's
+    later check of the same chain, subject and domain uses that acquisition;
+    another question, or an answer that was unavailable, is read again. Hold
+    it for one decision only.
+    """
 
-    return SimpleNamespace(id_chain_evidence=read_live)
+    def __init__(self) -> None:
+        self._asked: tuple[Any, ...] | None = None
+        self._evidence: Any = None
+
+    def reader(self, client):
+        read_evidence = getattr(client, "id_chain_evidence", None)
+        if not callable(read_evidence):
+            return client
+
+        async def read_live(bundle, subject, *, domain, refresh=True):
+            asked = (bundle, subject, domain)
+            if asked == self._asked:
+                return self._evidence
+            evidence = await read_evidence(bundle, subject, domain=domain, fresh=True)
+            if evidence.age_seconds is not None:
+                self._asked, self._evidence = asked, evidence
+            return evidence
+
+        return SimpleNamespace(id_chain_evidence=read_live)
 
 
 async def authenticate_id_chain(
@@ -111,6 +129,7 @@ async def authenticate_id_chain(
     allow_unavailable: bool = False,
     deadline: float | None = None,
     live: bool = False,
+    status: LiveStatus | None = None,
 ) -> dict[str, Any]:
     """Use only the already-verified subject and its fresh enrollment carrier.
 
@@ -119,7 +138,8 @@ async def authenticate_id_chain(
     tree fetch is allowed here. A missing cache capability gives unavailable
     evidence; the shared disposition decides whether this subject may act.
     A ``live`` decision creates authority: the same evidence owner acquires
-    the status live instead of reusing it (docs/id-certificates.md R-1).
+    the status live instead of reusing it (docs/id-certificates.md R-1);
+    ``status`` is what that same decision has already acquired.
     """
     subject = {"id": binding.did_aw or binding.did_key, "did_key": binding.did_key}
     try:
@@ -137,7 +157,9 @@ async def authenticate_id_chain(
             )
         else:
             observation = await observe_identity_kind(
-                _live_reader(client) if live else client, binding, bundle
+                (status or LiveStatus()).reader(client) if live else client,
+                binding,
+                bundle,
             )
         request.state.identity_kind = observation
         result = dict(observation.result)
@@ -170,7 +192,7 @@ class SelectedIDRegistry:
 
 
 async def selected_id_registry(
-    request: Request, *, did_key: str, did_aw: str, live: bool
+    request: Request, *, did_key: str, did_aw: str, status: LiveStatus | None
 ) -> SelectedIDRegistry | None:
     """The registry the presented chain selects for did_aw, when it is not home.
 
@@ -184,6 +206,7 @@ async def selected_id_registry(
     selects nothing, and the binding is read at the configured registry.
     The caller must still read the key and enrollment at the selection and
     require them to agree with the chain (docs/id-certificates.md:965-1011).
+    A ``status`` acquires the evidence live, for its decision.
     """
     if not did_aw:
         return None
@@ -196,11 +219,12 @@ async def selected_id_registry(
     if plan is None:
         return None
     client = application_registry_client(request.app.state)
-    read_evidence = getattr(client, "id_chain_evidence", None)
+    reader = client if status is None else status.reader(client)
+    read_evidence = getattr(reader, "id_chain_evidence", None)
     if not callable(read_evidence):
         return None
     domain = plan["domain"]
-    evidence = await read_evidence(bundle, subject, domain=domain, fresh=live)
+    evidence = await read_evidence(bundle, subject, domain=domain)
     result = verify_id_chain(bundle, subject=subject, evidence=evidence, domain=domain)
     origin = getattr(evidence, "registry_origin", None)
     if result["identity_valid"] is not True or not origin:
