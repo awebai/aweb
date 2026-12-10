@@ -1059,13 +1059,16 @@ class Spawn(unittest.TestCase):
             "domain": DOMAIN,
             "admin_certificate": {"team_did_key": "did:key:T"},
         }
+        # The admit's public commitment (aweb id_team_admit_guarded.go admissionCommitment) names no alias.
         admission = {
-            "certificate_id": "c-1",
+            "team_id": f"admin:{DOMAIN}",
+            "registry_url": REGISTRY,
             "member_did_key": "did:key:S",
-            "alias": "helper-1",
+            "certificate_id": "c-1",
+            "certificate_sha256": "0" * 64,
         }
         self.assertEqual(
-            fj.seat_row(created, admission),
+            fj.seat_row(created, admission, "helper-1"),
             {
                 "domain": DOMAIN,
                 "name": "admin",

@@ -682,8 +682,9 @@ def check_answers_to(answer: dict, exit_code: int, person: str) -> None:
         )
 
 
-def seat_row(created: dict, admission: dict) -> dict:
-    """The admin team's unrevoked certificate row for an agent ADMISSION admitted: a local member, by its key."""
+def seat_row(created: dict, admission: dict, alias: str) -> dict:
+    """The admin team's unrevoked certificate row for the agent ALIAS that ADMISSION admitted: a local member, by its
+    key."""
     return {
         "domain": created["domain"],
         "name": "admin",
@@ -691,7 +692,7 @@ def seat_row(created: dict, admission: dict) -> dict:
         "certificate_id": admission.get("certificate_id"),
         "member_did_key": admission.get("member_did_key"),
         "member_did_aw": "",
-        "alias": admission.get("alias"),
+        "alias": alias,
         "identity_scope": "local",
     }
 
@@ -3265,7 +3266,8 @@ class Journey:
         seat_case.check_started(
             files, admission, admitted.get("binding_id"), f"admin:{DOMAIN}"
         )
-        self.roster(first, [seat_row(first, admission)])
+        # The kernel admits an agent under its instance's name, its home's.
+        self.roster(first, [seat_row(first, admission, homes[0].name)])
         seat_home = f"/w/{(homes[0] / seat_case.SEAT_HOME).relative_to(self.fs)}"
         asked = self.native_raw(
             "s4-who", [CLI, "--identity-home", seat_home, "who", "--json"]
