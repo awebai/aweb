@@ -4173,7 +4173,10 @@ its absence.
   message}` when the row is `running: true` and a producer holds a live claim
   that the instance needs input from a human, else `null` (unknown, not "not
   waiting"). Its rules are the events read's ([Waiting on you](#waiting-on-you)):
-  one bounded read of the home's log per running row. A remote roster row
+  one bounded read of the home's log per running row. Where no producer holds
+  a claim and Claude Code itself says that it waits for a person, the claim is
+  that, with the producer `claude`: the reason `permission` at a permission
+  prompt, `question` at a question, `null` at a menu or a dialog. A remote roster row
   carries what the remote kernel reports; an older kernel omits the field.
   From OATS 0.60.0 `running` is the harness's liveness, so a fallback shell
   or a retained dead pane already reads `running: false` and carries no
@@ -4187,7 +4190,11 @@ its absence.
   and no new one has started) or `null` (OATS cannot tell). It is display
   only: no act reads it, and a client shows it as reported and infers nothing
   where it is absent or `null`. It is never stale, by one rule per backend:
-  - **A tmux row carries the key only with `running: true`,** read from
+  - **A tmux row carries the key only with `running: true`.** Claude Code
+    says it itself, in the file it keeps while it runs
+    (`<config folder>/sessions/<pid>.json`): `"working"` during a turn,
+    `"idle"` at its input line. Where it doesn't say, and for any other
+    harness, it is read from
     `<home>/.oats/turn.json`: the last turn boundary the harness's own hooks
     wrote, `{"event": "turn-start" | "turn-end", "at": "<ISO>"}`, replaced
     whole at each boundary. Every other tmux row has no key: stopped, lost,
@@ -4266,7 +4273,7 @@ its absence.
     | `sessionEnd` | how the last session ended, on a row that does not run (`lost`, `stopped`, `exited`) | the kernel's records | the resume sweep; `--resume` (only `lost`) |
     | `waitingOnYou` | a person's answer is awaited (`question`, `permission`, `attention`) | needs-input claims (oats.core's hooks, the pi bridge, the agent, the kernel) | the clients' "Needs you"; a scheduled wake holds while a `question` or `permission` claim is set |
     | `midTask` (a stop plan only) | a running harness, or uncommitted work | the plan: `running` and the work's counts | the Stop dialog's warning |
-    | `activity` | the turn: working or idle. tmux: only with `running: true`, from the hooks' file; provider: the provider's answer at that read, on a present session OATS started | the harness's turn boundaries (tmux), or the provider | display only; no act reads it |
+    | `activity` | the turn: working or idle. tmux: only with `running: true`, from Claude Code itself or the hooks' file; provider: the provider's answer at that read, on a present session OATS started | the harness's turn boundaries (tmux), or the provider | display only; no act reads it |
 - <a id="row-session-end"></a>**`sessionEnd`** (feature `session-resume`, OATS
   0.69): how the last session of a launched home that does not run ended:
   `lost` (the host went down, its tmux server died, the harness was killed

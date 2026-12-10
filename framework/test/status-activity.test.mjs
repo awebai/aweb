@@ -26,6 +26,7 @@ import { deploymentStatusData } from "../packages/client/deployment-data.mjs";
 import { remotePanel } from "../packages/client/remote-roster.mjs";
 import { endServers, recordLaunch, startServer, tmuxOn, SESSION } from "./helpers/recorded-tmux-server.mjs";
 import { LOST, fakeManifest, fakeProvider, providerDeployment } from "./helpers/session-provider-fixture.mjs";
+import { writeClaudeStatus } from "./helpers/claude-status.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 
 const rowsOf = (fx) => JSON.parse(fx.cli(["status", "--json"]).stdout).agents.flatMap((agent) => agent.instances);
@@ -274,6 +275,37 @@ test("tmux rows: the key is on a row that runs and on no other; it reads the rec
   assert.deepEqual([said(rowOf(fx, "never")), said(rowOf(fx, "live"))], ["absent", "working"]);
   // The status text is unchanged: the field is for clients to show.
   assert.doesNotMatch(fx.cli(["status"]).stdout, /working|turn/);
+});
+
+test("a running Claude says itself that it works, is idle or waits for a person, over its hooks' record", async (t) => {
+  const fx = v2Deployment({ t });
+  t.after(endServers);
+  const scratch = fixtureBase("oats-act-"), socket = join(scratch, "s.sock"), config = join(scratch, "claude");
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const { home } = await fx.spawn("dev", { name: "live" });
+  recordLaunch(home, "live", socket);
+  startServer(socket, "live");
+  record(home, { harness: "claude", launch: { ...metaOf(home).launch, env: { CLAUDE_CONFIG_DIR: config } } });
+  const pid = tmuxOn(socket, "list-panes", "-t", `=${SESSION}:=live`, "-F", "#{pane_pid}").trim();
+  const since = Date.now(), facts = () => { const row = rowOf(fx, "live"); return [said(row), row.waitingOnYou]; };
+  const waits = (reason) => ({ since: new Date(since).toISOString(), producer: "claude", reason, message: null });
+  assert.deepEqual(facts(), [null, null], "Claude keeps no file yet");
+  for (const [status, waitingFor, activity, waiting] of [
+    ["busy", undefined, "working", null], ["idle", undefined, "idle", null], ["shell", undefined, "idle", null],
+    ["waiting", "permission prompt", null, waits("permission")], ["waiting", "input needed", null, waits("question")],
+    ["waiting", "dialog open", null, waits(null)], ["new-in-some-version", undefined, null, null],
+  ]) {
+    writeClaudeStatus(config, pid, { status, waitingFor, since });
+    assert.deepEqual(facts(), [activity, waiting], `${status} ${waitingFor ?? ""}`);
+  }
+  turn(home, TURN_EVENT.START, Date.now());
+  assert.equal(said(rowOf(fx, "live")), "working", "where Claude's word is not known, the hooks' record");
+  writeClaudeStatus(config, pid, { status: "idle", since });
+  assert.equal(said(rowOf(fx, "live")), "idle", "a turn a person interrupted: no hook reports its end, and Claude does");
+  writeClaudeStatus(config, pid, { status: "waiting", waitingFor: "permission prompt", since });
+  assert.match(fx.cli(["status"]).stdout, /! needs input \(permission\)/);
+  tmuxOn(socket, "respawn-pane", "-k", "-t", `=${SESSION}:=live`, "sleep 600");
+  assert.deepEqual(facts(), ["working", null], "another process's file says nothing of this one");
 });
 
 // ----------------------------------------------------------------------------------- provider homes
