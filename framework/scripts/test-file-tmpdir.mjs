@@ -28,6 +28,9 @@
 // environment it passed on (or the OATS_ variables of one) compares it with the environment it gave,
 // never with {} (packages/tui/test/read.test.mjs, the preflight's exec).
 //
+// HOME is the file's own as well: <n>.home beside its directory, so nothing the file runs reads or
+// writes the person's home.
+//
 // OATS_TEST_RUN_DIR, which names the run's directory, is how the run reaches this preload, and no test
 // sees it: a test file's process takes it out of its environment before any code of the file runs, so
 // no process the file starts inherits it either (a test that compares a whole environment, or the
@@ -46,7 +49,9 @@ if (run && process.env.NODE_TEST_CONTEXT && !`${process.env.TMPDIR}${sep}`.start
     const oatsHome = join(run, `${n}.oats-home`);
     mkdirSync(join(oatsHome, "config"), { recursive: true, mode: 0o700 });
     writeFileSync(join(oatsHome, "config", "deployments.json"), JSON.stringify({ schemaVersion: 1, deployments: [], imports: { "agents-dir": new Date().toISOString() } }) + "\n", { mode: 0o600 });
-    Object.assign(process.env, { TMPDIR: dir, TMUX_TMPDIR: dir, OATS_HOME_DIR: oatsHome });
+    const home = join(run, `${n}.home`);
+    mkdirSync(home, { mode: 0o700 });
+    Object.assign(process.env, { HOME: home, TMPDIR: dir, TMUX_TMPDIR: dir, OATS_HOME_DIR: oatsHome });
     break;
   }
 }
