@@ -88,7 +88,7 @@ test("the spawn hook publishes each frame on fd 3 after the ack of the last on f
   const w = world(t);
   const r = await runSpawnHook(w.env);
   assert.equal(r.code, 0, r.err);
-  assert.equal(r.out, "", "a completed start answers nothing beyond its receipt");
+  assert.deepEqual(JSON.parse(r.out), { env: { AWEB_STANDING_CLIENT: join(w.root, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(w.home, ".aweb-standing-seat") } });
   assert.deepEqual(r.frames.map((f) => f.seq), Array.from({ length: 21 }, (_, i) => i + 1));
   assert.equal(r.frames[0].receipt.binding.issuer.did_key, "did:key:z6MkM");
   const steps = r.frames.at(-1).receipt.steps;
