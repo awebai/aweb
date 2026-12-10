@@ -19,11 +19,11 @@ type seatEvidence struct {
 	// membershipErr why it was not read.
 	membership    *awid.TeamCertificateStatus
 	membershipErr error
-	// statusAt is when status was read.
-	statusAt time.Time
+	// readAt is when the first of these was read.
+	readAt time.Time
 }
 
-// seatEvidenceLive is how long status read live may decide an act that
+// seatEvidenceLive is how long evidence read live may decide an act that
 // creates authority (docs/id-certificates.md, R-1).
 const seatEvidenceLive = 30 * time.Second
 
@@ -39,11 +39,11 @@ func statusReadAt(status *awid.IDChainEvidence) time.Time {
 	return at
 }
 
-// requireLiveStatus refuses to create authority on status read at readAt
+// requireLiveEvidence refuses to create authority on evidence read at readAt
 // once it is no longer live.
-func requireLiveStatus(readAt time.Time) error {
+func requireLiveEvidence(readAt time.Time) error {
 	if age := seatEvidenceNow().Sub(readAt); age >= seatEvidenceLive {
-		return seatBindingUnavailable("the identity status this decision read is %d seconds old, and may decide only under %d: run it again", int(age.Seconds()), int(seatEvidenceLive.Seconds()))
+		return seatBindingUnavailable("the registry evidence this decision read is %d seconds old, and may decide only under %d: run it again", int(age.Seconds()), int(seatEvidenceLive.Seconds()))
 	}
 	return nil
 }
@@ -61,11 +61,12 @@ func readSeatEvidence(ctx context.Context, b seatBinding, chain map[string]any, 
 	}
 	var read seatEvidence
 	read.membership, read.membershipErr = registry.GetTeamCertificateStatus(ctx, b.Team.RegistryURL, b.Team.Namespace, b.Team.Name, membership.cert.CertificateID)
-	// The status is read last, so no other read's wait ages it.
+	// The status read that follows may wait for the registry: the membership
+	// ages meanwhile.
+	read.readAt = seatEvidenceNow()
 	if read.status, err = readSeatStatus(ctx, b.Issuer, chain, subject, resolver); err != nil {
 		return seatEvidence{}, err
 	}
-	read.statusAt = statusReadAt(read.status)
 	return read, nil
 }
 

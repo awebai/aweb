@@ -48,7 +48,11 @@ func membershipFactsNow(ctx context.Context, ref seatBindingRef, b seatBinding, 
 // boundAs is the binding an input file's binding object names.
 func boundAs(t *testing.T, binding map[string]any) seatBinding {
 	t.Helper()
-	b, err := seatBindingFrom(asJSONObject(t, binding), "binding", false)
+	_, object, err := readSeatBindingFile(writeSeatBindingJSON(t, binding))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := seatBindingFrom(object, "binding", false)
 	if err != nil {
 		t.Fatal(err)
 	}

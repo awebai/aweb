@@ -193,7 +193,7 @@ type admissionKeeper struct {
 	root string
 	// admissible makes the admission's checks of the effect's seat and
 	// the person's membership, and answers the membership's facts and when
-	// the status they were checked on was read.
+	// the evidence they were checked on was read.
 	admissible func(ctx context.Context, effect seatBindingEffect, resolver awid.TXTResolver) (seatBindingMembershipFacts, time.Time, error)
 	// issuer opens the team key, checked as the key the registry pins for
 	// the bound team at the bound registry and as teamDIDKey; release
@@ -371,7 +371,7 @@ func checkSeatAdmissible(b seatBinding, seat seatBindingSeat, chain seatChain, m
 	if _, err := chain.check(b, seat, read.status); err != nil {
 		return seatBindingMembershipFacts{}, time.Time{}, err
 	}
-	return membership, read.statusAt, nil
+	return membership, read.readAt, nil
 }
 
 // founderAdmissionRefusal is the guarded refusal of a founder home that
@@ -422,7 +422,7 @@ func executeGuardedAdmit(ctx context.Context, keeper admissionKeeper, effect sea
 // certificate signed once and kept before its only POST.
 func admitSeat(ctx context.Context, keeper admissionKeeper, effect seatBindingEffect, resolver awid.TXTResolver) (guardedAdmitOutput, error) {
 	b, a := effect.binding, effect.arguments
-	membership, statusAt, err := keeper.admissible(ctx, effect, resolver)
+	membership, readAt, err := keeper.admissible(ctx, effect, resolver)
 	if err != nil {
 		return guardedAdmitOutput{}, err
 	}
@@ -447,7 +447,7 @@ func admitSeat(ctx context.Context, keeper admissionKeeper, effect seatBindingEf
 		if err := refuseOtherAdmission(keeper.root, b.BindingID, b.Team.ID, effect.seat.DIDKey); err != nil {
 			return err
 		}
-		if err := requireLiveStatus(statusAt); err != nil {
+		if err := requireLiveEvidence(readAt); err != nil {
 			return err
 		}
 		cert, err := issuer.sign(awid.TeamCertificateFields{MemberDIDKey: effect.seat.DIDKey, Alias: a["name"].(string), IdentityScope: awid.IdentityModeLocal})

@@ -124,7 +124,7 @@ func executeGuardedApprove(ctx context.Context, home standinghome.Home, effect s
 		return nil, err
 	}
 	var check func(*awid.IDChainEvidence) error
-	var statusAt time.Time
+	var readAt time.Time
 	if !kept {
 		if err := checkSeatCreated(b, effect.seat); err != nil {
 			return nil, err
@@ -134,7 +134,7 @@ func executeGuardedApprove(ctx context.Context, home standinghome.Home, effect s
 			return nil, err
 		}
 		check = func(status *awid.IDChainEvidence) error {
-			statusAt = statusReadAt(status)
+			readAt = statusReadAt(status)
 			if _, err := machine.check(b.Issuer, b.Person, status); err != nil {
 				return err
 			}
@@ -154,7 +154,7 @@ func executeGuardedApprove(ctx context.Context, home standinghome.Home, effect s
 			if err != nil || kept {
 				return err
 			}
-			return requireLiveStatus(statusAt)
+			return requireLiveEvidence(readAt)
 		},
 		Options: []awid.IDExchangeOption{awid.WithEffectStamp(effect.stamp())},
 	})
