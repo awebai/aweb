@@ -9,6 +9,9 @@
 # From the committed HEAD, with framework/ and cli/go clean:
 #   1. framework/'s exact committed tree is exported outside the checkout and
 #      its locked runtime closure installed (npm ci --omit=dev, no scripts);
+#      In that export only, the package catalog's oats.framework entry gains
+#      "pair": this commit, as "<component version>+<its first 12 digits>",
+#      so what the pair takes from that package is its own revision;
 #   2. scripts/framework-bundle.mjs stages the bundle once, with
 #      framework/aweb-framework as its launcher, and gives its digest;
 #   3. aweb is built with the four framework fields stamped with -X;
@@ -57,6 +60,14 @@ git archive "$TREE" | tar -x -C "$SRC"
 (cd "$SRC" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null)
 (cd "$SRC" && npm pack --dry-run --json --ignore-scripts 2>/dev/null) > "$OUT/source/pack.json"
 COMPONENT="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version' "$SRC/oats-package/oats-package.json")"
+node -e '
+const [file, component, revision] = process.argv.slice(1), fs = require("fs");
+const catalog = JSON.parse(fs.readFileSync(file, "utf8")), entry = catalog.packages?.["oats.framework"];
+if (!entry) throw new Error(`${file} has no oats.framework entry`);
+if (!/^\d+(\.\d+)*$/.test(component)) throw new Error(`the component version ${component} already has a suffix`);
+entry.pair = { version: `${component}+${revision.slice(0, 12)}`, commit: revision };
+fs.writeFileSync(file, JSON.stringify(catalog, null, 2) + "\n");
+' "$SRC/package-catalog.json" "$COMPONENT" "$REVISION"
 
 STAGE="$OUT/stage"
 mkdir "$STAGE"

@@ -856,6 +856,16 @@ test-egress-controls:
 	python3 scripts/test-egress/test_dns.py -v
 	python3 -m unittest discover -s scripts/test-egress -p test_native.py -v
 
+# The installed journeys: the admitted release pair, installed as a customer installs it, through every required
+# customer case, each in its own world (scripts/e2e/installed_lane.py). The gate stages the pair read-only at
+# $$AWEB_DOCKER_BIND_ROOT/installed-pair; the lane works beside it, and copies only its public record to the
+# candidate log directory.
+.PHONY: e2e-installed-journeys
+e2e-installed-journeys:
+	PYTHONPYCACHEPREFIX=/tmp/pycache uv run --frozen --project server python scripts/e2e/installed_lane.py \
+		"$${AWEB_DOCKER_BIND_ROOT:?}/installed-pair" "$${AWEB_DOCKER_BIND_ROOT:?}/installed-journeys" \
+		"$${CANDIDATE_LOG_DIR:-/tmp/aweb-installed-journeys-evidence}/installed-journeys"
+
 .PHONY: e2e-user-paths
 e2e-user-paths:
 	USER_PATHS_EVIDENCE="$${CANDIDATE_LOG_DIR:-/tmp/aweb-user-paths-evidence}/user-paths" bash scripts/e2e-user-paths.sh

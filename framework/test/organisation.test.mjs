@@ -2,22 +2,25 @@
 // Real git remotes and the real CLI; the directory holds nothing but the file.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
 import { spawnSync } from "node:child_process";
 
-/** A bare repository of souls and capabilities, with no oats file in it. */
-function repository(base, name, { souls = [], capabilities = [], files = {} }) {
+const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
+
+/** A bare repository of souls and capabilities, with no oats file in it. Its souls take no messaging, which
+ *  joins the team (the last test), unless `messaging`. */
+function repository(base, name, { souls = [], capabilities = [], files = {}, messaging = false }) {
   const bare = join(base, "repos", `${name}.git`), seed = join(base, "seeds", name);
   mkdirSync(bare, { recursive: true }); mkdirSync(seed, { recursive: true });
   git(bare, "init", "-q", "--bare");
   git(seed, "init", "-q", "-b", "main");
   const write = (rel, text) => { mkdirSync(join(seed, rel, ".."), { recursive: true }); writeFileSync(join(seed, rel), text); };
   for (const soul of souls) {
-    write(`souls/${soul}/soul.yaml`, `schemaVersion: 2\nname: ${soul}\ndescription: ${soul} in ${name}.\nwork: directory\n`);
+    write(`souls/${soul}/soul.yaml`, `schemaVersion: 2\nname: ${soul}\ndescription: ${soul} in ${name}.\nwork: directory\n${messaging ? "" : "messaging: none\n"}`);
     write(`souls/${soul}/AGENTS.md`, `# ${soul}\n`);
   }
   for (const id of capabilities) write(`capabilities/${id}/oats.json`, JSON.stringify({ capability: id, version: "0.0.0", description: id, compatibility: { oats: ">=0.24.0" } }));
@@ -28,8 +31,22 @@ function repository(base, name, { souls = [], capabilities = [], files = {} }) {
   return { ref: pathToFileURL(bare).href, key: `local/${bare}` };
 }
 
+/** A pair's package catalog: oats.framework, this checkout's own, at the commit of a repository that holds it. */
+function pairCatalog(base) {
+  const bare = join(base, "aweb.git"), seed = join(base, "aweb"), file = join(base, "catalog.json");
+  git(base, "init", "-q", "--bare", bare);
+  git(base, "init", "-q", "-b", "main", seed);
+  cpSync(OATS_PACKAGE, join(seed, "framework", "oats-package"), { recursive: true, verbatimSymlinks: true });
+  git(seed, "add", "-A"); git(seed, "commit", "-qm", "pair"); git(seed, "push", "-q", bare, "HEAD:main");
+  const commit = git(seed, "rev-parse", "HEAD");
+  writeFileSync(file, JSON.stringify({ packages: { "oats.framework": { url: pathToFileURL(bare).href, ref: "framework/v1.32.0", path: "framework/oats-package", pair: { version: `1.32.0+${commit.slice(0, 12)}`, commit } } } }));
+  return { file, commit };
+}
+
 function organisation(t, text) {
   const fx = v2Deployment({ t });
+  const pair = pairCatalog(fx.base);
+  fx.env.OATS_PACKAGE_CATALOG = pair.file;
   const dir = join(fx.base, "acme");
   mkdirSync(dir);
   const write = (body) => writeFileSync(join(dir, "aweb-org.yaml"), body);
@@ -40,7 +57,7 @@ function organisation(t, text) {
     return { home: answer.result.home, meta: JSON.parse(readFileSync(join(answer.result.home, "instance.json"), "utf8")) };
   };
   if (text !== undefined) write(text);
-  return { ...fx, fx, dir, write, spawn };
+  return { ...fx, fx, pair, dir, write, spawn };
 }
 
 test("a start in a directory holding only aweb-org.yaml makes the agent's home, in the team's own id", (t) => {
@@ -88,7 +105,7 @@ test("two repositories whose souls could not be told apart are refused", (t) => 
 });
 
 test("packages are locked by the start that needs them, and default capabilities come from a repository or a package", (t) => {
-  const pkg = packageRepo(); t.after(pkg.cleanup);
+  const pkg = packageRepo({ souls: { keeper: { soul: { messaging: "none" } } } }); t.after(pkg.cleanup);
   const org = organisation(t);
   const souls = repository(org.base, "souls", { souls: ["helper"], capabilities: ["notes"] });
   org.write(`organization: acme.example\nrepositories: [${souls.ref}]\npackages: { acme.pkg: "${pkg.ref}@v1.0.0" }\ndefaults: { capabilities: [notes, acme-tool] }\nteams:\n  product: { souls: [helper, acme.pkg/keeper] }\n`);
@@ -97,6 +114,20 @@ test("packages are locked by the start that needs them, and default capabilities
   assert.deepEqual(Object.keys(meta.modules).sort(), ["acme-tool", "notes"]);
   assert.equal(JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["acme.pkg"].commit, pkg.commit1);
   assert.equal(org.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
+});
+
+test("every start takes the messaging that comes with aweb, which the file neither names nor changes", (t) => {
+  const org = organisation(t);
+  const souls = repository(org.base, "souls", { souls: ["helper"], messaging: true });
+  const text = `organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  product: { souls: [helper] }\n`;
+  org.write(text);
+  // Its seat joins the team through the pair's aweb, which this kernel does not run beside: no home is made.
+  const { error } = org.spawn("helper", "--team", "product");
+  assert.match(error.message, /start it with aweb spawn/);
+  assert.equal(existsSync(join(org.dir, "agents", "helper", "instances", "helper-1")), false);
+  assert.equal(JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["oats.framework"].commit, org.pair.commit);
+  org.write(`${text}packages: { oats.framework: v1.0.0 }\n`);
+  assert.match(org.spawn("helper", "--team", "product").error.message, /oats\.framework comes with aweb/);
 });
 
 test("a malformed file is refused with its line, and nothing is made", (t) => {

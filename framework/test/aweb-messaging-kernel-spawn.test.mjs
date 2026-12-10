@@ -70,7 +70,7 @@ function hostSettings(t, out) {
 }
 
 test("the kernel's spawn of a soul with aweb.messaging runs create, issuance, admission, activation, connect and the wake registration with their checks, and succeeds", (t) => {
-  const { fx, log } = deployment(t);
+  const { fx, host, log } = deployment(t);
   const r = fx.cli(["spawn", "dev", "--name", "dev-seat", "--no-launch", "--json"], { env: { AWEB_STANDIN_LOG: log } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const home = join(fx.root, "dev", "instances", "dev-seat");
@@ -95,4 +95,7 @@ test("the kernel's spawn of a soul with aweb.messaging runs create, issuance, ad
   assert.equal(created.attempt_key, effect.call.attempt_key);
   assert.deepEqual(created.seat, { did_key: "did:key:z6MkS" });
   assert.equal(JSON.parse(readFileSync(join(home, ".aweb-seat-binding-v1", "10-result.json"), "utf8")).status, "registered");
+
+  // Its launch gives the agent what its instructions run the client with.
+  assert.deepEqual(JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).launch.hooks.env, { AWEB_STANDING_CLIENT: join(host, "aweb"), AWEB_STANDING_IDENTITY_HOME: seatHome });
 });
