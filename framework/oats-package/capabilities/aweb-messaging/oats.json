@@ -1,7 +1,7 @@
 {
   "capability": "aweb.messaging",
   "version": "0.1.0",
-  "description": "Messaging through aweb's standing client: a seat bound to this deployment's enrolled machine, its person and the exact team, every call through the pinned client. Each effect of a seat's start runs through the native client's guard: the start verifies the binding, creates the seat, has the machine issue and install its certificate, checks it before admission, admits it to the team, installs its team certificate, connects it and registers it with the standing wake broker.",
+  "description": "Messaging through aweb's standing client: a seat bound to this deployment's enrolled machine, its person and the exact team, every call through the pinned client. Each effect of a seat's start runs through the native client's guard: the start verifies the binding, creates the seat, has the machine issue and install its certificate, checks it before admission, admits it to the team, installs its team certificate, connects it and, unless Claude's channel delivers its mail, registers it with the standing wake broker.",
   "layer": "messaging",
   "requires": [],
   "skills": [
@@ -20,6 +20,7 @@
     "check": "binding-check"
   },
   "environment": [
+    "AWEB_DELIVERY",
     "AWEB_STANDING_IDENTITY_HOME",
     "AWEB_STANDING_CLIENT"
   ],

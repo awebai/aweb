@@ -164,7 +164,7 @@ matches the marketplace by name.
 **What engages it.** Whenever OATS itself starts Claude Code (a spawn, `oats
 session start` or `session restart`, by hand or by an agent) with
 `--dangerously-load-development-channels plugin:aweb-channel@awebai-marketplace`
-in its argv, the launcher confirms Claude's development-channel prompt once.
+or, for aweb's own channel, `plugin:aweb-channel-standing@inline` in its argv, the launcher confirms Claude's development-channel prompt once.
 Launching with that flag is the decision: there is no consent setting and no
 list of homes. Every Claude home the messaging provider starts in development
 mode (`settings.oats.aweb.delivery: channel` with `claudeChannelMode:
@@ -178,7 +178,8 @@ and nothing is captured. `--no-launch` never answers.
 created, normalized by the [enumerated tolerance](../lib/launch-prompt-fixtures/README.md)
 (box-drawing rows dropped, whitespace collapsed, nothing else), must equal one
 entry of the tolerance list: the confirmation's own text, exactly one channel
-(`plugin:aweb-channel@awebai-marketplace`), the affirmative option
+(`plugin:aweb-channel@awebai-marketplace` or `plugin:aweb-channel-standing@inline`,
+each an entry of its own), the affirmative option
 `1. I am using this for local development` with `❯` before it, option `2. Exit`
 without it, and nothing else on the screen. Matching does not depend on the pane
 width, the Claude binary or the platform: one entry covers Claude 2.1.289 and

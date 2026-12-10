@@ -5,7 +5,7 @@
 // approve and import (docs/design/aweb-cli.md, the guarded rows); the check before admission;
 // admit; the check before activation; the certificate step, the seat's fetch of its admitted
 // certificate; connect, the seat's connect to the bound service; and wake, the seat's
-// registration with the standing wake broker for the bound delivery. Each effect is published
+// registration with the standing wake broker, unless Claude's channel delivers the seat's mail. Each effect is published
 // intended with its attempt and intent before it runs, and done with its answer after; a start
 // that runs them all is complete. A hosted team, whose key stays with the service, admits the seat
 // by the seat's own accept of the invitation the service minted for its key (coordinator dc08bf04,
@@ -18,10 +18,16 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { UnsafeArtifacts, ensureArtifactDir, writeDurable } from "./artifacts.mjs";
 import { SEAT_HOME, artifactRefs, initialReceipt, receiptFits, withStep } from "./receipt.mjs";
 import { readHostSettings } from "./settings.mjs";
 
+// aweb's Claude Code plugin (packages/channel-standing), built into this capability, and so in every
+// home that has it. Claude names a plugin loaded from a directory `@inline`.
+const CHANNEL_PLUGIN = fileURLToPath(new URL("../plugin", import.meta.url));
+const shellQuoted = (word) => `'${word.replaceAll("'", `'\\''`)}'`;
+const CHANNEL_LAUNCH = { claude: `--plugin-dir ${shellQuoted(CHANNEL_PLUGIN)} --dangerously-load-development-channels plugin:aweb-channel-standing@inline` };
 const SURFACE = { name: "standing-seat-binding", version: 1 };
 
 /** The time limit of one native run. */
@@ -299,6 +305,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
   try { origin = new URL(shown.json.server_url).origin; } catch { return refuse("seat_team_mismatch", `the team's server record names no valid service (${shown.json.server_url})`); }
 
   const seatHome = join(home, SEAT_HOME);
+  const channel = env.OATS_HARNESS === "claude";
   const hosted = s.hosted_invitation_file !== undefined;
   const handoff = s.team_admission_handoff, founder = s.team_founder_home;
   const candidate = {
@@ -314,7 +321,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       reader_home: s.team_reader_home ?? null,
       ...(hosted ? { admission: "hosted", admission_home: null } : handoff || founder ? { admission: "handoff", admission_home: null } : { admission_home: s.team_admission_home }),
       service_origin: origin, api_base: shown.json.server_url,
-      delivery: { mode: "session", runtime_owner: "external-session", primary_identity_home: seatHome },
+      delivery: { ...(channel ? { mode: "native-channel", runtime_owner: "native-channel" } : { mode: "session", runtime_owner: "external-session" }), primary_identity_home: seatHome },
     },
     soul: { id: env.OATS_SOUL_ID, resolution_revision: revision },
   };
@@ -517,6 +524,11 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     });
     if (!connected.ok) return connected;
 
+    const agentEnv = { AWEB_STANDING_CLIENT: s.client_path, AWEB_STANDING_IDENTITY_HOME: seatHome };
+    // Claude's channel holds the seat's own stream, so the broker has nothing to register: two
+    // would deliver each message twice. (AWEB_DELIVERY: never another program's session setting.)
+    if (channel) return { ok: true, env: { ...agentEnv, AWEB_DELIVERY: "channel" }, launch: CHANNEL_LAUNCH };
+
     // wake: W names the instance home, the seat as its primary and receiving identity, and the
     // bound delivery; the guarded register registers it with the standing wake broker
     // (docs/design/aweb-cli.md, the guarded wake row), continuing the same Admission.
@@ -529,7 +541,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       argv: (f) => ["wake", "register", "--registration-json", W, "--expected-binding-file", f, "--json"],
     });
     if (!registered.ok) return registered;
-    return { ok: true, env: { AWEB_STANDING_CLIENT: s.client_path, AWEB_STANDING_IDENTITY_HOME: seatHome } };
+    return { ok: true, env: agentEnv };
   } catch (e) {
     if (e instanceof UnsafeArtifacts) return refuse("seat_artifacts_unsafe", e.message);
     throw e;

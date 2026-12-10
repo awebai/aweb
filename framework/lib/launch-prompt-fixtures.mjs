@@ -1,28 +1,38 @@
 import { readFileSync, realpathSync } from "node:fs";
 
+// aw's channel plugin, from its marketplace, and aweb's own, which aweb.messaging carries and
+// loads with --plugin-dir (Claude names such a plugin `@inline`).
 const PLUGIN = "plugin:aweb-channel@awebai-marketplace";
+export const STANDING_PLUGIN = "plugin:aweb-channel-standing@inline";
+const PLUGINS = [PLUGIN, STANDING_PLUGIN];
 const DEVELOPMENT = "--dangerously-load-development-channels";
 const SELECTION = "❯";
 // Claude's notices sit in a block of rows that each begin with this bar.
 const NOTICE_BAR = "▎";
 const SNIPPET = 40;
 
-function channelEligible(argv) {
-  if (!Array.isArray(argv) || argv.some(a => typeof a !== "string")) return false;
+/** The one aweb channel the argv loads as a development channel, or null. */
+function developmentChannel(argv) {
+  if (!Array.isArray(argv) || argv.some(a => typeof a !== "string")) return null;
   const channelFlags = argv.filter(a => a === DEVELOPMENT || a.startsWith(DEVELOPMENT + "=") || a === "--channels" || a.startsWith("--channels="));
-  if (channelFlags.length !== 1 || channelFlags[0] !== DEVELOPMENT) return false;
+  if (channelFlags.length !== 1 || channelFlags[0] !== DEVELOPMENT) return null;
   const at = argv.indexOf(DEVELOPMENT);
-  if (argv[at + 1] !== PLUGIN) return false;
+  if (!PLUGINS.includes(argv[at + 1])) return null;
   // Variadic channel arguments must end before another flag or end of argv.
-  if (at + 2 < argv.length && !argv[at + 2].startsWith("--")) return false;
-  return argv.filter(a => a.startsWith("plugin:")).length === 1;
+  if (at + 2 < argv.length && !argv[at + 2].startsWith("--")) return null;
+  return argv.filter(a => a.startsWith("plugin:")).length === 1 ? argv[at + 1] : null;
 }
 
 /** The launcher confirms Claude's development-channel prompt exactly when it
- *  starts Claude with the single aweb development-channel argument: the argv is
+ *  starts Claude with a single aweb development-channel argument: the argv is
  *  the decision, there is no other consent. argv excludes the executable. */
 export function launchPromptEngages({ harness, argv }) {
-  return harness === "claude" && channelEligible(argv);
+  return launchChannel({ harness, argv }) !== null;
+}
+
+/** The channel of a launch that engages it, or null. */
+export function launchChannel({ harness, argv }) {
+  return harness === "claude" ? developmentChannel(argv) : null;
 }
 
 /** The enumerated tolerance, and only this: drop rows made only of box-drawing
@@ -36,7 +46,7 @@ export function normalizeScreen(text) {
 const count = (text, part) => text.split(part).length - 1;
 
 /** Reject an entry whose text could confirm anything but the affirmative option
- *  for the one aweb channel: one selection marker, immediately before `1.`.
+ *  for one aweb channel: one selection marker, immediately before `1.`.
  *  A `flag-ignored` entry is the notice Claude shows when it ignores the flag:
  *  it names the flag and the one channel, and carries no option or selection. */
 export function validateDevChannelEntries(entries) {
@@ -56,7 +66,7 @@ export function validateDevChannelEntries(entries) {
       if (entry.text.includes(SELECTION) || Object.hasOwn(entry, "selected")) bad(entry, `a flag-ignored notice has no ${SELECTION} and no selected option`);
       if (count(entry.text, DEVELOPMENT) !== 1) bad(entry, `text must name ${DEVELOPMENT} once`);
     }
-    if (count(entry.text, "plugin:") !== 1 || count(entry.text, PLUGIN) !== 1) bad(entry, `text must name exactly one channel, ${PLUGIN}`);
+    if (count(entry.text, "plugin:") !== 1 || !entry.text.split(/[\s()]/u).some(word => PLUGINS.includes(word))) bad(entry, `text must name exactly one channel, ${PLUGINS.join(" or ")}`);
     if (!Array.isArray(entry.provenance) || !entry.provenance.length
       || entry.provenance.some(p => ["claudeVersion", "platform", "capturedAt", "source"].some(k => typeof p?.[k] !== "string" || !p[k]))) {
       bad(entry, "provenance must list captures, each with claudeVersion, platform, capturedAt and source");

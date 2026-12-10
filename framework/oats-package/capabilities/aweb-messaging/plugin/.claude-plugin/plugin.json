@@ -1,0 +1,18 @@
+{
+  "name": "aweb-channel-standing",
+  "description": "aweb channel for a standing seat: receive mail, chat and control signals through the seat's pinned aweb client.",
+  "version": "0.1.0",
+  "author": {
+    "name": "awebai"
+  },
+  "homepage": "https://aweb.ai",
+  "repository": "https://github.com/awebai/aweb",
+  "license": "MIT",
+  "keywords": [
+    "aweb",
+    "agents",
+    "coordination",
+    "channel",
+    "mcp"
+  ]
+}

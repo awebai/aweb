@@ -90,7 +90,8 @@ order:
      `<home>/.aweb-seat-binding-v1/10-registration.json`. W names the
      instance home, the seat home as the primary and receiving identity, and
      the bound delivery (`session`, by `external-session`). It continues the
-     same Admission.
+     same Admission. A start on Claude leaves this step out (see "How mail
+     reaches the agent").
 7. The start is complete, and the spawn goes on. Every launch of the agent
    gets `AWEB_STANDING_CLIENT`, the pinned client's path, and
    `AWEB_STANDING_IDENTITY_HOME`, the seat home: what its instructions run
@@ -267,13 +268,38 @@ codes are:
   `seat_admission_pending`, `seat_admission_not_current`;
 - `seat_start_out_of_time`.
 
+## How mail reaches the agent
+
+On Claude Code, mail comes through Claude's own channel, and nothing is typed
+into the agent's terminal. The capability carries aweb's channel plugin
+(`packages/channel-standing` in the aweb repository) in `plugin/`, so every
+home has it and nothing is installed for the person. A spawn on Claude:
+
+- binds the seat's delivery as `native-channel`, and registers no wake: the
+  plugin holds the seat's own stream, and the broker would deliver each
+  message a second time;
+- launches Claude, at this and every later start, with
+  `--plugin-dir <home>/.oats/modules/aweb.messaging/plugin
+  --dangerously-load-development-channels plugin:aweb-channel-standing@inline`
+  and `AWEB_DELIVERY=channel`. The launcher confirms Claude's prompt about
+  development channels ([configuration](configuration.md#the-development-channel-confirmation)).
+
+Claude's banner then says `plugin not installed`: it lists installed plugins
+only, and the channel works. Mail that arrives while Claude shows a question,
+or works, waits, and Claude takes it afterwards.
+
+On any other harness the wake broker delivers (`session`). The harness of the
+spawn decides: an agent spawned on Claude and later started on another gets no
+wake there, and one spawned on another and later started on Claude keeps the
+broker's.
+
 ## Retire
 
 An agent's id dies when it is retired. Retire undoes what the receipt it is
 handed proves the start did outside the home, and the kernel then removes the
 home, with the seat's key in it: the recovery copy leaves the seat's identity
 home out.
-- It removes the home's wake registration (`aweb wake deregister`), and
+- It removes the home's wake registration (`aweb wake deregister`), if it has one, and
   revokes the seat's membership with the team's key, in the founder home that
   admitted it (`aweb id team remove-member --founder-home`). In a hosted team,
   whose key its service keeps, the seat's own key asks that service to end it

@@ -58,17 +58,19 @@ Loading refuses a `confirmation` entry whose `❯` does not occur exactly once
 immediately before `1. `, or whose `selected` is not that line; a `flag-ignored`
 entry without `input: "none"`, with any `❯` or a `selected`, or that does not name
 `--dangerously-load-development-channels` once; and any entry whose text does not
-name exactly one channel, `plugin:aweb-channel@awebai-marketplace`. A hand edit
+name exactly one aweb channel, `plugin:aweb-channel@awebai-marketplace` or
+`plugin:aweb-channel-standing@inline`. A hand edit
 that moves the selection fails the tests.
 
-One entry today, `aweb-dev-channel-confirmation-1`: Claude 2.1.289 and 2.1.296
+One entry for each channel. `aweb-standing-dev-channel-confirmation-1`, aweb's
+own: Claude 2.1.334 on darwin-arm64. `aweb-dev-channel-confirmation-1`: Claude 2.1.289 and 2.1.296
 on darwin-arm64 and 2.1.296 on linux-arm64 render the same text. The raw
 captures and their provenance are in `test/fixtures/launch-prompts/`
 (`dev-channel-provenance.json`), each tested against the entry. The entry's
 2.1.288 linux-x64 row is reported coverage, not a committed capture: the
 oats#917 release review (5481510495) matched its own frames, which it keeps.
 
-One `flag-ignored` entry, `aweb-dev-channel-flag-ignored-1`: Claude 2.1.296 on
+One `flag-ignored` entry, for `aweb-channel` only, `aweb-dev-channel-flag-ignored-1`: Claude 2.1.296 on
 darwin-arm64, captured in the oats#917 live run
 (`claude-2.1.296-darwin-arm64-flag-ignored-80x24.txt`, the notice visible; the
 same run's `…-flag-ignored-hidden-80x24.txt` is the notice hidden, negative
