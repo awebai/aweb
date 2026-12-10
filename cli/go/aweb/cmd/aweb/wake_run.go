@@ -109,6 +109,14 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "wake broker listening: state_dir=%s socket=%s max_streams=%d\n",
 				store.Dir(), store.SocketPath(), broker.MaxStreams())
+			// This service is also where a person's computer lets other
+			// members' agents into the teams whose keys it holds.
+			held := make(chan struct{})
+			go func() {
+				defer close(held)
+				newTeamKeyHolder(teamServiceResolver, logf).run(ctx)
+			}()
+			defer func() { <-held }()
 			runErr := make(chan error, 1)
 			go func() { runErr <- broker.Run(ctx) }()
 			select {

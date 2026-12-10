@@ -1499,16 +1499,20 @@ function replacedDialogClaims(prior, ran) {
 function voidedDialogClaims(ran) {
   return ran && Object.fromEntries(Object.keys(ran).map((id) => [id, null]));
 }
+/** What a failed spawn says of itself once everything it made is undone. */
+const ROLLED_BACK = " — spawn rolled back";
 /** A lifecycle hook's time limit. */
 const SPAWN_HOOK_TIMEOUT_MS = 120_000;
-/** The time limit of a spawn hook that publishes its receipt: SPAWN_HOOK_TIMEOUT_MS, or the test
- *  seam's value (a positive integer of milliseconds) when there is one. */
+/** The time limit of a spawn hook that publishes its receipt, which may ask another computer and wait
+ *  for its answer. */
+const RECEIPT_HOOK_TIMEOUT_MS = 240_000;
+/** That limit, or the test seam's value (a positive integer of milliseconds) when there is one. */
 function receiptHookTimeoutMs(env = process.env) {
   const seam = Number(env.OATS_TEST_RECEIPT_HOOK_TIMEOUT_MS);
-  return Number.isSafeInteger(seam) && seam > 0 ? seam : SPAWN_HOOK_TIMEOUT_MS;
+  return Number.isSafeInteger(seam) && seam > 0 ? seam : RECEIPT_HOOK_TIMEOUT_MS;
 }
 /** Run a spawn hook that publishes its receipt (`spawnReceipt`), in a process group of its own
- *  (lib/worktree-hooks.mjs runHookGroup), cwd the home, with the limit of every spawn hook. Each
+ *  (lib/worktree-hooks.mjs runHookGroup), cwd the home, with its own limit. Each
  *  frame it sends is committed, then acknowledged: `receipts.commit` writes the marker, durably,
  *  with the hooks' meta and this receipt for the capability, and only then is that receipt the
  *  capability's in `results.meta`. A write that renamed the marker and failed after (its directory
@@ -1564,7 +1568,7 @@ export function runLifecycleHooks(event, o) {
  *  each frame, handed the hooks' meta with that frame's receipt in it, for the hook's group, and
  *  what is told when that group survived its ending. */
 function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta = {}, extraEnv = {}, assertRoots, finished, onFinished, receipts }) {
-  const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {} };
+  const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {}, refusals: {} };
   // OATS_SOUL is set for EVERY hook: a caller that does not name the soul (launch,
   // retire) gets the directory the home's spawn recorded.
   if (!soulDir && home) soulDir = instanceSoulDir(home);
@@ -1649,6 +1653,8 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
     else if (o.meta) results.meta[cap.id] = o.meta;
     // A launch hook's answer as given; prepareLaunchHooks validates it.
     if (event === "launch" && o.volatileEnv !== undefined) results.volatileEnv[cap.id] = o.volatileEnv;
+    // What whoever retires is told, when its unfinished cleanup is all that is left: in its own words.
+    if (event === "retire" && typeof o.refusal === "string" && o.refusal.trim()) results.refusals[cap.id] = o.refusal.trim();
     if (o.brief) results.briefs.push(`- ${o.brief}`);
     if (o.warning) results.warnings.push(o.warning);
     if (o.launch && typeof o.launch === "object") for (const [rt, args] of Object.entries(o.launch)) results.launch[rt] = `${results.launch[rt] ? `${results.launch[rt]} ` : ""}${args}`;
@@ -1694,7 +1700,7 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
     // handing that back, so parse it exactly as the success path does —
     // discarding it strands whatever the hook created, because compensation
     // would call retire with no metadata to act on (reviewer-bb40fa8).
-    let reported, conflict = false;
+    let reported, refusal, conflict = false;
     try {
       const failed = String(e.stdout ?? "").trim().split("\n").filter(Boolean).pop() || "{}";
       const o = JSON.parse(failed);
@@ -1706,6 +1712,8 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
         // "Command failed: node …", which tells an operator nothing about
         // what to do (reviewer-5b78764).
         if (typeof o.warning === "string" && o.warning.trim()) reported = o.warning.trim();
+        // What whoever spawns is told, when this is the one failure: whole, in the hook's own words.
+        if (event === "spawn" && typeof o.refusal === "string" && o.refusal.trim()) refusal = o.refusal.trim();
       }
     } catch { /* non-JSON output from a failed hook is fine */ }
     const detail = reported || String(e.message || e).slice(0, 200);
@@ -1719,7 +1727,7 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
     // Structured failure record — compensation/rollback callers must be able
     // to DETECT hook failures, not just print them (warnings are advisory).
     const required = (cap.requiredHooks || []).includes(event);
-    results.failures.push({ capability: cap.id, event, message: detail, required });
+    results.failures.push({ capability: cap.id, event, message: detail, required, ...(refusal ? { refusal } : {}) });
   }
   return undefined;
 }
@@ -5284,6 +5292,7 @@ function* spawnBody(root, agent, o = {}) {
   // a capability configured itself, independent of whatever the hook printed.
   const hookReceipt = (res) => { const failedBy = new Map((res.failures || []).map((f) => [f.capability, f])); return (res.order || []).map((id) => ({ capability: id, ok: !failedBy.has(id), ...(failedBy.has(id) ? { required: failedBy.get(id).required === true, contract: failedBy.get(id).contract ?? null } : {}), meta: Object.hasOwn(res.meta || {}, id) })); };
   const requiredFailures = (hookRes.failures || []).filter((f) => f.required);
+  let refused;
   let parentLineageCommitted = false, anchorWritten;
   const commitParentLineage = () => {
     if (relation !== "parent" || !anchorMeta || !anchorMetaPath || parentLineageCommitted) return;
@@ -5501,7 +5510,7 @@ function* spawnBody(root, agent, o = {}) {
     } else {
       try { rmSync(home, { recursive: true, force: true }); removeModulesStore(home); } catch (e2) { incomplete.push(`instance home ${home}: ${e2.message}`); }
       if (existsSync(home) && !incomplete.some((m) => m.startsWith("instance home"))) incomplete.push(`instance home ${home}: still present`);
-      note = incomplete.length ? ` — rollback INCOMPLETE, clean up manually: ${incomplete.join("; ")}` : " — spawn rolled back";
+      note = incomplete.length ? ` — rollback INCOMPLETE, clean up manually: ${incomplete.join("; ")}` : ROLLED_BACK;
     }
     return { unconfirmed: incomplete.length > 0, note: `${note}${directoryRecoveries.length ? `; directory work preserved at ${directoryRecoveries.join(", ")}` : ""}` };
   };
@@ -5518,6 +5527,7 @@ function* spawnBody(root, agent, o = {}) {
         const cap = resolvedCfg.capabilities.find((c) => c.id === id);
         return { capability: id, ok: !f, required: (cap?.requiredHooks || []).includes("spawn") || f?.contract === "environment" || f?.contract === "receipt", log: null, ...(f?.contract ? { contract: f.contract } : {}) };
       });
+      if (requiredFailures.length === 1 && requiredFailures[0].refusal) throw refused = Object.assign(oatsError(code, requiredFailures[0].refusal), { details: { hooks } });
       throw Object.assign(oatsError(code, `a capability this soul activates could not configure itself:\n${detail}\n\nThe instance would have started with an invalid or missing capability configuration`), { details: { hooks } });
     }
     // #796: the `worktree` event, once, for the ./work this spawn created, after the spawn hooks
@@ -5953,7 +5963,8 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
         unconfirmedSpawn(error);
       } else {
         const compensation = compensateSpawn();
-        error.message += compensation.note;
+        // A refusal in the hook's own words stands alone when nothing is left of the spawn.
+        if (error !== refused || compensation.note !== ROLLED_BACK) error.message += compensation.note;
         if (compensation.unconfirmed) unconfirmedSpawn(error);
       }
     } catch (cleanupError) {
@@ -12512,7 +12523,8 @@ function retireSteps(root, name, o, found, at) {
     at.lead = null;
   }
 
-  const result = { retired: name, agent: found.agent.name, workRecovery, retention, extraWorktrees, worktreeRemoved: isWorktree && !!retention && retention.worktree !== "retained", branchDeleted: false, ...(branchDeletedByRetry || branchKeptReason ? { spawnCompensation: { branch: meta.branch, branchDeleted: branchDeletedByRetry, ...(branchKeptReason ? { reason: branchKeptReason } : {}) } } : {}), removedDir: !o.keepDir && (!stillIncomplete || forced), rollbackIncomplete: forced ? undefined : stillIncomplete, forcedIncomplete: forced ? stillIncomplete : undefined, retainedHome: stillIncomplete && !forced ? found.home : undefined, relinked: relinked.length ? relinked : undefined, childrenStopped, capabilityMeta: hookResults?.meta, warnings: (() => {
+  const [refusal] = Object.entries(hookResults?.refusals || {}).filter(([capId]) => hookResults.meta[capId] && !hookCleanupComplete(hookResults.meta[capId])).map(([, said]) => said);
+  const result = { retired: name, agent: found.agent.name, workRecovery, retention, extraWorktrees, worktreeRemoved: isWorktree && !!retention && retention.worktree !== "retained", branchDeleted: false, ...(branchDeletedByRetry || branchKeptReason ? { spawnCompensation: { branch: meta.branch, branchDeleted: branchDeletedByRetry, ...(branchKeptReason ? { reason: branchKeptReason } : {}) } } : {}), removedDir: !o.keepDir && (!stillIncomplete || forced), rollbackIncomplete: forced ? undefined : stillIncomplete, refusal: !forced && stillIncomplete?.filter((item) => item !== keptForRetry).length === 1 ? refusal : undefined, forcedIncomplete: forced ? stillIncomplete : undefined, retainedHome: stillIncomplete && !forced ? found.home : undefined, relinked: relinked.length ? relinked : undefined, childrenStopped, capabilityMeta: hookResults?.meta, warnings: (() => {
     const w = [...spawnGroupWarnings, ...(providerStopWarning ? [providerStopWarning] : []), ...(inputInFlightWarning ? [inputInFlightWarning] : []), ...(hookResults?.warnings || []), ...lineageWarnings, ...relinkWarnings];
     // What the retire read from Git about work/ where the record did not say it (#962).
     if (repoFromGit) w.push(`the record names no repository for the work tree at ${workPath}: the retire used the one Git names for it, ${repoFromGit}; the record was not changed`);

@@ -44,6 +44,7 @@ from awid.dns_verify import (
     DEFAULT_AWID_REGISTRY_URL,
     DnsLookupError,
     DnsVerificationError,
+    DomainAuthority,
     DomainVerifier,
 )
 from awid.dns_verify import verify_domain as dns_verify_domain
@@ -785,8 +786,41 @@ class RegistryClient:
             entry, age=_whole_seconds_up(_monotonic_ns() - started_ns)
         )
 
+    async def _id_status_authority(self, domain: str) -> tuple[DomainAuthority, str]:
+        """``domain``'s namespace authority and the registry of its ID status.
+
+        Both come from the domain's one ``_awid`` record
+        (docs/team-auth-envelope-v2.md, "Ordinary member standing"): the
+        registry it names, or the configured one when it names none. A client
+        given a transport or a resolver reads where its host says. A record
+        that names the frozen registry is refused, except by a client
+        configured with it.
+        """
+        verify_domain = self._domain_verifier
+        if verify_domain is None:
+            verify_domain = dns_verify_domain
+        authority = await verify_domain(domain)
+        configured = canonical_server_origin(self.registry_url)
+        if self.domain_registry_resolver is not None:
+            selected = await self.domain_registry_resolver(domain)
+        elif self.transport is not None or not authority.registry_explicit:
+            selected = configured
+        else:
+            selected = authority.registry_url
+            if (
+                canonical_server_origin(selected) == DEFAULT_AWID_REGISTRY_URL
+                and configured != DEFAULT_AWID_REGISTRY_URL
+            ):
+                raise DnsVerificationError(
+                    f"{authority.dns_name} names the frozen registry {selected}"
+                )
+        return authority, canonical_server_origin(selected)
+
     async def _acquire_id_status(
-        self, request: dict[str, Any], *, registry_origin: str | None = None
+        self,
+        request: dict[str, Any],
+        *,
+        selected: tuple[DomainAuthority, str] | None = None,
     ) -> dict[str, Any]:
         """One live producer, called inside the owner's timeout and age window.
 
@@ -794,15 +828,9 @@ class RegistryClient:
         Neither the registry URL nor status alone supplies namespace authority.
         """
         domain = request["domain"]
-        verify_domain = self._domain_verifier
-        if verify_domain is None:
-            verify_domain = dns_verify_domain
-        authority = await verify_domain(domain)
-        answering_origin = canonical_server_origin(
-            registry_origin
-            if registry_origin is not None
-            else await self._registry_url_for_domain(domain)
-        )
+        if selected is None:
+            selected = await self._id_status_authority(domain)
+        authority, answering_origin = selected
         status = await self.fetch_id_certificate_status(
             domain, request, registry_origin=answering_origin
         )
@@ -2850,14 +2878,13 @@ class CachedRegistryClient(RegistryClient):
         try:
             async with asyncio.timeout(self.timeout_seconds):
                 fetched_at = await self._redis_time()
-                registry_url = await self._registry_url_for_domain(domain)
+                selected = await self._id_status_authority(domain)
+                registry_url = selected[1]
                 cache_key = await self._generation_cache_key(
                     self._id_status_cache_key(request, registry_url=registry_url),
                     self._id_status_generation_key(domain, registry_url=registry_url),
                 )
-                acquired = await self._acquire_id_status(
-                    request, registry_origin=registry_url
-                )
+                acquired = await self._acquire_id_status(request, selected=selected)
         except MalformedIDStatusError:
             logger.warning(
                 "AWID identity-tree status for %s is malformed; no evidence is served",
