@@ -27,6 +27,11 @@ func newMailCommand() *cobra.Command {
 	mail.AddCommand(newMailInboxCmd())
 	mail.AddCommand(newMailThreadsCmd())
 	mail.AddCommand(newMailAckCmd())
+	mail.AddCommand(newMailAskCmd())
+	mail.AddCommand(newMailAnswerCmd())
+	mail.AddCommand(newMailWithdrawCmd())
+	mail.AddCommand(newMailResolveCmd(false))
+	mail.AddCommand(newMailResolveCmd(true))
 	return mail
 }
 
@@ -85,7 +90,16 @@ func newMailShowCmd() *cobra.Command {
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" && notice != "" {
 				fmt.Fprintln(cmd.ErrOrStderr(), strings.TrimSpace(notice))
 			}
-			return printOutput(cmd, resp, func(any) string { return formatMailShowResponse(resp, notice) })
+			state := threadState{Questions: []threadQuestion{}}
+			if len(resp.Messages) > 0 {
+				// The window may leave out what closed a question.
+				if _, state, err = readThread(ctx, c, conversationID); err != nil {
+					return err
+				}
+			}
+			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
+				return formatMailShowResponse(resp, notice) + formatThreadState(state)
+			})
 		},
 	}
 	cmd.Flags().StringVar(&conversationID, "conversation-id", "", "Mail conversation to inspect")
@@ -227,7 +241,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keyring, keys)
-	m := messaging{Client: c, Keys: keys, Service: service, Home: home}
+	m := messaging{Client: c, Keys: keys, Service: service, Home: home, State: home.Root}
 	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
 	return m, nil
 }
@@ -239,9 +253,12 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 // client's member standing source, which signs through that session.
 type messaging struct {
 	*aweb.Client
-	Keys     *standinghome.EncryptionKey
-	Service  standinghome.Service
-	Home     standinghome.Home
+	Keys    *standinghome.EncryptionKey
+	Service standinghome.Service
+	Home    standinghome.Home
+	// State is the directory that holds what the identity keeps here: the
+	// home, or a person's record.
+	State    string
 	person   *humanSigningSession
 	standing *teamStandingSource
 }

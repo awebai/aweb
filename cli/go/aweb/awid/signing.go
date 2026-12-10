@@ -119,6 +119,9 @@ type MessageEnvelope struct {
 	ReplyTo        string `json:"reply_to,omitempty"`
 	SenderLeaving  bool   `json:"sender_leaving,omitempty"`
 	HangOn         bool   `json:"hang_on,omitempty"`
+	// ThreadAct is signed as thread_act. A custody host signs the fields it
+	// knows, so an act is never sent to one.
+	ThreadAct *ThreadAct `json:"-"`
 
 	RequireRecipientBinding       bool `json:"-"`
 	AllowStoredRouteGlobalBinding bool `json:"-"`
@@ -484,6 +487,9 @@ func CanonicalJSON(env *MessageEnvelope) string {
 	}
 	if env.WaitSeconds != nil {
 		fields["wait_seconds"] = *env.WaitSeconds
+	}
+	if env.ThreadAct != nil {
+		fields["thread_act"], _ = env.ThreadAct.fields()
 	}
 	return canonicaljson.Object(fields)
 }

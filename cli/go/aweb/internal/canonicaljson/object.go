@@ -39,7 +39,7 @@ func EscapeString(s string) string {
 	return b.String()
 }
 
-// Object serializes the closed scalar maps built by legacy wire families. It
+// Object serializes the closed maps built by legacy wire families. It
 // preserves their handling of invalid UTF-8 as replacement runes. Arbitrary
 // caller-supplied JSON uses Marshal or Strict instead.
 func Object(fields map[string]any) string {
@@ -70,6 +70,19 @@ func Object(fields map[string]any) string {
 			out.WriteString(strconv.FormatInt(v, 10))
 		case nil:
 			out.WriteString("null")
+		case []string:
+			out.WriteByte('[')
+			for j, item := range v {
+				if j > 0 {
+					out.WriteByte(',')
+				}
+				out.WriteByte('"')
+				out.WriteString(EscapeString(item))
+				out.WriteByte('"')
+			}
+			out.WriteByte(']')
+		case map[string]any:
+			out.WriteString(Object(v))
 		default:
 			panic(fmt.Sprintf("unsupported protocol field %T", v))
 		}

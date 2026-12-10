@@ -22,7 +22,8 @@ const mailThreadTeaching = "Answer in the conversation: aweb mail reply <message
 // own first message. Listing marks nothing read.
 func newMailThreadsCmd() *cobra.Command {
 	var limit int
-	var cursor string
+	var cursor, human, humanDomain string
+	var withState bool
 	cmd := &cobra.Command{
 		Use:   "threads",
 		Short: "List your mail threads",
@@ -33,6 +34,7 @@ func newMailThreadsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			defer c.Close()
 			resp, err := c.ListConversationsWithParams(ctx, awid.ConversationListParams{
 				Limit:            limit,
 				Cursor:           strings.TrimSpace(cursor),
@@ -42,14 +44,29 @@ func newMailThreadsCmd() *cobra.Command {
 				return err
 			}
 			readEncryptedThreadTitles(ctx, c, resp)
+			states := map[string]threadState{}
+			if withState {
+				answer, err := readThreads(ctx, c, resp)
+				if err != nil {
+					return err
+				}
+				if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" {
+					return printOutput(cmd, answer, nil)
+				}
+				for _, thread := range answer.Conversations {
+					states[thread.ConversationID] = thread.Thread
+				}
+			}
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" {
 				return printOutput(cmd, resp, formatMailThreads)
 			}
-			return printOutput(cmd, threadsWithoutSelf(resp, c.DID(), c.StableID()), formatMailThreads)
+			return printOutput(cmd, threadsWithoutSelf(resp, c.DID(), c.StableID()), func(v any) string { return formatMailThreadsWith(v, states) })
 		},
 	}
 	cmd.Flags().IntVar(&limit, "limit", 50, "Max threads per page")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from next_cursor in a previous threads response")
+	cmd.Flags().BoolVar(&withState, "state", false, "Say what each thread's questions have come to, which reads the whole of each")
+	addPersonFlags(cmd, &human, &humanDomain, "List")
 	return cmd
 }
 
@@ -124,7 +141,11 @@ func threadsWithoutSelf(resp *awid.ConversationsResponse, dids ...string) *awid.
 
 // formatMailThreads is aw's (cli/go/cmd/aw/format.go:145-180), naming this
 // client in its continuation lines.
-func formatMailThreads(v any) string {
+func formatMailThreads(v any) string { return formatMailThreadsWith(v, nil) }
+
+// formatMailThreadsWith is formatMailThreads with the state of each thread
+// that states has.
+func formatMailThreadsWith(v any, states map[string]threadState) string {
 	resp := v.(*awid.ConversationsResponse)
 	var sb strings.Builder
 	if len(resp.Conversations) == 0 {
@@ -149,6 +170,11 @@ func formatMailThreads(v any) string {
 		}
 		sb.WriteString(fmt.Sprintf("  Last activity: %s\n", activity))
 		sb.WriteString(fmt.Sprintf("  Conversation ID: %s\n", termtext.Line(thread.ConversationID)))
+		for _, line := range strings.SplitAfter(formatThreadState(states[thread.ConversationID]), "\n") {
+			if line != "" {
+				sb.WriteString("  " + line)
+			}
+		}
 	}
 	if cursor := strings.TrimSpace(resp.NextCursor); cursor != "" {
 		sb.WriteString("\nMore threads are not shown on this page.\n")

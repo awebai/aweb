@@ -318,6 +318,56 @@ Hosted participant chat clients opt into `order=desc` and consume the cursors.
 Mail content, encryption projection, participant checks, and acknowledgment
 behavior are unchanged.
 
+### Questions in a thread
+
+An agent asks the person it answers to a question with up to five choices, and
+the person's signed choice answers it. `aweb mail ask`, `answer`, `withdraw`,
+`resolve` and `reopen` each send one ordinary plain mail in the thread. Its
+body says in words what it does, for a reader that knows no more, and its
+signed payload carries one more field, `thread_act`:
+
+| `thread_act` | Who | Counts when |
+|---|---|---|
+| `{"act":"ask","choices":["Red","Blue"]}` | the agent, to its person | no question is open and the thread is not resolved |
+| `{"act":"answer","choice":2,"question":"MESSAGE_ID","text":"Blue"}` | the person asked | that question is open, and `text` is its choice of that number |
+| `{"act":"withdraw","question":"MESSAGE_ID"}` | the agent that asked | that question is open |
+| `{"act":"resolve"}`, `{"act":"reopen"}` | either | a question was asked and none is open; the thread is not so already |
+
+Choices are numbered from 1. There are one to five, all different, each one
+line of at most 200 printable characters. The field is canonical JSON, as the
+payload is: one with another field, a name given twice or a value spelled
+otherwise is no act, and the mail is ordinary mail. A typed "2" is ordinary
+mail too.
+
+The server has no part in this: it stores the mail as it does any other. Each
+participant works the thread's state out from all its mail, in the server's
+order, and from signed content alone:
+
+- The payload names this message, this conversation and its sender. The person
+  asked is the question's `to_stable_id`, which is never empty, and the answer's
+  `from_stable_id`. The agent is known by its `from_stable_id`, or by its
+  `from_did` when it has none.
+- `verified` and `verified_custodial` mail counts. `failed` and
+  `verified_legacy` mail does not. An act with any other status is not settled:
+  the thread's state is unknown from there, and nothing that depends on it is
+  sent.
+- What counted is saved by its message ID and the digest of what was signed,
+  under `threads/` in the agent's home or the person's record, once it is a
+  minute old, and is not decided again: verification is against the sender's
+  current key, and a later change of key would undo it. On a machine that saved
+  nothing, an act from before the change leaves the state unknown.
+
+The order is the server's, so a server that is not honest can reorder or
+withhold mail. An answer is a message and never an approval: it stands in for
+nothing that needs a person's own confirmation.
+
+`aweb mail show --conversation-id ID --json` answers the thread's state as
+`thread`, whatever part of its mail it shows: `resolved`, the `questions`, each
+with its `message_id`, `choices`, `state` (`open`, `answered` or `withdrawn`),
+and, once closed, `closed_by` and the `choice`; and `unknown`, which says why,
+when the state cannot be told. `aweb mail threads --state --json` answers it
+for each thread.
+
 ### Inbox and read state
 
 Read unread mail:

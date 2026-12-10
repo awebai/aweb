@@ -178,7 +178,8 @@ func newPersonMessaging(ctx context.Context, cmd *cobra.Command, p *personSelect
 		return messaging{}, err
 	}
 	verb := "Reading"
-	if cmd.Name() == "send" || cmd.Name() == "reply" {
+	switch cmd.Name() {
+	case "send", "reply", "answer", "resolve", "reopen":
 		verb = "Sending"
 	}
 	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%s as %s in %s, at %s.\n", verb, m.Service.Alias, m.Service.Team, m.Service.Base); err != nil {
@@ -259,7 +260,7 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 	identity := newPersonIDStatementSource(signed.Identity, selected.chain, record.DIDKey, sign, membership.identityRegistry, identityPinResolver)
 	standing := &teamStandingSource{signed: signed, sign: sign, identity: identity}
 	c.SetMemberStandingSource(standing)
-	return messaging{Client: c, Service: signed.Service, person: session, standing: standing}, nil
+	return messaging{Client: c, Service: signed.Service, State: selected.dir, person: session, standing: standing}, nil
 }
 
 // executePersonInstallCert is fetch-cert's person form: the person's member

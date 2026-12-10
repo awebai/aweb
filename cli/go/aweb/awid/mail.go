@@ -50,6 +50,9 @@ type SendMessageRequest struct {
 	// ConfirmedRecipient is what the sender's team roster names for ToAlias;
 	// it is signed, never sent as a selector.
 	ConfirmedRecipient *ConfirmedRecipient `json:"-"`
+	// ThreadAct is what the mail does in its thread; only a plain mail that
+	// this client signs carries one.
+	ThreadAct *ThreadAct `json:"-"`
 
 	NewConversation bool `json:"new_conversation,omitempty"`
 }
@@ -173,6 +176,9 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		signedToDID = strings.TrimSpace(payload.ConfirmedRecipient.DID)
 		signedToStableID = strings.TrimSpace(payload.ConfirmedRecipient.StableID)
 	}
+	if payload.ThreadAct != nil && (!payload.ThreadAct.Valid() || payload.EncryptE2EE || !c.canSignMessages()) {
+		return nil, errors.New("aweb: a thread act is sent only in a plain mail this identity signs; nothing was sent")
+	}
 	if payload.EncryptE2EE {
 		if err := c.prepareE2EEMail(ctx, &payload, identityTarget, initialConversationID, hasRecipient); err != nil {
 			return nil, err
@@ -197,6 +203,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		Subject:                       payload.Subject,
 		Body:                          payload.Body,
 		ConversationID:                strings.TrimSpace(payload.ConversationID),
+		ThreadAct:                     payload.ThreadAct,
 		RequireRecipientBinding:       strings.TrimSpace(payload.ToAddress) != "" && c.requireRecipientBinding,
 		AllowStoredRouteGlobalBinding: initialConversationID != "" && !payload.NewConversation,
 	})
@@ -813,6 +820,8 @@ type InboxParams struct {
 type MailConversationParams struct {
 	ConversationID string
 	Limit          int
+	// Cursor is a previous page's NextCursor.
+	Cursor string
 	// KeepUndecryptable is as for InboxParams.
 	KeepUndecryptable bool
 }
@@ -827,8 +836,13 @@ func (c *Client) MailConversationWithParams(ctx context.Context, p MailConversat
 		return nil, errors.New("aweb: conversation_id is required")
 	}
 	path := "/v1/messages/conversations/" + urlPathEscape(conversationID)
+	sep := "?"
 	if p.Limit > 0 {
-		path += "?limit=" + itoa(p.Limit)
+		path += sep + "limit=" + itoa(p.Limit)
+		sep = "&"
+	}
+	if cursor := strings.TrimSpace(p.Cursor); cursor != "" {
+		path += sep + "cursor=" + urlQueryEscape(cursor)
 	}
 	var out InboxResponse
 	if err := c.Get(ctx, path, &out); err != nil {
