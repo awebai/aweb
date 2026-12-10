@@ -249,11 +249,13 @@ func (p *Profile) collectResponse(ctx context.Context) error {
 	return p.acceptResponse(raw)
 }
 
+var errNoRetainedApproval = errors.New("the original person approval is not retained; resume login to recover it")
+
 // CurrentIdentity never accepts an import receipt, account session or saved
 // success bit as evidence of current registration.
 func (p *Profile) CurrentIdentity(ctx context.Context) error {
 	if len(p.state.Response) == 0 {
-		return fmt.Errorf("the original person approval is not retained; resume login to recover it")
+		return errNoRetainedApproval
 	}
 	if err := p.checkResponse(p.state.Response); err != nil {
 		return err

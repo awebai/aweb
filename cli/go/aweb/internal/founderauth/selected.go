@@ -48,6 +48,9 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string) 
 	if p.ID() != expectedID || p.state.IssuerDomain != expectedDomain {
 		return fail(refusal("selected_person_mismatch", "The original sign-in home names another person; select the requested person's original custody."))
 	}
+	if len(p.state.Response) == 0 {
+		return fail(errNoRetainedApproval)
+	}
 	if err := p.checkResponse(p.state.Response); err != nil {
 		return fail(err)
 	}

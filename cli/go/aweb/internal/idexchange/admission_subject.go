@@ -97,8 +97,9 @@ func OfferedAdmissionSubject(requestRaw, responseRaw []byte, creator string) (Ad
 		leaf.Kind() != request.Kind() || leaf.Parent().Kind() != request.Parent().Kind() || leaf.Parent().ID() != creator {
 		return AdmissionSubject{}, &awid.IDCertificateError{Code: string(awid.IDRefusalRequestBindingMismatch)}
 	}
-	// With no evidence the verifier makes every check the chain allows, and
-	// then stops for want of it.
+	// Decoding has verified each signature against the key its certificate
+	// names. With no evidence the verifier checks the chain's structure and
+	// subject, then stops for want of it.
 	subject := awid.IDChainSubject{ID: request.ID(), DIDKey: request.SubjectKey()}
 	if verdict := awid.CheckIDChain(response.Chain().Bundle(), subject, nil, request.Domain()); verdict.Refusal != awid.IDRefusalEvidenceUnavailable {
 		return AdmissionSubject{}, &awid.IDCertificateError{Code: string(verdict.Refusal)}
