@@ -386,20 +386,20 @@ test("#991 oats update --dir: the deployment named, from anywhere; a directory w
   assert.equal(named.stdout, inside.stdout, "the deployment at or above --dir, as at or above the working directory");
   const refused = fx.run(["update", "--yes", "--dir", fx.at("nowhere")], { cwd: fx.dep });
   assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /^oats: no oats-local\.yaml found walking up from .*nowhere/);
+  assert.match(refused.stderr, /^oats: no aweb-org\.yaml or oats-local\.yaml found walking up from .*nowhere/);
   assert.deepEqual(refused.calls, []);
   // A 0.25 configuration there is no deployment either: refused the same, not "one that does not load".
   mkdirSync(fx.at("legacy"));
   writeFileSync(join(fx.at("legacy"), "oats-config.yaml"), "agents: {}\n");
   const legacy = fx.run(["update", "--yes", "--dir", fx.at("legacy")], { cwd: fx.dep });
   assert.equal(legacy.status, 1);
-  assert.match(legacy.stderr, /^oats: no oats-local\.yaml found walking up from .*legacy/);
+  assert.match(legacy.stderr, /^oats: no aweb-org\.yaml or oats-local\.yaml found walking up from .*legacy/);
   assert.deepEqual(legacy.calls, [], "neither npm nor pi ran");
   assert.equal(bridgeIn(fx.defaultDir), OLD);
   // Without --dir, from inside it, the update goes on with the default folder and says why nothing else was looked at.
   const inLegacy = fx.run(["update", "--check"], { cwd: fx.at("legacy") });
   assert.equal(inLegacy.status, 0, inLegacy.stderr);
-  assert.match(lastLine(inLegacy.stdout), /^No launch configuration was looked at: the deployment does not load \(no oats-local\.yaml found walking up from .*legacy/);
+  assert.match(lastLine(inLegacy.stdout), /^No launch configuration was looked at: the deployment does not load \(no aweb-org\.yaml or oats-local\.yaml found walking up from .*legacy/);
   const help = fx.run(["update", "--help"]);
   assert.match(help.stdout, /oats update \[--check\] \[--yes\][\s\S]*\[--dir <deployment>\]/);
 });

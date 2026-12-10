@@ -208,7 +208,7 @@ export function readableInstanceHomes(root) {
     message: `${homes.length} instance home${homes.length === 1 ? " can" : "s can"} be read by other users on this machine (${homes.length === 1 ? "it holds" : "they hold"} identity keys, TASK.md and transcripts); fix: ${fix}` };
 }
 /** The tmux session of the agents an organisation's directory holds. */
-export const ORGANISATION_TMUX_SESSION = "aweb-agents";
+const ORGANISATION_TMUX_SESSION = "aweb-agents";
 /**
  * The tmux session a NEW tmux launch opens its window in (0.31): the caller's, else the deployment's
  * oats-local.yaml `session.tmuxSession`, else OATS_TMUX_SESSION, else PI_AGENTS_TMUX_SESSION, else
