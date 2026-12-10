@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +38,7 @@ type foundedWorld struct {
 	founding []string
 }
 
-func newFoundedWorld(t *testing.T, ctx context.Context) foundedWorld {
+func newFoundedWorld(t *testing.T, ctx context.Context, env ...string) foundedWorld {
 	t.Helper()
 	t.Setenv("HOME", canonicalDir(t))
 	domain := freshDomain(t)
@@ -43,15 +46,15 @@ func newFoundedWorld(t *testing.T, ctx context.Context) foundedWorld {
 	idDomain, idKey := freshDomain(t), newKey(t)
 	// The server is named by host, as a team's service registration needs,
 	// mounted under /api, and requires member standing on ordinary requests.
-	stack := startRealStack(t, ctx, domain, "", "",
-		"AW_COMMAND_DNS_RECORD_FILE="+record,
+	stack := startRealStack(t, ctx, domain, "", "", append([]string{
+		"AW_COMMAND_DNS_RECORD_FILE=" + record,
 		"AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api", "AWEB_MEMBER_STANDING=true",
 		// One registry for the founding, its people and its server: the
 		// founding is at the DNS-named registry, so the server's is too.
 		"AW_COMMAND_SERVER_REGISTRY=team",
 		"AW_COMMAND_STANDING=true",
-		"AW_COMMAND_TEAM_REGISTRY_DOMAIN="+idDomain,
-		"AW_COMMAND_TEAM_REGISTRY_CONTROLLER="+didOf(idKey))
+		"AW_COMMAND_TEAM_REGISTRY_DOMAIN=" + idDomain,
+		"AW_COMMAND_TEAM_REGISTRY_CONTROLLER=" + didOf(idKey)}, env...)...)
 	trustStackRegistry(t, stack)
 	pin, err := awid.CanonicalRegistryServerOrigin(stack.TeamRegistryURL)
 	if err != nil {
@@ -361,9 +364,38 @@ func TestFounderHomeBindsItsAdminTeamAndItsPeopleMail(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w := newFoundedWorld(t, ctx)
+	founder, teamID, run := w.mailing(t, ctx)
+	resolver, base := w.stack.TXTResolver(), w.stack.ServerURL
+	invited, err := inviteToTeam(ctx, teamInviteRequest{
+		Recipient: w.person.Person.StableID, HumanDomain: w.person.Domain, Team: teamID, Name: "bob",
+	}, resolver, founderTeamController(w.home, resolver))
+	if err != nil {
+		t.Fatalf("invite: %v", err)
+	}
+	if _, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, resolver); err != nil {
+		t.Fatalf("Bob joins: %v", err)
+	}
+	if _, err := executePersonConnect(ctx, personTerminal(w.person), base, teamID, resolver); err != nil {
+		t.Fatalf("Bob connects: %v", err)
+	}
+	sent := run("mail", "send", "--to", "founder", "--subject", "Hello", "--body", "From Bob", "--team", teamID,
+		"--human", w.person.Person.StableID, "--human-domain", w.person.Domain).answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "recipient_stable_id", "status")
+	inbox := run("mail", "inbox", "--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain).inbox(t)
+	got := message(t, inbox, sent["message_id"].(string))
+	if got.FromAlias != "bob" || got.FromStableID != w.person.Person.StableID || got.FromDID != w.person.Person.DIDKey ||
+		got.Body != "From Bob" || got.VerificationStatus != awid.Verified {
+		t.Fatalf("the founder received %+v, want Bob's verified mail", got)
+	}
+}
+
+// mailing binds the founding's admin team to the stack's service from the
+// founder home and connects its founder to it through their selected custody.
+// run runs a command line as a person: the founder's keychain is never asked.
+func (w foundedWorld) mailing(t *testing.T, ctx context.Context) (founder personlocal.Selection, teamID string, run func(args ...string) commandRun) {
+	t.Helper()
 	resolver := w.stack.TXTResolver()
-	founder, _ := selectedFounder(t, w)
-	teamID := awid.BuildTeamID(w.domain, "admin")
+	founder, _ = selectedFounder(t, w)
+	teamID = awid.BuildTeamID(w.domain, "admin")
 	base := w.stack.ServerURL
 	authority := founderTeamAuthority(w.home, resolver)
 
@@ -379,18 +411,6 @@ func TestFounderHomeBindsItsAdminTeamAndItsPeopleMail(t *testing.T) {
 		t.Fatalf("the founder home grew a copy of the admin key: %v", err)
 	}
 
-	invited, err := inviteToTeam(ctx, teamInviteRequest{
-		Recipient: w.person.Person.StableID, HumanDomain: w.person.Domain, Team: teamID, Name: "bob",
-	}, resolver, founderTeamController(w.home, resolver))
-	if err != nil {
-		t.Fatalf("invite: %v", err)
-	}
-	if _, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, resolver); err != nil {
-		t.Fatalf("Bob joins: %v", err)
-	}
-	if _, err := executePersonConnect(ctx, personTerminal(w.person), base, teamID, resolver); err != nil {
-		t.Fatalf("Bob connects: %v", err)
-	}
 	if _, err := executePersonConnect(ctx, noKeychain(t, founder.ID, founder.Domain, &bytes.Buffer{}), base, teamID, resolver); err != nil {
 		t.Fatalf("the founder connects through her selected custody: %v", err)
 	}
@@ -415,19 +435,57 @@ func TestFounderHomeBindsItsAdminTeamAndItsPeopleMail(t *testing.T) {
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
 	t.Chdir(canonicalDir(t))
-	run := func(args ...string) commandRun {
+	run = func(args ...string) commandRun {
 		var stdout, stderr bytes.Buffer
 		exit := runCLI(append(args, "--json"), &stdout, &stderr)
 		return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}
 	}
+	return founder, teamID, run
+}
 
-	sent := run("mail", "send", "--to", "founder", "--subject", "Hello", "--body", "From Bob", "--team", teamID,
-		"--human", w.person.Person.StableID, "--human-domain", w.person.Domain).answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "recipient_stable_id", "status")
-	inbox := run("mail", "inbox", "--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain).inbox(t)
-	got := message(t, inbox, sent["message_id"].(string))
-	if got.FromAlias != "bob" || got.FromStableID != w.person.Person.StableID || got.FromDID != w.person.Person.DIDKey ||
-		got.Body != "From Bob" || got.VerificationStatus != awid.Verified {
-		t.Fatalf("the founder received %+v, want Bob's verified mail", got)
+// The signed-in person's events go on over what passes: their sign-in in use
+// by another command when a stream ends, and a registry that cannot be
+// reached. No passphrase is asked for.
+func TestASignedInPersonsEventsOutliveWhatPasses(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	var w foundedWorld
+	var backend string
+	passes := func(undo func()) { time.AfterFunc(3*time.Second, undo) }
+	opens, origin := eventsBefore(t, &backend, "/api", func(open int64, rw http.ResponseWriter, r *http.Request) {
+		eventsServe(t, rw, eventsConnected, eventsMail(fmt.Sprintf("m-%d", open), "hello"))
+		switch open {
+		case 1:
+			lock, err := awconfig.TryLockExclusive(filepath.Join(w.home, "founder.lock"))
+			for deadline := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				lock, err = awconfig.TryLockExclusive(filepath.Join(w.home, "founder.lock"))
+			}
+			if err != nil {
+				t.Errorf("the sign-in is held while its stream is open: %v", err)
+				return
+			}
+			passes(func() { _ = lock.Close() })
+		case 2:
+			networkDown.Store(true)
+			passes(func() { networkDown.Store(false) })
+		default:
+			<-r.Context().Done()
+		}
+	})
+	t.Cleanup(func() { networkDown.Store(false) })
+	w = newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
+	backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
+	founder, teamID, run := w.mailing(t, ctx)
+
+	out := run("events", "stream", "--timeout", "25", "--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain)
+	var mails []any
+	for _, event := range eventLines(string(out.stdout)) {
+		if event["type"] == string(awid.AgentEventActionableMail) {
+			mails = append(mails, event["message_id"])
+		}
+	}
+	if out.exit != 0 || !slices.Equal(mails, []any{"m-1", "m-2", "m-3"}) || opens.Load() != 3 {
+		t.Fatalf("exit %d, %d streams, mails %v: %s %s", out.exit, opens.Load(), mails, out.stdout, out.stderr)
 	}
 }
 

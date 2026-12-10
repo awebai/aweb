@@ -115,14 +115,14 @@ func eventsProxyServing(t *testing.T, handler http.HandlerFunc) string {
 	return eventsProxy.URL
 }
 
-func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, r *http.Request)) (*atomic.Int64, *eventsFixture) {
+// eventsBefore stands before the server at *backend, mounted at mount: it
+// passes every request on, and answers with stream in the place of each
+// event stream the server grants.
+func eventsBefore(t *testing.T, backend *string, mount string, stream func(open int64, w http.ResponseWriter, r *http.Request)) (*atomic.Int64, string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	t.Cleanup(cancel)
 	var opens atomic.Int64
-	var backend string
 	origin := eventsProxyServing(t, func(w http.ResponseWriter, r *http.Request) {
-		target := backend + r.URL.RequestURI()
+		target := *backend + r.URL.RequestURI()
 		request, err := http.NewRequestWithContext(r.Context(), r.Method, target, r.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -135,7 +135,7 @@ func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, 
 			return
 		}
 		defer response.Body.Close()
-		if response.StatusCode == http.StatusOK && strings.HasPrefix(r.URL.Path, "/mount/v1/events/stream") {
+		if response.StatusCode == http.StatusOK && r.URL.Path == mount+"/v1/events/stream" {
 			stream(opens.Add(1), w, r)
 			return
 		}
@@ -147,6 +147,15 @@ func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, 
 		w.WriteHeader(response.StatusCode)
 		_, _ = io.Copy(w, response.Body)
 	})
+	return &opens, origin
+}
+
+func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, r *http.Request)) (*atomic.Int64, *eventsFixture) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	t.Cleanup(cancel)
+	var backend string
+	opens, origin := eventsBefore(t, &backend, "/mount", stream)
 	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true", "AW_COMMAND_SERVER_MOUNT=/mount", "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+origin)
 	backend = strings.TrimSuffix(world.stack.ServerListenerURL, "/mount")
 	key := newKey(t)
@@ -161,7 +170,7 @@ func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, 
 	if _, err := source.Statements(ctx); err != nil {
 		t.Fatalf("acquire actual registry evidence: %v", err)
 	}
-	return &opens, &eventsFixture{home: home, userDir: canonicalDir(t)}
+	return opens, &eventsFixture{home: home, userDir: canonicalDir(t)}
 }
 
 // runEvents runs `aweb events stream` for a home bound to base.
