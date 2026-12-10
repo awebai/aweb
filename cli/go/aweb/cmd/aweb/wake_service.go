@@ -73,6 +73,9 @@ func newWakeServiceCommand() *cobra.Command {
 				if err := outsideInstance(); err != nil {
 					return err
 				}
+				if err := ownHome(); err != nil {
+					return err
+				}
 				service, err := bareWakeService()
 				if err != nil {
 					return err
@@ -132,6 +135,9 @@ func hostWakeService() (wakeservice.Service, error) {
 	}
 	if os.Getenv(standingwake.EnvVar) != "" {
 		return wakeservice.Service{}, refuse("wake_service_state_dir", "%s is set, and the wake service runs only the default store: unset it, then rerun", standingwake.EnvVar)
+	}
+	if err := ownHome(); err != nil {
+		return wakeservice.Service{}, err
 	}
 	launcher, err := releaseLauncher()
 	if err != nil {
@@ -197,6 +203,33 @@ func outsideInstance() error {
 		}
 	}
 	return nil
+}
+
+// codeWakeServiceHome refuses a HOME that is not the person's own.
+const codeWakeServiceHome = "wake_service_home"
+
+// ownHome refuses another HOME: launchd and systemd know the service by the
+// person, so one written there would take the place of the person's own.
+func ownHome() error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	current, err := user.Current()
+	if err != nil {
+		return err
+	}
+	if canonicalOrSame(home) != canonicalOrSame(current.HomeDir) {
+		return refuse(codeWakeServiceHome, "HOME is %s, not your own %s, and this machine has one wake service for each person: run this under your own HOME", home, current.HomeDir)
+	}
+	return nil
+}
+
+func canonicalOrSame(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return path
 }
 
 // serviceRefusal is err with the exit status its code has: a step that ran

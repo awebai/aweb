@@ -129,7 +129,7 @@ func (h Host) supported() error {
 			return nil
 		}
 	}
-	return fail(CodeUnsupported, "this machine has neither launchd nor systemd to keep the wake service running: run `aweb wake run` under a supervisor of your own")
+	return fail(CodeUnsupported, "this machine has neither launchd nor systemd to keep the wake service running: run `aweb wake run --framework-node` with your Node.js's real path under a supervisor of your own")
 }
 
 // Install writes the unit and starts it, and reports whether it did: a

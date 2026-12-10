@@ -202,10 +202,20 @@ func TestTheWakeServiceRefuses(t *testing.T) {
 		t.Fatalf("a broker the manager does not run: %v", err)
 	}
 
+	// launchd and systemd know the service by the person, whatever HOME is.
+	var not *refusal
+	if _, err := hostWakeService(); !errors.As(err, &not) || not.code != codeWakeServiceHome {
+		t.Fatalf("under another HOME: %v", err)
+	}
+	remove := newWakeServiceCommand()
+	remove.SetArgs([]string{"remove"})
+	if err := remove.ExecuteContext(ctx); !errors.As(err, &not) || not.code != codeWakeServiceHome {
+		t.Fatalf("remove under another HOME: %v", err)
+	}
+
 	for name, code := range map[string]string{"OATS_INSTANCE_HOME": "wake_service_inside_instance", "OATS_HOME": "wake_service_inside_instance", "AWEB_STANDING_WAKE_STATE_DIR": "wake_service_state_dir"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, canonicalDir(t))
-			var not *refusal
 			if _, err := hostWakeService(); !errors.As(err, &not) || not.code != code {
 				t.Fatalf("with %s: %v", name, err)
 			}
@@ -238,6 +248,18 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	out, err := add(func() (wakeservice.Service, error) { return wakeservice.Service{}, cannot })
 	if !errors.Is(err, cannot) || strings.Count(out, "\n") != 1 || !strings.Contains(out, "is yours") {
 		t.Fatalf("a service that cannot start: %q, %v", out, err)
+	}
+
+	// A machine that cannot have the service is added all the same.
+	nowhere := func() (wakeservice.Service, error) {
+		service, err := bareWakeService()
+		service.GOOS = "plan9"
+		return service, err
+	}
+	for _, service := range []func() (wakeservice.Service, error){hostWakeService, nowhere} {
+		if out, err := add(service); err != nil || strings.Count(out, "\nWarning: ") != 1 {
+			t.Fatalf("a machine without the service: %q, %v", out, err)
+		}
 	}
 
 	service := take("darwin")

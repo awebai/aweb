@@ -56,8 +56,9 @@ func newMachineCommand() *cobra.Command {
 }
 
 // runMachineAdd adds this machine, then installs and starts the wake service
-// given names. A machine added whose service cannot start says both, and
-// the next add tries the service again.
+// given names. A machine that cannot have the service is added with a
+// warning. One whose service fails to start says both, and the next add
+// tries the service again.
 func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string, resolver awid.TXTResolver, service func() (wakeservice.Service, error)) error {
 	out, err := executeMachineAdd(cmd.Context(), person, registry, resolver)
 	if err != nil {
@@ -68,6 +69,10 @@ func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string,
 		added = fmt.Sprintf("This machine (%s) is already yours.\n", out.ID)
 	}
 	started, err := startWakeService(cmd.Context(), service)
+	var not *refusal
+	if errors.As(err, &not) && (not.code == wakeservice.CodeUnsupported || not.code == codeWakeServiceHome) {
+		started, err = wakeServiceOutput{Warnings: []string{not.message + "."}}, nil
+	}
 	if err != nil {
 		if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
 			fmt.Fprint(cmd.OutOrStdout(), added)
