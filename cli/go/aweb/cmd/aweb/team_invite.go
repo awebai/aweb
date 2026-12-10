@@ -36,6 +36,8 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -120,6 +122,9 @@ func newTeamInviteCmd() *cobra.Command {
 			"name another), as a member of the organisation's admin team (--admission-team\n" +
 			"names another). Give the printed invitation to them privately; they accept it\n" +
 			"with `aweb team join`.\n\n" +
+			"On your own domain, on the machine you made your organisation on, invite a\n" +
+			"person by the ID that `aweb who` shows them:\n\n" +
+			"  aweb team invite did:aw:... --human-domain aweb.ai --name bob\n\n" +
 			"In the home that holds the team's key, invite a person by the ID they hold: their\n" +
 			"did:aw with --human-domain, the domain that issued it, or their address. Their\n" +
 			"current key is read at their own issuer, and the team's certificate for that ID\n" +
@@ -155,7 +160,12 @@ func newTeamInviteCmd() *cobra.Command {
 			if err := checkInviteRecipient(request.Recipient); err != nil {
 				return err
 			}
-			if cmd.Flags().Changed("founder-home") {
+			if !cmd.Flags().Changed("founder-home") && request.Registry == "" {
+				if founderHome, err = founderInvites(cmd, &request); err != nil {
+					return err
+				}
+			}
+			if founderHome != "" || cmd.Flags().Changed("founder-home") {
 				if err := founderHomeSelection(cmd); err != nil {
 					return err
 				}
@@ -186,6 +196,42 @@ func newTeamInviteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&service, "service", "", "By email: the team's service, when you want to name it")
 	cmd.Flags().StringVar(&admissionTeam, "admission-team", "", "By email: your team holding the organisation's admission authority (its admin team by default)")
 	return cmd
+}
+
+// foundedHere reports whether the person signed in here founded domain.
+func foundedHere(domain string) bool {
+	selection, err := personlocal.Selected()
+	return err == nil && selection.Kind == "founder" && selection.Domain == domain
+}
+
+// founderInvites is the founding's home of the person signed in here, for an
+// invitation into a team of their domain from no other home, and completes
+// request's team: main without one. It is empty where that is not who
+// invites. The founder must be at the terminal.
+func founderInvites(cmd *cobra.Command, request *teamInviteRequest) (string, error) {
+	home, err := resolveHome(cmd)
+	if err != nil || !noHome(home) {
+		return "", err
+	}
+	selection, err := personlocal.Selected()
+	if err != nil || selection.Kind != "founder" {
+		return "", nil
+	}
+	team := strings.TrimSpace(request.Team)
+	if team == "" {
+		team = orgcreate.MainTeam
+	}
+	if !strings.Contains(team, ":") {
+		team = awid.BuildTeamID(selection.Domain, team)
+	}
+	if domain, _, err := awid.ParseTeamID(team); err != nil || domain != selection.Domain {
+		return "", nil
+	}
+	if _, err := signedInPerson(cmd, selection); err != nil {
+		return "", err
+	}
+	request.Team = team
+	return selection.Home, nil
 }
 
 // emailedInvite reports whether recipient is an email address invited by a

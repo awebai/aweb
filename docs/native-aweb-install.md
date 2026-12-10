@@ -3,6 +3,9 @@
 This installs `aweb`, the new client, on macOS (Apple silicon) or Linux
 (x86-64). It changes nothing in an `aw` you already have.
 
+To use a domain you own, such as `acme.com`, read
+[Your own domain](own-domain-install.md), which sends you here to install.
+
 ## Before you start
 
 You need Node.js, Git and tmux. On macOS, with Homebrew:

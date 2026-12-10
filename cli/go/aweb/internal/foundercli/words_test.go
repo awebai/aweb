@@ -30,8 +30,17 @@ func TestPeopleAreToldInWords(t *testing.T) {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "acme", Domain: "acme.aweb.ai", FounderID: "did:aw:alice", MainTeamID: "main:acme.aweb.ai"}, nil)
 		}, "acme is ready, at acme.aweb.ai. Its settings are in aweb-org.yaml, in this directory.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n\nThen start your first one:\n\n  aweb spawn aweb-agent\n", false},
 		"an organisation on your own domain": {func(cmd *cobra.Command) error {
-			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys"}, nil)
-		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
+			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", Service: "https://dashboard.aweb.ai/api"}, nil)
+		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIts teams are served at https://dashboard.aweb.ai/api.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
+		"an organisation that changed": {func(cmd *cobra.Command) error {
+			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", DefinitionMissing: true}, nil)
+		}, "bobco is ready, at bobco.example. Its settings have changed since you made it: put your copy of its aweb-org.yaml in this directory.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
+		"an organisation nothing serves": {func(cmd *cobra.Command) error {
+			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", FinishCommand: "aweb org create --root-domain bobco.example bobco"}, nil)
+		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\n\nNothing serves its teams yet, so no agent can start in them. To have a server of yours do it, run this with its address:\n\n  aweb org create --root-domain bobco.example bobco --service https://YOUR-SERVER\n", false},
+		"a service it does not have": {func(cmd *cobra.Command) error {
+			return WriteAnswer(cmd, false, dns, &orgcreate.Error{Code: "team_served_elsewhere", Message: "it is served elsewhere"})
+		}, "", true},
 		"a record to add": {func(cmd *cobra.Command) error { return WriteAnswer(cmd, false, dns, nil) },
 			"Add this record to the DNS of bobco.example, where you manage the domain (often the company you bought it from):\n\n" +
 				"  Type:   TXT\n  Name:   _awid.bobco.example\n  Value:  awid=v1; controller=did:key:zC;\n\n" +

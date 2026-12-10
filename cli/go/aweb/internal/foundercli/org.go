@@ -50,12 +50,22 @@ func Options(cmd *cobra.Command, name, identityHome string) (orgcreate.Options, 
 func formatAnswer(out orgcreate.Result) string {
 	var b strings.Builder
 	if out.Status == "created" {
-		fmt.Fprintf(&b, "%s is ready, at %s. Its settings are in aweb-org.yaml, in this directory.\n", out.Name, out.Domain)
+		settings := "Its settings are in aweb-org.yaml, in this directory."
+		if out.DefinitionMissing {
+			settings = "Its settings have changed since you made it: put your copy of its aweb-org.yaml in this directory."
+		}
+		fmt.Fprintf(&b, "%s is ready, at %s. %s\n", out.Name, out.Domain, settings)
 		if out.Selection != nil {
 			fmt.Fprintln(&b, out.Selection.Message)
 		}
 		if out.KeysDirectory != "" {
 			fmt.Fprintf(&b, "Its keys are in %s. Back them up, and keep them private: whoever has them controls it.\n", out.KeysDirectory)
+		}
+		if out.Service != "" {
+			fmt.Fprintf(&b, "Its teams are served at %s.\n", out.Service)
+		} else if out.KeysDirectory != "" {
+			fmt.Fprintf(&b, "\nNothing serves its teams yet, so no agent can start in them. To have a server of yours do it, run this with its address:\n\n  %s --service https://YOUR-SERVER\n", out.FinishCommand)
+			return b.String()
 		}
 		b.WriteString("\nNext, so your agents can run on this computer:\n\n  aweb machine add\n")
 		if out.MainTeamID != "" {

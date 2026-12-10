@@ -9,6 +9,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 )
 
 // serveFounding has a service serve the teams of the own-domain founding
@@ -16,13 +17,11 @@ import (
 // founder to the first of them. Without service it is the hosted one where
 // the hosted registry records the organisation; another registry's needs
 // naming, and its teams are left as they are until it is.
+// out says which service serves them, if one does.
 func serveFounding(ctx context.Context, out *orgcreate.Result, service string, resolver awid.TXTResolver, errOut io.Writer) error {
 	named := service != ""
 	if !named && out.Registry == orgcreate.DefaultFounderRegistry {
 		service = foundercli.DefaultTeamService
-	}
-	if service == "" {
-		return nil
 	}
 	source := founderTeamAuthority(out.KeysDirectory, resolver)
 	for _, teamID := range []string{out.MainTeamID, out.AdminTeamID} {
@@ -30,9 +29,24 @@ func serveFounding(ctx context.Context, out *orgcreate.Result, service string, r
 			continue
 		}
 		if err := serveTeam(ctx, teamID, service, named, resolver, source); err != nil {
-			return fmt.Errorf("%s is made, but its team %s could not be connected to %s: %w", out.Name, teamID, service, err)
+			err = fmt.Errorf("%s is made, but its team %s could not be connected to its service: %w", out.Name, teamID, err)
+			var refused *refusal
+			if errors.As(err, &refused) {
+				return &orgcreate.Error{Code: refused.code, Message: err.Error(), Cause: err}
+			}
+			return err
 		}
 	}
+	// A team that had a server keeps it, whichever was meant here.
+	serving, err := publishedServer(ctx, out.Domain, "admin", resolver, source)
+	var none *teamServerRecordMissing
+	if errors.As(err, &none) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	out.Service = serving
 	if out.MainTeamID != "" {
 		person := &personSelection{ID: out.FounderID, Domain: out.Domain, Show: errOut}
 		personAt(person)
@@ -42,8 +56,44 @@ func serveFounding(ctx context.Context, out *orgcreate.Result, service string, r
 	return nil
 }
 
+// serveFounderTeam has the service of the admin team of the founding at home,
+// if it has one, serve teamID too, and connects the founder, where they are
+// the person signed in here. It answers the service that serves teamID.
+func serveFounderTeam(ctx context.Context, home, teamID string, resolver awid.TXTResolver, errOut io.Writer) (string, error) {
+	domain, name, err := awid.ParseTeamID(teamID)
+	if err != nil {
+		return "", err
+	}
+	source := founderTeamAuthority(home, resolver)
+	var none *teamServerRecordMissing
+	service, err := publishedServer(ctx, domain, "admin", resolver, source)
+	if err != nil && !errors.As(err, &none) {
+		return "", err
+	}
+	if err := serveTeam(ctx, teamID, service, false, resolver, source); err != nil {
+		return "", err
+	}
+	serving, err := publishedServer(ctx, domain, name, resolver, source)
+	if errors.As(err, &none) {
+		return "", nil
+	}
+	if err != nil || !foundedHere(domain) {
+		return serving, err
+	}
+	selection, err := personlocal.Selected()
+	if err != nil {
+		return "", err
+	}
+	person := &personSelection{ID: selection.ID, Domain: selection.Domain, Show: errOut}
+	personAt(person)
+	defer askPassphraseOnce(person)()
+	connectJoined(ctx, person, "", teamID, resolver, errOut)
+	return serving, nil
+}
+
 // serveTeam registers teamID with service and publishes that it serves it. A
 // team that has a server keeps it; named refuses one that is not service.
+// Without service, a team that has none goes without.
 func serveTeam(ctx context.Context, teamID, service string, named bool, resolver awid.TXTResolver, source teamAuthoritySource) error {
 	domain, name, err := awid.ParseTeamID(teamID)
 	if err != nil {
@@ -59,6 +109,9 @@ func serveTeam(ctx context.Context, teamID, service string, named bool, resolver
 	}
 	if !errors.As(err, &missing) {
 		return err
+	}
+	if service == "" {
+		return nil
 	}
 	if _, err := registerTeamWithService(ctx, teamID, service, resolver, source); err != nil {
 		return err
