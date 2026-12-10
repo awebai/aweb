@@ -36,11 +36,22 @@ type teamRemoveMemberOutput struct {
 
 func newTeamRemoveMemberCmd() *cobra.Command {
 	var request teamRemoveMemberRequest
+	var founderHome string
 	cmd := &cobra.Command{
 		Use:   "remove-member",
 		Short: "Remove a member by revoking its exact team certificate",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("founder-home") {
+				if err := founderHomeSelection(cmd); err != nil {
+					return err
+				}
+				out, err := removeTeamMember(cmd.Context(), request, founderTeamController(founderHome, teamServiceResolver))
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatTeamRemoveMember)
+			}
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
@@ -56,11 +67,19 @@ func newTeamRemoveMemberCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.Namespace, "namespace", "", "Namespace domain")
 	cmd.Flags().StringVar(&request.CertificateID, "cert-id", "", "The certificate ID to revoke")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
+	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Sign with the admin team key an own-domain founding's home retained")
 	return cmd
 }
 
-// executeTeamRemoveMember revokes the certificate request names.
+// executeTeamRemoveMember revokes the certificate request names, with the
+// team key home holds (homeTeamController).
 func executeTeamRemoveMember(ctx context.Context, home standinghome.Home, request teamRemoveMemberRequest, resolver awid.TXTResolver) (teamRemoveMemberOutput, error) {
+	return removeTeamMember(ctx, request, homeTeamController(home, request.Registry, "remove-member", resolver))
+}
+
+// removeTeamMember revokes the certificate request names, with the
+// controller source selects for the team.
+func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, source teamControllerSource) (teamRemoveMemberOutput, error) {
 	team := strings.ToLower(strings.TrimSpace(request.Team))
 	domain := awconfig.NormalizeDomain(request.Namespace)
 	certificateID := strings.TrimSpace(request.CertificateID)
@@ -77,10 +96,11 @@ func executeTeamRemoveMember(ctx context.Context, home standinghome.Home, reques
 	if isAwebHostedNamespace(domain) {
 		return teamRemoveMemberOutput{}, fmt.Errorf("team %s is hosted: its members are removed through the hosted service, which this client does not carry", teamID)
 	}
-	controller, err := selectTeamController(ctx, home, domain, team, request.Registry, "remove-member", resolver)
+	controller, _, release, err := source(ctx, domain, team)
 	if err != nil {
 		return teamRemoveMemberOutput{}, err
 	}
+	defer release()
 	status, err := revokeTeamCertificate(ctx, controller.registry, controller.pin, domain, team, certificateID, controller.key)
 	if err != nil {
 		return teamRemoveMemberOutput{}, err

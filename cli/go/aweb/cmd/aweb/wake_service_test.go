@@ -1,0 +1,276 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/internal/wakeservice"
+)
+
+// The two managers' stand-ins start and stop the real program a unit names,
+// and log each call. They keep their state in $HOME/.manager.
+const managerPrelude = `#!/bin/sh
+d=$HOME/.manager
+mkdir -p "$d"
+echo "${0##*/} $*" >> "$d/calls"
+alive() { [ -f "$d/pid" ] && kill -0 "$(cat "$d/pid")" 2>/dev/null; }
+halt() { if alive; then kill "$(cat "$d/pid")"; while alive; do sleep 0.05; done; fi; rm -f "$d/pid"; }
+begin() { nohup "$@" >> "$d/log" 2>&1 < /dev/null & echo $! > "$d/pid"; }
+`
+
+const fakeLaunchctl = managerPrelude + `
+case $1 in
+print)
+  [ -f "$d/loaded" ] || exit 113
+  if alive; then printf 'job = {\n\tstate = running\n\tpid = %s\n}\n' "$(cat "$d/pid")"
+  else printf 'job = {\n\tstate = not running\n}\n'; fi ;;
+bootstrap)
+  if [ -f "$d/loaded" ]; then echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi
+  touch "$d/loaded"
+  begin $(sed -n '/<array>/,/<\/array>/s|.*<string>\(.*\)</string>.*|\1|p' "$3") ;;
+bootout) halt; rm -f "$d/loaded" ;;
+*) exit 97 ;;
+esac
+`
+
+const fakeSystemctl = managerPrelude + `
+[ "$1" = --user ] || exit 97
+case $2 in
+daemon-reload) ;;
+enable) ln -sf "$3" "$d/unit" ;;
+restart) halt; begin $(sed -n 's/^ExecStart=//p' "$d/unit" | xargs) ;;
+disable) halt ;;
+show)
+  if alive; then printf 'ActiveState=active\nSubState=running\nMainPID=%s\n' "$(cat "$d/pid")"
+  else printf 'ActiveState=inactive\nSubState=dead\nMainPID=0\n'; fi ;;
+*) exit 97 ;;
+esac
+`
+
+const fakeLoginctl = "#!/bin/sh\necho Linger=no\n"
+
+// wakeServiceWorld is a bound release and the stand-in managers, and a way
+// to take the service of the HOME the test then sets.
+func wakeServiceWorld(t *testing.T, ctx context.Context) func(goos string) wakeservice.Service {
+	t.Helper()
+	bin, framework := releaseLayout(t, ctx, "/usr/bin/false")
+	tools := canonicalDir(t)
+	for name, script := range map[string]string{"launchctl": fakeLaunchctl, "systemctl": fakeSystemctl, "loginctl": fakeLoginctl} {
+		writeFileMode(t, filepath.Join(tools, name), script, 0o755)
+	}
+	t.Setenv("PATH", tools+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	for _, name := range []string{"OATS_INSTANCE_HOME", "OATS_HOME", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
+	return func(goos string) wakeservice.Service {
+		t.Helper()
+		service, err := wakeServiceOf(bin, framework)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service.GOOS, service.Version, service.Commit = goos, "0.1.0", "abc1234"
+		t.Cleanup(func() {
+			if _, err := service.Remove(context.Background()); err != nil {
+				t.Errorf("stop the test's service: %v", err)
+			}
+		})
+		return service
+	}
+}
+
+// managerCalls are the manager's calls since the last time, reads left out.
+func managerCalls(t *testing.T) []string {
+	t.Helper()
+	path := filepath.Join(os.Getenv("HOME"), ".manager", "calls")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if !strings.HasPrefix(line, "launchctl print") && !strings.HasPrefix(line, "systemctl --user show") {
+			calls = append(calls, line)
+		}
+	}
+	return calls
+}
+
+// The service is installed and runs the broker, is left alone the second
+// time, is started again for another release, and is removed.
+func TestTheWakeServiceRunsTheBroker(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	take := wakeServiceWorld(t, ctx)
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			t.Setenv("HOME", canonicalDir(t))
+			service := take(goos)
+			started, warnings, err := service.Install(ctx)
+			if err != nil || !started {
+				log, _ := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".manager", "log"))
+				t.Fatalf("install: %t, %v\n%s", started, err, log)
+			}
+			if lingers := strings.Contains(strings.Join(warnings, "\n"), "enable-linger"); lingers != (goos == "linux") {
+				t.Fatalf("warnings: %q", warnings)
+			}
+			status, err := service.Status(ctx)
+			if err != nil || !status.Installed || !status.Broker.Running || status.PID != status.Broker.PID {
+				t.Fatalf("status: %+v, %v", status, err)
+			}
+			managerCalls(t)
+
+			started, _, err = service.Install(ctx)
+			if calls := managerCalls(t); err != nil || started || len(calls) != 0 {
+				t.Fatalf("install again: %t, %v, calls %q", started, err, calls)
+			}
+
+			newer := service
+			newer.Commit = "def5678"
+			if installed, _, err := newer.Install(deadlined(t, ctx, 2*time.Second)); err == nil || installed {
+				t.Fatalf("a release that never answers: %t, %v", installed, err)
+			}
+			if calls := managerCalls(t); len(calls) == 0 {
+				t.Fatal("another release did not start the service again")
+			}
+
+			removed, err := service.Remove(ctx)
+			if err != nil || !removed {
+				t.Fatalf("remove: %t, %v", removed, err)
+			}
+			if status, err := service.Status(ctx); err != nil || status.Installed || status.Broker.Running {
+				t.Fatalf("after remove: %+v, %v", status, err)
+			}
+			if removed, err := service.Remove(ctx); err != nil || removed {
+				t.Fatalf("remove again: %t, %v", removed, err)
+			}
+		})
+	}
+}
+
+func deadlined(t *testing.T, ctx context.Context, limit time.Duration) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// What the service must not touch, it refuses: a unit somebody else wrote,
+// a broker started by hand, an agent's own shell and another store.
+func TestTheWakeServiceRefuses(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	take := wakeServiceWorld(t, ctx)
+	t.Setenv("HOME", canonicalDir(t))
+	service := take("linux")
+
+	if err := os.MkdirAll(filepath.Dir(service.UnitPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	theirs := []byte("[Service]\nExecStart=/opt/theirs\n")
+	if err := os.WriteFile(service.UnitPath(), theirs, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var refused *wakeservice.Error
+	if _, _, err := service.Install(ctx); !errors.As(err, &refused) || refused.Code != wakeservice.CodeConflict {
+		t.Fatalf("a unit aweb did not write: %v", err)
+	}
+	if kept, err := os.ReadFile(service.UnitPath()); err != nil || !bytes.Equal(kept, theirs) {
+		t.Fatalf("their unit is now %q, %v", kept, err)
+	}
+	if err := os.Remove(service.UnitPath()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := service.Install(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mac := service
+	mac.GOOS = "darwin"
+	if _, _, err := mac.Install(ctx); !errors.As(err, &refused) || refused.Code != wakeservice.CodeUnsupervised {
+		t.Fatalf("a broker the manager does not run: %v", err)
+	}
+
+	// launchd and systemd know the service by the person, whatever HOME is.
+	var not *refusal
+	if _, err := hostWakeService(); !errors.As(err, &not) || not.code != codeWakeServiceHome {
+		t.Fatalf("under another HOME: %v", err)
+	}
+	remove := newWakeServiceCommand()
+	remove.SetArgs([]string{"remove"})
+	if err := remove.ExecuteContext(ctx); !errors.As(err, &not) || not.code != codeWakeServiceHome {
+		t.Fatalf("remove under another HOME: %v", err)
+	}
+
+	for name, code := range map[string]string{"OATS_INSTANCE_HOME": "wake_service_inside_instance", "OATS_HOME": "wake_service_inside_instance", "AWEB_STANDING_WAKE_STATE_DIR": "wake_service_state_dir"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, canonicalDir(t))
+			if _, err := hostWakeService(); !errors.As(err, &not) || not.code != code {
+				t.Fatalf("with %s: %v", name, err)
+			}
+		})
+	}
+}
+
+// Adding the machine starts its wake service and says so in one line; adding
+// it again does nothing and says nothing more. A service that cannot start
+// leaves the machine added, and says both.
+func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	take := wakeServiceWorld(t, ctx)
+	w := newFoundedWorld(t, ctx)
+	selection, _ := selectedFounder(t, w)
+	person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
+	person.Terminal = func() error { return nil }
+	person.Confirm = func(string) (bool, error) { return true, nil }
+	add := func(service func() (wakeservice.Service, error)) (string, error) {
+		var out bytes.Buffer
+		cmd := newMachineCommand()
+		cmd.SetContext(ctx)
+		cmd.SetOut(&out)
+		err := runMachineAdd(cmd, person, selection.Registry, w.stack.TXTResolver(), service)
+		return out.String(), err
+	}
+
+	cannot := errors.New("the service cannot start here")
+	out, err := add(func() (wakeservice.Service, error) { return wakeservice.Service{}, cannot })
+	if !errors.Is(err, cannot) || strings.Count(out, "\n") != 1 || !strings.Contains(out, "is yours") {
+		t.Fatalf("a service that cannot start: %q, %v", out, err)
+	}
+
+	// A machine that cannot have the service is added all the same.
+	nowhere := func() (wakeservice.Service, error) {
+		service, err := bareWakeService()
+		service.GOOS = "plan9"
+		return service, err
+	}
+	for _, service := range []func() (wakeservice.Service, error){hostWakeService, nowhere} {
+		if out, err := add(service); err != nil || strings.Count(out, "\nWarning: ") != 1 {
+			t.Fatalf("a machine without the service: %q, %v", out, err)
+		}
+	}
+
+	service := take("darwin")
+	selected := func() (wakeservice.Service, error) { return service, nil }
+	out, err = add(selected)
+	if err != nil || !strings.Contains(out, "already yours") || strings.Count(out, "The wake service now runs") != 1 || strings.Count(out, "\n") != 2 {
+		t.Fatalf("add: %q, %v", out, err)
+	}
+	managerCalls(t)
+	out, err = add(selected)
+	if calls := managerCalls(t); err != nil || strings.Count(out, "\n") != 1 || len(calls) != 0 {
+		t.Fatalf("add again: %q, %v, calls %q", out, err, calls)
+	}
+}

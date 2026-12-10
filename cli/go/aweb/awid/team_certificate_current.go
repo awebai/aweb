@@ -80,6 +80,13 @@ func (c *RegistryClient) CheckCurrentTeamCertificate(ctx context.Context, check 
 		}
 	}
 	status, err := c.GetTeamCertificateStatus(ctx, check.RegistryURL, domain, name, cert.CertificateID)
+	return CheckTeamCertificateStatus(check, status, err)
+}
+
+// CheckTeamCertificateStatus is CheckCurrentTeamCertificate on a status
+// already read at check's registry, or the error that read ended in.
+func CheckTeamCertificateStatus(check CurrentTeamCertificateCheck, status *TeamCertificateStatus, err error) error {
+	cert := check.Certificate
 	if err != nil {
 		var registryErr *RegistryError
 		if errors.As(err, &registryErr) && registryErr.StatusCode == http.StatusNotFound {

@@ -1,13 +1,37 @@
-// The seat's retire: reconcile within the receipt the kernel hands back (OATS_META), and nothing
-// beyond it (seat-binding r4 §5-6). It acts only on what the receipt proves; it revokes nothing.
-import { existsSync, realpathSync } from "node:fs";
+// The seat's retire: undo what the receipt the kernel hands back (OATS_META) proves the start did
+// outside the home, and nothing beyond it (seat-binding r4 §5-6). An ephemeral agent's id dies with
+// it (product spec section 13): its wake registration is removed and its membership revoked, and
+// the kernel then removes the home with the seat's key. Each may run again, so a retire that stops
+// keeps the home and the next one goes on.
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { SEAT_HOME, STEPS } from "./receipt.mjs";
+import { runNative } from "./native.mjs";
+import { SEAT_HOME, STEPS, artifactRefs } from "./receipt.mjs";
+import { NATIVE_TIMEOUT_MS } from "./seat-start.mjs";
 
 const incomplete = (reason, warning) => ({ meta: { retired: false, reason }, warning: `aweb.messaging: ${warning}` });
 const NOTHING = { meta: { retired: false, reason: "nothing-to-delete" } };
 
-export function retireSeat(env) {
+/** The ID of the certificate the admission answered, from the result the receipt pins; null when it is not there. */
+function admittedCertificate(receipt, home) {
+  try {
+    const bytes = readFileSync(artifactRefs(home).result("admit"));
+    if (createHash("sha256").update(bytes).digest("hex") !== receipt.steps.admit.result.sha256) return null;
+    const { team_id, certificate_id } = JSON.parse(bytes).admission;
+    return team_id === receipt.binding.team.id && typeof certificate_id === "string" && certificate_id ? certificate_id : null;
+  } catch { return null; }
+}
+
+/** Runs the bound client; null when it succeeded, else why not. */
+function failed(run, receipt, argv) {
+  const answer = run([receipt.binding.client.path, ...argv], { timeoutMs: NATIVE_TIMEOUT_MS });
+  if (answer.status === 0) return null;
+  const error = answer.json?.error;
+  return `aweb ${argv.slice(0, 3).join(" ")}: ${error?.message ?? `exited ${answer.status}`}`;
+}
+
+export function retireSeat(env, run = runNative) {
   const home = realpathSync(env.OATS_INSTANCE_HOME);
   let receipt;
   try { receipt = JSON.parse(env.OATS_META || "{}"); } catch { receipt = null; }
@@ -24,12 +48,29 @@ export function retireSeat(env) {
   if (!empty && receipt.binding.seat_home !== seatHome) {
     return incomplete("binding_seat_home_mismatch", `the seat receipt names the seat home ${JSON.stringify(receipt.binding.seat_home ?? null)}, and this capability's seat home is ${seatHome}; the home is kept for its owner`);
   }
-  const started = empty ? [] : STEPS.filter((s) => receipt.steps[s].state !== "unstarted");
-  if (started.length) {
-    return incomplete("seat_steps_unreconciled", `steps ${started.map((s) => `${s} (${receipt.steps[s].state})`).join(", ")} were started, and this retire reconciles none of them; the home is kept`);
-  }
+  if (!empty && STEPS.some((s) => receipt.steps[s].state !== "unstarted")) return undo(receipt, home, env, run);
   if (existsSync(seatHome)) {
     return incomplete("seat_home_unaccounted", `${seatHome} exists, and no step of the receipt made it; the home is kept for its owner`);
   }
   return NOTHING;
+}
+
+function undo(receipt, home, env, run) {
+  const { steps, binding } = receipt;
+  if (steps.wake.state !== "unstarted") {
+    const why = failed(run, receipt, ["wake", "deregister", "--home", home]);
+    if (why) return incomplete("seat_wake_registered", `${why}; the agent is still registered for wakes, and its home is kept`);
+  }
+  if (steps.admit.state === "intended") {
+    return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known; the home is kept`);
+  }
+  if (steps.admit.state === "done") {
+    const certificate = admittedCertificate(receipt, home);
+    if (!certificate) return incomplete("seat_admission_unreadable", "the admission's result in the home is not the one the receipt pins; the home is kept");
+    const founder = JSON.parse(env.OATS_SETTINGS || "{}").team_founder_home;
+    if (!founder) return incomplete("seat_member", `this agent is a member of ${binding.team.id}, and this retire has no founder home to remove it with: whoever holds the team's key removes the member certificate ${certificate}; the home is kept`);
+    const why = failed(run, receipt, ["id", "team", "remove-member", "--team", binding.team.name, "--namespace", binding.team.namespace, "--cert-id", certificate, "--founder-home", founder, "--json"]);
+    if (why) return incomplete("seat_member", `${why}; the agent is still a member of ${binding.team.id}, and its home is kept`);
+  }
+  return { meta: { retired: true } };
 }

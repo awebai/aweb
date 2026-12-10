@@ -47,20 +47,26 @@ func hostNode() (string, error) {
 }
 
 // frameworkVerbs are the framework's commands aweb runs as given.
-var frameworkVerbs = map[string]bool{"spawn": true}
+var frameworkVerbs = map[string]string{
+	"spawn":  "Spawn an agent instance through the framework",
+	"status": "The agents here, and whether each runs",
+	"stop":   "Stop an agent",
+	"start":  "Start a stopped agent again",
+	"retire": "Retire an agent: its id ends, and its home is removed",
+}
 
-// newSpawnCommand is `aweb spawn`, the framework's own spawn (product spec
-// section 9), with every argument handed on unread. runCLI dispatches it
+// newFrameworkCommand is the framework's own verb, such as `aweb spawn`
+// (product spec section 9), with every argument handed on unread. runCLI dispatches it
 // before cobra (dispatchFrameworkCommand), so aweb reads its own flags given
 // before the verb; registered here, it is listed in help and no installed
 // app takes its name.
-func newSpawnCommand() *cobra.Command {
+func newFrameworkCommand(verb string) *cobra.Command {
 	return &cobra.Command{
-		Use:                "spawn [arguments...]",
-		Short:              "Spawn an agent instance through the framework",
+		Use:                verb + " [arguments...]",
+		Short:              frameworkVerbs[verb],
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runFrameworkCommand("spawn", args)
+			return runFrameworkCommand(verb, args)
 		},
 	}
 }
@@ -75,7 +81,7 @@ func newSpawnCommand() *cobra.Command {
 // the exit code, and an error for the caller to report as any command error.
 func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, error) {
 	verb, index := firstNonFlagArg(args)
-	if !frameworkVerbs[verb] {
+	if _, ours := frameworkVerbs[verb]; !ours {
 		return 0, false, nil
 	}
 	globals, err := frameworkCommandGlobals(args)
@@ -100,9 +106,9 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 	return 0, true, nil
 }
 
-// withFrameworkJSON is args with the framework's --json where its spawn
-// takes it: after the soul, which the framework reads first, so it is never
-// read as a flag's value or in the soul's place. Before a first argument
+// withFrameworkJSON is args with the framework's --json where its verbs
+// take it: after the soul or instance, which the framework reads first, so it
+// is never read as a flag's value or in that place. Before a first argument
 // that is a flag, the framework refuses the command whatever follows, and
 // --json right after the verb makes that refusal JSON.
 func withFrameworkJSON(args []string) []string {

@@ -111,7 +111,7 @@ func newPersonMessaging(ctx context.Context, cmd *cobra.Command, use keyUse) (me
 func personMessaging(ctx context.Context, p *personSelection, team, operation string) (messaging, error) {
 	id := strings.TrimSpace(p.ID)
 	personDomain := awconfig.NormalizeDomain(p.Domain)
-	custody, err := openPersonCustody(ctx, p, teamServiceResolver)
+	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return messaging{}, err
 	}
@@ -333,7 +333,7 @@ func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, t
 	if id == "" || personDomain == "" {
 		return connectOutput{}, usage(personSelectorsRequired)
 	}
-	custody, err := openPersonCustody(ctx, p, resolver)
+	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return connectOutput{}, err
 	}
@@ -351,9 +351,6 @@ func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, t
 		return connectOutput{}, fmt.Errorf("human %s's membership of %s already records another service; a membership is bound to one service", record.StableID, membership.teamID)
 	}
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
-		return connectOutput{}, err
-	}
-	if err := checkPersonCurrent(ctx, resolver, personDomain, membership.identityRegistry, selected); err != nil {
 		return connectOutput{}, err
 	}
 	session, err := custody.session(p, selected)

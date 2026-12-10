@@ -87,7 +87,8 @@ function readDefinition(root, refuse) {
 
   let everyAgentAnswersToAPerson = true;
   if (root.rules !== undefined && map(root.rules, "/rules", ["every-agent-answers-to-a-person"])) {
-    everyAgentAnswersToAPerson = root.rules["every-agent-answers-to-a-person"] ?? true;
+    const rule = root.rules["every-agent-answers-to-a-person"];
+    if (rule !== undefined) everyAgentAnswersToAPerson = rule;
     if (typeof everyAgentAnswersToAPerson !== "boolean") refuse("/rules/every-agent-answers-to-a-person", "every-agent-answers-to-a-person must be true or false.");
   }
   const packages = entries(root.packages, "/packages").map(([id, version, where]) => {

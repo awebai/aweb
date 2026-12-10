@@ -281,6 +281,18 @@ func TestGuardedAdmit(t *testing.T) {
 		}
 	})
 
+	t.Run("status no longer live when it would sign: unavailable, nothing kept", func(t *testing.T) {
+		fresh(t)
+		binding, key := w.issuedByGuard(t, "7f8091a2-b3c4-45d6-8e1f-90a1b2c3d4e5")
+		file := w.admitEffect(t, binding, key, admitAttempt)
+		afterGuardedAdmitChecks = func() { seatEvidenceNow = func() time.Time { return time.Now().Add(seatEvidenceLive) } }
+		defer func() { afterGuardedAdmitChecks, seatEvidenceNow = nil, time.Now }()
+		requireGuardRefusal(t, w.guardedAdmit(t, resolver, team, key, file), codeSeatBindingUnavailable, 1)
+		if w.keptAdmission(t, binding["binding_id"].(string)) != nil {
+			t.Fatal("the refusal kept an admission")
+		}
+	})
+
 	t.Run("another run of the binding's admission holds it: unavailable, nothing kept", func(t *testing.T) {
 		fresh(t)
 		binding, key := w.issuedByGuard(t, "6f708192-a3b4-45c6-9d1e-8f90a1b2c3d4")

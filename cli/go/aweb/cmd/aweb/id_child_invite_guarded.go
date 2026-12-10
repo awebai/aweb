@@ -17,7 +17,8 @@ import (
 // issuer's lock, so the same attempt answers the kept invitation again, even
 // once void or expired, and another attempt for this binding refuses. A new
 // invitation needs the seat created and not yet issued and the machine,
-// team, same-registry and membership checks of before_issue.
+// same-registry and membership checks of readSeatCreatable, with no registry
+// read: an invitation creates no authority.
 
 // afterGuardedInviteChecks, when set by a test, runs after a new
 // invitation's checks and before it is fixed.
@@ -90,15 +91,7 @@ func executeGuardedInvite(ctx context.Context, home standinghome.Home, effect se
 	if err := checkSeatCreated(b, effect.seat); err != nil {
 		return guardedInviteOutput{}, err
 	}
-	machine, err := checkSeatBindingMachine(ctx, b.Issuer, b.Person, resolver)
-	if err != nil {
-		return guardedInviteOutput{}, err
-	}
-	team, err := checkSeatBindingTeam(ctx, b.Team, resolver)
-	if err != nil {
-		return guardedInviteOutput{}, err
-	}
-	if _, err := checkSeatBindingCreatable(ctx, b, machine, team, *effect.membership, resolver); err != nil {
+	if _, _, err := readSeatCreatable(b, *effect.membership); err != nil {
 		return guardedInviteOutput{}, err
 	}
 	if afterGuardedInviteChecks != nil {

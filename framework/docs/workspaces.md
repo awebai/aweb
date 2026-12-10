@@ -107,7 +107,20 @@ below it, reads the organisation from it:
   or `<package>/<soul>` names one. A team cannot offer a soul from another
   team's own repository (`E_ORG_INVALID`);
 - a default capability comes from the first of the organisation's repositories
-  that has it, else from a package.
+  that has it, else from a package;
+- every soul takes the `aweb.messaging` that comes with aweb, at aweb's own
+  version, unless its `soul.yaml` says `messaging: none`. The file does not name
+  its package, `oats.framework`, and is refused if it does.
+
+`aweb spawn` there joins the agent to its team and needs no settings. It checks,
+with aweb, that the person signed in on this machine is a member of the team
+(`E_TEAM_MEMBERSHIP`), and that this machine, which `aweb machine add` gave the
+identity home `~/.config/aw/machine`, answers to that person
+(`E_MACHINE_NOT_ADDED`); that the
+team offers the soul is the rule above. A team's key must be one the person's
+own founder home holds (`E_TEAM_ADMISSION`). It then gives `aweb.messaging`
+[the settings it needs](aweb-messaging.md), and keeps the membership it read
+under `~/.config/aw/memberships`. A preview makes neither check.
 
 A spawn there also locks the packages and makes `agents/`, as `oats sync` does.
 The file is refused as a whole, with each problem's line (`E_ORG_INVALID`), when
