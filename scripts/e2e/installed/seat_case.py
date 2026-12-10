@@ -26,7 +26,7 @@ SEAT_HOME = ".aweb-standing-seat"
 # How a Claude agent gets its mail: the start's launch of aweb's own channel plugin (seat-start.mjs).
 CHANNEL = "plugin:aweb-channel-standing@inline"
 SETTLED = {"admitted", "recovered", "already_admitted"}
-# The kernel's hook has 120 s; the spawn around it, its sync and its readback get more.
+# The kernel's hook has 240 s; the spawn around it, its sync and its readback get more.
 SPAWN_TIMEOUT = 300
 
 

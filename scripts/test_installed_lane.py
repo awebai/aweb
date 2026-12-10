@@ -210,19 +210,18 @@ class Lane(Base):
         record = json.loads((self.evidence / "lane.json").read_text())
         self.assertEqual(record["verdict"], "PASSED")
         self.assertEqual(record["pair"]["executable_sha256"], "e" * 64)
-        self.assertEqual(
-            world.shapes["k"]["server_image"], BUILT["images"]["server"]["image_id"]
-        )
-        self.assertEqual(
-            world.shapes["s"]["server_image"], BUILT["images"]["server"]["image_id"]
-        )
-        self.assertIsNone(world.shapes["j"]["server_image"])
+        for case in ("w1", "l1", "j", "k", "s", "a", "c"):
+            self.assertEqual(
+                world.shapes[case]["server_image"],
+                BUILT["images"]["server"]["image_id"],
+            )
+        for case in ("w3", "w4", "m"):
+            self.assertIsNone(world.shapes[case]["server_image"])
         self.assertEqual(world.shapes["m"]["services"], "alice-org.test")
         self.assertEqual(world.shapes["c"]["services"], "alice-org.test")
         self.assertEqual(
             world.shapes["c"]["namespaces"], ["awebai.org", "alice-org.test"]
         )
-        self.assertIsNone(world.shapes["c"]["server_image"])
         self.assertEqual(
             world.shapes["l4"]["loss"], ("POST", "/v1/namespaces/awebai.org/teams")
         )

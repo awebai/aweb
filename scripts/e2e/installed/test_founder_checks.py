@@ -55,6 +55,7 @@ CREATED = {
     "name": "founders",
     "finish_command": "aweb org create --root-domain awebai.org founders --home '/w/homes/main'",
     "founder_chain": {"leaf": "L"},
+    "service_url": fj.SERVICE,
 }
 
 
@@ -80,6 +81,14 @@ class Answer(unittest.TestCase):
     def test_each_departure_is_refused(self):
         cases = [
             (PREPARED, 1, fj.Expect(0, "pending", "dns_pending")),
+            *(
+                (
+                    {**CREATED, "service_url": url},
+                    0,
+                    fj.Expect(0, "created", "organisation_ready"),
+                )
+                for url in (None, fj.SERVICE + "/api")
+            ),
             (PREPARED, 0, fj.Expect("nonzero", "pending", "dns_pending")),
             (
                 {**PREPARED, "status": "created"},
@@ -192,13 +201,17 @@ class Finish(unittest.TestCase):
                 "founders",
                 "--home",
                 "/w/homes/main",
+                "--service",
+                fj.SERVICE,
             ],
         )
+        own = {**PREPARED, "registry_url": fj.SELF_HOSTED_ORIGIN}
+        self.assertEqual(fj.finish_argv(own, "founders")[-1], "/w/homes/main")
         proof = {
             **PREPARED,
             "finish_command": PREPARED["finish_command"] + " --prove-human",
         }
-        self.assertEqual(fj.finish_argv(proof, "founders")[-1], "--prove-human")
+        self.assertEqual(fj.finish_argv(proof, "founders")[8], "--prove-human")
         self.assertEqual(fj.finish_argv(CREATED, "founders")[5], "founders")
 
     def test_a_finish_command_of_any_other_shape_is_refused(self):
@@ -593,7 +606,7 @@ class Joined(unittest.TestCase):
             "member_did_key": "did:key:zF",
             "member_domain": "awebai.org",
             "membership": "active",
-            "connected": False,
+            "connected": True,
         }
         answer.update(change)
         return answer
@@ -810,7 +823,7 @@ class Outside(unittest.TestCase):
             "member_did_key": "did:key:zB",
             "member_domain": self.X,
             "membership": "active",
-            "connected": False,
+            "connected": True,
         }
         answer.update(change)
         return answer
@@ -969,6 +982,8 @@ class SecondDomain(unittest.TestCase):
                 "second",
                 "--home",
                 "/w/homes/second",
+                "--service",
+                fj.SERVICE,
             ],
         )
         with self.assertRaises(fj.Unexpected):
