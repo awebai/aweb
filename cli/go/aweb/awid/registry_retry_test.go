@@ -217,7 +217,8 @@ func TestRegistryClientDoesNotRetryNonTransientResponses(t *testing.T) {
 // again after a 429, and only when the registry says when.
 func TestRegistryClientWaitsOutAThrottledRead(t *testing.T) {
 	t.Parallel()
-	waits := WithRegistryReadWait(context.Background())
+	waits := WithRegistryReadWait(context.Background(), time.Now().Add(time.Hour))
+	short := WithRegistryReadWait(context.Background(), time.Now().Add(30*time.Second))
 	ending, cancel := context.WithTimeout(waits, 30*time.Second)
 	t.Cleanup(cancel)
 
@@ -233,6 +234,7 @@ func TestRegistryClientWaitsOutAThrottledRead(t *testing.T) {
 		"a read the registry never lets": {waits, http.MethodGet, "0", 9, 3, false},
 		"a read with no hint":            {waits, http.MethodGet, "", 9, 1, false},
 		"a hint past the longest window": {waits, http.MethodGet, "61", 9, 1, false},
+		"a hint past the last wait":      {short, http.MethodGet, "45", 9, 1, false},
 		"a hint past the deadline":       {ending, http.MethodGet, "45", 9, 1, false},
 		"a context that does not wait":   {context.Background(), http.MethodGet, "0", 9, 1, false},
 		"a write":                        {waits, http.MethodPost, "0", 9, 1, false},

@@ -371,10 +371,12 @@ func TestStatusClientAThrottledReadIsMadeAgainForAContextThatWaits(t *testing.T)
 		requests int
 		answered bool
 	}{
-		"it waits":         {func(*testing.T) context.Context { return WithRegistryReadWait(context.Background()) }, "0", 2, true},
+		"it waits": {func(*testing.T) context.Context {
+			return WithRegistryReadWait(context.Background(), time.Now().Add(time.Hour))
+		}, "0", 2, true},
 		"it does not wait": {func(*testing.T) context.Context { return context.Background() }, "0", 1, false},
 		"the wait is past its deadline": {func(t *testing.T) context.Context {
-			ctx, cancel := context.WithTimeout(WithRegistryReadWait(context.Background()), 30*time.Second)
+			ctx, cancel := context.WithTimeout(WithRegistryReadWait(context.Background(), time.Now().Add(time.Hour)), 30*time.Second)
 			t.Cleanup(cancel)
 			return ctx
 		}, "45", 1, false},
