@@ -259,6 +259,25 @@ every request. Values are cumulative per bucket for that application process
 and reset on restart; they are not per-event increments or a cross-worker total.
 The event contains no credential, client IP or identity.
 
+### Rate limits for a company behind one address
+
+Public reads count against the address they come from, and an office has one.
+`AWID_RATE_LIMITS` sets a deployment's own limits by name, as comma-separated
+`name=requests` pairs. Each replaces how many requests that limit allows in its
+window; the window, a minute for reads and an hour for writes, stays. An unknown
+name, a name set twice or a number below 1 prevents startup.
+
+This value serves fifty people behind one address, all adding a machine,
+starting an agent and reading mail in the same minute:
+
+```
+AWID_RATE_LIMITS=id_certificate_status=600,certificate_status=1200,certificate_fetch=600,certificate_list=600,team_get=600,team_server_get=600,revocation_list=600,did_key=600,did_register=200
+```
+
+The limits still apply, so an unauthenticated caller at that address is refused
+past them. `did_register` is an hour's limit: raising it lets one address
+register that many identities.
+
 ### Client IP rate attribution
 
 AWID uses the socket peer for public rate-limit keys by default. To enable

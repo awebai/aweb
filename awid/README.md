@@ -29,6 +29,10 @@ Optional environment:
 - `AWID_PORT` default `8010`
 - `AWID_DB_SCHEMA` default `awid`
 - `AWID_RATE_LIMIT_BACKEND` default `redis`
+- `AWID_RATE_LIMITS` sets this deployment's own rate limits, as comma-separated
+  `name=requests` pairs. Unset, every limit keeps its default. A mistake in it
+  prevents startup. See
+  [rate limits for a company behind one address](../docs/awid-sot.md#rate-limits-for-a-company-behind-one-address).
 - `AWID_PUBLIC_ORIGINS` comma-separated canonical external registry origins
   used by covering controller requests. Request or proxy headers do not
   configure the trusted origin.
