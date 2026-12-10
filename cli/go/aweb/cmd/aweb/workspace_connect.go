@@ -581,7 +581,7 @@ func sendConnect(ctx context.Context, client *awid.Client, body connectRequest) 
 			return result, err
 		}
 		if waits == 0 {
-			fmt.Fprintln(os.Stderr, "The service is reading your ID's registry; waiting for it.")
+			fmt.Fprintln(os.Stderr, "The service cannot check your ID yet; waiting.")
 		}
 		select {
 		case <-ctx.Done():
