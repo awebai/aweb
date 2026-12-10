@@ -352,6 +352,8 @@ def check_founder_joined(
         "member_did_key": created["founder_key"],
         "member_domain": created["domain"],
         "membership": "active",
+        # No case's team has published a service when somebody joins it.
+        "connected": False,
     }
     described = stderr.startswith(f"Signing as {created['founder_id']}: ")
     if exit_code != 0 or answer != want or not described:
@@ -491,11 +493,12 @@ def check_person_joined(
     certificate_id: str,
     team: str = f"admin:{DOMAIN}",
     alias: str = "bob",
+    selected: bool = False,
 ) -> None:
     """An outside person's `team join` to TEAM (admin:awebai.org unless named) with the invitation issued to them: STATUS (joined, then
     already_joined), ALIAS, their own keys and namespace, the invited certificate, active, and their signature
     described on a line of the terminal they answered at (STDERR: that terminal's transcript, which also holds the
-    unlock prompt's preamble)."""
+    unlock prompt's preamble). The SELECTED person signs with no prompt, and is told so once."""
     want = {
         "status": status,
         "team_id": team,
@@ -505,9 +508,15 @@ def check_person_joined(
         "member_did_key": key,
         "member_domain": domain,
         "membership": "active",
+        # No case's team has published a service when somebody joins it.
+        "connected": False,
     }
     described = any(
-        line.startswith(f"Sign as {person} to signature 1: ")
+        line.startswith(
+            f"Signing as {person}: "
+            if selected
+            else f"Sign as {person} to signature 1: "
+        )
         for line in stderr.splitlines()
     )
     if exit_code != 0 or answer != want or not described:
@@ -2993,7 +3002,7 @@ class Journey:
         )
         if created.get("status") != "created":
             raise Unexpected(f"the crew team's create answered {created}")
-        self.join_as_guest("s4", first, f"crew:{DOMAIN}", "/w/homes/main")
+        # Whoever creates a team is in it.
         self.spawn_refused("s4-spawn-either", "E_BAD_ARGS")
         # S5: in another organisation's main team, which she joins, nothing here can admit an agent.
         second = self.prepare(
@@ -3010,7 +3019,7 @@ class Journey:
         )
         check_originals(second, created, ORIGINAL)
         check_retained_other(created, first)
-        self.join_as_guest("s5", first, f"main:{SECOND_DOMAIN}", "/w/homes/second-org")
+        self.join_second(first)
         self.spawn_refused("s5-spawn-second", "E_TEAM_ADMISSION", cwd="cwd-second")
 
     def start_agent(self, step: str, first: dict, directory: Path) -> dict:
@@ -3152,11 +3161,11 @@ class Journey:
         )
         check_machine_added(self.terminal_answer("machine-add", added), founder)
 
-    def join_as_guest(self, step: str, first: dict, team: str, home: str) -> None:
-        """The founder home HOME invites the first organisation's founder into its TEAM, who joins with no
-        terminal."""
+    def join_second(self, first: dict) -> None:
+        """The second organisation invites the first's founder into its main team, who joins with no terminal."""
+        team = f"main:{SECOND_DOMAIN}"
         invited = self.native_raw(
-            f"{step}-invite",
+            "s5-invite",
             [
                 CLI,
                 "team",
@@ -3169,11 +3178,11 @@ class Journey:
                 "--team",
                 team,
                 "--founder-home",
-                home,
+                "/w/homes/second-org",
                 "--json",
             ],
         )
-        invite = self.answer_of(f"{step}-invite", invited)
+        invite = self.answer_of("s5-invite", invited)
         certificate = check_invited(
             invite,
             invited.returncode,
@@ -3184,7 +3193,7 @@ class Journey:
             "guest",
         )
         joined = self.native_raw(
-            f"{step}-join",
+            "s5-join",
             [
                 CLI,
                 "team",
@@ -3198,7 +3207,7 @@ class Journey:
             stdin=invite["invitation"] + "\n",
         )
         check_person_joined(
-            self.answer_of(f"{step}-join", joined),
+            self.answer_of("s5-join", joined),
             joined.returncode,
             joined.stderr,
             "joined",
@@ -3208,6 +3217,7 @@ class Journey:
             certificate,
             team,
             "guest",
+            selected=True,
         )
 
     def m(self) -> None:

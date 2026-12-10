@@ -593,6 +593,7 @@ class Joined(unittest.TestCase):
             "member_did_key": "did:key:zF",
             "member_domain": "awebai.org",
             "membership": "active",
+            "connected": False,
         }
         answer.update(change)
         return answer
@@ -766,6 +767,39 @@ class Outside(unittest.TestCase):
                 "did:aw:B",
             )
 
+    def test_a_selected_person_is_told_once_as_whom_they_sign(self):
+        answer = self.bob(team_id="main:second-org.test")
+        told = (
+            "Signing as did:aw:B: join.\n",
+            "Sign as did:aw:B to signature 1: join.\n",
+        )
+        for line, selected in ((told[0], True), (told[1], False)):
+            fj.check_person_joined(
+                answer,
+                0,
+                line,
+                "joined",
+                "did:aw:B",
+                "did:key:zB",
+                self.X,
+                "cert-B",
+                "main:second-org.test",
+                selected=selected,
+            )
+            with self.assertRaises(fj.Unexpected):
+                fj.check_person_joined(
+                    answer,
+                    0,
+                    line,
+                    "joined",
+                    "did:aw:B",
+                    "did:key:zB",
+                    self.X,
+                    "cert-B",
+                    "main:second-org.test",
+                    selected=not selected,
+                )
+
     def bob(self, **change):
         answer = {
             "status": "joined",
@@ -776,6 +810,7 @@ class Outside(unittest.TestCase):
             "member_did_key": "did:key:zB",
             "member_domain": self.X,
             "membership": "active",
+            "connected": False,
         }
         answer.update(change)
         return answer
