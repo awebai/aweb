@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/spf13/cobra"
 )
@@ -75,6 +76,13 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 		Short:         "aweb CLI for the standing service",
 		SilenceErrors: true,
 		SilenceUsage:  true,
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			// A seat binding's step waits out the registry's rate limit: one it
+			// ends midway leaves a half-made agent.
+			if cmd.Flags().Changed("expected-binding-file") {
+				cmd.SetContext(awid.WithRegistryReadWait(cmd.Context()))
+			}
+		},
 	}
 	stdout := &trackedWriter{w: out}
 	root.SetOut(stdout)

@@ -213,6 +213,59 @@ func TestRegistryClientDoesNotRetryNonTransientResponses(t *testing.T) {
 	}
 }
 
+// Only a read, and only in a context that waits for the registry, is made
+// again after a 429, and only when the registry says when.
+func TestRegistryClientWaitsOutAThrottledRead(t *testing.T) {
+	t.Parallel()
+	waits := WithRegistryReadWait(context.Background())
+	ending, cancel := context.WithTimeout(waits, 30*time.Second)
+	t.Cleanup(cancel)
+
+	for name, c := range map[string]struct {
+		ctx       context.Context
+		method    string
+		hint      string
+		throttled int32
+		calls     int32
+		answered  bool
+	}{
+		"a read":                         {waits, http.MethodGet, "0", 2, 3, true},
+		"a read the registry never lets": {waits, http.MethodGet, "0", 9, 3, false},
+		"a read with no hint":            {waits, http.MethodGet, "", 9, 1, false},
+		"a hint past the longest window": {waits, http.MethodGet, "61", 9, 1, false},
+		"a hint past the deadline":       {ending, http.MethodGet, "45", 9, 1, false},
+		"a context that does not wait":   {context.Background(), http.MethodGet, "0", 9, 1, false},
+		"a write":                        {waits, http.MethodPost, "0", 9, 1, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if calls.Add(1) > c.throttled {
+					_, _ = io.WriteString(w, "{}")
+					return
+				}
+				if c.hint != "" {
+					w.Header().Set("Retry-After", c.hint)
+				}
+				http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+			}))
+			t.Cleanup(server.Close)
+
+			client := NewAWIDRegistryClient(server.Client(), nil)
+			routeUntrustedRegistriesToInjectedClient(client)
+			err := client.requestJSON(c.ctx, c.method, server.URL, "/v1/did", nil, nil, nil)
+			var registryErr *RegistryError
+			if c.answered && err != nil || !c.answered && (!errors.As(err, &registryErr) || registryErr.StatusCode != http.StatusTooManyRequests) {
+				t.Fatalf("error=%v", err)
+			}
+			if calls.Load() != c.calls {
+				t.Fatalf("calls=%d, want %d", calls.Load(), c.calls)
+			}
+		})
+	}
+}
+
 func TestRegistryRetryBackoffIsBoundedExponential(t *testing.T) {
 	t.Parallel()
 
