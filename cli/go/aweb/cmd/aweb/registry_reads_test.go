@@ -199,7 +199,7 @@ func counted(requests []string) string {
 // more. Connect's are its own and the server's.
 var startRequests = map[string]struct{ requests, status int }{
 	"id team show-server":                     {2, 0},
-	"id seat-binding preflight before_create": {4, 1},
+	"id seat-binding preflight before_create": {2, 1},
 	"id child approve":                        {1, 1},
 	"id team add-member":                      {4, 1},
 	"id team fetch-cert":                      {2, 0},

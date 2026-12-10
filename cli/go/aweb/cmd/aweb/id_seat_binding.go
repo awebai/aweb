@@ -35,7 +35,6 @@ type seatBindingCreateCheckOK struct {
 	Stage      string                     `json:"stage"`
 	BindingID  string                     `json:"binding_id"`
 	Machine    seatBindingMachineFacts    `json:"machine"`
-	Team       seatBindingTeamFacts       `json:"team"`
 	SeatHome   string                     `json:"seat_home"`
 	Membership seatBindingMembershipFacts `json:"membership"`
 }
@@ -57,12 +56,12 @@ func newIDSeatBindingPreflightCmd() *cobra.Command {
 		Long: "Read the expected-binding file, a private file of the operator's, and answer\n" +
 			"as JSON: for a resolve, the binding with the machine's key, read from the\n" +
 			"machine's home alone; for a before_create check, the facts one batch of\n" +
-			"registry reads verified: the machine directly under the bound person, the\n" +
-			"bound team's signed server record, a fresh seat home and the person's\n" +
-			"current membership of the team (G5). The stages after create are checked\n" +
-			"by the commands that follow it. Nothing is locked or written. The machine's\n" +
-			"signing key is read to check it is the key its record names, and a private\n" +
-			"team's server record is read signed by the reader home's own key.",
+			"registry reads verified: the machine directly under the bound person, a\n" +
+			"fresh seat home and the person's current membership of the team (G5).\n" +
+			"The team's server record is show-server's to read: a binding is made from\n" +
+			"it. The stages after create are checked by the commands that follow it.\n" +
+			"Nothing is locked or written. The machine's signing key is read to check\n" +
+			"it is the key its record names.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
@@ -115,10 +114,6 @@ func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, re
 	if err != nil {
 		return nil, err
 	}
-	team, err := checkSeatBindingTeam(ctx, b.Team, resolver)
-	if err != nil {
-		return nil, err
-	}
 	read, err := readSeatEvidence(ctx, b, machine.self.chain, machine.subject(), member, resolver)
 	if err != nil {
 		return nil, err
@@ -133,7 +128,7 @@ func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, re
 	}
 	return seatBindingCreateCheckOK{
 		Surface: surface, Mode: "check", Stage: input.stage, BindingID: b.BindingID,
-		Machine: machineFacts, Team: team, SeatHome: "fresh", Membership: membership,
+		Machine: machineFacts, SeatHome: "fresh", Membership: membership,
 	}, nil
 }
 
