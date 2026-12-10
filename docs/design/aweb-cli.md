@@ -454,7 +454,7 @@ cut.
 | Identity selector | `--identity-home`, `AWEB_IDENTITY_HOME`, `./.aw` | `--identity-home`, `AWEB_STANDING_IDENTITY_HOME`, `./.aweb-standing`; an ignored frozen selector is refused with `identity_home_not_standing` | reviewed (4e9b93bf); refusal proposed (section 1.2) |
 | Agent instruction files | `init` and `workspace connect` may write `AGENTS.md` and `CLAUDE.md`; `--do-not-touch-agents-md` turns that off | write neither file; the flag is not carried; the framework writes agent instructions | accepted (release-maintainer 8fd7b582) |
 | Global resident by setup key, hosted new account | `init --global`, `init --new-account` | typed refusal `standing_owner_unavailable` | reviewed; code proposed |
-| Foreground wake service | `aw wake run` | `wake run`, with `--max-streams` and `--oats-bin`; `--coalesce` and `--rate-limit` dropped | implemented (`5c9e19814d`, install ACK `de05b415`); its unit is proposed (section 2.8) |
+| Foreground wake service | `aw wake run` | `wake run`, with `--max-streams` and `--oats-bin`; `--coalesce` and `--rate-limit` dropped | implemented (`5c9e19814d`, install ACK `de05b415`); its service is section 2.8 |
 | Wake pause, resume, register flags, guarded deregister, store selection | `aw wake pause\|resume`, register's flag form, `deregister --require-managed-stop --expect-registration`, `AW_WAKE_STATE_DIR` | the same spellings; `AWEB_STANDING_WAKE_STATE_DIR`, default `~/.config/aweb-standing/wake` | proposed (section 2.7) |
 | Resident custody service | `aw custody serve` | pending | needs review |
 | Wake and custody manager lifecycle | provider-installed units | separately versioned E6.2 surface | reviewed as a separate surface; spellings pending |
@@ -602,462 +602,76 @@ and protocol coordination (d9d5d856).
 - **Not in this delta:** `wake run` and the manager lifecycle (E6.2), agent
   control, custody and grants, roster and teams.
 
-### 2.8 The standing wake unit (aweb-adyx.25, proposed)
+### 2.8 The wake service
 
-This is section 1.4 item 2's lifecycle for the wake service: the per-user unit
-that keeps `aweb wake run` running. It is a separately versioned E6.2 surface,
-and a framework consumer relies on it only once it is pinned. It replaces, as
-behaviour, the frozen provider's `oats aweb wake install | status | uninstall`
-(oats-aweb `0e1b1bb6`, `oats-aweb:docs/wake-service.md` and `lib/wake-service.mjs`),
-which keeps serving frozen seats unchanged. The custody unit is not in this
-proposal.
+The wake service keeps `aweb wake run` running for this user: a launchd agent
+on macOS, a systemd `--user` unit on Linux. It is the released product's
+`oats aweb wake install | status | uninstall` (oats-aweb v1.49.2,
+`lib/wake-service.mjs`) for the standing broker.
 
-**The foreground entry (implemented, `5c9e19814d`).** `aweb wake run
-[--state-dir DIR] [--max-streams N] [--oats-bin PATH]`. `--coalesce` and
-`--rate-limit` are dropped. Run on a missing standing store, it refuses with
-`wake_store_not_standing` before any lock, directory or socket is written. A
-second start exits 0, naming the running broker's pid. The daemon reports its
-own build's version and commit. It serves only standing bindings.
+`aweb machine add` installs and starts it, and says so in one line. When it
+already runs this release, `machine add` does nothing to it. When it cannot
+start, the machine stays added, and the command says so and fails; running
+`aweb machine add` again tries again.
 
-**Commands.** `aweb wake service install | status | remove [--json]`, run by
-the operator in their own shell, as the user who runs the seats.
+**Commands.** `aweb wake service install | status | remove [--json]`:
+- `install` is what `machine add` runs, and is how an upgraded aweb replaces
+  the one running;
+- `status` reads, and changes nothing;
+- `remove` stops the service and removes its unit. With no unit it does
+  nothing.
 
-- `install` and `remove` refuse inside an OATS instance: when
-  `OATS_INSTANCE_HOME` or `OATS_HOME` is set and not empty, they exit 2 with
-  `wake_service_inside_instance`. This check comes first, before any path is
-  captured, any file is written or the manager is called. An agent's shell
-  carries a session's `PATH`, which the unit would record. The frozen provider
-  has the same rule (oats-aweb `0e1b1bb6`, `oats-aweb:docs/wake-service.md`:23–28,
-  `lib/wake-service.mjs`:317–319). `status` stays read-only and answers
-  anywhere.
+**The unit.** Its label is `ai.aweb.standing-wake`, beside the released
+`ai.aweb.wake`, which this never touches:
+- systemd: `${XDG_CONFIG_HOME:-~/.config}/systemd/user/ai.aweb.standing-wake.service`,
+  with `Type=simple`, `Restart=always`, `RestartSec=10` and
+  `WantedBy=default.target`;
+- launchd: `~/Library/LaunchAgents/ai.aweb.standing-wake.plist`, with
+  `RunAtLoad` and `KeepAlive`, and its log in
+  `~/Library/Logs/ai.aweb.standing-wake.log`;
+- its program is `[ABS_AWEB, wake, run, --framework-bin, ABS_FRAMEWORK,
+  --framework-node, ABS_NODE]` (section 2.8.1), over the default standing
+  store, which `install` makes when there is none;
+- its environment is `PATH` only: the directories of those executables and of
+  `tmux`, then
+  `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`.
 
-- They act only on this user's per-user manager: launchd's `gui/<uid>` domain
-  on macOS, `systemctl --user` on Linux.
-- They are separate from `wake register`, readiness and grant revocation.
-- Success emits one JSON document with `--json`. A refusal is exit 2 with one
-  error envelope; a manager or verification failure is exit 1 with one error
-  envelope. `status` exits 0 whatever it finds: its findings are data.
+**What `install` does.** It proves the framework (section 2.8.1). When the
+unit is already this one and its process is the running broker, at this
+executable's version and commit, it stops there. Otherwise it writes the unit
+and starts it:
+- systemd: `daemon-reload`, `enable`, `restart`;
+- launchd: a loaded job is booted out, and once launchd says it is gone (up
+  to 30 seconds) the unit is bootstrapped. It is never kickstarted, because
+  a kickstart of a replaced program fails.
 
-**The unit.**
+It then waits up to 30 seconds for the unit's process to answer as the broker,
+at that version and commit. A rerun completes an `install` that stopped part
+way.
 
-- **Label** `ai.aweb.standing-wake`: the systemd unit
-  `$XDG_CONFIG_HOME/systemd/user/ai.aweb.standing-wake.service` (else
-  `~/.config/systemd/user/`), and the launchd agent
-  `~/Library/LaunchAgents/ai.aweb.standing-wake.plist`. Its log is
-  `~/Library/Logs/ai.aweb.standing-wake.log`. It is distinct from the frozen
-  `ai.aweb.wake`, so the two units coexist on one host.
-- **Marker.** The first line, an XML comment in the plist, is `Written by aweb
-  wake service install`. A file at the label's path with the marker is ours;
-  without it, it is foreign.
-- **Program.** `[ABS_AWEB, wake, run, --oats-bin, ABS_OATS]`:
-  - `ABS_AWEB` is the exact executable running `install` (its own absolute
-    path, as `wake run` names itself for its workers). It is never a PATH
-    lookup.
-  - The unit runs the default standing store: no `--state-dir`.
-  - `ABS_AWEB`'s basename, and its link target's basename, must both be
-    `aweb`. That is the name the standing unit is recognised by (below), so
-    every executable `install` admits is one a later scan recognises. It also
-    keeps the unit apart from the frozen provider, which recognises its own
-    broker by the basename `aw` (`lib/wake-service.mjs`:252–256). The final
-    rename follows the host migration as its own amendment.
-  - **The framework's names.** This surface also fixes the framework's
-    current names: the `--oats-bin` flag, `oats` on `PATH`, and
-    `OATS_INSTANCE_HOME` and `OATS_HOME`. They are today's framework's names.
-    Renaming them is an amendment of this surface, a new surface version,
-    approved by both sides.
-- **Environment.** Stated in full and built from nothing: `PATH` only. It holds
-  the directories of `ABS_AWEB` and its link target, of `ABS_OATS` and its link
-  target, of `node` and of `tmux`, then the frozen provider's fallback
-  `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`, with
-  duplicates dropped. The worker finds `node` on `PATH`, and `oats` session
-  calls exec `tmux` and `ps` from it.
-  - The unit never carries `AW_WAKE_STATE_DIR`, `AWEB_STANDING_WAKE_STATE_DIR`,
-    `AW_WAKE_OATS_BIN`, `AWEB_IDENTITY_HOME`, `AWEB_STANDING_IDENTITY_HOME`,
-    `AWEB_URL` or `AWID_REGISTRY_URL`.
-  - Each binding's service and registry come from its home's checked binding
-    (section 2.7), so no registry pin is needed.
-- **Quoting and lifecycle.** Values are quoted as the frozen unit's are, and
-  restarts work as the frozen unit's do:
-  - systemd: `Type=simple`, `Restart=always`, `RestartSec=10`,
-    `WantedBy=default.target`;
-  - launchd: `RunAtLoad` and `KeepAlive` true.
-  - A restart on macOS is `bootout` then `bootstrap`, never `kickstart -k`.
+**What is refused, or fails.** Exit 2, before the unit or the manager is
+changed:
 
-**Which unit is ours, and which is foreign.**
-
-- A unit runs the standing broker when its program is followed by `wake run`
-  and either:
-  - the program's basename, or its link target's basename, is `aweb`; or
-  - the program resolves to the same file as the executable running the
-    command.
-- Recognition reads the unit files in the user unit directory, in both plist
-  forms launchd accepts, as the frozen provider does. It does not depend on
-  whether the unit is loaded or running, so a stopped foreign unit is found
-  too. A unit's program is only read and resolved with `realpath`, never run.
-- Every such unit other than ours is foreign, and so is a file at our path
-  without the marker. `install` and `remove` never change, adopt or remove a
-  foreign unit.
-- The manager can also know our label from a file elsewhere: a systemd unit in
-  another search path, or a launchd job loaded from another plist. When its
-  recorded path (systemd `FragmentPath`, launchd `path`) is neither our path
-  nor empty, it is foreign too.
-
-**Ownership without the file.** While the file is present, its marker decides
-ownership. A manager entry for our label with no file at our path has no
-marker to check. Its label, recorded path, pid or version alone prove nothing,
-so ownership then needs a receipt.
-
-- **The receipt.** `install` writes it before it writes the unit file:
-  `~/.config/aweb-standing/wake-service/ai.aweb.standing-wake.json`, a regular
-  file owned by the user with mode 0600, written atomically. It sits outside
-  the wake store, whose layout this surface leaves unchanged. It records:
-  - the uid and the manager;
-  - the label and the unit path;
-  - the unit's exact program argument array;
-  - the SHA-256 of the unit text being written.
-  Every write of the unit file is preceded by a receipt for that text. The
-  receipt is the client's private evidence (section 1.2). A consumer reads
-  `status` and the typed results, never the receipt.
-- **When it proves ownership.** A manager entry with no file is ours only when
-  all of these hold:
-  - a receipt exists, and is accepted only as a regular file (not a link),
-    owned by the user, with mode 0600. A receipt that fails these checks
-    proves nothing;
-  - it names this uid, manager, label and path;
-  - the manager's own definition of the entry matches the receipt. systemd
-    `show -p FragmentPath,ExecStart`, or launchd `print`'s path, program and
-    arguments, must give our path, or an empty path, and exactly the
-    receipt's argument array.
-
-  A stale receipt, one whose argument array or path differs from the entry,
-  authorises nothing.
-- **Without that evidence.** `install` and `remove` refuse with
-  `wake_service_conflict` before any destructive step, whether the entry's
-  path is our path or empty. The entry is left in place for the operator.
-- **When the receipt goes.** `remove` deletes it as its last step: only after
-  the manager confirms the label gone and the file is removed. A removal
-  interrupted after the file went therefore still holds its witness for the
-  rerun.
-- **A replacement never spends the only witness.** While our manager entry
-  has no file and is owned only through the receipt, `install` goes ahead
-  only when its unit text is exactly the receipt's (the same argument array
-  and digest). Its receipt write then rewrites identical content, and the
-  entry's proof survives any later failure.
-  - An `install` with a changed unit, a different `--oats-bin` for example,
-    refuses with `wake_service_conflict` before any write or mutating
-    manager action, keeping the receipt and the manager entry. Only the
-    read-only manager queries that check the entry run before it. The message directs the
-    operator to finish the interrupted removal first.
-  - The recovery is `remove`, which completes by the receipt, then the
-    changed `install`.
-  - While the file is present its marker proves ownership, so there a
-    receipt rewrite for a changed unit loses nothing.
-- A frozen `aw wake run` unit is not foreign here, and a standing unit is not
-  foreign to the frozen provider. Each broker serves its own store, and one
-  identity is never delivered by both (section 2.7).
-
-**`install`.** Every check runs before anything is written, in this order:
-
-| Check | Refusal |
+| Code | When |
 | --- | --- |
-| Not inside an OATS instance (`OATS_INSTANCE_HOME`, `OATS_HOME`) | `wake_service_inside_instance` |
-| A supported per-user manager is present: macOS launchd or Linux systemd `--user`, with its command on `PATH` | `wake_service_unsupported` |
-| The user's manager is usable: `launchctl print gui/<uid>` answers (an ssh session on macOS has no such domain), or `systemctl --user show-environment` reaches the user bus | `wake_service_manager_unavailable` |
-| Not run as root, and the user owns the standing store | `wake_service_wrong_user` |
-| A marked standing store exists at the default selection, since only `wake register` creates one; `AWEB_STANDING_WAKE_STATE_DIR` unset, because the unit would not carry it | `wake_store_not_standing` (message: register a home first); `wake_service_state_dir` |
-| The executable's basename and its link target's are both `aweb` | `wake_service_executable_name` |
-| `oats` (`--oats-bin`, else on `PATH`) and `node` are found | `wake_service_path`, naming each missing command |
-| No foreign standing unit, and no manager entry for our label without a file unless the receipt proves it ours | `wake_service_conflict`, naming each unit's path and its retire steps |
-| No standing broker running outside our unit: the store's lock owner is our unit's process or its child | `wake_service_unsupervised`, naming the pid |
+| `wake_service_inside_instance` | `install`, `remove`: in an agent's own shell (`OATS_INSTANCE_HOME` or `OATS_HOME` is set), whose `PATH` the unit would record |
+| `wake_service_state_dir` | `install`: `AWEB_STANDING_WAKE_STATE_DIR` is set, and the unit would not carry it |
+| `wake_service_path` | `install`: the framework or the host's Node.js fails its proof (section 2.8.1) |
+| `wake_service_unsupported` | the machine has neither launchd nor systemd |
+| `wake_service_conflict` | the file at the unit's path was not written by `install` |
+| `wake_service_unsupervised` | `install`: a broker started by hand is running |
 
-- Then the effects, in order. A failed step stops there. Nothing already done
-  is rolled back, and no compensating action is taken:
-  1. **Write.** When the text differs, or there is no file, the unit is
-     written to a private temporary file beside it and renamed into place. So
-     the file is always either the old text or the new one.
-  2. **systemd.** `daemon-reload`, `enable <path>`, then `restart`. All three
-     run on every install, whether or not the text changed. So a retry after
-     a failed reload still makes the manager read the file on disk.
-  3. **launchd.** When the job is loaded, `bootout`, then a wait of up to
-     about 30 seconds for `launchctl print` to answer that it cannot find the
-     job. Any other failed print is no answer. Only then `bootstrap`. If the
-     wait runs out, it does not bootstrap. When the job is not loaded,
-     `bootstrap` alone. A restart is never `kickstart -k`.
-  4. **Verify.** For up to about 10 seconds, it reads the default store's
-     status in process, as `status` does. It passes when:
-     - the daemon runs;
-     - its pid is the manager's process for the label (systemd `MainPID`,
-       launchd `pid`) or a child of it;
-     - its version and commit equal the running executable's own build
-       (section 1.2).
-- A failure after the first effect is exit 1, with one envelope:
-  - `wake_service_manager` names the failed step and the manager's output;
-  - `wake_service_not_running` names the log.
+Exit 1, after a step ran: `wake_service_manager` names the manager's command
+that failed and what it said, and `wake_service_not_running` names the log.
 
-  The envelope always carries what is known as required fields, so an
-  error-only envelope after an effect is malformed:
-  - `unit.receipt_written` and `unit.written` say what this call wrote;
-  - `unit.loaded` is the manager's last answer, null only when the manager
-    could not be asked;
-  - `daemon` is the last observation, null when none was acquired.
+Two warnings do not stop it: `tmux` is not on `PATH`, and, on Linux, systemd
+lingering is off, so the service stops when the user logs out.
 
-  The written unit is kept. A launchd job left
-  stopped by a `bootout` whose unload was confirmed, or that was never
-  confirmed, stays as it is. The recovery is to rerun `install`; there is no
-  other repair verb:
-  - the rerun finds its own unit (unchanged text, so `written: false`);
-  - systemd reloads, enables and restarts it;
-  - launchd bootstraps it if it is unloaded, or else boots it out and waits
-    again.
-- `wake-linger-off` (Linux) and `wake-tmux-missing` are warnings, not
-  refusals.
-- The answer is `{unit: {manager, label, path, written, loaded}, daemon:
-  {running, pid, version, commit}, warnings: [...]}`. Every rerun restarts the
-  broker, which is how an upgraded executable is picked up.
-
-**Which store the service commands read.** The unit serves the default
-standing store, `~/.config/aweb-standing/wake`. `install`, `status` and
-`remove` read that store in process, as `wake status` reads a store, and start
-no child for it. They take no `--state-dir`, and never read
-`AWEB_STANDING_WAKE_STATE_DIR` or `AW_WAKE_STATE_DIR`. What they observe is
-therefore the store the unit runs, whatever the caller's selectors.
-- `install` refuses while `AWEB_STANDING_WAKE_STATE_DIR` is set
-  (`wake_service_state_dir`): the operator's registrations would then be in a
-  store the unit never serves.
-- `install` with `AW_WAKE_STATE_DIR` set succeeds and carries a
-  `wake-state-dir-ignored` warning. It is a warning, not a refusal, because
-  the frozen broker on the same host may need that variable. Its presence is
-  stated, never silent.
-- `status` answers anyway, with a `wake-state-dir-ignored` warning, when
-  either variable is set.
-
-**`status`.** Read-only:
-
-- `store: {present, path}`, so "no store yet" stays distinct from "unit
-  down";
-- `unit: {manager, label, present, loaded, path, executable,
-  executable_current, others}`:
-  - `present` is the file and `loaded` is the manager's view, so a partial
-    install or removal shows;
-  - `executable` is the program the unit names, and `executable_current` says
-    whether it is the executable answering;
-  - `others` lists the foreign standing units;
-- `daemon: {running, pid, supervised, version, commit}`. `supervised` says
-  whether the daemon is the unit's process.
-- An unusable manager is the finding `unit.loaded: null` with a
-  `wake-manager-unavailable` warning, not an error.
-
-**`remove`.**
-
-- It refuses before any effect, as `install` does:
-  - inside an OATS instance, `wake_service_inside_instance`;
-  - run as root, `wake_service_wrong_user`. Root's manager is not the seats'
-    user's, so it holds no unit of theirs. The store's owner is not checked,
-    because `remove` leaves the store untouched;
-  - an unsupported manager is `wake_service_unsupported`, and an unusable one
-    `wake_service_manager_unavailable`;
-  - `wake_service_conflict` for any of: a foreign file at our path; a manager
-    entry for our label recorded from another path; a manager entry with no
-    file that the receipt does not prove ours.
-- Removal is complete only when both are true: the manager no longer knows
-  the label, and the file is gone. The manager's answer is the evidence:
-  - systemd: `show` gives `LoadState=not-found`;
-  - launchd: `print` answers that it cannot find the job.
-- Its effects, in order, each run only when still needed. A failed step stops
-  there, keeps what remains and rolls nothing back:
-  - systemd: `disable --now`, remove the file, `daemon-reload`;
-  - launchd: `bootout`, the same confirmed-unload wait as `install` (with no
-    removal if it runs out), then remove the file;
-  - both: once the manager confirms the label gone and the file is gone,
-    delete the receipt.
-- The answer is `{unit: {..., removed}}`:
-  - `removed` is true when this call did any step;
-  - with no file, no manager entry and no receipt, it is `removed: false`,
-    exit 0, so a repeated removal is a no-op.
-- A removal whose reload failed after the file went still has a manager
-  entry and its receipt. Its rerun proves the entry ours by the receipt, runs
-  `daemon-reload`, confirms and deletes the receipt, rather than answering the
-  no-op.
-- A failure is exit 1 with `wake_service_manager` and the failed step. Its
-  removal progress is required, so an error-only envelope after an effect is
-  malformed:
-  - `unit.stopped` is whether the disable, or the bootout and its confirmed
-    unload, completed; null when not reached;
-  - `unit.file_removed` and `unit.receipt_deleted` say what this call removed;
-  - `unit.manager_entry` is the manager's last answer for the label, null
-    when it could not be asked.
-
-  The recovery is to rerun `remove`. Registrations and the store are
-  untouched.
-
-**Compatibility.** There is no `aw` version floor; the provider's frozen
-floor does not apply. Two pins:
-
-- The executable is pinned by the exact executable's edition probe (section
-  1.2). `status` reports the running daemon's actual native version and
-  commit.
-- This lifecycle is its own surface, `standing-wake-service`, version 1. That
-  is what section 1.4 item 2 means by separately versioned. The v1 marker and
-  the `wake run` ACK do not qualify it.
-- **Advertisement (proposed).** The surface advertises itself in its own
-  answer, and the `version --json` answer is unchanged:
-  - every `wake service status --json` answer carries
-    `"surface": {"name": "standing-wake-service", "version": 1}`;
-  - `status` is the read-only verb that answers anywhere (inside an instance
-    too) and makes no manager change, so it is the probe;
-  - the consumer probes the exact bound executable with `wake service status
-    --json` before any `install` or `remove`. It accepts the probe only when
-    both hold:
-    - the process exits 0;
-    - stdout is exactly one JSON object matching the status answer, with
-      `surface.name` exactly `standing-wake-service` and `surface.version`
-      exactly the integer 1.
-
-    Anything else is no surface, and no mutation follows:
-    - absent, empty or malformed output;
-    - help text printed with exit 0;
-    - a well-shaped status object with exit 1 or 2;
-    - an absent surface, or another name or version;
-    - a start failure, a timeout or an incomplete result.
-
-    This follows section 1.2's typed interface, stdout and exit together.
-    Nothing is assumed about how an executable without the surface exits or
-    what it prints;
-  - an unusable manager still gives a valid answer at exit 0: `unit.loaded`
-    is null and a `wake-manager-unavailable` warning is added. So the surface
-    is accepted, and the manager finding is kept and reported apart from it.
-
-  It costs no new command and no new field outside the surface.
-- **Vector (proposed).**
-  [`standing-wake-service-v1.json`](../vectors/standing-wake-service-v1.json),
-  beside the section 2.7 delta. It holds:
-  - the argv of each verb;
-  - the advertisement;
-  - each answer's keys and types: `store`, `unit`, `daemon`, `warnings` and
-    the install and remove answers;
-  - the code list, each code with its exit status: the
-    `wake_service_*` codes, `wake_store_not_standing` and the usage error;
-  - the warnings;
-  - the receipt's fields;
-  - the consumer probe's acceptance rule and its controls.
-- Protocol coordination and this proposal settle the advertisement and the
-  vector together, in this same docs review, before any implementation. Until
-  both are pinned, no consumer relies on the surface, and no consumer binding
-  ships.
-
-**Proof (section 1.4 item 2).** Run against the real per-user managers in
-isolated fixtures that B9 owns with the gate owners:
-
-- the selected managed unit;
-- a repeated install;
-- status after a manager restart;
-- removal and a repeated removal;
-- `wake_service_wrong_user` (for `install`, and root for `remove`),
-  `wake_service_unsupported` and `wake_service_manager_unavailable`;
-- each manager failure stage: a failed reload, enable or restart; an
-  unconfirmed unload; a failed bootstrap; and a removal whose reload failed.
-  Each shows the retained state in the envelope and in `status`, and a rerun
-  that completes;
-- a stopped foreign unit, including one that runs the installing executable
-  under another name, refused before any write;
-- ownership without the file:
-  - the positive control: a removal interrupted after the file went (a
-    failed `daemon-reload`) completes on rerun by its receipt;
-  - refused before any destructive step, by both `install` and `remove`: a
-    manager entry for our label with no file and no receipt, with our path
-    recorded and with an empty path;
-  - refused likewise: the same entry with a stale receipt whose argument
-    array differs, or with a receipt that is a link, owned by another user
-    or not mode 0600;
-  - the replacement transition:
-    - an `install` with a changed `--oats-bin` against an owned fileless
-      entry refuses before any write or mutating manager action, and its
-      receipt and manager entry are unchanged;
-    - then `remove` completes by that receipt, and the changed `install`
-      succeeds;
-    - an `install` in that state whose rendered unit has both the receipt's
-      argument array and its digest completes;
-- the retained result:
-  - an exit 1 envelope after a known unit-file write, or a known file
-    removal, that carries only `error` is malformed;
-  - a failed step's envelope gives coherent retained state, and its rerun
-    completes from it;
-- the consumer probe: help with exit 0 and a well-shaped body with exit 1 or
-  2 are refused; an exit 0 answer under an unusable manager is accepted with
-  its finding kept;
-- `wake_service_inside_instance` for `install` and `remove` under
-  `OATS_INSTANCE_HOME` and under `OATS_HOME`, before any write or manager
-  call, while `status` still answers;
-- `status` under a set `AWEB_STANDING_WAKE_STATE_DIR` and a set
-  `AW_WAKE_STATE_DIR` still reporting the default store, and a service
-  command given `--state-dir` refused as a usage error (exit 2), never
-  answered;
-- `install` under a set `AW_WAKE_STATE_DIR` succeeding with a
-  `wake-state-dir-ignored` warning, never without it;
-- the frozen `ai.aweb.wake` unit, other services and every identity
-  untouched;
-- a written file whose daemon never reports running is
-  `wake_service_not_running`, never success.
-
-A frozen broker unit beside the standing one keeps section 2.7's exactly-once
-proof.
-
-**Open for decision.** This surface is a contract the framework consumes, so
-each decision is settled by both sides: install and protocol review on ours,
-and release-maintainer on the framework's:
-
-- the label `ai.aweb.standing-wake`;
-- the verb group `wake service` (install, status, remove);
-- whether a custom store is served (here, the default store only);
-- the wrong-user rule (here, root, or a store owned by another uid);
-- the refusal spellings above;
-- the receipt's path and fields (Ownership without the file);
-- the advertisement and the vector's contents (Compatibility).
-
-There is no `--plan` dry run: section 1.4's lifecycle proof does not need one,
-and the consumer's packet (OATS Integration `0acfca1b-1ef4-4be3-a7bc-40e40f5fc347`)
-does not ask for one.
-
-### 2.8.1 Version 2 of the standing wake unit: the framework launcher (proposed amendment)
-
-This is the amendment section 2.8 reserves ("Renaming them is an amendment of
-this surface, a new surface version, approved by both sides"). It is a draft
-for review by install, protocol coordination and OATS Integration, at one
-exact head. Version 1 stays exactly as written above, and its vector stays
-byte-exact, while version 2 is reviewed. Nothing is implemented from this
-draft. Sources: coordinator `dcb9fa9c`, `cd2a97c1` and `58a07f66`;
-release-maintainer `41dfd87d` (three inputs agreed, and the hook environment
-left out), its three clarifications relayed in `58a07f66` (the host
-interpreter, the cost and safety of the proof, and upgrades), and its return
-`93b7d24b` on `036b476a`, relayed with its controls in `8376a92c`.
-
-From the first implementation of version 2, or the first consumer that pins
-it, any change to this surface is version 3.
-
-**What changes.**
-
-| Version 1 | Version 2 |
-| --- | --- |
-| `--oats-bin PATH` | `--framework-bin PATH`, an absolute path that may relocate only the same complete bundle, under the same proof |
-| `AW_WAKE_OATS_BIN` | `AWEB_WAKE_FRAMEWORK_BIN`, foreground and test scope only: never in the unit, and never a trust input |
-| `oats` from `PATH` | none: the launcher is the release's own bundle, never looked up on `PATH` |
-| `node` found on the unit's `PATH` | `--framework-node ABS_NODE`: the host interpreter `install` selected, pinned in the program |
-| program `[ABS_AWEB, wake, run, --oats-bin, ABS_OATS]` | program `[ABS_AWEB, wake, run, --framework-bin, ABS_FRAMEWORK, --framework-node, ABS_NODE]` |
-| advertisement `{name: standing-wake-service, version: 1}` | `{name: standing-wake-service, version: 2}` |
-| no launch finding in `status` | optional `daemon.launch_failure` (`code`, `phase`, `message`) |
-
-**What does not change.** `OATS_INSTANCE_HOME` and its historical alias
-`OATS_HOME` keep their version 1 role exactly. `install` and `remove` refuse
-when either is set and not empty (`wake_service_inside_instance`), before
-anything else, and neither is ever carried into the unit. The hooks and their
-readers are not part of this amendment; a wider hook environment change needs
-its own contract review. The label, marker, unit paths, recognition,
-ownership, receipt, manager lifecycle, verification, codes and warnings are
-version 1's, except for the rows below.
+### 2.8.1 The framework the wake service runs
 
 **The release layout.** `ABS_AWEB` is the real path of the executable running
 `install`, so the unit names the physical release, never a public link to it.
-Its basename must be `aweb`, as in version 1. In that
+Its basename must be `aweb`. In that
 directory, the release's private bundle is `framework/`, and its launcher is
 the regular executable `framework/aweb-framework`. `ABS_FRAMEWORK` is that
 launcher's absolute canonical path. No manifest field selects the path, and no
@@ -1097,7 +711,7 @@ before they invoke it:
 Only after the bytes are verified may the launcher be run. A version or commit
 it then reports is an additional check, never the binding. `install` refuses
 a failed proof with the existing `wake_service_path` envelope, naming the
-failed step, before any manager call or unit or receipt write. A managed
+failed step, before any manager call or unit write. A managed
 broker refuses to start a worker from a launcher that fails the proof.
 
 **The host interpreter.** The framework runs on host Node, as it does today.
@@ -1115,7 +729,7 @@ It is outside the private bundle and outside `framework.bundle_sha256`.
   selects Node by the same rule at each invocation, refuses with
   `framework_refused` where `install` refuses, and executes that absolute
   path explicitly. It pins and records nothing and takes no override, so it
-  has no recheck receipt, and a later invocation may select another
+  a later invocation may select another
   admissible interpreter. The managed `wake run` keeps its pinned
   `--framework-node` and its rechecks.
 - Once selection and the proof succeed, the foreground command hands its
@@ -1134,9 +748,7 @@ It is outside the private bundle and outside `framework.bundle_sha256`.
 - The selected absolute path is pinned in the program as `--framework-node
   ABS_NODE`, beside `--framework-bin ABS_FRAMEWORK`. The argument binds the
   managed `wake run`. `install` takes no override for it, and no environment
-  variable feeds it. Pinning it in the program means the existing exact-argv
-  receipt and the fileless manager readback cover it, with no new receipt or
-  environment field.
+  variable feeds it.
 - The pinned identity of the interpreter is its canonical absolute path, as
   a trusted host dependency. The managed broker rechecks that path before
   each managed start and each worker start (real path, regular executable,
@@ -1144,12 +756,12 @@ It is outside the private bundle and outside `framework.bundle_sha256`.
   missing, unsafe or unsupported interpreter, is refused before it is used
   for the launcher. An admissible replacement at the same canonical path by
   its trusted host owner, a supported operating-system upgrade included, is
-  accepted. No content pin or receipt field binds host Node; the private
+  accepted. No content pin binds host Node; the private
   bundle's byte binding and its replacement refusals are unchanged. It runs its JavaScript
   worker and the framework launcher by executing `ABS_NODE` explicitly, never
   through a shebang or a `PATH` lookup.
-- The unit's environment is still `PATH` only, built as in version 1, and the
-  operator-shell refusal still comes first.
+- The unit's environment is `PATH` only, and the operator-shell refusal comes
+  first.
 
 **When the proof runs, and what it costs.** The full resolved private payload
 is verified:
@@ -1246,35 +858,9 @@ owned service from the matching release:
 - a bound interpreter that fails its recheck;
 - a digest mismatch.
 
-No worker runs after a failed proof, and the existing receipt and recovery
-rules still apply.
+No worker runs after a failed proof.
 
-**A failed proof in `status`.** `install` reports a failed proof in its
-`wake_service_path` envelope. A managed broker that refuses at a start has no
-envelope, so the version 2 `wake service status` answer carries the finding,
-at exit 0, even when the broker never became live. It is the optional
-`daemon.launch_failure`:
-
-- `code`: `wake_service_path`;
-- `phase`: `managed_start` or `worker_start`;
-- `message`: a diagnostic naming the failed step and telling the operator to
-  reinstall the owned service from the matching release.
-
-A status with no current failure has no such field. The existing owned-service
-status and readback owner binds the finding to the exact unit activation that
-produced it. So an earlier failure never describes a replacement: a
-successful start or reinstall clears it, and a foreign unit or one of unknown
-ownership authorizes no action and receives no stale attribution. How the
-broker hands the finding to `status` is for the implementation review. It is
-neither a new ownership receipt nor a source of the executable.
-
-**The receipt** keeps its version 1 purpose and fields: the exact absolute
-program argument array, now with `--framework-bin ABS_FRAMEWORK`, and the
-digest of the unit text. The program array now carries `--framework-bin
-ABS_FRAMEWORK` and `--framework-node ABS_NODE`. It is the client's ownership
-evidence, never a source of release trust.
-
-**Proof of the amendment.** Beside version 1's proof:
+**What is checked of it.**
 
 - the valid bundled launcher is accepted, and the unit carries its absolute
   canonical path;
@@ -1335,16 +921,7 @@ evidence, never a source of release trust.
     reinstall message, and no worker runs, in both directions: a new
     executable with the old bundle, and the old executable with a new
     bundle;
-  - `status` after each refusal carries `daemon.launch_failure` with
-    `wake_service_path` and its phase, at exit 0, even when the broker never
-    became live;
-  - the valid neighbour: `status` with no current failure has no
-    `launch_failure`;
-  - cleared: after a successful start or an owned reinstall, `status` no
-    longer carries the earlier failure, and a replacement unit never
-    inherits it;
-  - the new pair succeeds through the exact owned reinstall;
-- the `OATS_INSTANCE_HOME` and `OATS_HOME` refusals exactly as version 1.
+  - the new pair succeeds through the exact owned reinstall.
 
 **For the reviewers: the interpreter check.** The framework's
 `E_NODE_UNSUPPORTED` today refuses only below major 22
@@ -1359,9 +936,8 @@ binding:
 
 - The existing release owner (`cli/go/.goreleaser.yaml`) builds `aw` from
   the frozen `cmd/aw` and `aweb-a2a-gw`. It builds no `aweb`, and its
-  archives carry only `LICENSE*` and `README*`. Version 1 admits only an
-  executable named `aweb`, until the host migration's own amendment. The
-  binding goes into the release metadata of the executable that runs the
+  archives carry only `LICENSE*` and `README*`. The wake service admits only
+  an executable named `aweb`. The binding goes into the release metadata of the executable that runs the
   unit, by the same `-X` mechanism that sets its version and commit.
 - The framework's runtime closure is more than a wrapper. Its files come
   from its npm file set and its two runtime dependencies (`croner`, `yaml`),
@@ -1379,11 +955,6 @@ binding:
   release staging tooling, and the verifier is Go, in the native wake proof.
   They agree on
   [`framework-bundle-digest-v1.json`](../vectors/framework-bundle-digest-v1.json).
-
-**Vector (proposed).**
-[`standing-wake-service-v2.json`](../vectors/standing-wake-service-v2.json),
-beside version 1's, and its digest form
-[`framework-bundle-digest-v1.json`](../vectors/framework-bundle-digest-v1.json).
 
 ## Founding an organisation
 
@@ -1624,7 +1195,7 @@ rather than treating it as naming no registry.
 | `aweb id enroll [--human DID] [--registry R] --json` | The recipient pastes the invitation at the terminal. Their own person key for its domain is prepared, or reused with `--human`. One request is signed for the invitation and reused on every retry. Under verified email, the client obtains the verifier's statement for that exact request from the issuer's verifier, through the public mailbox-verifier interface, and keeps it beside the request. Both calls are signed by the request's key. The recipient types the code mailed to the invited address; only a code of exactly the advertised number of digits is sent, and it stays text. A wrong code asks again. A verifier that cannot complete is retried with the same code a bounded number of times; then the client refuses `mailbox_verifier_unavailable` and keeps the request and the challenge id, never the code, so the next run asks for the code of that challenge. A challenge the verifier no longer accepts (`challenge_unknown`, `challenge_expired`, `attempts_exhausted`) is replaced once per run by a new one for the same request. A statement the issuer refuses is discarded. The answer is `status: pending` with `waiting_for` set to `issuer` (the holder could not be reached), `inviter_comparison` or `registration`; or `status: registered` once the issued certificate is imported and registered with the recipient's own key, never before, and on every later run only while the recipient's pinned registry finds that exact ID, key and issued certificate current. Output has `id`, `did_key`, `fingerprint`, `domain`, `issuer`, `invitation_id` and `request_id`. |
 | `aweb id seat-binding preflight --expected-binding-file F --json` | The read-only per-seat binding check proposed in B9's seat-binding proposal (r4 §3). It takes no lock and writes nothing, and it never selects a home from the environment or `--identity-home`. The only key it reads is the machine's signing key, to check that it is the key the machine's record names. F must be an absolute, clean path to a regular file the operator owns. A special file is refused before any open, and the open cannot block. F is opened without following a link, not group- or other-writable, at most 16384 bytes. It holds one strict JSON object: no duplicate members, depth at most 16, closed shapes. This client answers `resolve` and the `before_create` check; any other stage is refused. The machine's home must hold the bound machine: its actual key, record and installed leaf agree, and the leaf's immediate parent is the bound person. `resolve` reads no more than that, and answers the expected binding with the machine's actual key. `before_create` is the seat start's one batch of registry reads. It reads the identity status once, at the machine's pin, checked against its domain's `_awid` record: the machine must be a valid registered agent, its installed leaf the registry's current one, whose nearest human is the bound person. It does not read the team's signed server record: the binding's registry and API base come from `id team show-server`, which the seat start runs first, and each admission reads the team again. `before_create` also requires a fresh seat home, the machine's registry to be the team's (a fresh seat is first admitted at its issuer's registry, so the known split is a `seat_binding_mismatch`), and the G5 membership proof. That proof is a five-member artifact (`registry_url`, `team_id`, `certificate_id`, `certificate_sha256`, `certificate`, in that order, then one LF), read by its `membership` reference under F's file policy and digest. Its certificate must name the bound person globally, at the key the person's ID status holds current, and must be current at the team's checked pin. The later commands check the seat themselves, before any network read. **The created seat** (invite and approve): the bound seat home is standing and holds what the seat's guarded create made for this binding: a `done` retained record (`seat-create.json`) naming the binding, the home and `seat.did_key`; the local identity at that key with no stable ID or registry; that key as `signing.key`; and no installed chain, so nothing has been issued to it. **The issued seat** (admit, fetch, connect and wake): the same created seat, pinned at the issuer's registry, with an installed chain whose leaf is `seat.did_key` in the issuer's domain and whose immediate parent is the bound machine. Anything else is a `seat_binding_mismatch`: no seat, a seat not yet issued, another seat's chain, another machine's leaf or another pin. The preflight issues no certificate, admits or grants nothing and changes no credential. Its local reads (the machine home, the seat home, the `membership` path) are the seat's machine's, where the seat start runs them: an admitter on another computer runs none of them, and a hand-off's admitter reads its request's evidence instead (the `--founder-home` admission). Results are bounded at 32768 bytes. Refusals use the existing error envelope: `seat_binding_input` and `seat_binding_mismatch` exit 2, and `seat_binding_unavailable` exits 1, with the message cut to 2048 bytes. The native read does not check `client` or the enrollment's contents. |
 | `aweb id team fetch-cert [--human DID --human-domain D] --team N --namespace DT [--cert-id C] --export FILE [--json]` | The self-held person's export of their own membership, without `--human` the selected person's, whose JSON then names them as `person` (`did_aw`, `domain`, `registry_url`, and, for the admin team they founded, the `founder_home` that holds its key); without both, `--cert-id` is the certificate they hold on this machine for the team, the artifact the preflight's `membership` reference names. A file, and both person selectors or neither, are required. Either person selector given, even empty, selects the export. These are refused as usage before anything is read: `--export` with an explicit `--identity-home` or `--force`, and `--export -` or an empty path. No ambient or default home is consulted. The file is checked by the strict checked-output policy, as attachment output is, before anything is read and again just before the write: its path may have no `..` segment, no existing component of its path may be a link, with no exception for system or temporary-directory links, and the file must be absent or a regular file; otherwise `export_path`. On macOS, name the physical path (`/private/tmp`, not `/tmp`). As for the issuer commands, the person must be at a terminal; their record and installed chain, a human's, are read without the person's lock, and the record's pin must be the registry their own domain's `_awid` record allows. The team namespace's `_awid` record must allow that same pin. The member read is signed through the person's signing session as the record's key, and the record and chain are read again after the passphrase prompt, before the signature is used. The certificate must name the person, at that key, globally, in the team, and be current. Nothing is installed. The artifact must be one the preflight reads. The certificate field is kept as the registry returned it, and must be at most 8192 bytes. The whole artifact must be at most 16384 bytes, with its LF. Either bound exceeded is `export_too_large`, and an artifact the preflight's reader otherwise refuses is `export_invalid`; neither writes a file. The file is created exclusively with mode 0644 and its exact form. Output is `status: exported`, with `team_id`, `certificate_id`, `certificate_sha256` and `export_path`, the absolute path that was checked and written. An existing file is refused `export_exists`. If the write fails after the file was linked into place, that is `export_unconfirmed` with exit 1, and the file is kept. Without `--export` and the person selectors, fetch-cert installs into the selected home as before. |
-| `aweb machine add [--json]` | The person signed in on this machine adds it, once (product spec section 10). It runs the machine's `id create --no-address`, the person's `id child invite`, `receive` and `approve`, and the machine's `id parent request` and `import`, in `~/.config/aw/machine`, which is this user's one machine identity. The person must be at a terminal and answers one question, in place of the fingerprint: the request was made by the same command. A no signs nothing, and the next add goes on with the same identity. An add stopped after a yes finishes on the next one, without asking again. The JSON is `{status, did_aw, human_id}`, `status` `added` or, for a machine already theirs, `already_added`. A machine that answers to somebody else is refused (`machine_not_yours`), as is one whose id cannot be verified now (`machine_unverified`) or is at another registry (`machine_registry`). |
+| `aweb machine add [--json]` | The person signed in on this machine adds it, once (product spec section 10). It runs the machine's `id create --no-address`, the person's `id child invite`, `receive` and `approve`, and the machine's `id parent request` and `import`, in `~/.config/aw/machine`, which is this user's one machine identity. The person must be at a terminal and answers one question, in place of the fingerprint: the request was made by the same command. A no signs nothing, and the next add goes on with the same identity. An add stopped after a yes finishes on the next one, without asking again. It then installs and starts the wake service, unless it already runs (section 2.8). The JSON is `{status, did_aw, human_id, wake_service}`, `status` `added` or, for a machine already theirs, `already_added`; `wake_service` is `{started, warnings}`. A machine that answers to somebody else is refused (`machine_not_yours`), as is one whose id cannot be verified now (`machine_unverified`) or is at another registry (`machine_registry`). |
 | `aweb status`, `aweb stop AGENT`, `aweb start AGENT`, `aweb retire AGENT` | The framework's own commands, handed over as `aweb spawn` is (section 2.8.1): what runs here, stop one agent and the agents it started, start it again, and retire it: its membership ends and its home is removed. |
 | `aweb id team fetch-cert --human DID --human-domain D --team N --namespace DT --cert-id C [--force] [--json]` | The self-held person installs their own membership into their person record, as `aw`'s human participation does (`cmd/aw/human_participation.go`). Juan approved this port on 5 December 2026 (aweb-adyx.11.2.4). Both person selectors are required, and an explicit `--identity-home`, `AWEB_STANDING_IDENTITY_HOME` or `AWEB_IDENTITY_HOME` is refused as usage before anything is read: a person is one principal and no home. The fetch is the export's, with the same checks and one signing session. The certificate is then written beside the person's record, with `teams.yaml` naming it, the certificate's alias and the person's pin as the membership's registry, under the person's record lock after the record is read again. The same certificate, compared in full, is `already_installed` with no change; another for the team is refused `certificate_conflict` unless `--force` replaces it. No key is written. |
 | `aweb workspace connect --human DID --human-domain D --service U [--team T] [--json]` | The person connects their installed membership to U, as `aw`'s human connect does. Before any request to U: U is an exact canonical base; the person is at a terminal; the installed certificate names them globally at their key, was installed from their pin and records no other service; the team namespace's `_awid` record allows the pin; and the team's server record verifies under the team's current key and names U. A private team is read as its member through the person's session. The connect is signed through that session with the person's chain, and the service must answer `agent_type` human, the team and the certificate's alias, or nothing is recorded. The service is then recorded for the membership under the person's lock. One prompt for the command. |

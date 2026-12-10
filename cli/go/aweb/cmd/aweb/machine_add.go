@@ -13,14 +13,18 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/wakeservice"
 	"github.com/spf13/cobra"
 )
 
-// machineAddOutput is a machine's own id and the person it answers to.
+// machineAddOutput is a machine's own id, the person it answers to, and what
+// starting its wake service did.
 type machineAddOutput struct {
 	Status  string `json:"status"`
 	ID      string `json:"did_aw"`
 	HumanID string `json:"human_id"`
+
+	WakeService wakeServiceOutput `json:"wake_service"`
 }
 
 // machineInvitationExpiry is how long the machine's invitation stays open:
@@ -45,19 +49,33 @@ func newMachineCommand() *cobra.Command {
 			}
 			person := &personSelection{ID: selection.ID, Domain: selection.Domain, Confirm: awid.TerminalConfirmPrompt(), Show: cmd.ErrOrStderr()}
 			personAt(person)
-			out, err := executeMachineAdd(cmd.Context(), person, selection.Registry, &awid.NetTXTResolver{})
-			if err != nil {
-				return err
-			}
-			return printOutput(cmd, out, func(any) string {
-				if out.Status == "already_added" {
-					return fmt.Sprintf("This machine (%s) is already yours.\n", out.ID)
-				}
-				return fmt.Sprintf("This machine (%s) is yours: the agents it runs answer to you.\n", out.ID)
-			})
+			return runMachineAdd(cmd, person, selection.Registry, &awid.NetTXTResolver{}, hostWakeService)
 		},
 	})
 	return machine
+}
+
+// runMachineAdd adds this machine, then installs and starts the wake service
+// given names. A machine added whose service cannot start says both, and
+// the next add tries the service again.
+func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string, resolver awid.TXTResolver, service func() (wakeservice.Service, error)) error {
+	out, err := executeMachineAdd(cmd.Context(), person, registry, resolver)
+	if err != nil {
+		return err
+	}
+	added := fmt.Sprintf("This machine (%s) is yours: the agents it runs answer to you.\n", out.ID)
+	if out.Status == "already_added" {
+		added = fmt.Sprintf("This machine (%s) is already yours.\n", out.ID)
+	}
+	started, err := startWakeService(cmd.Context(), service)
+	if err != nil {
+		if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
+			fmt.Fprint(cmd.OutOrStdout(), added)
+		}
+		return err
+	}
+	out.WakeService = started
+	return printOutput(cmd, out, func(any) string { return added + started.lines() })
 }
 
 // machineHomePath is the one home of this machine's identity, for this user.

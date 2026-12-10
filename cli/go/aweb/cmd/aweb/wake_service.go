@@ -1,0 +1,214 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
+	"github.com/awebai/aw/aweb/internal/standingwake"
+	"github.com/awebai/aw/aweb/internal/wake"
+	"github.com/awebai/aw/aweb/internal/wakeservice"
+)
+
+// newWakeServiceCommand is `aweb wake service`: the service that keeps
+// `aweb wake run` running (docs/design/aweb-cli.md section 2.8).
+func newWakeServiceCommand() *cobra.Command {
+	service := &cobra.Command{Use: "service", Short: "The service that keeps the wake broker running"}
+	service.AddCommand(
+		&cobra.Command{
+			Use:   "install",
+			Short: "Install and start the wake service; aweb machine add does it for you",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				out, err := startWakeService(cmd.Context(), hostWakeService)
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, func(any) string {
+					if out.Started {
+						return out.lines()
+					}
+					return "The wake service is already running.\n" + out.lines()
+				})
+			},
+		},
+		&cobra.Command{
+			Use:   "status",
+			Short: "Report whether the wake service is installed and running",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				service, err := bareWakeService()
+				if err != nil {
+					return err
+				}
+				status, err := service.Status(cmd.Context())
+				if err != nil {
+					return serviceRefusal(err)
+				}
+				return printOutput(cmd, status, func(any) string {
+					switch {
+					case !status.Installed:
+						return "The wake service is not installed: install it with aweb wake service install.\n"
+					case status.PID == 0:
+						return fmt.Sprintf("The wake service is installed (%s) and not running.\n", status.Path)
+					default:
+						return fmt.Sprintf("The wake service is running (pid %d, %s).\n", status.PID, status.Path)
+					}
+				})
+			},
+		},
+		&cobra.Command{
+			Use:   "remove",
+			Short: "Stop and remove the wake service: mail no longer reaches an agent",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				if err := outsideInstance(); err != nil {
+					return err
+				}
+				service, err := bareWakeService()
+				if err != nil {
+					return err
+				}
+				removed, err := service.Remove(cmd.Context())
+				if err != nil {
+					return serviceRefusal(err)
+				}
+				return printOutput(cmd, map[string]bool{"removed": removed}, func(any) string {
+					if removed {
+						return "The wake service is removed.\n"
+					}
+					return "There is no wake service to remove.\n"
+				})
+			},
+		},
+	)
+	return service
+}
+
+// wakeServiceOutput is what starting the wake service did.
+type wakeServiceOutput struct {
+	Started  bool     `json:"started"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+func (o wakeServiceOutput) lines() string {
+	text := ""
+	if o.Started {
+		text = "The wake service now runs on this machine, so mail reaches your agents.\n"
+	}
+	for _, warning := range o.Warnings {
+		text += "Warning: " + warning + "\n"
+	}
+	return text
+}
+
+// startWakeService installs and starts the selected service, unless it
+// already runs.
+func startWakeService(ctx context.Context, selected func() (wakeservice.Service, error)) (wakeServiceOutput, error) {
+	service, err := selected()
+	if err != nil {
+		return wakeServiceOutput{}, err
+	}
+	started, warnings, err := service.Install(ctx)
+	if err != nil {
+		return wakeServiceOutput{}, serviceRefusal(err)
+	}
+	return wakeServiceOutput{Started: started, Warnings: warnings}, nil
+}
+
+// hostWakeService is the service of this release: this executable, the
+// framework beside it and the node on PATH.
+func hostWakeService() (wakeservice.Service, error) {
+	if err := outsideInstance(); err != nil {
+		return wakeservice.Service{}, err
+	}
+	if os.Getenv(standingwake.EnvVar) != "" {
+		return wakeservice.Service{}, refuse("wake_service_state_dir", "%s is set, and the wake service runs only the default store: unset it, then rerun", standingwake.EnvVar)
+	}
+	launcher, err := releaseLauncher()
+	if err != nil {
+		return wakeservice.Service{}, refuse(wake.CodeServicePath, "%v", err)
+	}
+	node, err := hostNode()
+	if err != nil {
+		return wakeservice.Service{}, refuse(wake.CodeServicePath, "%v", err)
+	}
+	executable := filepath.Join(filepath.Dir(filepath.Dir(launcher)), releaseExecutableName)
+	return wakeServiceOf(executable, frameworkbundle.Framework{Binding: frameworkBinding(), Launcher: launcher, Node: node})
+}
+
+// wakeServiceOf is the service that runs executable's broker with
+// framework, proved, over the default store, which it makes.
+func wakeServiceOf(executable string, framework frameworkbundle.Framework) (wakeservice.Service, error) {
+	proof, node, err := framework.Prove()
+	if err != nil {
+		return wakeservice.Service{}, refuse(wake.CodeServicePath, "this aweb cannot run the wake service: %v; install aweb again", err)
+	}
+	service, err := bareWakeService()
+	if err != nil {
+		return wakeservice.Service{}, err
+	}
+	if _, err := wakeStore("", true); err != nil {
+		return wakeservice.Service{}, err
+	}
+	service.Program = []string{executable, "wake", "run", "--framework-bin", proof.Launcher, "--framework-node", node.Path}
+	return service, nil
+}
+
+// bareWakeService is the service to read or remove, which runs nothing.
+func bareWakeService() (wakeservice.Service, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return wakeservice.Service{}, err
+	}
+	name := os.Getenv("USER")
+	if current, err := user.Current(); err == nil {
+		name = current.Username
+	}
+	return wakeservice.Service{
+		Host:    wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: name, Home: home},
+		Version: version,
+		Commit:  commit,
+		Broker: func() (wakeservice.Daemon, error) {
+			status, _, controlErr, err := wakeStatus("", "", "", func() time.Time { return time.Now().UTC() })
+			if err != nil || controlErr != nil {
+				// A broker that does not answer is not running.
+				return wakeservice.Daemon{}, err
+			}
+			return wakeservice.Daemon{Running: status.DaemonRunning, PID: status.DaemonPID, Version: status.DaemonVersion, Commit: status.DaemonCommit}, nil
+		},
+	}, nil
+}
+
+// outsideInstance refuses an agent's shell: the service would record its
+// PATH, and the service is the person's.
+func outsideInstance() error {
+	for _, name := range []string{"OATS_INSTANCE_HOME", "OATS_HOME"} {
+		if os.Getenv(name) != "" {
+			return refuse("wake_service_inside_instance", "the wake service is yours to start, not an agent's (%s is set): run this in your own terminal", name)
+		}
+	}
+	return nil
+}
+
+// serviceRefusal is err with the exit status its code has: a step that ran
+// and failed is 1, and a refusal before any is 2.
+func serviceRefusal(err error) error {
+	var typed *wakeservice.Error
+	if !errors.As(err, &typed) {
+		return err
+	}
+	exit := 2
+	if typed.Code == wakeservice.CodeManager || typed.Code == wakeservice.CodeNotRunning {
+		exit = 1
+	}
+	return &refusal{code: typed.Code, message: typed.Message, exit: exit}
+}
