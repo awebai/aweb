@@ -245,6 +245,22 @@ func selectedFounder(t *testing.T, w foundedWorld) (personlocal.Selection, strin
 	return selection, invitation
 }
 
+// A team is hosted when the person signed in at a hosted service and the
+// team's organisation is one label under the domain it issues IDs under.
+func TestSelectedExportSaysAHostedServicesTeamIsHosted(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
+	selection := personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:example", Home: filepath.Join(t.TempDir(), "original"), Domain: "hosted.example", Registry: "https://registry.example.test", Origin: "https://cloud.example.test", Address: "alice@example.test"}
+	if err := personlocal.Select(selection); err != nil {
+		t.Fatal(err)
+	}
+	for domain, hosted := range map[string]bool{"acme.hosted.example": true, "hosted.example": false, "a.acme.hosted.example": false, "acme.example": false, "acmehosted.example": false} {
+		_, person, err := selectedExport(noKeychain(t, "", "", &bytes.Buffer{}), domain, "admin", "cert-1")
+		if err != nil || person == nil || person.HostedTeam != hosted || person.FounderHome != "" {
+			t.Errorf("%s: %+v, %v", domain, person, err)
+		}
+	}
+}
+
 // noKeychain is the person as --human selects them, with no terminal and a
 // keychain prompt the test fails if it is ever asked.
 func noKeychain(t *testing.T, id, domain string, show *bytes.Buffer) *personSelection {

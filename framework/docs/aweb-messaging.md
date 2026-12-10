@@ -25,7 +25,7 @@ checks again that each value's origin (`OATS_SETTINGS_ORIGINS`) is `host`.
 | `client_path`, `client_sha256` | The client executable and the digest of its bytes, checked before every run |
 | `team_reader_home` | Optional. The home authorized to read the team's signed server record. Without it, the bound person (`enrollment_person` at `enrollment_domain`) reads it as a member of the team, through their selected sign-in |
 | `team_admission_home` | The team key owner's home that admits a seat. It is never inferred from the machine |
-| `hosted_invitation_file` | For a hosted team, whose key stays with the service: where the seat's invitation arrives during the start. Set it in place of `team_admission_home` |
+| `hosted_invitation_file` | For a hosted team, whose key stays with the service: a new file, where the start keeps the seat's invitation until the seat accepts it. Set it in place of `team_admission_home` |
 | `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file`, `team_admission_handoff` and `team_founder_home`, or none, is refused |
 | `team_founder_home` | For a team whose key this operator's own founder home holds: that home, with which the start admits the seat. Set it in place of `team_admission_home` |
 | `membership_handback`, `membership_handback_sha256` | The person's public membership artifact (G5) and its digest |
@@ -140,15 +140,13 @@ admit the seat. With `hosted_invitation_file` set, the binding's team names
 names no `admission`, and its route is the one above.
 
 The service mints the seat's invitation for the key that create answered,
-so it can exist only after create. The deployment's starter delivers it to
-`hosted_invitation_file` within the spawn hook: written under a temporary
-name at mode 0600, then renamed into place. After the check before
-admission, the start waits for a regular file there at mode 0600, looking
-once a second. It never reads, digests or logs the file: its bytes are a
-bearer token, and only the client reads them. While no invitation has
-arrived and one accept still fits in the hook, it keeps waiting. Then it
-stops with `seat_admission_invitation_required`, with admit unstarted and
-nothing dispatched.
+so it can exist only after create. After the check before admission, the
+start mints it as the bound person, a member of the team, with `team
+invite-agent`: from the seat's request and response files, at the bound
+service. The client writes it to `hosted_invitation_file`, a new file at
+mode 0600. The start never reads, digests or logs it, as its bytes are a
+bearer token, and removes it once the seat is admitted. A refused mint
+stops the start with the client's refusal, with admit unstarted.
 
 Admit is then `id team accept-invitation`, operation `accept`, from the
 seat home: the invitation file, for the bound team at the bound service
@@ -265,7 +263,7 @@ codes are:
   `seat_soul_unresolved`;
 - `seat_binding_changed`, `seat_receipt_too_large`,
   `seat_artifacts_unsafe`, `seat_native_unreadable`;
-- `seat_admission_invitation_required`, `seat_admission_unanswered`,
+- `seat_admission_unanswered`,
   `seat_admission_pending`, `seat_admission_not_current`;
 - `seat_start_out_of_time`.
 

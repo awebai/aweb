@@ -40,6 +40,7 @@ type exportedPerson struct {
 	Domain      string `json:"domain"`
 	RegistryURL string `json:"registry_url"`
 	FounderHome string `json:"founder_home,omitempty"`
+	HostedTeam  bool   `json:"hosted_team,omitempty"`
 }
 
 // selectedExport makes p the retained selected person and answers them, with
@@ -56,6 +57,11 @@ func selectedExport(p *personSelection, domain, team, certificateID string) (str
 	// A founder home holds only its own admin team's key (orgcreate).
 	if selection.Kind == "founder" && team == "admin" && domain == awconfig.NormalizeDomain(selection.Domain) {
 		person.FounderHome = selection.Home
+	}
+	// A hosted service holds the keys of the teams of the organisations it
+	// made, each one label under the domain it issues IDs under.
+	if label, hosted := strings.CutSuffix(domain, "."+awconfig.NormalizeDomain(selection.Domain)); selection.Kind == "hosted" && hosted && label != "" && !strings.Contains(label, ".") {
+		person.HostedTeam = true
 	}
 	// A missing team or namespace is executeTeamExportCert's to refuse.
 	if strings.TrimSpace(certificateID) != "" || team == "" || domain == "" {
