@@ -27,9 +27,11 @@ DID = "did:aw:2CiZ8hVPKtgCWtU3c1ugQtkuSyyR"
 
 # What one person's client asks in a minute in which they add a machine, join a
 # team, start an agent and exchange mail with no evidence yet held. The Go
-# client's registry_reads_test.go measures it on the real stack and fails when
-# a command asks more: the start, with the export and `who` before it; two
-# members' first messages; machine add's and team join's reads.
+# client's registry_reads_test.go counts the start on the real stack and fails
+# when one of its commands asks more. The rest are not held to these numbers:
+# the export and `who` before a start and two members' first messages are what
+# that test logged on 9 December 2026; adding a machine and joining a team are
+# the limits proposed for it that day.
 READS = Counter(
     {
         ("POST", "/v1/id-certificates/status"): 7,
