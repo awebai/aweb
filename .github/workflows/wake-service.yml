@@ -38,6 +38,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: astral-sh/setup-uv@v7
+      # The tests' own proxy reaches only this machine.
+      - run: go mod download
       - name: Start this user's systemd
         if: runner.os == 'Linux'
         run: |
