@@ -45,9 +45,9 @@ if (existsSync(at("warning-${cap}"))) answer.warning = readFileSync(at("warning-
 console.log(JSON.stringify(answer));
 `;
 
-function deployment(t) {
+function deployment(t, work = "directory") {
   const fx = v2Deployment({ t,
-    souls: { dev: { soul: { work: "directory", capabilities: { [A]: { from: "here" }, [B]: { from: "here" } } } } },
+    souls: { dev: { soul: { work, capabilities: { [A]: { from: "here" }, [B]: { from: "here" } } } } },
     capabilities: Object.fromEntries([A, B].map((cap) => [cap, { manifest: { hooks: { retire: "hook.mjs" } }, files: { "hook.mjs": hook(cap) } }])),
   });
   fx.beforeCleanup(() => { try { rmSync(join(fx.root, "dev", "instances", "dev-w", "left-by-the-hook"), { force: true }); } catch { /* none */ } });
@@ -128,8 +128,8 @@ test("a retire that ends quarantined because a hook reported incomplete cleanup 
   assert.equal(d.rowsOf(d.homeLog).some((e) => e.kind === KIND), false, "never the home's log");
 });
 
-test("an unfinished retire hook's refusal, when it is all that is left, is what a retire says, and each retry; not beside another's", async (t) => {
-  const d = deployment(t), said = "Waiting for Ada's computer. Retire the agent again when it is on.";
+for (const work of ["directory", "worktree"]) test(`an unfinished retire hook's refusal, when it is all that is left, is what a retire says, and each retry; not beside another's (${work})`, async (t) => {
+  const d = deployment(t, work), said = "Waiting for Ada's computer. Retire the agent again when it is on.";
   await d.spawn();
   for (const name of [`incomplete-${B}`, `refusal-${B}`]) writeFileSync(join(d.fx.root, name), said);
   for (const time of ["first", "retry"]) {
@@ -139,7 +139,7 @@ test("an unfinished retire hook's refusal, when it is all that is left, is what 
   assert.equal(d.retire().json().refusal, said);
   writeFileSync(join(d.fx.root, `incomplete-${A}`), "");
   const both = d.retire().json();
-  assert.equal(both.rollbackIncomplete.length, 2);
+  assert.equal(both.rollbackIncomplete.filter((item) => item.startsWith("retire hook ")).length, 2);
   assert.equal(both.refusal, undefined);
   for (const cap of [A, B]) rmSync(join(d.fx.root, `incomplete-${cap}`));
   assert.equal(d.retire().json().removedDir, true);
