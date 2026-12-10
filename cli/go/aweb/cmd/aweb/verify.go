@@ -51,7 +51,7 @@ func newVerifyCmd() *cobra.Command {
 	var registry string
 	cmd := &cobra.Command{
 		Use:   "verify [FILE|-]",
-		Short: "Verify an exported message and its responsible human without credentials",
+		Short: "Check who really sent a message",
 		Long: "Verify an exported signed message using only its original signed content,\n" +
 			"DNS and public registry reads. No identity, team, token or home is needed.\n" +
 			"FILE defaults to stdin; - also reads stdin. Export with:\n" +

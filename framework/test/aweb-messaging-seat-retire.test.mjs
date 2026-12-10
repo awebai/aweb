@@ -34,8 +34,8 @@ test("a receipt with every step unstarted: nothing to delete", (t) => {
 
 // A seat whose steps up to `last` are done, with the admission's result in its home.
 const CERTIFICATE = "0babb54a-1a31-4030-b9a5-ac90baad5ed7";
-function startedSeat(h, last) {
-  const binding = { ...receiptFor(h).binding, client: { path: "/pair/aweb" }, team: { id: "admin:acme.example", name: "admin", namespace: "acme.example" } };
+function startedSeat(h, last, team = {}) {
+  const binding = { ...receiptFor(h).binding, client: { path: "/pair/aweb" }, team: { id: "admin:acme.example", name: "admin", namespace: "acme.example", ...team } };
   let r = initialReceipt(binding);
   for (const s of STEPS.slice(0, STEPS.indexOf(last) + 1)) {
     const bytes = JSON.stringify({ admission: { team_id: binding.team.id, certificate_id: CERTIFICATE } });
@@ -60,6 +60,16 @@ test("a started agent is deregistered from wakes and its membership revoked", (t
   const r = retire(h, startedSeat(h, "wake"));
   assert.deepEqual(r.ran, [deregister(h), remove]);
   assert.deepEqual(r.meta, { retired: true });
+});
+
+test("an agent of a hosted team leaves it with its own key, through the team's service", (t) => {
+  const h = home(t), hosted = { admission: "hosted", api_base: "https://app.example/api" };
+  const r = retire(h, startedSeat(h, "wake", hosted), { env: { OATS_SETTINGS: "{}" } });
+  assert.deepEqual(r.ran, [deregister(h), ["/pair/aweb", "--identity-home", join(h, SEAT_HOME), "id", "team", "leave", "--team", "admin", "--namespace", "acme.example", "--cert-id", CERTIFICATE, "--service", "https://app.example/api", "--json"]]);
+  assert.deepEqual(r.meta, { retired: true });
+  const refused = retire(h, startedSeat(h, "wake", hosted), { env: { OATS_SETTINGS: "{}" }, answer: (argv) => argv.includes("leave") ? { status: 2, json: { error: { code: "roster_reduction_unavailable", message: "no" } } } : { status: 0, json: {} } });
+  assert.equal(refused.meta.reason, "seat_member");
+  assert.match(refused.warning, /aweb id team leave: no;.*home is kept/);
 });
 
 test("a start that stopped before its admission has nothing to undo outside the home", (t) => {

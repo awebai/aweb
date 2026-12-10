@@ -139,7 +139,7 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 				return result, raw, errOut.String()
 			}
 			first, raw, stderr := run("")
-			if first["status"] != "pending" || first["code"] != "sign_in_pending" || !strings.Contains(stderr, "initiating CLI") {
+			if first["status"] != "pending" || first["code"] != "sign_in_pending" || !strings.Contains(stderr, "8-digit code we emailed") {
 				t.Fatalf("first sign-in: %s %s", raw, stderr)
 			}
 			second, raw, _ := run(inputCode + "\n")

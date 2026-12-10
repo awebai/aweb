@@ -21,7 +21,7 @@ import (
 // newEventsCommand is aw's `events stream`, copied (cmd/aw/events.go), on
 // the standing home's verified team client.
 func newEventsCommand() *cobra.Command {
-	events := &cobra.Command{Use: "events", Short: "Event stream operations"}
+	events := &cobra.Command{Use: "events", Short: "Follow what happens as it happens"}
 	var timeout int
 	stream := &cobra.Command{
 		Use:   "stream",

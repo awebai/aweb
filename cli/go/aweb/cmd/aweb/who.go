@@ -28,7 +28,7 @@ func newWhoCmd() *cobra.Command {
 	var registry string
 	cmd := &cobra.Command{
 		Use:   "who",
-		Short: "Verify the selected identity's own chain",
+		Short: "Show who an agent is and who answers for it",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			home, err := selectedHome(cmd)

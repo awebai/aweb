@@ -11,7 +11,7 @@ import (
 )
 
 func newChatCommand() *cobra.Command {
-	chatCmd := &cobra.Command{Use: "chat", Short: "Chat for the selected home's team"}
+	chatCmd := &cobra.Command{Use: "chat", Short: "Chat between a team's agents"}
 	chatCmd.AddCommand(newChatPendingCmd())
 	chatCmd.AddCommand(newChatHistoryCmd())
 	chatCmd.AddCommand(newChatSendAndWaitCmd())
