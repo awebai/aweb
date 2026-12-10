@@ -7,7 +7,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -220,6 +222,13 @@ func TestCheckNodeRefusesUnsafeOwnershipOrPermissions(t *testing.T) {
 			t.Fatal(err)
 		}
 		node := fakeNode(t, inner, "v22.13.0")
+		// The operator's own group, which is not macOS's admin group.
+		if err := os.Chown(dir, -1, os.Getegid()); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS == "darwin" && os.Getegid() == macOSAdminGroup {
+			t.Skip("the operator's group is the admin group")
+		}
 		chmod(t, dir, 0o775)
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 		_, err := CheckNode(node)
@@ -231,6 +240,84 @@ func TestCheckNodeRefusesUnsafeOwnershipOrPermissions(t *testing.T) {
 		wantRefusal(t, err, StepInterpreter, "is owned by uid")
 	})
 }
+
+// Homebrew's layout on macOS: a directory above the interpreter the admin
+// group may write. Nothing else may be group-writable, and the bundle's own
+// directories never.
+func TestCheckNodeDirectoryAdmitsTheMacOSAdminGroupOnly(t *testing.T) {
+	const operator, other, staff = 501, 502, 20
+	cases := []struct {
+		name   string
+		goos   string
+		uid    uint32
+		gid    uint32
+		mode   uint32
+		detail string
+	}{
+		{"the operator's, admin group", "darwin", operator, macOSAdminGroup, 0o775, ""},
+		{"root's, admin group", "darwin", 0, macOSAdminGroup, 0o775, ""},
+		{"another group", "darwin", operator, staff, 0o775, "is writable by another user"},
+		{"admin group and others", "darwin", operator, macOSAdminGroup, 0o777, "is writable by another user"},
+		{"another user's, admin group", "darwin", other, macOSAdminGroup, 0o775, "is owned by uid"},
+		{"gid 80 on Linux", "linux", operator, macOSAdminGroup, 0o775, "is writable by another user"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stat syscall.Stat_t
+			if err := syscall.Lstat(canonicalTempDir(t), &stat); err != nil {
+				t.Fatal(err)
+			}
+			stat.Uid, stat.Gid = tc.uid, tc.gid
+			stat.Mode = stat.Mode&^0o777 | typedMode(stat.Mode, tc.mode)
+			err := checkNodeDirectory(tc.goos, "/d", stat, operator)
+			if tc.detail == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			wantRefusal(t, err, StepOwnership, tc.detail)
+		})
+	}
+	t.Run("the bundle's directories keep the rule", func(t *testing.T) {
+		var stat syscall.Stat_t
+		if err := syscall.Lstat(canonicalTempDir(t), &stat); err != nil {
+			t.Fatal(err)
+		}
+		stat.Uid, stat.Gid = operator, macOSAdminGroup
+		stat.Mode = stat.Mode&^0o777 | typedMode(stat.Mode, 0o775)
+		wantRefusal(t, checkControllingDirectory("/d", stat, operator), StepOwnership, "is writable by another user")
+	})
+}
+
+// On a Mac whose operator is an admin, the whole check admits a Node.js below
+// such a directory, and the bundle's digest still refuses one.
+func TestCheckNodeAdmitsHomebrewsLayout(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	cellar := filepath.Join(canonicalTempDir(t), "Cellar")
+	inner := filepath.Join(cellar, "node", "22.13.0", "bin")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(cellar, -1, macOSAdminGroup); err != nil {
+		t.Skipf("the operator cannot give a directory to the admin group: %v", err)
+	}
+	node := fakeNode(t, inner, "v22.13.0")
+	chmod(t, cellar, 0o775)
+	if _, err := CheckNode(node); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Digest(inner)
+	wantRefusal(t, err, StepOwnership, cellar+" is writable by another user")
+	chmod(t, node, 0o775)
+	_, err = CheckNode(node)
+	wantRefusal(t, err, StepInterpreter, "is writable by another user")
+}
+
+// typedMode is mode in the type of like, which differs by platform.
+func typedMode[M ~uint16 | ~uint32](like M, mode uint32) M { return M(mode) }
 
 // The version probe runs with an environment built from nothing, so an
 // inherited NODE_OPTIONS cannot load code into it.
