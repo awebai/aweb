@@ -14,6 +14,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/agentinvitation"
 	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/spf13/cobra"
@@ -348,6 +349,9 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		name = *claim.AliasHint
 	}
 	if strings.TrimSpace(name) == "" {
+		name = joinName(join.Pinned(), address)
+	}
+	if name == "" {
 		return none, usage("--name is required: this invitation leaves your name in the team to you")
 	}
 	idChain, err := profile.Chain()
@@ -374,6 +378,18 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		case <-time.After(wait):
 		}
 	}
+}
+
+// joinName is the name a person joins under when neither they nor the
+// invitation says one: the one this join was started with, or the part of
+// their address before the @. It is empty where that holds no name.
+func joinName(started *hostedJoinContext, address string) string {
+	if started != nil && started.Target != nil {
+		return started.Target.Name
+	}
+	local, _, _ := strings.Cut(address, "@")
+	name, _ := orgcreate.PersonName(local)
+	return name
 }
 
 // hostedJoinRefused reports a refused or failed admission beside the
