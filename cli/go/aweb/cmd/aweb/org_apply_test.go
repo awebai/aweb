@@ -44,7 +44,7 @@ func (o foundedOrg) published(t *testing.T) map[string]any {
 // checkOrgApply follows checkOrgPlan, which registered team product.
 func checkOrgApply(t *testing.T, o foundedOrg) {
 	o.define(t, "  admin: {}\n")
-	if out, err := o.apply(t, ""); err != nil || !strings.HasPrefix(out, "The registry holds what") {
+	if out, err := o.apply(t, ""); err != nil || !strings.HasPrefix(out, "aweb-org.yaml changes nothing") {
 		t.Fatalf("nothing to apply: %q, %v", out, err)
 	}
 
@@ -64,7 +64,7 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 	if record["definition_commit"] != nil || product == nil || product["machine_ids"].([]any)[0] != "build-1" || product["operations"].([]any)[0] != "teams.rotate" {
 		t.Fatalf("the published record: %v", record)
 	}
-	if out, err := o.plan(t); err != nil || !strings.HasPrefix(out, "The registry holds what") {
+	if out, err := o.plan(t); err != nil || !strings.HasPrefix(out, "aweb-org.yaml changes nothing") {
 		t.Fatalf("plan after apply: %q, %v", out, err)
 	}
 

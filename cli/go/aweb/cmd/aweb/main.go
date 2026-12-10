@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/spf13/cobra"
 )
@@ -26,6 +29,14 @@ type versionAnswer struct {
 	CommitRepo string `json:"commit_repo"`
 	Built      string `json:"built"`
 }
+
+// stepLimitEnvVar is how long, in milliseconds, the starter of a seat
+// binding's step lets it run before ending it (the seat start's runNative).
+const stepLimitEnvVar = "AWEB_STEP_LIMIT_MS"
+
+// stepReserve is what a step keeps of that limit, after any wait, for the
+// rest of its reads and its write.
+const stepReserve = 20 * time.Second
 
 var errVersionOutput = errors.New("write version output")
 
@@ -75,6 +86,18 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 		Short:         "aweb CLI for the standing service",
 		SilenceErrors: true,
 		SilenceUsage:  true,
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			// A seat binding's step waits out the registry's rate limit: one it
+			// ends midway leaves a half-made agent. A step that is not told its
+			// limit does not wait, as it could be ended in its write.
+			if !cmd.Flags().Changed("expected-binding-file") {
+				return
+			}
+			if ms, err := strconv.ParseUint(os.Getenv(stepLimitEnvVar), 10, 31); err == nil {
+				limit := time.Duration(ms) * time.Millisecond
+				cmd.SetContext(awid.WithRegistryReadWait(cmd.Context(), time.Now().Add(limit-stepReserve)))
+			}
+		},
 	}
 	stdout := &trackedWriter{w: out}
 	root.SetOut(stdout)
@@ -120,7 +143,10 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(newContactsCmd())
 	root.AddCommand(newEventsCommand())
 	root.AddCommand(newPluginCommand())
-	root.AddCommand(newSpawnCommand())
+	for verb := range frameworkVerbs {
+		root.AddCommand(newFrameworkCommand(verb))
+	}
+	root.AddCommand(newMachineCommand())
 	return root
 }
 

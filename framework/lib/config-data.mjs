@@ -37,11 +37,7 @@ function boundedYaml(source, limits) {
 /** The syntax `format: "auto"` reads a document as: one that opens with `{` or `[` is strict JSON, anything
  *  else YAML. A writer that rewrites a document keeps it in the syntax this names (lib/local-edit.mjs). */
 export const isJsonSource = (source) => /^[\s]*[\[{]/.test(source);
-/** `keyOrder: true` (YAML only) adds `keyOrder`: for each decoded mapping's JSON pointer (the root is ""),
- *  its keys in document order. Plain object enumeration moves integer-like keys first; a reader whose
- *  data has a declared order iterates through `keyOrder` instead. Without the option the result is
- *  exactly `{value, origins, integrity}`. */
-export function parseConfigData(input, { format = "auto", origin = null, limits: requested = {}, keyOrder = false } = {}) {
+export function parseConfigData(input, { format = "auto", origin = null, limits: requested = {} } = {}) {
   const limits = dataLimits({ maxBytes: 1024 * 1024, ...requested });
   const data = typeof input === "string" ? input : byteView(input);
   const size = typeof data === "string" ? Buffer.byteLength(data, "utf8") : data.byteLength;
@@ -49,10 +45,7 @@ export function parseConfigData(input, { format = "auto", origin = null, limits:
   const source = decodeUtf8(input);
   canonicalJson(origin, { maxBytes: 64 * 1024, maxDepth: 16, maxEntries: 1024 });
   if (!["auto", "json", "yaml"].includes(format)) throw oatsError("invalid-declaration", "unsupported configuration syntax");
-  if (typeof keyOrder !== "boolean") throw oatsError("invalid-declaration", "keyOrder must be true or false");
   const json = format === "json" || (format === "auto" && isJsonSource(source));
-  if (keyOrder && json) throw oatsError("invalid-declaration", "keyOrder is available for YAML documents only");
-  const order = keyOrder ? Object.create(null) : null;
   const origins = Object.create(null);
   let entries = 0;
   const mark = (pointer, depth, node) => {
@@ -95,7 +88,6 @@ export function parseConfigData(input, { format = "auto", origin = null, limits:
       if (isSeq(node)) return node.items.map((child, i) => decode(child, `${pointer}/${i}`, depth + 1));
       if (isMap(node)) {
         const result = Object.create(null);
-        const keys = order ? (order[pointer] = []) : null;
         for (const pair of node.items) {
           const key = pair.key;
           if (!isScalar(key) || typeof key.value !== "string" || key.anchor || key.tag
@@ -103,7 +95,6 @@ export function parseConfigData(input, { format = "auto", origin = null, limits:
             throw oatsError("invalid-declaration", "portable YAML mapping keys must be literal strings without merge syntax");
           }
           if (Object.hasOwn(result, key.value)) throw oatsError("invalid-declaration", "duplicate portable YAML key");
-          keys?.push(key.value);
           result[key.value] = decode(pair.value, `${pointer}/${pointerKey(key.value)}`, depth + 1);
         }
         return result;
@@ -114,6 +105,5 @@ export function parseConfigData(input, { format = "auto", origin = null, limits:
     // Enforce Unicode-scalar/finite JSON semantics even for YAML core scalars.
     canonicalJson(value, limits);
   }
-  const integrity = bytesIntegrity(Buffer.from(source, "utf8"));
-  return order ? { value, origins, integrity, keyOrder: order } : { value, origins, integrity };
+  return { value, origins, integrity: bytesIntegrity(Buffer.from(source, "utf8")) };
 }

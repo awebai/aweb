@@ -68,6 +68,8 @@ type statusEnv struct {
 	ctrl   map[string]string
 
 	httpStatus         int
+	throttled          int    // how many requests are first answered 429
+	retryAfter         string // a 429's Retry-After
 	rawBody            []byte
 	brokenBody         bool
 	dnsFailure         bool
@@ -145,6 +147,11 @@ func (env *statusEnv) RoundTrip(r *http.Request) (*http.Response, error) {
 	gate := env.gate[request.Domain]
 	delay, status, raw, advance, broken := env.httpDelay, env.httpStatus, env.rawBody, env.advanceDuringFetch, env.brokenBody
 	answer := env.status[request.Domain]
+	if env.throttled > 0 {
+		env.throttled--
+		status = 429
+	}
+	retryAfter := env.retryAfter
 	env.mu.Unlock()
 	if gate != nil {
 		select {
@@ -165,7 +172,11 @@ func (env *statusEnv) RoundTrip(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(payload)), Request: r}
 	}
 	if status != 200 {
-		return respond(status, []byte(`{"detail":"registry unavailable"}`)), nil
+		r := respond(status, []byte(`{"detail":"registry unavailable"}`))
+		if retryAfter != "" {
+			r.Header.Set("Retry-After", retryAfter)
+		}
+		return r, nil
 	}
 	if broken {
 		r := respond(200, nil)
@@ -344,6 +355,43 @@ func TestStatusClientAFailedFirstReadHasNoEvidence(t *testing.T) {
 	e := env.evidence(nil)
 	if e.AgeSeconds != nil || env.verdict(e).Reason != "evidence_unavailable" {
 		t.Fatalf("evidence age=%v", ageOf(e))
+	}
+}
+
+// Only a context that waits for the registry reads again after a 429: for
+// every other reader it is a failed refresh (docs/id-certificates.md), so a
+// registry a sender chose cannot stall it.
+func TestStatusClientAThrottledReadIsMadeAgainForAContextThatWaits(t *testing.T) {
+	read := func(env *statusEnv, ctx context.Context) *IDChainEvidence {
+		return env.client.IDChainEvidence(ctx, env.bundle("alice", "coordinator"), statusSubject, "example.com")
+	}
+	for name, c := range map[string]struct {
+		ctx      func(*testing.T) context.Context
+		hint     string
+		requests int
+		answered bool
+	}{
+		"it waits": {func(*testing.T) context.Context {
+			return WithRegistryReadWait(context.Background(), time.Now().Add(time.Hour))
+		}, "0", 2, true},
+		"it does not wait": {func(*testing.T) context.Context { return context.Background() }, "0", 1, false},
+		"the wait is past its deadline": {func(t *testing.T) context.Context {
+			ctx, cancel := context.WithTimeout(WithRegistryReadWait(context.Background(), time.Now().Add(time.Hour)), 30*time.Second)
+			t.Cleanup(cancel)
+			return ctx
+		}, "45", 1, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newStatusEnv(t)
+			env.set(func() { env.throttled = 1; env.retryAfter = c.hint })
+			e := read(env, c.ctx(t))
+			if (e.AgeSeconds != nil) != c.answered {
+				t.Fatalf("age=%v", ageOf(e))
+			}
+			if r, _ := env.counts(); r != c.requests {
+				t.Fatalf("requests=%d, want %d", r, c.requests)
+			}
+		})
 	}
 }
 

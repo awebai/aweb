@@ -7,6 +7,11 @@ import { existsSync } from "node:fs";
 import { resolve, dirname, relative, sep, isAbsolute, join } from "node:path";
 import { oatsError } from "./errors.mjs";
 
+/** The file an organisation's directory is defined by (lib/organisation.mjs). */
+export const ORG_FILE = "aweb-org.yaml";
+/** Whether `dir` is a deployment: it holds the file loadLocal (lib/workspace.mjs) finds. */
+export const isDeployment = (dir) => existsSync(join(dir, ORG_FILE)) || existsSync(join(dir, "oats-local.yaml"));
+
 /** Is there a Git marker (`.git` dir or worktree pointer file) at or above `dir`?
  * Filesystem-only: it answers "does Git own this location" even when the git
  * binary is missing, refuses the repo (dubious ownership), or cannot read its

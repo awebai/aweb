@@ -28,7 +28,7 @@ const { team_admission_home: _owner, ...hosted0 } = complete;
 const hosted = { ...hosted0, hosted_invitation_file: "/srv/machine/invitation" };
 
 test("the host settings are exactly the binding's machine facts, with any one admission route", () => {
-  assert.deepEqual([...HOST_SETTINGS].sort(), [...Object.keys(complete), "hosted_invitation_file", "team_admission_handoff"].sort());
+  assert.deepEqual([...HOST_SETTINGS].sort(), [...Object.keys(complete), "hosted_invitation_file", "team_admission_handoff", "team_founder_home"].sort());
 });
 
 test("a team whose key is held elsewhere admits by its hand-off directory, as the one route", () => {
@@ -37,6 +37,16 @@ test("a team whose key is held elsewhere admits by its hand-off directory, as th
   for (const other of [{ team_admission_home: "/srv/owner" }, { hosted_invitation_file: "/srv/machine/invitation" }]) {
     const both = { ...handoff, ...other };
     assert.equal(readHostSettings(both, hostOrigins(both)).code, "seat_settings_invalid");
+  }
+});
+
+test("a founder home is the one route, and only the host may name it", () => {
+  const founder = { ...hosted0, team_founder_home: "/srv/founder" };
+  assert.deepEqual(readHostSettings(founder, hostOrigins(founder)), { ok: true, settings: founder });
+  const both = { ...founder, team_admission_handoff: "/srv/machine/handoff" };
+  assert.equal(readHostSettings(both, hostOrigins(both)).code, "seat_settings_invalid");
+  for (const kind of ["workspace", "soul", "spawn"]) {
+    assert.equal(readHostSettings(founder, { ...hostOrigins(founder), "/team_founder_home": { kind, at: "x" } }).code, "seat_settings_not_host");
   }
 });
 

@@ -81,7 +81,7 @@ func newOrgCheckCommand() *cobra.Command {
 			for i, team := range definition.Teams {
 				names[i] = team.Name
 			}
-			if _, err := fmt.Fprintf(out, "%s is valid: %s, %s (%s).\n", orgDefinitionFile, definition.Organization, counted(len(names), "team"), strings.Join(names, ", ")); err != nil {
+			if _, err := fmt.Fprintf(out, "%s is valid: %s, %s (%s).\n", orgDefinitionFile, definition.Organization, howMany(len(names), "team"), strings.Join(names, ", ")); err != nil {
 				return err
 			}
 			if len(unchecked) > 0 {
@@ -112,7 +112,7 @@ func (d *orgDefinition) unchecked() []string {
 	return found
 }
 
-func counted(n int, noun string) string {
+func howMany(n int, noun string) string {
 	if n != 1 {
 		noun += "s"
 	}
@@ -132,7 +132,7 @@ func writeOrgProblems(out io.Writer, problems []orgProblem, asJSON bool) error {
 			return err
 		}
 	}
-	_, err := fmt.Fprintf(out, "%s. Nothing was changed.\n", counted(len(problems), "problem"))
+	_, err := fmt.Fprintf(out, "%s. Nothing was changed.\n", howMany(len(problems), "problem"))
 	return err
 }
 

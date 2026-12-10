@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,7 +61,16 @@ func testRegistryTLSDirectory(t *testing.T) string {
 	return registryTLSDirectory
 }
 
+// The environment and directory this test process started with: what it
+// shares between tests is built and run in them, whatever the test that first
+// needs it has changed.
+var processEnviron []string
+var processDirectory string
+
 func TestMain(m *testing.M) {
+	if zone := os.Getenv(clientZoneEnv); zone != "" {
+		os.Exit(runAsClient(zone))
+	}
 	proxy, err := startLoopbackProxy()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -81,7 +92,18 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	if processDirectory, err = os.Getwd(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	processEnviron = os.Environ()
 	status := m.Run()
+	for _, err := range []error{stopSharedStacks(), removeSharedBinary()} {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			status = 1
+		}
+	}
 	if registryTLSDirectory != "" {
 		if err := os.RemoveAll(registryTLSDirectory); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -164,119 +186,309 @@ func proxyConnect(client net.Conn) {
 
 // TXTResolver resolves the stack's zone over real DNS packets.
 func (s realStack) TXTResolver() awid.TXTResolver {
-	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(s.DNSPort))
-	return &awid.NetTXTResolver{Resolver: &net.Resolver{
+	return &awid.NetTXTResolver{Resolver: zoneResolver(s.zoneAddress())}
+}
+
+func (s realStack) zoneAddress() string {
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(s.DNSPort))
+}
+
+// zoneResolver asks the DNS server at address.
+func zoneResolver(address string) *net.Resolver {
+	return &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var dialer net.Dialer
 			return dialer.DialContext(ctx, "udp", address)
 		},
-	}}
+	}
+}
+
+// clientZoneEnv makes a run of this test binary the aweb client itself, in
+// its own process, whose DNS is the stack's server at the address it holds.
+const clientZoneEnv = "AWEB_TEST_CLIENT_ZONE"
+
+func runAsClient(zone string) int {
+	net.DefaultResolver = zoneResolver(zone)
+	return run()
 }
 
 // privateRedis starts a redis-server of this test's own, with no
 // persistence, and stops it when the test ends.
-func privateRedis(t *testing.T, ctx context.Context) string {
+func privateRedis(t *testing.T) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	url, stop, err := startRedis()
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(stop)
+	return url
+}
+
+// startRedis starts a private redis-server, with no persistence, and returns
+// its URL and what stops it.
+func startRedis() (string, func(), error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
 	port := listener.Addr().(*net.TCPAddr).Port
 	if err := listener.Close(); err != nil {
-		t.Fatal(err)
+		return "", nil, err
+	}
+	directory, err := os.MkdirTemp("", "aweb-redis-")
+	if err != nil {
+		return "", nil, err
 	}
 	server := exec.Command("redis-server", "--port", strconv.Itoa(port), "--bind", "127.0.0.1",
-		"--save", "", "--appendonly", "no", "--dir", t.TempDir())
+		"--save", "", "--appendonly", "no", "--dir", directory)
 	if err := server.Start(); err != nil {
-		t.Fatalf("start redis-server: %v", err)
+		_ = os.RemoveAll(directory)
+		return "", nil, fmt.Errorf("start redis-server: %w", err)
 	}
-	t.Cleanup(func() {
+	stop := func() {
 		_ = server.Process.Kill()
 		_ = server.Wait()
-	})
+		_ = os.RemoveAll(directory)
+	}
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		conn, err := net.DialTimeout("tcp", address, 200*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
-			return "redis://" + address + "/0"
+			return "redis://" + address + "/0", stop, nil
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("redis-server did not listen on %s: %v", address, err)
+			stop()
+			return "", nil, fmt.Errorf("redis-server did not listen on %s: %w", address, err)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 }
 
 // fixtureCommand runs aweb_fixture.py in the server project's environment.
-func fixtureCommand(t *testing.T) *exec.Cmd {
-	t.Helper()
-	script, err := filepath.Abs("../../../../../scripts/test-egress/aweb_fixture.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	project, err := filepath.Abs("../../../../../server")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return exec.Command("uv", "run", "--offline", "--frozen", "--project", project, "python", script)
+func fixtureCommand() *exec.Cmd {
+	repository := filepath.Join(processDirectory, "../../../../..")
+	command := exec.Command("uv", "run", "--offline", "--frozen", "--project", filepath.Join(repository, "server"),
+		"python", filepath.Join(repository, "scripts/test-egress/aweb_fixture.py"))
+	command.Dir = processDirectory
+	return command
 }
 
-// startRealStack runs the fixture for domain, whose _awid record names
+// stackRun is a running aweb_fixture.py.
+type stackRun struct {
+	realStack
+	command *exec.Cmd
+	input   io.WriteCloser
+	output  *bufio.Scanner
+	redis   func()
+	// leased is set while a test holds this stack as its own.
+	leased bool
+}
+
+// runStack starts the fixture on environ with settings and waits until it is
+// ready. It needs PGHOST for the host PostgreSQL, where the fixture creates
+// and drops its own database.
+func runStack(environ []string, settings map[string]string) (_ *stackRun, err error) {
+	if os.Getenv("PGHOST") == "" {
+		return nil, errors.New("PGHOST must name the host PostgreSQL for the real AWID stack")
+	}
+	redisURL, stopRedis, err := startRedis()
+	if err != nil {
+		return nil, err
+	}
+	run := &stackRun{command: fixtureCommand(), redis: stopRedis}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, run.stop())
+		}
+	}()
+	run.command.Env = append(slices.Clone(environ), "REDIS_URL="+redisURL)
+	for name, value := range settings {
+		run.command.Env = append(run.command.Env, name+"="+value)
+	}
+	run.command.Stderr = os.Stderr
+	if run.input, err = run.command.StdinPipe(); err != nil {
+		return nil, err
+	}
+	output, err := run.command.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	run.output = bufio.NewScanner(output)
+	if err := run.command.Start(); err != nil {
+		return nil, fmt.Errorf("start the real stack: %w", err)
+	}
+	if !run.output.Scan() {
+		return nil, errors.New("the real stack exited before publishing readiness")
+	}
+	if err := json.Unmarshal(run.output.Bytes(), &run.realStack); err != nil {
+		return nil, fmt.Errorf("real stack readiness %q: %w", run.output.Bytes(), err)
+	}
+	if run.RegistryURL == "" || run.DNSPort == 0 {
+		return nil, fmt.Errorf("real stack readiness %q lacks the registry or the DNS zone", run.output.Bytes())
+	}
+	return run, nil
+}
+
+// stop closes the fixture's input, at which it drops its database and exits.
+func (r *stackRun) stop() error {
+	defer r.redis()
+	if r.command.Process == nil {
+		return nil
+	}
+	if err := r.input.Close(); err != nil {
+		return fmt.Errorf("close the real stack's input: %w", err)
+	}
+	if err := r.command.Wait(); err != nil {
+		return fmt.Errorf("real stack: %w", err)
+	}
+	return nil
+}
+
+// lease gives the stack one test's settings, in place of the last test's:
+// its domains in the DNS zone, its request receipts, and a rate limit
+// allowance nothing has used.
+func (r *stackRun) lease(settings map[string]string) error {
+	line, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	if _, err := r.input.Write(append(line, '\n')); err != nil {
+		return fmt.Errorf("lease the real stack: %w", err)
+	}
+	if !r.output.Scan() {
+		return errors.New("the real stack exited before answering a lease")
+	}
+	var answer struct {
+		Leased string `json:"leased"`
+	}
+	if err := json.Unmarshal(r.output.Bytes(), &answer); err != nil || answer.Leased != settings["AW_COMMAND_DOMAIN"] {
+		return fmt.Errorf("the real stack answered the lease of %q with %q (%v)", settings["AW_COMMAND_DOMAIN"], r.output.Bytes(), err)
+	}
+	return nil
+}
+
+// leasedSettings are the settings that belong to one test on a shared stack
+// (aweb_fixture.py's LEASED).
+var leasedSettings = []string{
+	"AW_COMMAND_DOMAIN", "AW_COMMAND_CONTROLLER", "AW_COMMAND_DNS_REGISTRY", "AW_COMMAND_DNS_RECORD_FILE",
+	"AW_COMMAND_TEAM_REGISTRY_DOMAIN", "AW_COMMAND_TEAM_REGISTRY_CONTROLLER", "AW_COMMAND_HTTP_RECEIPTS",
+}
+
+// sharedSettings are the settings of a stack that tests share: those that
+// ask for the same ones share a stack.
+var sharedSettings = []string{
+	"AW_COMMAND_STANDING", "AW_COMMAND_SERVER_HOST", "AW_COMMAND_SERVER_MOUNT",
+	"AW_COMMAND_SERVER_PUBLIC_ORIGIN", "AW_COMMAND_SERVER_REGISTRY",
+	"AW_COMMAND_TLS_DIR", "AWEB_MEMBER_STANDING",
+}
+
+// sharedStacks are this process's, by what sharedStackKey tells apart.
+var sharedStacks = map[string]*stackRun{}
+
+// sharedStackKey names the shared stack that serves settings. A test whose
+// settings change how the services behave, or that has any in its
+// environment, where a lease does not look, has a stack of its own.
+func sharedStackKey(settings map[string]string) (string, bool) {
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "AW_COMMAND_") || slices.Contains(sharedSettings, name) {
+			return "", false
+		}
+	}
+	var key []string
+	for name, value := range settings {
+		switch {
+		case slices.Contains(sharedSettings, name):
+			key = append(key, name+"="+value)
+		case !slices.Contains(leasedSettings, name):
+			return "", false
+		}
+	}
+	// The second registry and the receipts are part of the stack; which
+	// domain and which file they serve is the lease's.
+	for _, name := range []string{"AW_COMMAND_TEAM_REGISTRY_DOMAIN", "AW_COMMAND_HTTP_RECEIPTS"} {
+		if settings[name] != "" {
+			key = append(key, name)
+		}
+	}
+	slices.Sort(key)
+	return strings.Join(key, " "), true
+}
+
+func stopSharedStacks() error {
+	var stopping sync.WaitGroup
+	errs := make(chan error, len(sharedStacks))
+	for _, run := range sharedStacks {
+		stopping.Go(func() { errs <- run.stop() })
+	}
+	stopping.Wait()
+	close(errs)
+	var all []error
+	for err := range errs {
+		all = append(all, err)
+	}
+	return errors.Join(all...)
+}
+
+// startRealStack gives t the real stack for domain, whose _awid record names
 // controller and, when dnsRegistry is set, that explicit registry. env adds
-// fixture settings, such as AW_COMMAND_SERVER_HOST and AW_COMMAND_SERVER_MOUNT.
-// It returns the readiness line. It needs PGHOST for the host PostgreSQL,
-// where it creates and drops its own database.
+// fixture settings, such as AW_COMMAND_SERVER_HOST and
+// AW_COMMAND_SERVER_MOUNT. Tests that ask for the same settings take turns on
+// one stack; one whose settings cannot be shared, or that holds that stack
+// already, has its own.
 func startRealStack(t *testing.T, ctx context.Context, domain, controller, dnsRegistry string, env ...string) realStack {
 	t.Helper()
-	if os.Getenv("PGHOST") == "" {
-		t.Fatal("PGHOST must name the host PostgreSQL for the real AWID stack")
+	settings := map[string]string{
+		"AW_COMMAND_TLS_DIR":      testRegistryTLSDirectory(t),
+		"AW_COMMAND_DOMAIN":       domain,
+		"AW_COMMAND_CONTROLLER":   controller,
+		"AW_COMMAND_DNS_REGISTRY": dnsRegistry,
 	}
-	// The stack stops when its input closes, in cleanup; it must outlive the
-	// test's own context, which is cancelled first.
-	command := fixtureCommand(t)
-	command.Env = append(os.Environ(),
-		"REDIS_URL="+privateRedis(t, ctx),
-		"AW_COMMAND_DOMAIN="+domain,
-		"AW_COMMAND_CONTROLLER="+controller,
-		"AW_COMMAND_DNS_REGISTRY="+dnsRegistry,
-		"AW_COMMAND_TLS_DIR="+testRegistryTLSDirectory(t),
-	)
-	command.Env = append(command.Env, env...)
-	command.Stderr = os.Stderr
-	input, err := command.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		settings[name] = value
 	}
-	output, err := command.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := command.Start(); err != nil {
-		t.Fatalf("start the real stack: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := input.Close(); err != nil {
-			t.Errorf("close the real stack's input: %v", err)
+	key, shareable := sharedStackKey(settings)
+	run := sharedStacks[key]
+	if !shareable || (run != nil && run.leased) {
+		// The stack must outlive the test's own context, which is cancelled
+		// before cleanup stops it.
+		own, err := runStack(os.Environ(), settings)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err := command.Wait(); err != nil {
-			t.Errorf("real stack: %v", err)
+		t.Cleanup(func() {
+			if err := own.stop(); err != nil {
+				t.Error(err)
+			}
+		})
+		return own.realStack
+	}
+	if run == nil {
+		var err error
+		if run, err = runStack(processEnviron, settings); err != nil {
+			t.Fatal(err)
+		}
+		sharedStacks[key] = run
+	}
+	lease := map[string]string{}
+	for _, name := range leasedSettings {
+		lease[name] = settings[name]
+	}
+	if err := run.lease(lease); err != nil {
+		t.Fatal(err)
+	}
+	run.leased = true
+	t.Cleanup(func() {
+		run.leased = false
+		if err := run.lease(map[string]string{}); err != nil {
+			t.Error(err)
 		}
 	})
-	scanner := bufio.NewScanner(output)
-	if !scanner.Scan() {
-		t.Fatal("the real stack exited before publishing readiness")
-	}
-	var stack realStack
-	if err := json.Unmarshal(scanner.Bytes(), &stack); err != nil {
-		t.Fatalf("real stack readiness %q: %v", scanner.Bytes(), err)
-	}
-	if stack.RegistryURL == "" || stack.DNSPort == 0 {
-		t.Fatalf("real stack readiness %q lacks the registry or the DNS zone", scanner.Bytes())
-	}
-	return stack
+	return run.realStack
 }
 
 func newKey(t *testing.T) ed25519.PrivateKey {
@@ -345,7 +557,7 @@ func TestRealStackWritesItsZoneFile(t *testing.T) {
 // refusal names both selectors, nothing is ready and no zone file is written.
 func TestRealStackRefusesALiveRecordWithZoneFiles(t *testing.T) {
 	directory := t.TempDir()
-	command := fixtureCommand(t)
+	command := fixtureCommand()
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "PGHOST=") && !strings.HasPrefix(entry, "REDIS_URL=") {
 			command.Env = append(command.Env, entry)

@@ -145,6 +145,13 @@ func organisationRecordBytes(record map[string]any, domain, registry string) ([]
 	return []byte("aweb.organisation-record/1\n" + raw), nil
 }
 
+// CheckOrganisationRecord is whether record can be signed and published for
+// domain at registry.
+func CheckOrganisationRecord(record map[string]any, domain, registry string) error {
+	_, err := organisationRecordBytes(record, domain, registry)
+	return err
+}
+
 func SignOrganisationRecord(record map[string]any, domain, registry string, key ed25519.PrivateKey) (map[string]any, error) {
 	raw, err := organisationRecordBytes(record, domain, registry)
 	if err != nil {

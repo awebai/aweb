@@ -111,7 +111,10 @@ func IDCertificateID(c map[string]any) (string, error) {
 	}
 	return fmt.Sprintf("sha256:%x", sha256.Sum256(raw)), nil
 }
-func idCertificateDomain(value any) bool {
+
+// IDCertificateDomain reports whether value is a domain an ID certificate
+// can name: lowercase DNS labels, at most 253 characters.
+func IDCertificateDomain(value any) bool {
 	d, ok := value.(string)
 	if !ok || len(d) > 253 {
 		return false
@@ -162,7 +165,7 @@ func KeyResponseIDTree(response map[string]any) IDTreeEnrollmentResult {
 		return malformed
 	}
 	domain, ok := tree["domain"].(string)
-	if len(tree) != 2 || !ok || !idCertificateDomain(domain) {
+	if len(tree) != 2 || !ok || !IDCertificateDomain(domain) {
 		return malformed
 	}
 	return IDTreeEnrollmentResult{State: "enrolled", Domain: &domain}
@@ -235,7 +238,7 @@ func idCertificateBinding(c map[string]any) error {
 	if c["kind"] == "human" && !strings.HasPrefix(c["id"].(string), "did:aw:") {
 		return invalid
 	}
-	if !idCertificateDomain(c["domain"]) {
+	if !IDCertificateDomain(c["domain"]) {
 		return idCertificateRefusal(IDRefusalInvalidDomain)
 	}
 	p, ok := c["parent"].(map[string]any)
@@ -244,7 +247,7 @@ func idCertificateBinding(c map[string]any) error {
 	}
 	switch p["kind"] {
 	case "namespace":
-		if !idCertificateDomain(p["id"]) {
+		if !IDCertificateDomain(p["id"]) {
 			return idCertificateRefusal(IDRefusalInvalidDomain)
 		}
 		if p["id"] != c["domain"] {

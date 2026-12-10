@@ -151,7 +151,19 @@ func TestGuardedApprove(t *testing.T) {
 		}
 	})
 
-	t.Run("a new approval reads the machine and team: with no DNS it signs nothing", func(t *testing.T) {
+	t.Run("status no longer live when it would sign: unavailable, nothing signed", func(t *testing.T) {
+		binding, key, invitation, q, requestID := w.receivedFromSeat(t, "4b5c6d7e-8f90-4415-a628-a21425364759")
+		file := w.approveEffect(t, binding, key, approveAttempt, requestID, q, true)
+		logBefore := issuanceEntries(t, machine)
+		afterGuardedApproveChecks = func() { seatEvidenceNow = func() time.Time { return time.Now().Add(seatEvidenceLive) } }
+		defer func() { afterGuardedApproveChecks, seatEvidenceNow = nil, time.Now }()
+		requireGuardRefusal(t, w.guardedApprove(t, resolver, machine, requestID, file), codeSeatBindingUnavailable, 1)
+		if inv := w.machineInvitation(t, invitation); inv.Request.State != awid.IDRequestPending || !reflect.DeepEqual(issuanceEntries(t, machine), logBefore) {
+			t.Fatal("an approval on old status signed")
+		}
+	})
+
+	t.Run("a new approval reads the live status: with no DNS it signs nothing", func(t *testing.T) {
 		binding, key, invitation, q, requestID := w.receivedFromSeat(t, "3a4b5c6d-7e8f-4304-b517-910214253647")
 		logBefore := issuanceEntries(t, machine)
 		requireGuardRefusal(t, w.guardedApprove(t, failingTXTResolver{}, machine, requestID, w.approveEffect(t, binding, key, approveAttempt, requestID, q, true)), codeSeatBindingUnavailable, 1)

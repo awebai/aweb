@@ -48,6 +48,11 @@ class FakeRedis:
 
     async def eval(self, script, numkeys, key, ttl):
         self.eval_calls.append(((script, numkeys, key, ttl), ()))
+        if "DECR" in script:
+            if key not in self._counts:
+                return 0
+            self._counts[key] -= 1
+            return self._counts[key]
         current = self._counts.get(key, 0) + 1
         self._counts[key] = current
         return current

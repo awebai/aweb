@@ -17,7 +17,7 @@ from awid_service.deps import get_db, get_domain_verifier
 from awid.dns_verify import DnsVerificationError
 from awid.pagination import encode_cursor, validate_pagination_params
 from awid_service.delivery_origin import validate_delivery_origin
-from awid.ratelimit import rate_limit_dep
+from awid.ratelimit import count_signer, rate_limit_dep
 from awid.dns_auth import (
     enforce_timestamp_skew,
     require_timestamp,
@@ -619,6 +619,7 @@ async def update_namespace(
                 status_code=403,
                 detail="Only the namespace controller can update namespace metadata",
             )
+        await count_signer(request, f"namespace:{domain}")
         if sets_record:
             _verify_record_for_update(
                 request, domain, body.organisation_record, existing["controller_did"]
@@ -737,6 +738,8 @@ async def rotate_namespace_controller(
         if existing is None:
             raise HTTPException(status_code=404, detail="Namespace not found")
 
+        await count_signer(request, f"namespace:{domain}")
+
         if parent_namespace is not None:
             await record_delegation(tx, domain=domain, parent=parent_namespace)
         row = await tx.fetch_one(
@@ -849,6 +852,7 @@ async def rotate_namespace_with_previous_key(
             body["previous_did_key"],
         ):
             raise _coded("head_conflict", 409)
+        await count_signer(request, f"namespace:{domain}")
         row = await tx.fetch_one(
             """
             UPDATE {{tables.dns_namespaces}}
@@ -1006,6 +1010,7 @@ async def delete_namespace(
                 status_code=403,
                 detail="Only the namespace controller can delete",
             )
+        await count_signer(request, f"namespace:{domain}")
 
         active_cert = await tx.fetch_one(
             """

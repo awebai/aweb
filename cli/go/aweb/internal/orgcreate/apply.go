@@ -14,8 +14,8 @@ func Apply(ctx context.Context, home, domain string, client *awid.RegistryClient
 	if err != nil {
 		return err
 	}
+	defer done()
 	keys, err := op.keys()
-	done()
 	if err != nil {
 		return err
 	}

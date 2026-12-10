@@ -1,0 +1,444 @@
+"""Controls for seat_case.py's step 5 judges: each accepts the shape the client and the seat start write
+(aweb id_team_admit_guarded.go guardedAdmitOutput, admitEffectArguments; id_team_fetch_guarded.go
+guardedFetchOutput; aweb.messaging lib/receipt.mjs STEPS) and refuses each way it can be wrong.
+Run: python3 -B test_seat_case.py"""
+
+import copy
+import hashlib
+import json
+import shlex
+import unittest
+
+import seat_case as sc
+
+TEAM, NAMESPACE, REGISTRY = (
+    "admin:awebai.org",
+    "awebai.org",
+    "https://registry.awebai.org",
+)
+BINDING, ATTEMPT = (
+    "0b6f0f5e-6a0e-4c4b-9a52-2c3a4f1b7d10",
+    "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d",
+)
+SEAT, ALIAS = "did:key:z6MkSeat", "seat-1"
+
+
+def request() -> bytes:
+    return (
+        json.dumps(
+            {
+                "surface": {"name": "standing-seat-binding", "version": 1},
+                "mode": "effect",
+                "binding": {
+                    "binding_id": BINDING,
+                    "team": {
+                        "id": TEAM,
+                        "admission": "handoff",
+                        "admission_home": None,
+                    },
+                },
+                "seat": {"did_key": SEAT},
+                "call": {
+                    "operation": "admit",
+                    "attempt_key": ATTEMPT,
+                    "arguments": {
+                        "team": "admin",
+                        "namespace": NAMESPACE,
+                        "did": SEAT,
+                        "name": ALIAS,
+                        "registry_url": REGISTRY,
+                    },
+                },
+                "prior": None,
+                "membership": {"path": "/m.json", "sha256": "a" * 64},
+            },
+            indent=2,
+        )
+        + "\n"
+    ).encode()
+
+
+def answer(raw: bytes, status="admitted") -> dict:
+    return {
+        "surface": {"name": "standing-seat-binding", "version": 1},
+        "mode": "effect",
+        "operation": "admit",
+        "binding_id": BINDING,
+        "attempt_key": ATTEMPT,
+        "intent_sha256": hashlib.sha256(raw).hexdigest(),
+        "status": status,
+        "admission": {
+            "team_id": TEAM,
+            "registry_url": REGISTRY,
+            "member_did_key": SEAT,
+            "certificate_id": "cert-1",
+            "certificate_sha256": "b" * 64,
+        },
+        "registration": "current",
+    }
+
+
+class Handoff(unittest.TestCase):
+    def test_the_request_is_this_binding_s_admit_of_the_seat_and_the_copy_is_its_bytes(
+        self,
+    ):
+        raw = request()
+        self.assertEqual(
+            sc.check_handoff_request(raw, raw, TEAM),
+            dict(
+                binding_id=BINDING,
+                attempt_key=ATTEMPT,
+                seat=SEAT,
+                alias=ALIAS,
+                sha256=hashlib.sha256(raw).hexdigest(),
+                team="admin",
+                namespace=NAMESPACE,
+            ),
+        )
+        with self.assertRaises(sc.Refused):
+            sc.check_handoff_request(raw, raw + b" ", TEAM)
+        for change in (
+            lambda r: r["binding"]["team"].update(admission="controller"),
+            lambda r: r["binding"]["team"].update(id="admin:other.test"),
+            lambda r: r["call"].update(operation="fetch"),
+            lambda r: r["call"]["arguments"].update(did="did:key:z6MkOther"),
+            lambda r: r.update(mode="check"),
+        ):
+            changed = json.loads(request())
+            change(changed)
+            data = json.dumps(changed).encode()
+            with self.assertRaises(sc.Refused):
+                sc.check_handoff_request(data, data, TEAM)
+
+    def test_only_pending_or_unavailable_is_run_again(self):
+        raw = request()
+        self.assertFalse(sc.run_again(answer(raw)))
+        self.assertTrue(sc.run_again(answer(raw, "pending")))
+        self.assertTrue(
+            sc.run_again(
+                {"error": {"code": "seat_binding_unavailable", "message": "busy"}}
+            )
+        )
+        self.assertFalse(
+            sc.run_again({"error": {"code": "seat_binding_mismatch", "message": "no"}})
+        )
+
+    def test_the_admission_answers_the_handed_off_request_settled_and_current(self):
+        raw = request()
+        facts = sc.check_handoff_request(raw, raw, TEAM)
+        for status in ("admitted", "recovered", "already_admitted"):
+            self.assertEqual(
+                sc.check_admitted(answer(raw, status), 0, facts, TEAM),
+                answer(raw)["admission"],
+            )
+        good = answer(raw)
+        for change in (
+            lambda a: a.update(status="pending"),
+            lambda a: a.update(registration="unknown"),
+            lambda a: a.update(binding_id="other"),
+            lambda a: a.update(attempt_key="other"),
+            lambda a: a.update(intent_sha256="c" * 64),
+            lambda a: a["admission"].update(member_did_key="did:key:z6MkOther"),
+            lambda a: a["admission"].update(team_id="admin:other.test"),
+        ):
+            changed = copy.deepcopy(good)
+            change(changed)
+            with self.assertRaises(sc.Refused):
+                sc.check_admitted(changed, 0, facts, TEAM)
+        with self.assertRaises(sc.Refused):
+            sc.check_admitted(good, 1, facts, TEAM)
+
+
+class Started(unittest.TestCase):
+    def results(self):
+        raw = request()
+        admitted = answer(raw)
+        files = {
+            f"{i:02d}-result.json": {"step": step} for i, step in enumerate(sc.STEPS, 1)
+        }
+        files["01-result.json"] = {"status": "created", "seat": {"did_key": SEAT}}
+        files["07-result.json"] = admitted
+        files["08-result.json"] = {
+            "status": "installed",
+            "team_id": TEAM,
+            "alias": ALIAS,
+            "certificate_id": "cert-1",
+            "binding_id": BINDING,
+        }
+        return files, admitted["admission"]
+
+    def test_every_step_has_its_result_the_admit_is_the_answer_and_the_fetch_its_certificate(
+        self,
+    ):
+        files, admission = self.results()
+        sc.check_started(files, admission, BINDING, TEAM)
+        for change in (
+            lambda f: f.pop("10-result.json"),
+            lambda f: f["01-result.json"]["seat"].update(did_key="did:key:z6MkOther"),
+            lambda f: f["07-result.json"].update(status="pending"),
+            lambda f: f["08-result.json"].update(certificate_id="cert-2"),
+            lambda f: f["08-result.json"].update(binding_id="other"),
+            lambda f: f["08-result.json"].update(team_id="admin:other.test"),
+        ):
+            changed = copy.deepcopy(files)
+            change(changed)
+            with self.assertRaises(sc.Refused):
+                sc.check_started(changed, admission, BINDING, TEAM)
+
+
+class Package(unittest.TestCase):
+    def test_the_package_is_the_source_s_framework_package_and_the_workspace_names_its_commit(
+        self,
+    ):
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parents[3]
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        with tempfile.TemporaryDirectory() as root:
+            package = sc.staged_tree(repo, revision, Path(root), TEAM, "/home/machine")
+            source = subprocess.run(
+                ["git", "rev-parse", f"{revision}:framework/oats-package"],
+                cwd=repo,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            self.assertEqual(package["tree"], source)
+            workspace = (Path(root) / "host" / "oats-workspace.yaml").read_text()
+            self.assertIn(
+                f"oats.framework: git:file:///home/machine/oats/package@{package['commit']}",
+                workspace,
+            )
+            self.assertIn(f'team: "{TEAM}"', workspace)
+            self.assertIn(
+                "aweb.messaging: { from: package }",
+                (Path(root) / "host" / "souls" / "seat" / "soul.yaml").read_text(),
+            )
+
+
+class Umask(unittest.TestCase):
+    def test_the_staged_tree_is_readable_by_the_machine_user_whatever_the_umask(self):
+        import os
+        import stat
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parents[3]
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        with tempfile.TemporaryDirectory() as root:
+            staged = Path(root) / "k8-seat"
+            previous = os.umask(0o077)
+            try:
+                sc.staged_tree(repo, revision, staged, TEAM, "/home/machine")
+            finally:
+                os.umask(previous)
+            entries = [staged, *staged.rglob("*")]
+            self.assertGreater(len(entries), 10)
+            for entry in entries:
+                mode = entry.lstat().st_mode
+                if stat.S_ISLNK(mode):
+                    continue
+                with self.subTest(entry=str(entry.relative_to(root))):
+                    self.assertTrue(mode & stat.S_IROTH)
+                    if stat.S_ISDIR(mode):
+                        self.assertTrue(mode & stat.S_IXOTH)
+
+
+class NoTeamKey(unittest.TestCase):
+    def test_a_home_holding_a_team_key_is_refused(self):
+        sc.check_holds_no_team_key(
+            ["cert.json", "signing.key", "admissions"], "the seat home"
+        )
+        sc.check_holds_no_team_key([], "the machine home")
+        for where in ("the seat home", "the machine home"):
+            with self.subTest(where=where), self.assertRaises(sc.Refused):
+                sc.check_holds_no_team_key(["signing.key", "team-keys"], where)
+
+
+class Maintenance(unittest.TestCase):
+    def test_staging_starts_no_git_maintenance_that_could_repack_the_tree_later(self):
+        import os
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        repo = Path(__file__).resolve().parents[3]
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        with tempfile.TemporaryDirectory() as root:
+            trace = Path(root) / "trace2"
+            with mock.patch.dict(os.environ, {"GIT_TRACE2": str(trace)}):
+                sc.staged_tree(
+                    repo, revision, Path(root) / "k8-seat", TEAM, "/home/machine"
+                )
+            commands = []
+            for line in trace.read_text().splitlines():
+                parts = line.split(None, 3)
+                if len(parts) < 4 or not (
+                    parts[2] == "start" or parts[2].startswith("child_start")
+                ):
+                    continue
+                argv = shlex.split(parts[3])
+                while argv and not argv[0].endswith("git"):
+                    argv.pop(0)
+                argv = argv[1:]
+                while argv[:1] == ["-c"]:
+                    argv = argv[2:]
+                commands.append(argv[0] if argv else "")
+            self.assertIn("commit", commands)
+            self.assertEqual(
+                [
+                    c
+                    for c in commands
+                    if c in {"maintenance", "repack", "gc", "pack-objects"}
+                ],
+                [],
+            )
+
+
+HOME = "/home/machine/oats/deployment/agents/seat/instances/seat-1"
+SEAT_HOME = f"{HOME}/.aweb-standing-seat"
+
+
+def registered() -> dict:
+    return {
+        "status": "registered",
+        "home": HOME,
+        "identity_home": SEAT_HOME,
+        "team_id": TEAM,
+        "delivery": "channel",
+        "runtime_delivery": "external",
+    }
+
+
+def wake_status() -> dict:
+    return {
+        "updated_at": "2026-12-09T10:00:00Z",
+        "state_dir": "/home/machine/.config/aweb-standing/wake",
+        "daemon_running": False,
+        "max_streams": 64,
+        "streams": [],
+        "instances": [
+            {
+                "home": HOME,
+                "identity_home": SEAT_HOME,
+                "delivery": "channel",
+                "phase": "pending",
+                "paused": False,
+                "receive_identities": [
+                    {
+                        "identity_home": SEAT_HOME,
+                        "team_id": TEAM,
+                        "stream_admitted": False,
+                    }
+                ],
+            }
+        ],
+        "readiness": {
+            "home": HOME,
+            "ready": False,
+            "code": "daemon_not_running",
+            "reason": "Start the wake service.",
+        },
+        "control_error": "no standing wake store",
+    }
+
+
+class Wake(unittest.TestCase):
+    def test_the_seat_s_home_is_registered_for_its_own_identity_in_the_team(self):
+        self.assertEqual(
+            sc.check_registered(registered(), wake_status(), HOME, TEAM),
+            wake_status()["instances"][0],
+        )
+        for change in (
+            lambda r, w: r.update(status="pending"),
+            lambda r, w: r.update(home="/elsewhere"),
+            lambda r, w: r.update(identity_home=HOME),
+            lambda r, w: r.update(team_id="admin:other.test"),
+            lambda r, w: w["readiness"].update(code="home_not_registered"),
+            lambda r, w: w["readiness"].update(home="/elsewhere"),
+            lambda r, w: w.update(daemon_running=True),
+            lambda r, w: w.update(instances=[]),
+            lambda r, w: w.update(instances=w["instances"] * 2),
+            lambda r, w: w["instances"][0].update(identity_home=HOME),
+            lambda r, w: w["instances"][0].update(receive_identities=[]),
+            lambda r, w: w["instances"][0]["receive_identities"][0].update(
+                team_id="admin:other.test"
+            ),
+            lambda r, w: w.update(registration_faults=[{"path": "x", "reason": "bad"}]),
+        ):
+            result, status = registered(), wake_status()
+            change(result, status)
+            with self.assertRaises(sc.Refused):
+                sc.check_registered(result, status, HOME, TEAM)
+
+
+SENT, CONVERSATION = (
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+)
+
+
+def delivered() -> dict:
+    return {
+        "status": "delivered",
+        "message_id": SENT,
+        "conversation_id": CONVERSATION,
+        "recipient_did": SEAT,
+        "recipient_stable_id": "",
+        "delivered_at": "2026-12-09T10:00:00Z",
+    }
+
+
+def inbox(*messages) -> dict:
+    return {"messages": list(messages), "has_more": False}
+
+
+def reply(**change) -> dict:
+    return {
+        "message_id": "33333333-3333-4333-8333-333333333333",
+        "conversation_id": CONVERSATION,
+        "from_alias": ALIAS,
+        "from_did": SEAT,
+        "subject": "Re: Hello agent",
+        "body": "No inference provider is configured.",
+        "verification_status": "verified",
+        **change,
+    }
+
+
+class Seat(unittest.TestCase):
+    def test_a_failed_call_says_what_it_printed_on_either_stream(self):
+        import subprocess
+
+        for streams in (("the error", ""), ("", "the error")):
+            failed = subprocess.CompletedProcess([], 1, *streams)
+            seat = sc.Seat(lambda *a, **k: failed, "c", "/home/machine", "/pair")
+            with self.subTest(streams=streams):
+                with self.assertRaisesRegex(sc.Refused, "n: exited 1: .*the error"):
+                    seat.ok("n", [])
+
+
+if __name__ == "__main__":
+    unittest.main()

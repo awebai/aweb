@@ -243,7 +243,7 @@ test("workspace v2 CLI over the Northwind fixture: sync (exit 0, lock v3 written
     r = oats(["sync", "--json", "--dir", elsewhere], { cwd: base, env, base });
     assert.equal(r.status, 1); assert.equal(envelope(r).error.code, "E_LOCAL_MISSING");
     r = oats(["capabilities", "--dir", elsewhere], { cwd: base, env, base });
-    assert.equal(r.status, 1); assert.match(r.stderr, /no oats-local\.yaml/);
+    assert.equal(r.status, 1); assert.match(r.stderr, /no aweb-org\.yaml or oats-local\.yaml/);
 
     // ---- doctor reports the lock offline (no remote access) ----
     r = oats(["doctor", dep], { cwd: dep, env, base });

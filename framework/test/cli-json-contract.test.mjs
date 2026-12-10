@@ -206,10 +206,10 @@ test("oats spawn --json failures are one stdout envelope, stable codes, nonzero 
     return doc;
   };
   for (const c of cases) envelope(fx.cli([...c.args, "--no-launch"]), c.code, c.args.join(" "));
-  // No deployment in reach (no oats-local.yaml) → E_LOCAL_MISSING, naming onboard.
+  // No deployment in reach (no aweb-org.yaml or oats-local.yaml) → E_LOCAL_MISSING, naming aweb org create.
   const bare = temp();
   const none = envelope(fx.cli(["spawn", "dev", "--json", "--dir", bare, "--no-launch"], { cwd: bare }), "E_LOCAL_MISSING", "spawn outside a deployment");
-  assert.match(none.error.message, /oats onboard/);
+  assert.match(none.error.message, /aweb org create/);
   // A deployment whose agents/ root is missing → E_NO_DEPLOYMENT, naming the remedy.
   rmSync(fx.root, { recursive: true });
   const rootless = envelope(fx.cli(["spawn", "dev", "--json", "--no-launch"]), "E_NO_DEPLOYMENT", "spawn in a deployment without agents/");

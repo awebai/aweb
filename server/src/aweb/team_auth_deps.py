@@ -44,6 +44,7 @@ from aweb.connection_scope import request_memo
 from aweb.deps import get_db
 from awid.identity_observation import IdentityKindObservation
 from aweb.id_chain_auth import (
+    LiveStatus,
     authenticate_id_chain,
     read_id_chain_header,
     selected_id_registry,
@@ -832,11 +833,12 @@ async def verify_request_certificate(
         # An identity whose verified chain selects another registry is read
         # there: a 404 at this server's own registry does not say it is
         # unknown or unenrolled (docs/id-certificates.md:965-1011).
+        status = LiveStatus() if live else None
         selected = await selected_id_registry(
             request,
             did_key=did_key,
             did_aw=cert_info.get("member_did_aw", "") or "",
-            live=live,
+            status=status,
         )
         binding = await verify_identity_binding(
             request,
@@ -853,7 +855,7 @@ async def verify_request_certificate(
         ):
             # The selected registry's own enrollment must agree with the chain.
             raise IdentityBindingError(IdentityBindingCode.MISMATCH)
-        await authenticate_id_chain(request, binding, live=live)
+        await authenticate_id_chain(request, binding, live=live, status=status)
     cert_info["_identity_evidence"] = identity_evidence
     cert_info["identity_kind"] = getattr(request.state, "identity_kind", None)
     cert_info["identity_binding"] = binding

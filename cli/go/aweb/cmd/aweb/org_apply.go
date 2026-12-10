@@ -3,9 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os/exec"
 	"path/filepath"
@@ -45,7 +43,7 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 	commit := definitionCommit(ctx, definition.source)
 	plan.record["definition_commit"] = commit
 	if len(plan.changes) == 0 && (commit == nil || commit == plan.current["definition_commit"]) {
-		return plan.write(out, asJSON, "unchanged", "The registry holds what aweb-org.yaml says. There is nothing to apply.")
+		return plan.write(out, asJSON, "unchanged", nothingToApply)
 	}
 	if home == "" {
 		home = filepath.Join(".aweb-founder", definition.Organization)
@@ -61,15 +59,6 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 		return err
 	}
 	return plan.write(out, asJSON, "applied", "Applied.")
-}
-
-// write prints the plan's changes, one line each, then conclusion.
-func (p *orgPlan) write(out io.Writer, asJSON bool, status, conclusion string) error {
-	if asJSON {
-		return json.NewEncoder(out).Encode(map[string]any{"status": status, "organization": p.record["domain"], "registry_url": p.registryURL, "changes": p.changes})
-	}
-	_, err := fmt.Fprintln(out, strings.Join(append(p.changes, conclusion), "\n"))
-	return err
 }
 
 // definitionCommit is the commit checked out here when its aweb-org.yaml is

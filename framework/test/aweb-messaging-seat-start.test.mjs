@@ -15,11 +15,13 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, renameSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, INVITATION_POLL_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, PENDING_RETRY_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
+import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, ANSWER_POLL_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, PENDING_RETRY_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const MACHINE_KEY = "did:key:z6MkMachine";
 const SEAT_KEY = "did:key:z6MkSeat";
+// The chain the seat's import installs in its home: public bytes a hand-off carries to the admitter.
+const SEAT_CHAIN = "{\"certificates\":[\"seat\",\"machine\",\"person\"]}";
 const REQUEST_BYTES = '{"request":"signed by the seat"}\n';
 const RESPONSE_BODY = '{"certificate":"signed by the machine","request_id":"req-1"}';
 const EFFECT_STEPS = ["create", "invite", "request", "receive", "approve", "import", "admit", "certificate", "connect", "wake"];
@@ -27,7 +29,7 @@ const EFFECT_STEPS = ["create", "invite", "request", "receive", "approve", "impo
 const OPERATION = { certificate: "fetch" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-function world(t, { hosted = false, handoff = false, personRead = false } = {}) {
+function world(t, { hosted = false, handoff = false, founder = false, personRead = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aweb-seat-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "agents", "dev", "instances", "dev-1");
@@ -56,6 +58,11 @@ function world(t, { hosted = false, handoff = false, personRead = false } = {}) 
     settings.team_admission_handoff = join(root, "handoff");
     mkdirSync(settings.team_admission_handoff, { mode: 0o700 });
   }
+  // A team whose key this operator's founder home holds admits from it.
+  if (founder) {
+    delete settings.team_admission_home;
+    settings.team_founder_home = join(root, "founder");
+  }
   // With no reader home, the bound person reads the team.
   if (personRead) delete settings.team_reader_home;
   const origins = Object.fromEntries(Object.keys(settings).map((k) => [`/${k}`, { kind: "host", at: "oats-local.yaml" }]));
@@ -69,14 +76,17 @@ function world(t, { hosted = false, handoff = false, personRead = false } = {}) 
     resolve: (f) => ({ status: 0, json: { surface: f.surface, mode: "resolve", binding: { ...f.expected, issuer: { ...f.expected.issuer, did_key: MACHINE_KEY } }, machine: {}, team: {} } }),
     before_create: (f) => ({ status: 0, json: { surface: f.surface, mode: "check", stage: "before_create", binding_id: f.binding.binding_id, seat_home: "fresh" } }),
     create: (f, bytes) => ({ status: 0, json: { surface: f.surface, mode: "effect", operation: "create", binding_id: f.binding.binding_id, attempt_key: f.call.attempt_key, intent_sha256: sha(bytes), status: "created", seat: { did_key: SEAT_KEY } } }),
-    before_issue: (f) => ({ status: 0, json: { surface: f.surface, mode: "check", stage: "before_issue", binding_id: f.binding.binding_id, seat: f.seat } }),
     invite: (f, bytes) => stamped(f, bytes, { invitation_id: "inv-1", kind: "agent" }),
     // The native request publishes Q itself, before it answers.
     request: (f, bytes) => { writeFileSync(f.call.arguments.out, REQUEST_BYTES, { flag: "wx", mode: 0o600 }); return stamped(f, bytes, { request_id: "req-1" }); },
     receive: (f, bytes) => stamped(f, bytes, { request_id: "req-1" }),
     approve: () => ({ status: 0, json: JSON.parse(RESPONSE_BODY), stdout: `${RESPONSE_BODY}\n` }),
-    import: (f, bytes) => stamped(f, bytes, { identity: SEAT_KEY }),
-    before_admission: (f) => ({ status: 0, json: { surface: f.surface, mode: "check", stage: "before_admission", binding_id: f.binding.binding_id, seat: { ...f.seat, identity_scope: "local", valid: true } } }),
+    // The native import installs the seat's chain in its home, as id-chain.json.
+    import: (f, bytes) => {
+      mkdirSync(f.binding.seat_home, { recursive: true });
+      writeFileSync(join(f.binding.seat_home, "id-chain.json"), SEAT_CHAIN, { mode: 0o600 });
+      return stamped(f, bytes, { identity: SEAT_KEY });
+    },
     // The guarded admission prints one closed JSON line; its exact bytes are the owner's receipt.
     admit: (f, bytes) => printed({
       surface: f.surface, mode: "effect", operation: "admit", binding_id: f.binding.binding_id, attempt_key: f.call.attempt_key, intent_sha256: sha(bytes), status: "admitted",
@@ -86,7 +96,8 @@ function world(t, { hosted = false, handoff = false, personRead = false } = {}) 
   };
   // The hosted accept prints one closed JSON line, the same as the controller's admission.
   answers.accept = (f, bytes) => printed({ ...answers.admit(f, bytes).json, operation: "accept" });
-  answers.before_activation = (f) => ({ status: 0, json: { surface: f.surface, mode: "check", stage: "before_activation", binding_id: f.binding.binding_id, machine: {}, team: {}, seat: f.seat, admission: { certificate_id: f.admission.certificate_id, certificate_sha256: f.admission.certificate_sha256, verified: true } } });
+  // The mint writes the invitation to its new file, at 0600.
+  answers["invite-agent"] = (argv) => { writeFileSync(argv[argv.indexOf("--out") + 1], "aw_inv_v1_token\n", { flag: "wx", mode: 0o600 }); return printed({ status: "invited" }); };
   answers.fetch = (f, bytes) => stamped(f, bytes, { team_id: f.binding.team.id, alias: "dev-1", certificate_id: f.call.arguments.certificate_id, cert_path: "/seat/team-certs/crew.pem" }, "installed");
   answers.connect = (f, bytes) => stamped(f, bytes, { team_id: f.call.arguments.team_id, alias: "dev-1", aweb_url: f.call.arguments.api_base, workspace_id: "ws-1" }, "connected");
   answers.wake = (f, bytes) => stamped(f, bytes, { home: f.binding.instance_home, identity_home: f.binding.seat_home, team_id: f.binding.team.id, delivery: "session", runtime_delivery: "external-session" }, "registered");
@@ -97,6 +108,7 @@ function world(t, { hosted = false, handoff = false, personRead = false } = {}) 
     calls.push(argv);
     timeouts.push(options.timeoutMs);
     if (argv.includes("show-server")) return answers["show-server"];
+    if (argv.includes("invite-agent")) return answers["invite-agent"](argv);
     const i = argv.indexOf("--expected-binding-file");
     if (i >= 0) {
       const bytes = readFileSync(argv[i + 1]);
@@ -110,12 +122,12 @@ function world(t, { hosted = false, handoff = false, personRead = false } = {}) 
   return { root, home, settings, env, calls, timeouts, frames, answers, printed, run, publish, client };
 }
 
-const subcommand = (argv) => { const at = argv.findIndex((a) => ["id", "workspace", "wake"].includes(a)); return argv.slice(at, at + 3).join(" "); };
-const ORDER = ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id seat-binding preflight", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id seat-binding preflight", "id team add-member", "id seat-binding preflight", "id team fetch-cert", "workspace connect --team", "wake register --registration-json"];
+const subcommand = (argv) => { const at = argv.findIndex((a) => ["id", "team", "workspace", "wake"].includes(a)); return argv.slice(at, at + 3).join(" "); };
+const ORDER = ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "workspace connect --team", "wake register --registration-json"];
 // A start that ran every step: the answer has nothing to report.
-const completed = (answer, what = "the start completes") => assert.deepEqual(answer, { ok: true }, what);
+const completed = (answer, what = "the start completes") => assert.equal(answer.ok, true, `${what}: ${answer.message}`);
 
-test("the reads pass, frame 1 binds the seat, each guarded effect runs in order for its published attempt after its check, and the start completes", (t) => {
+test("the reads pass, frame 1 binds the seat, each guarded effect runs in order for its published attempt, and the start completes", (t) => {
   const w = world(t);
   const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
   completed(answer);
@@ -182,11 +194,6 @@ test("the reads pass, frame 1 binds the seat, each guarded effect runs in order 
   assert.deepEqual(w.calls[3], [w.client.path, "--identity-home", binding.seat_home, "id", "create", "--local", "--expected-binding-file", effects.create.path, "--json"]);
   assert.deepEqual(JSON.parse(results.create.bytes).seat, { did_key: SEAT_KEY });
 
-  // before_issue checks the seat that create answered.
-  const issue = JSON.parse(readFileSync(join(dir, "binding-before_issue.json"), "utf8"));
-  assert.deepEqual(issue, { surface, mode: "check", stage: "before_issue", binding, seat: { did_key: SEAT_KEY }, membership });
-  assert.deepEqual(w.calls[4], [w.client.path, "id", "seat-binding", "preflight", "--expected-binding-file", join(dir, "binding-before_issue.json"), "--json"]);
-
   // Every effect after create names the seat by the key create answered.
   for (const step of EFFECT_STEPS.slice(1)) assert.deepEqual(effects[step].json.seat, { did_key: SEAT_KEY }, step);
 
@@ -195,7 +202,7 @@ test("the reads pass, frame 1 binds the seat, each guarded effect runs in order 
   assert.deepEqual(effects.invite.json.call.arguments, { kind: "agent", recipient, expires_seconds: INVITE_EXPIRES_SECONDS });
   assert.equal(effects.invite.json.prior, null);
   assert.deepEqual(effects.invite.json.membership, membership);
-  assert.deepEqual(w.calls[5], [w.client.path, "--identity-home", w.settings.enrollment_identity_home, "id", "child", "invite", "--kind", "agent", "--recipient", recipient, "--expires", `${INVITE_EXPIRES_SECONDS}s`, "--expected-binding-file", effects.invite.path, "--json"]);
+  assert.deepEqual(w.calls[4], [w.client.path, "--identity-home", w.settings.enrollment_identity_home, "id", "child", "invite", "--kind", "agent", "--recipient", recipient, "--expires", `${INVITE_EXPIRES_SECONDS}s`, "--expected-binding-file", effects.invite.path, "--json"]);
 
   // request, from the seat's home, to the machine, for the invitation invite answered; Q is the
   // fixed request file, which the native request publishes.
@@ -203,7 +210,7 @@ test("the reads pass, frame 1 binds the seat, each guarded effect runs in order 
   assert.deepEqual(effects.request.json.call.arguments, { domain: "acme.com", invitation_id: "inv-1", parent: "did:aw:machine", out: q });
   assert.equal(effects.request.json.prior, null);
   assert.equal(effects.request.json.membership, null);
-  assert.deepEqual(w.calls[6], [w.client.path, "--identity-home", binding.seat_home, "id", "parent", "request", "--domain", "acme.com", "--parent", "did:aw:machine", "--invitation-id", "inv-1", "--out", q, "--expected-binding-file", effects.request.path, "--json"]);
+  assert.deepEqual(w.calls[5], [w.client.path, "--identity-home", binding.seat_home, "id", "parent", "request", "--domain", "acme.com", "--parent", "did:aw:machine", "--invitation-id", "inv-1", "--out", q, "--expected-binding-file", effects.request.path, "--json"]);
   const requestFile = { path: q, sha256: sha(REQUEST_BYTES) };
   const prior = { request_id: "req-1", request_file: requestFile };
 
@@ -211,32 +218,27 @@ test("the reads pass, frame 1 binds the seat, each guarded effect runs in order 
   assert.deepEqual(effects.receive.json.call.arguments, { request_file: requestFile });
   assert.deepEqual(effects.receive.json.prior, prior);
   assert.equal(effects.receive.json.membership, null);
-  assert.deepEqual(w.calls[7], [w.client.path, "--identity-home", w.settings.enrollment_identity_home, "id", "child", "receive", q, "--expected-binding-file", effects.receive.path, "--json"]);
+  assert.deepEqual(w.calls[6], [w.client.path, "--identity-home", w.settings.enrollment_identity_home, "id", "child", "receive", q, "--expected-binding-file", effects.receive.path, "--json"]);
 
   // approve: its answer is the response body and one LF; the body alone is the response file.
   assert.deepEqual(effects.approve.json.call.arguments, { request_id: "req-1", out: "-" });
   assert.deepEqual(effects.approve.json.prior, prior);
   assert.deepEqual(effects.approve.json.membership, membership);
-  assert.deepEqual(w.calls[8], [w.client.path, "--identity-home", w.settings.enrollment_identity_home, "id", "child", "approve", "req-1", "--out", "-", "--expected-binding-file", effects.approve.path, "--json"]);
+  assert.deepEqual(w.calls[7], [w.client.path, "--identity-home", w.settings.enrollment_identity_home, "id", "child", "approve", "req-1", "--out", "-", "--expected-binding-file", effects.approve.path, "--json"]);
   assert.equal(results.approve.bytes.toString(), RESPONSE_BODY);
 
   // import, in the seat's home, of that response at its digest.
   assert.deepEqual(effects.import.json.call.arguments, { response_file: results.approve.ref, domain: "acme.com", registry_url: "https://registry.acme.com" });
   assert.deepEqual(effects.import.json.prior, prior);
   assert.equal(effects.import.json.membership, null);
-  assert.deepEqual(w.calls[9], [w.client.path, "--identity-home", binding.seat_home, "id", "parent", "import", results.approve.path, "--domain", "acme.com", "--registry", "https://registry.acme.com", "--expected-binding-file", effects.import.path, "--json"]);
-
-  // before_admission checks the issued seat.
-  const admission = JSON.parse(readFileSync(join(dir, "binding-before_admission.json"), "utf8"));
-  assert.deepEqual(admission, { surface, mode: "check", stage: "before_admission", binding, seat: { did_key: SEAT_KEY }, membership });
-  assert.deepEqual(w.calls[10], [w.client.path, "id", "seat-binding", "preflight", "--expected-binding-file", join(dir, "binding-before_admission.json"), "--json"]);
+  assert.deepEqual(w.calls[8], [w.client.path, "--identity-home", binding.seat_home, "id", "parent", "import", results.approve.path, "--domain", "acme.com", "--registry", "https://registry.acme.com", "--expected-binding-file", effects.import.path, "--json"]);
 
   // admit, in the team key's home, of the issued seat to the bound team under the instance's name;
   // its exact stdout is kept as the owner's receipt.
   assert.deepEqual(effects.admit.json.call.arguments, { team: "crew", namespace: "acme.com", did: SEAT_KEY, name: "dev-1", registry_url: "https://registry.acme.com" });
   assert.equal(effects.admit.json.prior, null);
   assert.deepEqual(effects.admit.json.membership, membership);
-  assert.deepEqual(w.calls[11], [w.client.path, "--identity-home", w.settings.team_admission_home, "id", "team", "add-member", "--team", "crew", "--namespace", "acme.com", "--did", SEAT_KEY, "--name", "dev-1", "--local", "--registry", "https://registry.acme.com", "--expected-binding-file", effects.admit.path, "--json"]);
+  assert.deepEqual(w.calls[9], [w.client.path, "--identity-home", w.settings.team_admission_home, "id", "team", "add-member", "--team", "crew", "--namespace", "acme.com", "--did", SEAT_KEY, "--name", "dev-1", "--local", "--registry", "https://registry.acme.com", "--expected-binding-file", effects.admit.path, "--json"]);
   const admitted = JSON.parse(results.admit.bytes);
   assert.equal(results.admit.bytes.toString(), `${JSON.stringify(admitted)}\n`, "the admission's stdout, byte for byte");
   assert.equal(admitted.admission.member_did_key, SEAT_KEY);
@@ -245,16 +247,11 @@ test("the reads pass, frame 1 binds the seat, each guarded effect runs in order 
   const Admission = { ...admitted.admission, owner_receipt: results.admit.ref };
   assert.deepEqual(Object.keys(Admission), ["team_id", "registry_url", "member_did_key", "certificate_id", "certificate_sha256", "owner_receipt"]);
 
-  // before_activation checks that Admission for the seat, with no membership.
-  const activation = JSON.parse(readFileSync(join(dir, "binding-before_activation.json"), "utf8"));
-  assert.deepEqual(activation, { surface, mode: "check", stage: "before_activation", binding, seat: { did_key: SEAT_KEY }, admission: Admission });
-  assert.deepEqual(w.calls[12], [w.client.path, "id", "seat-binding", "preflight", "--expected-binding-file", join(dir, "binding-before_activation.json"), "--json"]);
-
   // certificate: the seat, in its own home, fetches and installs the admitted certificate.
   assert.deepEqual(effects.certificate.json.call.arguments, { team: "crew", namespace: "acme.com", certificate_id: "cert-1" });
   assert.deepEqual(effects.certificate.json.prior, Admission);
   assert.equal(effects.certificate.json.membership, null);
-  assert.deepEqual(w.calls[13], [w.client.path, "--identity-home", binding.seat_home, "id", "team", "fetch-cert", "--team", "crew", "--namespace", "acme.com", "--cert-id", "cert-1", "--expected-binding-file", effects.certificate.path, "--json"]);
+  assert.deepEqual(w.calls[10], [w.client.path, "--identity-home", binding.seat_home, "id", "team", "fetch-cert", "--team", "crew", "--namespace", "acme.com", "--cert-id", "cert-1", "--expected-binding-file", effects.certificate.path, "--json"]);
   assert.equal(JSON.parse(results.certificate.bytes).status, "installed");
 
   // connect: the seat, in its own home, connects to the bound team at the bound service, continuing
@@ -262,7 +259,7 @@ test("the reads pass, frame 1 binds the seat, each guarded effect runs in order 
   assert.deepEqual(effects.connect.json.call.arguments, { team_id: "crew:acme.com", api_base: "https://app.acme.com/api" });
   assert.deepEqual(effects.connect.json.prior, Admission);
   assert.equal(effects.connect.json.membership, null);
-  assert.deepEqual(w.calls[14], [w.client.path, "--identity-home", binding.seat_home, "workspace", "connect", "--team", "crew:acme.com", "--service", "https://app.acme.com/api", "--expected-binding-file", effects.connect.path, "--json"]);
+  assert.deepEqual(w.calls[11], [w.client.path, "--identity-home", binding.seat_home, "workspace", "connect", "--team", "crew:acme.com", "--service", "https://app.acme.com/api", "--expected-binding-file", effects.connect.path, "--json"]);
   assert.equal(JSON.parse(results.connect.bytes).status, "connected");
 
   // wake: the registration file names the instance home, the seat as the primary and receiving
@@ -274,11 +271,11 @@ test("the reads pass, frame 1 binds the seat, each guarded effect runs in order 
   assert.deepEqual(effects.wake.json.call.arguments, { registration_file: { path: W, sha256: sha(registration) } });
   assert.deepEqual(effects.wake.json.prior, Admission);
   assert.equal(effects.wake.json.membership, null);
-  assert.deepEqual(w.calls[15], [w.client.path, "wake", "register", "--registration-json", W, "--expected-binding-file", effects.wake.path, "--json"]);
+  assert.deepEqual(w.calls[12], [w.client.path, "wake", "register", "--registration-json", W, "--expected-binding-file", effects.wake.path, "--json"]);
   assert.equal(JSON.parse(results.wake.bytes).status, "registered");
 
   // Limits: each effect its own, each read the usual.
-  w.timeouts.forEach((limit, i) => assert.equal(limit, [3, 5, 6, 7, 8, 9, 11, 13, 14, 15].includes(i) ? EFFECT_TIMEOUT_MS : NATIVE_TIMEOUT_MS, ORDER[i]));
+  w.timeouts.forEach((limit, i) => assert.equal(limit, i >= 3 ? EFFECT_TIMEOUT_MS : NATIVE_TIMEOUT_MS, ORDER[i]));
   assert.ok(EFFECT_TIMEOUT_MS > 60_000, "past the create's own 60-second check deadline");
 
   // Frames: the binding, then each effect intended and then done, in order, nothing else moving.
@@ -356,17 +353,6 @@ test("a resumed or already-made create of this attempt is done", (t) => {
   }
 });
 
-test("a refused before_issue stops with create done and nothing issued", (t) => {
-  const w = world(t);
-  w.answers.before_issue = () => ({ status: 2, json: { error: { code: "seat_binding_mismatch", message: "the seat holds an installed chain" } } });
-  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
-  assert.equal(answer.code, "seat_binding_mismatch");
-  assert.match(answer.message, /the seat holds an installed chain/);
-  assert.equal(w.frames.length, 3);
-  assert.equal(w.frames[2].steps.create.state, "done");
-  assert.equal(w.frames[2].steps.invite.state, "unstarted");
-});
-
 test("a refused or unknown effect after create keeps its step intended, the steps before it done, and runs nothing after it", (t) => {
   const endings = { refused: { status: 2, json: { error: { code: "seat_binding_mismatch", message: "another attempt holds it" } } }, unknown: { status: -1, json: null, stdout: "" } };
   for (const [i, step] of EFFECT_STEPS.entries()) {
@@ -437,16 +423,6 @@ test("a request whose answer is done but whose request file is not there is not 
   assert.equal(answer.code, "seat_native_unreadable");
   assert.match(answer.message, /request stays intended/);
   assert.equal(w.frames.at(-1).steps.request.state, "intended");
-});
-
-test("a refused before_admission stops with the seat issued and admit unstarted", (t) => {
-  const w = world(t);
-  w.answers.before_admission = () => ({ status: 2, json: { error: { code: "seat_binding_mismatch", message: "another machine's leaf" } } });
-  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
-  assert.equal(answer.code, "seat_binding_mismatch");
-  assert.match(answer.message, /another machine's leaf/);
-  assert.equal(w.frames.at(-1).steps.import.state, "done");
-  assert.equal(w.frames.at(-1).steps.admit.state, "unstarted");
 });
 
 test("an admission of this attempt that is admitted, recovered or already admitted, and current, is done", (t) => {
@@ -520,17 +496,6 @@ test("an admission with no stdout to keep as the owner's receipt is not done", (
   assert.equal(answer.code, "seat_native_unreadable");
   assert.match(answer.message, /no stdout to keep as the owner's receipt/);
   assert.equal(w.frames.at(-1).steps.admit.state, "intended");
-});
-
-test("a refused before_activation stops with the seat admitted and its certificate step unstarted", (t) => {
-  const w = world(t);
-  w.answers.before_activation = () => ({ status: 2, json: { error: { code: "seat_binding_mismatch", message: "the owner receipt is another admission's" } } });
-  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
-  assert.equal(answer.code, "seat_binding_mismatch");
-  assert.match(answer.message, /the owner receipt is another admission's/);
-  assert.equal(w.frames.at(-1).steps.admit.state, "done");
-  assert.equal(w.frames.at(-1).steps.certificate.state, "unstarted");
-  assert.ok(!w.calls.some((a) => a.includes("fetch-cert")), "the fetch is not run");
 });
 
 test("a fetch of this attempt that is already installed is done", (t) => {
@@ -688,25 +653,12 @@ test("a slow acknowledgement of the intent that uses the budget stops the start:
   assert.ok(existsSync(join(w.home, ".aweb-seat-binding-v1", "01-intent.json")), "the intent is kept");
 });
 
-test("before_issue starts only with its limit and the time after it left: otherwise the start stops after create, done", (t) => {
-  const w = world(t);
-  let clock = 1_000;
-  const now = () => clock;
-  const run = (argv, options) => { const a = w.run(argv, options); if (w.calls.length === 4) clock += HOOK_BUDGET_MS - NATIVE_TIMEOUT_MS - AFTER_RUN_MS + 1; return a; };
-  const answer = startSeat({ env: w.env, run, publish: w.publish, now });
-  assert.equal(answer.code, "seat_start_out_of_time");
-  assert.match(answer.message, /before the check before issuance/);
-  assert.match(answer.message, /partial/);
-  assert.equal(w.calls.length, 4);
-  assert.equal(w.frames[2].steps.create.state, "done");
-});
-
 test("a run with exactly its limit and the time after it left starts", (t) => {
-  // create with exactly an effect's limit left runs, and so does everything after it. The check
-  // before admission with exactly its own limit left runs; admit after it then has too little.
+  // create with exactly an effect's limit left runs, and so does everything after it. With a
+  // millisecond less after import, admit does not.
   for (const [after, left, code, calls] of [
     [3, EFFECT_TIMEOUT_MS + AFTER_RUN_MS, undefined, ORDER.length],
-    [10, NATIVE_TIMEOUT_MS + AFTER_RUN_MS, "seat_start_out_of_time", ORDER.indexOf("id team add-member")],
+    [9, EFFECT_TIMEOUT_MS + AFTER_RUN_MS - 1, "seat_start_out_of_time", ORDER.indexOf("id team add-member")],
   ]) {
     const w = world(t);
     let clock = 1_000;
@@ -843,18 +795,11 @@ test("an artifact directory that is a link refuses and writes nothing through it
 });
 
 // The hosted route (coordinator dc08bf04, 25d6d123): for a team whose key stays with the service,
-// the seat accepts the service's invitation itself, from its own home. The invitation is minted for
-// the seat's key once that key exists, and arrives as a 0600 file within the hook; admit is the same
+// the seat accepts the service's invitation itself, from its own home. The start mints it as the
+// person once the seat's key is issued, into a new 0600 file; admit is the same
 // receipt step with operation accept. A 202 is pending: the same intent runs again, reading the
 // original slot, until it settles or the hook has no room left for another run.
 
-// The invitation, as the starter delivers it: written to a temporary name at 0600, then renamed in.
-const invite = (w, mode = 0o600) => {
-  const temporary = `${w.settings.hosted_invitation_file}.part`;
-  writeFileSync(temporary, "aw_inv_v1_token\n", { mode });
-  chmodSync(temporary, mode);
-  renameSync(temporary, w.settings.hosted_invitation_file);
-};
 // A clock the start reads, which its sleeps advance; `onSleep` runs after each.
 const clocked = (onSleep = () => {}) => {
   const c = { at: 1_000, sleeps: [] };
@@ -862,7 +807,7 @@ const clocked = (onSleep = () => {}) => {
   c.sleep = (ms) => { c.sleeps.push(ms); c.at += ms; onSleep(c); };
   return c;
 };
-const HOSTED_ORDER = ORDER.map((sub) => (sub === "id team add-member" ? "id team accept-invitation" : sub));
+const HOSTED_ORDER = ORDER.flatMap((sub) => (sub === "id team add-member" ? ["team invite-agent --service", "id team accept-invitation"] : [sub]));
 const ACCEPT_AT = HOSTED_ORDER.indexOf("id team accept-invitation");
 const accepts = (w) => w.calls.filter((a) => a.includes("accept-invitation"));
 const pendingOf = (w, f, bytes, fields = {}) => w.printed({
@@ -872,18 +817,21 @@ const pendingOf = (w, f, bytes, fields = {}) => w.printed({
 
 test("with no reader home the team is read as the bound person, and the binding names no reader home", (t) => {
   const w = world(t, { hosted: true, personRead: true });
-  startSeat({ env: w.env, run: w.run, publish: w.publish });
+  startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() });
   assert.deepEqual(w.calls[0], [w.client.path, "id", "team", "show-server", "--team", "crew", "--namespace", "acme.com", "--human", "did:aw:person", "--human-domain", "acme.com", "--json"]);
   assert.equal(w.frames[0].binding.team.reader_home, null);
 });
 
 test("a hosted team's seat accepts the service's invitation from its own home, as admit with operation accept, and the start completes", (t) => {
   const w = world(t, { hosted: true });
-  invite(w);
   const c = clocked();
   completed(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }));
   assert.deepEqual(w.calls.map(subcommand), HOSTED_ORDER);
-  assert.deepEqual(c.sleeps, [], "the invitation was there: nothing waited");
+  assert.deepEqual(c.sleeps, [], "nothing waited");
+  // The person mints the invitation, for the agent its request and response name, and the seat's accept spends it.
+  const refs = join(w.home, ".aweb-seat-binding-v1");
+  assert.deepEqual(w.calls[ACCEPT_AT - 1], [w.client.path, "team", "invite-agent", "--service", "https://app.acme.com/api", "--team", "crew:acme.com", "--request", join(refs, "03-request.json"), "--response", join(refs, "05-result.json"), "--out", w.settings.hosted_invitation_file, "--human", "did:aw:person", "--human-domain", "acme.com", "--json"]);
+  assert.ok(!existsSync(w.settings.hosted_invitation_file), "the spent invitation is removed");
 
   const { binding } = w.frames[0];
   assert.equal(binding.team.admission, "hosted");
@@ -904,52 +852,19 @@ test("a hosted team's seat accepts the service's invitation from its own home, a
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "08-intent.json"))).prior.owner_receipt, { path: join(dir, "07-result.json"), sha256: sha(result) });
 });
 
-test("the start waits within the hook for the invitation, minted after import, and reads nothing of it", (t) => {
+test("a refused invitation stops the start with the service's refusal, admit unstarted and nothing accepted", (t) => {
   const w = world(t, { hosted: true });
-  const c = clocked((c) => { if (c.sleeps.length === 3) invite(w); });
-  completed(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }));
-  assert.deepEqual(c.sleeps, [INVITATION_POLL_MS, INVITATION_POLL_MS, INVITATION_POLL_MS]);
-  // The wait is after the check before admission, and before admit is intended.
-  const intended = w.frames.findIndex((f) => f.steps.admit.state === "intended");
-  assert.equal(w.frames[intended - 1].steps.import.state, "done");
-  assert.equal(accepts(w).length, 1);
-});
-
-test("with no invitation while an accept still fits, the start halts with admit unstarted and nothing dispatched", (t) => {
-  const w = world(t, { hosted: true });
-  const c = clocked();
-  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
-  assert.equal(answer.code, "seat_admission_invitation_required");
-  assert.match(answer.message, new RegExp(w.settings.hosted_invitation_file));
-  assert.match(answer.message, /partial/);
+  w.answers["invite-agent"] = () => ({ status: 1, json: { error: { code: "evidence_unavailable", message: "a live read failed" } } });
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() });
+  assert.equal(answer.code, "evidence_unavailable");
+  assert.match(answer.message, /a live read failed/);
   assert.equal(w.frames.at(-1).steps.import.state, "done");
   assert.equal(w.frames.at(-1).steps.admit.state, "unstarted");
   assert.equal(accepts(w).length, 0);
-  assert.ok(!existsSync(join(w.home, ".aweb-seat-binding-v1", "07-intent.json")), "no admit intent is written");
-  // It waited for as long as one accept and the time after it still fit, and no longer.
-  const left = HOOK_BUDGET_MS - (c.at - 1_000);
-  assert.ok(left >= ACCEPT_TIMEOUT_MS + AFTER_RUN_MS, `left ${left}`);
-  assert.ok(left < ACCEPT_TIMEOUT_MS + AFTER_RUN_MS + INVITATION_POLL_MS, `left ${left}`);
-});
-
-test("an invitation that is not a regular 0600 file is not taken: the start keeps waiting and halts", (t) => {
-  for (const make of [
-    (w) => invite(w, 0o644),
-    (w) => { writeFileSync(join(w.root, "elsewhere"), "aw_inv_v1_token\n", { mode: 0o600 }); symlinkSync(join(w.root, "elsewhere"), w.settings.hosted_invitation_file); },
-    (w) => { mkdirSync(w.settings.hosted_invitation_file); chmodSync(w.settings.hosted_invitation_file, 0o600); },
-  ]) {
-    const w = world(t, { hosted: true });
-    make(w);
-    const c = clocked();
-    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
-    assert.equal(answer.code, "seat_admission_invitation_required");
-    assert.equal(accepts(w).length, 0);
-  }
 });
 
 test("a pending accept runs again with the same intent after the service's wait, and is done when it settles", (t) => {
   const w = world(t, { hosted: true });
-  invite(w);
   let runs = 0;
   const pending = [{ reason: "unavailable", result: null }, { retry_after_seconds: null }, { retry_after_seconds: 0 }];
   w.answers.accept = (f, bytes) => (++runs <= pending.length ? pendingOf(w, f, bytes, pending[runs - 1]) : w.printed({ ...w.answers.admit(f, bytes).json, operation: "accept" }));
@@ -967,7 +882,6 @@ test("a pending accept runs again with the same intent after the service's wait,
 
 test("an accept still pending when no run fits halts with admit intended and nothing kept: no new attempt, no credit", (t) => {
   const w = world(t, { hosted: true });
-  invite(w);
   w.answers.accept = (f, bytes) => pendingOf(w, f, bytes);
   // Each wait overruns by three seconds, as a real one may: the budget is read again before each run.
   const c = clocked((c) => { c.at += 3_000; });
@@ -990,7 +904,6 @@ test("an accept still pending when no run fits halts with admit intended and not
 
 test("a pending accept is read before its admission: a pending answer has none", (t) => {
   const w = world(t, { hosted: true });
-  invite(w);
   w.answers.accept = (f, bytes) => pendingOf(w, f, bytes, { result: null, reason: "transport_uncertain" });
   const c = clocked();
   assert.equal(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }).code, "seat_admission_pending");
@@ -1002,8 +915,7 @@ test("a settled or pending accept whose ids differ from the ids the first 202 ga
     ["admitted with another certificate", (w, f, bytes) => { const j = w.answers.admit(f, bytes).json; return w.printed({ ...j, operation: "accept", admission: { ...j.admission, certificate_id: "cert-other" } }); }],
   ]) {
     const w = world(t, { hosted: true });
-    invite(w);
-    let runs = 0;
+      let runs = 0;
     w.answers.accept = (f, bytes) => (++runs === 1 ? pendingOf(w, f, bytes) : later(w, f, bytes));
     const c = clocked();
     const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
@@ -1020,8 +932,7 @@ test("a hosted accept that is not current, or refused, stops at once with admit 
     ["refused", () => ({ status: 1, json: { error: { code: "invitation_already_accepted", message: "accepted by another body" } } }), "invitation_already_accepted"],
   ]) {
     const w = world(t, { hosted: true });
-    invite(w);
-    w.answers.accept = (f, bytes) => answer(w, f, bytes);
+      w.answers.accept = (f, bytes) => answer(w, f, bytes);
     const c = clocked();
     const got = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
     assert.equal(got.code, code, what);
@@ -1044,8 +955,7 @@ test("a controller's pending admission is not run again: its route is unchanged"
 test("a pending accept whose wait is past the hook's window, or past any number, halts without another run", (t) => {
   for (const after of [3600, 2 ** 64]) {
     const w = world(t, { hosted: true });
-    invite(w);
-    // A uint64 beyond JavaScript's exact integers, as the client prints it.
+      // A uint64 beyond JavaScript's exact integers, as the client prints it.
     w.answers.accept = (f, bytes) => { const p = pendingOf(w, f, bytes); const stdout = p.stdout.replace('"retry_after_seconds":5', `"retry_after_seconds":${after === 2 ** 64 ? "18446744073709551616" : after}`); return { ...p, json: JSON.parse(stdout), stdout }; };
     const c = clocked();
     const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
@@ -1072,8 +982,7 @@ test("a pending accept outside native's closed pending variant is not taken, and
   };
   for (const [what, change] of Object.entries(changes)) {
     const w = world(t, { hosted: true });
-    invite(w);
-    // An undefined member is left out of the printed answer.
+      // An undefined member is left out of the printed answer.
     w.answers.accept = (f, bytes) => { const p = pendingOf(w, f, bytes, change); return w.printed(JSON.parse(p.stdout)); };
     const c = clocked();
     const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
@@ -1091,8 +1000,7 @@ test("a pending accept for another attempt, intent, binding or operation is not 
     operation: { operation: "admit" },
   })) {
     const w = world(t, { hosted: true });
-    invite(w);
-    w.answers.accept = (f, bytes) => pendingOf(w, f, bytes, change);
+      w.answers.accept = (f, bytes) => pendingOf(w, f, bytes, change);
     const c = clocked();
     assert.equal(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }).code, "seat_native_unreadable", what);
     assert.equal(accepts(w).length, 1, what);
@@ -1107,8 +1015,7 @@ test("a hosted accept is done only with its whole Admission: a certificate id an
     "a digest that is not 64 lowercase hex": { certificate_sha256: "C".repeat(64) },
   })) {
     const w = world(t, { hosted: true });
-    invite(w);
-    w.answers.accept = (f, bytes) => { const j = w.answers.admit(f, bytes).json; return w.printed(JSON.parse(JSON.stringify({ ...j, operation: "accept", admission: { ...j.admission, ...change } }))); };
+      w.answers.accept = (f, bytes) => { const j = w.answers.admit(f, bytes).json; return w.printed(JSON.parse(JSON.stringify({ ...j, operation: "accept", admission: { ...j.admission, ...change } }))); };
     const c = clocked();
     const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
     assert.equal(answer.code, "seat_native_unreadable", what);
@@ -1140,7 +1047,7 @@ test("a hand-off team's seat hands its admit request to the admitter and takes i
   const c = clocked((c) => { if (c.sleeps.length === 2) admitter(w); });
   completed(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }));
   assert.deepEqual(w.calls.map(subcommand), HANDOFF_ORDER, "the seat runs no admission itself");
-  assert.deepEqual(c.sleeps, [INVITATION_POLL_MS, INVITATION_POLL_MS]);
+  assert.deepEqual(c.sleeps, [ANSWER_POLL_MS, ANSWER_POLL_MS]);
 
   const { binding } = w.frames[0];
   assert.equal(binding.team.admission, "handoff");
@@ -1151,6 +1058,13 @@ test("a hand-off team's seat hands its admit request to the admitter and takes i
   assert.deepEqual(readFileSync(join(w.settings.team_admission_handoff, `${binding.binding_id}.admit.json`)), intent);
   assert.equal(statSync(join(w.settings.team_admission_handoff, `${binding.binding_id}.admit.json`)).mode & 0o777, 0o600);
   assert.equal(JSON.parse(intent).call.operation, "admit");
+  // It carries what the admitter, on another computer, needs and may not read here: the seat's
+  // installed chain as an ID chain header, and the person's hand-back, both public and covered by
+  // the request's own digest.
+  assert.deepEqual(JSON.parse(intent).evidence, {
+    seat_chain: Buffer.from(SEAT_CHAIN).toString("base64url"),
+    membership: readFileSync(w.settings.membership_handback).toString("base64"),
+  });
   // The admitter's answer is the owner's receipt, which the steps after it continue.
   const answer = readFileSync(join(w.settings.team_admission_handoff, `${binding.binding_id}.admit-answer.json`), "utf8");
   assert.equal(readFileSync(join(dir, "07-result.json"), "utf8"), answer);
@@ -1159,8 +1073,59 @@ test("a hand-off team's seat hands its admit request to the admitter and takes i
   assert.deepEqual(prior.owner_receipt, { path: join(dir, "07-result.json"), sha256: sha(answer) });
   // The Admission names the admit intent the seat handed off, which binds its receipt to this attempt.
   assert.deepEqual(prior.intent, { path: join(dir, ADMIT_INTENT), sha256: sha(intent) });
-  const activation = w.calls.find((a) => a.includes("preflight") && JSON.parse(readFileSync(a[a.indexOf("--expected-binding-file") + 1])).stage === "before_activation");
-  assert.deepEqual(JSON.parse(readFileSync(activation[activation.indexOf("--expected-binding-file") + 1])).admission.intent, prior.intent);
+});
+
+test("a founder's own team admits its seat from the founder home: the start runs the hand-off's admission itself", (t) => {
+  const w = world(t, { founder: true });
+  completed(startSeat({ env: w.env, run: w.run, publish: w.publish }));
+  assert.deepEqual(w.calls.map(subcommand), ORDER);
+  const { binding } = w.frames[0];
+  assert.deepEqual([binding.team.admission, binding.team.admission_home], ["handoff", null]);
+  const dir = join(w.home, ".aweb-seat-binding-v1");
+  const admit = w.calls.find((a) => a.includes("add-member"));
+  assert.deepEqual(admit, [w.settings.client_path, "id", "team", "add-member", "--team", "crew", "--namespace", "acme.com", "--did", SEAT_KEY, "--name", "dev-1", "--local", "--expected-binding-file", join(dir, ADMIT_INTENT), "--founder-home", w.settings.team_founder_home, "--json"]);
+  const intent = readFileSync(join(dir, ADMIT_INTENT));
+  assert.deepEqual(Object.keys(JSON.parse(intent).evidence), ["seat_chain", "membership"]);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "08-intent.json"))).prior.intent, { path: join(dir, ADMIT_INTENT), sha256: sha(intent) });
+});
+
+test("a founder home another run holds leaves admit intended, and it is not run again", (t) => {
+  const w = world(t, { founder: true });
+  w.answers.admit = () => ({ status: 1, json: { error: { code: "seat_binding_unavailable", message: "held by another run" } } });
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
+  assert.equal(answer.code, "seat_binding_unavailable");
+  assert.equal(w.calls.filter((a) => a.includes("add-member")).length, 1);
+  assert.equal(w.frames.at(-1).steps.admit.state, "intended");
+});
+
+test("only a hand-off's admit request carries evidence", (t) => {
+  const w = world(t);
+  completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));
+  const intent = JSON.parse(readFileSync(join(w.home, ".aweb-seat-binding-v1", ADMIT_INTENT)));
+  assert.equal(intent.call.operation, "admit");
+  assert.equal("evidence" in intent, false);
+});
+
+test("a hand-off whose seat home holds no installed chain hands nothing off", (t) => {
+  const w = world(t, { handoff: true });
+  const imported = w.answers.import;
+  w.answers.import = (f, bytes) => { const answer = imported(f, bytes); rmSync(join(f.binding.seat_home, "id-chain.json")); return answer; };
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() });
+  assert.equal(answer.code, "seat_artifacts_unsafe");
+  assert.match(answer.message, /id-chain\.json/);
+  assert.deepEqual(w.frames.at(-1).steps.admit, { state: "unstarted" }, "admit is not published");
+  assert.deepEqual(readdirSync(w.settings.team_admission_handoff), []);
+});
+
+test("a hand-off whose hand-back changed since the start hands nothing off", (t) => {
+  const w = world(t, { handoff: true });
+  const imported = w.answers.import;
+  w.answers.import = (f, bytes) => { writeFileSync(w.settings.membership_handback, "{\"m\":2}\n"); return imported(f, bytes); };
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() });
+  assert.equal(answer.code, "seat_settings_mismatch");
+  assert.match(answer.message, /membership_handback/);
+  assert.deepEqual(w.frames.at(-1).steps.admit, { state: "unstarted" }, "admit is not published");
+  assert.deepEqual(readdirSync(w.settings.team_admission_handoff), []);
 });
 
 test("with no answer while the hook still has room, the hand-off stops with admit intended and its request handed off", (t) => {

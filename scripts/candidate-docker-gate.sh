@@ -90,6 +90,8 @@ LOG_DIR="${log_root%/}/aweb-candidate-gate-$SOURCE_SHA-$run_id"
 # Focused pre-landing proof uses the same stages and ledger. Release candidates
 # always request the complete list and retain the origin/main requirement.
 CANDIDATE_STAGES="static checks user-paths unit artifacts integration"
+# Runs only when it is named: it needs a delivered release pair.
+NAMED_STAGES="installed-journeys"
 STAGES="${AWEB_CANDIDATE_STAGES:-}"
 REQUESTED="${STAGES:-$CANDIDATE_STAGES}"
 if [[ -z "$STAGES" ]]; then
@@ -131,12 +133,33 @@ if [[ -n "$RELEASE_FILES" ]]; then
     || refuse "AWEB_CANDIDATE_RELEASE_FILES is not one release's built files"
   external_inputs+="RELEASE_FILES=$(printf '%s\n' "$release_listing" | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"$'\n'
 fi
+# A delivered installed pair is a gate input: its identity (stage_installed_pair.py manifest: the four pins and
+# what its receipt names of source, bundle, target and version, never its directory) is in the key, so a
+# changed pair cannot reuse a pass. No pair, no entry: earlier heads keep their keys. The stage that needs one is
+# refused without it here, before its failure could be recorded under the complete gate's key.
+if [[ -n "${AWEB_GATE_PAIR_DIR:-}" ]]; then
+  installed_pair_identity="$(python3 "$ROOT/scripts/stage_installed_pair.py" identity "$AWEB_GATE_PAIR_DIR")" \
+    || refuse "the delivered installed pair does not match its pins"
+  external_inputs+="INSTALLED_PAIR=$installed_pair_identity"$'\n'
+elif [[ " $REQUESTED " == *" installed-journeys "* ]]; then
+  refuse "installed-journeys needs a release pair: set AWEB_GATE_PAIR_DIR and its pins"
+fi
 gate_setting() {
   local name="$1" default="$2" value
   value="${!name:-$default}"
   printf -v "$name" '%s' "$value"
   [[ "$value" == "$default" ]] || external_inputs+="$name=$value"$'\n'
 }
+# One installed case alone (installed_cases.py), while its journey step is worked on. It is a gate input, so its
+# pass is never reused for the whole lane, and stage_note marks every row and verdict the run records.
+stage_note=""
+if [[ -n "${AWEB_GATE_INSTALLED_CASE+set}" ]]; then
+  [[ "$REQUESTED" == installed-journeys ]] \
+    || refuse "AWEB_GATE_INSTALLED_CASE runs one installed case: request installed-journeys alone"
+  python3 "$ROOT/scripts/e2e/installed_cases.py" || refuse "AWEB_GATE_INSTALLED_CASE names no installed case"
+  external_inputs+="INSTALLED_CASE=$AWEB_GATE_INSTALLED_CASE"$'\n'
+  stage_note="case $AWEB_GATE_INSTALLED_CASE alone; not the installed lane"
+fi
 # The budget (GATE_CPUS, GATE_MEMORY_MIB, else the Docker engine's own size)
 # sizes the run. It is not a gate input: a pass at one size is the same pass at
 # another, so it stays out of the key and goes into the run's evidence.
@@ -144,7 +167,7 @@ read_budget() {
   local name value
   while IFS='=' read -r name value; do
     case "$name" in
-      GATE_CPUS|GATE_MEMORY_MIB|GATE_BUDGET_SOURCE|GATE_UNIT_CPUS|GATE_UNIT_MEMORY_MIB|GATE_LANE_SHARE_[A-Z_]*)
+      GATE_CPUS|GATE_MEMORY_MIB|GATE_BUDGET_SOURCE|GATE_UNIT_CPUS|GATE_UNIT_MEMORY_MIB|GATE_LANE_SHARE_[A-Z_]*|GATE_LANE_PRIOR_[A-Z_]*)
         [[ "$value" =~ ^[A-Za-z0-9=,._-]+$ ]] || refuse "unexpected gate budget value for $name"
         printf -v "$name" '%s' "$value" ;;
       *) refuse "unexpected gate budget output: $name" ;;
@@ -197,7 +220,7 @@ fi
 pending=""
 reused=""
 for stage in $REQUESTED; do
-  [[ " $CANDIDATE_STAGES " == *" $stage "* ]] || refuse "unknown stage '$stage'"
+  [[ " $CANDIDATE_STAGES $NAMED_STAGES " == *" $stage "* ]] || refuse "unknown stage '$stage'"
   if [[ "$(recorded "$stage" | cut -f3)" == passed ]]; then
     reused="${reused:+$reused }$stage"
     printf 'gate: tree %s already passed %s; original log %s\n' "$TREE" "$stage" "$(recorded "$stage" | cut -f6)"
@@ -213,7 +236,7 @@ for stage in $REQUESTED; do
   fi
 done
 if [[ -z "$pending" ]]; then
-  printf 'gate: tree %s passed %s; no stages run\n' "$TREE" "$REQUESTED"
+  printf 'gate: tree %s passed %s; no stages run%s\n' "$TREE" "$REQUESTED" "${stage_note:+ ($stage_note)}"
   exit 0
 fi
 
@@ -274,6 +297,10 @@ read_budget <<<"$plan_assignments"
   for lane in ${pending/static/}; do
     share="GATE_LANE_SHARE_$(printf '%s' "$lane" | tr 'a-z-' 'A-Z_')"
     printf 'lane_share\t%s\t%s\n' "$lane" "${!share}"
+    # A lane with no receipt yet is weighted by a declared prior (measured-work.json provisional_lanes):
+    # recorded beside its share, never as measured work.
+    prior="GATE_LANE_PRIOR_$(printf '%s' "$lane" | tr 'a-z-' 'A-Z_')"
+    [[ -z "${!prior:-}" ]] || printf 'lane_prior\t%s\t%s\tUNMEASURED\n' "$lane" "${!prior}"
   done
 } > "$LOG_DIR/budget.tsv"
 source "$ROOT/scripts/candidate-cleanup.sh"
@@ -447,6 +474,15 @@ if [[ -n "$release_listing" ]]; then
     || refuse "the lanes' copy of the release files differs from the gated files"
   printf '%s\n' "$release_listing" > "$LOG_DIR/release-files.sha256"
 fi
+# The installed-journeys lane's admitted release pair, delivered by the gate's pair transport at
+# AWEB_GATE_PAIR_DIR with its pins: checked, then staged read-only on the bind root, where the lane and its
+# worlds' containers read it at the same path.
+installed_pair=""
+if [[ " $pending " == *" installed-journeys "* ]]; then
+  installed_pair="$docker_bind_root/installed-pair"
+  python3 "$ROOT/scripts/stage_installed_pair.py" stage "$AWEB_GATE_PAIR_DIR" "$installed_pair" \
+    || refuse "the delivered installed pair does not match its pins"
+fi
 socket_gid="$(docker run --rm \
   --label "aweb.candidate-gate=$resource_label" \
   --memory "$redis_memory" --pids-limit "$redis_pids" \
@@ -464,6 +500,19 @@ done
 run_lane() {
   local lane="$1" name="$runner_name-$1" builder="$builder_name" lane_status=0
   local pg="$owned_network-$1-postgres" redis="$owned_network-$1-redis"
+  local -a pair_args=()
+  if [[ "$lane" == installed-journeys && -n "$installed_pair" ]]; then
+    pair_args=(
+      -e AWEB_GATE_PAIR_ARCHIVE_SHA256="$AWEB_GATE_PAIR_ARCHIVE_SHA256"
+      -e AWEB_GATE_PAIR_INSTALLER_SHA256="$AWEB_GATE_PAIR_INSTALLER_SHA256"
+      -e AWEB_GATE_PAIR_RECEIPT_SHA256="$AWEB_GATE_PAIR_RECEIPT_SHA256"
+      -e AWEB_GATE_PAIR_EXECUTABLE_SHA256="$AWEB_GATE_PAIR_EXECUTABLE_SHA256"
+      -v "$installed_pair:$installed_pair:ro"
+    )
+  fi
+  if [[ "$lane" == installed-journeys && -n "${AWEB_GATE_INSTALLED_CASE:-}" ]]; then
+    pair_args+=(-e AWEB_GATE_INSTALLED_CASE="$AWEB_GATE_INSTALLED_CASE")
+  fi
   printf 'runner\t%s\n' "$name" >> "$LOG_DIR/owned-resources.tsv"
   mark_gate lane "$lane" begin
   docker run --rm --init \
@@ -529,6 +578,7 @@ run_lane() {
     -v "$workspace_volume-$lane:$work" \
     -v "$docker_bind_root:$docker_bind_root" \
     -v "$LOG_DIR:$LOG_DIR" \
+    ${pair_args[@]+"${pair_args[@]}"} \
     -w "$checkout" \
     "$IMAGE" \
     bash scripts/candidate-suite.sh --summary "$LOG_DIR/lanes/$lane.tsv" "$lane" > "$LOG_DIR/lanes/$lane.out" 2>&1 || lane_status=$?
@@ -628,8 +678,8 @@ if [[ "$status" -ne 0 ]]; then
   printf 'candidate gate FAILED; logs: %s\n' "$LOG_DIR" | tee -a "$LOG_DIR/wrapper-verdict.log" >&2
   exit "$status"
 fi
-printf 'candidate gate PASSED at %s; logs: %s\n' \
-  "$SOURCE_SHA" "$LOG_DIR" | tee -a "$LOG_DIR/wrapper-verdict.log"
+printf 'candidate gate PASSED at %s; logs: %s%s\n' \
+  "$SOURCE_SHA" "$LOG_DIR" "${stage_note:+ ($stage_note)}" | tee -a "$LOG_DIR/wrapper-verdict.log"
 
 }
 

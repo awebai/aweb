@@ -104,7 +104,8 @@ for (const [name, text, pointer] of [
   ["an automation of a soul not offered", team("machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m } }"), "/teams/product/automations/n/soul"],
   ["an automation of another team's agent", team("machines: { m: {} }, automations: { n: { permanent-agent: a, runs: m } }"), "/teams/product/automations/n/permanent-agent"],
   ["an automation on another team's machine", team("souls: [s], automations: { n: { soul: s, owner: ana, runs: m } }"), "/teams/product/automations/n/runs"],
-  ["an operation in two teams", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate] }\n  b: { operations: [x, teams.rotate] }\n", "/teams/b/operations/1"],
+  ["a name no operation has", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate, nonsense] }\n", "/teams/admin/operations/1"],
+  ["an operation in two teams", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate] }\n  b: { operations: [teams.create, teams.rotate] }\n", "/teams/b/operations/1"],
 ]) test(`${name} is refused at its place`, () => assert.deepEqual(at(text), [pointer]));
 
 test("owners are not needed when agents need not answer to a person", () => {
