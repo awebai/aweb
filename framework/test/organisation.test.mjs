@@ -288,16 +288,25 @@ test("aweb's agents have a tmux session of their own, whatever OATS's is", async
   assert.notEqual(theirs, "aweb-agents");
 });
 
-test("an agent that did not start reads FAILED, is not started again, and is removed as its message says", async (t) => {
+test("an agent whose start did not finish reads FAILED and is not started again, and both name its retire", async (t) => {
   const w = await beside(t);
   const home = spawnHelper(w).result.home;
   // What a start that failed leaves, when its clean-up did too.
   writeFileSync(join(home, ".oats-rollback-incomplete.json"), JSON.stringify({ instance: "helper-1", reason: "spawn rolled back and compensation did not complete" }));
   const said = (...args) => { const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }); return r.stdout + r.stderr; };
-  assert.match(said("status"), /helper-1  FAILED  it did not start: `aweb retire helper-1` removes it/);
+  assert.match(said("status"), /helper-1  FAILED  its start or its removal did not finish: run `aweb retire helper-1`/);
   const { error } = w.aweb(["start", "helper-1"]);
   assert.equal(error.code, "E_INSTANCE_RETIRING");
-  assert.match(error.message, /`aweb retire helper-1` removes it/);
+  assert.match(error.message, /Run `aweb retire helper-1`$/);
+});
+
+test("a lost agent's way back is aweb's", async () => {
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { enterFrameworkPair } from ${JSON.stringify(new URL("../lib/framework-pair.mjs", import.meta.url).href)};
+    import { lostLine } from ${JSON.stringify(new URL("../lib/status-words.mjs", import.meta.url).href)};
+    enterFrameworkPair();
+    console.log(lostLine({ instance: "helper-1", home: "/nowhere", running: false, sessionEnd: "lost" }));`], { encoding: "utf8" });
+  assert.equal(r.stdout, "lost: `aweb start helper-1 --resume` brings it back\n", r.stderr);
 });
 
 test("aweb's commands give a person aweb's own usage", async (t) => {
@@ -307,6 +316,8 @@ test("aweb's commands give a person aweb's own usage", async (t) => {
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, new RegExp(`^Usage:\\n  aweb ${verb}\\b`));
     assert.doesNotMatch(r.stdout, /oats/i);
-    if (verb !== "status") assert.match(w.aweb([verb]).error.message, new RegExp(`^usage: aweb ${verb} `));
+    if (verb === "status") continue;
+    const refused = spawnSync(process.execPath, [LAUNCHER, verb], { cwd: w.dir, env: w.fx.env, encoding: "utf8" });
+    assert.match(refused.stderr, new RegExp(`^aweb: usage: aweb ${verb} `));
   }
 });

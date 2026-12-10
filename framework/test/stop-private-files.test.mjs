@@ -135,7 +135,7 @@ test("the closing sentence of a stop's text is chosen from the rows' stillRunnin
   const stopped = { instance: "a", home: "/h/a", ok: true, stopped: true, alreadyIdle: false, state: "shell" };
   const failed = (stillRunning) => ({ instance: "b", home: "/h/b", ok: false, code: "E_SESSION_STOP_FAILED", message: "b: a message", ...(stillRunning === undefined ? {} : { stillRunning }) });
   const receipt = (results, extra = {}) => ({ lifecycleApi: 1, action: "stop", ok: results.every((r) => r.ok), results, replayed: false, ...extra });
-  const OK = "stopped; home, work, transcript and launch configuration retained — start it again with `aweb start`";
+  const OK = "stopped; home, work, transcript and launch configuration retained — start it again with `oats start`";
   for (const [what, results, line] of [
     ["every target stopped", [stopped], OK],
     ["a row with a process still running", [failed([4242])], STILL_RUNNING],
@@ -148,7 +148,7 @@ test("the closing sentence of a stop's text is chosen from the rows' stillRunnin
     ["a mix: one row exited, one cannot say", [failed([]), failed(null)], STILL_RUNNING],
     ["a mix, the other way round, beside a target that stopped", [failed(null), stopped, failed([])], STILL_RUNNING],
   ]) assert.equal(stopClosingLine(receipt(results)), line, what);
-  assert.equal(stopClosingLine(receipt([stopped], { replayed: true })), "stopped (replayed receipt); home, work, transcript and launch configuration retained — start it again with `aweb start`", "a replayed receipt that is ok says so, as before");
+  assert.equal(stopClosingLine(receipt([stopped], { replayed: true })), "stopped (replayed receipt); home, work, transcript and launch configuration retained — start it again with `oats start`", "a replayed receipt that is ok says so, as before");
   assert.equal(stopClosingLine(receipt([failed([])], { replayed: true })), RECORD_INCOMPLETE, "a replayed receipt that is not ok is read by its rows too");
 });
 

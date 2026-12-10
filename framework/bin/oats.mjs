@@ -138,7 +138,7 @@ const AWEB_USAGE = {
   ],
   status: ["  aweb status", "      Your agents here, and whether each is running."],
   stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone"],
-  start: ["  aweb start <agent>", "      Start a stopped agent again."],
+  start: ["  aweb start <agent>", "      Start a stopped agent again.", "      --resume            carry on from where it was, after a crash or a restart"],
   retire: ["  aweb retire <agent>", "      End an agent: its id stops being valid, and its files are removed."],
 };
 /** The one usage line a command's refusal gives: aweb's under aweb, else `line`. */
@@ -179,7 +179,7 @@ function withDescription(spec, description) {
   const { description: _d, ...rest } = spec; void _d;
   return description === "" ? rest : { ...rest, description };
 }
-const die = (msg, exit = 1) => { console.error(`oats: ${msg}`); process.exit(exit); };
+const die = (msg, exit = 1) => { console.error(`${clientCommand()}: ${msg}`); process.exit(exit); };
 /** A command's harness: --harness, or --runtime, its pre-0.27 name (the released okf worker and
  *  a 0.26-era Desktop pass it) — read either, with the deprecation warning. Both, disagreeing,
  *  are refused. `get` reads one flag (the command's own reader where it has one). */
@@ -2882,7 +2882,7 @@ function printStatus({ root, agents: data, ws, problems }, verbose) {
     console.log(`  ${a.name}  [work: ${a.work || "checkout"}, repo: ${soulRepoLabel(a, ws)}]`);
     if (a.description) console.log(`      ${a.description}`);
     for (const i of a.instances) {
-      if (i.rollbackIncomplete && !i.retirePending) { console.log(`      • ${i.instance}  ${statusWord(i)}  it did not start: \`${clientCommand()} retire ${i.instance}\` removes it`); continue; }
+      if (i.rollbackIncomplete && !i.retirePending) { console.log(`      • ${i.instance}  ${statusWord(i)}  its start or its removal did not finish: run \`${clientCommand()} retire ${i.instance}\``); continue; }
       // Feature instance-background: the row is marked; it is listed like any other.
       console.log(`      • ${i.instance}${i.background === true ? " [background]" : ""}  ${statusWord(i)}  (branch ${i.branch || "?"}, ${i.work || "?"}${i.session ? `, on ${i.backend}` : ""})${i.runtimeError ? `  ${i.runtimeError}` : ""}`);
       { const lost = lostLine(i); if (lost) console.log(`          ${lost}`); }
@@ -3910,7 +3910,7 @@ async function startCmd() {
   if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(commandFlags(args).usage));
   let home;
   try { home = namedInstance(name).home; } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.candidates ? { candidates: e.candidates } : e.details); }
-  if (readRetireFacts(home).rollbackIncomplete) return cmdFail("E_INSTANCE_RETIRING", `${name} did not start when it was made, and cannot be started now: \`${clientCommand()} retire ${name}\` removes it`);
+  if (readRetireFacts(home).rollbackIncomplete) return cmdFail("E_INSTANCE_RETIRING", `${name} cannot be started: its start or its removal did not finish. Run \`${clientCommand()} retire ${name}\``);
   args.splice(0, 2, "session", "start", ...(flag("home") === undefined ? ["--home", home] : []));
   await sessionCmd();
 }

@@ -4,6 +4,7 @@
  *  relays its `sessionEnd`), read as it is. A host on a kernel before `sessionEnd` (feature
  *  session-resume) sends none, and its rows read `idle` as before. The JSON is never changed here.
  *  Rows in, strings out, but for one read: a local lost row's reason (lostLine). Dependency-free. */
+import { isFrameworkPair } from "./framework-pair.mjs";
 import { terminalText } from "./refused-text.mjs";
 import { shellWord } from "./shell-word.mjs";
 import { HOST_STOP_REASON, lostReasonOf } from "./session-end.mjs";
@@ -16,8 +17,8 @@ const isLost = (i) => i.running === false && i.sessionEnd === SESSION_END.LOST;
  *  null (a server that cannot be read, a Herdr home) is unknown, never idle. */
 export const livenessWord = (i) => i.running === true ? "RUNNING" : i.running === false ? (isLost(i) ? "LOST" : "idle") : "unknown";
 
-/** A row's word: a retire under way wins over its liveness, and so does a start that failed, whose
- *  home is kept only for what its retire must clean up. */
+/** A row's word: a retire under way wins over its liveness, and so does a start or a
+ *  retire that did not finish, whose home is kept only for what its retire must clean up. */
 export const statusWord = (i) => i.retirePending ? "RETIRING" : i.rollbackIncomplete ? "FAILED" : livenessWord(i);
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -65,6 +66,8 @@ export function lostLine(i, { host } = {}) {
   if (host !== undefined) return terminalText(`lost: on ${host}, run ${start ? `${start} there, or its next oats session resume` : "oats session resume there"}`);
   const why = start ? LOST_REASON_SAID[lostReasonOf(i.home, i)] : undefined;
   const lost = why ? `lost (${why})` : "lost";
+  // aweb's agents are started by name, and nothing of it sweeps.
+  if (isFrameworkPair()) return terminalText(`${lost}: \`aweb start ${i.instance} --resume\` brings it back`);
   const sweep = "the next oats session resume (run when OATS Desktop or oats tui opens)";
   return terminalText(start ? `${lost}: ${start} brings it back; so does ${sweep} if it can vouch for the loss` : `${lost}: ${sweep} brings it back if it can vouch for the loss`);
 }

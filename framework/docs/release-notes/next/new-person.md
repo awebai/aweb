@@ -7,8 +7,8 @@
 
 ## Changed
 
-- **An agent that did not start says so.** `aweb status` (and `oats status`)
-  calls it `FAILED` and names the command that removes it, and starting it
-  refuses with the same (`E_INSTANCE_RETIRING`).
+- **An agent whose start or removal did not finish says so.** `aweb status`
+  (and `oats status`) calls it `FAILED` and names the retire it needs, and
+  starting it refuses with the same (`E_INSTANCE_RETIRING`).
 - **aweb's agent commands name `aweb`, and their `--help` is short.** See
   [`aweb-org.yaml`](../workspaces.md#aweb-orgyaml-an-organisations-directory).
