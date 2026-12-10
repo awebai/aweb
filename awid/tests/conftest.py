@@ -20,6 +20,7 @@ from awid.did import did_from_public_key, generate_keypair
 from awid.signing import canonical_json_bytes, sign_message
 from awid.db_config import build_database_config
 from awid.dns_verify import DomainAuthority
+from awid.ratelimit import RedisFixedWindowRateLimiter
 
 from awid_service.db import AwidDatabaseInfra
 from awid_service.deps import get_domain_verifier
@@ -261,15 +262,35 @@ async def send_controller_request(
     )
 
 
+class _OwnCounters(RedisFixedWindowRateLimiter):
+    """The real limiter, every counter under ``prefix``: a signer such as
+    ``namespace:local`` is the same in every test, so its counter is not the
+    test's own."""
+
+    def __init__(self, *, redis, prefix):
+        super().__init__(redis=redis)
+        self._prefix = prefix
+
+    async def hit(self, *, key, **window):
+        return await super().hit(key=f"{self._prefix}:{key}", **window)
+
+    async def release(self, *, key, **window):
+        await super().release(key=f"{self._prefix}:{key}", **window)
+
+
 @pytest_asyncio.fixture
 async def controller_app(awid_db_infra):
-    # Real limiter and isolated client-IP bucket; remove only this fixture's keys.
+    # Real limiter, counting under this fixture's own address; remove only its keys.
     ip = "127." + ".".join(str(n) for n in os.urandom(3))
     async with Redis.from_url(
         os.environ.get("REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
     ) as redis:
         await redis.ping()
-        app = create_app(db_infra=awid_db_infra, redis=redis)
+        app = create_app(
+            db_infra=awid_db_infra,
+            redis=redis,
+            rate_limiter=_OwnCounters(redis=redis, prefix=ip),
+        )
         app.state.awid_public_origins = (CONTROLLER_ORIGIN,)
         async with app.router.lifespan_context(app):
             async with httpx.AsyncClient(
