@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -29,11 +30,17 @@ func (w seatBindingMembershipWorld) fetchEffect(t *testing.T, binding map[string
 
 func (w seatBindingMembershipWorld) guardedFetch(t *testing.T, home, certificateID, file string) commandRun {
 	t.Helper()
-	return runCommandLine(t, w.op.stack.TXTResolver(), home, "id", "team", "fetch-cert", "--team", w.binding.Team.Name, "--namespace", w.binding.Team.Namespace, "--cert-id", certificateID, "--expected-binding-file", file)
+	return w.guardedFetchWith(t, w.op.stack.TXTResolver(), home, certificateID, file)
+}
+
+// guardedFetchWith is guardedFetch with resolver answering its DNS reads.
+func (w seatBindingMembershipWorld) guardedFetchWith(t *testing.T, resolver awid.TXTResolver, home, certificateID, file string) commandRun {
+	t.Helper()
+	return runCommandLine(t, resolver, home, "id", "team", "fetch-cert", "--team", w.binding.Team.Name, "--namespace", w.binding.Team.Namespace, "--cert-id", certificateID, "--expected-binding-file", file)
 }
 
 // TestGuardedFetch is the seat taking its one admitted certificate: after
-// before_activation's checks, the exact registered bytes go in through the
+// its local checks, the exact registered bytes go in through the
 // existing locked install, and nothing else does.
 func TestGuardedFetch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)

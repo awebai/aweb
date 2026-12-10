@@ -111,7 +111,7 @@ func TestTeamExportCert(t *testing.T) {
 		if !reflect.DeepEqual(treeOf(t, w.machine.Root), decoy) {
 			t.Fatal("the export changed the ambient standing home")
 		}
-		if _, _, err := checkSeatBindingMembership(ctx, handbackRef(t, raw), w.binding, resolver); err != nil {
+		if _, _, err := membershipFactsNow(ctx, handbackRef(t, raw), w.binding, resolver); err != nil {
 			t.Fatalf("the preflight refused the export: %v", err)
 		}
 	})

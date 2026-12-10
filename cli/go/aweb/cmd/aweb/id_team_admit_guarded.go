@@ -190,7 +190,7 @@ func guardedAdmissionKeeper(cmd *cobra.Command, founderHome string, b seatBindin
 // home, or an own-domain founding's home answering the binding's hand-off.
 type admissionKeeper struct {
 	root string
-	// admissible makes before_admission's checks of the effect's seat and
+	// admissible makes the admission's checks of the effect's seat and
 	// the person's membership, and answers the membership's facts.
 	admissible func(ctx context.Context, effect seatBindingEffect, resolver awid.TXTResolver) (seatBindingMembershipFacts, error)
 	// issuer opens the team key, checked as the key the registry pins for
@@ -307,41 +307,35 @@ func founderAdmissionKeeper(home string) admissionKeeper {
 	}
 }
 
-// readSeatAdmissible is before_admission's checks where the seat is: its
-// home's installed chain and its machine's home, the team as its reader
-// reads it, and the membership artifact at its Ref.
+// readSeatAdmissible is the admission's checks where the seat is: its home's
+// installed chain, its machine's home and the membership artifact at its Ref,
+// on one live read.
 func readSeatAdmissible(ctx context.Context, effect seatBindingEffect, resolver awid.TXTResolver) (seatBindingMembershipFacts, error) {
 	b := effect.binding
 	issued, err := readIssuedSeat(b, effect.seat)
 	if err != nil {
 		return seatBindingMembershipFacts{}, err
 	}
-	machine, err := checkSeatBindingMachine(ctx, b.Issuer, b.Person, resolver)
+	machine, member, err := readSeatCreatable(b, *effect.membership)
 	if err != nil {
 		return seatBindingMembershipFacts{}, err
 	}
-	team, err := checkSeatBindingTeam(ctx, b.Team, resolver)
+	read, err := readSeatEvidence(ctx, b, issued.bundle, effect.seat.subject(), member, resolver)
 	if err != nil {
 		return seatBindingMembershipFacts{}, err
 	}
-	membership, err := checkSeatBindingCreatable(ctx, b, machine, team, *effect.membership, resolver)
-	if err != nil {
+	if _, err := machine.check(b.Issuer, b.Person, read.status); err != nil {
 		return seatBindingMembershipFacts{}, err
 	}
-	if _, err := checkIssuedSeat(ctx, b, issued, resolver); err != nil {
-		return seatBindingMembershipFacts{}, err
-	}
-	return membership, nil
+	return checkSeatAdmissible(b, effect.seat, issued.seatChain, member, read)
 }
 
-// handedOffAdmissible is before_admission's checks where the team key is
-// held and the seat is not (docs/awid-sot.md, Issuance flow): on the public
+// handedOffAdmissible is the admission's checks where the team key is held
+// and the seat is not (docs/awid-sot.md, Issuance flow): on the public
 // evidence the seat handed off, which the effect's reader requires of a
-// hand-off, read against the registry, reading no path
-// the binding names. The seat's chain is verified as an installed chain is,
-// which also proves its parent the bound machine at the registry's current
-// certificate; the membership is the handed-off artifact, read as
-// before_create reads it.
+// hand-off, on one live read, reading no path the binding names. The seat's
+// chain is verified as an installed chain is, which also proves its parent
+// the bound machine at the registry's current certificate.
 func handedOffAdmissible(ctx context.Context, effect seatBindingEffect, resolver awid.TXTResolver) (seatBindingMembershipFacts, error) {
 	b := effect.binding
 	chain, err := readSeatChain(b, effect.seat, effect.evidence.seatChain)
@@ -354,11 +348,25 @@ func handedOffAdmissible(ctx context.Context, effect seatBindingEffect, resolver
 	if err := firstAdmissionRegistry(b, b.Issuer.RegistryURL, b.Team.RegistryURL); err != nil {
 		return seatBindingMembershipFacts{}, err
 	}
-	membership, _, err := checkSeatBindingMembershipBytes(ctx, effect.evidence.membership, "the handed-off membership artifact", effect.membership.SHA256, b, resolver)
+	member, err := readMembershipBytes(effect.evidence.membership, "the handed-off membership artifact", effect.membership.SHA256, b)
 	if err != nil {
 		return seatBindingMembershipFacts{}, err
 	}
-	if _, err := chain.check(ctx, b, effect.seat, resolver); err != nil {
+	read, err := readSeatEvidence(ctx, b, chain.bundle, effect.seat.subject(), member, resolver)
+	if err != nil {
+		return seatBindingMembershipFacts{}, err
+	}
+	return checkSeatAdmissible(b, effect.seat, chain, member, read)
+}
+
+// checkSeatAdmissible holds a seat's chain and its person's membership to
+// what the registry says.
+func checkSeatAdmissible(b seatBinding, seat seatBindingSeat, chain seatChain, member boundMembership, read seatEvidence) (seatBindingMembershipFacts, error) {
+	membership, _, err := member.check(b, read)
+	if err != nil {
+		return seatBindingMembershipFacts{}, err
+	}
+	if _, err := chain.check(b, seat, read.status); err != nil {
 		return seatBindingMembershipFacts{}, err
 	}
 	return membership, nil
@@ -407,7 +415,7 @@ func executeGuardedAdmit(ctx context.Context, keeper admissionKeeper, effect sea
 	return admitSeat(ctx, keeper, effect, resolver)
 }
 
-// admitSeat makes the binding's one admission: before_admission's checks,
+// admitSeat makes the binding's one admission: its checks,
 // the held team key checked current, then, under the keeper's lock, the
 // certificate signed once and kept before its only POST.
 func admitSeat(ctx context.Context, keeper admissionKeeper, effect seatBindingEffect, resolver awid.TXTResolver) (guardedAdmitOutput, error) {

@@ -12,7 +12,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,7 +20,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -50,11 +48,10 @@ type guardedCreateRecord struct {
 }
 
 const (
-	guardedCreateVersion       = 1
-	guardedCreateIntended      = "intended"
-	guardedCreateDone          = "done"
-	maxGuardedCreateRecord     = 4096
-	guardedCreateChecksTimeout = time.Minute
+	guardedCreateVersion   = 1
+	guardedCreateIntended  = "intended"
+	guardedCreateDone      = "done"
+	maxGuardedCreateRecord = 4096
 )
 
 type guardedCreateSeat struct {
@@ -140,7 +137,7 @@ func runGuardedLocalCreate(cmd *cobra.Command, file string) error {
 	if err != nil {
 		return err
 	}
-	result, err := executeGuardedLocalCreate(cmd.Context(), home, effect, raw, teamServiceResolver)
+	result, err := executeGuardedLocalCreate(home, effect, raw)
 	if err != nil {
 		return err
 	}
@@ -155,7 +152,7 @@ func runGuardedLocalCreate(cmd *cobra.Command, file string) error {
 // executeGuardedLocalCreate creates, resumes or answers again the create
 // attempt effect names, in home, which must be its bound seat home. raw is
 // the effect file's exact bytes.
-func executeGuardedLocalCreate(ctx context.Context, home standinghome.Home, effect seatBindingCreateEffect, raw []byte, resolver awid.TXTResolver) (guardedCreateOK, error) {
+func executeGuardedLocalCreate(home standinghome.Home, effect seatBindingCreateEffect, raw []byte) (guardedCreateOK, error) {
 	b := effect.binding
 	bound, err := standinghome.Resolve("", &b.SeatHome)
 	if err != nil {
@@ -196,24 +193,11 @@ func executeGuardedLocalCreate(ctx context.Context, home standinghome.Home, effe
 		return answer("already_exists", didKey), nil
 	}
 
-	// Repeat the complete authority checks for a fresh home, a keyless
-	// initialization prefix, or this attempt's unfinished home. An inert
-	// marker/lock is not evidence of a previous attempt or a signing identity.
-	checkCtx, cancel := context.WithTimeout(ctx, guardedCreateChecksTimeout)
-	defer cancel()
-	machine, err := checkSeatBindingMachine(checkCtx, b.Issuer, b.Person, resolver)
-	if err != nil {
+	// A fresh home, a keyless initialization prefix, or this attempt's
+	// unfinished home: an inert marker or lock is not evidence of a previous
+	// attempt or a signing identity.
+	if _, _, err := readSeatCreatable(b, effect.membership); err != nil {
 		return guardedCreateOK{}, err
-	}
-	team, err := checkSeatBindingTeam(checkCtx, b.Team, resolver)
-	if err != nil {
-		return guardedCreateOK{}, err
-	}
-	if _, err := checkSeatBindingCreatable(checkCtx, b, machine, team, effect.membership, resolver); err != nil {
-		return guardedCreateOK{}, err
-	}
-	if err := checkCtx.Err(); err != nil {
-		return guardedCreateOK{}, seatBindingUnavailable("seat create checks did not finish within their deadline; retry with the same expected-binding file: %v", err)
 	}
 
 	root := home.Root

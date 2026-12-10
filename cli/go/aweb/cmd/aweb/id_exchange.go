@@ -42,6 +42,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/idexchange"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
 )
@@ -362,10 +363,12 @@ func executeIDChildApprove(ctx context.Context, sel issuerSelection, requestID s
 	return executeIDChildApproveWith(ctx, sel, requestID, resolver, nil)
 }
 
-// idChildApproveGuard decides under the issuer's lock, before the library
-// signs or answers a kept response: Decide may refuse, and Options go to
-// the approval.
+// idChildApproveGuard decides before the library signs or answers a kept
+// response: Check, when given, may refuse on the issuer's live evidence for a
+// pending request; Decide may refuse under the issuer's lock; and Options go
+// to the approval.
 type idChildApproveGuard struct {
+	Check   func(evidence *awid.IDChainEvidence) error
 	Decide  func(invitations awid.IDInvitationStore) error
 	Options []awid.IDExchangeOption
 }
@@ -402,6 +405,11 @@ func executeIDChildApproveWith(ctx context.Context, sel issuerSelection, request
 		}
 		if evidence, err = issuer.evidence(ctx, childID, child.SubjectKey()); err != nil {
 			return nil, err
+		}
+		if guard != nil && guard.Check != nil {
+			if err := guard.Check(evidence); err != nil {
+				return nil, err
+			}
 		}
 		if inv.Subject != nil {
 			if subjectKey, err = currentSubjectKey(ctx, resolver, issuer.pin, inv.Subject.ID); err != nil {
@@ -805,10 +813,14 @@ func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []by
 
 // idParentImportGuard is a guarded import's attempt: Decide checks the kept
 // outgoing request under the home lock, and Stamp is kept on it, with the
-// exact response, before the chain is installed or the identity pinned.
+// exact response, before the chain is installed or the identity pinned. It
+// reads no registry: the response is checked against the request it answers
+// and Creator, the bound machine, and the admission that follows reads the
+// chain's status live.
 type idParentImportGuard struct {
-	Decide func(current *awconfig.IDOutgoingRequest) error
-	Stamp  *awid.IDEffectStamp
+	Creator string
+	Decide  func(current *awconfig.IDOutgoingRequest) error
+	Stamp   *awid.IDEffectStamp
 }
 
 // Interruption points of an import, set by tests: each, when it returns an
@@ -857,24 +869,36 @@ func executeIDParentImportWith(ctx context.Context, home standinghome.Home, raw 
 	if err != nil {
 		return idParentImportOutput{}, err
 	}
-	status, err := pinnedStatus(ctx, r.resolver, r.domain, registryURL)
-	if err != nil {
-		return idParentImportOutput{}, err
-	}
-	chain := response.Chain().Bundle()
-	subject := awid.IDChainSubject{ID: r.id, DIDKey: r.didKey}
 	if outgoing.State == awconfig.IDRequestOutstanding {
-		signed, err := awid.DecodeIDCertificateRequest([]byte(outgoing.Request))
-		if err != nil {
-			return idParentImportOutput{}, err
-		}
-		evidence := status.IDChainEvidence(ctx, chain, subject, r.domain)
-		imported, err := awid.ImportIDCertificateResponse(signed.Signed(), raw, evidence, r.domain)
-		if err != nil {
-			return idParentImportOutput{}, err
-		}
-		if imported.RegistrationPending {
-			return importRegisteredSubject(ctx, home, r, store, outgoing, raw, signed, imported.Chain, registryURL)
+		var importedChain map[string]any
+		if guard != nil {
+			offered, err := idexchange.OfferedAdmissionSubject([]byte(outgoing.Request), raw, guard.Creator)
+			if err != nil {
+				return idParentImportOutput{}, err
+			}
+			if offered.Subject() != (awid.IDChainSubject{ID: r.id, DIDKey: r.didKey}) {
+				return idParentImportOutput{}, &awid.IDCertificateError{Code: "request_binding_mismatch"}
+			}
+			importedChain = offered.Chain()
+		} else {
+			status, err := pinnedStatus(ctx, r.resolver, r.domain, registryURL)
+			if err != nil {
+				return idParentImportOutput{}, err
+			}
+			signed, err := awid.DecodeIDCertificateRequest([]byte(outgoing.Request))
+			if err != nil {
+				return idParentImportOutput{}, err
+			}
+			subject := awid.IDChainSubject{ID: r.id, DIDKey: r.didKey}
+			evidence := status.IDChainEvidence(ctx, response.Chain().Bundle(), subject, r.domain)
+			imported, err := awid.ImportIDCertificateResponse(signed.Signed(), raw, evidence, r.domain)
+			if err != nil {
+				return idParentImportOutput{}, err
+			}
+			if imported.RegistrationPending {
+				return importRegisteredSubject(ctx, home, r, store, outgoing, raw, signed, imported.Chain, registryURL)
+			}
+			importedChain = imported.Chain
 		}
 		if err := withHomeLock(home, func() error {
 			if err := r.unchanged(); err != nil {
@@ -909,7 +933,7 @@ func executeIDParentImportWith(ctx context.Context, home standinghome.Home, raw 
 			case kept:
 				return fmt.Errorf("request %s is held by a guarded import, attempt %s: only that attempt completes it", requestID, current.Effects.Import.AttemptKey)
 			}
-			if err := installChain(home.Root, requestID, raw, imported.Chain); err != nil {
+			if err := installChain(home.Root, requestID, raw, importedChain); err != nil {
 				return err
 			}
 			if err := stopAt(afterImportChainInstalled); err != nil {
