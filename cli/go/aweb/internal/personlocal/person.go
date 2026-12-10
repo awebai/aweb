@@ -340,21 +340,22 @@ func MatchRecord(id, domain, key, pin string, chain map[string]any) (string, err
 // InstallMembership commits a certificate the founder caller has already
 // independently verified as current. The shared installer rechecks the exact
 // local original under its canonical record lock and makes no network call.
-func InstallMembership(id, domain, key, identityPin, teamPin, expectedTeam string, chain map[string]any, certificate *awid.TeamCertificate) error {
+// active makes it the team the person acts in when they name none.
+func InstallMembership(id, domain, key, identityPin, teamPin, expectedTeam string, chain map[string]any, certificate *awid.TeamCertificate, active bool) error {
 	dir, err := MatchRecord(id, domain, key, identityPin, chain)
 	if err != nil {
 		return err
 	}
 	if certificate == nil {
-		return fmt.Errorf("the verified admin certificate is absent")
+		return fmt.Errorf("the verified certificate of %s is absent", expectedTeam)
 	}
-	_, _, err = personmembership.Install(personmembership.Request{RecordDir: dir, PersonID: id, PersonDIDKey: key, TeamID: expectedTeam, RegistryURL: teamPin, Certificate: certificate, Unchanged: func() error {
+	_, _, err = personmembership.Install(personmembership.Request{RecordDir: dir, PersonID: id, PersonDIDKey: key, TeamID: expectedTeam, RegistryURL: teamPin, Certificate: certificate, Active: active, Unchanged: func() error {
 		_, err := MatchRecord(id, domain, key, identityPin, chain)
 		return err
 	}})
 	var conflict *personmembership.Refusal
 	if errors.As(err, &conflict) && conflict.Code == "certificate_conflict" {
-		return &personmembership.Refusal{Code: conflict.Code, Message: "The canonical person record holds another admin certificate. Keep both originals and inspect that membership; founding never replaces it automatically."}
+		return &personmembership.Refusal{Code: conflict.Code, Message: "The canonical person record holds another certificate of " + expectedTeam + ". Keep both originals and inspect that membership; founding never replaces it automatically."}
 	}
 	return err
 }
@@ -380,7 +381,7 @@ func CheckInstalledMembership(id, domain, key, identityPin, teamPin, expectedTea
 		}
 		membership := state.Membership(expectedTeam)
 		if membership == nil || membership.RegistryURL != teamPin || membership.Alias != certificate.Alias {
-			return &personmembership.Refusal{Code: "installed_membership_changed", Message: "The canonical admin membership changed during completion. Keep both originals and inspect the person's membership; no replacement was attempted."}
+			return &personmembership.Refusal{Code: "installed_membership_changed", Message: "The canonical membership of " + expectedTeam + " changed during completion. Keep both originals and inspect the person's membership; no replacement was attempted."}
 		}
 		installed, err := personmembership.Certificate(dir, membership)
 		if err != nil {

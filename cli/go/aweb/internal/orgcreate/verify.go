@@ -42,14 +42,23 @@ func VerifyPublic(ctx context.Context, expected Result, absence bool) error {
 	if current.Inherited || current.ControllerDID != original.ControllerDID || !awid.SameRegistryOrigin(current.RegistryURL, expected.Registry) {
 		return fmt.Errorf("current DNS differs from the original")
 	}
-	s := &state{Domain: expected.Domain, Registry: expected.Registry, ControllerDID: original.ControllerDID, FounderID: expected.FounderID, FounderDID: expected.FounderKey, Chain: expected.FounderChain, Organisation: expected.Organisation, AdminCertificate: expected.AdminCertificate}
+	s := &state{Domain: expected.Domain, Registry: expected.Registry, ControllerDID: original.ControllerDID, FounderID: expected.FounderID, FounderDID: expected.FounderKey, Chain: expected.FounderChain, Organisation: expected.Organisation, AdminCertificate: expected.AdminCertificate, MainCertificate: expected.MainCertificate}
 	if s.AdminCertificate == nil {
 		return fmt.Errorf("original admin certificate is absent")
 	}
-	s.AdminDID = s.AdminCertificate.TeamDIDKey
+	s.AdminDID, s.MemberName = s.AdminCertificate.TeamDIDKey, s.AdminCertificate.Alias
+	if s.MainCertificate != nil {
+		s.MainDID = s.MainCertificate.TeamDIDKey
+	}
 	op := &operation{state: s}
-	if expected.AdminTeamID != "admin:"+s.Domain || s.AdminCertificate.Team != expected.AdminTeamID || s.AdminCertificate.MemberDIDAW != s.FounderID || s.AdminCertificate.MemberDIDKey != s.FounderDID || s.AdminCertificate.IdentityScope != "global" || s.AdminCertificate.Alias != "founder" {
-		return fmt.Errorf("public certificate has crossed founder coordinates")
+	if expected.AdminTeamID != "admin:"+s.Domain || expected.MainTeamID != op.mainTeamID() {
+		return fmt.Errorf("public answer names other teams than the founding's")
+	}
+	for _, team := range op.teams() {
+		certificate := team.certificate
+		if certificate.Team != team.id || certificate.MemberDIDAW != s.FounderID || certificate.MemberDIDKey != s.FounderDID || certificate.IdentityScope != "global" || certificate.Alias != op.memberName() {
+			return fmt.Errorf("public certificate has crossed founder coordinates")
+		}
 	}
 	if err := op.checkChain(); err != nil {
 		return err
@@ -67,19 +76,24 @@ func VerifyPublic(ctx context.Context, expected Result, absence bool) error {
 	if err := op.currentFounder(ctx, c); err != nil {
 		return err
 	}
-	act, err := c.GetTeamKeyAct(ctx, s.Registry, s.Domain, "admin")
-	if err != nil {
-		return err
+	for _, team := range op.teams() {
+		act, err := c.GetTeamKeyAct(ctx, s.Registry, s.Domain, team.name)
+		if err != nil {
+			return err
+		}
+		if err := op.teamAct(current, team, act); err != nil {
+			return err
+		}
+		public, err := awid.ExtractPublicKey(act.TeamDIDKey)
+		if err != nil {
+			return err
+		}
+		if err := awid.VerifyTeamCertificate(team.certificate, public); err != nil {
+			return err
+		}
+		if err := c.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: s.Registry, Certificate: team.certificate}); err != nil {
+			return err
+		}
 	}
-	if err := op.adminAct(current, act); err != nil {
-		return err
-	}
-	public, err := awid.ExtractPublicKey(act.TeamDIDKey)
-	if err != nil {
-		return err
-	}
-	if err := awid.VerifyTeamCertificate(s.AdminCertificate, public); err != nil {
-		return err
-	}
-	return c.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: s.Registry, Certificate: s.AdminCertificate})
+	return nil
 }

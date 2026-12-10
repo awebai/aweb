@@ -50,6 +50,9 @@ type Request struct {
 	// Force replaces another certificate held for the team; without it that
 	// is refused certificate_conflict.
 	Force bool
+	// Active makes a newly installed team the one the person acts in when
+	// they name none, whatever it was before.
+	Active bool
 	// Unchanged is called under the lock before anything is read or written,
 	// and refuses when the selected person changed since the caller selected
 	// them.
@@ -152,7 +155,7 @@ func Install(r Request) (Status, string, error) {
 		membership.CertPath = filepath.ToSlash(rel)
 		membership.JoinedAt = r.Certificate.IssuedAt
 		membership.RegistryURL = r.RegistryURL
-		if state.ActiveTeam == "" {
+		if state.ActiveTeam == "" || r.Active {
 			state.ActiveTeam = r.TeamID
 		}
 		certPath = membership.CertPath

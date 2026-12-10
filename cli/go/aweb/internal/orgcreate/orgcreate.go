@@ -17,11 +17,12 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/agentinvitation"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/localcustody"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/personlocal"
-	"github.com/awebai/aw/aweb/registryoperations"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/registryselection"
 )
 
@@ -34,10 +35,12 @@ const DefaultFounderRegistry = "https://api.awdid.org"
 type Options struct {
 	Domain, Name, Home, Directory, Registry        string
 	ControllerKey, FounderKey, AdminKey, FounderID string
-	ProveHuman                                     bool
-	Resolver                                       awid.TXTResolver
-	Client                                         *awid.RegistryClient
-	registryDerived                                bool
+	// MemberName is the founder's name in the organisation's teams.
+	MemberName      string
+	ProveHuman      bool
+	Resolver        awid.TXTResolver
+	Client          *awid.RegistryClient
+	registryDerived bool
 }
 
 type DNS struct {
@@ -53,6 +56,7 @@ type Result struct {
 	FounderID      string `json:"founder_id,omitempty"`
 	FounderKey     string `json:"founder_key,omitempty"`
 	AdminTeamID    string `json:"admin_team_id,omitempty"`
+	MainTeamID     string `json:"main_team_id,omitempty"`
 	Registry       string `json:"registry_url,omitempty"`
 	DNS            DNS    `json:"dns"`
 	FinishCommand  string `json:"finish_command"`
@@ -62,6 +66,7 @@ type Result struct {
 	// signing key or transport credential and do not themselves prove currentness.
 	FounderChain     map[string]any                 `json:"founder_chain,omitempty"`
 	AdminCertificate *awid.TeamCertificate          `json:"admin_certificate,omitempty"`
+	MainCertificate  *awid.TeamCertificate          `json:"main_certificate,omitempty"`
 	Organisation     map[string]any                 `json:"organisation,omitempty"`
 	Selection        *personlocal.SelectionAdvisory `json:"selection,omitempty"`
 }
@@ -90,10 +95,15 @@ type state struct {
 	FounderID        string                `json:"founder_id"`
 	ProofRequested   bool                  `json:"proof_requested"`
 	AdminCertificate *awid.TeamCertificate `json:"admin_certificate"`
-	Chain            map[string]any        `json:"chain"`
-	Organisation     map[string]any        `json:"organisation"`
-	WritesStarted    bool                  `json:"writes_started"`
-	Completed        bool                  `json:"completed"`
+	// A founding set up without a first team has none of these three, and
+	// finishes without one: its record and certificate were already signed.
+	MemberName      string                `json:"member_name,omitempty"`
+	MainDID         string                `json:"main_did,omitempty"`
+	MainCertificate *awid.TeamCertificate `json:"main_certificate,omitempty"`
+	Chain           map[string]any        `json:"chain"`
+	Organisation    map[string]any        `json:"organisation"`
+	WritesStarted   bool                  `json:"writes_started"`
+	Completed       bool                  `json:"completed"`
 }
 
 type operation struct {
@@ -136,6 +146,13 @@ func ResolveOptions(o Options) (Options, error) {
 	o.Home, err = filepath.Abs(o.Home)
 	if err != nil {
 		return o, err
+	}
+	if o.MemberName != "" {
+		name, ok := agentinvitation.GlobalName(o.MemberName)
+		if !ok {
+			return o, refuse("member_name_invalid", "--member-name must start with a letter or digit, and hold only letters, digits, underscores and hyphens.")
+		}
+		o.MemberName = name
 	}
 	if o.Registry != "" {
 		o.Registry, err = awid.CanonicalRegistryServerOrigin(o.Registry)
@@ -241,6 +258,10 @@ func beginUnder(o Options, prepare, signing bool) (*operation, func(), error) {
 		finish()
 		return nil, nil, refuse("founder_setup_conflict", "The founder ID differs from the retained original.")
 	}
+	if o.MemberName != "" && o.MemberName != s.MemberName {
+		finish()
+		return nil, nil, refuse("founder_setup_conflict", "This founding is already set up with another --member-name; run it again without one.")
+	}
 	if o.Name != "" && s.Name != "" && s.Name != o.Name {
 		finish()
 		return nil, nil, refuse("organisation_name_conflict", "This home already retains a different organisation name; resume that name.")
@@ -314,15 +335,30 @@ func (op *operation) initial(prepare bool) (*state, error) {
 	if o.FounderID != "" && o.FounderID != s.FounderID {
 		return nil, refuse("founder_id_conflict", "The supplied fresh founder ID does not match its initial key.")
 	}
-	if s.ControllerDID == s.FounderDID || s.ControllerDID == s.AdminDID || s.FounderDID == s.AdminDID {
-		return nil, refuse("signer_roles_conflict", "Namespace, founder and admin team must use three distinct keys.")
-	}
-	var err error
-	s.AdminCertificate, err = awid.SignTeamCertificate(keys[2], awid.TeamCertificateFields{Team: "admin:" + s.Domain, MemberDIDKey: s.FounderDID, MemberDIDAW: s.FounderID, Alias: "founder", IdentityScope: "global"})
+	main, err := op.mainKey()
 	if err != nil {
 		return nil, err
 	}
-	record := InitialOrganisationRecord(s.Domain, s.Registry)
+	defer clear(main)
+	s.MainDID = did(main)
+	roles := map[string]bool{s.ControllerDID: true, s.FounderDID: true, s.AdminDID: true, s.MainDID: true}
+	if len(roles) != 4 {
+		return nil, refuse("signer_roles_conflict", "The namespace, the founder and each team must use distinct keys.")
+	}
+	s.MemberName = o.MemberName
+	if s.MemberName == "" {
+		s.MemberName = accountMemberName()
+	}
+	member := awid.TeamCertificateFields{MemberDIDKey: s.FounderDID, MemberDIDAW: s.FounderID, Alias: s.MemberName, IdentityScope: "global"}
+	member.Team = "admin:" + s.Domain
+	if s.AdminCertificate, err = awid.SignTeamCertificate(keys[2], member); err != nil {
+		return nil, err
+	}
+	member.Team = awid.BuildTeamID(s.Domain, MainTeam)
+	if s.MainCertificate, err = awid.SignTeamCertificate(main, member); err != nil {
+		return nil, err
+	}
+	record := InitialOrganisationRecord(s.Domain, s.Registry, true)
 	s.Organisation, err = awid.SignOrganisationRecord(record, s.Domain, s.Registry, keys[0])
 	if err != nil {
 		return nil, err
@@ -330,14 +366,26 @@ func (op *operation) initial(prepare bool) (*state, error) {
 	return s, nil
 }
 
-// InitialOrganisationRecord is the public admin-only founding definition,
-// shared by local-controller issuance and the hosted child's public readback.
-func InitialOrganisationRecord(domain, registry string) map[string]any {
-	return map[string]any{"v": 1, "domain": domain, "issuer": registry, "definition_commit": nil, "every_agent_answers_to_a_person": true, "admin_team_id": "admin:" + domain, "teams": []any{map[string]any{"team_id": "admin:" + domain, "machine_ids": []any{}, "permanent_agents": []any{}, "operations": []any{}}}}
+// InitialOrganisationRecord is the definition an organisation starts with,
+// shared by local-controller issuance and the hosted child's public readback:
+// its admin team and its first one, or, when main is false, as one founded
+// before there was a first team, its admin team alone.
+func InitialOrganisationRecord(domain, registry string, main bool) map[string]any {
+	teams := []any{}
+	for _, name := range firstTeams(main) {
+		teams = append(teams, map[string]any{"team_id": awid.BuildTeamID(domain, name), "machine_ids": []any{}, "permanent_agents": []any{}, "operations": []any{}})
+	}
+	return map[string]any{"v": 1, "domain": domain, "issuer": registry, "definition_commit": nil, "every_agent_answers_to_a_person": true, "admin_team_id": "admin:" + domain, "teams": teams}
 }
 
-func Definition(name, domain string) []byte {
-	return []byte("# " + name + "\norganization: " + domain + "\nrepositories: []\npackages: {}\ndefaults:\n  capabilities: []\nrules:\n  every-agent-answers-to-a-person: true\nteams:\n  admin: {}\n")
+// Definition is the aweb-org.yaml of InitialOrganisationRecord's
+// organisation. Its first team offers the soul that ships with aweb.
+func Definition(name, domain string, main bool) []byte {
+	teams := "  admin: {}\n"
+	if main {
+		teams += "  " + MainTeam + ": {souls: [" + FirstSoul + "]}\n"
+	}
+	return []byte("# " + name + "\norganization: " + domain + "\nrepositories: []\npackages: {}\ndefaults:\n  capabilities: []\nrules:\n  every-agent-answers-to-a-person: true\nteams:\n" + teams)
 }
 
 func loadKey(path string) (ed25519.PrivateKey, error) {
@@ -367,7 +415,21 @@ func (op *operation) keys() ([]ed25519.PrivateKey, error) {
 		}
 		keys = append(keys, key)
 	}
-	for i, want := range []string{s.ControllerDID, s.FounderDID, s.AdminDID} {
+	wants := []string{s.ControllerDID, s.FounderDID, s.AdminDID}
+	if s.MainDID != "" {
+		key, err := standinghome.LoadTeamKey(op.home, s.Domain, MainTeam)
+		if err == nil {
+			err = protected(standinghome.TeamKeyPath(op.home, s.Domain, MainTeam), false)
+		}
+		if err != nil {
+			for _, k := range append(keys, key) {
+				clear(k)
+			}
+			return nil, err
+		}
+		keys, wants = append(keys, key), append(wants, s.MainDID)
+	}
+	for i, want := range wants {
 		if did(keys[i]) != want {
 			for _, k := range keys {
 				clear(k)
@@ -388,7 +450,7 @@ func (op *operation) result(code, message string) Result {
 	if s.ProofRequested {
 		finish += " --prove-human"
 	}
-	return Result{Status: "pending", Code: code, Message: message, Domain: s.Domain, Name: s.Name, FounderID: s.FounderID, FounderKey: s.FounderDID, AdminTeamID: "admin:" + s.Domain, Registry: s.Registry, DNS: DNS{Name: awid.AWIDTXTName(s.Domain), Value: fmt.Sprintf("awid=v1; controller=%s; registry=%s;", s.ControllerDID, s.Registry)}, FinishCommand: finish, ProofRequested: s.ProofRequested, CreationGrade: "unproved", FounderChain: s.Chain, AdminCertificate: s.AdminCertificate, Organisation: s.Organisation}
+	return Result{Status: "pending", Code: code, Message: message, Domain: s.Domain, Name: s.Name, FounderID: s.FounderID, FounderKey: s.FounderDID, AdminTeamID: "admin:" + s.Domain, Registry: s.Registry, DNS: DNS{Name: awid.AWIDTXTName(s.Domain), Value: fmt.Sprintf("awid=v1; controller=%s; registry=%s;", s.ControllerDID, s.Registry)}, FinishCommand: finish, ProofRequested: s.ProofRequested, CreationGrade: "unproved", FounderChain: s.Chain, AdminCertificate: s.AdminCertificate, MainTeamID: op.mainTeamID(), MainCertificate: s.MainCertificate, Organisation: s.Organisation}
 }
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 
@@ -508,7 +570,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if err := op.checkArtifacts(keys); err != nil {
 		return result, err
 	}
-	definition := Definition(s.Name, s.Domain)
+	definition := Definition(s.Name, s.Domain, s.MainDID != "")
 	definitionPath := filepath.Join(op.options.Directory, "aweb-org.yaml")
 	if err := pathpreflight.PreflightFile(definitionPath, "organisation definition", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
 		return result, err
@@ -593,36 +655,8 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 			return result, err
 		}
 	}
-	keyAct, err := c.GetTeamKeyAct(ctx, s.Registry, s.Domain, "admin")
-	if absent(err) {
-		if _, err := registryoperations.CreateTeam(ctx, op.options.Resolver, s.Registry, s.Domain, "admin", s.Name+" administrators", s.AdminDID, keys[0]); err != nil {
-			return result, fmt.Errorf("create initial admin team: %w", err)
-		}
-	} else if err != nil {
-		return result, err
-	} else if err := op.adminAct(authority, keyAct); err != nil {
-		return result, err
-	}
-	registered, err := c.GetTeamCertificateStatus(ctx, s.Registry, s.Domain, "admin", s.AdminCertificate.CertificateID)
-	if err != nil && !absent(err) {
-		return result, err
-	}
-	if absent(err) {
-		registered = nil
-	}
-	var roster []awid.RegistryCertificate
-	if registered == nil {
-		// Only an absent original needs the competing-first-founder ceiling.
-		// A live original is verified below; ordinary later admins are allowed.
-		if roster, err = c.ListCertificates(ctx, s.Registry, s.Domain, "admin", true, keys[2]); err != nil {
-			return result, err
-		}
-	}
-	if err := op.checkAdminAdmission(registered, roster); err != nil {
-		return result, err
-	}
-	if registered == nil {
-		if err := c.RegisterCertificate(ctx, s.Registry, s.Domain, "admin", s.AdminCertificate, keys[2]); err != nil {
+	for _, team := range op.teams() {
+		if err := op.establish(ctx, c, authority, team, keys); err != nil {
 			return result, err
 		}
 	}
@@ -650,15 +684,17 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if err := op.currentFounder(ctx, c); err != nil {
 		return result, err
 	}
-	keyAct, err = c.GetTeamKeyAct(ctx, s.Registry, s.Domain, "admin")
-	if err != nil {
-		return result, err
-	}
-	if err := op.adminAct(current, keyAct); err != nil {
-		return result, err
-	}
-	if err := op.currentMembership(ctx, c, keys[1]); err != nil {
-		return result, err
+	for _, team := range op.teams() {
+		keyAct, err := c.GetTeamKeyAct(ctx, s.Registry, s.Domain, team.name)
+		if err != nil {
+			return result, err
+		}
+		if err := op.teamAct(current, team, keyAct); err != nil {
+			return result, err
+		}
+		if err := op.currentMembership(ctx, c, team, keys[1]); err != nil {
+			return result, err
+		}
 	}
 	if raw, err := os.ReadFile(definitionPath); errors.Is(err, os.ErrNotExist) {
 		if err := atomicfile.WriteExclusive(definitionPath, definition, 0644); err != nil {
@@ -676,8 +712,11 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if _, err := personlocal.Publish(s.FounderID, s.Domain, s.FounderDID, s.Registry, awconfig.HumanPathRoot, s.Chain, nil); err != nil {
 		return result, err
 	}
-	if err := personlocal.InstallMembership(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Registry, "admin:"+s.Domain, s.Chain, s.AdminCertificate); err != nil {
-		return result, err
+	// The first team is the one the founder acts in from now on.
+	for _, team := range op.teams() {
+		if err := personlocal.InstallMembership(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Registry, team.id, s.Chain, team.certificate, team.name == MainTeam); err != nil {
+			return result, err
+		}
 	}
 	selection, err := personlocal.SelectForCompletion(personlocal.Selection{Version: 1, Kind: "founder", ID: s.FounderID, Home: op.home, Domain: s.Domain, Registry: s.Registry})
 	if err != nil {
@@ -687,7 +726,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	result.FounderChain = s.Chain
 	result.Status = "created"
 	result.Code = "organisation_ready"
-	result.Message = "Organisation, current founder and initial admin membership verified. The founder is domain-vouched; no independent human-presence evidence was obtained."
+	result.Message = "Organisation, current founder and initial memberships verified. The founder is domain-vouched; no independent human-presence evidence was obtained."
 	if selection != nil {
 		result.Message += " " + selection.Message
 	}
@@ -725,12 +764,14 @@ func (op *operation) record(ns *awid.RegistryNamespace) error {
 }
 func (op *operation) checkArtifacts(keys []ed25519.PrivateKey) error {
 	s := op.state
-	cert := s.AdminCertificate
-	if cert == nil || cert.Team != "admin:"+s.Domain || cert.TeamDIDKey != s.AdminDID || cert.MemberDIDKey != s.FounderDID || cert.MemberDIDAW != s.FounderID || cert.Alias != "founder" || cert.IdentityScope != "global" {
-		return refuse("founder_setup_invalid", "The retained initial admin certificate changed; restore the original setup.")
-	}
-	if err := awid.VerifyTeamCertificate(cert, keys[2].Public().(ed25519.PublicKey)); err != nil {
-		return err
+	for _, team := range op.teams() {
+		cert := team.certificate
+		if cert == nil || cert.Team != team.id || cert.TeamDIDKey != team.did || cert.MemberDIDKey != s.FounderDID || cert.MemberDIDAW != s.FounderID || cert.Alias != op.memberName() || cert.IdentityScope != "global" {
+			return refuse("founder_setup_invalid", "The retained initial "+team.name+" certificate changed; restore the original setup.")
+		}
+		if err := awid.VerifyTeamCertificate(cert, keys[team.key].Public().(ed25519.PublicKey)); err != nil {
+			return err
+		}
 	}
 	return awid.VerifyOrganisationRecord(s.Organisation, s.Domain, s.Registry, s.ControllerDID)
 }
@@ -795,51 +836,51 @@ func (op *operation) currentFounder(ctx context.Context, c *awid.RegistryClient)
 	}
 	return nil
 }
-func (op *operation) adminAct(authority awid.DomainAuthority, record *awid.TeamKeyActRecord) error {
+func (op *operation) teamAct(authority awid.DomainAuthority, team foundedTeam, record *awid.TeamKeyActRecord) error {
 	s := op.state
 	controller, err := awid.IDNamespaceControllerOf(s.Domain, authority, nil)
 	if err != nil {
 		return err
 	}
-	if controller != s.ControllerDID || record == nil || record.TeamID != "admin:"+s.Domain || record.TeamDIDKey != s.AdminDID || record.SignerDIDKey != controller {
-		return refuse("admin_team_conflict", "The existing admin team/key belongs to another founding original; it was not replaced.")
+	if controller != s.ControllerDID || record == nil || record.TeamID != team.id || record.TeamDIDKey != team.did || record.SignerDIDKey != controller {
+		return refuse(team.name+"_team_conflict", "The existing "+team.name+" team or its key belongs to another founding original; it was not replaced.")
 	}
-	act, err := awid.VerifyTeamKeyAct(*record, s.Domain, "admin", s.AdminDID)
+	act, err := awid.VerifyTeamKeyAct(*record, s.Domain, team.name, team.did)
 	if err != nil {
 		return err
 	}
 	if act.Operation != "create_team" || act.SignerDIDKey != controller {
-		return refuse("admin_team_conflict", "The admin team no longer has this original creation authority; it was not recreated.")
+		return refuse(team.name+"_team_conflict", "The "+team.name+" team no longer has this original creation authority; it was not recreated.")
 	}
 	return nil
 }
-func (op *operation) currentMembership(ctx context.Context, c *awid.RegistryClient, key ed25519.PrivateKey) error {
+func (op *operation) currentMembership(ctx context.Context, c *awid.RegistryClient, team foundedTeam, key ed25519.PrivateKey) error {
 	s := op.state
 	// The fetch checks the certificate's current status itself.
-	cert, err := c.FetchTeamCertificate(ctx, s.Registry, s.Domain, "admin", s.AdminCertificate.CertificateID, key)
+	cert, err := c.FetchTeamCertificate(ctx, s.Registry, s.Domain, team.name, team.certificate.CertificateID, key)
 	if err != nil {
 		return err
 	}
-	if !equal(cert, s.AdminCertificate) {
-		return refuse("admin_certificate_conflict", "The registered admin certificate differs from the retained original; it was not replaced.")
+	if !equal(cert, team.certificate) {
+		return refuse(team.name+"_certificate_conflict", "The registered "+team.name+" certificate differs from the retained original; it was not replaced.")
 	}
 	return nil
 }
 
-// checkAdminAdmission protects initial admission, without freezing the team's
+// checkAdmission protects initial admission, without freezing the team's
 // future roster. A current original is still freshly verified with its exact
 // signature/subject and status by currentMembership before any success.
-func (op *operation) checkAdminAdmission(original *awid.TeamCertificateStatus, roster []awid.RegistryCertificate) error {
+func (op *operation) checkAdmission(team foundedTeam, original *awid.TeamCertificateStatus, roster []awid.RegistryCertificate) error {
 	s := op.state
 	if original != nil {
-		if original.TeamID != "admin:"+s.Domain || original.TeamDIDKey != s.AdminDID || original.Status != "active" {
-			return refuse("admin_membership_not_current", "The original admin membership is no longer current; it was not recreated.")
+		if original.TeamID != team.id || original.TeamDIDKey != team.did || original.Status != "active" {
+			return refuse(team.name+"_membership_not_current", "The original "+team.name+" membership is no longer current; it was not recreated.")
 		}
 		return nil
 	}
 	for _, member := range roster {
-		if member.CertificateID != s.AdminCertificate.CertificateID || member.MemberDIDKey != s.FounderDID || member.MemberDIDAW != s.FounderID {
-			return refuse("admin_team_already_in_use", "The initial admin team already admits another member; no additional first admin was created.")
+		if member.CertificateID != team.certificate.CertificateID || member.MemberDIDKey != s.FounderDID || member.MemberDIDAW != s.FounderID {
+			return refuse(team.name+"_team_already_in_use", "The initial "+team.name+" team already admits another member; the founder was not added to it.")
 		}
 	}
 	return nil
