@@ -408,7 +408,7 @@ are subject to the package-verification refusal above.
 - **When it applies:** a new launch that picks the harness without naming a
   configuration: a soul's `launch:`, an inline `souls.launch` preference,
   `--harness` (on a spawn, or on `session start|restart` of an existing
-  home), `--reselect-launch`, and the host default (`pi`). It supplies the
+  home), `--reselect-launch`, and the host default (`pi`; under aweb, `claude`). It supplies the
   executable, args, env and `yolo`. A `yolo` recorded from a default stays
   with it: a later `--launch-config none` or another harness does not carry
   it over.

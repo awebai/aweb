@@ -167,7 +167,7 @@ import { CLAIM_VERBS, DEFAULT_TMUX_SESSION, LAUNCH_RECIPE_VERSION, claimAction, 
 import { LAYERS, PACKAGE_ID_RE } from "./package-catalog.mjs";
 import { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
 import { INSTANCE_IDENTITY_ENV, callerInstance } from "./caller-instance.mjs";
-import { clientCommand } from "./framework-pair.mjs";
+import { clientCommand, isFrameworkPair } from "./framework-pair.mjs";
 import { readAutomation } from "./made-by-automation.mjs";
 import { workspaceOf } from "./agents-root.mjs";
 export { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
@@ -410,6 +410,8 @@ export function parseYamlNested(text) {
 // deployment's oats-local.yaml (lead decision 2: a spawn-time HOST choice,
 // never a soul field). Selected at spawn or session start/restart by name.
 export const LAUNCH_HARNESSES = ["pi", "claude", "codex"];
+/** What an agent runs on when nothing names a harness. */
+export const defaultHarness = () => isFrameworkPair() ? "claude" : "pi";
 export const LAUNCH_CONFIG_KEYS = new Set(["harness", "runtime", "executable", "args", "env", "model", "yolo", "default"]);
 /** A launch configuration's harness: `harness`, or `runtime`, its pre-0.27 name (0.26.0
  *  deployments wrote it) — read either (lead call 6). */
@@ -2891,7 +2893,7 @@ export function resolveLaunchSelection({ launchConfigs = {}, agent, frozen, sele
   }
   // A launch preference (feature launch-preference: an inline or soul {harness, model}) stands where the
   // host default would: below the flags and a selected configuration.
-  const harness = config?.harness || selection.harness || (frozen ? frozen.harness : preference?.harness || agent?.harness || "pi");
+  const harness = config?.harness || selection.harness || (frozen ? frozen.harness : preference?.harness || agent?.harness || defaultHarness());
   if (!LAUNCH_HARNESSES.includes(harness)) bad("E_UNSUPPORTED_HARNESS", `unknown harness "${harness}" (pi|claude|codex)`);
   // 0.32 (feature launch-config-default): a launch that selected no configuration runs this host's default
   // for its harness, if one is declared. An explicit `--launch-config none` asks for the bare harness.
@@ -2916,7 +2918,7 @@ export function resolveLaunchSelection({ launchConfigs = {}, agent, frozen, sele
   } else if (frozen) {
     if (frozen.harness === harness) { model = frozen.model || ""; modelSource = model ? "recorded" : "native default"; }
     else { model = ""; modelSource = "native default (harness changed)"; }
-  } else if (harness !== (agent?.harness || "pi")) {
+  } else if (harness !== (agent?.harness || defaultHarness())) {
     // A soul's model preference belongs to the soul's harness; a bare alias
     // is no proof it fits another one. Nothing is passed across.
     model = ""; modelSource = "native default (harness differs from the soul's)";
@@ -2983,12 +2985,12 @@ export function launchReportFor({ layers, launchConfigs = {}, contextDir }) {
   const unmatched = launchPreferenceUnmatchedProblem({ choice, layers });
   const report = (harness, model, launchConfig, problem = null) => launchReport({ declared: layers?.declared ?? null, harness, model, launchConfig, from: choice.from, at: choice.at,
     problem: unmatched ?? problem });
-  let harness = "pi", model = null, config = null;
+  let harness = defaultHarness(), model = null, config = null;
   if (choice.selection.launchConfig !== undefined && choice.selection.launchConfig !== "none") {
     // An unknown configuration launches nothing (`problem`); `effective` stays a real launch — the host
     // default — so a reader's closed decoder never meets a null harness.
     const name = choice.selection.launchConfig;
-    if (!Object.hasOwn(launchConfigs, name)) { const e = launchConfigUnknown({ name, from: choice.from, at: choice.at }); return report("pi", null, null, { code: e.code, message: e.message, fix: launchConfigUnknownFix(name, choice.from) }); }
+    if (!Object.hasOwn(launchConfigs, name)) { const e = launchConfigUnknown({ name, from: choice.from, at: choice.at }); return report(defaultHarness(), null, null, { code: e.code, message: e.message, fix: launchConfigUnknownFix(name, choice.from) }); }
     config = launchConfigs[name]; harness = config.harness; model = typeof config.model === "string" && config.model ? config.model : null;
   } else if (choice.preference) { harness = choice.preference.harness; model = choice.preference.model ?? null; }
   // As a spawn: a layer naming "none" asks for the bare harness; otherwise no configuration is the harness default.

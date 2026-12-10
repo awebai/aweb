@@ -57,7 +57,6 @@ A soul is a folder in a Git repository, `souls/<name>/`, with two files:
   name: engineer                 # the folder's name
   description: Works on our product.
   work: directory                # worktree, for an agent that changes that repository's code
-  launch: { harness: claude }    # what it runs on
   ```
 
 - `AGENTS.md`: what the agent is for and how it works, in the person's words.

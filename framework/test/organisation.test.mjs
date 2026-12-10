@@ -137,12 +137,11 @@ test("the agent that comes with aweb starts in an organisation that has only the
   const org = organisation(t, "organization: acme.example\nrepositories: []\npackages: {}\nteams:\n  admin: {}\n  main: { souls: [aweb-agent] }\n");
   assert.equal(spawnSync(process.execPath, [CLI, "sync"], { cwd: org.dir, env: org.env }).status, 0);
   for (const team of [[], ["--team", "main"]]) {
-    const r = spawnSync(process.execPath, [CLI, "spawn", "aweb-agent", ...team, "--preview", "--json"], { cwd: org.dir, env: org.env, encoding: "utf8" });
+    const r = spawnSync(process.execPath, [CLI, "spawn", "aweb-agent", ...team, "--preview", "--harness", "claude", "--json"], { cwd: org.dir, env: org.env, encoding: "utf8" });
     const { ok, result, error } = JSON.parse(r.stdout.trim().split("\n").pop());
     assert.equal(ok, true, JSON.stringify(error));
     assert.equal(result.home, join(org.dir, "agents", "aweb-agent", "instances", "aweb-agent-1"));
     assert.equal(result.work, "workspace");
-    assert.equal(result.harness, "claude");
     assert.equal(result.defaultTeam.label, "main");
     assert.deepEqual(result.modules.map((m) => m.capability ?? m.id ?? m.name), ["aweb.messaging"]);
   }
@@ -234,7 +233,7 @@ async function beside(t, { under = false } = {}) {
     untouched() { assert.equal(readFileSync(join(theirs, "instance.json"), "utf8"), before); },
   };
 }
-const spawnHelper = (w, options) => w.aweb(["spawn", "helper", "--team", "product", "--no-launch", "--harness", "claude"], options);
+const spawnHelper = (w, options) => w.aweb(["spawn", "helper", "--team", "product", "--no-launch"], options);
 const VERBS = [["status"], ["stop", "theirs"], ["start", "theirs"], ["retire", "theirs", "--force"], ["retire", "theirs", "--plan"]];
 
 test("an organisation's agents are its own directory's, not the nearest agents/ above it", async (t) => {
@@ -352,6 +351,8 @@ test("each start records with Claude that its agent's own folder is trusted, and
   const trusted = () => existsSync(file) ? Object.keys(JSON.parse(readFileSync(file, "utf8")).projects) : [];
   const first = spawnHelper(w);
   assert.equal(first.error, undefined, JSON.stringify(first.error));
+  // Claude, though nothing named a harness.
+  assert.equal(JSON.parse(readFileSync(join(first.result.home, "instance.json"), "utf8")).harness, "claude");
   assert.deepEqual(trusted(), []);
   const started = w.aweb(["start", "helper-1"]);
   assert.equal(started.ok, true, JSON.stringify(started));
