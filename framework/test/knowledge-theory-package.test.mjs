@@ -131,7 +131,7 @@ test("knowledge-theory-expert and oats-setup-expert are oats.framework PACKAGE S
   const ok = (r) => { const j = r.json(); assert.equal(j.ok, true, r.stdout + r.stderr); return j.result; };
   ok(fx.cli(["sync", "--json"]));
   const lock = JSON.parse(readFileSync(join(fx.dep, "oats-lock.json"), "utf8"));
-  assert.deepEqual(lock.packages["oats.framework"].souls.map((s) => s.name), ["knowledge-theory-expert", "oats-setup-expert"]);
+  assert.deepEqual(lock.packages["oats.framework"].souls.map((s) => s.name), ["aweb-agent", "knowledge-theory-expert", "oats-setup-expert"]);
   const spawned = ok(fx.cli(["spawn", "oats.framework/knowledge-theory-expert", "--purpose", "author", "--work", "directory", "--no-launch", "--json"]));
   assert.equal(spawned.home, join(fx.root, "oats-framework--knowledge-theory-expert", "instances", "oats-framework-knowledge-theory-expert-author"));
   const meta = JSON.parse(readFileSync(join(spawned.home, "instance.json"), "utf8"));

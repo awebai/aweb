@@ -25,6 +25,7 @@
  * by label. Reports carry unmapped rows (team null); OATS_TEAMS and instance.json carry mapped rows only.
  * DefaultTeam { label, team, from: soul|deployment|workspace } | null.
  */
+import { isFrameworkPair } from "./framework-pair.mjs";
 import { oatsError } from "./errors.mjs";
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -132,7 +133,7 @@ const patternsOf = (key) => (key === "*" ? ["*"] : [key, `${key.slice(0, key.las
  *  The slash is compared too, so `oats.eng/*` does not match `oats.engineering/x`. */
 const patternMatchesAny = (pattern, soulKeys) => { const prefix = `${pattern.slice(0, -2)}/`; return [...soulKeys].some((k) => k.startsWith(prefix)); };
 
-const unknown = (label, at) => fail("E_TEAM_UNKNOWN", `team ${JSON.stringify(label)} is not declared (${at}): declare it with \`oats teams add\`, or in oats-workspace.yaml teams: for a shared team`, { label, at });
+const unknown = (label, at) => fail("E_TEAM_UNKNOWN", isFrameworkPair() ? `aweb-org.yaml names no team ${JSON.stringify(label)}` : `team ${JSON.stringify(label)} is not declared (${at}): declare it with \`oats teams add\`, or in oats-workspace.yaml teams: for a shared team`, { label, at });
 const closedMessage = (keys) => `${LOCAL_FILE} declares ${keys.join(", ")}, but oats-workspace.yaml does not allow local teams (localTeams: true): ${CLOSED_FIX}`;
 /** Whether `e` refuses a soul's TEAMS (an undeclared label, or local teams the workspace does not allow):
  *  readiness reports it as a team item, a home falls back to its recorded teams. */

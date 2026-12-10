@@ -43,11 +43,7 @@ func runOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, a
 	if len(plan.changes) == 1 {
 		them = "it"
 	}
-	how := fmt.Sprintf("Apply %s with aweb org apply.", them)
-	if plan.hosted {
-		how = fmt.Sprintf("aweb org apply cannot apply %s yet: the hosted service holds the key that signs.", them)
-	}
-	return plan.write(out, asJSON, "changes", fmt.Sprintf("%s, not applied yet. %s", howMany(len(plan.changes), "change"), how))
+	return plan.write(out, asJSON, "changes", fmt.Sprintf("%s, not applied yet. Apply %s with aweb org apply.", howMany(len(plan.changes), "change"), them))
 }
 
 const nothingToApply = "aweb-org.yaml changes nothing in the registry. There is nothing to apply."
@@ -119,10 +115,9 @@ type orgPlan struct {
 	changes []string
 }
 
-// planOrg compares definition with the record its domain's registry holds,
-// verified under the domain's own controller.
-func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefinition) (*orgPlan, error) {
-	domain := definition.Organization
+// readOrgRecord is the record domain's registry holds, verified under the
+// domain's own controller, in a plan that names no definition yet.
+func readOrgRecord(ctx context.Context, resolver awid.TXTResolver, domain string) (*orgPlan, error) {
 	authority, err := awid.DiscoverAuthoritativeRegistry(ctx, resolver, domain)
 	if err != nil {
 		return nil, fmt.Errorf("find the registry of %s: %w", domain, err)
@@ -162,8 +157,17 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 	if err := awid.VerifyOrganisationRecord(signed, domain, registryURL, controller); err != nil {
 		return nil, fmt.Errorf("verify the organization's record: %w", err)
 	}
-	current := signed["record"].(map[string]any)
+	return &orgPlan{registryURL: registryURL, client: client, hosted: authority.Inherited, current: signed["record"].(map[string]any)}, nil
+}
 
+// planOrg compares definition with the record its domain's registry holds.
+func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefinition) (*orgPlan, error) {
+	domain := definition.Organization
+	plan, err := readOrgRecord(ctx, resolver, domain)
+	if err != nil {
+		return nil, err
+	}
+	current, client, registryURL := plan.current, plan.client, plan.registryURL
 	teams := make([]any, 0, len(definition.Teams))
 	hasAdmin := false
 	for _, team := range definition.Teams {
@@ -171,7 +175,7 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 		if len(team.PermanentAgents) > 0 {
 			return nil, refuse("permanent_agents_unsupported", "Permanent agents cannot be applied yet. Take %s out of team %s.", team.PermanentAgents[0].Name, team.Name)
 		}
-		if _, err := client.GetTeamKeyAct(ctx, registryURL, domain, team.Name); registryHasNo(err) && authority.Inherited {
+		if _, err := client.GetTeamKeyAct(ctx, registryURL, domain, team.Name); registryHasNo(err) && plan.hosted {
 			return nil, refuse("team_not_found", "The registry has no team %s. Create it with aweb id team create --service, or take it out of aweb-org.yaml.", team.Name)
 		} else if registryHasNo(err) {
 			return nil, refuse("team_not_found", "The registry has no team %[1]s. Create it with aweb id team create --name %[1]s --namespace %[2]s --founder-home .aweb-founder/%[2]s, or take it out of aweb-org.yaml.", team.Name, domain)
@@ -197,7 +201,8 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 	if err := awid.CheckOrganisationRecord(record, domain, registryURL); err != nil {
 		return nil, fmt.Errorf("aweb-org.yaml cannot be applied: %w", err)
 	}
-	return &orgPlan{registryURL: registryURL, client: client, hosted: authority.Inherited, current: current, record: record, uncompared: definition.uncompared(), changes: orgChanges(current, record)}, nil
+	plan.record, plan.uncompared, plan.changes = record, definition.uncompared(), orgChanges(current, record)
+	return plan, nil
 }
 
 func registryHasNo(err error) bool {

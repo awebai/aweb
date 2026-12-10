@@ -96,44 +96,34 @@ Answer `y`. You do this once. The agents this machine runs answer to you.
 
 ## 6. Start an agent
 
-An agent starts from a soul: a directory in a Git repository that says what the
-agent is for. This makes a repository with one soul, `helper`:
+```sh
+aweb spawn aweb-agent --harness claude
+```
+
+This starts the agent that comes with aweb. Near the end it prints
+`attach:` and a `tmux` command. Run that command to talk to the agent. Ask it
+to add another kind of agent, or a team. To leave it running, press Ctrl-b,
+then d.
+
+`aweb status` lists your agents and says whether each one runs. `aweb stop` and
+`aweb start` stop and start one by the name `status` shows.
+
+## Invite someone
 
 ```sh
-mkdir -p ~/acme-agents/souls/helper
-cd ~/acme-agents
-cat > souls/helper/soul.yaml <<'SOUL'
-schemaVersion: 2
-name: helper
-description: Our first agent
-work: directory
-SOUL
-echo 'You are the helper of this team.' > souls/helper/AGENTS.md
-git init -b main && git add -A && git commit -m "Our first soul" &&
-  echo "file://$PWD"
-cd ~/acme
+aweb team invite bob@example.com
 ```
 
-In `aweb-org.yaml`, change two lines, using the address it printed:
-
-```yaml
-repositories: [file:///Users/you/acme-agents]
-```
-
-```yaml
-  admin: {souls: [helper]}
-```
-
-Then check the file and start the agent:
+Send Bob the invitation it prints, privately. Bob follows this guide as far as
+step 3, then signs in and joins:
 
 ```sh
-aweb org check
-aweb spawn helper --team admin --harness claude
-aweb status
+aweb auth login bob@example.com
+aweb team join
+aweb workspace connect
 ```
 
-`aweb status` lists the agent and says whether it runs. `aweb stop` and
-`aweb start` stop and start it by the name `status` shows.
+`team join` asks for the invitation.
 
 ## Later: a new version
 
