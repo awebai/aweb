@@ -27,7 +27,9 @@ type hostedCloud struct {
 	person, key, team string
 	certificateID     string
 	name              string
-	accepts           int
+	// unnamed is an invitation that leaves the name to the person.
+	unnamed bool
+	accepts int
 }
 
 func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +57,11 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 	case "POST /api/v1/cli/sessions/" + session + "/person/bind":
 		reply(200, map[string]any{"person": map[string]any{"did_aw": c.person, "did_key": c.key}})
 	case "POST /api/v1/cli/sessions/" + session + "/team-invitations/inspect":
-		reply(200, map[string]any{"invite_id": "7d3c8a50-0000-4000-8000-000000000001", "team_id": c.team, "alias_hint": c.name, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "status": "open"})
+		hint := &c.name
+		if c.unnamed {
+			hint = nil
+		}
+		reply(200, map[string]any{"invite_id": "7d3c8a50-0000-4000-8000-000000000001", "team_id": c.team, "alias_hint": hint, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "status": "open"})
 	case "POST /api/v1/cli/sessions/" + session + "/team-invitations/accept":
 		c.accepts++
 		var accept map[string]any
@@ -98,7 +104,7 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cloud := &hostedCloud{t: t, person: selection.ID, key: record.DIDKey, team: teamID, certificateID: cert.CertificateID, name: cert.Alias}
+	cloud := &hostedCloud{t: t, person: selection.ID, key: record.DIDKey, team: teamID, certificateID: cert.CertificateID, name: cert.Alias, unnamed: true}
 	peer := httptest.NewServer(http.HandlerFunc(cloud.serve))
 	defer peer.Close()
 	cloud.origin = peer.URL
@@ -113,7 +119,7 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	var out, errOut bytes.Buffer
 	root := newRootCommand(&out, &errOut)
 	root.SetIn(strings.NewReader(token + "\n12345678\n"))
-	root.SetArgs([]string{"team", "join", "--address", "founder@example.test", "--json"})
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--json"})
 	atTerminal(t, nil)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("the hosted join: %v\n%s%s", err, out.String(), errOut.String())
