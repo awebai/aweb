@@ -230,7 +230,7 @@ release pair as a customer does and takes it through every case in
 `scripts/e2e/installed_cases.py`, or through the one that
 `AWEB_GATE_INSTALLED_CASE` names. The pair is delivered in `AWEB_GATE_PAIR_DIR`
 with the four pins `scripts/stage_installed_pair.py` lists; without it the stage
-fails. A full run also needs the pair to be built from the candidate's source.
+is refused. A full run also needs the pair to be built from the candidate's source.
 
 A recorded failure blocks every stage for those inputs: fix the code and gate
 the changed tree. For infrastructure failures only, the coordinator removes the

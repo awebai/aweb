@@ -53,6 +53,24 @@ class NamedStage(unittest.TestCase):
                         (done.returncode, done.stdout), (0, expected), done.stderr
                     )
 
+    def test_naming_it_without_a_pair_is_refused_before_the_ledger_is_read(self):
+        begin = WRAPPER.index("# A delivered installed pair is a gate input")
+        self.assertLess(begin, WRAPPER.index('KEY="$TREE-'))
+        block = WRAPPER[begin:].split("\nfi\n", 1)[0] + "\nfi\n"
+        for requested, code in (
+            ("installed-journeys", 2),
+            ("static installed-journeys", 2),
+            ("static checks", 0),
+        ):
+            with self.subTest(requested=requested):
+                done = bash(
+                    'refuse() { echo "refused: $*" >&2; exit 2; }\nexternal_inputs=""\n'
+                    + block,
+                    ROOT=str(ROOT),
+                    REQUESTED=requested,
+                )
+                self.assertEqual(done.returncode, code, done.stderr)
+
     def test_the_suite_run_with_no_stage_leaves_it_out(self):
         suite = (ROOT / "scripts/candidate-suite.sh").read_text(encoding="utf-8")
         default = suite.split("requested=", 1)[1].split("\n", 1)[0]

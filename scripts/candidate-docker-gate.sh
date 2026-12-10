@@ -135,11 +135,14 @@ if [[ -n "$RELEASE_FILES" ]]; then
 fi
 # A delivered installed pair is a gate input: its identity (stage_installed_pair.py manifest: the four pins and
 # what its receipt names of source, bundle, target and version, never its directory) is in the key, so a
-# changed pair cannot reuse a pass. No pair, no entry: earlier heads keep their keys.
+# changed pair cannot reuse a pass. No pair, no entry: earlier heads keep their keys. The stage that needs one is
+# refused without it here, before its failure could be recorded under the complete gate's key.
 if [[ -n "${AWEB_GATE_PAIR_DIR:-}" ]]; then
   installed_pair_identity="$(python3 "$ROOT/scripts/stage_installed_pair.py" identity "$AWEB_GATE_PAIR_DIR")" \
     || refuse "the delivered installed pair does not match its pins"
   external_inputs+="INSTALLED_PAIR=$installed_pair_identity"$'\n'
+elif [[ " $REQUESTED " == *" installed-journeys "* ]]; then
+  refuse "installed-journeys needs a release pair: set AWEB_GATE_PAIR_DIR and its pins"
 fi
 gate_setting() {
   local name="$1" default="$2" value
@@ -473,10 +476,9 @@ if [[ -n "$release_listing" ]]; then
 fi
 # The installed-journeys lane's admitted release pair, delivered by the gate's pair transport at
 # AWEB_GATE_PAIR_DIR with its pins: checked, then staged read-only on the bind root, where the lane and its
-# worlds' containers read it at the same path. Without a delivered pair the lane runs and fails on its missing
-# pins.
+# worlds' containers read it at the same path.
 installed_pair=""
-if [[ " $pending " == *" installed-journeys "* && -n "${AWEB_GATE_PAIR_DIR:-}" ]]; then
+if [[ " $pending " == *" installed-journeys "* ]]; then
   installed_pair="$docker_bind_root/installed-pair"
   python3 "$ROOT/scripts/stage_installed_pair.py" stage "$AWEB_GATE_PAIR_DIR" "$installed_pair" \
     || refuse "the delivered installed pair does not match its pins"
