@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -78,7 +79,8 @@ func CheckNode(path string) (Interpreter, error) {
 
 // checkNodeOwnership applies the ownership and permission rule to the
 // interpreter and every directory above it: owned by the operator or root,
-// and writable by neither group nor others.
+// and writable by neither group nor others, save for a directory's group
+// write on macOS (checkNodeDirectory).
 func checkNodeOwnership(path string, euid uint32) error {
 	var stat syscall.Stat_t
 	if err := syscall.Lstat(path, &stat); err != nil {
@@ -90,7 +92,10 @@ func checkNodeOwnership(path string, euid uint32) error {
 	if fileMode(stat).Perm()&0o022 != 0 {
 		return refuse(StepInterpreter, "the interpreter %s is writable by another user (mode %s)", path, fileMode(stat))
 	}
-	if err := checkControllingDirectories(path, euid); err != nil {
+	err := eachControllingDirectory(path, func(dir string, stat syscall.Stat_t) error {
+		return checkNodeDirectory(runtime.GOOS, dir, stat, euid)
+	})
+	if err != nil {
 		var refusal *Refusal
 		if errors.As(err, &refusal) {
 			return refuse(StepInterpreter, "the interpreter %s: %s", path, refusal.Detail)
@@ -98,6 +103,20 @@ func checkNodeOwnership(path string, euid uint32) error {
 		return err
 	}
 	return nil
+}
+
+// macOSAdminGroup is macOS's admin group, which Homebrew gives write to the
+// directories above the Node.js it installs.
+const macOSAdminGroup = 80
+
+// checkNodeDirectory is the ownership rule for a directory above the
+// interpreter: the bundle's, except that on macOS the admin group may write
+// it, because an admin there can become root, whom the rule trusts.
+func checkNodeDirectory(goos, dir string, stat syscall.Stat_t, euid uint32) error {
+	if goos == "darwin" && stat.Gid == macOSAdminGroup {
+		stat.Mode &^= syscall.S_IWGRP
+	}
+	return checkControllingDirectory(dir, stat, euid)
 }
 
 // probeNodeVersion runs path --version with no environment, no input, the

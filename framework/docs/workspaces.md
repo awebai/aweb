@@ -94,6 +94,38 @@ exactly as the kernel spells it (`parseRepoRef(ref).key`: lowercase host,
 file/bare-directory remote). Any other spelling is a schema error at
 validation, not a late membership error.
 
+### `aweb-org.yaml`: an organisation's directory
+
+The file `aweb org create` writes takes the place of both
+`oats-workspace.yaml` and `oats-local.yaml`. A command run in its directory, or
+below it, reads the organisation from it:
+
+- every repository it lists, for the organisation or for one team, is a member;
+- a team's label is its name, and its provider id `<team>:<organization>`;
+- a soul's teams are those whose `souls:` names it. A plain name is looked for
+  in the organisation's repositories and the team's own; `<repository>/<soul>`
+  or `<package>/<soul>` names one. A team cannot offer a soul from another
+  team's own repository (`E_ORG_INVALID`);
+- a default capability comes from the first of the organisation's repositories
+  that has it, else from a package;
+- every soul takes the `aweb.messaging` that comes with aweb, at aweb's own
+  version, unless its `soul.yaml` says `messaging: none`. The file does not name
+  its package, `oats.framework`, and is refused if it does.
+
+`aweb spawn` there joins the agent to its team and needs no settings. It checks,
+with aweb, that the person signed in on this machine is a member of the team
+(`E_TEAM_MEMBERSHIP`), and that this machine, the identity home
+`~/.config/aw/machine`, answers to that person (`E_MACHINE_NOT_ADDED`); that the
+team offers the soul is the rule above. A team's key must be one the person's
+own founder home holds (`E_TEAM_ADMISSION`). It then gives `aweb.messaging`
+[the settings it needs](aweb-messaging.md), and keeps the membership it read
+under `~/.config/aw/memberships`. A preview makes neither check.
+
+A spawn there also locks the packages and makes `agents/`, as `oats sync` does.
+The file is refused as a whole, with each problem's line (`E_ORG_INVALID`), when
+it is malformed, when two repositories have the same last name, or when an
+`oats-local.yaml` is in the same directory.
+
 ### `oats-membership.yaml`: the backlink, in every member
 
 ```yaml
@@ -287,6 +319,13 @@ does not make that raw consumer safe.
 `oats-workspace.yaml` lists it **and** the repo's `oats-membership.yaml` names
 the workspace back. One file per side; a copied backlink in a fork, or a folder
 with the right name, is not admission.
+
+The exception is an organisation's directory, one that holds an
+`aweb-org.yaml`: the repositories that file lists need no backlink, because
+the file is the whole definition and is read from that directory, never over a
+remote. Only finding it by walking up from where the command runs makes it one:
+no `oats-local.yaml`, `oats-workspace.yaml` or `oats-membership.yaml` can name
+it. See [`aweb-org.yaml`](#aweb-orgyaml-an-organisations-directory).
 
 **Membership is the whole trust decision for member capabilities**, the same
 model as a repo's committed `.agents/skills/`: whoever can push to the repo

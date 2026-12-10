@@ -26,7 +26,8 @@ checks again that each value's origin (`OATS_SETTINGS_ORIGINS`) is `host`.
 | `team_reader_home` | Optional. The home authorized to read the team's signed server record. Without it, the bound person (`enrollment_person` at `enrollment_domain`) reads it as a member of the team, through their selected sign-in |
 | `team_admission_home` | The team key owner's home that admits a seat. It is never inferred from the machine |
 | `hosted_invitation_file` | For a hosted team, whose key stays with the service: where the seat's invitation arrives during the start. Set it in place of `team_admission_home` |
-| `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file` and `team_admission_handoff`, or none, is refused |
+| `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file`, `team_admission_handoff` and `team_founder_home`, or none, is refused |
+| `team_founder_home` | For a team whose key this operator's own founder home holds: that home, with which the start admits the seat. Set it in place of `team_admission_home` |
 | `membership_handback`, `membership_handback_sha256` | The person's public membership artifact (G5) and its digest |
 
 The team is the soul's default team: `OATS_DEFAULT_TEAM_ID`, as
@@ -191,7 +192,16 @@ names nothing about who admits.
 After the check before admission, admit is published `intended` as for a
 controller, with the same intent: the bound team, the namespace, the seat's
 key, the instance's name and the bound registry, with the membership
-reference. The start then writes that intent's exact bytes to
+reference. A hand-off's intent also carries `evidence`: the seat's
+installed chain (`id-chain.json` in the seat home) as an unpadded base64url
+ID chain header, and the membership hand-back's exact bytes in standard
+base64. Both are public, and the intent's digest covers them. The key's
+holder is on another computer and reads nothing on this one; it verifies
+the chain against the registry. A seat home with no installed chain, or
+anything but a regular file there, stops the start with
+`seat_artifacts_unsafe`, and a hand-back that no longer holds the bytes its
+digest pins with `seat_settings_mismatch`, both before admit is published.
+The start then writes that intent's exact bytes to
 `<team_admission_handoff>/<binding_id>.admit.json`, at mode 0600, and runs
 no admission itself. The key's holder runs the guarded admission with that
 file as its expected binding file, where the key is, and writes the
@@ -209,6 +219,12 @@ is settled: `admitted`, `recovered`, `already_admitted`, a not-current
 registration, or any other refusal. On `pending` or `seat_binding_unavailable`
 it runs the same request file again, which continues the same attempt from
 its kept record, and writes the answer when that run settles.
+
+With `team_founder_home` set instead, the key is in a founder home on this
+computer. The binding and the intent are a hand-off's, and the start runs the
+founder's guarded admission of that intent itself
+(`id team add-member --founder-home`), once: a founder home another run holds
+stops it with `seat_binding_unavailable`, admit `intended`.
 
 The answer is read as the controller's admission is (operation `admit`),
 and its exact bytes are the owner's receipt. The Admission the steps after

@@ -613,3 +613,67 @@ async def test_connect_refuses_when_the_live_chain_status_cannot_be_read(enrolle
     response = await _connect(env, "chained", "unavailable-host")
     assert response.status_code == 503, response.text
     assert await _connected_from(env, "chained", "unavailable-host") == 0
+
+
+async def _connect_with_its_chain(env, hostname):
+    """The member connects presenting its registered chain, as `aweb` does."""
+    from awid.id_certificates import encode_id_chain_header
+    from messaging_actor_support import record_registry_requests
+    from test_messages_http import _signed_team_headers
+
+    signed = await env.registry_db.fetch_val(
+        "SELECT signed_json FROM {{tables.id_certificates}} "
+        "WHERE id=$1 ORDER BY registered_at DESC LIMIT 1",
+        env.member.stable_id,
+    )
+    chain = {"v": 1, "type": "aweb.id-chain", "certificates": [json.loads(signed)]}
+    body = json.dumps(
+        {
+            "hostname": hostname,
+            "workspace_path": "/work/chained",
+            "repo_origin": "",
+            "human_name": "chained",
+            "agent_type": "agent",
+        }
+    ).encode()
+    actor = env.actors["chained"]
+    headers = _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body)
+    headers["Content-Type"] = "application/json"
+    headers["X-AWID-ID-Chain"] = encode_id_chain_header(chain)
+    with record_registry_requests(env) as reads:
+        response = await env.client.request(
+            "POST", "/v1/connect", content=body, headers=headers
+        )
+    return response, [path for _method, path in reads]
+
+
+@pytest.mark.asyncio
+async def test_a_presented_chain_costs_one_live_status_read(enrolled):
+    """Choosing the registry and verifying the chain are one decision."""
+    env = enrolled
+    response, reads = await _connect_with_its_chain(env, "chain-host")
+    assert response.status_code == 200, response.text
+    assert reads.count(ID_STATUS_PATH) == 1, reads
+
+
+@pytest.mark.asyncio
+async def test_a_presented_chain_revoked_since_the_warm_read_is_refused(enrolled):
+    env = enrolled
+    await _revoke_id_certificate(env)
+    response, reads = await _connect_with_its_chain(env, "chain-revoked-host")
+    assert response.status_code == 403, response.text
+    assert reads.count(ID_STATUS_PATH) == 1, reads
+    assert await _connected_from(env, "chained", "chain-revoked-host") == 0
+
+
+@pytest.mark.asyncio
+async def test_each_decision_reads_the_status_again(enrolled):
+    """The read serves its own decision only: a revocation right after an
+    accepted connect refuses the next one."""
+    env = enrolled
+    accepted, _ = await _connect_with_its_chain(env, "before-host")
+    assert accepted.status_code == 200, accepted.text
+    await _revoke_id_certificate(env)
+    refused, reads = await _connect_with_its_chain(env, "after-host")
+    assert refused.status_code == 403, refused.text
+    assert ID_STATUS_PATH in reads, reads

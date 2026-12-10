@@ -20,6 +20,8 @@ import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, INV
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const MACHINE_KEY = "did:key:z6MkMachine";
 const SEAT_KEY = "did:key:z6MkSeat";
+// The chain the seat's import installs in its home: public bytes a hand-off carries to the admitter.
+const SEAT_CHAIN = "{\"certificates\":[\"seat\",\"machine\",\"person\"]}";
 const REQUEST_BYTES = '{"request":"signed by the seat"}\n';
 const RESPONSE_BODY = '{"certificate":"signed by the machine","request_id":"req-1"}';
 const EFFECT_STEPS = ["create", "invite", "request", "receive", "approve", "import", "admit", "certificate", "connect", "wake"];
@@ -27,7 +29,7 @@ const EFFECT_STEPS = ["create", "invite", "request", "receive", "approve", "impo
 const OPERATION = { certificate: "fetch" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-function world(t, { hosted = false, handoff = false, personRead = false } = {}) {
+function world(t, { hosted = false, handoff = false, founder = false, personRead = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aweb-seat-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "agents", "dev", "instances", "dev-1");
@@ -56,6 +58,11 @@ function world(t, { hosted = false, handoff = false, personRead = false } = {}) 
     settings.team_admission_handoff = join(root, "handoff");
     mkdirSync(settings.team_admission_handoff, { mode: 0o700 });
   }
+  // A team whose key this operator's founder home holds admits from it.
+  if (founder) {
+    delete settings.team_admission_home;
+    settings.team_founder_home = join(root, "founder");
+  }
   // With no reader home, the bound person reads the team.
   if (personRead) delete settings.team_reader_home;
   const origins = Object.fromEntries(Object.keys(settings).map((k) => [`/${k}`, { kind: "host", at: "oats-local.yaml" }]));
@@ -75,7 +82,12 @@ function world(t, { hosted = false, handoff = false, personRead = false } = {}) 
     request: (f, bytes) => { writeFileSync(f.call.arguments.out, REQUEST_BYTES, { flag: "wx", mode: 0o600 }); return stamped(f, bytes, { request_id: "req-1" }); },
     receive: (f, bytes) => stamped(f, bytes, { request_id: "req-1" }),
     approve: () => ({ status: 0, json: JSON.parse(RESPONSE_BODY), stdout: `${RESPONSE_BODY}\n` }),
-    import: (f, bytes) => stamped(f, bytes, { identity: SEAT_KEY }),
+    // The native import installs the seat's chain in its home, as id-chain.json.
+    import: (f, bytes) => {
+      mkdirSync(f.binding.seat_home, { recursive: true });
+      writeFileSync(join(f.binding.seat_home, "id-chain.json"), SEAT_CHAIN, { mode: 0o600 });
+      return stamped(f, bytes, { identity: SEAT_KEY });
+    },
     before_admission: (f) => ({ status: 0, json: { surface: f.surface, mode: "check", stage: "before_admission", binding_id: f.binding.binding_id, seat: { ...f.seat, identity_scope: "local", valid: true } } }),
     // The guarded admission prints one closed JSON line; its exact bytes are the owner's receipt.
     admit: (f, bytes) => printed({
@@ -872,7 +884,7 @@ const pendingOf = (w, f, bytes, fields = {}) => w.printed({
 
 test("with no reader home the team is read as the bound person, and the binding names no reader home", (t) => {
   const w = world(t, { hosted: true, personRead: true });
-  startSeat({ env: w.env, run: w.run, publish: w.publish });
+  startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() });
   assert.deepEqual(w.calls[0], [w.client.path, "id", "team", "show-server", "--team", "crew", "--namespace", "acme.com", "--human", "did:aw:person", "--human-domain", "acme.com", "--json"]);
   assert.equal(w.frames[0].binding.team.reader_home, null);
 });
@@ -1151,6 +1163,13 @@ test("a hand-off team's seat hands its admit request to the admitter and takes i
   assert.deepEqual(readFileSync(join(w.settings.team_admission_handoff, `${binding.binding_id}.admit.json`)), intent);
   assert.equal(statSync(join(w.settings.team_admission_handoff, `${binding.binding_id}.admit.json`)).mode & 0o777, 0o600);
   assert.equal(JSON.parse(intent).call.operation, "admit");
+  // It carries what the admitter, on another computer, needs and may not read here: the seat's
+  // installed chain as an ID chain header, and the person's hand-back, both public and covered by
+  // the request's own digest.
+  assert.deepEqual(JSON.parse(intent).evidence, {
+    seat_chain: Buffer.from(SEAT_CHAIN).toString("base64url"),
+    membership: readFileSync(w.settings.membership_handback).toString("base64"),
+  });
   // The admitter's answer is the owner's receipt, which the steps after it continue.
   const answer = readFileSync(join(w.settings.team_admission_handoff, `${binding.binding_id}.admit-answer.json`), "utf8");
   assert.equal(readFileSync(join(dir, "07-result.json"), "utf8"), answer);
@@ -1161,6 +1180,59 @@ test("a hand-off team's seat hands its admit request to the admitter and takes i
   assert.deepEqual(prior.intent, { path: join(dir, ADMIT_INTENT), sha256: sha(intent) });
   const activation = w.calls.find((a) => a.includes("preflight") && JSON.parse(readFileSync(a[a.indexOf("--expected-binding-file") + 1])).stage === "before_activation");
   assert.deepEqual(JSON.parse(readFileSync(activation[activation.indexOf("--expected-binding-file") + 1])).admission.intent, prior.intent);
+});
+
+test("a founder's own team admits its seat from the founder home: the start runs the hand-off's admission itself", (t) => {
+  const w = world(t, { founder: true });
+  completed(startSeat({ env: w.env, run: w.run, publish: w.publish }));
+  assert.deepEqual(w.calls.map(subcommand), ORDER);
+  const { binding } = w.frames[0];
+  assert.deepEqual([binding.team.admission, binding.team.admission_home], ["handoff", null]);
+  const dir = join(w.home, ".aweb-seat-binding-v1");
+  const admit = w.calls.find((a) => a.includes("add-member"));
+  assert.deepEqual(admit, [w.settings.client_path, "id", "team", "add-member", "--team", "crew", "--namespace", "acme.com", "--did", SEAT_KEY, "--name", "dev-1", "--local", "--expected-binding-file", join(dir, ADMIT_INTENT), "--founder-home", w.settings.team_founder_home, "--json"]);
+  const intent = readFileSync(join(dir, ADMIT_INTENT));
+  assert.deepEqual(Object.keys(JSON.parse(intent).evidence), ["seat_chain", "membership"]);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "08-intent.json"))).prior.intent, { path: join(dir, ADMIT_INTENT), sha256: sha(intent) });
+});
+
+test("a founder home another run holds leaves admit intended, and it is not run again", (t) => {
+  const w = world(t, { founder: true });
+  w.answers.admit = () => ({ status: 1, json: { error: { code: "seat_binding_unavailable", message: "held by another run" } } });
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
+  assert.equal(answer.code, "seat_binding_unavailable");
+  assert.equal(w.calls.filter((a) => a.includes("add-member")).length, 1);
+  assert.equal(w.frames.at(-1).steps.admit.state, "intended");
+});
+
+test("only a hand-off's admit request carries evidence", (t) => {
+  const w = world(t);
+  completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));
+  const intent = JSON.parse(readFileSync(join(w.home, ".aweb-seat-binding-v1", ADMIT_INTENT)));
+  assert.equal(intent.call.operation, "admit");
+  assert.equal("evidence" in intent, false);
+});
+
+test("a hand-off whose seat home holds no installed chain hands nothing off", (t) => {
+  const w = world(t, { handoff: true });
+  const imported = w.answers.import;
+  w.answers.import = (f, bytes) => { const answer = imported(f, bytes); rmSync(join(f.binding.seat_home, "id-chain.json")); return answer; };
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() });
+  assert.equal(answer.code, "seat_artifacts_unsafe");
+  assert.match(answer.message, /id-chain\.json/);
+  assert.deepEqual(w.frames.at(-1).steps.admit, { state: "unstarted" }, "admit is not published");
+  assert.deepEqual(readdirSync(w.settings.team_admission_handoff), []);
+});
+
+test("a hand-off whose hand-back changed since the start hands nothing off", (t) => {
+  const w = world(t, { handoff: true });
+  const imported = w.answers.import;
+  w.answers.import = (f, bytes) => { writeFileSync(w.settings.membership_handback, "{\"m\":2}\n"); return imported(f, bytes); };
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() });
+  assert.equal(answer.code, "seat_settings_mismatch");
+  assert.match(answer.message, /membership_handback/);
+  assert.deepEqual(w.frames.at(-1).steps.admit, { state: "unstarted" }, "admit is not published");
+  assert.deepEqual(readdirSync(w.settings.team_admission_handoff), []);
 });
 
 test("with no answer while the hook still has room, the hand-off stops with admit intended and its request handed off", (t) => {

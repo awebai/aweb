@@ -74,15 +74,19 @@
     },
     "team_admission_home": {
       "hostOnly": true,
-      "description": "Absolute path of the team key owner's home that admits a seat (O4); never inferred from the machine. Set one of team_admission_home, hosted_invitation_file and team_admission_handoff."
+      "description": "Absolute path of the team key owner's home that admits a seat (O4); never inferred from the machine. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff and team_founder_home."
     },
     "hosted_invitation_file": {
       "hostOnly": true,
-      "description": "For a hosted team whose key stays with the service: absolute path where the seat's invitation arrives during the start, a regular 0600 file the client accepts. Set one of team_admission_home, hosted_invitation_file and team_admission_handoff."
+      "description": "For a hosted team whose key stays with the service: absolute path where the seat's invitation arrives during the start, a regular 0600 file the client accepts. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff and team_founder_home."
     },
     "team_admission_handoff": {
       "hostOnly": true,
-      "description": "For a team whose key is held on another computer: absolute path of a private directory (0700, this operator's) where the start hands the seat's admit request to that key's holder, and where the holder's guarded admission answers. Set one of team_admission_home, hosted_invitation_file and team_admission_handoff."
+      "description": "For a team whose key is held on another computer: absolute path of a private directory (0700, this operator's) where the start hands the seat's admit request to that key's holder, and where the holder's guarded admission answers. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff and team_founder_home."
+    },
+    "team_founder_home": {
+      "hostOnly": true,
+      "description": "For a team whose key this operator's own founder home holds: that home's absolute path, with which the start runs the founder's guarded admission of the seat. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff and team_founder_home."
     },
     "membership_handback": {
       "hostOnly": true,
