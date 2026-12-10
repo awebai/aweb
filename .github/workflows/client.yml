@@ -28,6 +28,10 @@ env:
   PGHOST: localhost
   PGUSER: postgres
   PGPASSWORD: postgres
+  # The Python suites create databases only on a server the run names.
+  TEST_DB_HOST: localhost
+  TEST_DB_PORT: "5432"
+  PRODUCTION_AWID_PROJECT: ${{ github.workspace }}/scripts/test-egress/production-awid
   REDIS_URL: redis://localhost:6379/0
 
 jobs:
@@ -54,9 +58,9 @@ jobs:
           }
           shards() { for n in $(seq "$2"); do echo "{\"suite\":\"$1\",\"shard\":$n,\"of\":$2}"; done; }
           {
-            if touches cli/go server/src awid/src key-holder mailbox-verifier scripts/test-egress; then shards client 5; fi
+            if touches cli/go server/src awid/src key-holder mailbox-verifier scripts/test-egress; then shards client 3; fi
             if touches awid; then shards awid 1; fi
-            if touches server awid/src scripts/test-egress; then shards server 5; fi
+            if touches server awid/src scripts/test-egress; then shards server 7; fi
           } | jq -cs . > "$RUNNER_TEMP/shards"
           cat "$RUNNER_TEMP/shards"
           echo "shards=$(cat "$RUNNER_TEMP/shards")" >> "$GITHUB_OUTPUT"
@@ -123,8 +127,7 @@ jobs:
           (cd cli/go && go mod download)
           (cd framework && npm ci --ignore-scripts)
 
-      - name: Install the redis-server the client tests start
-        if: matrix.suite == 'client'
+      - name: Install the redis-server the tests start
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends redis-server
