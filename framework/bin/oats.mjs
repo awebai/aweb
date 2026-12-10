@@ -3003,7 +3003,7 @@ async function spawnCmd() {
   // PI_AGENTS_ROOT / OATS_ROOT) never redirects it — a home outside
   // <deployment>/agents would have no derivable deployment.
   let found;
-  try { found = loadLocal(dirFlag()); } catch (e) { if (e?.code === "E_LOCAL_MISSING") bail("E_LOCAL_MISSING", `${e.message}: run this in your organisation's directory; aweb org create makes one`, e.details); else bail(e.code || "E_WORKSPACE_SCHEMA", e.message, e.details); }
+  try { found = loadLocal(dirFlag()); } catch (e) { if (e?.code === "E_LOCAL_MISSING") bail("E_LOCAL_MISSING", `${e.message}: run this in your organisation's directory`, e.details); else bail(e.code || "E_WORKSPACE_SCHEMA", e.message, e.details); }
   if (basename(found.path) === ORG_FILE && teamFlag !== undefined) {
     const { ADMIN, readOrganisation } = await import("../lib/organisation.mjs");
     if (String(teamFlag) === ADMIN) {
@@ -3037,7 +3037,7 @@ async function spawnCmd() {
   // the per-commit cache, or fetches it to a temporary copy (reported as soulFetched).
   const providerPairs = [];
   for (let i = 0; i < args.length; i++) if (args[i] === "--provider") { if (!args[i + 1] || !args[i + 2]) bail("E_BAD_ARGS", "--provider needs <capability> <key>=<value>"); providerPairs.push([args[i + 1], args[i + 2]]); i += 2; }
-  let wsPrepared, soulFetched = false, wsDiscovery;
+  let wsPrepared, soulFetched = false, wsDiscovery, teamNames;
   {
     let discovery = null;
     try {
@@ -3049,14 +3049,18 @@ async function spawnCmd() {
       wsPrepared = await prepareInstance(dirFlag(), name, { spawn: spawnChoices, remoteOptions, discovery });
       // In an organisation's directory the start gathers what its messaging needs: the person sets nothing by hand.
       if (local.organisation && !isPreview) {
-        const [{ ownTeam, seatSettings }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);
+        const [{ namesIn, ownTeam, seatSettings }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);
         let member;
         if (spawnChoices.team === undefined && isFrameworkPair() && wsPrepared.resolution.slots.messaging === MESSAGING && wsPrepared.resolution.teams.length > 1) {
           ({ label: spawnChoices.team, member } = ownTeam(wsPrepared.resolution.teams));
           wsPrepared = await prepareInstance(dirFlag(), name, { spawn: spawnChoices, remoteOptions, discovery });
         }
         const settings = seatSettings(wsPrepared.resolution, member);
-        if (settings) wsPrepared = await prepareInstance(dirname(localPath), name, { spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: settings } } });
+        if (settings) {
+          wsPrepared = await prepareInstance(dirname(localPath), name, { spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: settings } } });
+          // An agent is named in its team as it is here: the name chosen for it is one the team has had nobody by.
+          if (flag("name") === undefined) teamNames = namesIn(wsPrepared.resolution.defaultTeam.team);
+        }
       }
       // Each package the soul composes is the content the lock records (E_PACKAGE_INTEGRITY), before the
       // first write of the spawn: the soul cache below is the first thing a spawn creates under the agents root.
@@ -3238,6 +3242,7 @@ async function spawnCmd() {
       // selects a worktree's start point; --model @native-default is the
       // explicit "harness's own default" (distinct from omitting --model).
       ...(args.includes("--suggest-name") ? { suggestName: true } : {}),
+      ...(teamNames ? { teamNames } : {}),
       ...(args.includes("--preview") ? { preview: true, subject: { soul: name, agentsRoot: agentsRootFlag !== undefined ? String(agentsRootFlag) : null, dir: flag("dir") !== undefined && flag("dir") !== true ? String(flag("dir")) : null } } : {}),
       ...(flag("base") !== undefined && flag("base") !== true ? { baseRef: flag("base") } : {}),
       // A confirmed preview binds this apply (K6b): drift → E_DECISION_STALE, nothing created.
@@ -3915,7 +3920,7 @@ function requireOrganisation() {
     if (existsSync(join(primary, ORG_FILE))) return;
     return cmdFail("E_NO_CANONICAL_ROOT", `${deployment} is in a Git worktree, and its agents' homes would be in ${primary}, which has no ${ORG_FILE}. Run this in an organisation's directory that is not in a Git worktree`);
   }
-  cmdFail("E_LOCAL_MISSING", `${dirFlag()} is not in an organisation's directory${deployment ? `: ${deployment} is an OATS deployment` : ""}. Run this in your organisation's directory; aweb org create makes one`);
+  cmdFail("E_LOCAL_MISSING", `${dirFlag()} is not in an organisation's directory${deployment ? `: ${deployment} is an OATS deployment` : ""}. Run this in your organisation's directory`);
 }
 
 /** `oats start <instance>`: session start, by the agent's name. */

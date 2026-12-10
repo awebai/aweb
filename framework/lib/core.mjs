@@ -1889,10 +1889,10 @@ export const MAX_INSTANCE_NAME = 64;
 const nameTooLong = (name, remedy) => oatsError("E_INSTANCE_NAME_INVALID", `instance names are at most ${MAX_INSTANCE_NAME} characters; "${name}" is ${name.length} — ${remedy}`);
 
 /** A derived name (`<soul>-<purpose>`, `<soul>-<n>`), de-duplicated
- *  deployment-wide against every instance and soul name (`-2`, `-3`, …). The
- *  final name, suffix included, is capped at MAX_INSTANCE_NAME. */
-function nextInstanceName(root, agent, purpose, prepared) {
-  const n = deriveInstanceName(root, agent, purpose, prepared);
+ *  deployment-wide against every instance and soul name (`-2`, `-3`, …), and
+ *  against `teamNames`, those its team has for its members. The final name, suffix included, is capped at MAX_INSTANCE_NAME. */
+function nextInstanceName(root, agent, purpose, prepared, teamNames) {
+  const n = deriveInstanceName(root, agent, purpose, prepared, teamNames);
   if (n.length <= MAX_INSTANCE_NAME) return n;
   if (!purpose) throw nameTooLong(n, `the soul name "${agent.name}" is too long to derive an instance name from; pass a shorter --name`);
   // Say the budget: the name is <agent name>-<purpose>[-<n>], and a package soul's agent name
@@ -1904,13 +1904,13 @@ function nextInstanceName(root, agent, purpose, prepared) {
 // The stem is the agent name AS A SLUG: a package soul's agent name holds `--`
 // (acme-pkg--keeper) and its instances are acme-pkg-keeper-<purpose>, so the name
 // that is length-checked and de-duplicated here is the one the home gets.
-function deriveInstanceName(root, agent, purpose, prepared) {
+function deriveInstanceName(root, agent, purpose, prepared, teamNames = []) {
   const stem = slug(agent.name);
   const base = purpose ? `${stem}-${slug(purpose)}` : undefined;
   const instancesDir = join(agent._dir, "instances");
   const own = existsSync(instancesDir) ? readdirSync(instancesDir) : [];
   const instances = deploymentInstanceHomes(root), souls = deploymentSoulNames(root, prepared);
-  const taken = (n) => instances.has(n) || souls.has(n);
+  const taken = (n) => instances.has(n) || souls.has(n) || teamNames.includes(n);
   if (base) {
     let n = base, i = 2;
     while (taken(n)) n = `${base}-${i++}`;
@@ -4169,7 +4169,7 @@ function* spawnBody(root, agent, o = {}) {
   let instance;
   if (o.name !== undefined) instance = explicitInstanceName(o.name);
   else {
-    instance = o.instance || nextInstanceName(root, agent, o.purpose, o.prepared);
+    instance = o.instance || nextInstanceName(root, agent, o.purpose, o.prepared, o.teamNames);
     if (!instance.startsWith(agent.name) && !instance.startsWith(slug(agent.name))) instance = `${agent.name}-${slug(instance)}`;
     instance = slug(instance);
     if (instance.length > MAX_INSTANCE_NAME) throw nameTooLong(instance, "pass a shorter instance name");
@@ -4604,7 +4604,7 @@ function* spawnBody(root, agent, o = {}) {
       // harness found on this host's PATH, as the `requires` probe of such a launch does.
       harness, bin: provider ? harness : bin, instanceModel: model || null, task, timeoutMs: Math.min(own, left),
       env: () => launchEffectiveEnv({ base: process.env, configEnv: launchConfig?.env || {}, launch: expectedEnv, harness }),
-      taken: (n) => homes.has(n) || souls.has(n) || (windows ??= oatsTmuxWindows(session)).includes(n),
+      taken: (n) => homes.has(n) || souls.has(n) || o.teamNames?.includes(n) || (windows ??= oatsTmuxWindows(session)).includes(n),
     });
     naming = suggestion.naming;
     suggested = suggestion.name;
