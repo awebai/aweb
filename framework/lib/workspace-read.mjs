@@ -8,8 +8,8 @@
 import { dirname, join } from "node:path";
 import { scopeAutomations } from "./automation-scope.mjs";
 import { GH_LOGIN_DISPLAY_TIMEOUT_MS, ghLoginParts, staleTrust, trustRemedy } from "./automations.mjs";
-import { LAYERS, officialCapabilityAliases, officialCatalogFile, officialPackageCatalog } from "./package-catalog.mjs";
-import { classifyPackageValue, LOCK_FILE, readLock } from "./packages.mjs";
+import { LAYERS, officialPackageCatalog } from "./package-catalog.mjs";
+import { LOCK_FILE, readLock, standaloneCatalogVersion, standalonePackages } from "./packages.mjs";
 import { answerWarnings, refuse, runRead } from "./read-call.mjs";
 import { browseUrl, factObservation } from "./remote.mjs";
 import { loadLocal } from "./workspace.mjs";
@@ -116,30 +116,6 @@ async function desktopFacts(result, discovery, lock, ctx) {
     const version = tag ? tag.replace(/^v/, "") : null;
     p.latest = version && typeof p.version === "string" && compareSemver(version, p.version) > 0 ? { version, ref } : null;
   }
-}
-
-/** The package requests of a standalone view: the catalog's own pin of the package
- *  providing oats.core (decision 25) — nothing else, since the version list lives in
- *  the workspace file we cannot read. The request is written as resolvePackages
- *  expects a CATALOG entry: the bare version (`v1.1.3`), never the catalog's raw ref
- *  (`oats-framework/v1.1.3` is a tag PATH the one grammar refuses); parsePackageRequest
- *  recomposes the tag from the catalog's own convention.
- *  → { packages: { <id>: <version> }, problems: [ { code: "E_PACKAGE_MISSING", … } ] } */
-export function standalonePackages(catalog) {
-  let id = "oats.framework";
-  const file = officialCatalogFile();
-  try { const alias = officialCapabilityAliases()["oats.core"]; id = (typeof alias === "string" ? alias : alias?.package) ?? id; } catch { /* the catalog is diagnosed below */ }
-  const version = standaloneCatalogVersion(catalog?.[id]?.ref);
-  if (version) return { packages: { [id]: version }, problems: [] };
-  const why = catalog?.[id] ? `its ref ${JSON.stringify(catalog[id].ref)} carries no version` : `it has no entry ${JSON.stringify(id)}`;
-  return { packages: {}, problems: [{ code: "E_PACKAGE_MISSING", id, reason: "no-catalog", catalog: file, path: `/packages/${id}`, message: `the catalog has no package providing oats.core (OATS_PACKAGE_CATALOG=${file}): ${why}; standalone spawns will be refused until it does` }] };
-}
-/** The bare version of a catalog ref: its LAST path segment when that is a version
- *  (`v1.1.3` → `v1.1.3`; `oats-framework/v1.1.3` → `v1.1.3`; `main` → null). */
-export function standaloneCatalogVersion(ref) {
-  if (typeof ref !== "string" || !ref.trim()) return null;
-  const tail = ref.trim().split("/").filter(Boolean).pop() ?? "";
-  return classifyPackageValue(tail).kind === "catalog" ? tail : null;
 }
 
 /** Display name of a discovery: the workspace's name, or the standalone label (decision 10). */

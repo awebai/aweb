@@ -115,6 +115,37 @@ func TestFounderHomeInvitesAPersonIntoItsAdminTeam(t *testing.T) {
 	}
 }
 
+// The founder home removes a member of its admin team, and of no other.
+func TestFounderHomeRemovesAMemberOfItsAdminTeam(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	resolver := w.stack.TXTResolver()
+	teamID := awid.BuildTeamID(w.domain, "admin")
+	invited, err := inviteToTeam(ctx, teamInviteRequest{
+		Recipient: w.person.Person.StableID, HumanDomain: w.person.Domain, Team: teamID, Name: "bob",
+	}, resolver, founderTeamController(w.home, resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := func(team string) (teamRemoveMemberOutput, error) {
+		return removeTeamMember(ctx, teamRemoveMemberRequest{Team: team, Namespace: w.domain, CertificateID: invited.CertificateID}, founderTeamController(w.home, resolver))
+	}
+
+	if out, err := remove("crew"); err == nil || !strings.Contains(err.Error(), "admin team") {
+		t.Fatalf("another team's member: %+v, %v", out, err)
+	}
+	if out, err := remove("admin"); err != nil || out != (teamRemoveMemberOutput{Status: "revoked", TeamID: teamID, CertificateID: invited.CertificateID}) {
+		t.Fatalf("remove: %+v, %v", out, err)
+	}
+	if out, err := remove("admin"); err != nil || out.Status != "already_revoked" {
+		t.Fatalf("remove again: %+v, %v", out, err)
+	}
+	if joined, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, resolver); err == nil && joined.Membership == "active" {
+		t.Fatalf("the removed member joined: %+v", joined)
+	}
+}
+
 // The founder home authorises only a team whose key it keeps: another team
 // of the domain is refused before anything is read about the person or signed.
 func TestFounderHomeInvitesOnlyIntoItsAdminTeam(t *testing.T) {
@@ -244,6 +275,40 @@ func TestSelectedFounderJoinsThroughTheirRetainedCustody(t *testing.T) {
 	}
 	if !strings.Contains(show.String(), "Sign as "+selection.ID+" to signature 1: ") {
 		t.Fatalf("the founder was not told what they sign: %q", show.String())
+	}
+}
+
+// An export that names no person and no certificate is the selected person's,
+// of the certificate they hold here for the team: the founder exports their
+// admin membership with no terminal, and is told their founder home. A team
+// they hold no certificate of, and no selection, are refused with no file.
+func TestSelectedFounderExportsTheirMembershipUnnamed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	selection, _ := selectedFounder(t, w)
+	p := noKeychain(t, "", "", &bytes.Buffer{})
+	certificate, person, err := selectedExport(p, w.domain, "admin", "")
+	if err != nil || person == nil || *person != (exportedPerson{ID: selection.ID, Domain: selection.Domain, RegistryURL: selection.Registry, FounderHome: w.home}) {
+		t.Fatalf("the selected founder: %+v, %v", person, err)
+	}
+	path := filepath.Join(canonicalDir(t), "membership.json")
+	out, err := executeTeamExportCert(ctx, p, w.domain, "admin", certificate, "", path, w.stack.TXTResolver(), exportWrite)
+	if err != nil || out.Status != "exported" || out.CertificateID == "" || out.TeamID != "admin:"+w.domain {
+		t.Fatalf("the founder's export: %+v, %v", out, err)
+	}
+	if _, _, err := selectedExport(p, w.domain, "product", ""); err == nil || !strings.Contains(err.Error(), "holds no certificate for product:"+w.domain) {
+		t.Fatalf("a team the founder is not in: %v", err)
+	}
+	// Their founder home holds no other team's key, and is not named for one.
+	for _, other := range []struct{ domain, team string }{{w.domain, "product"}, {w.person.Domain, "admin"}} {
+		if _, person, err := selectedExport(p, other.domain, other.team, "c1"); err != nil || person.FounderHome != "" {
+			t.Fatalf("%s:%s names the founder home: %+v, %v", other.team, other.domain, person, err)
+		}
+	}
+	t.Setenv("HOME", canonicalDir(t))
+	if _, _, err := selectedExport(p, w.domain, "admin", ""); !errors.Is(err, personlocal.ErrNoSelection) {
+		t.Fatalf("with no selected person: %v", err)
 	}
 }
 

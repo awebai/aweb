@@ -18,11 +18,7 @@ import (
 func TestNativeEntrypointPreparesFounderWithoutTerminal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	bin := filepath.Join(canonicalDir(t), "aweb")
-	build := exec.CommandContext(ctx, "go", "build", "-o", bin, ".")
-	if raw, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build release entrypoint: %v %s", err, raw)
-	}
+	bin := buildAweb(t, ctx)
 	repo := canonicalDir(t)
 	if raw, err := exec.Command("git", "init", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, raw)
