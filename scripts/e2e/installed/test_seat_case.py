@@ -555,6 +555,27 @@ class Seat(unittest.TestCase):
             sorted(p.name for p in home.iterdir()), ["gateway.pid", "hermes"]
         )
 
+    def test_the_gateway_s_output_is_read_wherever_its_end_starts(self):
+        import os
+        import subprocess
+        from pathlib import Path
+
+        for shift in range(3):
+            seat = self.seat()
+            seat.call = lambda name, argv, stdin=None, **_: subprocess.run(
+                argv, capture_output=True, text=True
+            )
+            home = self.home(seat, os.getpid())
+            lines = ("\u2500" * 60 + "\n") * 100 + "x" * shift + "the end\n"
+            (Path(seat.gateway) / "out").write_text(lines, encoding="utf-8")
+            with self.subTest(shift=shift):
+                self.assertTrue(seat.gateway_state(str(home))[2].endswith("the end\n"))
+                (Path(seat.gateway) / "pid").unlink()
+                (Path(seat.gateway) / "exit").write_text("0\n")
+                report = seat.stop_gateway()["output"]
+                self.assertTrue(report.endswith("the end\n"))
+                self.assertNotIn("\ufffd", report)
+
     def test_a_failed_call_says_what_it_printed_on_either_stream(self):
         import subprocess
 

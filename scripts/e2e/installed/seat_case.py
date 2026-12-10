@@ -333,12 +333,14 @@ class Seat:
         written) and the end of its output."""
         script = (
             'if kill -0 "$(cat "$2/pid")" 2>/dev/null; then echo alive; else echo dead; fi;'
-            ' cat "$1/gateway_state.json" 2>/dev/null; echo; echo "--- output"; tail -c 2000 "$2/out" 2>/dev/null'
+            ' cat "$1/gateway_state.json" 2>/dev/null; echo; echo "--- output"; tail -n 30 "$2/out" 2>/dev/null'
         )
         out = subprocess.run(
             self.exec("sh", "-u", "-c", script, "sh", hermes_home, self.gateway),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            # Read while the gateway writes it: its last character may not be whole yet.
+            errors="replace",
         ).stdout
         head, _, tail = out.partition("--- output\n")
         alive, _, state = head.partition("\n")
@@ -422,7 +424,7 @@ class Seat:
             ' if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo running; kill "$pid"; else echo exited; fi;'
             ' i=0; while [ ! -s "$1/exit" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done;'
             ' if [ -s "$1/exit" ]; then echo "exit $(cat "$1/exit")"; else echo "exit none"; fi;'
-            ' echo "--- output"; tail -c 4000 "$1/out" 2>/dev/null || true'
+            ' echo "--- output"; tail -n 60 "$1/out" 2>/dev/null || true'
         )
         return stop_report(
             self.ok(
