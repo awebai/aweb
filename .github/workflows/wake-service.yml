@@ -1,0 +1,49 @@
+# aweb's wake service under a real launchd and a real systemd
+# (docs/design/aweb-cli.md section 2.8). The test changes the user's services,
+# so it runs only here.
+name: Wake service
+
+on:
+  push:
+    paths:
+      - "cli/go/aweb/internal/wakeservice/**"
+      - "cli/go/aweb/cmd/aweb/wake_service*.go"
+      - "cli/go/aweb/cmd/aweb/wake_run.go"
+      - ".github/workflows/wake-service.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wake-service:
+    name: ${{ matrix.manager }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, manager: launchd }
+          - { os: ubuntu-latest, manager: systemd }
+    defaults:
+      run:
+        working-directory: cli/go/aweb
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cli/go/go.mod
+          cache-dependency-path: cli/go/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Start this user's systemd
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+      - name: Install, kill, reboot and remove the wake service
+        env:
+          AWEB_TEST_SERVICE_MANAGER: "1"
+        run: go test ./cmd/aweb -run '^TestTheWakeServiceUnderTheRealManager$' -count=1 -v -timeout 15m
