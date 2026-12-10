@@ -136,6 +136,16 @@ func TestHumanRegisterRefusesAnotherPersonsFileBeforeSigning(t *testing.T) {
 	}
 }
 
+// A file that could be read two ways is refused: a repeated member, or more
+// than one document.
+func TestHumanRegisterRefusesAnAmbiguousFile(t *testing.T) {
+	for _, raw := range []string{`{"state":"issued","state":"enrollment_pending"}`, `{"state":"issued"}{}`, `[]`} {
+		if _, err := parseIssuedHumanChain([]byte(raw), &awconfig.HumanRecord{}); err == nil || strings.Contains(err.Error(), "names another person") {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+}
+
 // A register that stops after the registry accepted the certificate, before
 // the person's record and chain were written, finishes when run again.
 func TestHumanRegisterFinishesAfterAStopPastTheRegistry(t *testing.T) {
