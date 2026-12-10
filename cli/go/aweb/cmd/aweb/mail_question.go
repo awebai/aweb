@@ -87,9 +87,11 @@ type savedThread struct {
 	Closed   map[string]string `json:"closed"`
 }
 
-// threadStateOf is the state of the thread whose whole mail is messages, in
-// the server's order, and what of it was accepted.
-func threadStateOf(messages []awid.InboxMessage, saved savedThread) (threadState, savedThread) {
+// threadStateOf is the state of the thread conversationID, whose whole mail
+// is messages in the server's order, and what of it was accepted. A message
+// of another conversation is none of its mail, and one the server repeats
+// counts once.
+func threadStateOf(conversationID string, messages []awid.InboxMessage, saved savedThread) (threadState, savedThread) {
 	state := threadState{Questions: []threadQuestion{}}
 	accepted := savedThread{Accepted: map[string]string{}, Closed: map[string]string{}}
 	for _, message := range messages {
@@ -98,6 +100,9 @@ func threadStateOf(messages []awid.InboxMessage, saved savedThread) (threadState
 			continue
 		}
 		id := message.MessageID
+		if message.ConversationID != conversationID || accepted.Accepted[id] != "" {
+			continue
+		}
 		sum := sha256.Sum256([]byte(message.SignedPayload + "\n" + message.Signature))
 		digest := hex.EncodeToString(sum[:])
 		if message.VerificationStatus != awid.Verified && message.VerificationStatus != awid.VerifiedCustodial && saved.Accepted[id] != digest {
@@ -235,7 +240,7 @@ func readThread(ctx context.Context, c messaging, conversationID string) ([]awid
 	if err != nil {
 		return nil, threadState{}, fmt.Errorf("read what this thread has settled: %w", err)
 	}
-	state, accepted := threadStateOf(messages, saved)
+	state, accepted := threadStateOf(conversationID, messages, saved)
 	if err := saveThread(path, saved, accepted, messages); err != nil {
 		return nil, threadState{}, fmt.Errorf("save what this thread has settled: %w", err)
 	}
@@ -492,7 +497,6 @@ func newMailAnswerCmd() *cobra.Command {
 			}
 			defer c.Close()
 			questionID := strings.TrimSpace(args[0])
-			c.describeMail("question "+questionID, "answer", args[1])
 			conversationID, messages, state, question, err := questionThread(ctx, c, questionID)
 			if err != nil {
 				return err
@@ -511,7 +515,9 @@ func newMailAnswerCmd() *cobra.Command {
 				return closedRefusal(question)
 			}
 			text := question.Choices[choice-1]
-			req, err := threadMail(conversationID, messages, awid.ThreadAct{Act: awid.ThreadAnswer, Question: questionID, Choice: choice, Text: text}, fmt.Sprintf("%d. %s", choice, text))
+			body := fmt.Sprintf("%d. %s", choice, text)
+			c.describeMail("question "+questionID, "answer", body)
+			req, err := threadMail(conversationID, messages, awid.ThreadAct{Act: awid.ThreadAnswer, Question: questionID, Choice: choice, Text: text}, body)
 			if err != nil {
 				return err
 			}

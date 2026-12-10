@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -139,6 +141,22 @@ func TestAgentAsksItsPerson(t *testing.T) {
 		t.Fatalf("the person's threads: %v %s", err, run.stdout)
 	}
 
+	// Mail is shown where what its thread has settled cannot be read, and
+	// nothing that depends on it is sent.
+	settled := filepath.Join(seat.Root, "threads", conversation+".json")
+	if err := os.MkdirAll(filepath.Dir(settled), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settled, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := agent("show", "--conversation-id", conversation).thread(t); got.Thread.Unknown == "" || len(got.Messages) == 0 {
+		t.Fatalf("the thread with a damaged file: %+v", got)
+	}
+	if run := agent("resolve", conversation); run.exit == 0 {
+		t.Fatalf("resolved a thread that cannot be read: %s", run.stdout)
+	}
+
 	// A question is not asked of a thread with somebody else.
 	other := agent("send", "--to", "seat", "--subject", "Other", "--body", "Hello").thread(t)
 	agent("ask", "--conversation-id", other.ConversationID, "--body", "Which?", "--choice", "Red").refused(t, "not_your_person")
@@ -175,10 +193,21 @@ func TestThreadState(t *testing.T) {
 		message.MessageID = id
 		return message
 	}
+	elsewhere := func(message awid.InboxMessage) awid.InboxMessage {
+		message = raw(message, `"conversation_id":"thread"`, `"conversation_id":"other"`)
+		message.ConversationID = "other"
+		return message
+	}
+	resolve := threadMailOf("r", person, agent, awid.ThreadAct{Act: awid.ThreadResolve})
+	reopen := threadMailOf("o", person, agent, awid.ThreadAct{Act: awid.ThreadReopen})
 	for name, c := range map[string]struct {
 		messages []awid.InboxMessage
 		want     string
 	}{
+		"another thread's mail":        {[]awid.InboxMessage{ask, elsewhere(answer)}, "q open"},
+		"another thread's resolve":     {[]awid.InboxMessage{ask, answer, elsewhere(resolve)}, "q answered 2 a"},
+		"a question shown again":       {[]awid.InboxMessage{ask, answer, ask}, "q answered 2 a"},
+		"a resolve shown again":        {[]awid.InboxMessage{ask, answer, resolve, reopen, resolve}, "q answered 2 a"},
 		"asked":                        {[]awid.InboxMessage{ask}, "q open"},
 		"answered, then withdrawn":     {[]awid.InboxMessage{ask, answer, withdraw}, "q answered 2 a"},
 		"withdrawn, then answered":     {[]awid.InboxMessage{ask, withdraw, answer}, "q withdrawn 0 w"},
@@ -206,14 +235,14 @@ func TestThreadState(t *testing.T) {
 		"resolved by another":          {[]awid.InboxMessage{ask, answer, threadMailOf("r", other, agent, awid.ThreadAct{Act: awid.ThreadResolve})}, "q answered 2 a"},
 		"asked once resolved":          {[]awid.InboxMessage{ask, answer, threadMailOf("r", agent, person, awid.ThreadAct{Act: awid.ThreadResolve}), named("q2", ask)}, "q answered 2 a resolved"},
 	} {
-		if state, _ := threadStateOf(c.messages, savedThread{}); said(state) != c.want {
+		if state, _ := threadStateOf("thread", c.messages, savedThread{}); said(state) != c.want {
 			t.Errorf("%s: %q, want %q", name, said(state), c.want)
 		}
 	}
 
 	// Once accepted, an answer stands: when its sender's key has changed
 	// since, and when the server shows a withdrawal before it, or not at all.
-	_, saved := threadStateOf([]awid.InboxMessage{ask, answer}, savedThread{})
+	_, saved := threadStateOf("thread", []awid.InboxMessage{ask, answer}, savedThread{})
 	mismatch := []awid.InboxMessage{as(ask, awid.IdentityMismatch), as(answer, awid.IdentityMismatch)}
 	for name, c := range map[string]struct {
 		messages []awid.InboxMessage
@@ -224,7 +253,7 @@ func TestThreadState(t *testing.T) {
 		"withheld":  {[]awid.InboxMessage{ask, withdraw}, "q open unknown"},
 		"altered":   {[]awid.InboxMessage{ask, as(raw(answer, `"body":""`, `"body":"x"`), awid.IdentityMismatch)}, "q open unknown"},
 	} {
-		if state, _ := threadStateOf(c.messages, saved); said(state) != c.want {
+		if state, _ := threadStateOf("thread", c.messages, saved); said(state) != c.want {
 			t.Errorf("saved, %s: %q, want %q", name, said(state), c.want)
 		}
 	}

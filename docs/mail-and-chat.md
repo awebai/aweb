@@ -346,7 +346,8 @@ order, and from signed content alone:
 - The payload names this message, this conversation and its sender. The person
   asked is the question's `to_stable_id`, which is never empty, and the answer's
   `from_stable_id`. The agent is known by its `from_stable_id`, or by its
-  `from_did` when it has none.
+  `from_did` when it has none. A reader does not check that the asker answers to
+  the person: it counts anybody's question to them, and shows who asks.
 - `verified` and `verified_custodial` mail counts. `failed` and
   `verified_legacy` mail does not. An act with any other status is not settled:
   the thread's state is unknown from there, and nothing that depends on it is
