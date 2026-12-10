@@ -140,7 +140,7 @@ admit the seat. With `hosted_invitation_file` set, the binding's team names
 names no `admission`, and its route is the one above.
 
 The service mints the seat's invitation for the key that create answered,
-so it can exist only after create. After the check before admission, the
+so it can exist only after create. After import, the
 start mints it as the bound person, a member of the team, with `team
 invite-agent`: from the seat's request and response files, at the bound
 service. The client writes it to `hosted_invitation_file`, a new file at
