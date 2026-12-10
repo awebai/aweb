@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 
@@ -19,6 +21,24 @@ import (
 // seatBindingMaxTextBytes is r4 §3's bound on a Text argument.
 const seatBindingMaxTextBytes = 512
 
+// seatBindingHandoffAdmitMaxBytes bounds an admit request whose binding
+// hands its admission off: the input's own bound, plus its evidence at
+// theirs (an ID chain header, and a hand-back in standard base64).
+const seatBindingHandoffAdmitMaxBytes = seatBindingInputMaxBytes + awid.IDChainHeaderMaxBytes + (membershipHandbackMaxBytes+2)/3*4
+
+// seatBindingEvidence is what a handed-off admit request carries so that
+// its admitter, on another machine, reads nothing the binding names: the
+// seat's installed ID chain and the person's G5 hand-back, both public.
+// The request's own digest covers them.
+type seatBindingEvidence struct {
+	// seatChain is the seat's installed chain bundle, as
+	// standinghome.LoadInstalledChain returns it.
+	seatChain map[string]any
+	// membership is the hand-back's exact bytes; their sha256 is the
+	// request's membership Ref's.
+	membership []byte
+}
+
 type seatBindingEffect struct {
 	operation  string
 	binding    seatBinding
@@ -33,6 +53,8 @@ type seatBindingEffect struct {
 	admission *seatBindingAdmission
 	// intent is the sha256 of the file's exact bytes.
 	intent string
+	// evidence is a handed-off admission's, and only its.
+	evidence *seatBindingEvidence
 }
 
 // seatBindingRequestPrior is r4 §4's request prior: the request's ID and
@@ -116,14 +138,22 @@ func readSeatBindingEffect(path, operation string) (seatBindingEffect, error) {
 	if !ok {
 		return seatBindingEffect{}, seatBindingInputRefusal("operation %s is not guarded by this client", operation)
 	}
-	raw, object, err := readSeatBindingFile(path)
+	limit := seatBindingInputMaxBytes
+	if operation == "admit" {
+		limit = seatBindingHandoffAdmitMaxBytes
+	}
+	raw, object, err := readSeatBindingFileWithin(path, limit)
 	if err != nil {
 		return seatBindingEffect{}, err
 	}
 	if object["mode"] != "effect" {
 		return seatBindingEffect{}, seatBindingInputRefusal("mode %q is not effect", object["mode"])
 	}
-	if err := closedMembers(object, "input", "surface", "mode", "binding", "seat", "call", "prior", "membership"); err != nil {
+	members := []string{"surface", "mode", "binding", "seat", "call", "prior", "membership"}
+	if _, carried := object["evidence"]; carried && operation == "admit" {
+		members = append(members, "evidence")
+	}
+	if err := closedMembers(object, "input", members...); err != nil {
 		return seatBindingEffect{}, err
 	}
 	if err := checkSeatBindingSurface(object["surface"]); err != nil {
@@ -180,9 +210,61 @@ func readSeatBindingEffect(path, operation string) (seatBindingEffect, error) {
 	} else if object["membership"] != nil {
 		return seatBindingEffect{}, seatBindingInputRefusal("input.membership must be null for %s", operation)
 	}
+	if operation == "admit" {
+		_, carried := object["evidence"]
+		switch {
+		case binding.Team.Admission == "handoff" && !carried:
+			return seatBindingEffect{}, seatBindingInputRefusal("input.evidence is required when the binding hands its admission off")
+		case binding.Team.Admission == "handoff":
+			if effect.evidence, err = seatBindingEvidenceFrom(object["evidence"], *effect.membership); err != nil {
+				return seatBindingEffect{}, err
+			}
+		case carried:
+			return seatBindingEffect{}, seatBindingInputRefusal("input.evidence is only for an admission the binding hands off")
+		case len(raw) > seatBindingInputMaxBytes:
+			return seatBindingEffect{}, seatBindingInputRefusal("read the expected-binding file: %s is larger than %d bytes", path, seatBindingInputMaxBytes)
+		}
+	}
 	sum := sha256.Sum256(raw)
 	effect.intent = hex.EncodeToString(sum[:])
 	return effect, nil
+}
+
+// seatBindingEvidenceFrom reads a handed-off admit request's evidence: the
+// hand-back first, which must be the bytes the request's membership Ref
+// names, then the seat chain, checked as an ID chain header is
+// (awid.DecodeIDChainHeader: its bound, canonical JSON and shape). It is
+// public material: its chain is verified against the registry where it is
+// used, never trusted from here.
+func seatBindingEvidenceFrom(value any, membership seatBindingRef) (*seatBindingEvidence, error) {
+	if err := closedMembers(value, "input.evidence", "seat_chain", "membership"); err != nil {
+		return nil, err
+	}
+	object := value.(map[string]any)
+	encoded, ok := object["membership"].(string)
+	if !ok {
+		return nil, seatBindingInputRefusal("input.evidence.membership is not standard base64")
+	}
+	handback, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil {
+		return nil, seatBindingInputRefusal("input.evidence.membership is not standard base64")
+	}
+	if len(handback) > membershipHandbackMaxBytes {
+		return nil, seatBindingInputRefusal("input.evidence.membership is larger than %d bytes", membershipHandbackMaxBytes)
+	}
+	sum := sha256.Sum256(handback)
+	if want, err := hex.DecodeString(membership.SHA256); err != nil || !bytes.Equal(sum[:], want) {
+		return nil, seatBindingInputRefusal("input.evidence.membership's sha256 is not input.membership.sha256")
+	}
+	header, ok := object["seat_chain"].(string)
+	if !ok {
+		return nil, seatBindingInputRefusal("input.evidence.seat_chain is not an ID chain header")
+	}
+	chain, err := awid.DecodeIDChainHeader(header)
+	if err != nil {
+		return nil, seatBindingInputRefusal("input.evidence.seat_chain is not an ID chain: %v", err)
+	}
+	return &seatBindingEvidence{seatChain: chain, membership: handback}, nil
 }
 
 // sameAttempt reports whether a retained stamp is this effect's attempt; a

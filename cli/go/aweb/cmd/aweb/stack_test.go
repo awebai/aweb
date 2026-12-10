@@ -68,6 +68,9 @@ var processEnviron []string
 var processDirectory string
 
 func TestMain(m *testing.M) {
+	if zone := os.Getenv(clientZoneEnv); zone != "" {
+		os.Exit(runAsClient(zone))
+	}
 	proxy, err := startLoopbackProxy()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -183,14 +186,31 @@ func proxyConnect(client net.Conn) {
 
 // TXTResolver resolves the stack's zone over real DNS packets.
 func (s realStack) TXTResolver() awid.TXTResolver {
-	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(s.DNSPort))
-	return &awid.NetTXTResolver{Resolver: &net.Resolver{
+	return &awid.NetTXTResolver{Resolver: zoneResolver(s.zoneAddress())}
+}
+
+func (s realStack) zoneAddress() string {
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(s.DNSPort))
+}
+
+// zoneResolver asks the DNS server at address.
+func zoneResolver(address string) *net.Resolver {
+	return &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var dialer net.Dialer
 			return dialer.DialContext(ctx, "udp", address)
 		},
-	}}
+	}
+}
+
+// clientZoneEnv makes a run of this test binary the aweb client itself, in
+// its own process, whose DNS is the stack's server at the address it holds.
+const clientZoneEnv = "AWEB_TEST_CLIENT_ZONE"
+
+func runAsClient(zone string) int {
+	net.DefaultResolver = zoneResolver(zone)
+	return run()
 }
 
 // privateRedis starts a redis-server of this test's own, with no

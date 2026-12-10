@@ -173,7 +173,8 @@ func executeGuardedImport(ctx context.Context, home standinghome.Home, effect se
 			_, err := importable(current)
 			return err
 		},
-		Stamp: effect.stamp(),
+		Stamp:   effect.stamp(),
+		Creator: b.Issuer.ID,
 	})
 	if err != nil {
 		return guardedImportOutput{}, err

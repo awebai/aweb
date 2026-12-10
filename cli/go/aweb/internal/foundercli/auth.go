@@ -27,7 +27,7 @@ func AddAuthFlags(cmd *cobra.Command) {
 }
 func authOptions(cmd *cobra.Command, address string) (founderauth.Options, error) {
 	get := func(flag string) string { s, _ := cmd.Flags().GetString(flag); return s }
-	o := founderauth.Options{Origin: get("service"), Address: address, Home: get("auth-home"), Registry: get("registry")}
+	o := founderauth.Options{Origin: get("service"), Address: address, Home: get("auth-home"), Registry: get("registry"), Show: cmd.ErrOrStderr()}
 	if address != "" {
 		return o, nil
 	}
@@ -240,7 +240,7 @@ func NewAuthCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			p, err := orgcreate.OpenFounderPerson(cmd.Context(), home, domain, nil)
+			p, err := orgcreate.OpenFounderPerson(cmd.Context(), home, domain)
 			if err != nil {
 				return err
 			}

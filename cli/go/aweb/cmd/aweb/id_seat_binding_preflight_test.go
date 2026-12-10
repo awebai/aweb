@@ -85,7 +85,7 @@ func TestSeatBindingPreflight(t *testing.T) {
 	defer cancel()
 	w := newSeatBindingMembershipWorld(t, ctx)
 	resolver := w.op.stack.TXTResolver()
-	machine, err := checkSeatBindingMachine(ctx, w.binding.Issuer, w.binding.Person, resolver)
+	machine, err := machineFactsNow(ctx, w.binding.Issuer, w.binding.Person, resolver)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +119,8 @@ func TestSeatBindingPreflight(t *testing.T) {
 		expected := asJSONObject(t, bound)
 		expected["issuer"].(map[string]any)["did_key"] = nil
 		file := writeSeatBindingJSON(t, map[string]any{"surface": seatBindingTestSurface(), "mode": "resolve", "expected": expected})
-		out := w.preflight(t, file).answer(t, "surface", "mode", "binding", "machine", "team")
-		want := map[string]any{"surface": surface, "mode": "resolve", "binding": bound, "machine": asJSONObject(t, machine), "team": asJSONObject(t, team)}
+		out := w.preflightWith(t, failingTXTResolver{}, file).answer(t, "surface", "mode", "binding")
+		want := map[string]any{"surface": surface, "mode": "resolve", "binding": bound}
 		if !reflect.DeepEqual(out, want) {
 			t.Fatalf("answer %v\nwant %v", out, want)
 		}
@@ -225,14 +225,14 @@ func TestSeatBindingPreflightRefusesTheKnownRegistrySplit(t *testing.T) {
 	machineBefore := treeOf(t, machine.Root)
 	resolver := cross.stack.TXTResolver()
 
-	t.Run("each fact verifies on its own, and resolve reports them", func(t *testing.T) {
-		if _, _, err := checkSeatBindingMembership(ctx, handbackRef(t, encodeMembershipHandback(w.handback)), w.binding, resolver); err != nil {
+	t.Run("the membership verifies on its own, and resolve answers the binding", func(t *testing.T) {
+		if _, _, err := membershipFactsNow(ctx, handbackRef(t, encodeMembershipHandback(w.handback)), w.binding, resolver); err != nil {
 			t.Fatalf("the split membership: %v", err)
 		}
 		expected := asJSONObject(t, bound)
 		expected["issuer"].(map[string]any)["did_key"] = nil
 		file := writeSeatBindingJSON(t, map[string]any{"surface": seatBindingTestSurface(), "mode": "resolve", "expected": expected})
-		w.preflight(t, file).answer(t, "surface", "mode", "binding", "machine", "team")
+		w.preflight(t, file).answer(t, "surface", "mode", "binding")
 	})
 
 	t.Run("before_create refuses the split", func(t *testing.T) {

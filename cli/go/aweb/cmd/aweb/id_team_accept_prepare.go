@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
@@ -50,13 +49,8 @@ func hostedAcceptPreparation(home string, b seatBinding, seat seatBindingSeat) (
 	return selected, nil
 }
 
-func prepareHostedAcceptSubject(ctx context.Context, b seatBinding, issued issuedSeat, record *awconfig.IDOutgoingRequest, resolver awid.TXTResolver) (idexchange.AdmissionSubject, error) {
-	status, err := pinnedStatus(ctx, resolver, b.Issuer.Domain, b.Issuer.RegistryURL)
-	if err != nil {
-		return idexchange.AdmissionSubject{}, seatBindingUnavailable("read the original seat's current issuer evidence")
-	}
+func prepareHostedAcceptSubject(b seatBinding, issued issuedSeat, record *awconfig.IDOutgoingRequest, evidence *awid.IDChainEvidence) (idexchange.AdmissionSubject, error) {
 	subject := awid.IDChainSubject{ID: issued.self.id, DIDKey: issued.self.record.DID}
-	evidence := status.IDChainEvidence(ctx, issued.self.chain, subject, b.Issuer.Domain)
 	current := awid.VerifyIDChain(issued.self.chain, subject, evidence, b.Issuer.Domain)
 	if current.IdentityValid == nil {
 		return idexchange.AdmissionSubject{}, seatBindingUnavailable("the original seat's current issuing evidence is unavailable")
