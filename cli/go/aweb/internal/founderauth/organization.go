@@ -413,7 +413,7 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory string
 }
 
 func (p *Profile) WaitOrganisation(ctx context.Context, slug, directory string, proveHuman bool) (orgcreate.Result, error) {
-	for interval := 2 * time.Second; ; {
+	for interval := firstPoll; ; {
 		result, err := p.CreateOrganisation(ctx, slug, directory, proveHuman)
 		if !isCode(err, "organisation_pending") {
 			return result, err
@@ -425,6 +425,6 @@ func (p *Profile) WaitOrganisation(ctx context.Context, slug, directory string, 
 			return result, err
 		case <-timer.C:
 		}
-		interval = min(interval*2, 15*time.Second)
+		interval = nextPoll(interval)
 	}
 }
