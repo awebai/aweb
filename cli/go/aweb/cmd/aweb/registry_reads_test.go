@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/awebai/aw/aweb/awid"
 )
 
 // registryRequests is what the stack's registries were asked: every request
@@ -310,4 +312,58 @@ func TestRegistryRequestsOfAFounding(t *testing.T) {
 	if len(founding) == 0 || len(founding) > 17 || status > 3 {
 		t.Errorf("the founding asked the registry %d times, %d for status; it may ask 17 and 3", len(founding), status)
 	}
+}
+
+// Adding a machine, inviting a person and joining a team each ask the
+// registry once for what they need.
+func TestRegistryRequestsOfAMachineAndAJoin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	asked := registryRequests{receipts: filepath.Join(canonicalDir(t), "requests.jsonl")}
+	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", asked.receipts)
+	w := newFoundedWorld(t, ctx)
+	resolver := w.stack.TXTResolver()
+	measure := func(name string, most, mostStatus int, run func() error) {
+		t.Helper()
+		before := len(asked.since(t, 0))
+		if err := run(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		requests := asked.since(t, before)
+		t.Logf("%3d  %s\n%s", len(requests), name, counted(requests))
+		status := 0
+		for _, request := range requests {
+			if request == statusRead {
+				status++
+			}
+		}
+		if len(requests) == 0 || len(requests) > most || status > mostStatus {
+			t.Errorf("%s asked the registry %d times, %d for status; it may ask %d and %d:\n%s", name, len(requests), status, most, mostStatus, strings.Join(requests, "\n"))
+		}
+	}
+	person := signInHostedFounder(t, ctx, w)
+	// The machine's ID is registered and read back; the person reads their own
+	// status and the machine's key to sign for it; the certificate is
+	// registered and its status read back.
+	measure("machine add", 6, 2, func() error {
+		p := noKeychain(t, person.ID, person.Domain, &bytes.Buffer{})
+		p.Terminal = func() error { return nil }
+		p.Confirm = func(string) (bool, error) { return true, nil }
+		_, err := executeMachineAdd(ctx, p, person.Registry, resolver)
+		return err
+	})
+	measure("machine add again", 2, 1, func() error {
+		_, err := executeMachineAdd(ctx, noKeychain(t, person.ID, person.Domain, &bytes.Buffer{}), person.Registry, resolver)
+		return err
+	})
+	var invited teamInviteOutput
+	measure("team invite", 4, 1, func() (err error) {
+		invited, err = inviteToTeam(ctx, teamInviteRequest{Recipient: person.ID, HumanDomain: person.Domain, Team: awid.BuildTeamID(w.domain, "admin"), Name: "alice"}, resolver, founderTeamController(w.home, resolver))
+		return err
+	})
+	// The certificate and its status.
+	measure("team join", 2, 0, func() error {
+		_, err := executeTeamJoin(ctx, noKeychain(t, person.ID, person.Domain, &bytes.Buffer{}), invited.Invitation, resolver)
+		return err
+	})
 }
