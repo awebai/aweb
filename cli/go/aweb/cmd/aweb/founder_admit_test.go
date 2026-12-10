@@ -28,10 +28,17 @@ import (
 // the person, the machine and the seat share the founding's registry.
 func newFounderSeatWorld(t *testing.T, ctx context.Context) (seatBindingMembershipWorld, foundedWorld) {
 	t.Helper()
+	return newFounderSeatWorldIn(t, ctx, "admin")
+}
+
+// newFounderSeatWorldIn is newFounderSeatWorld in the founding's team named
+// team.
+func newFounderSeatWorldIn(t *testing.T, ctx context.Context, team string) (seatBindingMembershipWorld, foundedWorld) {
+	t.Helper()
 	// The founder's machine is not the person's.
 	f := newFoundedWorldIn(t, ctx, filepath.Join(canonicalDir(t), "founder"))
 	resolver := f.stack.TXTResolver()
-	teamID := awid.BuildTeamID(f.domain, "admin")
+	teamID := awid.BuildTeamID(f.domain, team)
 	base := f.stack.ServerURL
 	_, origin, err := awid.CanonicalTeamServerURL(base)
 	if err != nil {
@@ -39,10 +46,10 @@ func newFounderSeatWorld(t *testing.T, ctx context.Context) (seatBindingMembersh
 	}
 	authority := founderTeamAuthority(f.home, resolver)
 	if _, err := registerTeamWithService(ctx, teamID, base, resolver, authority); err != nil {
-		t.Fatalf("register the admin team with its service: %v", err)
+		t.Fatalf("register the team with its service: %v", err)
 	}
-	if _, err := setTeamServer(ctx, "admin", f.domain, base, resolver, authority); err != nil {
-		t.Fatalf("publish the admin team's server record: %v", err)
+	if _, err := setTeamServer(ctx, team, f.domain, base, resolver, authority); err != nil {
+		t.Fatalf("publish the team's server record: %v", err)
 	}
 	invited, err := inviteToTeam(ctx, teamInviteRequest{
 		Recipient: f.person.Person.StableID, HumanDomain: f.person.Domain, Team: teamID, Name: "bob",
@@ -69,11 +76,11 @@ func newFounderSeatWorld(t *testing.T, ctx context.Context) (seatBindingMembersh
 			Issuer:   machineIssuer(t, machine, machineID, person),
 			Person:   person.Person.StableID,
 			Team: seatBindingTeam{
-				ID: teamID, Namespace: f.domain, Name: "admin", RegistryURL: f.pin,
+				ID: teamID, Namespace: f.domain, Name: team, RegistryURL: f.pin,
 				ReaderHome: machine.Root, ServiceOrigin: origin, APIBase: base,
 			},
 		},
-		handback: person.memberHandback(t, ctx, f.pin, f.domain, "admin", joined.CertificateID),
+		handback: person.memberHandback(t, ctx, f.pin, f.domain, team, joined.CertificateID),
 	}
 	return w, f
 }
