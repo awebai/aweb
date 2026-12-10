@@ -214,17 +214,16 @@ class SeatStages(unittest.TestCase):
     def test_a_spawn_that_times_out_keeps_its_step_files_and_partial_output(self):
         instance = self.deployment / "agents/seat/instances/seat-1"
         artifacts = instance / ".aweb-seat-binding-v1"
-        # A client that leaves the first step's result, says something, and
+        # A framework that leaves the first step's result, says something, and
         # then does not finish.
-        client = Path(self.directory.name) / "aweb"
-        client.write_text(
-            "#!/bin/sh\n"
+        bundle = Path(self.directory.name)
+        (bundle / "bin").mkdir()
+        (bundle / "bin" / "oats.mjs").write_text(
             f"mkdir -p '{artifacts}'\n"
             f'printf \'{{"seat":{{"did_key":"did:key:seat"}}}}\' > \'{artifacts}/01-result.json\'\n'
             "printf 'partial answer'\n"
             "exec sleep 30\n"
         )
-        client.chmod(0o755)
         self.files.mkdir()
         self.state.write_text(
             json.dumps(
@@ -237,12 +236,15 @@ class SeatStages(unittest.TestCase):
         with (
             mock.patch.object(self.seat, "SPAWN_TIMEOUT", 2),
             mock.patch.object(self.seat, "settings_set"),
-            mock.patch.object(self.seat, "installed", return_value=dict(aweb=client)),
+            mock.patch.object(self.seat, "NODE", "/bin/sh"),
+            mock.patch.object(
+                self.seat, "installed", return_value=dict(framework=bundle)
+            ),
             mock.patch("sys.stdout"),
         ):
             self.assertEqual(self.seat.main("spawn"), 1)
         failed = json.loads((self.files / "spawn.json").read_text())["failed"]
-        self.assertEqual(failed["command"], "aweb spawn --no-launch")
+        self.assertEqual(failed["command"], "oats spawn --no-launch")
         self.assertEqual(failed["outcome"], "timeout")
         self.assertIn("partial answer", failed["stdout"])
         self.assertEqual(
@@ -253,15 +255,14 @@ class SeatStages(unittest.TestCase):
     def test_a_spawn_that_exits_nonzero_keeps_its_step_files(self):
         instance = self.deployment / "agents/seat/instances/seat-1"
         artifacts = instance / ".aweb-seat-binding-v1"
-        client = Path(self.directory.name) / "aweb"
-        client.write_text(
-            "#!/bin/sh\n"
+        bundle = Path(self.directory.name)
+        (bundle / "bin").mkdir()
+        (bundle / "bin" / "oats.mjs").write_text(
             f"mkdir -p '{artifacts}'\n"
             f"printf '{{}}' > '{artifacts}/01-intent.json'\n"
             "printf 'refused'\n"
             "exit 1\n"
         )
-        client.chmod(0o755)
         self.files.mkdir()
         self.state.write_text(
             json.dumps(
@@ -273,7 +274,10 @@ class SeatStages(unittest.TestCase):
         )
         with (
             mock.patch.object(self.seat, "settings_set"),
-            mock.patch.object(self.seat, "installed", return_value=dict(aweb=client)),
+            mock.patch.object(self.seat, "NODE", "/bin/sh"),
+            mock.patch.object(
+                self.seat, "installed", return_value=dict(framework=bundle)
+            ),
             mock.patch("sys.stdout"),
         ):
             self.assertEqual(self.seat.main("spawn"), 1)
