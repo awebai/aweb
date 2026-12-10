@@ -104,16 +104,25 @@ test("reset requests hand off a full normal allowance to a fresh worker and neve
 });
 
 test("continued startup and failed finalization cannot renew the absolute deadline or fabricate success", async t => {
-  const f = fixture(t, `await new Promise(resolve=>setTimeout(resolve,150));
-    await runCaptureWorker(({root,pass})=>{
-      fs.appendFileSync(join(root,'attempts'),JSON.stringify(pass)+'\\n');while(true){}
-    });`);
-  const started = performance.now();
-  const result = await superviseCapturePass(f.root, {}, { workerPath: f.workerPath, policy: { ...CAPTURE_POLICY, deadlineSeconds: 1.5 }, drainSeconds: 0.1,
+  const f = fixture(t, `await runCaptureWorker(({root,pass})=>{
+    fs.appendFileSync(join(root,'attempts'),JSON.stringify(pass)+'\\n');fs.writeSync(2,'running');while(true){}
+  });`);
+  // The supervisor's time passes only here: 150 ms in each child's startup, then what is left once it says that it runs.
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const spawnChild = (...args) => {
+    const child = spawn(...args);
+    now += 150;
+    child.stderr.once("data", () => { while (!child.killed) { now += 10; t.mock.timers.tick(10); } });
+    return child;
+  };
+  const result = await superviseCapturePass(f.root, {}, { workerPath: f.workerPath, spawnChild, clock: () => now,
+    policy: { ...CAPTURE_POLICY, deadlineSeconds: 1.5 }, drainSeconds: 0.1,
     allowances: { workMs: 200, finalizeMs: 300, hardMs: 400, finalReserveMs: 300, finalDrainMs: 200, maxStarts: 8 } });
-  assert.equal(result.outcome, "failed"); assert.ok(result.starts <= 4);
-  assert.ok(performance.now() - started < 2500, "supporting elapsed bound; child windows also assert the shared absolute deadline");
+  assert.deepEqual(result, { outcome: "failed", reason: "deadline", exitCode: 1, starts: 4 });
+  assert.equal(now, 1500, "the pass ends at its deadline");
   const rows = fs.readFileSync(join(f.root, "attempts"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.deepEqual(rows.map(row => row.finalize), [false, false, false, true]);
   assert.equal(new Set(rows.map(row => row.deadline)).size, 1);
   assert.equal(fs.existsSync(join(f.root, "capture-status.json")), false);
   assert.equal(fs.existsSync(captureLockPath(f.root)), false);
