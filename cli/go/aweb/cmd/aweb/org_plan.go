@@ -177,7 +177,7 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 			return nil, refuse("permanent_agents_unsupported", "Permanent agents cannot be applied yet. Take %s out of team %s.", team.PermanentAgents[0].Name, team.Name)
 		}
 		if _, err := client.GetTeamKeyAct(ctx, registryURL, domain, team.Name); registryHasNo(err) && plan.hosted {
-			return nil, refuse("team_not_found", "The registry has no team %s. Create it with aweb id team create --service, or take it out of aweb-org.yaml.", team.Name)
+			return nil, refuse("team_not_found", "The registry has no team %[1]s. Create it with aweb id team create --name %[1]s, or take it out of aweb-org.yaml.", team.Name)
 		} else if registryHasNo(err) {
 			return nil, refuse("team_not_found", "The registry has no team %[1]s. Create it with aweb id team create --name %[1]s --namespace %[2]s --founder-home .aweb-founder/%[2]s, or take it out of aweb-org.yaml.", team.Name, domain)
 		} else if err != nil {

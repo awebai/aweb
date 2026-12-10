@@ -28,7 +28,7 @@ var hostedApplyRefusals = map[string]string{
 	"organisation_not_active": "the organization is still being created, or is frozen",
 	"evidence_unavailable":    "the service could not read what it needs. Run aweb org apply again later",
 	"operation_unknown":       "aweb-org.yaml gives a team an operation that the service does not know",
-	"team_not_registered":     "aweb-org.yaml names a team that the service does not hold. Create it with aweb id team create --service",
+	"team_not_registered":     "aweb-org.yaml names a team that the service does not hold. Create it with aweb id team create --name NAME",
 	"admins_admit_moved":      "the operation admins.admit cannot move to another team yet",
 }
 

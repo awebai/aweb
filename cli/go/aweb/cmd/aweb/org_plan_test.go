@@ -171,7 +171,7 @@ func checkHostedOrgPlan(t *testing.T, hosted hostedOrganization) {
 	}
 
 	hosted.define(t, "  admin: {}\n  product: {}\n")
-	if _, err := hosted.plan(t); err == nil || !strings.Contains(err.Error(), "aweb id team create --service") || strings.Contains(err.Error(), "founder-home") {
+	if _, err := hosted.plan(t); err == nil || !strings.Contains(err.Error(), "aweb id team create --name product, or") || strings.Contains(err.Error(), "founder-home") {
 		t.Fatalf("a team a hosted organization does not have: %v", err)
 	}
 
