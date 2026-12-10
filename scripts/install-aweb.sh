@@ -8,6 +8,23 @@ cd "$(dirname "$0")"
 
 stop() { echo "install.sh: $1" >&2; exit 1; }
 command -v node >/dev/null || stop "install Node.js first"
+# aweb refuses a Node.js that a group or others can write (checkNodeOwnership,
+# cli/go/aweb/internal/frameworkbundle), as nvm makes it under umask 002.
+node -e '
+const fs = require("fs"), path = require("path"), node = fs.realpathSync(process.argv[1]), open = [];
+for (let at = node; ; at = path.dirname(at)) {
+  const { mode, gid } = fs.statSync(at);
+  const admin = process.platform === "darwin" && gid === 80 && at !== node;
+  if (mode & (admin ? 0o002 : 0o022)) open.push(at);
+  if (at === path.dirname(at)) break;
+}
+if (open.length) {
+  const quote = at => "\x27" + at.replaceAll("\x27", "\x27\\\x27\x27") + "\x27";
+  console.error("install.sh: other users may be able to change your Node.js, so aweb would not run it.");
+  console.error("Run this, then sh install.sh again:\n  chmod go-w " + open.map(quote).join(" "));
+  process.exit(1);
+}
+' "$(command -v node)"
 field() { node -p "JSON.parse(require('fs').readFileSync('build-receipt.json')).$1"; }
 version=$(field version) archive=$(field archive) digest=$(field framework.bundle_sha256)
 

@@ -58,6 +58,9 @@ Stop unless there are four lines and each says `OK`.
 sh install.sh
 ```
 
+If it stops and prints a `chmod` command, run that command, then run step 2
+again. Node.js installed with nvm on Ubuntu needs this.
+
 If it refuses a directory because its group can write to it, as some Linux
 systems set up `~/.local`, run `chmod g-w` on that directory and try again.
 
