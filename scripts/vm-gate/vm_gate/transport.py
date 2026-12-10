@@ -122,4 +122,12 @@ class Transport:
             remote if download else str(source),
             str(target) if download else remote,
         ]
-        return self.invoke(args, timeout)
+        result = self.invoke(args, timeout, check=False)
+        if result.returncode:
+            name = Path(source).name
+            (self.directory / f"copy-{name}.stderr").write_text(result.stderr)
+            raise Infrastructure(
+                f"copy of {name} failed (exit {result.returncode}): "
+                + result.stderr.strip()[-500:]
+            )
+        return result
