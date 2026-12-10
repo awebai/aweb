@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { AGENT_ATTRIBUTES, AGENT_STYLES_KEPT, ATTRIBUTES, COLORS, PLAIN, agentStyle, blankShows, colorEnabled, isStyle, sgr, style } from "../lib/term/style.mjs";

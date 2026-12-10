@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats status --json` reports the deployment's workspace identity (feature workspace-identity,
 // awebai/oats#482): the `workspace` object carries `key` (oats-local.yaml's `workspace:`),
 // `standalone`, `defaultTeam` {label, team}, `teams` {label: id | null} and `teamsFrom`, read

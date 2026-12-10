@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec F, Part 3: a keymap that is sane on Linux (and Omarchy) as well as macOS.
 // The rule: a default chord never takes a key a program inside the terminal reads, except the Alt
 // family's (the default on Linux/Windows, the product owner's call, 2026-10-22): Alt with a letter, a digit or an

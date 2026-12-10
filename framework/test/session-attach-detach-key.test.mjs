@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats session attach` in a real terminal: the viewer's lifetime there, from the session it makes
 // to its removal. `--detach-key <key>` (awebai/oats#856) is one key that leaves the viewer; a
 // hang-up, termination or interrupt, early or late, still removes it (awebai/oats#1243).

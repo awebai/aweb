@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Automation trust (0.30; docs/desktop-cli-api.md "Shared row fields and workspace automations", kernel
 // PR #300 shapes e9010e72): a workspace automation placed on this host runs only when oats-local.yaml
 // automations.trust admits it. Every document here is the REAL kernel at #300's head

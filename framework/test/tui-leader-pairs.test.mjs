@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The leader pairs of the real-terminal tests (test/helpers/leader-pairs.mjs), against a terminal
 // that reads a pair as one, or acts on it but draws it late: a pair that repeats safely is pressed
 // again until its effect is seen; one that does not is pressed again only when a frame drawn after

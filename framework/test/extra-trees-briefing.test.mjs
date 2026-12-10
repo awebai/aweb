@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The "Extra trees" briefing. The worktree and checkout work-mode injects share one section that
 // tells an agent how to make a tree of its own for another branch or repository; the workspace and
 // directory injects share one with `--repo` always, since their ./work is not a Git tree. These

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // E_LIFECYCLE_BUSY says, as data, whether waiting ends it (awebai/oats#866, #874, #890). The code
 // used to be raised for two different things with the same words: "another command is running, wait"
 // and "something a dead command left has to be dealt with by hand". A client that read the code as

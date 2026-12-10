@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // E_LAUNCH_PREFERENCE_UNMATCHED (OATS 0.53.0, awebai/oats#989; the Desktop's side is awebai/oats#1015):
 // `oats-local.yaml` `souls.launch` holds a key that names no soul, and the spawn names no launch. The dialog
 // says it in the Desktop's words, and the kernel's message and fix are quoted under Details, each whole and

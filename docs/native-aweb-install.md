@@ -120,7 +120,6 @@ step 3, then signs in and joins:
 ```sh
 aweb auth login bob@example.com
 aweb team join
-aweb workspace connect
 ```
 
 `team join` asks for the invitation.

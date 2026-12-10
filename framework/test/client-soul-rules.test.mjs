@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Two soul rules of the shared home that the Desktop's soul grid and the TUI's Souls view share (#1276): which
 // rows a soul filter keeps (soul-facts.mjs soulMatches) and the sentence of a failed catalog read
 // (spawn-messages.mjs soulCatalogFailure). One copy each; a client keeps only its own trim.

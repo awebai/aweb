@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The suggested name (feature spawn-suggest-name, awebai/oats#1421 §3 "The Desktop's use of it"): the contract's
 // `naming`, the suggest read's argv and task file, its lane (one per workspace, the newer ending the older), the main
 // proxy's body limit, and the spawn dialog: when it asks, what the field shows, and Spawn with and without a suggestion.

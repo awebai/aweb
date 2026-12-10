@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createScreen, glyphs } from "../lib/term/screen.mjs";

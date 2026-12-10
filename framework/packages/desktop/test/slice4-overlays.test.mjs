@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Desktop UI rework, slice 4 (the palette, the status line, sheets, help, Appearance): its pinned acceptance
 // tests, by their names in the spec. Inert jsdom; no Electron, network or workspace.
 import test from "node:test";

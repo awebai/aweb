@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The kernel read verbs over the Northwind fixture (real bare remotes, the real CLI) with the read
 // session and the parsed cache: the cache never changes an answer (cold, warm, warm with --max-age,
 // against a run that cannot cache at all), two processes filling it at once agree and leave it intact,

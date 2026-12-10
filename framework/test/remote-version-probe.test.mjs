@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** A failed version probe must leave an existing partial cache and both of its pins intact. */
 import test from "node:test";
 import assert from "node:assert/strict";

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Rollback qualification (#1108 checkpoint Q3): old -> new -> old -> new with
 // the released 0.61.0 CLI (installed from npm with its integrity checked) and
 // this head over one synthetic home and one record root, with growth appended

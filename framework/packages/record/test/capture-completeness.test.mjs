@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 import { fixtureEnv } from "./fixture-env.mjs";
 // Completion receipts are native CLI results, not exit-code heuristics.
 // All sources/stores here are isolated fixtures; no harness is launched.

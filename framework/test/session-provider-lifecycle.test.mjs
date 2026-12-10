@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The launch state machine of a provider home (docs/design/2026-11-20-provider-home-lifecycle.md),
 // as tables. One test per cell of "The verbs, by state"; one per row of "An input in flight across
 // a state change"; one per row of "The holder died". Each row says what the verb answers, which

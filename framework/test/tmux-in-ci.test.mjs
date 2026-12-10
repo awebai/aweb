@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The suites that drive a real tmux (test/tui-terminal.test.mjs and the others that skip without
 // one) skip on a host that has none, so that a contributor without tmux still gets a run. In CI
 // that skip would be silent: the suite would be green with the terminal untested. Here CI fails

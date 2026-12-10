@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature settings-set (oats-project/oats#2122, KP-17): `oats settings set <capability> <key> <value>` and
 // `oats settings unset <capability> <key>` record one host setting in the deployment's own oats-local.yaml,
 // through the kernel's one writer (lib/local-edit.mjs) and the resolver's own checks, without a hand edit.

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature status-activity (KP-5, oats-project/oats#2122): the turn fact. `activity` on `oats status --json`
 // instance rows and on `oats server roster --json` rows: "working" (the harness started a turn that has
 // not ended), "idle" (its last turn ended and no new one started) or null (OATS cannot tell), present
@@ -12,6 +13,7 @@
 // hooks bring theirs with them.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { fixtureBase } from "./helpers/host-fixture.mjs";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -191,7 +193,7 @@ test("tmux rows: the key is on a row that runs and on no other; it reads the rec
   const fx = v2Deployment({ t });
   t.after(endServers);
   // Short: a tmux socket's path must fit in 104 bytes.
-  const scratch = realpathSync(mkdtempSync("/tmp/oats-act-"));
+  const scratch = fixtureBase("oats-act-");
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const socket = join(scratch, "s.sock");
   const homes = {};

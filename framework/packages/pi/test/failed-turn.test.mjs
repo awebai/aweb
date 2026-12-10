@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A turn that ends in a provider error is reported through the kernel's waiting
 // claim, and only once pi has finished trying (awebai/oats#1667). The events are
 // those of pi 1.3.0 against a provider answering 422, 503 and 503-then-200: each

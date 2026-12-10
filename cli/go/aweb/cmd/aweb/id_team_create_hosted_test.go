@@ -322,6 +322,17 @@ func (w personTeamWorld) hostedCreate(ctx context.Context, req hostedTeamCreateR
 	return executeHostedTeamCreate(ctx, w.atTerminal(prompts, &bytes.Buffer{}), req, w.op.stack.TXTResolver())
 }
 
+// admitPerson puts the person in the team name under the name they have in
+// crew, as the service that creates the team does.
+func (w personTeamWorld) admitPerson(t *testing.T, ctx context.Context, name string) {
+	t.Helper()
+	if _, err := executeTeamAddMember(ctx, resolvedHome(t, w.op.home), teamAddMemberRequest{
+		Team: name, Namespace: w.op.domain, DID: w.person.Person.DIDKey, DIDAW: w.person.Person.StableID, Name: "person", Global: true, Registry: w.op.pin(t),
+	}, w.op.stack.TXTResolver()); err != nil {
+		t.Fatalf("admit the person to %s: %v", name, err)
+	}
+}
+
 // Nothing is sent and the person's record is unchanged when the request is
 // not one the service's table admits, names the acting team itself, or names
 // a service the acting team's verified server record does not name.
@@ -476,6 +487,12 @@ func TestHostedTeamCreateRegisteredIsConfirmedAtTheRegistry(t *testing.T) {
 	}
 
 	w.op.run(t, w.op.home, "id", "team", "set-server", "--team", "builders", "--namespace", w.op.domain, "--url", service.base).answer(t, serverKeys...)
+	// The service admits the person before it says the team is registered.
+	service.answer(http.StatusOK, registered(service.base))
+	if _, err := w.hostedCreate(ctx, w.builders(service), &prompts); confirmationClass(err) != "team_create_unconfirmed" {
+		t.Fatalf("a team the person is not in: %v", err)
+	}
+	w.admitPerson(t, ctx, "builders")
 	service.answer(http.StatusOK, registered(service.base))
 	out, err := w.hostedCreate(ctx, w.builders(service), &prompts)
 	if err != nil {
@@ -483,6 +500,10 @@ func TestHostedTeamCreateRegisteredIsConfirmedAtTheRegistry(t *testing.T) {
 	}
 	if out.Status != "registered" || out.TeamID != teamID || out.InstructionID != "instruction-1" || out.TeamDIDKey != created.TeamDIDKey || out.ServerURL != service.base || out.RegistryURL != w.op.pin(t) {
 		t.Fatalf("answered %+v", out)
+	}
+	teams, err := awconfig.LoadTeamStateFromIdentityHome(w.recordDir(t))
+	if err != nil || teams.Membership(teamID) == nil || teams.Membership(teamID).Alias != "person" || teams.ActiveTeam != w.op.teamID {
+		t.Fatalf("the person's teams: %+v, %v", teams, err)
 	}
 	if attempt, err := readHostedTeamCreate(kept); err != nil || attempt != nil {
 		t.Fatalf("the confirmed create was not released: %+v, %v", attempt, err)
@@ -787,6 +808,7 @@ func TestHostedTeamCreateReleasesOnlyItsOwnOriginal(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.op.run(t, w.op.home, "id", "team", "set-server", "--team", "builders", "--namespace", w.op.domain, "--url", service.base).answer(t, serverKeys...)
+	w.admitPerson(t, ctx, "builders")
 	kept := hostedTeamCreateRecord(w.recordDir(t), w.op.domain, "builders")
 	original := func() hostedTeamCreateAttempt {
 		attempt, err := readHostedTeamCreate(kept)
@@ -873,12 +895,11 @@ func TestHostedTeamCreateOnTheCommandLine(t *testing.T) {
 	create := append([]string{"id", "team", "create", "--name", "builders", "--display-name", "Builders", "--visibility", "private", "--team", w.op.teamID}, person...)
 
 	for name, args := range map[string][]string{
-		"an empty --service":                    append(append([]string{}, create...), "--service", ""),
-		"--namespace beside --service":          append(append([]string{}, create...), "--service", service.base, "--namespace", w.op.domain),
-		"--registry beside --service":           append(append([]string{}, create...), "--service", service.base, "--registry", w.op.pin(t)),
-		"--service without a person":            {"id", "team", "create", "--name", "builders", "--display-name", "Builders", "--visibility", "private", "--team", w.op.teamID, "--service", service.base},
-		"a standing home beside the person":     append(append([]string{}, create...), "--service", service.base, "--identity-home", w.agent),
-		"the hosted operands without --service": append([]string{}, create...),
+		"an empty --service":                append(append([]string{}, create...), "--service", ""),
+		"--namespace beside --service":      append(append([]string{}, create...), "--service", service.base, "--namespace", w.op.domain),
+		"--registry beside --service":       append(append([]string{}, create...), "--service", service.base, "--registry", w.op.pin(t)),
+		"--service without a person":        {"id", "team", "create", "--name", "builders", "--display-name", "Builders", "--visibility", "private", "--team", w.op.teamID, "--service", service.base},
+		"a standing home beside the person": append(append([]string{}, create...), "--service", service.base, "--identity-home", w.agent),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if run := w.hostedRun(t, args...); run.exit == 0 || service.sent() != 0 || strings.Contains(string(run.stderr), "unknown flag") {
@@ -887,7 +908,15 @@ func TestHostedTeamCreateOnTheCommandLine(t *testing.T) {
 		})
 	}
 
+	// A person says only the name: the service is the acting team's own.
+	service.answer(http.StatusForbidden, map[string]any{"code": "not_a_current_holder"})
+	short := append([]string{"id", "team", "create", "--name", "builders", "--team", w.op.teamID}, person...)
+	if run := w.hostedRun(t, short...); run.exit == 0 || service.sent() != 1 || string(service.bodies[0]) != `{"display_name":"builders","name":"builders","visibility":"private"}` {
+		t.Fatalf("exit %d, sent %q: %s", run.exit, service.bodies, run.stdout)
+	}
+
 	service.answer(http.StatusAccepted, map[string]any{"status": "unsettled", "instruction_id": "instruction-1", "team_id": awid.BuildTeamID(w.op.domain, "builders")})
+	prompts = 0
 	run := w.hostedRun(t, append(create, "--service", service.base)...)
 	if run.exit != 0 {
 		t.Fatalf("exit %d: %s %s", run.exit, run.stdout, run.stderr)

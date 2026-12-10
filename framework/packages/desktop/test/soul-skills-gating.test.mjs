@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The soul page's own skills: `inspect --soul --skills` (kernel feature soul-skills, `souls[0].skills`) through the
 // server's one optional `skills` key, gated exactly as `instructions` is (remote-composed-gating.test.mjs). Locally,
 // this computer's CLI advertising soul-skills is the gate; routed, that CLI must also advertise server-probe-features

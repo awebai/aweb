@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Restore on relaunch (#481, item 7) and window titles (item 6). windows.json in userData records
 // `[{ workspace, bounds, maximized, fullscreen? }]`, written atomically and debounced. At launch every
 // record whose workspace is served gets its window back, bounds clamped to a visible display; one

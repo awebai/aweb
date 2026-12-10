@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The kernel's credential-URL check (lib/remote.mjs, before a value is written to the parsed cache) answers
 // what it answered before #1036, and its time grows with the length of its input, not with its square.
 //

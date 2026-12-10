@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // An attached spawn on an extra tree of a home (awebai/oats#958). An extra tree of a home is that
 // home's tree, as its `work` is: `oats spawn --work attached --work-dir <home>/.work-<purpose>`
 // derives the owner (that home's instance, whose child the new instance is) and the repository (the

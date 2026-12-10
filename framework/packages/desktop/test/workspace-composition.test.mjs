@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Source/DOM/CSSOM checks against the geometry in Redesign.dc.html screens 03/04.
 // jsdom has no layout engine: these are composition constraints, NOT screenshots,
 // measured browser positions, or Electron/terminal verification.

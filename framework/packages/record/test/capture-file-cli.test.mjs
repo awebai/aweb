@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 import { fixtureEnv } from "./fixture-env.mjs";
 // capture --file: one archived session file, attributed by the operator to an instance home, captured as
 // --home capture would capture it (feature capture-file). The receipt binds to the bytes captured.

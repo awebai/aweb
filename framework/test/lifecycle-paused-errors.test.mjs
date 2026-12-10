@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // What a retire answers when the home changes under one of its three inspections, and what it says
 // it had done by then (awebai/oats#892; the kernel codes of the lifecycle verbs: #874 item 3, #891).
 //

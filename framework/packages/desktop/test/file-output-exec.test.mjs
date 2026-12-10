@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The exec of a change whose output is files (packages/client/file-output-exec.mjs): execFile's contract over a
 // detached child whose stdout and stderr are unlinked files, and the lifetime regression (a client that goes,
 // by exit or by any signal, never cuts the child's writes short). The private dir is observed through TMPDIR,

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The state-changing commands refuse a flag they do not define before anything happens
 // (oats-project/oats#1791): a mistyped protective flag (`--no-recursve` for `--no-recursive`) must not
 // do the unprotected thing, here or on a `--server` route.

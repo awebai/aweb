@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The soul catalog of the shared home (packages/client/soul-catalog.mjs) and the holding rules under it
 // (packages/client/keyed-catalog.mjs): a client makes its own catalog, with its own terms, and two catalogs
 // share nothing. What one holds (a flight, a held entry, a cycle, the key it settled) is unknown to the other.

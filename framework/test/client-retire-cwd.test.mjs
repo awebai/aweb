@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Where a client's stop and retire run from (spec C1; the kernel's retire of a session provider's home refuses
 // while any process works in that home, the caller's own included): the CLI child both clients start for a
 // lifecycle plan or apply (packages/client/lifecycle-cli.mjs `cliLifecycle`, through instance-lifecycle.mjs) runs

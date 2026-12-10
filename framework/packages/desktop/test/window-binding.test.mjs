@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // One Desktop window per workspace (#481): a window's workspace is its renderer URL's hash,
 // `#ws=<encodeURIComponent(id)>`, and every trust check accepts exactly the renderer file with no
 // hash or with that one canonical hash. Anything else, including a query, is refused.

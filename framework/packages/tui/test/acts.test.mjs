@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // Stopping, starting, restarting and retiring from the list (awebai/oats#855, PR 5): which key opens
 // what for a row (from instanceActs alone), the act view and its buttons, the shared confirmation

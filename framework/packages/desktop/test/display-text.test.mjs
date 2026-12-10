@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The display filter (packages/client/display-text.mjs): pure, no DOM. Characters of the set are code points or
 // escapes here, never literal characters.
 import test from 'node:test';

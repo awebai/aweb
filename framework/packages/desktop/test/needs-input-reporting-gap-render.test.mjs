@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The known Claude dialog-reporting gap (known-dialog-reporting-gaps-use-home-provenance): the instance panel's Session
 // note says it, beside a live claim's Needs input facts, each clearing for its own reason. Slice 1 of the Desktop UI
 // rework removed the roster's hover card, which said it too; the panel is where it stays.

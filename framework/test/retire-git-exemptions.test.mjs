@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Which of a retire's Git commands run without the overrides of the repository's filter drivers
 // (lib/retire-git-forms.mjs): only the exact forms that read no file of a work
 // tree. A form of the same subcommand that does read or write one is not among them.

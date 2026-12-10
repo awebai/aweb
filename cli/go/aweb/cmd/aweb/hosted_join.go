@@ -42,6 +42,8 @@ type hostedJoinAdmission struct {
 	Alias         string `json:"alias,omitempty"`
 	CertificateID string `json:"certificate_id,omitempty"`
 	Membership    string `json:"membership,omitempty"`
+	// Connected is whether the person is connected to the team's service.
+	Connected bool `json:"connected"`
 }
 
 // hostedInvitationPrefix begins every hosted invitation.
@@ -124,6 +126,9 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 		if person, address, err = hostedJoiner(cmd, address, flags, pinned); err != nil {
 			return err
 		}
+		if person != nil {
+			defer askPassphraseOnce(person)()
+		}
 	}
 	if address == "" {
 		return usage("--address is required: the email address the invitation was sent to")
@@ -187,6 +192,7 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 		return hostedJoinRefused(cmd, out, refuse("admission_target_mismatch", "the installed membership is not the admitted one"))
 	}
 	out.Admission = hostedJoinAdmission{Status: joined.Status, TeamID: joined.TeamID, Alias: joined.Alias, CertificateID: joined.CertificateID, Membership: joined.Membership}
+	out.Admission.Connected = connectJoined(ctx, selection, strings.TrimSuffix(token.ServiceURL(), "/"), joined.TeamID, teamServiceResolver, cmd.ErrOrStderr())
 	return printOutput(cmd, out, formatHostedJoin)
 }
 
@@ -393,16 +399,13 @@ func hostedJoinRefused(cmd *cobra.Command, out hostedJoinOutput, err error) erro
 func formatHostedJoin(v any) string {
 	out := v.(hostedJoinOutput)
 	var b strings.Builder
-	if out.Identity.Status == "registered" {
-		fmt.Fprintf(&b, "Identity: %s (%s)\n", out.Identity.ID, out.Identity.Domain)
-	}
 	switch out.Admission.Status {
 	case "joined", "already_joined":
-		fmt.Fprintf(&b, "Joined %s as %s (%s)\n", out.Admission.TeamID, out.Admission.Alias, out.Admission.Membership)
+		fmt.Fprintf(&b, "You are in %s as %s.\n", out.Admission.TeamID, out.Admission.Alias)
 	case "pending":
-		fmt.Fprintf(&b, "Admission to %s is pending; run the same join again to resume it\n", out.Admission.TeamID)
+		fmt.Fprintf(&b, "You are not in %s yet. To go on, run the same join again.\n", out.Admission.TeamID)
 	default:
-		fmt.Fprintf(&b, "Admission refused: %s\n", out.Admission.Code)
+		fmt.Fprintf(&b, "You were not let in (%s).\n", out.Admission.Code)
 	}
 	return b.String()
 }

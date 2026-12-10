@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Session providers: the kernel's contract with a session backend a capability supplies
 // (docs/capabilities.md "Session providers", docs/execution-targets.md "Session providers"). What
 // each lifecycle verb does in each state of a provider home, and every crossing, is one table in

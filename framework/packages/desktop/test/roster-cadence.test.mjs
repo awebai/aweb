@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Cadence (#481, item 11): a focused window's roster polls every 4 s; an unfocused window's at the
 // server's blurred cadence. The server's own reduction (any window focused) is unchanged.
 import { test } from 'node:test';

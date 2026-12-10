@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 /* Hierarchy (Active overview) loading states (desktop/loading-states, Phase A
    item 2): the shared controller drives the summary pill, aria-busy, the
    "Refreshing…" indicator and the status line; the view's own notice keeps the

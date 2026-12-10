@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Where a recovery copy differs from its source (lib/tree-copy.mjs treeDisagreement), awebai/oats#1360:
 // the bounded, failure-only diagnosis E_WORK_PRESERVATION_FAILED carries as
 // `details.recoveryDisagreement` once the exact digest comparison has refused. Fixed kinds,

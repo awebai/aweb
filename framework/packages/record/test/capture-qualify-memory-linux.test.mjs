@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Qualification Q1c (#1108 checkpoint Q): memory scaling with caps disabled.
 // Peak RSS of a first capture at N = 300, 1,300 and 3,000 streams of one fixed
 // session shape, so only the stream count varies, and the least-squares slope in

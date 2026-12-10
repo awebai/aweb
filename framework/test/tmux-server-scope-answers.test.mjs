@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The OATS tmux server's scope warning in the answers (awebai/oats#915, C3, condition 1): `oats spawn`
 // and `oats session start`, run for real on the fixture's own tmux server, as a creator inside a
 // systemd service (OATS_TEST_CGROUP) whose system directories (OATS_TEST_SYSTEM_TOOL_DIRS) hold no

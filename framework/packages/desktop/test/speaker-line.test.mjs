@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #982: the one place the page puts a speaker's name in front of a text (renderer/speaker-line.mjs).
 // Pure: the three leads with the Desktop's terms, the filter every text goes through, and the Desktop's
 // own fixed sentences byte for byte. Each place that shows such a line has its own DOM test beside its view.

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Pure DOM/lease integration. No native shell, server, process or live session.
 import test from 'node:test';
 import assert from 'node:assert/strict';

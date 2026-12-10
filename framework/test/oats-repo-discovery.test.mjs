@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // This repository as a workspace member: the kernel's member discovery
 // (lib/workspace.mjs#discoverRepo), run over this checkout's tracked tree, lists
 // only the repository's own capabilities: its two private ones and its copy of the

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A pane's environment is its tmux session's, PATH included, whoever creates the window, and the
 // harness is looked up on that PATH (awebai/oats#616). docs/execution-targets.md owns the rule.
 //

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Editor-group split UI — DOM projection (split-dom.mjs), tab-strip split
 // controls (split-controls.mjs), context-gated button dispatch (runAction),
 // and shell/index.html wiring pins for the clickable affordances.

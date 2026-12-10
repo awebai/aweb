@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The theme of this computer, main side (#602): Omarchy's colors.toml parsed and
 // resolved, the watch on `current/`, the system appearance, and the IPC guard.
 // Inert but for one test: an in-memory fs, fake timers, a fake nativeTheme and a

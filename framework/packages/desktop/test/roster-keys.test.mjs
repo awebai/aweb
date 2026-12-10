@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // sidebar roster tree keyboard policy — pure, per house style.
 import test from "node:test";
 import assert from "node:assert/strict";

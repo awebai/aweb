@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // The waiting row (docs/tui.md, "Tabs"; awebai/oats#1502): under a group's tab bar while the
 // group's shown agent has a live claim, `Needs input`, the claim's age and its message, so a

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The shape of the terminal client (packages/tui, `oats tui`; awebai/oats#855 section 3.2): where
 // the kernel loads it, which of its modules does what, and what of it is packed.
 // What may cross into it (which modules and exports of packages/client it may import, and that it

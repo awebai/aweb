@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // An ssh:// reference with a user and no password (ssh://user@host:port/path) is a repo ref in every
 // file that holds one, as parseRepoRef already reads it and as git@host:path always was (k1, awebai/oats#1665).
 // The user part excludes `@ / :` and the host and path exclude `@`, so in a pinned source the last `@`

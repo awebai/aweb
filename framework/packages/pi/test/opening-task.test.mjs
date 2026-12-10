@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The opening task reaches the transcript exactly once, whenever the
 // @awebai/pi welcome turn starts (awebai/oats#469), and on a pi that counts
 // a run as active from before its before_agent_start (1.2 and later) the hold

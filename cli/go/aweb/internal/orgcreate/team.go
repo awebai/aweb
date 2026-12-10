@@ -31,7 +31,12 @@ type FounderTeam struct {
 type FounderController struct {
 	Domain, Registry, DID string
 	Key                   ed25519.PrivateKey
-	Close                 func()
+	// The founder: their ID, its key and chain, and their name in the
+	// organisation's teams.
+	FounderID, FounderDID, MemberName string
+	FounderKey                        ed25519.PrivateKey
+	Chain                             map[string]any
+	Close                             func()
 }
 
 // OpenFounderController opens the namespace controller home's founding of
@@ -51,8 +56,21 @@ func OpenFounderController(home, domain string) (FounderController, error) {
 		done()
 		return FounderController{}, err
 	}
-	close := closeOnce(func() { clear(key); done() })
-	return FounderController{Domain: s.Domain, Registry: s.Registry, DID: s.ControllerDID, Key: key, Close: close}, nil
+	founder, err := loadKey(s.FounderKey)
+	if err == nil && did(founder) != s.FounderDID {
+		clear(founder)
+		err = refuse("founder_key_changed", "The retained founder key differs from the original; restore that original key.")
+	}
+	if err != nil {
+		clear(key)
+		done()
+		return FounderController{}, err
+	}
+	close := closeOnce(func() { clear(key); clear(founder); done() })
+	return FounderController{
+		Domain: s.Domain, Registry: s.Registry, DID: s.ControllerDID, Key: key,
+		FounderID: s.FounderID, FounderDID: s.FounderDID, MemberName: op.memberName(), FounderKey: founder, Chain: s.Chain, Close: close,
+	}, nil
 }
 
 // LockFounderTeam holds the founder lock of home for teamID, as

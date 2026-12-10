@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Two orders. The panel's list (awebai/oats#1083): running (`running === true`), then unknown (`null`, or anything
 // not a boolean), then stopped (`false`); by name within each. One comparison, `byRuntimeState`
 // (packages/client/instance-presentation.mjs), read by `panelInstances` (deployment-panel.mjs) and

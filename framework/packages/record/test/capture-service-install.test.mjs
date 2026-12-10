@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Isolated source fixtures only: managers are intercepted or injected models.
 import test from "node:test";
 import assert from "node:assert/strict";

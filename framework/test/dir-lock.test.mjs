@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The lock of lib/dir-lock.mjs: a claim file (lib/claim.mjs) at a path, held by one process at a
 // time, taken over from a holder that is verifiably gone, never from one that lives or that cannot
 // be judged. Every holder and contender that is not this process is a real separate process that

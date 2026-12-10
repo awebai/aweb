@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The agent's mail sheet (S2-M3; renderer/mail-sheet.mjs, packages/client/mail-contract.mjs): the contract's answer
 // decoded strictly, what the sheet shows of it, and what it never does: no call but `messaging:mail`, no read but on
 // open, Refresh and Older mail (never a poll), nothing painted by an answer it no longer owns.

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // The tabs of the panel in the store and on the screen (docs/tui.md, "Tabs"; spec T2 and its
 // settled list): opening, showing, switching and closing tabs, a viewer's own end, the activity

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Actual frontdoor fixtures. Every child receives only fixture roots/environment;
 // no setup, hook installation or service manager is invoked.
 import test from "node:test";

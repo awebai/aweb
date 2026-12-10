@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `retire` on status rows (feature status-retire-state, awebai/oats#1247): whether a retire of a
 // home is running, cannot be told, failed or was interrupted, read only from what is beside the
 // home (lib/core.mjs retireStateOf, lib/retire-state.mjs readRetireState).

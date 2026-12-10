@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1879 acceptance 5 (fail closed above the bound, Pepe's condition 1): for each surface that stays on while
 // the accepted CLI is above the Desktop's tested bound, a CLI one minor above that answers in a shape the
 // Desktop does not know is reported refused or unknown, never success, and no second command runs.

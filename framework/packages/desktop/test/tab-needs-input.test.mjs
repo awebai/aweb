@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #558: an open terminal tab shows Needs input. Executes the shipped syncTabNeedsInput (shell.mjs) over
 // tab triggers built by the shipped createTabChrome (tab-a11y.mjs); no shell startup, Electron or session.
 import test from "node:test";

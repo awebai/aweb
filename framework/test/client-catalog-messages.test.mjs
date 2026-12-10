@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The sentence of a failed catalog read (packages/client/catalog-messages.mjs, #1301): one sentence for the souls
 // and the capabilities, each client's, with a noun from a closed pair; spawn-messages.mjs soulCatalogFailure is
 // it with the noun "souls" (its words are pinned in client-soul-rules.test.mjs).

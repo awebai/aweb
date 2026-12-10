@@ -16,7 +16,9 @@ func AddHostedOrgFlags(cmd *cobra.Command) {
 	cmd.Flags().Duration("timeout", 10*time.Minute, "Maximum time to await current organisation and first-admin verification")
 }
 
-func RunHostedCreate(cmd *cobra.Command, slug string) error {
+// RunHostedCreate creates the organisation slug as the person signed in by
+// email, then has connect connect them to its first team's service.
+func RunHostedCreate(cmd *cobra.Command, slug string, connect func(ctx context.Context, id, domain, teamID string) bool) error {
 	asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
 	result := orgcreate.Result{Status: "pending", Name: slug, CreationGrade: "unproved"}
 	write := func(err error) error { return WriteAnswer(cmd, asJSON, result, err) }
@@ -46,5 +48,11 @@ func RunHostedCreate(cmd *cobra.Command, slug string) error {
 	defer cancel()
 	member, _ := cmd.Flags().GetString("member-name")
 	result, err = p.WaitOrganisation(ctx, slug, "", member, proof)
+	domain := p.Domain()
+	// The sign-in is released before the same person signs again.
+	p.Close()
+	if err == nil && result.MainTeamID != "" {
+		result.Connected = connect(ctx, result.FounderID, domain, result.MainTeamID)
+	}
 	return write(err)
 }

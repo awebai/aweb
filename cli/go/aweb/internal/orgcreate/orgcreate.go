@@ -48,15 +48,18 @@ type DNS struct {
 	Value string `json:"value"`
 }
 type Result struct {
-	Status         string `json:"status"`
-	Code           string `json:"code"`
-	Message        string `json:"message"`
-	Domain         string `json:"domain"`
-	Name           string `json:"name,omitempty"`
-	FounderID      string `json:"founder_id,omitempty"`
-	FounderKey     string `json:"founder_key,omitempty"`
-	AdminTeamID    string `json:"admin_team_id,omitempty"`
-	MainTeamID     string `json:"main_team_id,omitempty"`
+	Status      string `json:"status"`
+	Code        string `json:"code"`
+	Message     string `json:"message"`
+	Domain      string `json:"domain"`
+	Name        string `json:"name,omitempty"`
+	FounderID   string `json:"founder_id,omitempty"`
+	FounderKey  string `json:"founder_key,omitempty"`
+	AdminTeamID string `json:"admin_team_id,omitempty"`
+	MainTeamID  string `json:"main_team_id,omitempty"`
+	// Connected is whether a hosted organisation's creator is connected to
+	// its first team's service.
+	Connected      bool   `json:"connected,omitempty"`
 	Registry       string `json:"registry_url,omitempty"`
 	DNS            DNS    `json:"dns"`
 	FinishCommand  string `json:"finish_command"`

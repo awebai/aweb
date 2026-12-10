@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Inventory checks (source scans, beside the behavioural tests in backend-request-checks,
 // backend-startup-checks and backend-client): nothing in main or the modules it wires reaches the
 // backend except through backend-client.mjs's backendFetch, and no renderer path reopens a

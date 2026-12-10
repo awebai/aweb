@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Who made a capability (packages/client/capability-origin.mjs, the Desktop UI rework D24): "official" from the facts
 // the kernel already reports, "by <source>" otherwise. Pinned acceptance: `slice3b official rule`.
 import test from 'node:test';

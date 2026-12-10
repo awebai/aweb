@@ -83,6 +83,8 @@ type teamJoinOutput struct {
 	MemberDIDKey  string `json:"member_did_key"`
 	MemberDomain  string `json:"member_domain"`
 	Membership    string `json:"membership"`
+	// Connected is whether the person is connected to the team's service.
+	Connected bool `json:"connected"`
 }
 
 // teamInvitation is what the invited person is given: where their
@@ -232,7 +234,8 @@ func newTeamJoinCmd() *cobra.Command {
 			"machine; with nobody signed in, an invitation sent to your email address\n" +
 			"(--address) gets you an ID first, and you enter the code we email you.\n\n" +
 			"--human and --human-domain join as another person on this machine. --name is\n" +
-			"your name in the team, when the invitation leaves it to you." + humanSigningHelp,
+			"your name in the team, when the invitation leaves it to you. Joining connects\n" +
+			"you to the team's service, so your teammates can write to you." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var person *personSelection
@@ -249,6 +252,9 @@ func newTeamJoinCmd() *cobra.Command {
 				if err := personAtTerminal(person); err != nil {
 					return err
 				}
+			}
+			if person != nil {
+				defer askPassphraseOnce(person)()
 			}
 			input := newHostedJoinInput(cmd.InOrStdin(), cmd.ErrOrStderr())
 			raw, err := input.line("Paste the team invitation you were sent: ")
@@ -269,11 +275,13 @@ func newTeamJoinCmd() *cobra.Command {
 				if person, err = selectedOrNamedPerson(cmd, human, humanDomain); err != nil {
 					return err
 				}
+				defer askPassphraseOnce(person)()
 			}
 			out, err := executeTeamJoin(cmd.Context(), person, invitation, teamServiceResolver)
 			if err != nil {
 				return err
 			}
+			out.Connected = connectJoined(cmd.Context(), person, "", out.TeamID, teamServiceResolver, cmd.ErrOrStderr())
 			return printOutput(cmd, out, formatTeamJoin)
 		},
 	}
@@ -300,12 +308,7 @@ func formatTeamInvite(v any) string {
 
 func formatTeamJoin(v any) string {
 	out := v.(teamJoinOutput)
-	verb := "Joined"
-	if out.Status == "already_joined" {
-		verb = "Already joined"
-	}
-	return fmt.Sprintf("%s %s as %s, with %s (%s, issued by %s). Membership: %s.\n",
-		verb, out.TeamID, out.Alias, out.MemberDIDAW, out.MemberDIDKey, out.MemberDomain, out.Membership)
+	return fmt.Sprintf("You are in %s as %s.\n", out.TeamID, out.Alias)
 }
 
 // executeTeamInvite is the invitation from the standing home that holds the

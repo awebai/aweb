@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A capability command from a deployment without --soul (awebai/oats#517
 // interface §6, feature operator-default-soul): it resolves as the first soul
 // of the deployment, by name, that is not disabled here and whose resolution

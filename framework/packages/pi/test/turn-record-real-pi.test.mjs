@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The turn record in pi itself (turn-record.test.mjs drives the same events by hand): the session's
 // first prompt, as a launch's `@TASK.md` is, reads working before its first end, and a run a person
 // aborts ends with a turn-end, because pi fires agent_end for it. The cases run where a pi SDK is

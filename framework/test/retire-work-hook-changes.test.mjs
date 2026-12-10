@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // What the retire hooks change after the snapshot: a change no status row shows, a worktree that holds a
 // repository, and the comparison that resolves each path as the copier does. One part of what was
 // retire-work-safety.test.mjs (awebai/oats#1061); the fixtures it shares with the other parts are in

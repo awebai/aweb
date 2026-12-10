@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // An accepted Start/Restart closes its dialog and opens the instance's terminal once it is ready (#525),
 // but only while the operator has not chosen something else since: a newer terminal selection made while
 // the started one was getting ready keeps the foreground. The real dialog, the real selection ownership

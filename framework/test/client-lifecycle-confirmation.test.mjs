@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The client's half of a Stop or Retire confirmation (packages/client/lifecycle-confirmation.mjs): what a plan and
 // its answer say, and the transaction's closed set of states. A key is one intent: "check again" asks for the answer
 // to the confirmation already sent, by the same reference; trying again is a new plan, so a new reference.

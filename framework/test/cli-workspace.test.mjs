@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // bin/oats.mjs — workspace model v2 CLI cutover (module contract §6).
 //
 // Runs the REAL CLI as a child process over the Northwind fixture (real bare Git

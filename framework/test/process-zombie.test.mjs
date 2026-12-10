@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A zombie (a process that exited or was killed and that its parent has not reaped) in the
 // process-identity reader, lib/worktree-hooks.mjs (awebai/oats#870): gone for a holder
 // (processLiveness), still the owner of its pid and start (processStart), and the start token is

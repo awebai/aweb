@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats doctor` reports the machine sweep's lock when it needs a person, as one `resume-lock-stuck`
 // problem: a record that cannot be read, a holder that cannot be judged, a gone holder's record
 // that cannot be taken over, and the lock directory of an earlier kernel. A free lock, a sweep that

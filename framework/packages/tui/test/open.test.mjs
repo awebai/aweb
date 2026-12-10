@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // Opening an agent's terminal (awebai/oats#855, PR 4, and the panel of T1): what Enter decides for a
 // row, the line after the viewer ends or after a preflight fails, the stderr of the viewer, the

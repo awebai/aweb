@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The command palette's order (#1383): packages/client recencyOrder, and rosterGroups / rosterSections given a
 // last-focus record. A node sits where the most recently focused instance of its subtree puts it, at every level
 // (clusters, a cluster's roots, a parent's children); never-focused nodes keep the roster's order after the rest;

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // Pinned instances (feature instance-pin) in the TUI: the list follows the shared order, pinned first in its
 // machine's list (a pinned child lifts its group), only when this run's kernel lists the feature; `p` pins or

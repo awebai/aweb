@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The terminal rule's guard: on Linux/Windows a chord fires in a terminal only when xterm sends
 // nothing for it, or when what it sends is a byte the program still gets from a plainer key, or when
 // it is one of the Alt family's, which the program still gets from Esc, then the key

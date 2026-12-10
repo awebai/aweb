@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A home an earlier (0.25) kernel spawned records no `modules` (lead decision c3 Q2):
 // session start, restart and capability-command dispatch refuse it with
 // E_UNSUPPORTED_MODE ("re-spawn it from the deployment") and change nothing;

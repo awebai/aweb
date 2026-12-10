@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Attribute-context escaping: every value interpolated into a QUOTED
 // attribute must stay inside it. Hostile workspace ids and agent-prose
 // markdown links must never mint an extra attribute (data-open-file,

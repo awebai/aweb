@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // lib/resolve.mjs — from a soul to an immutable resolution (module contract §3).
 // Runs against an in-memory discovery shaped like lib/workspace.mjs#discoverWorkspace output,
 // an in-memory lock v3, and a fake contract-§1 remote (real parseRepoRef) — no git, no network.

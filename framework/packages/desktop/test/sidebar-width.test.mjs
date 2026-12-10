@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The sidebar's width (sidebar-width.mjs): its bounds, the clamp on a window resize, its storage, the
 // handle's keys, drag, double-click and ARIA, and the PTY-resize holds it takes while it moves.
 import { test } from "node:test";

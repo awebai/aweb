@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The 0.26.0 workspace-model-only contracts that replaced the config chain
 // (lead decisions c3 / c3-q): a 0.25 oats-config.yaml inside a deployment is a
 // typed migration error, an attached instance takes its repository from the

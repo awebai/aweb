@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The spawn receipt (feature hook-receipt) and the kernel before it, at PREDECESSOR: the home a kernel
 // with the receipt leaves is retired by that older kernel on the same host (T19, T20 of the receipt's
 // accepted plan).

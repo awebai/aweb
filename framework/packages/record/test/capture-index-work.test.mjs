@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Private index-stage integration, without a command scheduler or manager.
 // Reopening these fixture databases models commit boundaries, not process death.
 import test from 'node:test';

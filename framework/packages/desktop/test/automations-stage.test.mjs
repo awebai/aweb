@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Automations (human 2026-09-28): ONE destination, with Schedules | Triggers as subtabs in the
 // Workspace's tab style — the bar holds (no title) the two tabs (each with its row count), then
 // the shown page's own tools. A page of its own again since 2026-10-26 (from 2026-10-23 it was the Workspace

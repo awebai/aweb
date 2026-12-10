@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Capability warnings (OATS 0.49.0, hook-event-unsupported; docs/desktop-cli-api.md § "Capability warnings"):
 // the tolerant projections (capability-warnings-contract.mjs), the capability show decoder that carries them
 // and the workspace status rows that may name a capability and a path. No DOM.

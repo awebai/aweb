@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The message contract's parity pin (#552/#553): the kernel's test and this one read the SAME fixture,
 // test/fixtures/waiting-message-parity.json at the repository root, so the kernel's validWaitingMessage and
 // Desktop's waitingMessage are held to the same answers. The list lives only there: never copy it here.

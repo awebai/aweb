@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // What the leader's keys, and the sidebar's plain keys, mean in the Desktop (docs/desktop-keyboard.md,
 // "The leader", "Sidebar keys"): the rows that apply now and their words (renderer/leader-keys.mjs),
 // and what each `does` runs (leader-dispatch.mjs): the target, previous/next over the roster as

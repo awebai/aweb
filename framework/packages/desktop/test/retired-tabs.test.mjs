@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1237: the one rule that decides a terminal tab's instance is retired (renderer/retired-tabs.mjs). The panels are
 // the server's own: the shared views (panelData) over the server's `held`, with Alex's deployments as fixtures
 // (helpers/workspace-views-fixture.mjs): local A and B and the devbox remote in the oats view.

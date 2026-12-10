@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // An answer the kernel gave never reads as "OATS couldn't be run for this." (#866): a kernel code without a
 // sentence keeps its own code under the fallback sentence, E_RUNTIME_QUIESCE_FAILED and
 // E_UNIDENTIFIED_INSTANCE_HOME have their own (the second one is a refusal, nothing was done), and a code

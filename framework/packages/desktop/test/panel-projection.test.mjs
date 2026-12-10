@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // /api/panel per-instance contract projection (review 2092e0f): renderer
 // clustering and its cluster-first overview consume these exact
 // fields, but renderer tests inject them directly — a dropped or typo'd

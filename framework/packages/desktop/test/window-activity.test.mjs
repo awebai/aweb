@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Main's window-activity reduction and its edge-triggered POST. Fake
 // BrowserWindows only; a destroyed window throws from every accessor.
 import test from 'node:test';

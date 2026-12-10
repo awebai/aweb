@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // 0.68.1 (the product owner): a sidebar instance row shows its name as words (packages/client instanceDisplayName),
 // nested and pending rows too, while the real name stays wherever it identifies the instance: the row's spoken
 // name, its data-name, and the palette's match and label. Runs the shipped shell.mjs roster

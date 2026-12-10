@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The font choice (renderer/theme.mjs: FONTS, fontStacks, initFont, setFont; the product owner's call,
 // 2026-10-23): Omarchy's font (fontconfig's monospace on Linux and Windows, UI and terminals; JetBrains Mono
 // for the UI only on macOS), the default on an Omarchy computer, or System font (the UI's own stacks and

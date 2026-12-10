@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats tui` stops, starts, restarts and retires an agent (awebai/oats#855, PR 5; docs/tui.md,
 // "Stopping, starting, restarting and retiring"), with real processes: an act it sent is a change,
 // and the TUI never ends a change. Spec 5, "Tests", real processes 1 to 4; and (test 5) spawns one

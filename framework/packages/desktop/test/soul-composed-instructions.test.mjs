@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec D (B2): the soul page's composed AGENTS.md — `inspect --soul --instructions` (kernel feature
 // soul-composed-instructions, awebai/oats#751) through the server's one optional `instructions` key, and the
 // Composed instructions tab (slice 3a): parts in order, their headers, a section list that scrolls to a part, Open capability, Copy.

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Retirement leaves branches. A retire deletes no branch; what it preserves of a worktree is proven
 // against the commit the worktree has checked out; a commit that only the worktree reaches is
 // preserved before the worktree is removed; and a worktree whose HEAD moved after it was inspected is

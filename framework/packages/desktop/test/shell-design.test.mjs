@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Supplied shell structure exercised with the shipped composition and inert
 // DOM/API/module-loader fixtures. No Electron, browser, server or live mutations.
 import test from "node:test";

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The word a client reads for an attach its detach key ended (packages/client/attach-exit.mjs
 // `attachExit`) against the kernel's own status for it (lib/session-viewer.mjs
 // `SESSION_DETACHED_EXIT`). The client writes the number once and the kernel once; this test imports

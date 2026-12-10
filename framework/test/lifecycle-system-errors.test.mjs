@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // What the lifecycle verbs answer when the SYSTEM fails them (an entry that cannot be read, a claim
 // that cannot be written, a home that cannot be written into, a directory that cannot be emptied).
 // Before, such an error left the CLI with Node's own code (`EACCES`, `ENOENT`, `ENOTEMPTY`). Now

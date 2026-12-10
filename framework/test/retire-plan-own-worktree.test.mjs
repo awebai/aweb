@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A retire plan says as a fact whether `work/` is the instance's own work tree, the one the retire
 // retains or removes (awebai/oats#988): `facts.ownWorktree`, a boolean, the answer of the one
 // reading of `work/` that the retire acts on (core instanceWork). `facts.workMode` is the record's

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // F7 Part C: the spawn dialog's Teams row (teams contract; kernel #179). The
 // workspace's default team is fixed; the soul's mapped teams are unchecked checkboxes;
 // unmapped ones are greyed with the reason. The choice travels as

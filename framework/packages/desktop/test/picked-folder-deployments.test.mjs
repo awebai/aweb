@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The look inside a folder the operator picked that is not a deployment (#461): its direct children
 // that hold a regular oats-local.yaml, bounded and never parsed. Nothing is looked at unasked: the
 // switcher's own suggestions come from this computer's deployments list (#1390).

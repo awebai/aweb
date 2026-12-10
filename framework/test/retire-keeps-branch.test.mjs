@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Retire never deletes a branch (awebai/oats#436): a retire whose hook reports incomplete cleanup
 // quarantines the home, and its retry (or --force) must not take the instance's branch, unpushed commits
 // and all, with it. --delete-branch is refused before anything happens.

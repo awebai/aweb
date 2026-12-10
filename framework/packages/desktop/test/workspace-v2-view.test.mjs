@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The v2 Workspace view (F2, no package approval; F7): the Capabilities list from
 // `oats capabilities` (one flat list since the Desktop UI rework's slice 3b), Setup (its list; the graph is gone)
 // from `oats workspace status`, and Sync. Fixtures captured from main's kernel (packages-no-approval);

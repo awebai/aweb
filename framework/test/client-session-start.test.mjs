@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The start and restart rule of the shared home (packages/client/session-start.mjs): the gate's seven rules
 // in order, the home a local start launches in, and what a failed start is ("refused": nothing was started;
 // "uncertain": anything else).

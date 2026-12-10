@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // keybindings wiring — the shell installs ONE engine keydown listener and
 // every mouse affordance is registered as a rebindable action. Source-level
 // assertions in the shell-nav.test.mjs house style: they pin the wiring

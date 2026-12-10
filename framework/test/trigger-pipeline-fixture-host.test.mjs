@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Fixture 13 on another host (awebai/oats#799): the recordings must hold byte for byte whatever the
 // machine's environment is, because the fixture runs from an explicit environment of its own
 // (trigger-pipeline-fixture.test.mjs, `isolate`). This runs that whole fixture in a child whose

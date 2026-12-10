@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // What a retire answers once something has happened, and the codes it keeps for "nothing happened"
 // (awebai/oats#895; lib/errors.mjs BEFORE_EFFECT_CODES and afterFirstEffect).
 //

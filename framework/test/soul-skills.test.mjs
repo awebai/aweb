@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature soul-skills: `oats inspect --soul <soul> --skills` reports the soul's own skills, exactly the ones a
 // spawn copies (skillEntriesIn), with each file's text by `capabilities show`'s rules (decodeText,
 // skillDocDescription), under one text budget for the whole field (lib/instance-inspect.mjs soulSkills, withSkills).

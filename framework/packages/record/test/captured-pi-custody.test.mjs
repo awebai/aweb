@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Controlled record-library fixtures only. No kernel admission, SDK, model,
 // backend or native auth operation; supplied admission tuples are unit inputs.
 import test from 'node:test';

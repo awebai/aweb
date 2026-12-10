@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The setup expert keeps the getting-started skill's newcomer voice (#1665, onboarding VM campaign):
 // its first questions and its brief speak about the person's project, not OATS's model.
 import assert from "node:assert/strict";

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A poisoned `node` first on PATH (release-maintainer 40c641b2 term 4): the kernel starts its hooks and
 // its dispatched package commands with its own interpreter, so the poisoned one never runs. The
 // operation's case is in operation.test.mjs, beside its fixture.

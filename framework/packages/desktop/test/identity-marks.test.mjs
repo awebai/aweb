@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // In-memory display-only contracts. No browser, server, CLI, file writes or GUI.
 import test from 'node:test';
 import assert from 'node:assert/strict';

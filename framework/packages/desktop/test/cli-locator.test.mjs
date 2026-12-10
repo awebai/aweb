@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // CLI locator (packages/client/cli-locator.mjs) — Desktop CLI API v1
 // discovery order, canonicalization, acceptance, and stable diagnostics.
 import { requireRemoteSupport } from "../../client/cli-locator.mjs";

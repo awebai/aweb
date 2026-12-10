@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The keys the TUI shares with the Desktop are the shared keymap's (packages/client/keymap.mjs, read
 // through lib/client.mjs): the leader's table, the plain keys of the list, the default leader and
 // the palette's own keys.

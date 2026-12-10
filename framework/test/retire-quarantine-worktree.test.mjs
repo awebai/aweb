@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A retire whose hook reports incomplete cleanup leaves the worktree exactly as it was (awebai/oats#444): the
 // home is quarantined before any worktree step, so the retry can still reach the hook and the work it needs.
 // The retry does the worktree step only once nothing else is outstanding (retain by default, remove with

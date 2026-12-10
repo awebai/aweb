@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Shipped HTTP callback with inert K3 executors: no listener or live lifecycle.
 import test from 'node:test';
 import assert from 'node:assert/strict';

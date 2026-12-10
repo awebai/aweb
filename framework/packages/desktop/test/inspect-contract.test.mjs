@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // F3b-2: inspect on the workspace model (operationsApi 2, soul rows soulsApi 2)
 // from the kernel capture (fixtures/workspace-v2/f3b2, kernel #162).
 import test from 'node:test';

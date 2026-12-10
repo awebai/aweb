@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // turn-record setup: the node it writes down, how each path is written for the
 // reader it has, and what a run does with the files of an earlier one
 // (awebai/oats#1003).

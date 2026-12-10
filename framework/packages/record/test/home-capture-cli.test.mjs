@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 import { fixtureEnv } from "./fixture-env.mjs";
 // capture --home and recall --thread --json --after/--until: the seam the
 // OKF harvester uses. Boundaries are turn ids in capture sequence.

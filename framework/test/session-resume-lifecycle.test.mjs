@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A resume never brings back a home OATS is stopping, upgrading or retiring, or whose retire is owed
 // (#1559, the 0.69.2 fix). On 0.69.1 a sweep resumed homes in the middle of their retire: the
 // retire's own window kill wrote no stop record, so the home read `lost`, and nothing made the

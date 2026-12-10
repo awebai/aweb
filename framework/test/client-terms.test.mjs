@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The client's own terms (packages/client/client-terms.mjs) and the sentence tables that take them.
 // A second client must show the same explanation for the same failure without showing the first one's
 // name: every sentence a table builds is built here with a second client's terms, and none of them may

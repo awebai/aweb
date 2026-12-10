@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // bin/oats.mjs — the live workspace-model spawn chain as a test (module contract §5/§6,
 // decisions 7, 13, 14, 17).
 //

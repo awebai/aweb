@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** lib/remote.mjs — partial fetches into the cache (awebai/oats#384): a commit arrives with its trees and only
  * the blobs up to SMALL_BLOB_LIMIT; a read or a materialization fetches the larger blobs it needs, one batched
  * fetch per request; a server that cannot serve that gets whole trees, recorded per cache and said once; git

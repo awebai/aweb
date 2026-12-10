@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // A capture pass runs in bounded memory, whatever the record's size (awebai/oats#456). On a host with a
 // 2.6 GB record, every pass under --max-old-space-size=256 died within seconds: the first append to a stream
 // parsed its whole journal, the aw dedupe read the whole aw journal, and each changed comm log was read whole.

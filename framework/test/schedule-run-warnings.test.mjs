@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The tick's own record of a run carries its launch's warnings (feature schedule-run-warnings,
 // awebai/oats#915 condition 1): a scheduled spawn that is the first to start the OATS tmux server
 // from inside a systemd service, with no systemd-run to scope it, says so in its lastRun and history.

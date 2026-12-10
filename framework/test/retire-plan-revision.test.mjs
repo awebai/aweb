@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A retire plan's revision binds everything the plan shows, except the facts that move by
 // themselves (awebai/oats#1065). It began with the record's work mode and the reading of `work/`:
 //

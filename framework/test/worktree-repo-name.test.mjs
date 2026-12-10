@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats worktree add --repo <X>` where X is not a repository key (oats-project/oats#1781): a member's
 // name (`oats`), `<org>/<name>` or `name.git` parses as no repository reference, so it can match no
 // remote, and the refusal never tells the operator to repoint the clone at a URL built from it. When

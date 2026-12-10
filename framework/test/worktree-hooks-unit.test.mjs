@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Units of the `worktree` event (#796): the manifest contract, the remote URL scrub, process
 // identity by start time, and the hook order. The runs themselves: test/worktree-event.test.mjs.
 import test from "node:test";

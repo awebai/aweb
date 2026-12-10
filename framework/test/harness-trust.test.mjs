@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // lib/harness-trust.mjs — whether the configuration file a launch reads establishes folder trust
 // in a new instance home (#341). The operator's harness config is only ever read.
 import test from "node:test";

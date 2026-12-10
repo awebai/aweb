@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec D: "Needs input" on the sidebar roster: a waiting row's dot is the needs-input mark (the product owner,
 // 2026-10-26), and a collapsed parent rolls up the waiting rows it hides. Executes the shipped roster render (shell.mjs
 // renderContextRoster + needsInputMark) against a stub store (slice 1 of the Desktop UI rework: no hover card; a row's

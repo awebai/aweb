@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The walk of `oats session …` (awebai/oats#892, with #874 item 3, #891 and #866). The door of the
 // lifecycle verbs (bin/oats.mjs lifecycleFail, lib/errors.mjs) answers an error that has a system
 // code with a kernel code and `details.cause`, and prints the stack of a kernel defect on stderr.

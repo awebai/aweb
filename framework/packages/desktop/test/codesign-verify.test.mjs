@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // codesign-verify — unit tests for the packaged-app signature gate.
 //
 // The gate exists to reject the v0.18.2 installer defect class: an arm64

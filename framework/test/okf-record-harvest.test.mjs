@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // oats.okf 5.0 and later: checkpoints are explicit proposals, not native-record
 // capture; from 6.0 the instance proposes itself (`oats okf propose`) and no
 // harvester starts. These cross the real public kernel CLI with the verified

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // backend-client.mjs (the lease and backendFetch), server-host.mjs (the lease of each server
 // generation) and backend-socket.mjs (where the socket lives), through their exports. The HTTP
 // transport is the one boundary replaced (an injected `request`), and child processes are fakes:

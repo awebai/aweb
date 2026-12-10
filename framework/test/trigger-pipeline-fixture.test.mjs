@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Fixture 13 (#669 PR 2a): the built-in github.pull_request trigger, recorded BEFORE its move onto
 // the shared trigger pipeline and replayed after it. Each scenario drives real ticks and real
 // `oats trigger` commands in a fresh deployment (a fake `gh` on PATH, spawns with --no-launch) and

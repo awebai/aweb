@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The chords (docs/tui.md, "Chords"), module by module: the kitty keyboard protocol read
 // (term/kitty.mjs), the key parser under it (term/keys.mjs), what is typed into an agent's terminal
 // (term/through.mjs), the protocol pushed and popped on every way out (term/tty.mjs), the chords the

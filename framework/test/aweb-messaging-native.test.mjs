@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // aweb.messaging's run of the pinned client: within the limit it is given, with no home selector
 // in its environment, answering its exit status and the JSON it printed.
 import test from "node:test";

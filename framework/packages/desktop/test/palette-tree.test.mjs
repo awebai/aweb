@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec F, #1383: the command palette lists instances as the sidebar draws its
 // tree (same relation groups and depth, from the sidebar's own builders; the
 // same connectors and state dots, from the sidebar's own code and rules), keeps

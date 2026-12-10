@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The login shell's PATH for a Desktop opened from Finder (awebai/oats#468):
 // the pure parse/merge helpers, resolveLoginPath against real fake shells,
 // and the original failure end to end: a `#!/usr/bin/env node` CLI whose node

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A capability manifest's `triggerSources` (#669 PR 2b; lib/trigger-sources.mjs): the use-time validator and
 // the published schema (docs/capability-manifest.schema.json) judge ONE shared fixture set alike — a manifest
 // that validates must not be refused at use, nor the reverse — apart from the rules only use can check (a

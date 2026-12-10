@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Capability trigger sources on the REAL kernel (docs/desktop-cli-api.md § "`oats trigger`" and
 // § "`oats capabilities show`"; docs/schedules.md § "Capability sources"). A scratch deployment (the
 // repository's own fixture, test/helpers/trigger-source-fixture.mjs) has a member capability, acme.graph,

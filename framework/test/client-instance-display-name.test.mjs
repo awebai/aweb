@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // An instance name as words (packages/client/instance-display-name.mjs), the visible label of an instance row in the
 // Desktop's and the TUI's sidebar (0.68.1). Display only: the real name stays wherever it identifies the instance.
 import test from "node:test";

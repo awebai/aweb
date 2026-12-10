@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#816: the shared fixture's host isolation. A suite that builds a deployment gets a short
 // base, names and paths sized from that base, an explicit environment for every child it starts, and
 // a check that no process it started still works in the base when it is cleaned up. These pin the
@@ -184,7 +185,8 @@ function nestedTest(body, options = {}) {
   const dir = base("oats-c-");
   const file = join(dir, "nested.test.mjs");
   const record = join(dir, "record.json");
-  writeFileSync(file, `import test from "node:test";
+  writeFileSync(file, `import ${JSON.stringify(new URL("../scripts/test-file-tmpdir.mjs", import.meta.url).href)};
+import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";

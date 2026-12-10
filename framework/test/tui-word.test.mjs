@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The word `oats tui` (preview) in the CLI: what the kernel answers before the terminal client
 // is loaded, and what it leaves to it. The client's own behaviour is in packages/tui/test and,
 // on a real terminal, in test/tui-terminal.test.mjs.

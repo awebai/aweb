@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A change runs in a session of its own, and no deadline ends it (packages/client/lifecycle-cli.mjs
 // `cliLifecycle` for an apply, cli-adapter.mjs `cliStart`): a Ctrl-C in the terminal that started a client, or a hang-up when it
 // closes, goes to every process of the client's group, and a stop apply that receives it can strand the

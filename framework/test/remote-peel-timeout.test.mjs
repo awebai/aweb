@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // lib/remote.mjs (#728): a peel git did not finish in time is the read's timeout, never a missing commit. It is
 // judged by git's own result (`timedOut`), not by the wall clock: git's timer can fire a moment before Date.now()
 // reaches the deadline, and the commit fetched a moment earlier was then reported "missing, not a commit".

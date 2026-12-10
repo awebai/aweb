@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A job's slot whose record cannot be read (lib/schedule.mjs jobLockInfo answers `{ unreadable:
 // true }`): an earlier kernel's slot directory without owner.json, a hand edit, a disk fault. The
 // tick reports that job invalid and runs the rest of the deployment; `oats schedule reconcile

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats tui` (preview) end to end: the real CLI on a real terminal, reading a fixture deployment
 // with the checkout's own kernel.
 //

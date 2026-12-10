@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Removal recovery uses real Git, including its partial deletion of a tree containing
 // a read-only Go-style module cache. No git wrapper simulates a successful clean check.
 import test from "node:test";

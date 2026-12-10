@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Triggers and schedules (feature automations, automationsApi 1; kernel 2b #213): the
 // server boundary for the Schedules + Triggers views. Kernel captures:
 // test/fixtures/automations/kernel (main, scratch Northwind; host fixture-laptop,

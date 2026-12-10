@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Operator coverage (awebai/oats#671, #709): readiness and doctor warn when no soul the workspace offers
 // composes oats.setup, for the workspace (`operator-soul-missing`) and for a team
 // (`operator-team-uncovered`), and say `operator-coverage-unknown` when they cannot tell. Composition

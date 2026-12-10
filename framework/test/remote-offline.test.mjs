@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** The offline read session (lib/remote.mjs, OFFLINE): `createReadSession({ offline: true })` never
  *  reaches a remote. A head is the one this host last observed, of any age; a commit and a file are
  *  read only when the cache holds them; whatever is not there is E_REMOTE_UNREADABLE with reason

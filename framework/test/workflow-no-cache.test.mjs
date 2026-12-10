@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // No workflow in this repository restores an Actions cache. A workflow here runs a branch's code
 // in the default branch's cache scope, and every pull request's CI reads that scope: a restored
 // entry would stand between a job and its result. Nothing here reads a cache at all, and this

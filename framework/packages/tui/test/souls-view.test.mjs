@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // The Souls view as the frame draws it (Spec 6-view, Done 2 and 3): the list of souls in the sidebar,
 // the selected soul's detail in the main area, the bodies of the catalog's states, and the cheat

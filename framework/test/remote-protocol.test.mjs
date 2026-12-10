@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** lib/remote.mjs observeLive: a HEAD observation speaks protocol v0 (one round trip) unless the operator pinned
  *  `protocol.version`; tags and branches keep today's v2 argv. The answer, the observation records and the memo
  *  keys are v2's. A v0 advertisement over budget is observed under v2, recorded for the remote and said once; a

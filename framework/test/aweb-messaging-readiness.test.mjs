@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // aweb.messaging's readiness check: from configuration and local state only. Missing or wrong host
 // settings, and a client whose bytes are not the pinned digest, are their own problems; a complete
 // configuration is ready, since a spawn's start runs every step the seat needs.

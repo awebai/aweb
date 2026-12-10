@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { localTmuxIo, tmuxSocketArgs } from "../packages/desktop/local-tmux-io.mjs";

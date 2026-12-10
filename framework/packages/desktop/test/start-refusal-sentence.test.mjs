@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Start and Restart dialog says one refusal in the Desktop's words (awebai/oats#1079): a start, a restart
 // or a launch preview refused with E_LAUNCH_CONFIG_AMBIGUOUS reads the Desktop's sentence
 // (packages/client/start-messages.mjs), which names the dialog's own two controls, with the kernel's message

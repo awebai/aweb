@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Kernel-owned lifecycle contract: package-specific suites may be retired,
 // but these real paths keep the documented hook outcome vocabulary pinned.
 import test from 'node:test';

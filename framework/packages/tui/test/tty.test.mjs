@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ENTER, LEAVE, SIGNAL_STATUS, TERMINAL_GONE_STATUS, createGuard, isTerminal } from "../lib/term/tty.mjs";

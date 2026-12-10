@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Whether this computer runs Omarchy (the product owner, 2026-10-26: Omarchy's font, and a 13px terminal, are the
 // defaults on Omarchy only): main's one read-only check (host-theme.mjs omarchyHost, on the "This computer" theme's
 // own marker), the window argument main adds, and the constant preload exposes. Shipped main.mjs and preload.cjs.

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Qualification Q2b (#1108 checkpoint Q): Codex in-prefix recovery shaped like
 // the operator's population, whose 42 captured lines over 8 MiB lie in 5 Codex
 // sessions, 12 of them over 16 MiB, the largest 22,280,296 bytes. One session

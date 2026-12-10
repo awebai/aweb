@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** Display projections must not overwrite values subsequently consumed by commands. */
 import test from "node:test";
 import assert from "node:assert/strict";

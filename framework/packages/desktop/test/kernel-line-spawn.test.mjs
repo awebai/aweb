@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // With an accepted kernel that does not advertise `packages-no-approval`, can a person reach the Spawn dialog's
 // preview? No, and no one function says so: the answer crosses the server's snapshot and a view. This file follows
 // the value from the kernel's probe to the dialog, through the shipped server process and the shipped Spawn view.

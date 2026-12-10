@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #802: homes the kernel holds. A spawn running its worktree hooks (`spawnInProgress: true`) reads
 // "Setting up worktree…" in the pending row's treatment; a home a spawn or a retire left half cleaned
 // (`rollbackIncomplete`, the kernel's `retire` failed or interrupted) reads so and offers Retire only. #1247: a

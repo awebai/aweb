@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The CLI's hot reads (awebai/oats#1630, lib/hot-reads.mjs) load only the modules they use: run over the
 // Northwind fixture with a load hook, none of them loads core.mjs or the heavy modules beside it, on its
 // answer's path or its refusals'. Absences only: what a read does load is free to change. A command that

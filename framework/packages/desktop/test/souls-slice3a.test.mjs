@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The Desktop UI rework, slice 3a: Souls (grid and table) and a soul's page (pinned acceptance tests).
 import test from 'node:test';
 import assert from 'node:assert/strict';

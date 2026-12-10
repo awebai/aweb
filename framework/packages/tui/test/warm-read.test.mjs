@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The TUI's reads through the warm reader (awebai/oats#1630; lib/read.mjs createReader; the rules are
 // packages/client warm-reader.mjs's, tested in packages/desktop/test/warm-reader.test.mjs and not again here):
 // the background reads of a kernel that lists `warm-reader` go to one `oats reader --stdio` child, started as

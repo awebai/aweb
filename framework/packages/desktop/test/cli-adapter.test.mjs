@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // CLI adapter (packages/client/cli-adapter.mjs) — Desktop CLI API v1
 // mutation path: envelope parsing, argv allowlist, 0600 task tempfiles,
 // fixed harvest cwd, and resolve-never-reject domain results.

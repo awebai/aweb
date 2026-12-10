@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Team model 3 (docs/design/2026-10-02-team-model-3.md, awebai/oats#484), the kernel's pure half
 // (lib/teams.mjs): the committed SHARED teams, the workspace's `defaultTeam`, `localTeams` and `souls:`
 // patterns, and the deployment's LOCAL teams and default when the workspace allows them — as the rows

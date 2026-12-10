@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // splitFrontMatter: a strict, dependency-free YAML subset for Markdown front
 // matter. Simple metadata becomes a table; anything outside the subset keeps
 // its raw text (entries: null) so the reader shows it as code. Never throws.

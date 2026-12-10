@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A stop that was killed does not block the next one (awebai/oats#890; feature `lifecycle-claim-stop`).
 //
 // Before 5642fd2f a stop apply said "a stop is in progress" with a file in the home,

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A link at `<home>/work` is never the instance's own tree (awebai/oats#973). The record is a file
 // the instance can write; what the link leads to is not the instance's. So a home whose record says
 // `worktree` and whose `work/` is a link plans and retires as a home that was given a link: the

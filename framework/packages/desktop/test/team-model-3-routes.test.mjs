@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Team model 3 at the Desktop's teams boundary (server/teams.mjs): the gate admits a CLI with feature
 // team-model-3 (OATS 0.38) as it admits team-model-2 (0.30–0.37); under team-model-3 `oats soul teams`
 // is read only, so an edit is refused before any CLI call (the removed flags are never sent); a kernel

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The gate-relevant probe signature: a window-focus reprobe that finds the
 // same CLI must compare EQUAL to the previous payload although /api/cli mints
 // a fresh probedAt and re-describes the locator's path every time.

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // "This computer", renderer side (#602): main's state validated again, applied as a
 // built-in base plus overrides, remembered for the next first paint, and a host
 // theme that could not be used said once. The shipped theme module over a jsdom

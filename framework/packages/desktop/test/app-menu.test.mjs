@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Application menu policy regression (review befe75b important 1): role
 // menus on Linux/Windows register Ctrl accelerators (Ctrl+C/A/Z/R/W …) that
 // fire before web content and steal xterm's terminal control chords — the

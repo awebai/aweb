@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The soul row of the shared home (packages/client/soul-rows.mjs): the rows the Desktop's /api/agents lists for a
 // local deployment, now built by `soulRows` for every client. The expected rows below are what the backend's
 // agentsData built at main 643447e2, before the move: its per-soul projection (server/oats-web.mjs lines

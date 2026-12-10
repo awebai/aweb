@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Spec F, Parts 1 and 2: Quick Open's pick opens the spawn dialog scoped to that soul, and the
 // dialog works from the keyboard — Mod+Enter from any field, Tab in visual order, roving
 // segmented controls, pickers that close first on Escape, and a soul listbox. Mounted in the

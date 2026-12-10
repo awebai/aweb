@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A key of oats-local.yaml `souls.launch` that names no soul refuses the launch the fall-through would
 // decide (E_LAUNCH_PREFERENCE_UNMATCHED, awebai/oats#989). Before, the key was never read and the soul it
 // was meant to pin ran on `souls.launch."*"`. The kernel cannot tell which soul such a key was meant for,

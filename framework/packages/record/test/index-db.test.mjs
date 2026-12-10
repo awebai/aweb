@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Derived index: rebuildable, searches mail + session text together,
 // hides tombstoned turns, indexes each session event exactly once.
 

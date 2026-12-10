@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Capabilities "Used by" from each soul's composition (kernel feature souls-capabilities, OATS 0.45.0): the
 // souls whose `oats souls` row lists the capability by name, kind and origin, not only the souls whose live
 // instances recorded it. The parse (deployment-data.mjs soulCapabilitiesOf), the /api/agents projection,

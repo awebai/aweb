@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The operational skills (oats.core, oats.setup, oats.onboarding, the oats-getting-started bootstrap)
 // may teach only commands and flags the shipped CLI has (implementation plan
 // W9b: "every skill is validated against the shipped CLI ... so they cannot

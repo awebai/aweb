@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Feature instance-pin: an instance pinned at the top of its machine's list, presentation only, in a home
 // file of its own (`.oats-pinned.json`, lib/instance-pin.mjs). The pin is the home's, so it is shared: every
 // client of the machine reads it from the rows. It is changed by `oats instance pin` and read on status rows,

@@ -11,6 +11,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/standingregistry"
@@ -49,32 +50,51 @@ func newTeamCreateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a team in a namespace whose controller this home holds",
-		Long: "Create a team in --namespace with the namespace controller this home holds\n" +
+		Long: "Create a team in your organisation, and be in it:\n\n" +
+			"  aweb id team create --name NAME\n\n" +
+			"You create it as the person signed in on this machine. The rest of this is for\n" +
+			"homes that hold a namespace's own key, and for naming what is found by itself.\n\n" +
+			"Create a team in --namespace with the namespace controller this home holds\n" +
 			"(prepared with `aweb id namespace prepare-controller`). The namespace is\n" +
 			"registered when it is not yet, and the team key is saved in the home before\n" +
 			"the registry pins the team to it, so the same command completes an\n" +
 			"interrupted create.\n\n" +
 			"With --founder-home, an own-domain founding's home is that home: its retained\n" +
-			"controller creates the team at the founding's registry.\n\n" +
-			"With --service, a person (--human, --human-domain) asks their acting team's\n" +
+			"controller creates the team at the founding's registry, with the founder in it.\n\n" +
+			"Where a service holds your organisation's keys, you (--human, --human-domain name\n" +
+			"another person) ask your acting team's\n" +
 			"service to create the team in the acting team's namespace, as their member\n" +
-			"of the team --team names, which must hold teams.create. The service holds the\n" +
+			"of the team --team names (the admin team by default), which must hold teams.create. The service holds the\n" +
 			"new team's key. The request is kept before it is sent and sent once; a\n" +
 			"pending answer is followed up by running the same command again, and a\n" +
-			"registered answer is reported only once the registry confirms the team.",
+			"registered answer is reported only once the registry confirms the team, with\n" +
+			"the person in it.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			founder := cmd.Flags().Changed("founder-home")
-			if cmd.Flags().Changed("service") {
+			founder, hostedLane := cmd.Flags().Changed("founder-home"), cmd.Flags().Changed("service") || personRequested(cmd)
+			if !founder && !hostedLane && !cmd.Flags().Changed("namespace") && !cmd.Flags().Changed("registry") {
+				own, err := signedInCreator(cmd)
+				if err != nil {
+					return err
+				}
+				switch {
+				case own == nil:
+				case own.Kind == "founder":
+					founder, founderHome, request.Namespace = true, own.Home, own.Domain
+				default:
+					hostedLane = true
+				}
+			}
+			if hostedLane {
 				if founder {
 					return usage("--founder-home creates the team with the founding's own controller; give no --service")
 				}
 				hosted.Name = request.Name
 				return runHostedTeamCreate(cmd, hosted, human, humanDomain)
 			}
-			for _, name := range []string{"display-name", "visibility", "human", "human-domain"} {
+			for _, name := range []string{"display-name", "visibility"} {
 				if cmd.Flags().Changed(name) {
-					return usage("--%s is the hosted create's; give --service", name)
+					return usage("--%s is the hosted create's, for a person signed in by email", name)
 				}
 			}
 			var source teamCreatorSource
@@ -103,22 +123,41 @@ func newTeamCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.Namespace, "namespace", "", "Namespace domain whose controller this home holds")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The controller's pinned registry origin, when you name it")
 	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Create the team with the namespace controller an own-domain founding's home retained")
-	cmd.Flags().StringVar(&hosted.Service, "service", "", "The acting team's service API base: create the team there, as --human")
-	cmd.Flags().StringVar(&hosted.DisplayName, "display-name", "", "The new team's display name, with --service")
-	cmd.Flags().StringVar(&hosted.Visibility, "visibility", "", "private or public, with --service")
+	cmd.Flags().StringVar(&hosted.Service, "service", "", "The acting team's service, when you want to name it")
+	cmd.Flags().StringVar(&hosted.DisplayName, "display-name", "", "The new team's display name (its name by default)")
+	cmd.Flags().StringVar(&hosted.Visibility, "visibility", "", "private or public (private by default)")
 	addPersonFlags(cmd, &human, &humanDomain, "Create the team")
 	return cmd
+}
+
+// signedInCreator is the person signed in on this machine, who creates the
+// team where no home is selected; nil where a home is or nobody is.
+func signedInCreator(cmd *cobra.Command) (*personlocal.Selection, error) {
+	home, err := resolveHome(cmd)
+	if err != nil || !noHome(home) {
+		return nil, err
+	}
+	selection, err := personlocal.Selected()
+	if errors.Is(err, personlocal.ErrNoSelection) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &selection, nil
 }
 
 // teamCreator is one create's authority: the namespace controller and its
 // registry pin, and root, the home that keeps the new team's key. locked
 // runs a write in root under its lock, once the controller is still the one
-// the run read; close releases what was opened.
+// the run read; admit, when the creator is a person, puts them in the new
+// team; close releases what was opened.
 type teamCreator struct {
 	root, domain, pin string
 	controllerKey     ed25519.PrivateKey
 	controllerDID     string
 	locked            func(write func() error) error
+	admit             func(ctx context.Context, registry *awid.RegistryClient, name string, teamKey ed25519.PrivateKey) error
 	close             func()
 }
 
@@ -150,7 +189,14 @@ func founderTeamCreator(home string, resolver awid.TXTResolver) teamCreatorSourc
 			opened.Close()
 			return teamCreator{}, err
 		}
-		return teamCreator{root: home, domain: domain, pin: opened.Registry, controllerKey: opened.Key, controllerDID: opened.DID, locked: func(write func() error) error { return write() }, close: opened.Close}, nil
+		return teamCreator{
+			root: home, domain: domain, pin: opened.Registry, controllerKey: opened.Key, controllerDID: opened.DID,
+			locked: func(write func() error) error { return write() },
+			admit: func(ctx context.Context, registry *awid.RegistryClient, name string, teamKey ed25519.PrivateKey) error {
+				return admitFounder(ctx, resolver, opened, registry, name, teamKey)
+			},
+			close: opened.Close,
+		}, nil
 	}
 }
 
@@ -207,6 +253,11 @@ func createTeam(ctx context.Context, req idTeamCreateRequest, source teamCreator
 	if _, err := standingregistry.CreateTeam(ctx, req.Resolver, pin, domain, name, "", teamDIDKey, creator.controllerKey); err != nil {
 		if err := teamCreateConflict(ctx, creator, registry, name, teamKey, created, err); err != nil {
 			return idTeamCreateOutput{}, err
+		}
+	}
+	if creator.admit != nil {
+		if err := creator.admit(ctx, registry, name, teamKey); err != nil {
+			return idTeamCreateOutput{}, fmt.Errorf("team %s is made, but you are not in it yet; run the same command again: %w", awid.BuildTeamID(domain, name), err)
 		}
 	}
 	return idTeamCreateOutput{

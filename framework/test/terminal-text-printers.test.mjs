@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#1006: the plan notes, the WARNING lines of spawn (local and routed), of the session
 // commands and of doctor, and the retire's lines for recovery, extra trees and warnings (local and
 // routed) spell, in text, every character of the kernel's refused set that a terminal would act on

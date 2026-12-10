@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // One Desktop window per workspace (#481): the window registry in main. At most one window per
 // workspace key; opening a workspace that already has a window restores, shows and focuses it and
 // creates nothing; a claim for a key another window holds focuses that window (or, for a view that

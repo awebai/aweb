@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // instanceSiblings / siblingText (#1312): who is whose sibling by explicit link, and the words for it.
 import test from "node:test";
 import assert from "node:assert/strict";

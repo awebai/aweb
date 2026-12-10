@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Session resume (#1559), the parts that need no tmux: the exit marker in both forms, how a home's
 // last session ended (sessionEnd), the resume selectors renderLaunchRecipe renders, the refusals of
 // `session start --resume` before anything is read, and the sweep's machine lock, per-boot note and

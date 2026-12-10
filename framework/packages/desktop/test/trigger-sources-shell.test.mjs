@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // "Open capability" from a trigger's source, through the shell-to-view boundary: the SHIPPED shell code that puts
 // `openCapability` on the views' context (renderer/shell.mjs) is executed, and that same context object is given
 // to the real Triggers page (mountAutomationsPage). Only the module loader, the stage switch and the HTTP boundary

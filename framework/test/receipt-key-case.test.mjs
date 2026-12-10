@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // awebai/oats#780: on a case-insensitive filesystem (APFS, the macOS default) one home has as
 // many spellings as its path has letters: `.../deployment/...` and `.../DEPLOYMENT/...` are the
 // same directory. The session receipt is keyed by the home's path, so every spelling must find

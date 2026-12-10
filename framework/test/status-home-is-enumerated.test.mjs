@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // `oats status` reports each instance at the directory the kernel ENUMERATED
 // (<soul dir>/instances/<name>), never at a location instance.json claims.
 // Found by the Desktop engineer in F1 (2026-09-24): listInstances spread the

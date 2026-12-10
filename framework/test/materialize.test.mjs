@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** lib/materialize.mjs — copy whole, compose, record (contract §5).
  *
  * The fetch is IN-MEMORY: a fixture map of (repoKey@commit:dir) → files, written to the

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A worktree that cannot be proven unchanged, what the copy takes as a file (awebai/oats#1029), the one
 // recovery written after the hooks, and an entry that is not a file, a directory or a link. One part of what
 // was retire-work-safety.test.mjs (awebai/oats#1061); the fixtures it shares with the other parts are in

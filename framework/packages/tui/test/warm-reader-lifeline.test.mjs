@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // #1630 (option C, PR D): the TUI's warm reader dies with the TUI that started it, also on SIGKILL. The TUI
 // starts it as every kernel child, in a session of its own (lib/read.mjs createReader), so no signal to the
 // TUI's process group or terminal reaches it: what ends it is its stdin. The TUI holds the only write end

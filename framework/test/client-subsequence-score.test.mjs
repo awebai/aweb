@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // The house fuzzy matcher of the shared home (packages/client/subsequence-score.mjs, #1276): the one copy the
 // Desktop's palette and Quick Open and the TUI's palette and switcher filter with. Lower is better, null is no
 // match, and a prefix beats any match inside.

@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // lib/instance-resolution.mjs — the bridge from the workspace model into a spawn.
 // Phase C adversarial-review regressions: M5 (parseProviderFlags prototype pollution),
 // M6 (explicit standalone must be a MEMBER), M7 (standalone fallback only on ACCESS failure,

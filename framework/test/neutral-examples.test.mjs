@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // Examples and fixtures under packages/, test/ and docs/ use invented owners, never a real person's
 // home directory: an owner's home path belongs to that deployment, not to what OATS ships or tests.
 // This test fails when an example's `/Users/<name>` or `/home/<name>` (or Claude's encoded

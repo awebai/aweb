@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // The wardrobe layer: segment catalog (storage, search, latest-wins,
 // dead-end exclusion), outfit freezing from explicit segments, and the
 // creation mapping (spawn notes -> spawns table).

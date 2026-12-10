@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // A retire hook's warnings stay readable in the instance's events after the retire (oats-project/oats#1749).
 //
 // retireInstance appends each entry of its retire hooks' `warnings` as one row of the kind

@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // Transaction/reopen fixtures model worker identities. Actual supervised death
 // and full command/manager qualification remain separate execution gates.
 import test from 'node:test';

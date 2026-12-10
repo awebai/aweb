@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 process.env.TZ = "UTC";
 // The split of the panel into two groups in the store and on the screen (docs/tui.md, "Splits";
 // spec T3 and its settled list): splitting, opening in the focused group, an instance already open

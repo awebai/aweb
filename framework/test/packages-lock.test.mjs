@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /**
  * lib/packages.mjs — lock v3, resolvePackages, packageProviding. No approval step (human decision
  * 2026-09-24): declaring a package in `packages:` is the trust decision.

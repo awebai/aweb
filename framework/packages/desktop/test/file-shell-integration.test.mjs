@@ -1,3 +1,4 @@
+import "../../../scripts/test-file-tmpdir.mjs";
 // File/focus handoffs at the shipped shell composition, not a replica of its
 // selection policy. Only browser chooser, dynamic import, HTTP and xterm/IPC
 // boundaries are synthetic. No native dialog, server, Electron or operator state.
