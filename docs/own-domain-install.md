@@ -60,7 +60,8 @@ mistake is the domain twice in the name.
 
 When it is ready, it tells you where its keys are. **Make a copy of that
 directory and keep it private**, as you would a password. Do not put it in
-Git. Copy `aweb-org.yaml` too, each time you change it.
+Git. Copy it again after you add a team, which has a key of its own there. Copy
+`aweb-org.yaml` too, each time you change it.
 [Below](#if-you-lose-this-computer) is how to use the copies.
 
 ## 4. Add this machine
