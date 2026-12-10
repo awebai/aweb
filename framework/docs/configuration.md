@@ -240,8 +240,10 @@ runs and marks mail read all the same, they say:
 
 > Claude reported that channels are not currently available and ignored the development-channel flag, so this agent gets no mail or chat, and what is sent to it is marked read without being shown. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels. Then restart the agent; on Claude, aweb delivers no other way. See docs/configuration.md#the-development-channel-confirmation.
 
-Every start says so until the cause is removed or delivery changes. The kernel's readiness shows no `launch-prompt` warning for it; the
-messaging provider's readiness reports the missing channel. A notice in a wording
+Every start says so until the cause is removed or, where the messaging provider
+has that setting, delivery changes. The kernel's readiness shows no
+`launch-prompt` warning for it, and neither does aweb.messaging's; `oats.aweb`'s
+reports the missing channel. A notice in a wording
 no entry holds is an unknown screen and blocks.
 
 **Known limit: a hidden notice.** Claude shows a limited number of notices. On a
