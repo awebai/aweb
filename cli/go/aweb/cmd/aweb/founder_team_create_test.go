@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -45,6 +47,48 @@ func TestFounderHomeCreatesASecondTeam(t *testing.T) {
 		t.Fatalf("the same command again answered %v, want the same team key", again)
 	}
 
+	// Whoever creates a team is in it, whether or not the first run got so far.
+	selection, err := personlocal.Selected()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := awconfig.HumanRecordDir(selection.Domain, selection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inCrew := func() *awconfig.TeamMembership {
+		t.Helper()
+		teams, err := awconfig.LoadTeamStateFromIdentityHome(dir)
+		if err != nil || teams.ActiveTeam != awid.BuildTeamID(w.domain, "main") {
+			t.Fatalf("the founder's teams: %+v, %v", teams, err)
+		}
+		return teams.Membership(teamID)
+	}
+	member := inCrew()
+	if member == nil || member.Alias != "founder" {
+		t.Fatalf("the founder is not in the team they created: %+v", member)
+	}
+	crewKey, err := standinghome.LoadTeamKey(w.home, w.domain, "crew")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := awid.NewAWIDRegistryClient(w.stack.RegistryHTTPClient(t), resolver)
+	if err := registry.TrustRegistryOrigin(w.pin); err != nil {
+		t.Fatal(err)
+	}
+	roster := func() []awid.RegistryCertificate {
+		t.Helper()
+		rows, err := registry.ListCertificates(ctx, w.pin, w.domain, "crew", false, crewKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	rows := roster()
+	if len(rows) != 1 {
+		t.Fatalf("creating the team twice admitted the founder %d times", len(rows))
+	}
+
 	// The founder's membership of a team names the home that holds its key.
 	for team, home := range map[string]string{"admin": w.home, "crew": w.home, "other": ""} {
 		_, person, err := selectedExport(noKeychain(t, "", "", &bytes.Buffer{}), w.domain, team, "c1")
@@ -68,6 +112,19 @@ func TestFounderHomeCreatesASecondTeam(t *testing.T) {
 	}
 	if joined, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, resolver); err != nil || joined.Membership != "active" || joined.TeamID != teamID {
 		t.Fatalf("join the second team: %+v, %v", joined, err)
+	}
+
+	// A founder taken out of the team is not put back by creating it again.
+	if err := registry.RevokeCertificate(ctx, w.pin, w.domain, "crew", rows[0].CertificateID, crewKey); err != nil {
+		t.Fatal(err)
+	}
+	if again := create("crew", w.domain); again.exit != 0 {
+		t.Fatalf("the create again: exit %d, %s", again.exit, again.stdout)
+	}
+	for _, row := range roster() {
+		if row.MemberDIDAW == selection.ID && row.RevokedAt == "" {
+			t.Fatalf("the create put a removed founder back: %+v", row)
+		}
 	}
 
 	if refused := create("admin", w.domain); refused.exit == 0 || !strings.Contains(string(refused.stdout), "team_name_taken") {

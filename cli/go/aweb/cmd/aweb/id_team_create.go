@@ -55,13 +55,14 @@ func newTeamCreateCmd() *cobra.Command {
 			"the registry pins the team to it, so the same command completes an\n" +
 			"interrupted create.\n\n" +
 			"With --founder-home, an own-domain founding's home is that home: its retained\n" +
-			"controller creates the team at the founding's registry.\n\n" +
+			"controller creates the team at the founding's registry, with the founder in it.\n\n" +
 			"With --service, a person (--human, --human-domain) asks their acting team's\n" +
 			"service to create the team in the acting team's namespace, as their member\n" +
 			"of the team --team names, which must hold teams.create. The service holds the\n" +
 			"new team's key. The request is kept before it is sent and sent once; a\n" +
 			"pending answer is followed up by running the same command again, and a\n" +
-			"registered answer is reported only once the registry confirms the team.",
+			"registered answer is reported only once the registry confirms the team, with\n" +
+			"the person in it.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			founder := cmd.Flags().Changed("founder-home")
@@ -113,12 +114,14 @@ func newTeamCreateCmd() *cobra.Command {
 // teamCreator is one create's authority: the namespace controller and its
 // registry pin, and root, the home that keeps the new team's key. locked
 // runs a write in root under its lock, once the controller is still the one
-// the run read; close releases what was opened.
+// the run read; admit, when the creator is a person, puts them in the new
+// team; close releases what was opened.
 type teamCreator struct {
 	root, domain, pin string
 	controllerKey     ed25519.PrivateKey
 	controllerDID     string
 	locked            func(write func() error) error
+	admit             func(ctx context.Context, registry *awid.RegistryClient, name string, teamKey ed25519.PrivateKey) error
 	close             func()
 }
 
@@ -150,7 +153,14 @@ func founderTeamCreator(home string, resolver awid.TXTResolver) teamCreatorSourc
 			opened.Close()
 			return teamCreator{}, err
 		}
-		return teamCreator{root: home, domain: domain, pin: opened.Registry, controllerKey: opened.Key, controllerDID: opened.DID, locked: func(write func() error) error { return write() }, close: opened.Close}, nil
+		return teamCreator{
+			root: home, domain: domain, pin: opened.Registry, controllerKey: opened.Key, controllerDID: opened.DID,
+			locked: func(write func() error) error { return write() },
+			admit: func(ctx context.Context, registry *awid.RegistryClient, name string, teamKey ed25519.PrivateKey) error {
+				return admitFounder(ctx, resolver, opened, registry, name, teamKey)
+			},
+			close: opened.Close,
+		}, nil
 	}
 }
 
@@ -207,6 +217,11 @@ func createTeam(ctx context.Context, req idTeamCreateRequest, source teamCreator
 	if _, err := standingregistry.CreateTeam(ctx, req.Resolver, pin, domain, name, "", teamDIDKey, creator.controllerKey); err != nil {
 		if err := teamCreateConflict(ctx, creator, registry, name, teamKey, created, err); err != nil {
 			return idTeamCreateOutput{}, err
+		}
+	}
+	if creator.admit != nil {
+		if err := creator.admit(ctx, registry, name, teamKey); err != nil {
+			return idTeamCreateOutput{}, fmt.Errorf("team %s is made, but you are not in it yet; run the same command again: %w", awid.BuildTeamID(domain, name), err)
 		}
 	}
 	return idTeamCreateOutput{

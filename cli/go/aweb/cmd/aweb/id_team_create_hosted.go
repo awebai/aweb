@@ -182,8 +182,9 @@ var hostedTeamRefusals = map[int]map[string]struct {
 // record (hostedTeamCreateRecord); a kept request with other operands is
 // refused, never replaced. The request is sent once. A pending answer keeps
 // the service's instruction with the request; a registered answer is
-// success only when the registry confirms it (confirmHostedTeam), and is
-// then released. Every answer must name the kept instruction and the team
+// success only when the registry confirms it (confirmHostedTeam) and the
+// person, whom the service admitted, is in it on this machine
+// (installCreatedTeam), and is then released. Every answer must name the kept instruction and the team
 // expected in the acting team's namespace.
 func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hostedTeamCreateRequest, resolver awid.TXTResolver) (hostedTeamCreateOutput, error) {
 	body, err := hostedTeamCreateBody(req)
@@ -361,6 +362,10 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 			return hostedTeamCreateOutput{}, teamCreateContradicted(teamID, fmt.Errorf("the service registered it for %s, not %s", serverURL, base))
 		}
 		if err := confirmHostedTeam(ctx, resolver, membership.pin, membership.domain, req.Name, teamDIDKey, base); err != nil {
+			return hostedTeamCreateOutput{}, err
+		}
+		unchanged := func() error { return personUnchanged(personDomain, selected) }
+		if err := installCreatedTeam(ctx, resolver, selected, membership, req.Name, teamDIDKey, sign, unchanged); err != nil {
 			return hostedTeamCreateOutput{}, err
 		}
 		// Only this create's own original is released: the one it kept,
