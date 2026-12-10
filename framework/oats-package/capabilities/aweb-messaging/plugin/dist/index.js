@@ -23319,14 +23319,13 @@ function runStandingRelay(options) {
     const ended = new AbortController();
     let lastDiagnostic = "";
     let relayed = Promise.resolve();
-    const acks = /* @__PURE__ */ new Set();
     createInterface({ input: child.stderr }).on("line", (text) => {
       const line = sanitized(text);
       if (line)
         lastDiagnostic = line;
     });
     createInterface({ input: child.stdout }).on("line", (text) => {
-      relayed = relayed.then(() => relayLine(text, options, ended.signal, acks));
+      relayed = relayed.then(() => relayLine(text, options, ended.signal));
     });
     const stop = () => {
       ended.abort();
@@ -23346,19 +23345,17 @@ function runStandingRelay(options) {
     child.once("close", (code, exitSignal) => {
       signal.removeEventListener("abort", stop);
       ended.abort();
-      void Promise.allSettled([...acks]).then(() => {
-        if (signal.aborted) {
-          resolve();
-          return;
-        }
-        const how = exitSignal ? `signal ${exitSignal}` : `exit code ${code}`;
-        reject(new Error(`the standing channel (${seat.client} channel stdio) ended unexpectedly: ${how}${lastDiagnostic ? `: ${lastDiagnostic}` : ""}`));
-      });
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      const how = exitSignal ? `signal ${exitSignal}` : `exit code ${code}`;
+      reject(new Error(`the standing channel (${seat.client} channel stdio) ended unexpectedly: ${how}${lastDiagnostic ? `: ${lastDiagnostic}` : ""}`));
     });
   });
 }
-async function relayLine(text, options, ended, acks) {
-  const { seat, notify, log } = options;
+async function relayLine(text, options, ended) {
+  const { notify, log } = options;
   if (ended.aborted)
     return;
   const line = parseStdioLine(text);
@@ -23375,60 +23372,7 @@ async function relayLine(text, options, ended, acks) {
     await notify(awakening);
   } catch (error2) {
     log(`[aw-channel] could not present ${awakening.kind} ${awakening.meta.message_id || awakening.meta.session_id || ""}: ${errorText(error2)}`);
-    return;
   }
-  const id = acknowledgedMailID(awakening);
-  if (!id || ended.aborted)
-    return;
-  const ack = runClient(seat, ["mail", "ack", "--", id], ended);
-  acks.add(ack);
-  try {
-    await ack;
-  } catch (error2) {
-    if (!ended.aborted)
-      log(`[aw-channel] could not acknowledge mail ${id}: ${errorText(error2)}`);
-  } finally {
-    acks.delete(ack);
-  }
-}
-function acknowledgedMailID(awakening) {
-  if (awakening.kind !== "mail" || awakening.meta.decrypted === "false")
-    return null;
-  return awakening.meta.message_id || null;
-}
-var CLIENT_TIMEOUT_MS = 3e4;
-function runClient(seat, args, ended) {
-  return new Promise((resolve, reject) => {
-    const child = spawn2(seat.client, ["--identity-home", seat.identityHome, ...args], { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk) => {
-      if (stderr.length < 64 * 1024)
-        stderr += chunk;
-    });
-    const kill = () => child.kill("SIGKILL");
-    const timer = setTimeout(kill, CLIENT_TIMEOUT_MS);
-    ended.addEventListener("abort", kill, { once: true });
-    const settled = () => {
-      clearTimeout(timer);
-      ended.removeEventListener("abort", kill);
-    };
-    child.once("error", (error2) => {
-      if (child.pid !== void 0)
-        return;
-      settled();
-      reject(error2);
-    });
-    child.once("close", (code, signal) => {
-      settled();
-      if (code === 0) {
-        resolve();
-        return;
-      }
-      const how = signal ? `signal ${signal}` : `exit code ${code}`;
-      reject(new Error(`${how}${sanitized(stderr) ? `: ${sanitized(stderr)}` : ""}`));
-    });
-  });
 }
 function sanitized(text) {
   const line = text.split("\n").map((part) => part.replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim()).filter(Boolean).pop() || "";

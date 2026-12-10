@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // Without a standing home there is nothing to deliver to: refused before node
@@ -130,16 +132,52 @@ func (w *wakeWorld) boundSeat(name, base, teamService string) string {
 	}); err != nil {
 		w.t.Fatal(err)
 	}
+	// The channel's requests carry the statement the home keeps, so a test
+	// channel asks no registry for one.
+	if base == teamService {
+		keepStanding(w.t, resolvedHome(w.t, root), channelTeam)
+	}
 	return root
 }
 
-// recordingService records the paths of the requests it is sent, and the
-// team each signed request's certificate names.
+// Every team request of the channel carries the home's member standing in
+// its signed payload (docs/team-auth-envelope-v2.md): the stream and the
+// presence heartbeat.
+func TestChannelStdioRequestsCarryTheirMemberStanding(t *testing.T) {
+	w := newWakeWorld(t)
+	bound, frozen := newRecordingService(t), newRecordingService(t)
+	seat := w.boundSeat("seat", bound.URL+"/mount", bound.URL+"/mount")
+	_, _, stderr := w.runChannel(seat, frozen, 8*time.Second, os.Getenv("PATH"))
+	signed, err := standinghome.LoadSignedService(resolvedHome(t, seat), channelTeam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept any
+	if err := json.Unmarshal([]byte(signed.Membership.Standing.Statement), &kept); err != nil {
+		t.Fatal(err)
+	}
+	paths := bound.seen()
+	for _, want := range []string{"/mount/v1/events/stream", "/mount/v1/agents/heartbeat"} {
+		if !slices.Contains(paths, want) {
+			t.Fatalf("no request to %s: %v (stderr %q)", want, paths, stderr)
+		}
+	}
+	for i, carried := range bound.standing() {
+		if !reflect.DeepEqual(carried, []any{kept}) {
+			t.Fatalf("%s carried standing %v, not the home's %v", paths[i], carried, kept)
+		}
+	}
+}
+
+// recordingService records the paths of the requests it is sent, the team
+// each signed request's certificate names, and the standing it carries.
 type recordingService struct {
 	URL   string
 	mu    sync.Mutex
 	paths []string
 	teams []string
+	// payloads are the requests' signed payloads.
+	payloads []map[string]any
 }
 
 func newRecordingService(t *testing.T) *recordingService {
@@ -159,7 +197,12 @@ func newRecordingService(t *testing.T) *recordingService {
 				team = cert.Team
 			}
 		}
+		var payload map[string]any
+		if data, err := base64.RawURLEncoding.DecodeString(r.Header.Get("X-AWEB-Signed-Payload")); err == nil {
+			_ = json.Unmarshal(data, &payload)
+		}
 		service.mu.Lock()
+		service.payloads = append(service.payloads, payload)
 		service.paths = append(service.paths, r.URL.Path)
 		service.teams = append(service.teams, team)
 		service.mu.Unlock()
@@ -174,6 +217,16 @@ func (s *recordingService) signedAs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.teams...)
+}
+
+func (s *recordingService) standing() []any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []any{}
+	for _, payload := range s.payloads {
+		out = append(out, payload["standing"])
+	}
+	return out
 }
 
 func (s *recordingService) seen() []string {

@@ -59,6 +59,20 @@
           "source": "test/fixtures/launch-prompts/claude-2.1.334-darwin-arm64-standing-*.txt (aweb-adyx.25.2: 110x35, 80x35)"
         }
       ]
+    },
+    {
+      "id": "aweb-standing-dev-channel-flag-ignored-1",
+      "kind": "flag-ignored",
+      "input": "none",
+      "text": "--dangerously-load-development-channels ignored (plugin:aweb-channel-standing@inline) Channels are not currently available",
+      "provenance": [
+        {
+          "claudeVersion": "2.1.334",
+          "platform": "darwin-arm64",
+          "capturedAt": "2026-12-10T17:02:49Z",
+          "source": "test/fixtures/launch-prompts/claude-2.1.334-darwin-arm64-standing-flag-ignored-*.txt (aweb-adyx.25.2: 110x35, 80x35)"
+        }
+      ]
     }
   ]
 }

@@ -70,7 +70,8 @@ captures and their provenance are in `test/fixtures/launch-prompts/`
 2.1.288 linux-x64 row is reported coverage, not a committed capture: the
 oats#917 release review (5481510495) matched its own frames, which it keeps.
 
-One `flag-ignored` entry, for `aweb-channel` only, `aweb-dev-channel-flag-ignored-1`: Claude 2.1.296 on
+One `flag-ignored` entry for each channel. `aweb-standing-dev-channel-flag-ignored-1`,
+aweb's own: Claude 2.1.334 on darwin-arm64. `aweb-dev-channel-flag-ignored-1`: Claude 2.1.296 on
 darwin-arm64, captured in the oats#917 live run
 (`claude-2.1.296-darwin-arm64-flag-ignored-80x24.txt`, the notice visible; the
 same run's `…-flag-ignored-hidden-80x24.txt` is the notice hidden, negative

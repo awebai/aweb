@@ -111,6 +111,9 @@ test("on Claude the start ends at the connect: its launch loads the capability's
   assert.equal(`plugin:${JSON.parse(readFileSync(join(plugin, ".claude-plugin", "plugin.json"), "utf8")).name}@inline`, STANDING_PLUGIN);
   const [file] = JSON.parse(readFileSync(join(plugin, ".mcp.json"), "utf8")).mcpServers["aweb-channel-standing"].args;
   assert.ok(existsSync(file.replace("${CLAUDE_PLUGIN_ROOT}", plugin)), file);
+  // And its prompt hook, which marks a mail read once Claude takes it.
+  const [{ hooks: [hook] }] = JSON.parse(readFileSync(join(plugin, "hooks", "hooks.json"), "utf8")).hooks.UserPromptSubmit;
+  assert.ok(existsSync(/"(.*)"/.exec(hook.command)[1].replace("${CLAUDE_PLUGIN_ROOT}", plugin)), hook.command);
   const { binding, steps } = r.frames.at(-1).receipt;
   assert.deepEqual([binding.team.delivery.mode, binding.team.delivery.runtime_owner], ["native-channel", "native-channel"]);
   assert.deepEqual([steps.connect.state, steps.wake.state], ["done", "unstarted"]);

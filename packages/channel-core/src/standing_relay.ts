@@ -66,9 +66,11 @@ const DIAGNOSTIC_MAX = 300;
  * end of the channel, a clean one included, rejects: the channel's owner
  * already reconnects, so an exit is a failure to report, not to retry.
  *
- * Either end is bounded: it waits for no notification, presents no queued
- * line and starts no ack, and an ack already running is killed and reaped. A
- * mail whose presentation the end interrupted stays unread.
+ * Either end is bounded: it waits for no notification and presents no queued
+ * line.
+ *
+ * The relay marks no mail read: a sent notification does not say whether
+ * Claude showed it. The plugin's hook does (channel-standing hooks/mark-read.mjs).
  */
 export function runStandingRelay(options: StandingRelayOptions): Promise<void> {
   const { seat, signal } = options;
@@ -77,7 +79,6 @@ export function runStandingRelay(options: StandingRelayOptions): Promise<void> {
     const ended = new AbortController();
     let lastDiagnostic = "";
     let relayed: Promise<void> = Promise.resolve();
-    const acks = new Set<Promise<void>>();
 
     // The channel's stderr is not forwarded: only its last line is kept, as
     // the diagnostic of an unexpected end.
@@ -86,7 +87,7 @@ export function runStandingRelay(options: StandingRelayOptions): Promise<void> {
       if (line) lastDiagnostic = line;
     });
     createInterface({ input: child.stdout }).on("line", (text) => {
-      relayed = relayed.then(() => relayLine(text, options, ended.signal, acks));
+      relayed = relayed.then(() => relayLine(text, options, ended.signal));
     });
 
     const stop = () => {
@@ -106,20 +107,18 @@ export function runStandingRelay(options: StandingRelayOptions): Promise<void> {
     child.once("close", (code, exitSignal) => {
       signal.removeEventListener("abort", stop);
       ended.abort();
-      void Promise.allSettled([...acks]).then(() => {
-        if (signal.aborted) {
-          resolve();
-          return;
-        }
-        const how = exitSignal ? `signal ${exitSignal}` : `exit code ${code}`;
-        reject(new Error(`the standing channel (${seat.client} channel stdio) ended unexpectedly: ${how}${lastDiagnostic ? `: ${lastDiagnostic}` : ""}`));
-      });
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      const how = exitSignal ? `signal ${exitSignal}` : `exit code ${code}`;
+      reject(new Error(`the standing channel (${seat.client} channel stdio) ended unexpectedly: ${how}${lastDiagnostic ? `: ${lastDiagnostic}` : ""}`));
     });
   });
 }
 
-async function relayLine(text: string, options: StandingRelayOptions, ended: AbortSignal, acks: Set<Promise<void>>): Promise<void> {
-  const { seat, notify, log } = options;
+async function relayLine(text: string, options: StandingRelayOptions, ended: AbortSignal): Promise<void> {
+  const { notify, log } = options;
   if (ended.aborted) return;
   const line = parseStdioLine(text);
   if (line.kind === "ignored") {
@@ -134,74 +133,8 @@ async function relayLine(text: string, options: StandingRelayOptions, ended: Abo
   try {
     await notify(awakening);
   } catch (error) {
-    // Not acknowledged: the mail stays unread in the inbox, where it can be
-    // recovered. The channel's own delivery mark records only the pipe write.
     log(`[aw-channel] could not present ${awakening.kind} ${awakening.meta.message_id || awakening.meta.session_id || ""}: ${errorText(error)}`);
-    return;
   }
-  const id = acknowledgedMailID(awakening);
-  // A notification that settles after the end is not acknowledged.
-  if (!id || ended.aborted) return;
-  const ack = runClient(seat, ["mail", "ack", "--", id], ended);
-  acks.add(ack);
-  try {
-    await ack;
-  } catch (error) {
-    if (!ended.aborted) log(`[aw-channel] could not acknowledge mail ${id}: ${errorText(error)}`);
-  } finally {
-    acks.delete(ack);
-  }
-}
-
-/**
- * The mail an awakening acknowledges once Claude took it: the channel loop's
- * own rule (channel-core channel.ts, dispatchMailEvent): a presented mail is
- * acknowledged, a notice that it could not be decrypted is not.
- */
-function acknowledgedMailID(awakening: ChannelAwakening): string | null {
-  if (awakening.kind !== "mail" || awakening.meta.decrypted === "false") return null;
-  return awakening.meta.message_id || null;
-}
-
-/** How long one client command may run before it is killed. */
-const CLIENT_TIMEOUT_MS = 30_000;
-
-/**
- * Runs the pinned client once. The relay's end, or the timeout, kills it with
- * SIGKILL, and the promise settles only at its close: the process has exited
- * and been reaped. Its stderr is kept for the failure it reports.
- */
-function runClient(seat: StandingSeat, args: string[], ended: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(seat.client, ["--identity-home", seat.identityHome, ...args], { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => {
-      if (stderr.length < 64 * 1024) stderr += chunk;
-    });
-    const kill = () => child.kill("SIGKILL");
-    const timer = setTimeout(kill, CLIENT_TIMEOUT_MS);
-    ended.addEventListener("abort", kill, { once: true });
-    const settled = () => {
-      clearTimeout(timer);
-      ended.removeEventListener("abort", kill);
-    };
-    child.once("error", (error) => {
-      // Not started: there is no process to reap.
-      if (child.pid !== undefined) return;
-      settled();
-      reject(error);
-    });
-    child.once("close", (code, signal) => {
-      settled();
-      if (code === 0) {
-        resolve();
-        return;
-      }
-      const how = signal ? `signal ${signal}` : `exit code ${code}`;
-      reject(new Error(`${how}${sanitized(stderr) ? `: ${sanitized(stderr)}` : ""}`));
-    });
-  });
 }
 
 /** One line of text with no control characters, cut to DIAGNOSTIC_MAX. */

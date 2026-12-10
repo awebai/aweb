@@ -24,7 +24,8 @@ import { HOST_STOP_REASON, lostReasonOf, sessionEndOf } from "./session-end.mjs"
 import { identityHolderState, recordSeen } from "./session-seen.mjs";
 import { listAgents, capabilityAgentDirs } from "./soul-listing.mjs";
 import { recordsHerdr, readJsonOrUndefined, findRetirementBaseline, instanceSessionTarget, harnessRunning, isPlainObject, instancesRetirementRoot, providerMayWait } from "./session-inspect.mjs";
-import { tmuxActivity } from "./turn-activity.mjs";
+import { ACTIVITY, tmuxActivity } from "./turn-activity.mjs";
+import { harnessPrompt } from "./harness-prompt.mjs";
 import { INSPECT_MANY_MAX, sessionProviderTimeout, harnessAlive, homeSessionProvider, outsideOatsOf, recordsSessionProvider, inspectManyGroup, inspectProviderSession, inspectProviderSessions, rowSession, unsettledLaunchSaid } from "./session-providers.mjs";
 import { moduleCopyReport, providerHomeTrust } from "./home-integrity.mjs";
 import { SESSION_END } from "./session-resume-contract.mjs";
@@ -261,10 +262,18 @@ function tmuxLiveness({ windows, error, missingSocket, panes, windowIds }, windo
   try {
     // Two windows of one name: tmux finds neither by name, so no session command reaches this one.
     if (windowIds?.get(window)?.size > 1) throw new Error(`the session has ${windowIds.get(window).size} windows named ${window}`);
-    const observed = inspectPanes(panes.get(window) ?? [], { name: window });
-    return { running: harnessRunning(observed), ...(observed.state === "shell" ? { runtimeState: "shell" } : {}) };
+    const observed = inspectPanes(panes.get(window) ?? [], { name: window, includePid: true });
+    return { running: harnessRunning(observed), panePid: observed.panePid, ...(observed.state === "shell" ? { runtimeState: "shell" } : {}) };
   } catch (e) { return { running: null, runtimeState: "unreachable", runtimeError: tmuxFailure(e, "tmux pane inspection failed") }; }
 }
+/** What Claude says it is doing (lib/harness-prompt.mjs) as a row's facts: `activity` at its input
+ *  line or in a turn, `waitingOnYou` while it shows a prompt, a question or a dialog. */
+const CLAUDE_ACTIVITY = Object.freeze({ idle: ACTIVITY.IDLE, shell: ACTIVITY.IDLE, busy: ACTIVITY.WORKING });
+const CLAUDE_WAITS_FOR = Object.freeze({ "permission prompt": "permission", "input needed": "question" });
+const claudeFacts = (said) => ({
+  activity: CLAUDE_ACTIVITY[said?.status] ?? null,
+  waitingOnYou: said?.status === "waiting" ? { since: new Date(said.since).toISOString(), producer: "claude", reason: CLAUDE_WAITS_FOR[said.waitingFor] ?? null, message: null } : null,
+});
 /** One extra read per socket/session, never per row. Keep window discovery's missing-socket
  *  handling; a failed pane read after successful discovery is unknown, not proof of a stop. */
 function statusTmuxPanes(snapshot, socket, session, io) {
@@ -447,6 +456,9 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
     return hostScan.ok ? { ok: true, processes: processesWorkingIn(hostScan.processes, home) } : hostScan;
   };
   const inspectPanes = createSessionPaneInspector(io);
+  // The one process table every Claude row looks its pane up in.
+  let paneTable;
+  const readPaneTable = (...args) => (paneTable ??= (io?.exec || execFileSync)(...args));
   // The homes on a session provider whose provider must be asked: asked together once every row is
   // read (answerProviderRows), so that one call can answer for a provider's whole group.
   const providerAsks = [];
@@ -478,7 +490,7 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
         // A home on a session provider is never read through tmux: its row is the kernel's facts
         // and, where the provider must be asked, its answer (below, once every row is read).
         const provided = record.state === "record" && !herdr && recordsSessionProvider(meta) ? providerRow(home, meta, { presence: reportOutsideOats }) : null;
-        const liveness = record.state === "unreadable" ? { running: null, runtimeState: "unreachable", runtimeError: `E_UNIDENTIFIED_INSTANCE_HOME: ${unreadableRecordSaid(record)}` }
+        const { panePid, ...liveness } = record.state === "unreadable" ? { running: null, runtimeState: "unreachable", runtimeError: `E_UNIDENTIFIED_INSTANCE_HOME: ${unreadableRecordSaid(record)}` }
           : herdr
           ? { running: null, runtimeState: "unsupported", runtimeError: `E_HERDR_REMOVED: ${herdrInstanceRemoved(e.name).message}` }
           : provided ? (({ sessionEnd: _own, ...fields }) => fields)(provided.fields)
@@ -509,7 +521,9 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
         // to agree before showing a claim, just as session inspect does.
         const recordMeta = record.state === "record" ? { meta: record.meta } : {};
         const session = liveness.running === true ? liveSession(home, recordMeta) : undefined;
-        let waitingOnYou = session ? session.waitingOnYou : null;
+        // Feature status-activity: what the harness itself says, when it does.
+        const harness = claudeFacts(liveness.running === true && panePid && !rollbackIncomplete && !spawnInProgress && !retirePending && !retire ? harnessPrompt(meta, { exec: readPaneTable })(panePid) : null);
+        let waitingOnYou = session ? session.waitingOnYou ?? harness.waitingOnYou : null;
         if (waitingOnYou) {
           try { const s = instanceSessionTarget(home); if (!s.target) waitingOnYou = null; }
           catch { waitingOnYou = null; }
@@ -550,14 +564,14 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
         // (liveness carries it, with `session`); absent for a home whose record cannot be read and
         // for one opened in Herdr, whose record says what it says.
         // Feature status-activity (lib/turn-activity.mjs): the turn fact, on a row whose session is there.
-        // A tmux home: only while its harness is observed live (`running: true`), from the record its
-        // harness's hooks wrote, counted from this start (`startedAt`). A provider home: its provider's
+        // A tmux home: only while its harness is observed live (`running: true`), as the harness says
+        // itself, else from the record its hooks wrote, counted from this start (`startedAt`). A provider home: its provider's
         // answer (answerProviderRows); the file is never read there. A home being set up, retired or
         // quarantined has no key, nor does a record that names it (`_recordedActivity`).
         const settled = meta.launched === true && !rollbackIncomplete && !spawnInProgress && !retirePending;
         const reportsActivity = !rollbackIncomplete && !spawnInProgress && !retirePending && !retire;
         const activity = record.state === "record" && !herdr && !provided && liveness.running === true && reportsActivity
-          ? { activity: tmuxActivity(home, { startedAt: facts.startedAt, harness: typeof meta.harness === "string" ? meta.harness : null }) } : {};
+          ? { activity: harness.activity ?? tmuxActivity(home, { startedAt: facts.startedAt, harness: typeof meta.harness === "string" ? meta.harness : null }) } : {};
         const row = { ...recorded, ...claims, home, instance: e.name, ...(record.state === "record" && !herdr && !provided ? { backend: "tmux" } : {}), ...facts, color: readInstanceColor(home), ...(readInstanceBackground(home) ? { background: true } : {}), ...(readInstancePin(home) ? { pinned: true } : {}), ...(related ? { relatedWork: true } : {}), ...(related?.parent ? { sameWork: true } : {}), ...(identity ? { identity } : {}), ...(meta.launch && typeof meta.launch === "object" ? { launch: redactLaunchRecipe(meta.launch) } : {}), ...(typeof meta.command === "string" ? { command: redactLaunchCommand(meta.command) } : {}), ...liveness, ...(sessionEnd ? { sessionEnd } : {}), waitingOnYou, ...activity, board, ...(rollbackIncomplete ? { rollbackIncomplete } : {}), ...(spawnInProgress ? { spawnInProgress } : {}), ...(retirePending ? { retirePending } : {}), ...(retire ? { retire } : {}) };
         if (provided?.ask && askProviders) providerAsks.push({ row, home, ...provided.ask, mayEnd: settled, reportsActivity });
         else if (provided?.ask) row.runtimeError = "its session provider was not asked (a listing that asks no provider)";

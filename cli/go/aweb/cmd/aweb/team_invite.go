@@ -176,7 +176,7 @@ func newTeamInviteCmd() *cobra.Command {
 			return printOutput(cmd, out, formatTeamInvite)
 		},
 	}
-	cmd.Flags().StringVar(&request.Team, "team", "", "The team, as name:domain (by email: the one you are in, besides the admin team)")
+	cmd.Flags().StringVar(&request.Team, "team", "", "The team, as name:domain (by email: its name is enough, and the one you are in is meant without it)")
 	cmd.Flags().StringVar(&request.HumanDomain, "human-domain", "", "The domain that issued the person's did:aw")
 	cmd.Flags().StringVar(&request.Name, "name", "", "The person's name in the team (an address's name by default)")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
@@ -234,7 +234,8 @@ func newTeamJoinCmd() *cobra.Command {
 			"machine; with nobody signed in, an invitation sent to your email address\n" +
 			"(--address) gets you an ID first, and you enter the code we email you.\n\n" +
 			"--human and --human-domain join as another person on this machine. --name is\n" +
-			"your name in the team, when the invitation leaves it to you. Joining connects\n" +
+			"your name in the team, when the invitation leaves it to you and the part of\n" +
+			"your address before the @ is not it. Joining connects\n" +
 			"you to the team's service, so your teammates can write to you." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -282,13 +283,17 @@ func newTeamJoinCmd() *cobra.Command {
 				return err
 			}
 			out.Connected = connectJoined(cmd.Context(), person, "", out.TeamID, teamServiceResolver, cmd.ErrOrStderr())
-			return printOutput(cmd, out, formatTeamJoin)
+			if err := printOutput(cmd, out, formatTeamJoin); err != nil {
+				return err
+			}
+			startJoined(cmd.Context(), person, out.TeamID, teamServiceResolver, cmd.ErrOrStderr())
+			return nil
 		},
 	}
 	addPersonFlags(cmd, &human, &humanDomain, "Join")
 	cmd.Flags().BoolVar(&hosted, "hosted", false, "The invitation is a hosted team's; join knows one without being told")
 	cmd.Flags().StringVar(&address, "address", "", "With --hosted: the email address the invitation was sent to")
-	cmd.Flags().StringVar(&name, "name", "", "With --hosted: your name in the team, when the invitation leaves it to you")
+	cmd.Flags().StringVar(&name, "name", "", "With --hosted: your name in the team, when the invitation leaves it to you (the part of your address before the @)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "With --hosted: how long to wait for sign-in and admission")
 	cmd.Flags().StringVar(&hostedFlags.Service, "service", "", "With --hosted: the hosted service, which must be the invitation's")
 	cmd.Flags().StringVar(&hostedFlags.Registry, "registry", "", "With --hosted and no --human: the registry a new ID is enrolled at")

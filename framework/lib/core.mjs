@@ -473,13 +473,15 @@ function validateLaunchConfigs(map, file) {
  *  confirmation: what it passes, what OATS does, and what stops it. */
 export const DEV_CHANNEL_STATEMENT = "This start passes --dangerously-load-development-channels plugin:aweb-channel@awebai-marketplace; OATS confirms Claude's development-channel prompt once. The messaging provider's delivery or channel-mode setting stops it (the provider's warning says where those settings are).";
 /** The same for aweb's own channel, which every start of a Claude agent loads. */
-export const STANDING_CHANNEL_STATEMENT = "aweb delivers this agent's mail through Claude's channel, and confirms Claude's development-channel prompt for it once.";
+const STANDING_CHANNEL_STATEMENT = "aweb delivers this agent's mail through Claude's channel, and confirms Claude's development-channel prompt for it once.";
 /** The warning of a start where Claude ignored the development-channel flag: the
  *  session runs, with no channel. It replaces DEV_CHANNEL_STATEMENT in that start's answer. */
 export const FLAG_IGNORED_WARNING = "Claude reported that channels are not currently available and ignored the development-channel flag, so this instance gets no channel delivery: mail and chat will not wake it. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels; otherwise change the messaging provider's delivery (its readiness warning says where the setting is). See docs/configuration.md#the-development-channel-confirmation.";
+/** The same for aweb's own channel. */
+const STANDING_FLAG_IGNORED_WARNING = "Claude reported that channels are not currently available and ignored the development-channel flag, so this agent gets no mail or chat: its mail stays unread in its inbox, and a chat is marked read without being shown. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels. Then restart the agent; on Claude, aweb delivers no other way. See docs/configuration.md#the-development-channel-confirmation.";
 /** A start's warnings once Claude ignored the flag: the statement that OATS
  *  confirms the prompt is replaced by what the outcome means. */
-const flagIgnoredWarnings = warnings => [...warnings.filter(w => w !== DEV_CHANNEL_STATEMENT && w !== STANDING_CHANNEL_STATEMENT), FLAG_IGNORED_WARNING];
+const flagIgnoredWarnings = warnings => [...warnings.filter(w => w !== DEV_CHANNEL_STATEMENT && w !== STANDING_CHANNEL_STATEMENT), warnings.includes(STANDING_CHANNEL_STATEMENT) ? STANDING_FLAG_IGNORED_WARNING : FLAG_IGNORED_WARNING];
 /** Whether this launch engages the confirmation: decided from the rendered argv
  *  alone, never from provider settings. */
 function devChannelEngaged(harness, command) {
@@ -1896,10 +1898,10 @@ export const MAX_INSTANCE_NAME = 64;
 const nameTooLong = (name, remedy) => oatsError("E_INSTANCE_NAME_INVALID", `instance names are at most ${MAX_INSTANCE_NAME} characters; "${name}" is ${name.length} — ${remedy}`);
 
 /** A derived name (`<soul>-<purpose>`, `<soul>-<n>`), de-duplicated
- *  deployment-wide against every instance and soul name (`-2`, `-3`, …). The
- *  final name, suffix included, is capped at MAX_INSTANCE_NAME. */
-function nextInstanceName(root, agent, purpose, prepared) {
-  const n = deriveInstanceName(root, agent, purpose, prepared);
+ *  deployment-wide against every instance and soul name (`-2`, `-3`, …), and
+ *  against `teamNames`, those its team has for its members. The final name, suffix included, is capped at MAX_INSTANCE_NAME. */
+function nextInstanceName(root, agent, purpose, prepared, teamNames) {
+  const n = deriveInstanceName(root, agent, purpose, prepared, teamNames);
   if (n.length <= MAX_INSTANCE_NAME) return n;
   if (!purpose) throw nameTooLong(n, `the soul name "${agent.name}" is too long to derive an instance name from; pass a shorter --name`);
   // Say the budget: the name is <agent name>-<purpose>[-<n>], and a package soul's agent name
@@ -1911,13 +1913,13 @@ function nextInstanceName(root, agent, purpose, prepared) {
 // The stem is the agent name AS A SLUG: a package soul's agent name holds `--`
 // (acme-pkg--keeper) and its instances are acme-pkg-keeper-<purpose>, so the name
 // that is length-checked and de-duplicated here is the one the home gets.
-function deriveInstanceName(root, agent, purpose, prepared) {
+function deriveInstanceName(root, agent, purpose, prepared, teamNames = []) {
   const stem = slug(agent.name);
   const base = purpose ? `${stem}-${slug(purpose)}` : undefined;
   const instancesDir = join(agent._dir, "instances");
   const own = existsSync(instancesDir) ? readdirSync(instancesDir) : [];
   const instances = deploymentInstanceHomes(root), souls = deploymentSoulNames(root, prepared);
-  const taken = (n) => instances.has(n) || souls.has(n);
+  const taken = (n) => instances.has(n) || souls.has(n) || teamNames.includes(n);
   if (base) {
     let n = base, i = 2;
     while (taken(n)) n = `${base}-${i++}`;
@@ -4176,7 +4178,7 @@ function* spawnBody(root, agent, o = {}) {
   let instance;
   if (o.name !== undefined) instance = explicitInstanceName(o.name);
   else {
-    instance = o.instance || nextInstanceName(root, agent, o.purpose, o.prepared);
+    instance = o.instance || nextInstanceName(root, agent, o.purpose, o.prepared, o.teamNames);
     if (!instance.startsWith(agent.name) && !instance.startsWith(slug(agent.name))) instance = `${agent.name}-${slug(instance)}`;
     instance = slug(instance);
     if (instance.length > MAX_INSTANCE_NAME) throw nameTooLong(instance, "pass a shorter instance name");
@@ -4611,7 +4613,7 @@ function* spawnBody(root, agent, o = {}) {
       // harness found on this host's PATH, as the `requires` probe of such a launch does.
       harness, bin: provider ? harness : bin, instanceModel: model || null, task, timeoutMs: Math.min(own, left),
       env: () => launchEffectiveEnv({ base: process.env, configEnv: launchConfig?.env || {}, launch: expectedEnv, harness }),
-      taken: (n) => homes.has(n) || souls.has(n) || (windows ??= oatsTmuxWindows(session)).includes(n),
+      taken: (n) => homes.has(n) || souls.has(n) || o.teamNames?.includes(n) || (windows ??= oatsTmuxWindows(session)).includes(n),
     });
     naming = suggestion.naming;
     suggested = suggestion.name;

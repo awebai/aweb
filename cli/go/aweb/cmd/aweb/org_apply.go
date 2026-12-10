@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -45,6 +47,9 @@ type orgApply struct {
 	// named is whether the command names that person.
 	named bool
 	wait  time.Duration
+	// confirm asks whether to apply what removes something; nil asks the
+	// person at the terminal.
+	confirm awid.ConfirmPrompt
 }
 
 // runOrgApply publishes the working directory's aweb-org.yaml as the
@@ -68,6 +73,9 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 		if request.home != "" {
 			return usage("--home is for a domain whose key you hold; the hosted service holds the key of %s", definition.Organization)
 		}
+		if err := confirmRemovals(plan, request.confirm); err != nil {
+			return err
+		}
 		return applyHostedOrg(ctx, out, resolver, plan, request, asJSON)
 	}
 	if request.named {
@@ -80,6 +88,20 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 	if home, err = filepath.Abs(home); err != nil {
 		return err
 	}
+	if err := confirmRemovals(plan, request.confirm); err != nil {
+		return err
+	}
+	if len(plan.removes) > 0 {
+		// Publishing replaces whatever record is there, and what was
+		// confirmed is what it would remove from this one.
+		now, err := readOrgRecord(ctx, resolver, definition.Organization)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(now.current, plan.current) {
+			return refuse("organization_changed", "The organization changed meanwhile, so nothing was applied. See how aweb-org.yaml differs now with aweb org plan.")
+		}
+	}
 	if err := orgcreate.Apply(ctx, home, definition.Organization, plan.client, plan.record); err != nil {
 		var refused *orgcreate.Error
 		if errors.As(err, &refused) {
@@ -88,6 +110,35 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 		return err
 	}
 	return plan.write(out, asJSON, "applied", "Applied.")
+}
+
+// confirmRemovals asks, naming everything that plan removes, whether to apply
+// it. A plan that removes nothing is not asked about.
+func confirmRemovals(plan *orgPlan, confirm awid.ConfirmPrompt) error {
+	if len(plan.removes) == 0 {
+		return nil
+	}
+	if confirm == nil {
+		confirm = confirmAtTerminal
+	}
+	removes := strings.Join(plan.removes, "\n") + "\n"
+	confirmed, err := confirm(fmt.Sprintf("Applying aweb-org.yaml to %s will:\n%sApply it? [y/N] ", plan.record["domain"], removes))
+	if err != nil {
+		return refuse("confirmation_required", "Applying aweb-org.yaml to %s will:\n%sIt needs a person at a terminal to confirm that. Nothing was applied.", plan.record["domain"], removes)
+	}
+	if !confirmed {
+		return refuse("apply_not_confirmed", "Nothing was applied.")
+	}
+	return nil
+}
+
+// confirmAtTerminal asks the person at the terminal, and fails when there is
+// none.
+func confirmAtTerminal(question string) (bool, error) {
+	if err := humanAtTerminal(); err != nil {
+		return false, err
+	}
+	return awid.TerminalConfirmPrompt()(question)
 }
 
 // definitionCommit is the commit checked out here when its aweb-org.yaml is

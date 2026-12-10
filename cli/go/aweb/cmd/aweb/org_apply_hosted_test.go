@@ -220,6 +220,26 @@ func checkHostedOrgApply(t *testing.T, o hostedOrganization) {
 	if out, err := apply(t, orgApply{person: nobody}); err != nil || out != nothingToApply+"\n" {
 		t.Fatalf("apply again: %q, %v", out, err)
 	}
+
+	// A removal is confirmed before the person's key is used.
+	o.define(t, "  admin: {}\n")
+	asks := "Applying aweb-org.yaml to " + o.domain + " will:\nremove machine build-1 from team admin\nApply it? [y/N] "
+	out, err = apply(t, orgApply{person: nobody, confirm: func(question string) (bool, error) {
+		if question != asks {
+			t.Errorf("asked %q, want %q", question, asks)
+		}
+		return false, nil
+	}})
+	if confirmationClass(err) != "apply_not_confirmed" || out != "" || len(service.asked) != 0 {
+		t.Fatalf("a no: %q, %v, %d requests", out, err, len(service.asked))
+	}
+	service.answer(applyAnswer{status: 200, body: `{"status":"applied","instruction_id":"i-2"}`, does: func(asked map[string]any) {
+		o.publish(t, asked["record"].(map[string]any))
+	}})
+	out, err = apply(t, orgApply{person: asPerson, wait: time.Minute, confirm: func(string) (bool, error) { return true, nil }})
+	if err != nil || out != "remove machine build-1 from team admin\nApplied.\n" {
+		t.Fatalf("a yes: %q, %v", out, err)
+	}
 }
 
 func canonicalJSON(t *testing.T, v any) string {

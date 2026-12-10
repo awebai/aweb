@@ -24,10 +24,12 @@ presence, and relays what that channel writes
 (`packages/channel-core/src/stdio_wire.ts`):
 
 - each awakening is presented to Claude as a channel notification;
-- once a mail's notification is sent, that mail is acknowledged with the same
-  client and home; a notice that a mail could not be decrypted is presented
-  and left unread, and a mail whose presentation fails stays unread in the
-  inbox;
+- once Claude has taken a mail, the plugin's prompt hook
+  (`hooks/mark-read.mjs`) marks it read with the same client and home. Claude
+  runs the hook for the messages it takes and not for one it ignores, so a
+  mail it never showed stays unread in the inbox. Where
+  Claude's settings turn hooks off, every mail stays unread. A notice that a
+  mail could not be decrypted leaves it unread;
 - each change of the stream's state is logged on stderr, never presented;
 - any other line is ignored.
 
@@ -41,6 +43,5 @@ reports the exit code or signal and the channel's last stderr line, cut and
 stripped of control characters, and exits with a failure. The channel already
 reconnects its stream, so the plugin does not restart it. When the host stops
 the plugin, the channel is stopped and reaped with it, and the plugin ends
-without waiting for a notification Claude has not taken: that mail is not
-acknowledged and stays unread, and an acknowledgement already running is
-stopped.
+without waiting for a notification Claude has not taken: that mail stays
+unread.

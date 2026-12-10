@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
 import { v2Deployment } from './helpers/v2-deployment.mjs';
 import { startInstanceSession, restartInstanceSession, inspectInstanceSession, stopInstanceSession, harnessProcesses, retireInstance, DEV_CHANNEL_STATEMENT, FLAG_IGNORED_WARNING } from '../lib/core.mjs';
-import { DEV_CHANNEL_ENTRIES, FLAG_IGNORED_ENTRIES, CLAUDE_SESSION_HINT } from '../lib/launch-prompt-fixtures.mjs';
+import { DEV_CHANNEL_ENTRIES, FLAG_IGNORED_ENTRIES, CLAUDE_SESSION_HINT, STANDING_PLUGIN } from '../lib/launch-prompt-fixtures.mjs';
 import { waitUntil } from './helpers/host-fixture.mjs';
 import { readEvents } from '../lib/instance-events.mjs';
 import { LAUNCH_PANE_FORMAT } from '../lib/launch-prompt-transport.mjs';
@@ -17,7 +17,7 @@ const DEV = ['--dangerously-load-development-channels', 'plugin:aweb-channel@awe
 // The exact words a person reads: what was seen, then the causes in order (a telemetry opt-out, the
 // account, delivery), the provider's warning for the key, and the docs section.
 const FLAG_IGNORED_WORDS = "Claude reported that channels are not currently available and ignored the development-channel flag, so this instance gets no channel delivery: mail and chat will not wake it. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels; otherwise change the messaging provider's delivery (its readiness warning says where the setting is). See docs/configuration.md#the-development-channel-confirmation.";
-const SESSION_HINT_WORDS = "Claude may have reported that channels are not currently available and ignored the development-channel flag, its notice hidden behind another one: look at the pane. If the session is running, restart the instance, and the notice will then show. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC), then whether this Claude account offers channels; otherwise change the messaging provider's delivery (its readiness warning says where the setting is). See docs/configuration.md#the-development-channel-confirmation.";
+const SESSION_HINT_WORDS = "Claude may have reported that channels are not currently available and ignored the development-channel flag, its notice hidden behind another one: look at the pane. If the session is running, restart the instance, and the notice will then show. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC), then whether this Claude account offers channels; otherwise change the messaging provider's delivery, where it has that setting. See docs/configuration.md#the-development-channel-confirmation.";
 const ENTRY = DEV_CHANNEL_ENTRIES[0].id;
 
 // v2Deployment installs a private TMUX_TMPDIR and inert harness PATH. The only
@@ -33,7 +33,7 @@ function fixture(t) {
   const fx = v2Deployment();
   t.after(() => fx.cleanup());
   const confirm = join(fx.base, 'confirm-stub'), question = join(fx.base, 'question-stub');
-  const ignored = join(fx.base, 'ignored-stub'), hidden = join(fx.base, 'hidden-stub'), restless = join(fx.base, 'restless-stub');
+  const ignored = join(fx.base, 'ignored-stub'), hidden = join(fx.base, 'hidden-stub'), standingIgnored = join(fx.base, 'standing-ignored-stub'), restless = join(fx.base, 'restless-stub');
   writeFileSync(restless, `#!${process.execPath}\nlet n = 0; setInterval(() => process.stdout.write('\\x1b[2J\\x1b[HSYNTHETIC still starting ' + (n++)), 10);\n`);
   const paragraphs = JSON.stringify(['WARNING: Loading development channels',
     '--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet.',
@@ -48,10 +48,10 @@ process.stdin.setRawMode(true); process.stdin.resume();
 process.stdin.on('data', d => { fs.appendFileSync('stub-keys.log', JSON.stringify(d.toString()) + '\\n'); if (d.includes(13)) process.stdout.write('\\x1b[2J\\x1b[HSYNTHETIC session ready\\n> '); });
 `);
   writeFileSync(question, `#!${process.execPath}\nconsole.log('Unexpected stub question: secret text must not enter receipts');\nsetInterval(() => {}, 1000);\n`);
-  for (const [file, screen] of [[ignored, 'claude-2.1.296-darwin-arm64-flag-ignored-80x24.txt'], [hidden, 'claude-2.1.296-darwin-arm64-flag-ignored-hidden-80x24.txt']]) {
+  for (const [file, screen] of [[ignored, 'claude-2.1.296-darwin-arm64-flag-ignored-80x24.txt'], [standingIgnored, 'claude-2.1.334-darwin-arm64-standing-flag-ignored-80x35.txt'], [hidden, 'claude-2.1.296-darwin-arm64-flag-ignored-hidden-80x24.txt']]) {
     writeFileSync(file, `#!${process.execPath}
 const fs = require('fs');
-process.stdout.write(fs.readFileSync(${JSON.stringify(capture(screen))}, 'utf8').replace(/\\n$/, ''));
+process.stdout.write(fs.readFileSync(${JSON.stringify(capture(screen))}, 'utf8').replace(/\\n+$/, ''));
 process.stdin.setRawMode(true); process.stdin.resume();
 process.stdin.on('data', d => fs.appendFileSync('stub-keys.log', JSON.stringify(d.toString()) + '\\n'));
 `);
@@ -59,12 +59,13 @@ process.stdin.on('data', d => fs.appendFileSync('stub-keys.log', JSON.stringify(
   // `vanish-stub` draws the same confirmation as confirm-stub, and on Enter clears the screen and stays blank.
   const vanish = join(fx.base, 'vanish-stub');
   writeFileSync(vanish, readFileSync(confirm, 'utf8').replace("process.stdout.write('\\x1b[2J\\x1b[HSYNTHETIC session ready\\n> ')", "process.stdout.write('\\x1b[2J\\x1b[H')"));
-  for (const f of [confirm, question, ignored, hidden, restless, vanish]) chmodSync(f, 0o755);
+  for (const f of [confirm, question, ignored, hidden, standingIgnored, restless, vanish]) chmodSync(f, 0o755);
   const local = YAML.parse(readFileSync(join(fx.dep, 'oats-local.yaml'), 'utf8'));
   local['launch-configs'] = {
     confirm: { harness: 'claude', executable: confirm, args: [...DEV] },
     question: { harness: 'claude', executable: question, args: [...DEV] },
     ignored: { harness: 'claude', executable: ignored, args: [...DEV] },
+    standingIgnored: { harness: 'claude', executable: standingIgnored, args: ['--dangerously-load-development-channels', STANDING_PLUGIN] },
     hidden: { harness: 'claude', executable: hidden, args: [...DEV] },
     restless: { harness: 'claude', executable: restless, args: [...DEV] },
     vanish: { harness: 'claude', executable: vanish, args: [...DEV] },
@@ -357,6 +358,13 @@ test('Claude ignoring the flag is a successful start: flag-ignored recorded, no 
   await new Promise(r => setTimeout(r, 300));
   assert.deepEqual(keys(h), [], 'no key was ever sent');
   await stopWhenRunning(fx, h);
+});
+
+test("Claude ignoring aweb's own channel says what becomes of its mail", async t => {
+  const { fx, home } = fixture(t);
+  const { warnings } = await fx.spawn('dev', { name: 'dev-standing', launchConfig: 'standingIgnored', launch: true });
+  assert.equal(meta(home('dev-standing')).launchPrompts.status, 'flag-ignored');
+  assert.deepEqual(warnings.filter(w => /channel/.test(w)).map(w => /mail stays unread in its inbox/.test(w)), [true]);
 });
 
 test('a running session with the notice hidden stays blocked, and the error and readiness say the flag may have been ignored', async t => {

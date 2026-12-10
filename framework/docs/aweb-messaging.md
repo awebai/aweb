@@ -284,9 +284,16 @@ home has it and nothing is installed for the person. A spawn on Claude:
   and `AWEB_DELIVERY=channel`. The launcher confirms Claude's prompt about
   development channels ([configuration](configuration.md#the-development-channel-confirmation)).
 
+A mail is marked read once Claude takes it, by the plugin's hook: where Claude's
+settings turn hooks off, mail is shown and stays unread.
+
 Claude's banner then says `plugin not installed`: it lists installed plugins
 only, and the channel works. Mail that arrives while Claude shows a question,
 or works, waits, and Claude takes it afterwards.
+
+Where Claude ignores the channel (a telemetry opt-out, or an account with no
+channels), mail stays unread in the agent's inbox, a chat is marked read and
+never shown, and the start [warns of it](configuration.md#the-development-channel-confirmation).
 
 On any other harness the wake broker delivers (`session`). The harness of the
 spawn decides: an agent spawned on Claude and later started on another gets no
