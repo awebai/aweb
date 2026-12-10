@@ -83,7 +83,7 @@ async def office(client, controller_identity, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fifty_people_behind_one_address_are_not_refused(office, monkeypatch):
+async def test_fifty_people_behind_one_address_are_not_refused(office):
     client, app, team = office
     app.state.rate_limits = parse_rate_limits(_documented())
     assert await _a_minute_at_the_office(client, team) == {}
