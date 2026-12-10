@@ -30,9 +30,20 @@ func serveFounding(ctx context.Context, out *orgcreate.Result, service string, r
 			continue
 		}
 		if err := serveTeam(ctx, teamID, service, named, resolver, source); err != nil {
-			return fmt.Errorf("%s is made, but its team %s could not be connected to %s: %w", out.Name, teamID, service, err)
+			err = fmt.Errorf("%s is made, but its team %s could not be connected to %s: %w", out.Name, teamID, service, err)
+			var refused *refusal
+			if errors.As(err, &refused) {
+				return &orgcreate.Error{Code: refused.code, Message: err.Error(), Cause: err}
+			}
+			return err
 		}
 	}
+	// A team that had a server keeps it, whichever was meant here.
+	serving, err := publishedServer(ctx, out.Domain, "admin", resolver, source)
+	if err != nil {
+		return err
+	}
+	out.Service = serving
 	if out.MainTeamID != "" {
 		person := &personSelection{ID: out.FounderID, Domain: out.Domain, Show: errOut}
 		personAt(person)

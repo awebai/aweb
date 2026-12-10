@@ -62,7 +62,9 @@ type Result struct {
 	MainTeamID  string `json:"main_team_id,omitempty"`
 	// Connected is whether the organisation's creator is connected to its
 	// first team's service.
-	Connected     bool   `json:"connected,omitempty"`
+	Connected bool `json:"connected,omitempty"`
+	// Service serves an own-domain organisation's teams.
+	Service       string `json:"service_url,omitempty"`
 	Registry      string `json:"registry_url,omitempty"`
 	DNS           DNS    `json:"dns"`
 	FinishCommand string `json:"finish_command"`

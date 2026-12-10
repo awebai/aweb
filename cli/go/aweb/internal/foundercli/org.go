@@ -57,6 +57,12 @@ func formatAnswer(out orgcreate.Result) string {
 		if out.KeysDirectory != "" {
 			fmt.Fprintf(&b, "Its keys are in %s. Back them up, and keep them private: whoever has them controls it.\n", out.KeysDirectory)
 		}
+		if out.Service != "" {
+			fmt.Fprintf(&b, "Its teams are served at %s.\n", out.Service)
+		} else if out.KeysDirectory != "" {
+			fmt.Fprintf(&b, "\nNothing serves its teams yet, so no agent can start in them. To have a server of yours do it, run this with its address:\n\n  %s --service https://YOUR-SERVER\n", out.FinishCommand)
+			return b.String()
+		}
 		b.WriteString("\nNext, so your agents can run on this computer:\n\n  aweb machine add\n")
 		if out.MainTeamID != "" {
 			fmt.Fprintf(&b, "\nThen start your first one:\n\n  aweb spawn %s\n", orgcreate.FirstSoul)

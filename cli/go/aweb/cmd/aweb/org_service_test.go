@@ -35,6 +35,9 @@ func TestAFoundingsTeamsAreServed(t *testing.T) {
 	serve := func(service string) (bool, error) {
 		out := founded
 		err := serveFounding(ctx, &out, service, resolver, &bytes.Buffer{})
+		if want := map[bool]string{true: base}[out.Connected]; out.Service != want {
+			t.Fatalf("says it is served at %q, not %q", out.Service, want)
+		}
 		return out.Connected, err
 	}
 	served := func(want string) {
@@ -67,8 +70,8 @@ func TestAFoundingsTeamsAreServed(t *testing.T) {
 		}
 		served(base)
 	}
-	var refused *refusal
-	if _, err := serve(unreachable); !errors.As(err, &refused) || refused.code != "team_served_elsewhere" {
+	var refused *orgcreate.Error
+	if _, err := serve(unreachable); !errors.As(err, &refused) || refused.Code != "team_served_elsewhere" {
 		t.Fatalf("another service: %v", err)
 	}
 	served(base)
