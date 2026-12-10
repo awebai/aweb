@@ -2379,7 +2379,7 @@ client never retries a mint.
 An own-domain founding's admin team is invited into from its founder home:
 `aweb team invite <did:aw> --human-domain D --name A --team admin:<domain>
 --founder-home HOME`. The team key and registry come from the founding's
-retained admin key and pinned registry, for exactly that admin team
+retained admin key and pinned registry, for exactly that team
 (`orgcreate.OpenFounderTeamAuthority`, which opens neither the controller nor
 the founder's own key). The registry is checked against the team
 namespace's `_awid` record before any request, and the certificate goes
@@ -2387,6 +2387,16 @@ through the same issue-and-register owner. `--founder-home` refuses
 `--identity-home`, `--registry` and an ambient standing home as usage. No
 person or membership supplies team authority, and no key is copied into a
 standing home.
+
+The founder makes another team of the domain from the same home: `aweb id
+team create --name N --namespace <domain> --founder-home HOME`. It is the
+standing home's create, signed with the founding's retained namespace
+controller at its pinned registry, once the domain's `_awid` record names
+both. The new team's key is kept in HOME's `team-keys/`, and `--founder-home`
+then acts for that team as it does for the admin team: invite, register,
+set-server and the admission below. The founder lock is held throughout.
+Beside `--service`, `--registry`, `--identity-home` or an ambient standing
+home it is usage.
 
 The founding binds that admin team to its messaging service from the same
 founder home: `aweb id team register --team admin:<domain> --service BASE
