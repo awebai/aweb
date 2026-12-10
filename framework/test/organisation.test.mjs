@@ -154,7 +154,8 @@ test("a start that names no team joins the one the person is in, and none when t
   assert.deepEqual(choose(out, inIt), { label: "product", member: inIt });
   assert.throws(() => choose(inIt, inIt), { code: "E_BAD_ARGS", message: /main and product/ });
   assert.throws(() => choose(out, out), { code: "E_TEAM_MEMBERSHIP", message: /none of the teams/ });
-  assert.throws(() => choose(unread, inIt), { code: "E_TEAM_MEMBERSHIP", message: /in main: the registry did not answer.*--team: main, product/ });
+  assert.throws(() => choose(unread, inIt), { code: "E_TEAM_MEMBERSHIP", message: /in main: the registry did not answer\. To start it in a team you are in, add --team product$/ });
+  assert.throws(() => choose(unread, out), { code: "E_TEAM_MEMBERSHIP", message: /in main: the registry did not answer$/ });
 });
 
 test("a malformed file is refused with its line, and nothing is made", (t) => {
@@ -234,7 +235,7 @@ async function beside(t, { under = false } = {}) {
     untouched() { assert.equal(readFileSync(join(theirs, "instance.json"), "utf8"), before); },
   };
 }
-const spawnHelper = (w, options) => w.aweb(["spawn", "helper", "--team", "product", "--no-launch", "--harness", "claude"], options);
+const spawnHelper = (w, options) => w.aweb(["spawn", "helper", "--team", "product", "--no-launch"], options);
 const VERBS = [["status"], ["stop", "theirs"], ["start", "theirs"], ["retire", "theirs", "--force"], ["retire", "theirs", "--plan"]];
 
 test("an organisation's agents are its own directory's, not the nearest agents/ above it", async (t) => {
@@ -352,6 +353,8 @@ test("each start records with Claude that its agent's own folder is trusted, and
   const trusted = () => existsSync(file) ? Object.keys(JSON.parse(readFileSync(file, "utf8")).projects) : [];
   const first = spawnHelper(w);
   assert.equal(first.error, undefined, JSON.stringify(first.error));
+  // Claude, though nothing named a harness.
+  assert.equal(JSON.parse(readFileSync(join(first.result.home, "instance.json"), "utf8")).harness, "claude");
   assert.deepEqual(trusted(), []);
   const started = w.aweb(["start", "helper-1"]);
   assert.equal(started.ok, true, JSON.stringify(started));

@@ -10,6 +10,9 @@
 
 ## Changed
 
+- **Under aweb an agent runs on Claude Code when nothing names a harness**, not
+  pi ([Launch preferences](../configuration.md#launch-preferences)).
+
 - **`aweb spawn <soul>` picks the person's team.** Where several teams offer the
   soul, a start with no `--team` joins the one the person is a member of. No
   agent starts in the `admin` team (`E_TEAM_ADMIN`)
