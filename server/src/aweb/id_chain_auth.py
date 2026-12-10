@@ -18,6 +18,7 @@ from awid.id_certificates import (
     verify_id_chain,
 )
 from awid.log import canonical_server_origin
+from awid.registry import MalformedIDStatusError
 from fastapi import HTTPException, Request
 
 from aweb.application_state import (
@@ -224,7 +225,10 @@ async def selected_id_registry(
     if not callable(read_evidence):
         return None
     domain = plan["domain"]
-    evidence = await read_evidence(bundle, subject, domain=domain)
+    try:
+        evidence = await read_evidence(bundle, subject, domain=domain)
+    except MalformedIDStatusError:
+        return None
     result = verify_id_chain(bundle, subject=subject, evidence=evidence, domain=domain)
     origin = getattr(evidence, "registry_origin", None)
     if result["identity_valid"] is not True or not origin:

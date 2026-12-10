@@ -19,6 +19,9 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from awid.member_standing import RegistryFeedReader
+from awid.registry import CachedRegistryClient
+from aweb.standing_admission import StandingFeeds
 from cross_issuer_stack import ID_DOMAIN, ID_ORIGIN, TEAM_ORIGIN, cross_issuer_stack
 
 
@@ -196,6 +199,36 @@ async def test_a_connect_without_the_id_statement_records_no_handle_and_ordinary
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("required", [False, True])
+async def test_another_registrys_feed_is_followed_only_where_standing_is_required(
+    stack, monkeypatch, required
+):
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", str(required).lower())
+    member = await stack.global_member("jan")
+    id_statement = await stack.id_statement(member)
+    followed = []
+
+    def reader_for(issuer):
+        followed.append(issuer)
+        return RegistryFeedReader(stack.registry_client, issuer)
+
+    feeds = StandingFeeds(clock=stack.clock.interval, reader_for=reader_for)
+    stack.app.state.standing_feeds = feeds
+    try:
+        response = await stack.connect(member, standing=[id_statement])
+    finally:
+        await feeds.aclose()
+    if required:
+        # The first connect finds the feed not read yet.
+        assert response.status_code == 503, response.text
+        assert followed == [ID_ORIGIN]
+    else:
+        assert response.status_code == 200, response.text
+        assert followed == []
+        assert (await stack.row(member))["standing_id_handle"] is None
+
+
+@pytest.mark.asyncio
 async def test_a_connect_with_a_wrong_id_statement_refuses_and_records_nothing(stack):
     member = await stack.global_member("otto")
     other = await stack.global_member("pia")
@@ -344,6 +377,48 @@ async def test_a_foreign_identity_connects_to_a_private_home_team_and_records_it
     assert row["standing_issuer"] == TEAM_ORIGIN
     assert row["standing_identity_issuer"] == ID_ORIGIN
     assert row["standing_id_handle"] == id_statement["handle"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [b"<html>", b"[]", b'{"v": ' + b"[" * 100_000 + b"]" * 100_000 + b"}"],
+    ids=["not JSON", "not an object", "nested too deeply"],
+)
+async def test_a_selected_registrys_malformed_answer_refuses(home_team_stack, answer):
+    stack = home_team_stack
+    member = await stack.global_member("jude")
+    id_statement = await stack.id_statement(member)
+    await stack.follow(ID_ORIGIN, id_statement)
+    real, answered = stack.routed.by_origin[ID_ORIGIN], []
+
+    async def answering(request):
+        if request.url.path != "/v1/id-certificates/status":
+            return await real.handle_async_request(request)
+        answered.append(request.url.path)
+        return httpx.Response(200, content=answer)
+
+    stack.routed.by_origin[ID_ORIGIN] = httpx.MockTransport(answering)
+    home = stack.registry_client
+    # The client a server runs with.
+    caching = CachedRegistryClient(
+        home.registry_url,
+        stack.app.state.redis,
+        transport=home.transport,
+        service_token=home.service_token,
+        domain_verifier=home._domain_verifier,
+        domain_registry_resolver=home.domain_registry_resolver,
+    )
+    stack.app.state.awid_registry_client = caching
+    try:
+        response = await stack.connect(member, standing=[id_statement], chain=True)
+    finally:
+        await caching.aclose()
+
+    assert answered
+    assert response.status_code == 503, response.text
+    assert response.json()["detail"] == "evidence_unavailable"
+    assert await stack.row(member) is None
 
 
 @pytest.mark.asyncio
