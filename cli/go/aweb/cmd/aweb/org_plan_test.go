@@ -70,7 +70,12 @@ func TestOrgPlanAndApply(t *testing.T) {
 	o := foundOrg(t)
 	t.Run("plan says how the file differs from the registry", func(t *testing.T) { checkOrgPlan(t, o) })
 	t.Run("apply signs the file into the registry", func(t *testing.T) { checkOrgApply(t, o) })
-	hosted := hostedOrg(t, o)
+}
+
+// The hosted organization has a test of its own: the registry limits what one
+// test may ask of it.
+func TestHostedOrgPlanAndApply(t *testing.T) {
+	hosted := hostedOrg(t, foundOrg(t))
 	t.Run("plan reads an organization under another's domain", func(t *testing.T) { checkHostedOrgPlan(t, hosted) })
 	t.Run("apply asks the hosted service that holds the key", func(t *testing.T) { checkHostedOrgApply(t, hosted) })
 }
