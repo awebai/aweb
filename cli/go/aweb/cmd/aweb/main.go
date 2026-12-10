@@ -144,6 +144,7 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(newEventsCommand())
 	root.AddCommand(newPluginCommand())
 	root.AddCommand(newSpawnCommand())
+	root.AddCommand(newMachineCommand())
 	return root
 }
 
