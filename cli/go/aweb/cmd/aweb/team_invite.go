@@ -286,7 +286,7 @@ func newTeamJoinCmd() *cobra.Command {
 			if err := printOutput(cmd, out, formatTeamJoin); err != nil {
 				return err
 			}
-			startJoined(cmd.Context(), out.TeamID, teamServiceResolver, cmd.ErrOrStderr())
+			startJoined(cmd.Context(), person, out.TeamID, teamServiceResolver, cmd.ErrOrStderr())
 			return nil
 		},
 	}

@@ -198,7 +198,7 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 	if err := printOutput(cmd, out, formatHostedJoin); err != nil {
 		return err
 	}
-	startJoined(ctx, joined.TeamID, teamServiceResolver, cmd.ErrOrStderr())
+	startJoined(ctx, selection, joined.TeamID, teamServiceResolver, cmd.ErrOrStderr())
 	return nil
 }
 

@@ -19,10 +19,11 @@ func TestWhoJoinsCanStartAnAgent(t *testing.T) {
 	o := foundOrg(t)
 	resolver := o.stack.TXTResolver()
 	main := awid.BuildTeamID(o.domain, "main")
+	joiner := personTerminal(o.person)
 	start := func(teamID string) string {
 		t.Helper()
 		var said bytes.Buffer
-		startJoined(t.Context(), teamID, resolver, &said)
+		startJoined(t.Context(), joiner, teamID, resolver, &said)
 		return said.String()
 	}
 	founders, err := os.ReadFile(orgDefinitionFile)
@@ -35,11 +36,20 @@ func TestWhoJoinsCanStartAnAgent(t *testing.T) {
 
 	mine := canonicalDir(t)
 	t.Chdir(mine)
-	for _, teamID := range []string{"admin:" + o.domain, "main:nobody.example"} {
+	for _, teamID := range []string{"admin:" + o.domain, "Main_1:" + o.domain, "main:nobody.example"} {
 		if said := start(teamID); said != "" {
 			t.Fatalf("%s: %s", teamID, said)
 		}
 	}
+	// The founder, who may apply a definition, is left none that names one
+	// team.
+	member := joiner
+	selection, _ := selectedFounder(t, o.foundedWorld)
+	joiner = &personSelection{ID: selection.ID, Domain: selection.Domain}
+	if said := start(main); said != "" {
+		t.Fatalf("a member of the admin team: %s", said)
+	}
+	joiner = member
 	if found := treeOf(t, mine); len(found) != len(treeOf(t, canonicalDir(t))) {
 		t.Fatalf("left %v", found)
 	}
@@ -61,8 +71,10 @@ func TestWhoJoinsCanStartAnAgent(t *testing.T) {
 	}
 
 	// In the person's home, it is a directory of its own.
-	home := canonicalDir(t)
-	t.Setenv("HOME", home)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Chdir(home)
 	name, _, _ := strings.Cut(o.domain, ".")
 	own := filepath.Join(home, name)
@@ -70,6 +82,10 @@ func TestWhoJoinsCanStartAnAgent(t *testing.T) {
 		if said := start("work:" + o.domain); !strings.Contains(said, "  cd ") || !strings.Contains(said, own) {
 			t.Fatalf("in their home: %s", said)
 		}
+	}
+	// A directory of that name which is another team's is not where theirs start.
+	if said := start(main); !strings.Contains(said, "is another team's") || strings.Contains(said, "spawn") {
+		t.Fatalf("where another team's directory is: %s", said)
 	}
 	if left, err := os.ReadFile(filepath.Join(own, orgDefinitionFile)); err != nil || !strings.Contains(string(left), "\n  work: {souls: [aweb-agent]}\n") {
 		t.Fatalf("left %s, %v", left, err)

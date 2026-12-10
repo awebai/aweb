@@ -1,28 +1,39 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 )
 
-// startJoined leaves somebody who is now in teamID a directory to start
-// their agents in, as org create does, and says on errOut how. They stay in
-// the team whatever happens here. Nothing is left where an organisation's
-// directory is already, for a team outside an organisation, or for its admin
-// team, where no agent starts.
-func startJoined(ctx context.Context, teamID string, resolver awid.TXTResolver, errOut io.Writer) {
+// teamNameInFile is a team's name as aweb-org.yaml may hold it.
+var teamNameInFile = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// startJoined leaves p, who is now in teamID, a directory to start their
+// agents in, as org create does, and says on errOut how. They stay in the
+// team whatever happens here. Nothing is left where an organisation's
+// directory is already, or for a team outside an organisation. Nor is it
+// for a member of the organisation's admin team: they may apply the file,
+// and this one names no other team.
+func startJoined(ctx context.Context, p *personSelection, teamID string, resolver awid.TXTResolver, errOut io.Writer) {
 	domain, team, err := awid.ParseTeamID(teamID)
-	if err != nil || team == "admin" {
+	if err != nil || team == "admin" || !teamNameInFile.MatchString(team) {
+		return
+	}
+	if admin, err := inTeam(p, awid.BuildTeamID(domain, "admin")); err != nil || admin {
 		return
 	}
 	directory, err := os.Getwd()
@@ -52,6 +63,22 @@ func startJoined(ctx context.Context, teamID string, resolver awid.TXTResolver, 
 		enter = "  cd " + shellQuote(start) + "\n"
 	}
 	fmt.Fprintf(errOut, "To run agents of yours on this computer:\n\n%s  aweb machine add\n  aweb spawn %s\n\n", enter, orgcreate.FirstSoul)
+}
+
+// inTeam is whether p has a membership of teamID on this machine.
+func inTeam(p *personSelection, teamID string) (bool, error) {
+	selected, err := loadHumanParent(awconfig.NormalizeDomain(p.Domain), strings.TrimSpace(p.ID))
+	if err != nil {
+		return false, err
+	}
+	state, err := awconfig.LoadTeamStateFromIdentityHome(selected.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(state.AvailableTeamIDs(), teamID), nil
 }
 
 // withinOrganisation is whether directory, or one above it, is an
@@ -91,13 +118,16 @@ func startDirectory(directory, name string) (string, error) {
 }
 
 // writeStart makes directory an organisation's, with definition. One that
-// is an organisation's already is left as it is.
+// holds another definition is left as it is, and refused.
 func writeStart(directory string, definition []byte) error {
 	if err := os.Mkdir(directory, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	path := filepath.Join(directory, orgDefinitionFile)
-	if _, err := os.Lstat(path); err == nil {
+	if held, err := os.ReadFile(path); err == nil {
+		if !bytes.Equal(held, definition) {
+			return fmt.Errorf("%s is another team's, and is left as it is", path)
+		}
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
