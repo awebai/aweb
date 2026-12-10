@@ -141,13 +141,6 @@ func testPublicTeamRoutingNonmemberMachine(t *testing.T, hosted bool) {
 	resolved := writeSeatBindingJSON(t, map[string]any{"surface": seatBindingTestSurface(), "mode": "resolve", "expected": binding})
 	resolvedAnswer := w.preflight(t, resolved).answer(t, "surface", "mode", "binding")
 	resolvedBinding := resolvedAnswer["binding"].(map[string]any)
-	requireTeamFacts := func(answer map[string]any) {
-		t.Helper()
-		facts := answer["team"].(map[string]any)
-		if facts["id"] != w.op.teamID || facts["registry_url"] != w.op.pin(t) || facts["api_base"] != w.op.base || facts["verified"] != true {
-			t.Fatalf("preflight lost verified team routing: %v", facts)
-		}
-	}
 	if hosted {
 		resolvedTeam := resolvedBinding["team"].(map[string]any)
 		admissionHome, present := resolvedTeam["admission_home"]
@@ -161,7 +154,6 @@ func testPublicTeamRoutingNonmemberMachine(t *testing.T, hosted bool) {
 		"surface": seatBindingTestSurface(), "mode": "check", "stage": "before_create", "binding": resolvedBinding,
 		"membership": map[string]any{"path": membership.Path, "sha256": membership.SHA256},
 	})
-	checkedAnswer := w.preflight(t, checked).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat_home", "membership")
-	requireTeamFacts(checkedAnswer)
+	w.preflight(t, checked).answer(t, "surface", "mode", "stage", "binding_id", "machine", "seat_home", "membership")
 	assertPrivate()
 }

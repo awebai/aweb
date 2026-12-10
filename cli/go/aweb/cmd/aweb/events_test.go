@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -70,13 +71,57 @@ type eventsFixture struct {
 	userDir string
 }
 
+// eventsProxy is one address for every test here, so that they share the
+// stack whose public origin it is. eventsHandler is the current test's.
+var (
+	eventsProxyOnce sync.Once
+	eventsProxy     *httptest.Server
+	eventsHandler   atomic.Pointer[http.HandlerFunc]
+)
+
+// eventsProxyServing serves handler at the proxy until the test ends, and
+// ends only after handler has answered every request.
+func eventsProxyServing(t *testing.T, handler http.HandlerFunc) string {
+	t.Helper()
+	eventsProxyOnce.Do(func() {
+		eventsProxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			current := eventsHandler.Load()
+			if current == nil {
+				http.Error(w, "no test is serving", http.StatusServiceUnavailable)
+				return
+			}
+			(*current)(w, r)
+		}))
+	})
+	var serving sync.RWMutex
+	ended := false
+	tracked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serving.RLock()
+		defer serving.RUnlock()
+		if ended {
+			http.Error(w, "the test has ended", http.StatusServiceUnavailable)
+			return
+		}
+		handler(w, r)
+	})
+	eventsHandler.Store(&tracked)
+	t.Cleanup(func() {
+		eventsHandler.CompareAndSwap(&tracked, nil)
+		eventsProxy.CloseClientConnections()
+		serving.Lock()
+		ended = true
+		serving.Unlock()
+	})
+	return eventsProxy.URL
+}
+
 func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, r *http.Request)) (*atomic.Int64, *eventsFixture) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
 	var opens atomic.Int64
 	var backend string
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	origin := eventsProxyServing(t, func(w http.ResponseWriter, r *http.Request) {
 		target := backend + r.URL.RequestURI()
 		request, err := http.NewRequestWithContext(r.Context(), r.Method, target, r.Body)
 		if err != nil {
@@ -101,9 +146,8 @@ func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, 
 		}
 		w.WriteHeader(response.StatusCode)
 		_, _ = io.Copy(w, response.Body)
-	}))
-	t.Cleanup(proxy.Close)
-	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true", "AW_COMMAND_SERVER_MOUNT=/mount", "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+proxy.URL)
+	})
+	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true", "AW_COMMAND_SERVER_MOUNT=/mount", "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+origin)
 	backend = strings.TrimSuffix(world.stack.ServerListenerURL, "/mount")
 	key := newKey(t)
 	cert := world.admit(t, ctx, "seat", key)

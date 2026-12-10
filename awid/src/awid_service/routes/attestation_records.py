@@ -12,7 +12,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from awid.attestation_records import (
     MEMBER_CUSTODY,
@@ -23,7 +23,7 @@ from awid.attestation_records import (
 )
 from awid.controller_request import ControllerAuthRoute
 from awid.pagination import encode_cursor, validate_pagination_params
-from awid.ratelimit import enforce_rate_limit, rate_limit_dep
+from awid.ratelimit import rate_limit_dep
 from awid.signing import canonical_json_bytes
 from awid.team_ids import build_team_id
 from awid_service.attestation_rotation import (
@@ -85,23 +85,6 @@ def verify_published_record(
     return canonical_json_bytes(record)
 
 
-async def _charge_team_publish(request: Request, response: Response, team) -> None:
-    """Count an authenticated publish against the team's own allowance.
-
-    Charged only after the controller signature verified, so unauthenticated
-    traffic cannot exhaust a team's allowance; the per-IP bucket bounds that.
-    The trusted service token (a custodial deployment's backfill) is exempt.
-    """
-    if _presents_trusted_service_token(request):
-        return
-    await enforce_rate_limit(
-        request,
-        response,
-        bucket="attestation_record_publish_team",
-        key=str(team["team_uuid"]),
-    )
-
-
 async def _lock_team_key(tx, team) -> None:
     """Hold the team row for the publish, serialising it with a key rotation.
 
@@ -154,7 +137,6 @@ async def _active_certificate(tx, team_uuid, certificate_id: str):
 )
 async def publish_team_custodian(
     request: Request,
-    response: Response,
     domain: str,
     name: str,
     custodian_id: str,
@@ -171,7 +153,6 @@ async def publish_team_custodian(
         operation="publish_team_custodian",
         custodian_id=custodian_id,
     )
-    await _charge_team_publish(request, response, team)
     canonical = verify_published_record(
         body,
         record_type=TEAM_CUSTODIAN,
@@ -275,7 +256,6 @@ def _without(record: dict[str, Any], *fields: str) -> dict[str, Any]:
 )
 async def publish_member_custody(
     request: Request,
-    response: Response,
     domain: str,
     name: str,
     certificate_id: str,
@@ -292,7 +272,6 @@ async def publish_member_custody(
         operation="publish_member_custody",
         certificate_id=certificate_id,
     )
-    await _charge_team_publish(request, response, team)
     canonical = verify_published_record(
         body,
         record_type=MEMBER_CUSTODY,
@@ -380,7 +359,6 @@ async def publish_member_custody(
 )
 async def publish_member_person(
     request: Request,
-    response: Response,
     domain: str,
     name: str,
     certificate_id: str,
@@ -397,7 +375,6 @@ async def publish_member_person(
         operation="publish_member_person",
         certificate_id=certificate_id,
     )
-    await _charge_team_publish(request, response, team)
     canonical = verify_published_record(
         body,
         record_type=MEMBER_PERSON,

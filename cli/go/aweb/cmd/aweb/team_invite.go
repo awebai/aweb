@@ -175,7 +175,7 @@ func newTeamInviteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.HumanDomain, "human-domain", "", "The domain that issued the person's did:aw")
 	cmd.Flags().StringVar(&request.Name, "name", "", "The person's name in the team (an address's name by default)")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
-	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Invite into an own-domain founding's admin team with the key its founder home retained")
+	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Invite into an own-domain founding's team with the key its founder home keeps")
 	cmd.Flags().BoolVar(&hosted, "hosted", false, "Invite an email address into a team a hosted service holds")
 	cmd.Flags().StringVar(&human, "human", "", "With --hosted: your did:aw, the inviting person (with --human-domain, your domain)")
 	cmd.Flags().StringVar(&service, "service", "", "With --hosted: the team's service API base")
@@ -299,8 +299,8 @@ func executeTeamInvite(ctx context.Context, home standinghome.Home, request team
 	return inviteToTeam(ctx, request, resolver, homeTeamController(home, request.Registry, "team invite", resolver))
 }
 
-// founderTeamController is the invite's controller from an own-domain
-// founding's retained admin team key, for exactly that team
+// founderTeamController is the invite's controller from a team key an
+// own-domain founding's home keeps, for exactly that team
 // (founderTeamAuthority): the founding's pinned registry, allowed by the team
 // namespace's _awid record and pinning that key, checked before the member
 // certificate is issued.

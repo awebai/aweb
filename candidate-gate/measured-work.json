@@ -56,5 +56,12 @@
       "workers": 3,
       "slot_seconds": 1655
     }
+  },
+  "provisional_lanes": {
+    "installed-journeys": {
+      "reference_lane": "integration",
+      "scale": 1,
+      "basis": "UNMEASURED: initial scheduling weight equal to integration's, until the lane's first admitted receipt measures it"
+    }
   }
 }

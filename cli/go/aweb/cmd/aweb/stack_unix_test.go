@@ -4,7 +4,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -29,9 +28,7 @@ import (
 func TestRealStackDropsItsDatabaseWhenItsGroupIsSignalled(t *testing.T) {
 	for _, signal := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT} {
 		t.Run(signal.String(), func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-			defer cancel()
-			stack := startStackProcess(t, stackProcessEnv(t, ctx, "")...)
+			stack := startStackProcess(t, stackProcessEnv(t, "")...)
 			ready := stack.readiness(t)
 			if !strings.HasPrefix(ready.Database, "aw_command_") || !stackDatabaseExists(t, ready.Database) {
 				t.Fatalf("readiness names database %q, which does not exist", ready.Database)
@@ -61,11 +58,9 @@ func TestRealStackDropsADatabaseCommittedAsItIsSignalled(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-			defer cancel()
 			relay := startPGRelay(t)
 			relay.holdCreate(c.creates)
-			env := stackProcessEnv(t, ctx, relay.port)
+			env := stackProcessEnv(t, relay.port)
 			if c.creates == 2 {
 				env = append(env,
 					"AW_COMMAND_STANDING=true",
@@ -113,11 +108,9 @@ func TestRealStackFinishesItsDropWhenSignalledDuringCleanup(t *testing.T) {
 	}
 	for _, s := range starts {
 		t.Run(s.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-			defer cancel()
 			relay := startPGRelay(t)
 			relay.watchDrop()
-			stack := startStackProcess(t, stackProcessEnv(t, ctx, relay.port)...)
+			stack := startStackProcess(t, stackProcessEnv(t, relay.port)...)
 			ready := stack.readiness(t)
 			lock := lockDatabaseRow(t, ready.Database)
 			s.start(t, stack)
@@ -135,15 +128,41 @@ func TestRealStackFinishesItsDropWhenSignalledDuringCleanup(t *testing.T) {
 	}
 }
 
+// A stack outlives PostgreSQL's idle_session_timeout, which closes the
+// session it created its databases on. It still drops them.
+func TestRealStackDropsItsDatabasesAfterTheirSessionCloses(t *testing.T) {
+	relay := startPGRelay(t)
+	stack := startStackProcess(t, append(stackProcessEnv(t, relay.port),
+		"AW_COMMAND_STANDING=true",
+		"AW_COMMAND_TEAM_REGISTRY_DOMAIN="+freshDomain(t),
+		"AW_COMMAND_TEAM_REGISTRY_CONTROLLER="+didOf(newKey(t)),
+	)...)
+	stack.readiness(t)
+	created := relay.createdDatabases()
+	if len(created) != 2 {
+		t.Fatalf("relay saw CREATE DATABASE for %v, want 2", created)
+	}
+	relay.closeCreators()
+	stack.closeInput()
+	if err := stack.exitWithin(t, time.Minute); err != nil {
+		t.Errorf("the stack: %v", err)
+	}
+	for _, name := range created {
+		if stackDatabaseExists(t, name) {
+			t.Errorf("the stack left its database %s", name)
+		}
+	}
+}
+
 // stackProcessEnv is the fixture's environment: its own Redis, a fresh
 // domain and, when pgPort is set, PostgreSQL through the relay at that port.
-func stackProcessEnv(t *testing.T, ctx context.Context, pgPort string) []string {
+func stackProcessEnv(t *testing.T, pgPort string) []string {
 	t.Helper()
 	if os.Getenv("PGHOST") == "" {
 		t.Fatal("PGHOST must name the host PostgreSQL for the real AWID stack")
 	}
 	env := []string{
-		"REDIS_URL=" + privateRedis(t, ctx),
+		"REDIS_URL=" + privateRedis(t),
 		"AW_COMMAND_DOMAIN=" + freshDomain(t),
 		"AW_COMMAND_CONTROLLER=" + didOf(newKey(t)),
 		"AW_COMMAND_DNS_REGISTRY=",
@@ -167,7 +186,7 @@ type stackProcess struct {
 
 func startStackProcess(t *testing.T, env ...string) *stackProcess {
 	t.Helper()
-	command := fixtureCommand(t)
+	command := fixtureCommand()
 	command.Env = append(os.Environ(), env...)
 	command.Stderr = os.Stderr
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -387,6 +406,7 @@ type pgRelay struct {
 
 	mu         sync.Mutex
 	creates    []string
+	creators   []net.Conn
 	answered   int
 	createAt   int
 	dropSeen   bool
@@ -427,6 +447,15 @@ func (r *pgRelay) createdDatabases() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.creates...)
+}
+
+// closeCreators closes every connection that created a database.
+func (r *pgRelay) closeCreators() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, conn := range r.creators {
+		_ = conn.Close()
+	}
 }
 
 func (r *pgRelay) waitHeld(t *testing.T, stack *stackProcess, point string) {
@@ -533,6 +562,7 @@ func (r *pgRelay) clientFrames(client, server net.Conn) {
 			r.mu.Lock()
 			if match := createQuery.FindSubmatch(query); match != nil {
 				r.creates = append(r.creates, string(match[1]))
+				r.creators = append(r.creators, client)
 			}
 			dropping := r.watchDrops && !r.dropSeen && strings.HasPrefix(string(query), "DROP DATABASE")
 			if dropping {

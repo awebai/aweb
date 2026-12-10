@@ -707,6 +707,40 @@ test("K3 stop: plan reports real session/work facts and recorded children deepes
   assert.deepEqual(stopInstanceSession(parent.home), { home: parent.home, backend: "tmux", stopped: false, alreadyIdle: true, state: stopInstanceSession(parent.home).state, receipt: null }, "stopping an idle instance is a no-op that says so");
 });
 
+test("stop and start take an agent's name: stop stops it and the agents it started, --no-recursive it alone; start starts it again", async () => {
+  const exe = join(binDir, "polite");
+  const mk = (name) => makeHome(name, { command: renderFor(homeOf(name), name, exe), launch: recipeFor(homeOf(name), name, { executable: exe }) });
+  const parent = await mk("by-name"), child = await mk("by-name-child");
+  const record = readJson(join(child.home, "instance.json"));
+  write(join(child.home, "instance.json"), JSON.stringify({ ...record, parentInstance: "by-name" }, null, 2));
+  const run = (...args) => spawnSync(process.execPath, [CLI, ...args, "--dir", repo], { encoding: "utf8", env: env() });
+  const started = (h) => waitFor(() => runningPid(h) !== null);
+  const stopped = (h) => waitFor(() => runningPid(h) === null, "harness gone");
+
+  for (const name of ["by-name", "by-name-child"]) {
+    const r = run("start", name);
+    assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, `${name}: started\n`);
+    await started(homeOf(name));
+  }
+  assert.equal(oats(["start", "by-name", "--dir", repo]).json.error.code, "E_SESSION_RUNNING");
+
+  assert.equal(run("stop", "by-name", "--no-recursive").status, 0);
+  await stopped(parent.home);
+  assert.notEqual(runningPid(child.home), null, "--no-recursive leaves the agent it started");
+  assert.equal(run("start", "by-name").status, 0);
+  await started(parent.home);
+
+  const all = oats(["stop", "by-name", "--dir", repo]).json;
+  assert.deepEqual(all.result.results.map((r) => [r.instance, r.stopped]), [["by-name-child", true], ["by-name", true]]);
+  await stopped(parent.home); await stopped(child.home);
+  assert.deepEqual(oats(["stop", "by-name", "--dir", repo]).json.result.results.map((r) => r.stopped), [false, false], "stopping again stops nothing");
+
+  for (const verb of ["start", "stop"]) {
+    assert.equal(oats([verb, "nobody", "--dir", repo]).json.error.code, "E_SESSION_UNKNOWN");
+    assert.equal(oats([verb]).json.error.code, "E_USAGE");
+  }
+});
+
 test("K3 stop: a SIGTERM-ignoring child is reported still running in the receipt (ok:false), nothing escalated; the parent is still stopped", async () => {
   const root = fx.root;
   const p = await makeHome("k3-p2", { command: renderFor(join(root, "dev", "instances", "k3-p2"), "k3-p2", join(binDir, "polite")), launch: recipeFor(join(root, "dev", "instances", "k3-p2"), "k3-p2", { executable: join(binDir, "polite") }) });

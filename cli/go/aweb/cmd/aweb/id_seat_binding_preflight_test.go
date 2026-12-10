@@ -89,10 +89,6 @@ func TestSeatBindingPreflight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	team, err := checkSeatBindingTeam(ctx, w.binding.Team, resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
 	surface := map[string]any{"name": "standing-seat-binding", "version": float64(1)}
 	membership := handbackRef(t, encodeMembershipHandback(w.handback))
 	create := func(t *testing.T, binding map[string]any) string {
@@ -103,10 +99,10 @@ func TestSeatBindingPreflight(t *testing.T) {
 	}
 
 	t.Run("before_create answers the facts it verified", func(t *testing.T) {
-		out := w.preflight(t, create(t, w.bindingJSON(t))).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat_home", "membership")
+		out := w.preflight(t, create(t, w.bindingJSON(t))).answer(t, "surface", "mode", "stage", "binding_id", "machine", "seat_home", "membership")
 		want := map[string]any{
 			"surface": surface, "mode": "check", "stage": "before_create", "binding_id": "0b6f0f5e-6a0e-4c4b-9a52-2c3a4f1b7d10",
-			"machine": asJSONObject(t, machine), "team": asJSONObject(t, team), "seat_home": "fresh",
+			"machine": asJSONObject(t, machine), "seat_home": "fresh",
 			"membership": map[string]any{"team_id": w.op.teamID, "certificate_id": w.handback.CertificateID, "certificate_sha256": w.handback.CertificateSHA256, "verified": true},
 		}
 		if !reflect.DeepEqual(out, want) {

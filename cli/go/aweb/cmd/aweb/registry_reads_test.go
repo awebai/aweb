@@ -53,6 +53,15 @@ func (r registryRequests) since(t *testing.T, n int) []string {
 	return found[min(n, len(found)):]
 }
 
+// receiving fails t unless the registries' requests are being recorded, once
+// t has set up what it measures: setting that up asks them.
+func (r registryRequests) receiving(t *testing.T) {
+	t.Helper()
+	if len(r.since(t, 0)) == 0 {
+		t.Fatal("no registry request was recorded")
+	}
+}
+
 // startStep is one command of an agent's start and what it asked.
 type startStep struct {
 	Step     string `json:"step"`
@@ -199,7 +208,7 @@ func counted(requests []string) string {
 // more. Connect's are its own and the server's.
 var startRequests = map[string]struct{ requests, status int }{
 	"id team show-server":                     {2, 0},
-	"id seat-binding preflight before_create": {4, 1},
+	"id seat-binding preflight before_create": {2, 1},
 	"id child approve":                        {1, 1},
 	"id team add-member":                      {4, 1},
 	"id team fetch-cert":                      {2, 0},
@@ -213,6 +222,7 @@ func TestRegistryRequestsOfAnAgentStart(t *testing.T) {
 	asked := registryRequests{receipts: filepath.Join(canonicalDir(t), "requests.jsonl")}
 	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", asked.receipts)
 	w := newSeatBindingMembershipWorld(t, ctx)
+	asked.receiving(t)
 
 	// What aweb spawn reads for a start's settings before it.
 	for _, read := range []struct {
@@ -264,6 +274,7 @@ func TestRegistryRequestsOfMessages(t *testing.T) {
 		t.Setenv(setting, "true")
 	}
 	w := newSeatBindingMembershipWorld(t, ctx)
+	asked.receiving(t)
 	ann, bob := w.binding.Team.ReaderHome, resolvedHome(t, w.op.teamWorld(t).memberNamed(t, ctx, "bob")).Root
 	for _, home := range []string{ann, bob} {
 		w.client(t, ctx, asked, home, "workspace", "connect", "--service", w.binding.Team.APIBase, "--team", w.binding.Team.ID)

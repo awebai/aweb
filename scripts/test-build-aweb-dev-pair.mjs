@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const BUILDER = fileURLToPath(new URL('./build-aweb-dev-pair.sh', import.meta.url));
 
 // The builder installs into its --out, whose parent chain must pass the
@@ -45,6 +46,11 @@ test(`a ${TARGET.name} pair built on another host: the receipt, the executable a
 
   const receipt = JSON.parse(readFileSync(join(out, 'build-receipt.json'), 'utf8'));
   assert.equal(receipt.target, TARGET.name);
+  // The staged catalog names the pair's own commit, and is otherwise the committed one.
+  const { source_revision: revision, component_version: component } = receipt.framework;
+  const catalog = JSON.parse(readFileSync(join(ROOT, 'framework', 'package-catalog.json'), 'utf8'));
+  catalog.packages['oats.framework'].pair = { version: `${component}+${revision.slice(0, 12)}`, commit: revision };
+  assert.deepEqual(JSON.parse(readFileSync(join(out, 'stage', 'framework', 'package-catalog.json'), 'utf8')), catalog);
   assert.equal(receipt.archive, `aweb-0.0.0-test-${TARGET.file}.tar.gz`);
   assert.equal(receipt.archive_sha256, sha256(join(out, receipt.archive)));
   assert.deepEqual(elf(join(out, 'stage', 'aweb')), { class64: true, machine: TARGET.machine });

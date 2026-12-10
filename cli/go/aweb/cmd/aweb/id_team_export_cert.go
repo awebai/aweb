@@ -17,8 +17,10 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // teamExportCertOutput is a person's exported membership.
@@ -28,6 +30,62 @@ type teamExportCertOutput struct {
 	CertificateID     string `json:"certificate_id"`
 	CertificateSHA256 string `json:"certificate_sha256"`
 	ExportPath        string `json:"export_path"`
+	// Person is the selected person an export naming none read as.
+	Person *exportedPerson `json:"person,omitempty"`
+}
+
+// exportedPerson is the retained selected person: FounderHome is the home
+// that holds the team's key, when their founding's home does.
+type exportedPerson struct {
+	ID          string `json:"did_aw"`
+	Domain      string `json:"domain"`
+	RegistryURL string `json:"registry_url"`
+	FounderHome string `json:"founder_home,omitempty"`
+	HostedTeam  bool   `json:"hosted_team,omitempty"`
+}
+
+// selectedExport makes p the retained selected person and answers them, with
+// the certificate of domain/team their record on this machine holds when
+// certificateID names none.
+func selectedExport(p *personSelection, domain, team, certificateID string) (string, *exportedPerson, error) {
+	selection, err := personlocal.Selected()
+	if err != nil {
+		return "", nil, err
+	}
+	p.ID, p.Domain = selection.ID, selection.Domain
+	person := &exportedPerson{ID: selection.ID, Domain: selection.Domain, RegistryURL: selection.Registry}
+	team, domain = strings.ToLower(strings.TrimSpace(team)), awconfig.NormalizeDomain(domain)
+	// A founder home holds its admin team's key, and those of the teams it
+	// created (orgcreate).
+	if selection.Kind == "founder" && team != "" && domain == awconfig.NormalizeDomain(selection.Domain) {
+		held := team == "admin"
+		if !held {
+			if held, err = standinghome.TeamKeyExists(selection.Home, domain, team); err != nil {
+				return "", nil, err
+			}
+		}
+		if held {
+			person.FounderHome = selection.Home
+		}
+	}
+	// A hosted service holds the keys of the teams of the organisations it
+	// made, each one label under the domain it issues IDs under.
+	if label, hosted := strings.CutSuffix(domain, "."+awconfig.NormalizeDomain(selection.Domain)); selection.Kind == "hosted" && hosted && label != "" && !strings.Contains(label, ".") {
+		person.HostedTeam = true
+	}
+	// A missing team or namespace is executeTeamExportCert's to refuse.
+	if strings.TrimSpace(certificateID) != "" || team == "" || domain == "" {
+		return certificateID, person, nil
+	}
+	selected, err := loadHumanParent(awconfig.NormalizeDomain(selection.Domain), selection.ID)
+	if err != nil {
+		return "", nil, err
+	}
+	membership, err := readPersonMembership(selected, awid.BuildTeamID(domain, team))
+	if err != nil {
+		return "", nil, err
+	}
+	return membership.cert.CertificateID, person, nil
 }
 
 func formatTeamExportCert(v any) string {
