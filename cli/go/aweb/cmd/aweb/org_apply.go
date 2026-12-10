@@ -40,6 +40,9 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 	if err != nil {
 		return err
 	}
+	if plan.hosted {
+		return refuse("hosted_unsupported", "aweb org apply cannot apply a hosted organization's file yet: the hosted service holds the key that signs.")
+	}
 	commit := definitionCommit(ctx, definition.source)
 	plan.record["definition_commit"] = commit
 	if len(plan.changes) == 0 && (commit == nil || commit == plan.current["definition_commit"]) {

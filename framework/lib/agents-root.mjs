@@ -5,12 +5,15 @@ import { existsSync, lstatSync } from "node:fs";
 import { resolve, dirname, join, basename } from "node:path";
 import { resolvedDeployment } from "./resolved-deployment.mjs";
 import { oatsError } from "./errors.mjs";
-import { ORG_FILE, canonicalDeploymentPath, isDeployment } from "./deployment-path.mjs";
+import { ORG_FILE, canonicalDeploymentPath, deploymentAbove } from "./deployment-path.mjs";
 
 // ---------- root discovery ----------
 /** Closest agents/ walking up from `cwd`. A deployment whose agents/ was never
- * created has no root here; ensureRoot names the remedy. */
+ * created has no root here; ensureRoot names the remedy. In an organisation's directory it is that
+ * directory's own, whatever is nearer, above, or in PI_AGENTS_ROOT: an agent's shell may carry another's. */
 export function findRoot(cwd = process.cwd()) {
+  const deployment = deploymentAbove(cwd);
+  if (deployment && existsSync(join(deployment, ORG_FILE))) { const own = join(deployment, "agents"); return existsSync(own) && lstatSync(own).isDirectory() ? own : undefined; }
   if (process.env.PI_AGENTS_ROOT) return resolve(process.env.PI_AGENTS_ROOT);
   let d = resolve(cwd);
   while (true) {
@@ -29,12 +32,14 @@ export function ensureRoot(cwd) {
   const root = findRoot(cwd);
   if (!root) {
     const from = resolve(cwd ?? process.cwd());
-    // Workspace model: an aweb-org.yaml or oats-local.yaml above `from` IS a deployment whose instance
+    // Workspace model: an oats-local.yaml above `from` IS a deployment whose instance
     // root (<deployment>/agents/) was never created — name that remedy, not a v1 verb.
-    let localDeployment = null;
-    for (let d = from; ; d = dirname(d)) { if (isDeployment(d)) { localDeployment = d; break; } if (dirname(d) === d) break; }
+    const localDeployment = deploymentAbove(from);
+    if (localDeployment && existsSync(join(localDeployment, ORG_FILE))) {
+      throw oatsError("E_NO_DEPLOYMENT", `no agent has been started in ${localDeployment} yet: aweb spawn starts one`, { from, looked: ["agents/"], deployment: localDeployment });
+    }
     if (localDeployment) {
-      const file = join(localDeployment, existsSync(join(localDeployment, ORG_FILE)) ? ORG_FILE : "oats-local.yaml");
+      const file = join(localDeployment, "oats-local.yaml");
       throw oatsError("E_NO_DEPLOYMENT",
         `no instance root walking up from ${from}: ${file} names this deployment but ${join(localDeployment, "agents")} does not exist — mkdir ${join(localDeployment, "agents")} (or run \`oats sync --dir ${localDeployment}\`, which creates it)`,
         { from, looked: ["agents/"], deployment: localDeployment, local: file, remedy: `mkdir ${join(localDeployment, "agents")} (or run oats sync)` });

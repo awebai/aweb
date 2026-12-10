@@ -83,6 +83,7 @@ func TestChatPendingListsAPreviewItCannotDecrypt(t *testing.T) {
 	// The held-chat recovery wake types for this home, run as a shell runs it.
 	recovery := exec.CommandContext(ctx, "/bin/sh", "-c", shellQuoteForTest(bin)+" --identity-home "+shellQuoteForTest(alice.Root)+" chat pending")
 	recovery.Dir = canonicalDir(t)
+	recovery.Env = append(os.Environ(), "HOME="+canonicalDir(t))
 	listed, err := recovery.Output()
 	if err != nil {
 		t.Fatalf("the taught recovery command failed: %v; stdout=%s", err, listed)

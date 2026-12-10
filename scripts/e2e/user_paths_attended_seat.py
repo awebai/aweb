@@ -15,7 +15,7 @@ own helpers. One stage per invocation, each writing its answer as JSON to
   admitted), and connected.
 - spawn: the host settings the person's steps produced (their id, the
   machine's import answer as the enrollment result, step 10's membership
-  export), then `aweb spawn --no-launch`, which runs aweb.messaging's seat
+  export), then the framework's own `spawn --no-launch`, which runs aweb.messaging's seat
   start; the answer keeps every step's result file.
 - exchange: the seat's first mail to the counterpart, the counterpart's
   exact read of it, its reply, and the seat's exact read of the reply in the
@@ -215,16 +215,18 @@ def workspace():
         )
     )
     preview = ran(
-        "aweb spawn --preview",
+        "oats spawn --preview",
         [
-            str(pair["aweb"]),
-            "--json",
+            NODE,
+            # The deployment is no organisation's, and aweb spawn refuses it.
+            str(pair["framework"] / "bin" / "oats.mjs"),
             "spawn",
             SOUL,
             "first mail",
             "--launch-config",
             LAUNCH,
             "--preview",
+            "--json",
         ],
         env=world["env"],
         cwd=DEPLOYMENT,
@@ -294,16 +296,18 @@ def spawn():
     # files: they are kept whether the spawn succeeded, failed or ran out of
     # time.
     spawned = ran(
-        "aweb spawn --no-launch",
+        "oats spawn --no-launch",
         [
-            str(pair["aweb"]),
-            "--json",
+            NODE,
+            # The deployment is no organisation's, and aweb spawn refuses it.
+            str(pair["framework"] / "bin" / "oats.mjs"),
             "spawn",
             SOUL,
             "first mail",
             "--launch-config",
             LAUNCH,
             "--no-launch",
+            "--json",
         ],
         env=world["env"],
         cwd=DEPLOYMENT,

@@ -2,7 +2,7 @@
 // Real git remotes and the real CLI; the directory holds nothing but the file.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment } from "./helpers/v2-deployment.mjs";
@@ -180,4 +180,110 @@ test("a home an organisation's directory holds can be inspected", (t) => {
     const r = spawnSync(process.execPath, [CLI, verb, "--home", home, "--json"], { cwd: home, env: org.env, encoding: "utf8" });
     assert.equal(JSON.parse(r.stdout).ok, true, r.stdout);
   }
+});
+
+// aweb's commands beside a running OATS: they act on the agents of the organisation whose directory they run in, and
+// leave every other agent on the machine alone.
+const LAUNCHER = fileURLToPath(new URL("../aweb-framework", import.meta.url));
+
+/** An OATS deployment with one agent, `theirs`, and an organisation's directory with none (`under` it, or beside it),
+ *  and its commands as aweb runs them. */
+async function beside(t, { under = false } = {}) {
+  const org = organisation(t);
+  const theirs = (await org.fx.spawn("dev", { name: "theirs" })).home;
+  const souls = repository(org.base, "souls", { souls: ["helper"] });
+  const dir = under ? join(org.fx.dep, "acme") : org.dir;
+  if (under) mkdirSync(dir);
+  writeFileSync(join(dir, "aweb-org.yaml"), `organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  product: { souls: [helper] }\n`);
+  const before = readFileSync(join(theirs, "instance.json"), "utf8");
+  return {
+    fx: org.fx, dir, theirs,
+    aweb(args, { cwd = dir, env = {} } = {}) {
+      const r = spawnSync(process.execPath, [LAUNCHER, ...args, "--json"], { cwd, env: { ...org.env, ...env }, encoding: "utf8" });
+      const out = r.stdout.trim();
+      assert.notEqual(out, "", `${args.join(" ")}: ${r.stderr}`);
+      return JSON.parse(args[0] === "status" ? out : out.split("\n").pop());
+    },
+    untouched() { assert.equal(readFileSync(join(theirs, "instance.json"), "utf8"), before); },
+  };
+}
+const spawnHelper = (w, options) => w.aweb(["spawn", "helper", "--team", "product", "--no-launch", "--harness", "claude"], options);
+const VERBS = [["status"], ["stop", "theirs"], ["start", "theirs"], ["retire", "theirs", "--force"], ["retire", "theirs", "--plan"]];
+
+test("an organisation's agents are its own directory's, not the nearest agents/ above it", async (t) => {
+  const w = await beside(t, { under: true });
+  for (const args of VERBS) assert.equal(w.aweb(args).error?.code, "E_NO_DEPLOYMENT", args.join(" "));
+  assert.equal(spawnHelper(w).error, undefined);
+  for (const args of VERBS.slice(1)) assert.equal(w.aweb(args).error?.code, "E_SESSION_UNKNOWN", args.join(" "));
+  // Nor the nearest below it, in an agent's own work.
+  const below = join(w.dir, "agents", "helper", "instances", "helper-1", "work");
+  mkdirSync(join(below, "agents"), { recursive: true });
+  assert.equal(w.aweb(["stop", "helper-1"], { cwd: below }).ok, true);
+  w.untouched();
+});
+
+test("PI_AGENTS_ROOT and OATS_ROOT, which an OATS agent's shell carries, name no agent of aweb's", async (t) => {
+  const w = await beside(t), env = { PI_AGENTS_ROOT: w.fx.root, OATS_ROOT: w.fx.root };
+  const { result, error } = spawnHelper(w, { env });
+  assert.equal(error, undefined, JSON.stringify(error));
+  assert.equal(result.home.startsWith(join(w.dir, "agents")), true, result.home);
+  assert.deepEqual(JSON.stringify(w.aweb(["status"], { env })).includes("theirs"), false);
+  for (const args of VERBS.slice(1)) assert.equal(w.aweb(args, { env }).error?.code, "E_SESSION_UNKNOWN", args.join(" "));
+  // Nor does naming its home, or being in its session.
+  for (const args of VERBS.slice(1)) {
+    for (const [more, session] of [[["--home", w.theirs], {}], [args.includes("--force") ? ["--self"] : [], { OATS_INSTANCE: "theirs", OATS_INSTANCE_HOME: w.theirs }]]) {
+      assert.notEqual(w.aweb([...args, ...more], { env: { ...env, ...session } }).ok, true, [...args, ...more].join(" "));
+    }
+  }
+  w.untouched();
+});
+
+test("where OATS runs, and where nothing does, every command refuses", async (t) => {
+  const w = await beside(t);
+  for (const cwd of [w.fx.dep, w.theirs, w.fx.base]) {
+    for (const args of [...VERBS, ["spawn", "dev", "--no-launch", "--harness", "claude"]]) {
+      const { error } = w.aweb(args, { cwd, env: { PI_AGENTS_ROOT: w.fx.root } });
+      assert.equal(error?.code, "E_LOCAL_MISSING", `${args.join(" ")} in ${cwd}`);
+      assert.match(error.message, /your organisation's directory/);
+    }
+  }
+  assert.equal(w.aweb(["stop", "theirs", "--server", "elsewhere"]).error.code, "E_BAD_ARGS");
+  w.untouched();
+});
+
+test("an organisation's file in a Git worktree never reaches the agents of the primary checkout's OATS", async (t) => {
+  const w = await beside(t);
+  git(w.fx.dep, "init", "-q", "-b", "main"); git(w.fx.dep, "commit", "-q", "--allow-empty", "-m", "agents");
+  git(w.fx.dep, "worktree", "add", "-q", join(w.fx.base, "linked"));
+  const cwd = join(w.fx.base, "linked");
+  renameSync(join(w.dir, "aweb-org.yaml"), join(cwd, "aweb-org.yaml"));
+  mkdirSync(join(cwd, "agents"));
+  for (const args of VERBS) assert.equal(w.aweb(args, { cwd }).error?.code, "E_NO_CANONICAL_ROOT", args.join(" "));
+  assert.equal(spawnHelper(w, { cwd }).error?.code, "E_NO_CANONICAL_ROOT");
+  w.untouched();
+});
+
+test("an agent OATS made in the directory, before it was an organisation's, is refused, as is one that started it", async (t) => {
+  const w = await beside(t), here = { cwd: w.fx.dep };
+  renameSync(join(w.dir, "aweb-org.yaml"), join(w.fx.dep, "aweb-org.yaml"));
+  renameSync(join(w.fx.dep, "oats-local.yaml"), join(w.fx.base, "oats-local.yaml"));
+  assert.equal(spawnHelper(w, here).error, undefined);
+  const file = join(w.theirs, "instance.json"), record = JSON.parse(readFileSync(file, "utf8"));
+  const started = JSON.stringify({ ...record, parentInstance: "helper-1" });
+  for (const [text, name] of [[started, "theirs"], [started, "helper-1"], ["{", "theirs"]]) {
+    writeFileSync(file, text);
+    for (const args of [["stop", name], ["start", name], ["retire", name, "--force"], ["retire", name, "--plan"]]) {
+      assert.equal(w.aweb(args, here).error?.code, "E_HOME_MISMATCH", args.join(" "));
+    }
+    assert.equal(readFileSync(file, "utf8"), text);
+  }
+});
+
+test("aweb's agents have a tmux session of their own, whatever OATS's is", async (t) => {
+  const w = await beside(t);
+  const theirs = JSON.parse(readFileSync(join(w.theirs, "instance.json"), "utf8")).tmux.session;
+  const { result, error } = spawnHelper(w, { env: { OATS_TMUX_SESSION: theirs, PI_AGENTS_TMUX_SESSION: theirs } });
+  assert.equal(error, undefined, JSON.stringify(error));
+  assert.equal(JSON.parse(readFileSync(join(result.home, "instance.json"), "utf8")).tmux.session, "aweb-agents");
+  assert.notEqual(theirs, "aweb-agents");
 });
