@@ -36,6 +36,7 @@ from awid.team_server_record import TeamServerRecordError, canonical_team_server
 from awid.registry import DIDKeyNotFoundError
 from jsonschema import ValidationError
 
+from .admissions import TeamAdmissions
 from .invitations import IssuanceInvitations
 from .keys import Refused
 
@@ -51,7 +52,7 @@ def expired_pending(row):
     )
 
 
-class Holder(IssuanceInvitations):
+class Holder(IssuanceInvitations, TeamAdmissions):
     def __init__(
         self,
         store,

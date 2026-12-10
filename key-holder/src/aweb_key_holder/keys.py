@@ -35,6 +35,39 @@ class Refused(ApprovalRefused):
 
 
 HOLDER_REFUSAL_MESSAGES = {
+    "agent_not_this_machines": (
+        "A machine asks only for an agent it issued, and a person must have added "
+        "the machine. Start the agent on the machine that runs it."
+    ),
+    "agent_identity_invalid": (
+        "The registry does not show the agent, its machine and its person as "
+        "current. If the machine was removed, its person adds it again with "
+        "`aweb machine add`; an ID that was revoked cannot admit an agent."
+    ),
+    "not_a_team_member": (
+        "The agent's person is not a current member of this team. Ask someone "
+        "who can invite people to this team."
+    ),
+    "person_must_admit": (
+        "This team holds the organisation's powers, so a machine cannot ask for "
+        "it. A person must add this agent."
+    ),
+    "team_not_published": (
+        "The organisation's published record does not name this team, so the key "
+        "holder cannot tell which powers it has. Apply the organisation's "
+        "definition, then start the agent again."
+    ),
+    "team_key_not_held": (
+        "This key holder does not hold the team's key. Use the key holder that "
+        "does, or ask the person who holds the key."
+    ),
+    "admission_conflict": (
+        "This agent was already admitted under another name or from another "
+        "machine. Start a new agent instead."
+    ),
+    "status_unavailable": (
+        "The key holder could not read the registry, so nothing was signed. Try again."
+    ),
     "metadata_check_unavailable": (
         "Check the reviewed metadata pin, its private cache and the holder state."
     ),
@@ -143,7 +176,7 @@ class KeyStore:
         store = cls(directory)
         with store._connection() as db:
             store._refuse_legacy_configuration(db)
-            if db.execute("PRAGMA user_version").fetchone()[0] != 7:
+            if db.execute("PRAGMA user_version").fetchone()[0] != 8:
                 raise Refused("schema_unavailable")
             if db.execute("SELECT count(*) FROM configuration").fetchone()[0] != 1:
                 raise Refused("storage_unavailable")
@@ -216,7 +249,16 @@ class KeyStore:
                     + "\nCOMMIT;"
                 )
                 version = 7
-            if version != 7:
+            if version == 7:
+                db.executescript(
+                    "BEGIN IMMEDIATE;\n"
+                    + files(__package__)
+                    .joinpath("migrations/008_team_admissions.sql")
+                    .read_text()
+                    + "\nCOMMIT;"
+                )
+                version = 8
+            if version != 8:
                 raise Refused("schema_unavailable")
 
     @staticmethod

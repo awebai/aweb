@@ -73,6 +73,7 @@ def create_app(holder):
             "invitation_consumed",
             "request_conflict",
             "policy_not_comparison",
+            "admission_conflict",
         }:
             status = 409
         elif code in {"enrollment_unknown", "invitation_unknown"}:
@@ -90,6 +91,12 @@ def create_app(holder):
             "approval_not_configured",
             "human_approval_required",
             "not_the_inviter",
+            "agent_not_this_machines",
+            "agent_identity_invalid",
+            "not_a_team_member",
+            "person_must_admit",
+            "team_not_published",
+            "team_key_not_held",
         }:
             status = 403
         else:
@@ -235,6 +242,13 @@ def create_app(holder):
         caller, value, chain = await input_for(request)
         await holder.admit(caller, chain)
         result = await holder.approve_request(caller, invitation_id, value, chain=chain)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/teams/{team}/admissions")
+    async def team_admission(team: str, request: Request):
+        # The machine signs; its chain is the agent's, which the body carries.
+        caller = await authenticate(request, origin=holder.origin)
+        result = await holder.admit_agent(caller, team, parse(caller.body))
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     return app
