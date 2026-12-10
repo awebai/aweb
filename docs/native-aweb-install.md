@@ -5,10 +5,15 @@ This installs `aweb`, the new client, on macOS (Apple silicon) or Linux
 
 You need:
 
-- the four files you were given: `aweb-VERSION-SYSTEM.tar.gz`,
-  `aweb-release-pair`, `build-receipt.json` and `SHA256SUMS`;
+- the three files you were given: `aweb-VERSION-SYSTEM.tar.gz`,
+  `aweb-release-pair` and `build-receipt.json`;
+- their checksums, `SHA256SUMS`, in a message from the person who gave you the
+  files. Do not take them from where the files are: whoever could change the
+  files there could change the checksums too;
 - Node.js 22.13 or later in version 22, or 23.4 or later;
-- Git, tmux, and Claude Code, signed in;
+- Git, with your name and email set (`git config --global user.name "You"`
+  and `git config --global user.email you@example.com`);
+- tmux, and Claude Code, signed in;
 - on Linux, a Secret Service keyring, as a desktop has.
 
 If you fetch the files yourself, use `scp` rather than a browser: macOS blocks
@@ -16,7 +21,8 @@ this build when a browser downloaded it.
 
 ## 1. Check the files
 
-In a terminal, go to the directory with the four files, and run:
+Save `SHA256SUMS` beside the three files. In a terminal, go to that directory
+and run:
 
 ```sh
 shasum -a 256 -c SHA256SUMS
@@ -26,7 +32,7 @@ On Linux, use `sha256sum -c SHA256SUMS`. Stop unless every line says `OK`.
 
 ## 2. Install
 
-In the same directory:
+In the same terminal:
 
 ```sh
 field() { node -p "JSON.parse(require('fs').readFileSync('build-receipt.json')).$1"; }
@@ -36,10 +42,14 @@ chmod u+x aweb-release-pair
   ./aweb-release-pair install "$(field archive)" "$DEST" "$(field framework.bundle_sha256)")
 ```
 
-It prints nothing when it works. Keep `aweb` and `framework` together in that
+It prints nothing when it works. If it refuses a directory because its group
+can write to it, as some Linux systems set up `~/.local`, run `chmod g-w` on
+that directory and try again. Keep `aweb` and `framework` together in that
 directory.
 
 ## 3. Put it on your PATH
+
+In the same terminal:
 
 ```sh
 mkdir -p "$HOME/.local/bin"
