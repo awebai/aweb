@@ -36,8 +36,11 @@ type Options struct {
 	Domain, Name, Home, Directory, Registry        string
 	ControllerKey, FounderKey, AdminKey, FounderID string
 	// MemberName is the founder's name in the organisation's teams.
-	MemberName      string
-	ProveHuman      bool
+	MemberName string
+	ProveHuman bool
+	// Service is the service named to serve the organisation's teams; the
+	// founding only repeats it in the command that finishes it.
+	Service         string
 	Resolver        awid.TXTResolver
 	Client          *awid.RegistryClient
 	registryDerived bool
@@ -57,8 +60,8 @@ type Result struct {
 	FounderKey  string `json:"founder_key,omitempty"`
 	AdminTeamID string `json:"admin_team_id,omitempty"`
 	MainTeamID  string `json:"main_team_id,omitempty"`
-	// Connected is whether a hosted organisation's creator is connected to
-	// its first team's service.
+	// Connected is whether the organisation's creator is connected to its
+	// first team's service.
 	Connected     bool   `json:"connected,omitempty"`
 	Registry      string `json:"registry_url,omitempty"`
 	DNS           DNS    `json:"dns"`
@@ -487,6 +490,9 @@ func (op *operation) result(code, message string) Result {
 	}
 	if s.ProofRequested {
 		finish += " --prove-human"
+	}
+	if op.options.Service != "" {
+		finish += " --service " + shellQuote(op.options.Service)
 	}
 	return Result{Status: "pending", Code: code, Message: message, Domain: s.Domain, Name: s.Name, FounderID: s.FounderID, FounderKey: s.FounderDID, AdminTeamID: "admin:" + s.Domain, Registry: s.Registry, DNS: DNS{Name: awid.AWIDTXTName(s.Domain), Value: fmt.Sprintf("awid=v1; controller=%s; registry=%s;", s.ControllerDID, s.Registry)}, FinishCommand: finish, KeysDirectory: op.home, ProofRequested: s.ProofRequested, CreationGrade: "unproved", FounderChain: s.Chain, AdminCertificate: s.AdminCertificate, MainTeamID: op.mainTeamID(), MainCertificate: s.MainCertificate, Organisation: s.Organisation}
 }
