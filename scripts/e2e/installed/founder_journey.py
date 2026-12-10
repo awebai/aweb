@@ -491,11 +491,12 @@ def check_person_joined(
     certificate_id: str,
     team: str = f"admin:{DOMAIN}",
     alias: str = "bob",
+    selected: bool = False,
 ) -> None:
     """An outside person's `team join` to TEAM (admin:awebai.org unless named) with the invitation issued to them: STATUS (joined, then
     already_joined), ALIAS, their own keys and namespace, the invited certificate, active, and their signature
     described on a line of the terminal they answered at (STDERR: that terminal's transcript, which also holds the
-    unlock prompt's preamble)."""
+    unlock prompt's preamble). The SELECTED person signs with no prompt, and is told so once."""
     want = {
         "status": status,
         "team_id": team,
@@ -507,7 +508,11 @@ def check_person_joined(
         "membership": "active",
     }
     described = any(
-        line.startswith(f"Sign as {person} to signature 1: ")
+        line.startswith(
+            f"Signing as {person}: "
+            if selected
+            else f"Sign as {person} to signature 1: "
+        )
         for line in stderr.splitlines()
     )
     if exit_code != 0 or answer != want or not described:
@@ -3208,6 +3213,7 @@ class Journey:
             certificate,
             team,
             "guest",
+            selected=True,
         )
 
     def m(self) -> None:
