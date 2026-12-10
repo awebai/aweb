@@ -215,8 +215,14 @@ async def register_certificate(
     signer: str,
     dns_authority: DomainAuthority | None,
     clock: Clock,
+    count_issuer: Callable[[str], Awaitable[None]],
 ) -> dict:
-    """Register the leaf of a structurally verified ``chain``; return the receipt."""
+    """Register the leaf of a structurally verified ``chain``; return the receipt.
+
+    ``count_issuer`` is called with the issuing identity once the gate admits
+    a new certificate of its, before anything is written. A repeat is its
+    sender's: the subject signs it, not the issuer.
+    """
     signed = chain[-1]
     cert = signed["certificate"]
     digest = id_certificate_id(cert)
@@ -286,6 +292,8 @@ async def register_certificate(
                 "certificate_id": digest,
                 "registered_at": wire_time(verdict.registered_at),
             }
+        if parent_did is not None:
+            await count_issuer(parent_did)
 
         issuer_key_seq, issuer_epoch_at = (
             verdict.issuer_key_seq,
