@@ -17,6 +17,7 @@ import asyncio
 import base64
 from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
+from functools import partial
 import hashlib
 import json
 import os
@@ -310,16 +311,26 @@ async def serve_fixture_app(
             await asyncio.sleep(0.01)
 
 
-async def create_owned_database(admin, name: str, resources: AsyncExitStack) -> None:
+async def administer(connect, statement: str) -> None:
+    """Run one statement on a connection of its own: the fixture may outlive
+    PostgreSQL's idle_session_timeout."""
+    admin = await connect()
+    try:
+        await admin.execute(statement)
+    finally:
+        await admin.close()
+
+
+async def create_owned_database(connect, name: str, resources: AsyncExitStack) -> None:
     """Create a database this process owns, with its drop registered first.
 
     A CREATE that commits without its answer reaching this process is still
     dropped; the drop names only this database and tolerates its absence.
     """
     resources.push_async_callback(
-        admin.execute, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'
+        administer, connect, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'
     )
-    await admin.execute(f'CREATE DATABASE "{name}"')
+    await administer(connect, f'CREATE DATABASE "{name}"')
 
 
 async def main(stop: asyncio.Event) -> None:
@@ -342,14 +353,14 @@ async def main(stop: asyncio.Event) -> None:
     )
     port = int(os.environ.get("PGPORT", "5432"))
     async with AsyncExitStack() as resources:
-        admin = await asyncpg.connect(
+        admin = partial(
+            asyncpg.connect,
             host=host,
             port=port,
             user=user,
             password=password,
             database=os.environ.get("PGDATABASE", "postgres"),
         )
-        resources.push_async_callback(admin.close)
         await create_owned_database(admin, database, resources)
         dsn = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{database}"
         standing = os.environ.get("AW_COMMAND_STANDING") == "true"

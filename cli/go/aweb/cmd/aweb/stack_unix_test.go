@@ -128,6 +128,32 @@ func TestRealStackFinishesItsDropWhenSignalledDuringCleanup(t *testing.T) {
 	}
 }
 
+// A stack outlives PostgreSQL's idle_session_timeout, which closes the
+// session it created its databases on. It still drops them.
+func TestRealStackDropsItsDatabasesAfterTheirSessionCloses(t *testing.T) {
+	relay := startPGRelay(t)
+	stack := startStackProcess(t, append(stackProcessEnv(t, relay.port),
+		"AW_COMMAND_STANDING=true",
+		"AW_COMMAND_TEAM_REGISTRY_DOMAIN="+freshDomain(t),
+		"AW_COMMAND_TEAM_REGISTRY_CONTROLLER="+didOf(newKey(t)),
+	)...)
+	stack.readiness(t)
+	created := relay.createdDatabases()
+	if len(created) != 2 {
+		t.Fatalf("relay saw CREATE DATABASE for %v, want 2", created)
+	}
+	relay.closeCreators()
+	stack.closeInput()
+	if err := stack.exitWithin(t, time.Minute); err != nil {
+		t.Errorf("the stack: %v", err)
+	}
+	for _, name := range created {
+		if stackDatabaseExists(t, name) {
+			t.Errorf("the stack left its database %s", name)
+		}
+	}
+}
+
 // stackProcessEnv is the fixture's environment: its own Redis, a fresh
 // domain and, when pgPort is set, PostgreSQL through the relay at that port.
 func stackProcessEnv(t *testing.T, pgPort string) []string {
@@ -380,6 +406,7 @@ type pgRelay struct {
 
 	mu         sync.Mutex
 	creates    []string
+	creators   []net.Conn
 	answered   int
 	createAt   int
 	dropSeen   bool
@@ -420,6 +447,15 @@ func (r *pgRelay) createdDatabases() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.creates...)
+}
+
+// closeCreators closes every connection that created a database.
+func (r *pgRelay) closeCreators() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, conn := range r.creators {
+		_ = conn.Close()
+	}
 }
 
 func (r *pgRelay) waitHeld(t *testing.T, stack *stackProcess, point string) {
@@ -526,6 +562,7 @@ func (r *pgRelay) clientFrames(client, server net.Conn) {
 			r.mu.Lock()
 			if match := createQuery.FindSubmatch(query); match != nil {
 				r.creates = append(r.creates, string(match[1]))
+				r.creators = append(r.creators, client)
 			}
 			dropping := r.watchDrops && !r.dropSeen && strings.HasPrefix(string(query), "DROP DATABASE")
 			if dropping {
