@@ -1,0 +1,135 @@
+# The client package, the registry and the server, each whole, in shards that
+# run at the same time, each shard with the runner's own PostgreSQL and Redis.
+name: Client CI
+
+on:
+  push:
+    paths:
+      - "cli/go/aweb/**"
+      - "server/src/**"
+      - "awid/src/**"
+      - "key-holder/**"
+      - ".github/workflows/client.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Each pushed commit gets its own group: no commit's run is superseded by another's.
+  group: client-ci-${{ github.sha }}
+
+env:
+  PGHOST: localhost
+  PGUSER: postgres
+  PGPASSWORD: postgres
+  REDIS_URL: redis://localhost:6379/0
+
+jobs:
+  tests:
+    name: ${{ matrix.suite }} (shard ${{ matrix.shard }}/6)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [client, awid, server]
+        shard: [1, 2, 3, 4, 5, 6]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cli/go/go.mod
+          cache-dependency-path: cli/go/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Install what the tests use offline
+        run: |
+          for project in server awid key-holder mailbox-verifier; do
+            uv sync --frozen --project "$project"
+          done
+          make production-awid-sync
+          (cd cli/go && go mod download)
+          (cd framework && npm ci --ignore-scripts)
+
+      - name: Install the redis-server the client tests start
+        if: matrix.suite == 'client'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends redis-server
+          sudo systemctl stop redis-server || true
+
+      - name: Install the server tests' database client, browser and Node packages
+        if: matrix.suite == 'server'
+        run: |
+          sudo bash scripts/test-egress/install-postgres-client.sh
+          (cd server && uv run --offline --no-sync playwright install --with-deps chromium)
+          make prepare-server-node
+          (cd cli/go && go build -o "$RUNNER_TEMP/aw" ./cmd/aw && go build -o "$RUNNER_TEMP/aweb" ./aweb/cmd/aweb)
+          echo "AW_TEST_CLI_BINARY=$RUNNER_TEMP/aw" >> "$GITHUB_ENV"
+          echo "AWEB_TEST_CLI_BINARY=$RUNNER_TEMP/aweb" >> "$GITHUB_ENV"
+          echo "127.0.0.1 127.0.0.1.nip.io signer.example.com" | sudo tee -a /etc/hosts
+
+      - name: Client tests
+        if: matrix.suite == 'client'
+        working-directory: cli/go/aweb
+        run: |
+          listed="$(go test ./cmd/aweb -list '^Test')"
+          names="$(printf '%s\n' "$listed" | grep '^Test' | sort | awk -v s=${{ matrix.shard }} 'NR % 6 == s % 6' | paste -sd '|' -)"
+          test -n "$names"
+          go test ./cmd/aweb -run "^($names)\$" -count=1 -timeout 40m -v
+
+      - name: Registry or server tests
+        if: matrix.suite != 'client'
+        working-directory: ${{ matrix.suite }}
+        env:
+          UV_OFFLINE: "1"
+        run: |
+          files="$(git ls-files 'tests/test_*.py' 'tests/**/test_*.py' | sort -u | awk -v s=${{ matrix.shard }} 'NR % 6 == s % 6')"
+          test -n "$files"
+          python3 ../scripts/test-egress/native.py -- uv run --offline --no-sync pytest -q $files
+
+  # The one check to wait on.
+  gate:
+    name: Client CI passed
+    needs: [tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every shard passed
+        run: test "${{ needs.tests.result }}" = success
