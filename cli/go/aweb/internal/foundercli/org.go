@@ -44,6 +44,25 @@ func Options(cmd *cobra.Command, name, identityHome string) (orgcreate.Options, 
 	return o, nil
 }
 
+// formatAnswer is a founding's answer in words; what failed is the error's
+// to say.
+func formatAnswer(out orgcreate.Result) string {
+	var b strings.Builder
+	if out.Status == "created" {
+		fmt.Fprintf(&b, "%s is ready, at %s. Its settings are in aweb-org.yaml, in this directory.\n", out.Name, out.Domain)
+		if out.Selection != nil {
+			fmt.Fprintln(&b, out.Selection.Message)
+		}
+		b.WriteString("\nNext, so your agents can run on this computer:\n\n  aweb machine add\n")
+	} else if out.DNS.Name != "" {
+		fmt.Fprintf(&b, "Add this record to the DNS of %s, where you manage the domain (often the company you bought it from):\n\n", out.Domain)
+		fmt.Fprintf(&b, "  Type:   TXT\n  Name:   %s\n  Value:  %s\n\n", out.DNS.Name, out.DNS.Value)
+		b.WriteString("Some of them add the domain to the name themselves; leave it off there.\n")
+		fmt.Fprintf(&b, "Once it is there, which can take a while, run:\n\n  %s\n", out.FinishCommand)
+	}
+	return b.String()
+}
+
 // WriteAnswer keeps one result document and the typed refusal code; a public
 // original in a failed answer is never success.
 func WriteAnswer(cmd *cobra.Command, asJSON bool, out orgcreate.Result, err error) error {
@@ -87,12 +106,7 @@ func WriteAnswer(cmd *cobra.Command, asJSON bool, out orgcreate.Result, err erro
 			return e
 		}
 	} else {
-		fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", out.Status, out.Message)
-		if out.Status == "created" {
-			fmt.Fprintf(cmd.OutOrStdout(), "Organisation: %s\nDomain: %s\nFounder: %s\nAdmin team: %s\nDefinition: aweb-org.yaml\n", out.Name, out.Domain, out.FounderID, out.AdminTeamID)
-		} else if out.DNS.Name != "" {
-			fmt.Fprintf(cmd.OutOrStdout(), "DNS TXT %s\n%s\nFinish: %s\n", out.DNS.Name, out.DNS.Value, out.FinishCommand)
-		}
+		fmt.Fprint(cmd.OutOrStdout(), formatAnswer(out))
 	}
 	if err != nil {
 		return err
