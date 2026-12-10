@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import httpx
 import pytest
 import pytest_asyncio
 from nacl.signing import SigningKey
@@ -18,6 +19,7 @@ from awid.id_certificates import (
     id_certificate_id,
     sign_id_certificate,
 )
+from awid.registry import CachedRegistryClient
 from awid.signing import canonical_json_bytes, sign_message
 from test_cross_domain_human_membership import _enroll_and_admit, _signer
 from test_dashboard_privacy import TEAM, TEAM_NAME, privacy_stack
@@ -459,6 +461,38 @@ async def test_only_the_teams_key_takes_requests_and_answers(world):
         422,
         "clock_wrong",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer", [b"<html>", b"[]"], ids=["not JSON", "not an object"]
+)
+async def test_a_members_registry_that_answers_badly_cannot_be_read(world, answer):
+    home = world.env.app.state.awid_registry_client
+    answered = []
+
+    async def answering(request):
+        if request.url.path != "/v1/id-certificates/status":
+            return await home.transport.handle_async_request(request)
+        answered.append(request)
+        return httpx.Response(200, content=answer)
+
+    # The client a server runs with.
+    caching = CachedRegistryClient(
+        home.registry_url,
+        world.env.app.state.redis,
+        transport=httpx.MockTransport(answering),
+        service_token=home.service_token,
+        domain_verifier=home._domain_verifier,
+    )
+    world.env.app.state.awid_registry_client = caching
+    try:
+        response = await world.ask(await world.request())
+    finally:
+        world.env.app.state.awid_registry_client = home
+        await caching.aclose()
+    assert answered
+    assert (response.status_code, _code(response)) == (503, "registry_unavailable")
 
 
 @pytest.mark.asyncio

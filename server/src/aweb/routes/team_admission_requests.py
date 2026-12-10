@@ -20,6 +20,7 @@ from awid.id_certificates import (
     decode_id_chain_header,
     verify_id_chain,
 )
+from awid.registry import MalformedIDStatusError
 from awid.signing import verify_did_key_signature
 from awid.team_certificate import (
     TeamCertificateError,
@@ -249,20 +250,24 @@ async def _check_machine(request: _Request, member_did_key: str, registry) -> No
         raise _refuse(
             403, "not_the_members_agent", "The agent is not a machine's of the member."
         )
+    unreadable = _refuse(
+        503, "registry_unavailable", "The member's registry could not be read."
+    )
     for carried, subject, kind in (
         (bundle, {"id": chain[-1]["id"], "did_key": chain[-1]["id"]}, "agent"),
         (None, {"id": request.person, "did_key": member_did_key}, "human"),
     ):
-        evidence = await registry.id_chain_evidence(
-            carried, subject, domain=machine.domain
-        )
+        try:
+            evidence = await registry.id_chain_evidence(
+                carried, subject, domain=machine.domain
+            )
+        except MalformedIDStatusError:
+            raise unreadable from None
         result = verify_id_chain(
             carried, subject=subject, evidence=evidence, domain=machine.domain
         )
         if result["outcome"] == "unavailable":
-            raise _refuse(
-                503, "registry_unavailable", "The member's registry could not be read."
-            )
+            raise unreadable
         if (
             result["identity_valid"] is not True
             or result["kind"] != kind
