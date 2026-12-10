@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
 import { spawnSync } from "node:child_process";
+import { chooseTeam } from "../lib/seat-settings.mjs";
 
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
 
@@ -74,10 +75,12 @@ test("a start in a directory holding only aweb-org.yaml makes the agent's home, 
 
 test("a team starts only the souls it offers, and the file aweb org create writes offers none", (t) => {
   const org = organisation(t, "organization: acme.example\nrepositories: []\npackages: {}\ndefaults:\n  capabilities: []\nrules:\n  every-agent-answers-to-a-person: true\nteams:\n  admin: {}\n");
-  assert.equal(org.spawn("helper", "--team", "admin").error.code, "E_SOUL_UNKNOWN");
+  assert.equal(org.spawn("helper", "--team", "main").error.code, "E_SOUL_UNKNOWN");
   const souls = repository(org.base, "souls", { souls: ["helper", "other"] });
   org.write(`organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  admin: {}\n  product: { souls: [helper] }\n`);
-  assert.equal(org.spawn("helper", "--team", "admin").error.code, "E_TEAM_NOT_ELIGIBLE");
+  const { error } = org.spawn("helper", "--team", "admin");
+  assert.equal(error.code, "E_TEAM_ADMIN");
+  assert.match(error.message, /aweb spawn helper --team product$/);
   assert.equal(org.spawn("other", "--team", "product").error.code, "E_TEAM_NOT_ELIGIBLE");
   assert.equal(org.spawn("helper", "--team", "product").error, undefined);
 });
@@ -128,6 +131,29 @@ test("every start takes the messaging that comes with aweb, which the file neith
   assert.equal(JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["oats.framework"].commit, org.pair.commit);
   org.write(`${text}packages: { oats.framework: v1.0.0 }\n`);
   assert.match(org.spawn("helper", "--team", "product").error.message, /oats\.framework comes with aweb/);
+});
+
+test("the agent that comes with aweb starts in an organisation that has only the file aweb org create writes", (t) => {
+  const org = organisation(t, "organization: acme.example\nrepositories: []\npackages: {}\nteams:\n  admin: {}\n  main: { souls: [aweb-agent] }\n");
+  assert.equal(spawnSync(process.execPath, [CLI, "sync"], { cwd: org.dir, env: org.env }).status, 0);
+  for (const team of [[], ["--team", "main"]]) {
+    const r = spawnSync(process.execPath, [CLI, "spawn", "aweb-agent", ...team, "--preview", "--harness", "claude", "--json"], { cwd: org.dir, env: org.env, encoding: "utf8" });
+    const { ok, result, error } = JSON.parse(r.stdout.trim().split("\n").pop());
+    assert.equal(ok, true, JSON.stringify(error));
+    assert.equal(result.home, join(org.dir, "agents", "aweb-agent", "instances", "aweb-agent-1"));
+    assert.equal(result.work, "workspace");
+    assert.equal(result.defaultTeam.label, "main");
+    assert.deepEqual(result.modules.map((m) => m.capability ?? m.id ?? m.name), ["aweb.messaging"]);
+  }
+});
+
+test("a start that names no team joins the one the person is in, and none when that is not plain", () => {
+  const inIt = { person: {} }, out = { why: "you hold no certificate", code: "team_membership_missing" }, unread = { why: "the registry did not answer", code: "error" };
+  const choose = (main, product) => chooseTeam([{ label: "main", member: main }, { label: "product", member: product }]);
+  assert.deepEqual(choose(out, inIt), { label: "product", member: inIt });
+  assert.throws(() => choose(inIt, inIt), { code: "E_BAD_ARGS", message: /main and product/ });
+  assert.throws(() => choose(out, out), { code: "E_TEAM_MEMBERSHIP", message: /none of the teams/ });
+  assert.throws(() => choose(unread, inIt), { code: "E_TEAM_MEMBERSHIP", message: /in main: the registry did not answer.*--team: main, product/ });
 });
 
 test("a malformed file is refused with its line, and nothing is made", (t) => {
@@ -318,6 +344,21 @@ test("a lost agent's way back is aweb's", async () => {
     enterFrameworkPair();
     console.log(lostLine({ instance: "helper-1", home: "/nowhere", running: false, sessionEnd: "lost" }));`], { encoding: "utf8" });
   assert.equal(r.stdout, "lost: `aweb start helper-1 --resume` brings it back\n", r.stderr);
+});
+
+test("each start records with Claude that its agent's own folder is trusted, and no other; a start of nothing does not", async (t) => {
+  const w = await beside(t), file = join(w.fx.env.HOME, ".claude.json");
+  const trusted = () => existsSync(file) ? Object.keys(JSON.parse(readFileSync(file, "utf8")).projects) : [];
+  const first = spawnHelper(w);
+  assert.equal(first.error, undefined, JSON.stringify(first.error));
+  assert.deepEqual(trusted(), []);
+  const started = w.aweb(["start", "helper-1"]);
+  assert.equal(started.ok, true, JSON.stringify(started));
+  assert.deepEqual(trusted(), [first.result.home]);
+  const second = w.aweb(["spawn", "helper", "--team", "product", "--harness", "claude"]);
+  assert.equal(second.error, undefined, JSON.stringify(second.error));
+  assert.deepEqual(trusted(), [first.result.home, second.result.home]);
+  assert.equal(second.result.warnings.some((w) => w.includes("trust")), false, JSON.stringify(second.result.warnings));
 });
 
 test("status says nothing of a branch of an agent that has none", async (t) => {

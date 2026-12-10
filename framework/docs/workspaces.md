@@ -106,6 +106,10 @@ below it, reads the organisation from it:
   in the organisation's repositories and the team's own; `<repository>/<soul>`
   or `<package>/<soul>` names one. A team cannot offer a soul from another
   team's own repository (`E_ORG_INVALID`);
+- the team `admin` is for the people who administer the organisation: no agent
+  starts in it, whatever its `souls:` says (`E_TEAM_ADMIN`);
+- the soul `aweb-agent` comes with aweb: a team that lists it offers it, with no
+  repository or package. Its agents add a soul or a team to the file;
 - a default capability comes from the first of the organisation's repositories
   that has it, else from a package;
 - every soul takes the `aweb.messaging` that comes with aweb, at aweb's own
@@ -117,7 +121,9 @@ with aweb, that the person signed in on this machine is a member of the team
 (`E_TEAM_MEMBERSHIP`), and that this machine, which `aweb machine add` gave the
 identity home `~/.config/aw/machine`, answers to that person
 (`E_MACHINE_NOT_ADDED`); that the
-team offers the soul is the rule above. The team's key must be one the person's
+team offers the soul is the rule above. A start that names no team
+joins the one that offers the soul; of several, the one the person is a member
+of, and is refused when that is not exactly one. The team's key must be one the person's
 own founder home holds, or one kept by the hosted service they signed in at
 (`E_TEAM_ADMISSION`). It then gives `aweb.messaging`
 [the settings it needs](aweb-messaging.md), and keeps the membership it read

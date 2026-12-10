@@ -1,6 +1,7 @@
 // Package testhome keeps tests out of the user's home. A test binary that
 // imports it starts with a HOME nothing can be read from or written to, so a
-// test that keeps anything in a home fails until it sets its own.
+// test that keeps anything in a home fails until it sets its own. Nor does it
+// inherit a selected identity home: an agent's session has its own live one.
 package testhome
 
 import (
@@ -22,6 +23,11 @@ func init() {
 	home := os.Getenv("HOME")
 	if Real = os.Getenv(realHomeEnv); Real == "" {
 		Real = home
+		for _, name := range []string{"AWEB_STANDING_IDENTITY_HOME", "AWEB_IDENTITY_HOME"} {
+			if err := os.Unsetenv(name); err != nil {
+				panic(err)
+			}
+		}
 	}
 	set := func(name, value string) {
 		if err := os.Setenv(name, value); err != nil {
