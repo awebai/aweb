@@ -35,6 +35,9 @@ func TestAFoundingsTeamsAreServed(t *testing.T) {
 	serve := func(service string) (bool, error) {
 		out := founded
 		err := serveFounding(ctx, &out, service, resolver, &bytes.Buffer{})
+		if want := map[bool]string{true: base}[out.Connected]; out.Service != want {
+			t.Fatalf("says it is served at %q, not %q", out.Service, want)
+		}
 		return out.Connected, err
 	}
 	served := func(want string) {
@@ -57,7 +60,7 @@ func TestAFoundingsTeamsAreServed(t *testing.T) {
 	}
 	served("")
 	unreachable := "https://localhost:1/api"
-	if _, err := serve(unreachable); err == nil || !strings.HasPrefix(err.Error(), "acme is made, but its team main:"+w.domain+" could not be connected to "+unreachable+": ") {
+	if _, err := serve(unreachable); err == nil || !strings.HasPrefix(err.Error(), "acme is made, but its team main:"+w.domain+" could not be connected to its service: ") {
 		t.Fatalf("a service out of reach: %v", err)
 	}
 	served("")
@@ -67,9 +70,40 @@ func TestAFoundingsTeamsAreServed(t *testing.T) {
 		}
 		served(base)
 	}
-	var refused *refusal
-	if _, err := serve(unreachable); !errors.As(err, &refused) || refused.code != "team_served_elsewhere" {
+	if connected, err := serve(""); err != nil || !connected {
+		t.Fatalf("already served, with no service named: connected %t, %v", connected, err)
+	}
+	var refused *orgcreate.Error
+	if _, err := serve(unreachable); !errors.As(err, &refused) || refused.Code != "team_served_elsewhere" {
 		t.Fatalf("another service: %v", err)
 	}
 	served(base)
+}
+
+// A team the founder makes later is served where their admin team is, with
+// them connected to it, so an agent can start in it.
+func TestAFoundersLaterTeamIsServed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	founder, _, run := w.mailing(t, ctx)
+	noHomeSelected(t)
+	for _, again := range []string{"first", "again"} {
+		made := run("id", "team", "create", "--name", "crew").answer(t, "registry_url", "service_url", "status", "team_did_key", "team_id", "team_key_path")
+		if made["service_url"] != w.stack.ServerURL {
+			t.Fatalf("%s: the team is served at %v, want %s", again, made["service_url"], w.stack.ServerURL)
+		}
+	}
+	serving, err := publishedServer(ctx, w.domain, "crew", w.stack.TXTResolver(), founderTeamAuthority(w.home, w.stack.TXTResolver()))
+	if err != nil || serving != w.stack.ServerURL {
+		t.Fatalf("the team publishes %q, %v", serving, err)
+	}
+	selected, err := loadHumanParent(founder.Domain, founder.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	membership, err := readPersonMembership(selected, awid.BuildTeamID(w.domain, "crew"))
+	if err != nil || membership.awebURL == "" {
+		t.Fatalf("the founder is not connected to the team: %+v, %v", membership, err)
+	}
 }

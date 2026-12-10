@@ -75,6 +75,7 @@ func wakeServiceWorld(t *testing.T, ctx context.Context) func(goos string) wakes
 			t.Fatal(err)
 		}
 		service.GOOS, service.Version, service.Commit = goos, "0.1.0", "abc1234"
+		service.Systemd = tools
 		t.Cleanup(func() {
 			if _, err := service.Remove(context.Background()); err != nil {
 				t.Errorf("stop the test's service: %v", err)
@@ -256,8 +257,11 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 		service.GOOS = "plan9"
 		return service, err
 	}
-	for _, service := range []func() (wakeservice.Service, error){hostWakeService, nowhere} {
-		if out, err := add(service); err != nil || strings.Count(out, "\nWarning: ") != 1 {
+	noSystemd := take("linux")
+	noSystemd.Systemd = filepath.Join(t.TempDir(), "none")
+	notRunning := func() (wakeservice.Service, error) { return noSystemd, nil }
+	for _, service := range []func() (wakeservice.Service, error){hostWakeService, nowhere, notRunning} {
+		if out, err := add(service); err != nil || strings.Count(out, "\nWarning: ") != 1 || strings.Contains(out, "The wake service now runs") {
 			t.Fatalf("a machine without the service: %q, %v", out, err)
 		}
 	}

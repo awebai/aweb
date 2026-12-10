@@ -7,12 +7,14 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 )
 
 func (o foundedOrg) apply(t *testing.T, home string) (string, error) {
@@ -140,5 +142,58 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 	yes := func(string) (bool, error) { return true, nil }
 	if out, err := o.applyAsking(t, "", yes); err != nil || !strings.HasSuffix(out, removed+"Applied.\n") || recordTeams(o.published(t))["product:"+o.domain] != nil || o.published(t)["definition_commit"] != nil {
 		t.Fatalf("a file that differs from its commit: %q, %v, %v", out, err, o.published(t))
+	}
+}
+
+// An organisation changed since its founding is taken up again from a backup
+// of its founder's home, on another computer. The founding's first file would
+// undo the changes, so it is not written.
+func TestAChangedOrganisationIsTakenUpFromABackup(t *testing.T) {
+	o := foundOrg(t)
+	o.define(t, "  admin: {}\n  main: { machines: { build-1: {} } }\n")
+	if out, err := o.apply(t, ""); err != nil || !strings.HasSuffix(out, "Applied.\n") {
+		t.Fatalf("apply: %q, %v", out, err)
+	}
+	applied := o.published(t)
+
+	t.Setenv("HOME", canonicalDir(t))
+	home := filepath.Join(canonicalDir(t), o.domain)
+	if err := os.CopyFS(home, os.DirFS(o.home)); err != nil {
+		t.Fatal(err)
+	}
+	if err := filepath.WalkDir(home, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return os.Chmod(path, 0o700)
+		}
+		return os.Chmod(path, 0o600)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	create := func(directory string) orgcreate.Result {
+		t.Helper()
+		out, err := orgcreate.Create(t.Context(), orgcreate.Options{Domain: o.domain, Name: "acme", Home: home, Directory: directory, Resolver: o.stack.TXTResolver(), Client: o.client(t)})
+		if err != nil || out.Status != "created" {
+			t.Fatalf("taken up in %s: %+v, %v", directory, out, err)
+		}
+		if selected, err := personlocal.Selected(); err != nil || selected.Home != home {
+			t.Fatalf("signed in as %+v, %v", selected, err)
+		}
+		return out
+	}
+	empty := canonicalDir(t)
+	if out := create(empty); !out.DefinitionMissing {
+		t.Fatalf("did not say that the file is missing: %+v", out)
+	}
+	if _, err := os.Stat(filepath.Join(empty, "aweb-org.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("wrote a file that undoes the changes: %v", err)
+	}
+	if out := create(o.directory); out.DefinitionMissing {
+		t.Fatalf("missed the file that is there: %+v", out)
+	}
+	if now := o.published(t); !reflect.DeepEqual(now, applied) {
+		t.Fatalf("the organisation changed: %v", now)
 	}
 }

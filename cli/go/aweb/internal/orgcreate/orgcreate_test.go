@@ -148,6 +148,54 @@ func TestFoundingKeepsItsKeysOutOfTheSharedDirectory(t *testing.T) {
 	}
 }
 
+// A founding's home is whole: a copy of it elsewhere, as a backup is, goes on
+// with the keys it holds and not those where it was made.
+func TestACopiedFoundingUsesItsOwnKeys(t *testing.T) {
+	o := options(t)
+	first, err := Prepare(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := o.Home
+	o.Home = filepath.Join(o.Directory, "restored")
+	if err := os.CopyFS(o.Home, os.DirFS(made)); err != nil {
+		t.Fatal(err)
+	}
+	if err := filepath.WalkDir(o.Home, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return os.Chmod(path, 0o700)
+		}
+		return os.Chmod(path, 0o600)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(made); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Prepare(o)
+	if err != nil || restored.FounderID != first.FounderID || restored.DNS != first.DNS {
+		t.Fatalf("the restored founding: %+v, %v", restored, err)
+	}
+	if err := os.WriteFile(filepath.Join(o.Home, "admin.key"), mustRead(t, filepath.Join(o.Home, "founder.key")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Prepare(o); err == nil {
+		t.Fatal("a key that is not the founding's was used")
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func TestDirectCreateWithoutPrepareAndProofRetention(t *testing.T) {
 	original := options(t)
 	if _, err := Prepare(original); err != nil {
