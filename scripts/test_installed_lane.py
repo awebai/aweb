@@ -206,6 +206,9 @@ class Lane(Base):
         self.assertEqual(
             world.shapes["k"]["server_image"], BUILT["images"]["server"]["image_id"]
         )
+        self.assertEqual(
+            world.shapes["s"]["server_image"], BUILT["images"]["server"]["image_id"]
+        )
         self.assertIsNone(world.shapes["j"]["server_image"])
         self.assertEqual(world.shapes["m"]["services"], "alice-org.test")
         self.assertEqual(world.shapes["c"]["services"], "alice-org.test")

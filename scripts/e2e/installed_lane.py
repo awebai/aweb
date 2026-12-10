@@ -73,7 +73,9 @@ def world_shape(case: str, built: dict) -> dict:
         "namespaces": spec.get("namespaces", [founder_journey.DOMAIN]),
         "loss": spec["loss"],
         "services": spec.get("services"),
-        "server_image": built["images"]["server"]["image_id"] if case == "k" else None,
+        "server_image": built["images"]["server"]["image_id"]
+        if case in ("k", "s")
+        else None,
     }
 
 

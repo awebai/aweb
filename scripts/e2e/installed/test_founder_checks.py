@@ -958,6 +958,147 @@ class SelectedCustody(unittest.TestCase):
                 fj.check_selected_custody_refused(out, code, err, "did:aw:F")
 
 
+class Spawn(unittest.TestCase):
+    """Case s: the founder starts a team agent with nothing set by hand."""
+
+    WRITTEN = (
+        "# founders\norganization: awebai.org\nrepositories: []\npackages: {}\ndefaults:\n  capabilities: []\n"
+        "rules:\n  every-agent-answers-to-a-person: true\nteams:\n  admin: {}\n"
+    )
+
+    def test_the_written_definition_gets_one_repository_and_one_offered_soul(self):
+        edited = fj.offering(self.WRITTEN)
+        self.assertEqual(
+            edited,
+            self.WRITTEN.replace(
+                "repositories: []", "repositories: [file:///w/souls]"
+            ).replace("admin: {}", "admin: {souls: [helper]}"),
+        )
+        for other in (edited, self.WRITTEN.replace("  admin: {}\n", "")):
+            with self.subTest(other=other), self.assertRaises(fj.Unexpected):
+                fj.offering(other)
+
+    def test_a_start_is_refused_only_by_its_code(self):
+        import json
+
+        def refused(**change):
+            return json.dumps(
+                {"ok": False, "error": {"code": "E_X", "message": "m"}, **change}
+            )
+
+        fj.check_spawn_refused(refused(), 1, "", "E_X")
+        for stdout, exit_code in (
+            (refused(), 0),
+            (refused(error={"code": "E_Y"}), 1),
+            (refused(error=None), 1),
+            (refused(ok=True), 1),
+            ("", 1),
+            ("E_X", 1),
+        ):
+            with (
+                self.subTest(stdout=stdout, exit=exit_code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_spawn_refused(stdout, exit_code, "", "E_X")
+
+    def test_a_refused_start_that_leaves_an_agent_home_is_not_accepted(self):
+        import json
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        for leaves in (False, True):
+            journey = fj.Journey.__new__(fj.Journey)
+            journey.fs = Path(tempfile.mkdtemp())
+
+            def spawn(name, home, cwd, journey=journey, leaves=leaves):
+                if leaves:
+                    (journey.fs / cwd / "agents/helper/instances/helper-1").mkdir(
+                        parents=True
+                    )
+                answer = {"ok": False, "error": {"code": "E_X"}}
+                return subprocess.CompletedProcess([], 1, json.dumps(answer), "")
+
+            journey.spawn = spawn
+            if not leaves:
+                journey.spawn_refused("n", "E_X")
+            else:
+                with self.assertRaises(fj.Unexpected):
+                    journey.spawn_refused("n", "E_X")
+
+    def test_the_agent_answers_to_the_founder(self):
+        answer = {"outcome": "nearest_human", "human_id": "did:aw:F"}
+        fj.check_answers_to(answer, 0, "did:aw:F")
+        for change, exit_code in (
+            ({}, 1),
+            ({"outcome": "no_human"}, 0),
+            ({"human_id": "did:aw:X"}, 0),
+            ({"human_id": None}, 0),
+        ):
+            with self.subTest(change=change), self.assertRaises(fj.Unexpected):
+                fj.check_answers_to({**answer, **change}, exit_code, "did:aw:F")
+
+    def test_the_agent_s_row_is_a_local_member_s(self):
+        created = {
+            "domain": DOMAIN,
+            "admin_certificate": {"team_did_key": "did:key:T"},
+        }
+        admission = {
+            "certificate_id": "c-1",
+            "member_did_key": "did:key:S",
+            "alias": "helper-1",
+        }
+        self.assertEqual(
+            fj.seat_row(created, admission),
+            {
+                "domain": DOMAIN,
+                "name": "admin",
+                "team_did_key": "did:key:T",
+                "certificate_id": "c-1",
+                "member_did_key": "did:key:S",
+                "member_did_aw": "",
+                "alias": "helper-1",
+                "identity_scope": "local",
+            },
+        )
+
+    def test_the_founder_adds_the_computer_she_is_on_with_no_unlock(self):
+        home = fj.SPAWN_MACHINE_HOME
+        enrolment = Machine()
+        answers = enrolment.answers()
+        answers["machine-create"] = enrolment.created(identity_home=home)
+        answers["machine-invite"] = enrolment.invited(
+            parent={"kind": "identity", "id": "did:aw:F"}, domain=DOMAIN
+        )
+        journey, calls = enrolment.journey(answers)
+        journey.cli = "p-cli"
+        journey.add_own_machine("did:aw:F")
+        self.assertTrue(
+            all(
+                c["argv"][:7]
+                == ["docker", "exec", "-it", "-w", "/w/exchange", "p-cli", "aweb"]
+                for c in calls
+            )
+        )
+        prompts = {c["name"]: [p[0] for p in c["prompts"]] for c in calls}
+        self.assertEqual(prompts["machine-approve"], ["fingerprint"])
+        self.assertIn(home, calls[0]["argv"])
+
+    def test_a_start_sets_nothing_by_hand(self):
+        journey = fj.Journey.__new__(fj.Journey)
+        journey.cli = "p-cli"
+        calls = []
+        journey.call = lambda name, argv, timeout=None: calls.append(argv)
+        journey.spawn("n", "/w/stranger")
+        self.assertEqual(
+            calls[0],
+            (
+                "docker exec -w /w/cwd -e HOME=/w/stranger p-cli aweb --json spawn helper --team admin "
+                "--harness claude --no-launch"
+            ).split(),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 

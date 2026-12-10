@@ -107,6 +107,11 @@ MACHINE_INSTALLED = f"{MACHINE_USER_HOME}/aweb-pair"
 MACHINE_HOME = f"{MACHINE_USER_HOME}/identity"
 # The founder home runs a handed-off admit request again while it is pending or busy, at most this many times.
 ADMIT_RUNS = 3
+# Case s's computer: the machine's identity home, where `aweb spawn` looks for it, and the soul its team offers.
+SPAWN_MACHINE_HOME = "/w/user/.config/aw/machine"
+SPAWN_SOUL = "helper"
+# Where the pair's package catalog has oats.framework (framework/package-catalog.json).
+FRAMEWORK_URL = "https://github.com/awebai/aweb.git"
 # K10: Bob reads his inbox for the agent's reply at most this many times, this many seconds apart.
 REPLY_READS = 6
 REPLY_INTERVAL = 20
@@ -490,15 +495,16 @@ def check_person_joined(
     domain: str,
     certificate_id: str,
     team: str = f"admin:{DOMAIN}",
+    alias: str = "bob",
 ) -> None:
     """An outside person's `team join` to TEAM (admin:awebai.org unless named) with the invitation issued to them: STATUS (joined, then
-    already_joined), alias bob, their own keys and namespace, the invited certificate, active, and their signature
+    already_joined), ALIAS, their own keys and namespace, the invited certificate, active, and their signature
     described on a line of the terminal they answered at (STDERR: that terminal's transcript, which also holds the
     unlock prompt's preamble)."""
     want = {
         "status": status,
         "team_id": team,
-        "alias": "bob",
+        "alias": alias,
         "certificate_id": certificate_id,
         "member_did_aw": person,
         "member_did_key": key,
@@ -523,15 +529,16 @@ def check_invited(
     key: str,
     domain: str,
     team: str = f"admin:{DOMAIN}",
+    alias: str = "bob",
 ) -> str:
     """The founder home's `team invite` of an outside person into TEAM (admin:awebai.org unless named) (aweb team_invite.go
-    teamInviteOutput): invited, alias bob, the person's own did:aw, did:key and namespace, a certificate id and an
+    teamInviteOutput): invited, with ALIAS, the person's own did:aw, did:key and namespace, a certificate id and an
     invitation; that certificate id."""
     ok = (
         exit_code == 0
         and answer.get("status") == "invited"
         and answer.get("team_id") == team
-        and answer.get("alias") == "bob"
+        and answer.get("alias") == alias
         and answer.get("member_did_aw") == person
         and answer.get("member_did_key") == key
         and answer.get("member_domain") == domain
@@ -540,7 +547,7 @@ def check_invited(
     )
     if not ok:
         raise Unexpected(
-            f"the invite exited {exit_code} with {answer}; expected {person} of {domain} invited as bob"
+            f"the invite exited {exit_code} with {answer}; expected {person} of {domain} invited as {alias}"
         )
     return answer["certificate_id"]
 
@@ -627,6 +634,64 @@ def person_row(
         "member_did_aw": person,
         "alias": "bob",
         "identity_scope": "global",
+    }
+
+
+def offering(definition: str) -> str:
+    """DEFINITION, the aweb-org.yaml `aweb org create` writes (orgcreate.Definition), with the founder's souls as its
+    repository and SPAWN_SOUL offered by the admin team."""
+    for written, edited in (
+        ("\nrepositories: []\n", "\nrepositories: [file:///w/souls]\n"),
+        ("\n  admin: {}\n", f"\n  admin: {{souls: [{SPAWN_SOUL}]}}\n"),
+    ):
+        if definition.count(written) != 1:
+            raise Unexpected(f"aweb-org.yaml has no one {written!r}: {definition!r}")
+        definition = definition.replace(written, edited)
+    return definition
+
+
+def check_spawn_refused(stdout: str, exit_code: int, stderr: str, code: str) -> None:
+    """`aweb spawn --json` refused with CODE: exit nonzero, its one JSON answer not ok."""
+    try:
+        answer = json.loads(stdout)
+    except ValueError:
+        answer = None
+    error = answer.get("error") if isinstance(answer, dict) else None
+    if (
+        exit_code == 0
+        or not isinstance(error, dict)
+        or answer.get("ok") is not False
+        or error.get("code") != code
+    ):
+        raise Unexpected(
+            f"the start exited {exit_code} with {stdout.strip()[-600:]!r} {stderr.strip()[-600:]!r}; "
+            f"expected it refused with {code}"
+        )
+
+
+def check_answers_to(answer: dict, exit_code: int, person: str) -> None:
+    """`who` of an agent's identity home: its nearest human is PERSON."""
+    if (
+        exit_code != 0
+        or answer.get("outcome") != "nearest_human"
+        or answer.get("human_id") != person
+    ):
+        raise Unexpected(
+            f"the agent's who exited {exit_code} with {answer}; expected it to answer to {person}"
+        )
+
+
+def seat_row(created: dict, admission: dict) -> dict:
+    """The admin team's unrevoked certificate row for an agent ADMISSION admitted: a local member, by its key."""
+    return {
+        "domain": created["domain"],
+        "name": "admin",
+        "team_did_key": created["admin_certificate"]["team_did_key"],
+        "certificate_id": admission.get("certificate_id"),
+        "member_did_key": admission.get("member_did_key"),
+        "member_did_aw": "",
+        "alias": admission.get("alias"),
+        "identity_scope": "local",
     }
 
 
@@ -898,6 +963,13 @@ CASES = {
         "loss": None,
         "namespaces": [DOMAIN, PERSON_DOMAIN],
     },
+    # The founder starts a team agent on her own computer, from the directory `aweb org create` wrote, with nothing
+    # set by hand: `aweb spawn` (framework lib/seat-settings.mjs), its refusals first.
+    "s": {
+        "origin": DEFAULT_ORIGIN,
+        "loss": None,
+        "namespaces": [DOMAIN, SECOND_DOMAIN],
+    },
     # AW Tests' case (a) (b0b1072d) at 6817858d: j's D1, J1 and J3, then the same Bob, with the same ID and key,
     # invited into and joining a second organisation's admin team; both rosters read back.
     "a": {
@@ -1105,7 +1177,7 @@ class Journey:
             "/w/cwd",
             "--entrypoint",
             "sleep",
-            self.state["image"],
+            self.machine_image if self.case == "s" else self.state["image"],
             "infinity",
         ]
         result = self.call("cli-start", argv)
@@ -2472,10 +2544,7 @@ class Journey:
         return answer, result
 
     def add_machine(self, person: str, domain: str) -> tuple[str, dict]:
-        """PERSON of DOMAIN adds their machine: the machine's registered identity with no address, the person's
-        invitation for it, the machine's request, the person's receive, the person's approval at their terminal
-        (the fingerprint the machine was given, then one unlock), and the machine's import; its did:aw and the
-        import's answer."""
+        """PERSON of DOMAIN adds their machine, another computer, unlocking their key to approve it."""
 
         def machine_cli(*argv: str) -> list[str]:
             return self.machine_exec(CLI, "--identity-home", MACHINE_HOME, *argv)
@@ -2493,6 +2562,22 @@ class Journey:
                 home=self.homes[person],
             )
 
+        unlock = (
+            "unlock",
+            re.escape("Passphrase for that human key: "),
+            self.passphrases[person],
+        )
+        return self.machine_added(
+            person, domain, MACHINE_HOME, machine_cli, person_cli, [unlock]
+        )
+
+    def machine_added(
+        self, person: str, domain: str, home: str, machine_cli, person_cli, unlock=()
+    ) -> tuple[str, dict]:
+        """PERSON of DOMAIN adds the machine whose identity home is HOME: the machine's registered identity with no
+        address, the person's invitation for it, the machine's request, the person's receive, the person's
+        approval at their terminal (the fingerprint the machine was given, then UNLOCK's prompts), and the
+        machine's import; its did:aw and the import's answer."""
         created = self.at_terminal(
             "machine-create",
             machine_cli(
@@ -2502,7 +2587,7 @@ class Journey:
         machine = check_machine_created(
             self.terminal_answer("machine-create", created),
             created["exit"],
-            MACHINE_HOME,
+            home,
             self.origin,
         )
         invited = self.at_terminal(
@@ -2569,11 +2654,7 @@ class Journey:
                     ),
                     "y",
                 ),
-                (
-                    "unlock",
-                    re.escape("Passphrase for that human key: "),
-                    self.passphrases[person],
-                ),
+                *unlock,
             ],
         )
         imported = self.at_terminal(
@@ -2908,11 +2989,15 @@ class Journey:
             f"the founder's admission did not settle in {ADMIT_RUNS} runs: {result.stdout.strip()[:800]}"
         )
 
-    def k(self) -> None:
-        service = self.state.get("server", {}).get("origin")
-        if self.state.get("server", {}).get("live") != "200" or not service:
+    def service(self) -> str:
+        """The origin of the world's started aweb server."""
+        server = self.state.get("server", {})
+        if server.get("live") != "200" or not server.get("origin"):
             raise Unexpected("the world has no started aweb server")
-        # D1 founded, as w1 founds it; case k reads no founder-read.
+        return server["origin"]
+
+    def founded_and_joined(self) -> dict:
+        """D1 founded, as w1 founds it, with no founder-read, and J1: its founder joined; the create's answer."""
         prepared = self.prepare("main")
         self.publish(prepared)
         first = self.aw_call(
@@ -2925,46 +3010,10 @@ class Journey:
         self.roster(first)
         # J1: the selected founder joins her own admin membership with no terminal.
         self.founder_join("founder-join", first)
-        # J3: the founding home invites an outside keychain person, who joins at his own terminal.
-        self.issue_namespace()
-        self.start_person()
-        bob, bob_key = self.enrol("bob")
-        invited = self.native_raw(
-            "invite-bob",
-            [
-                CLI,
-                "team",
-                "invite",
-                bob,
-                "--human-domain",
-                PERSON_DOMAIN,
-                "--name",
-                "bob",
-                "--team",
-                f"admin:{DOMAIN}",
-                "--founder-home",
-                "/w/homes/main",
-                "--json",
-            ],
-        )
-        invite = self.answer_of("invite-bob", invited)
-        certificate = check_invited(
-            invite, invited.returncode, bob, bob_key, PERSON_DOMAIN
-        )
-        answer, terminal = self.person_join("bob-join", bob, invite["invitation"])
-        check_person_joined(
-            self.answer_of(
-                "bob-join", subprocess.CompletedProcess([], terminal["exit"], answer)
-            ),
-            terminal["exit"],
-            terminal["stdout"],
-            "joined",
-            bob,
-            bob_key,
-            PERSON_DOMAIN,
-            certificate,
-        )
-        self.roster(first, [person_row(first, certificate, bob, bob_key)])
+        return first
+
+    def bind_admin_team(self, service: str) -> None:
+        """K1 and K2: the admin team registered with SERVICE and its server record published."""
         # K1: the admin team registered with the service; the founder home holds no team key of its own.
         if (self.fs / "homes" / "main" / "team-keys").exists():
             raise Unexpected("the founder home already holds team-keys before K1")
@@ -3015,6 +3064,82 @@ class Journey:
         # What the commands did: neither copied a team key into the founder home.
         if (self.fs / "homes" / "main" / "team-keys").exists():
             raise Unexpected("the founder home holds team-keys after K1 and K2")
+
+    def connect_founder(self, first: dict, service: str) -> None:
+        """K4: the founder connects to SERVICE for her admin team."""
+        # K4: the founder connects with no terminal and no unlock.
+        connected = self.native_raw(
+            "k4-founder-connect",
+            [
+                CLI,
+                "workspace",
+                "connect",
+                "--human",
+                first["founder_id"],
+                "--human-domain",
+                DOMAIN,
+                "--service",
+                service,
+                "--team",
+                f"admin:{DOMAIN}",
+                "--json",
+            ],
+        )
+        check_connected(
+            self.answer_of("k4-founder-connect", connected),
+            connected.returncode,
+            connected.stderr,
+            service,
+            "founder",
+            first["founder_id"],
+            unlocks=0,
+            least=1,
+        )
+
+    def k(self) -> None:
+        service = self.service()
+        first = self.founded_and_joined()
+        # J3: the founding home invites an outside keychain person, who joins at his own terminal.
+        self.issue_namespace()
+        self.start_person()
+        bob, bob_key = self.enrol("bob")
+        invited = self.native_raw(
+            "invite-bob",
+            [
+                CLI,
+                "team",
+                "invite",
+                bob,
+                "--human-domain",
+                PERSON_DOMAIN,
+                "--name",
+                "bob",
+                "--team",
+                f"admin:{DOMAIN}",
+                "--founder-home",
+                "/w/homes/main",
+                "--json",
+            ],
+        )
+        invite = self.answer_of("invite-bob", invited)
+        certificate = check_invited(
+            invite, invited.returncode, bob, bob_key, PERSON_DOMAIN
+        )
+        answer, terminal = self.person_join("bob-join", bob, invite["invitation"])
+        check_person_joined(
+            self.answer_of(
+                "bob-join", subprocess.CompletedProcess([], terminal["exit"], answer)
+            ),
+            terminal["exit"],
+            terminal["stdout"],
+            "joined",
+            bob,
+            bob_key,
+            PERSON_DOMAIN,
+            certificate,
+        )
+        self.roster(first, [person_row(first, certificate, bob, bob_key)])
+        self.bind_admin_team(service)
         team = ["--service", service, "--team", f"admin:{DOMAIN}", "--json"]
         # K3: Bob connects at his terminal, one unlock.
         answer, terminal = self.person_command(
@@ -3040,30 +3165,7 @@ class Journey:
             unlocks=1,
             least=1,
         )
-        # K4: the founder connects with no terminal and no unlock.
-        connected = self.native_raw(
-            "k4-founder-connect",
-            [
-                CLI,
-                "workspace",
-                "connect",
-                "--human",
-                first["founder_id"],
-                "--human-domain",
-                DOMAIN,
-                *team,
-            ],
-        )
-        check_connected(
-            self.answer_of("k4-founder-connect", connected),
-            connected.returncode,
-            connected.stderr,
-            service,
-            "founder",
-            first["founder_id"],
-            unlocks=0,
-            least=1,
-        )
+        self.connect_founder(first, service)
         # K5: Bob's message to the founder, one unlock, at least two signatures.
         answer, terminal = self.person_command(
             "k5-bob-send",
@@ -3128,6 +3230,231 @@ class Journey:
         self.wake_registered(seat, home)
         # K10: delivery plus a client reply, not product step 7: Bob mails his agent and its Hermes answers.
         self.agent_replies(bob, seat, home, request)
+
+    def s(self) -> None:
+        service = self.service()
+        self.prepare_spawner()
+        first = self.founded_and_joined()
+        self.bind_admin_team(service)
+        self.connect_founder(first, service)
+        founder = first["founder_id"]
+        self.offer_soul(self.fs / "cwd")
+        # S1: a HOME where nobody has signed in, and S2: the founder's own, before her machine is added.
+        (self.fs / "stranger").mkdir(mode=0o700)
+        self.spawn_refused("s1-spawn-stranger", "E_TEAM_MEMBERSHIP", home="/w/stranger")
+        self.spawn_refused("s2-spawn-no-machine", "E_MACHINE_NOT_ADDED")
+        # S3: she adds this computer, signing with no unlock.
+        self.add_own_machine(founder)
+        # S4: her agent starts, and is a member of her team that answers to her.
+        result = self.spawn("s4-spawn")
+        if result.returncode:
+            raise Unexpected(
+                f"the start exited {result.returncode}: {result.stdout.strip()[-800:]} {result.stderr.strip()[-800:]}"
+            )
+        self.answer_of("s4-spawn", result)
+        homes = self.agent_homes(self.fs / "cwd")
+        if len(homes) != 1:
+            raise Unexpected(f"the start left the agent homes {homes}, not one")
+        files = {
+            path.name: json.loads(path.read_text(encoding="utf-8"))
+            for path in (homes[0] / seat_case.ARTIFACTS).glob("*-result.json")
+        }
+        admitted = files.get("07-result.json", {})
+        admission = admitted.get("admission") or {}
+        seat_case.check_started(
+            files, admission, admitted.get("binding_id"), f"admin:{DOMAIN}"
+        )
+        self.roster(first, [seat_row(first, admission)])
+        seat_home = f"/w/{(homes[0] / seat_case.SEAT_HOME).relative_to(self.fs)}"
+        asked = self.native_raw(
+            "s4-who", [CLI, "--identity-home", seat_home, "who", "--json"]
+        )
+        check_answers_to(self.answer_of("s4-who", asked), asked.returncode, founder)
+        # S5: in another organisation's admin team, which she joins, nothing here can admit an agent.
+        second = self.prepare(
+            "second-org", name="s5-prepare", domain=SECOND_DOMAIN, cwd="/w/cwd-second"
+        )
+        self.publish(second)
+        created = self.aw_call(
+            "s5-create",
+            finish_argv(second, "second", SECOND_DOMAIN),
+            Expect(0, "created", "organisation_ready"),
+            second["registry_url"],
+            domain=SECOND_DOMAIN,
+            cwd="/w/cwd-second",
+        )
+        check_originals(second, created, ORIGINAL)
+        check_retained_other(created, first)
+        self.join_second(first)
+        self.offer_soul(self.fs / "cwd-second")
+        self.spawn_refused("s5-spawn-second", "E_TEAM_ADMISSION", cwd="cwd-second")
+
+    def prepare_spawner(self) -> None:
+        """What the founder's computer has before she starts an agent: a repository with one soul, and a `claude` on
+        PATH, which no start here runs. The world has no outside network, so git reads FRAMEWORK_URL, where a pair
+        takes its framework package, from a local repository holding the pair's source revision."""
+        source = self.fs / "aweb.git"
+        source.mkdir()
+        seat_case.git("init", "-q", "--bare", cwd=source)
+        seat_case.git(
+            "fetch",
+            "-q",
+            "--depth",
+            "1",
+            f"file://{REPO_ROOT}",
+            f"{self.revision}:refs/heads/main",
+            cwd=source,
+        )
+        souls = self.fs / "souls"
+        soul = souls / "souls" / SPAWN_SOUL
+        soul.mkdir(parents=True)
+        (soul / "soul.yaml").write_text(
+            f"schemaVersion: 2\nname: {SPAWN_SOUL}\ndescription: The founder's team agent\nwork: directory\n"
+        )
+        (soul / "AGENTS.md").write_text("# Helper\n\nThe founder's team agent.\n")
+        seat_case.git("init", "-q", "-b", "main", cwd=souls)
+        seat_case.git("add", "-A", cwd=souls)
+        seat_case.git("commit", "-qm", "the founder's souls", cwd=souls)
+        prepared = self.call(
+            "s-computer",
+            [
+                "docker",
+                "exec",
+                "--user",
+                "0",
+                self.cli,
+                "sh",
+                "-eu",
+                "-c",
+                f"git config --system url.file:///w/aweb.git.insteadOf {FRAMEWORK_URL}; "
+                "ln -s /bin/false /usr/local/bin/claude",
+            ],
+        )
+        if prepared.returncode:
+            raise Unexpected(
+                f"the founder's computer was not prepared: {prepared.stderr.strip()}"
+            )
+
+    def offer_soul(self, directory: Path) -> None:
+        """The aweb-org.yaml `aweb org create` wrote in DIRECTORY, edited as its owner edits it: the repository with
+        the soul, which the admin team offers."""
+        path = directory / "aweb-org.yaml"
+        path.write_text(offering(path.read_text(encoding="utf-8")), encoding="utf-8")
+
+    def spawn(
+        self, name: str, home: str = "/w/user", cwd: str = "cwd"
+    ) -> subprocess.CompletedProcess:
+        """`aweb spawn` in CWD as whoever HOME is, launching nothing; its raw result."""
+        return self.call(
+            name,
+            [
+                "docker",
+                "exec",
+                "-w",
+                f"/w/{cwd}",
+                "-e",
+                f"HOME={home}",
+                self.cli,
+                CLI,
+                "--json",
+                "spawn",
+                SPAWN_SOUL,
+                "--team",
+                "admin",
+                "--harness",
+                "claude",
+                "--no-launch",
+            ],
+            timeout=seat_case.SPAWN_TIMEOUT,
+        )
+
+    def agent_homes(self, directory: Path) -> list[Path]:
+        return sorted(directory.glob("agents/*/instances/*"))
+
+    def spawn_refused(
+        self, name: str, code: str, home: str = "/w/user", cwd: str = "cwd"
+    ) -> None:
+        """A start refused with CODE, leaving no new home under CWD's agents/."""
+        before = self.agent_homes(self.fs / cwd)
+        result = self.spawn(name, home, cwd)
+        check_spawn_refused(result.stdout, result.returncode, result.stderr, code)
+        after = self.agent_homes(self.fs / cwd)
+        if after != before:
+            raise Unexpected(f"the refused start left the agent homes {after}")
+
+    def add_own_machine(self, founder: str) -> None:
+        """The founder adds the computer she is on, its identity in SPAWN_MACHINE_HOME."""
+
+        def here(*argv: str) -> list[str]:
+            return ["docker", "exec", "-it", "-w", "/w/exchange", self.cli, CLI, *argv]
+
+        def machine_cli(*argv: str) -> list[str]:
+            return here("--identity-home", SPAWN_MACHINE_HOME, *argv)
+
+        def person_cli(*argv: str) -> list[str]:
+            return here(
+                "id", "child", "--human", founder, "--human-domain", DOMAIN, *argv
+            )
+
+        self.machine_added(founder, DOMAIN, SPAWN_MACHINE_HOME, machine_cli, person_cli)
+
+    def join_second(self, first: dict) -> None:
+        """The second organisation invites the first's founder, who joins its admin team with no terminal."""
+        team = f"admin:{SECOND_DOMAIN}"
+        invited = self.native_raw(
+            "s5-invite",
+            [
+                CLI,
+                "team",
+                "invite",
+                first["founder_id"],
+                "--human-domain",
+                DOMAIN,
+                "--name",
+                "guest",
+                "--team",
+                team,
+                "--founder-home",
+                "/w/homes/second-org",
+                "--json",
+            ],
+        )
+        invite = self.answer_of("s5-invite", invited)
+        certificate = check_invited(
+            invite,
+            invited.returncode,
+            first["founder_id"],
+            first["founder_key"],
+            DOMAIN,
+            team,
+            "guest",
+        )
+        joined = self.native_raw(
+            "s5-join",
+            [
+                CLI,
+                "team",
+                "join",
+                "--human",
+                first["founder_id"],
+                "--human-domain",
+                DOMAIN,
+                "--json",
+            ],
+            stdin=invite["invitation"] + "\n",
+        )
+        check_person_joined(
+            self.answer_of("s5-join", joined),
+            joined.returncode,
+            joined.stderr,
+            "joined",
+            first["founder_id"],
+            first["founder_key"],
+            DOMAIN,
+            certificate,
+            team,
+            "guest",
+        )
 
     def m(self) -> None:
         import mailbox_case
@@ -3262,7 +3589,7 @@ class Journey:
             raise Unexpected(str(failed)) from failed
 
     def run(self) -> None:
-        if self.case in ("j", "m", "k", "a", "c"):
+        if self.case in ("j", "m", "k", "a", "c", "s"):
             self.e5 = self.adapter()
             self.person = f"{self.state['project']}-person"
             self.exchange = self.fs / "exchange"
@@ -3272,7 +3599,7 @@ class Journey:
             for directory in ("cwd-second", "issuer"):
                 (self.fs / directory).mkdir(mode=0o700)
             self.passphrases, self.homes = {}, {}
-        if self.case == "k":
+        if self.case in ("k", "s"):
             self.machine = f"{self.state['project']}-machine"
             self.machine_image = os.environ.get(MACHINE_IMAGE_ENV, "")
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", self.machine_image):

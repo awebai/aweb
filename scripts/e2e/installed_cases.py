@@ -24,6 +24,7 @@ REQUIRED_CASES = [
     "j",
     "m",
     "k",
+    "s",
     "a",
     "c",
 ]
