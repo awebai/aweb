@@ -299,7 +299,8 @@ A message is marked read once Claude takes it, by the plugin's hook: where
 Claude's settings turn hooks off, it is shown and stays unread.
 
 Claude's banner then says `plugin not installed`: it lists installed plugins
-only, and the channel works. Mail that arrives while Claude shows a question,
+only, and the channel works. The plugin says that it is running, beside it.
+Mail that arrives while Claude shows a question,
 or works, waits, and Claude takes it afterwards.
 
 Where Claude ignores the channel (a telemetry opt-out, or an account with no
