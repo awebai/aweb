@@ -68,6 +68,7 @@ def admit(args):
             raise Refused("hosted-founder is only an aweb-cloud branch diagnostic")
         if (
             args.image
+            or args.image_archive
             or args.files
             or args.aweb_source
             or not args.pair
@@ -103,14 +104,14 @@ def admit(args):
     if bool(args.pair) != bool(args.pair_receipt_sha256):
         raise Refused("--pair and --pair-receipt-sha256 go together")
     if args.project == "servers":
-        if args.files or args.image or args.aweb_source:
+        if args.files or args.image or args.image_archive or args.aweb_source:
             raise Refused(
                 "--files, --image and --aweb-source are aweb's and Cloud's inputs, not servers'"
             )
         if not args.steps:
             raise Refused("--project servers needs --steps, the reviewed spec")
     elif args.project == "aweb":
-        if args.image or args.aweb_source:
+        if args.image or args.image_archive or args.aweb_source:
             raise Refused("--image and --aweb-source are Cloud's inputs, not aweb's")
     else:
         cloud = release.CLOUD_PROJECTS[args.project]
@@ -118,6 +119,8 @@ def admit(args):
             raise Refused(
                 "--files is aweb's input: Cloud installs aweb from PyPI per its lock"
             )
+        if args.image_archive and not args.image:
+            raise Refused("--image-archive is the export of the image --image names")
         if args.image and not release.IMAGE.fullmatch(args.image):
             raise Refused("--image must be <repository>@sha256:<index>")
         if (
@@ -654,7 +657,14 @@ def cloud_runtime(
     archive = None if gate_only else directory / "cloud-image.tar"
     # Cloud's gate proves the index and its amd64 member separately: the guest
     # gets the index as its release image and runs the member resolved here.
-    image = None if gate_only else release.image_archive(args.image, run_id, archive)
+    if gate_only:
+        image = None
+    elif args.image_archive:
+        image = release.exported_image_archive(
+            args.image, args.image_archive, args.sha, run_id, archive
+        )
+    else:
+        image = release.image_archive(args.image, run_id, archive)
     sink = sink_path = None
     if record.get("journeys"):
         sink_path = directory / "sink.bundle"

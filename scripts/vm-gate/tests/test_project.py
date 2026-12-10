@@ -1103,6 +1103,37 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         with patch.object(project.release, "image_archive", self.pilot_resolved):
             return self.invoke("aweb-cloud", "--image", PILOT_INDEX, *extra)
 
+    def test_aweb_cloud_release_gate_takes_the_image_from_its_export(self):
+        self.without_hermes_key()
+        self.pilot_evidence()
+        seen = []
+
+        def exported(image, export, revision, run_id, out):
+            seen.append((export, revision))
+            return self.pilot_resolved(image, run_id, out)
+
+        def pulled(*args):
+            raise AssertionError("the image is read from its export, not a registry")
+
+        with (
+            patch.object(project.release, "exported_image_archive", exported),
+            patch.object(project.release, "image_archive", pulled),
+        ):
+            code, receipt = self.invoke(
+                "aweb-cloud", "--image", PILOT_INDEX, "--image-archive", "/export.tar"
+            )
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(seen, [("/export.tar", receipt["sha"])])
+        [call] = self.calls
+        self.assertIn(f"RELEASE_IMAGE={PILOT_INDEX}", call["command"])
+        self.assertIn(f"RELEASE_IMAGE_MEMBER={MEMBER_DIGEST}", call["command"])
+
+    def test_an_image_export_without_its_image_is_refused(self):
+        code, receipt = self.invoke("aweb-cloud", "--image-archive", "/export.tar")
+        self.assertEqual(code, 2)
+        self.assertIn("--image-archive", receipt["vm_gate"]["error"])
+        self.assertEqual(self.calls, [])
+
     def test_aweb_cloud_release_gate_runs_the_pilots_target_with_its_own_image_names(
         self,
     ):

@@ -15,6 +15,7 @@ from unittest.mock import patch
 from vm_gate import budget, release
 from vm_gate.errors import Infrastructure, Refused
 from vm_gate.cli import main
+from oci_fixture import cloud_archive
 from test_config import hashes
 from test_source import GitFixture, git
 
@@ -453,6 +454,94 @@ class ArchiveConfig(unittest.TestCase):
             write_archive(archive, "arm64")
             with self.assertRaises(release.Refused):
                 release.shipped_member(archive)
+
+
+class ExportedImageArchive(unittest.TestCase):
+    """The release image from its own OCI export, as the archive a registry pull would have saved."""
+
+    REVISION = "c" * 40
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.export, self.out = self.root / "export.tar", self.root / "out.tar"
+
+    def resolve(self, index, revision=None):
+        return release.exported_image_archive(
+            f"ghcr.io/x/y@{index}",
+            self.export,
+            revision or self.REVISION,
+            "vm-1",
+            self.out,
+        )
+
+    def test_the_amd64_member_is_saved_under_the_run_tag(self):
+        made = cloud_archive(self.export, self.REVISION)
+        resolved = self.resolve(made["index"])
+        self.assertEqual(
+            resolved,
+            {
+                "image": f"ghcr.io/x/y@{made['index']}",
+                "member": made["manifest"],
+                "config": made["config"],
+                "member_architecture": "amd64",
+                "archive_sha256": hashlib.sha256(self.out.read_bytes()).hexdigest(),
+            },
+        )
+        with tarfile.open(self.out) as tar:
+            [named] = json.load(tar.extractfile("index.json"))["manifests"]
+            [saved] = json.load(tar.extractfile("manifest.json"))
+            blobs = {n for n in tar.getnames() if n.startswith("blobs/")}
+            for name in blobs:
+                data = tar.extractfile(name).read()
+                self.assertEqual(hashlib.sha256(data).hexdigest(), Path(name).name)
+            manifest = json.load(
+                tar.extractfile("blobs/sha256/" + made["manifest"].split(":")[1])
+            )
+        self.assertEqual(named["digest"], made["manifest"])
+        self.assertEqual(
+            named["annotations"]["io.containerd.image.name"], "ghcr.io/x/y:gate-vm-1"
+        )
+        self.assertEqual(saved["RepoTags"], ["ghcr.io/x/y:gate-vm-1"])
+        layers = [d["digest"].split(":")[1] for d in manifest["layers"]]
+        self.assertEqual(saved["Layers"], ["blobs/sha256/" + d for d in layers])
+        # The other platform and the attestations stay out of the guest.
+        self.assertEqual(
+            {Path(n).name for n in blobs},
+            {made["manifest"].split(":")[1], made["config"].split(":")[1], *layers},
+        )
+
+    def test_another_index_revision_or_platform_is_refused(self):
+        made = cloud_archive(self.export, self.REVISION)
+        with self.assertRaisesRegex(Refused, "not the image"):
+            self.resolve("sha256:" + "0" * 64)
+        with self.assertRaisesRegex(Refused, "revision"):
+            self.resolve(made["index"], "d" * 40)
+        made = cloud_archive(self.export, self.REVISION, platforms=("arm64",))
+        with self.assertRaisesRegex(Refused, "linux/amd64"):
+            self.resolve(made["index"])
+        self.assertFalse(self.out.exists())
+
+    def test_a_blob_that_is_not_its_digest_is_refused(self):
+        made = cloud_archive(self.export, self.REVISION)
+        layout = made["layout"]
+        layout.blobs[made["config"]] += b" "
+        layout.write(
+            self.export,
+            {
+                "mediaType": "application/vnd.oci.image.index.v1+json",
+                "digest": made["index"],
+                "size": len(layout.blobs[made["index"]]),
+            },
+        )
+        with self.assertRaisesRegex(Refused, "is not its digest"):
+            self.resolve(made["index"])
+
+    def test_a_file_that_is_no_layout_is_refused(self):
+        self.export.write_bytes(b"not a tar")
+        with self.assertRaisesRegex(Refused, "not a readable OCI layout"):
+            self.resolve("sha256:" + "0" * 64)
 
 
 STUB_MAKE = """#!/bin/bash

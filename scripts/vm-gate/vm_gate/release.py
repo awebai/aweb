@@ -7,6 +7,7 @@ image as a docker archive when it is a release, and a test-only Hermes key.
 
 import ast
 import hashlib
+import io
 import json
 import math
 import os
@@ -22,6 +23,7 @@ from pathlib import Path
 from .config import child_environment
 from .errors import Infrastructure, Refused
 from .executor import LOGS, REMOTE, Executor
+from .images import REVISION_LABEL, Graph
 
 Q = shlex.quote
 # A release qualifies the amd64 image that production runs, on every host:
@@ -691,6 +693,97 @@ def image_archive(image, run_id, out, platform=RELEASE_PLATFORM):
         "member_architecture": architecture,
         "archive_sha256": sha256(out),
     }
+
+
+def exported_image_archive(
+    image, export, revision, run_id, out, platform=RELEASE_PLATFORM
+):
+    """image_archive from the image's own OCI export instead of its registry.
+
+    The export's layout must name the index --image names, and every blob the
+    index reaches is checked against its digest. Its one `platform` member,
+    whose config must carry the revision under test, is written to `out` as
+    the `docker save` archive image_archive would have made of it."""
+    match = IMAGE.fullmatch(image)
+    if match is None:
+        raise Refused("--image must be <repository>@sha256:<index>")
+    try:
+        with tarfile.open(export) as tar:
+            graph = Graph(tar)
+            if "index.json" not in graph.members:
+                raise Refused(f"{export} is not an OCI layout: no index.json")
+            named = json.load(tar.extractfile("index.json")).get("manifests") or []
+            if [d.get("digest") for d in named] != [match["index"]]:
+                raise Refused(
+                    f"{export} holds {[d.get('digest') for d in named]}, not the image {match['index']}"
+                )
+            member = graph.index(named[0], platform)
+            manifest = graph.blob(member, keep=True)
+            config = graph.blob(manifest["config"], keep=True)
+            label = ((config.get("config") or {}).get("Labels") or {}).get(
+                REVISION_LABEL
+            )
+            if label != revision:
+                raise Refused(
+                    f"the exported image's revision is {label}, not {revision}"
+                )
+            write_saved_image(
+                out, tar, member, manifest, f"{match['repository']}:gate-{run_id}"
+            )
+    except (OSError, tarfile.TarError, ValueError, KeyError) as error:
+        raise Refused(f"{export} is not a readable OCI layout: {error}") from None
+    config_digest, architecture = shipped_member(out)
+    return {
+        "image": image,
+        "member": member["digest"],
+        "config": config_digest,
+        "member_architecture": architecture,
+        "archive_sha256": sha256(out),
+    }
+
+
+def write_saved_image(out, layout, member, manifest, tag):
+    """One image of an OCI layout as `docker save TAG` writes it from Docker's containerd store."""
+
+    def path(descriptor):
+        return "blobs/sha256/" + descriptor["digest"].removeprefix("sha256:")
+
+    layers = manifest["layers"]
+    documents = {
+        "oci-layout": {"imageLayoutVersion": "1.0.0"},
+        "index.json": {
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.index.v1+json",
+            "manifests": [
+                {
+                    "mediaType": member["mediaType"],
+                    "digest": member["digest"],
+                    "size": member["size"],
+                    "annotations": {
+                        "io.containerd.image.name": tag,
+                        "org.opencontainers.image.ref.name": tag.rsplit(":", 1)[1],
+                    },
+                }
+            ],
+        },
+        "manifest.json": [
+            {
+                "Config": path(manifest["config"]),
+                "RepoTags": [tag],
+                "Layers": [path(layer) for layer in layers],
+            }
+        ],
+    }
+    with tarfile.open(out, "w") as tar:
+        for name, document in documents.items():
+            data = json.dumps(document).encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        for name in sorted({path(d) for d in [member, manifest["config"], *layers]}):
+            info = tarfile.TarInfo(name)
+            info.size = layout.getmember(name).size
+            tar.addfile(info, layout.extractfile(name))
 
 
 def built_files(directory):

@@ -44,6 +44,8 @@ def parser():
     run.add_argument("--receipt")
     run.add_argument("--files")
     run.add_argument("--image")
+    # The release image's own OCI export: its index and amd64 member are read from this file, no registry.
+    run.add_argument("--image-archive")
     run.add_argument("--aweb-source")
     run.add_argument("--steps")
     # aweb-cloud's journeys stage: a clone holding the mail sink its gate pins.
