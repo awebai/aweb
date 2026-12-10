@@ -95,6 +95,7 @@ for (const [name, text, pointer] of [
   ["a repository reference with a revision", team('repositories: ["github.com/acme/x@main"]'), "/teams/product/repositories/0"],
   ["a package that is not pinned", `packages: { oats.okf: newest }\n${team("")}`, "/packages/oats.okf"],
   ["a rule that is not true or false", withRule("maybe", ""), "/rules/every-agent-answers-to-a-person"],
+  ["a rule left empty", withRule("", ""), "/rules/every-agent-answers-to-a-person"],
   ["an agent with no owner", team("souls: [s], permanent-agents: { a: { soul: s } }"), "/teams/product/permanent-agents/a"],
   ["an agent with no soul", team("permanent-agents: { a: { owner: ana } }"), "/teams/product/permanent-agents/a"],
   ["an automation with no owner", team("souls: [s], machines: { m: {} }, automations: { n: { soul: s, runs: m } }"), "/teams/product/automations/n"],
