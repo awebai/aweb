@@ -29,6 +29,8 @@ type hostedCloud struct {
 	name              string
 	// unnamed is an invitation that leaves the name to the person.
 	unnamed bool
+	// taken is a name another member of the team has.
+	taken   string
 	accepts int
 }
 
@@ -38,6 +40,12 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 	reply := func(status int, v any) {
 		w.WriteHeader(status)
 		json.NewEncoder(w).Encode(v)
+	}
+	signedIn := func() map[string]any {
+		scopes := []string{"cli.person_bind", "cli.team_accept"}
+		sort.Strings(scopes)
+		return map[string]any{"session": map[string]any{"session_id": session, "account_id": "c520bcc9-7fdb-4407-ab8e-465cb2b07058", "scopes": scopes, "audience": c.origin,
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "idle_expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, "person": nil}
 	}
 	switch r.Method + " " + r.URL.Path {
 	case "POST /api/v1/cli/sign-in/start":
@@ -50,10 +58,9 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 		if asked.Code != "12345678" {
 			c.t.Errorf("the code read after the invitation was %q", asked.Code)
 		}
-		scopes := []string{"cli.person_bind", "cli.team_accept"}
-		sort.Strings(scopes)
-		reply(200, map[string]any{"session": map[string]any{"session_id": session, "account_id": "c520bcc9-7fdb-4407-ab8e-465cb2b07058", "scopes": scopes, "audience": c.origin,
-			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "idle_expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, "person": nil})
+		reply(200, signedIn())
+	case "GET /api/v1/cli/sessions/" + session:
+		reply(200, signedIn())
 	case "POST /api/v1/cli/sessions/" + session + "/person/bind":
 		reply(200, map[string]any{"person": map[string]any{"did_aw": c.person, "did_key": c.key}})
 	case "POST /api/v1/cli/sessions/" + session + "/team-invitations/inspect":
@@ -66,6 +73,10 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 		c.accepts++
 		var accept map[string]any
 		json.Unmarshal(body, &accept)
+		if c.taken != "" && accept["name"] == c.taken {
+			reply(409, map[string]any{"code": "name_taken"})
+			return
+		}
 		if accept["subject_id"] != c.person || accept["subject_did_key"] != c.key || accept["identity_scope"] != "global" || accept["name"] != c.name {
 			c.t.Errorf("the acceptance names %v", accept)
 		}
@@ -104,7 +115,7 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cloud := &hostedCloud{t: t, person: selection.ID, key: record.DIDKey, team: teamID, certificateID: cert.CertificateID, name: cert.Alias, unnamed: true}
+	cloud := &hostedCloud{t: t, person: selection.ID, key: record.DIDKey, team: teamID, certificateID: cert.CertificateID, name: cert.Alias, unnamed: true, taken: "taken"}
 	peer := httptest.NewServer(http.HandlerFunc(cloud.serve))
 	defer peer.Close()
 	cloud.origin = peer.URL
@@ -116,8 +127,20 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	t.Cleanup(func() { teamServiceResolver = previous })
 	noHomeSelected(t)
 
+	// A name somebody else has is refused, and leaves the invitation open to
+	// another.
 	var out, errOut bytes.Buffer
 	root := newRootCommand(&out, &errOut)
+	root.SetIn(strings.NewReader(token + "\n12345678\n"))
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--name", "taken"})
+	atTerminal(t, nil)
+	if err := root.Execute(); err == nil || !strings.Contains(errOut.String(), "already has somebody called taken") || !strings.Contains(out.String(), "(name_taken)") {
+		t.Fatalf("joining under a taken name: %v\n%s%s", err, out.String(), errOut.String())
+	}
+	cloud.accepts = 0
+	out.Reset()
+	errOut.Reset()
+	root = newRootCommand(&out, &errOut)
 	root.SetIn(strings.NewReader(token + "\n12345678\n"))
 	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--json"})
 	atTerminal(t, nil)

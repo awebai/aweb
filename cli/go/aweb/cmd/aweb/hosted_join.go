@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -368,6 +369,13 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 	}
 	for {
 		admission, err := profile.AcceptTeamInvitation(ctx, accept.Body(), target)
+		var refused *founderauth.Error
+		if errors.As(err, &refused) && refused.Status == http.StatusConflict && refused.Code == nameTaken {
+			if err := join.ReleaseAcceptance(); err != nil {
+				return none, err
+			}
+			return none, refuse(nameTaken, "%s already has somebody called %s; run the same join again with another name, as `aweb team join --name NAME`", target.TeamID, target.Name)
+		}
 		if err != nil || admission.Status == "admitted" {
 			return admission, err
 		}
@@ -379,6 +387,10 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		}
 	}
 }
+
+// nameTaken is the service's refusal of an acceptance under a name another
+// member of the team has. It records nothing, so the invitation stays open.
+const nameTaken = "name_taken"
 
 // joinName is the name a person joins under when neither they nor the
 // invitation says one: the one this join was started with, or the part of
