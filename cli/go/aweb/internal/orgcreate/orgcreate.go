@@ -203,9 +203,6 @@ func beginUnder(o Options, prepare, signing bool) (*operation, func(), error) {
 	if err := protected(o.Home, true); err != nil {
 		return nil, nil, err
 	}
-	if err := ignoredByGit(o.Home); err != nil {
-		return nil, nil, err
-	}
 	lockPath := filepath.Join(o.Home, "founder.lock")
 	if err := pathpreflight.PreflightFile(lockPath, "founder lock", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
 		return nil, nil, err
