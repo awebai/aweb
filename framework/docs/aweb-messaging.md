@@ -320,11 +320,11 @@ home out.
   revokes the seat's membership with the team's key, in the founder home that
   admitted it (`aweb id team remove-member --founder-home`). In a hosted team,
   whose key its service keeps, the seat's own key asks that service to end it
-  (`aweb id team leave`). A team's key holder removes the agent it admitted
-  (`aweb id team remove-member --key-holder`). Running any of them again
-  changes nothing.
+  (`aweb id team leave`), and so it asks a team's key holder
+  (`aweb id team leave --key-holder`). Running any of them again changes
+  nothing.
 - A start that asked a key holder and ended unanswered is asked again: an
-  admission is removed, `key_holder_unanswered` leaves nothing to remove, and
+  admitted seat leaves, `key_holder_unanswered` leaves nothing to remove, and
   any other answer keeps the home (`seat_admission_unsettled`).
 - A step that fails keeps the home, and the next retire goes on:
   `seat_wake_registered`, `seat_member`. `seat_member` is also the answer for
