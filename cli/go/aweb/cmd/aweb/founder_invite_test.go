@@ -115,6 +115,37 @@ func TestFounderHomeInvitesAPersonIntoItsAdminTeam(t *testing.T) {
 	}
 }
 
+// The founder home removes a member of its admin team, and of no other.
+func TestFounderHomeRemovesAMemberOfItsAdminTeam(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	resolver := w.stack.TXTResolver()
+	teamID := awid.BuildTeamID(w.domain, "admin")
+	invited, err := inviteToTeam(ctx, teamInviteRequest{
+		Recipient: w.person.Person.StableID, HumanDomain: w.person.Domain, Team: teamID, Name: "bob",
+	}, resolver, founderTeamController(w.home, resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := func(team string) (teamRemoveMemberOutput, error) {
+		return removeTeamMember(ctx, teamRemoveMemberRequest{Team: team, Namespace: w.domain, CertificateID: invited.CertificateID}, founderTeamController(w.home, resolver))
+	}
+
+	if out, err := remove("crew"); err == nil || !strings.Contains(err.Error(), "admin team") {
+		t.Fatalf("another team's member: %+v, %v", out, err)
+	}
+	if out, err := remove("admin"); err != nil || out != (teamRemoveMemberOutput{Status: "revoked", TeamID: teamID, CertificateID: invited.CertificateID}) {
+		t.Fatalf("remove: %+v, %v", out, err)
+	}
+	if out, err := remove("admin"); err != nil || out.Status != "already_revoked" {
+		t.Fatalf("remove again: %+v, %v", out, err)
+	}
+	if joined, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, resolver); err == nil && joined.Membership == "active" {
+		t.Fatalf("the removed member joined: %+v", joined)
+	}
+}
+
 // The founder home authorises only its own admin team: another team of the
 // domain is refused before anything is read about the person or signed.
 func TestFounderHomeInvitesOnlyIntoItsAdminTeam(t *testing.T) {

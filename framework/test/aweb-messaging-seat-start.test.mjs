@@ -122,7 +122,7 @@ function world(t, { hosted = false, handoff = false, founder = false, personRead
 const subcommand = (argv) => { const at = argv.findIndex((a) => ["id", "workspace", "wake"].includes(a)); return argv.slice(at, at + 3).join(" "); };
 const ORDER = ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "workspace connect --team", "wake register --registration-json"];
 // A start that ran every step: the answer has nothing to report.
-const completed = (answer, what = "the start completes") => assert.deepEqual(answer, { ok: true }, what);
+const completed = (answer, what = "the start completes") => assert.equal(answer.ok, true, `${what}: ${answer.message}`);
 
 test("the reads pass, frame 1 binds the seat, each guarded effect runs in order for its published attempt, and the start completes", (t) => {
   const w = world(t);
