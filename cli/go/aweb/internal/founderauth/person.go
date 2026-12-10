@@ -399,6 +399,15 @@ func (p *Profile) Choose(ctx context.Context) error {
 	return personlocal.Choose(p.Selection())
 }
 
+const firstPoll = 2 * time.Second
+
+// nextPoll is the wait after one of interval, while the service works. The
+// service's own worker runs every five seconds, so a longer wait only delays
+// the person.
+func nextPoll(interval time.Duration) time.Duration {
+	return min(interval*2, 5*time.Second)
+}
+
 // WaitEnrollment polls only the explicitly accepted pending state. Unknown
 // outcomes and refusals end the invocation; another call resumes the same CSR.
 func (p *Profile) WaitEnrollment(ctx context.Context, waiting func()) (IdentityResult, error) {
@@ -409,7 +418,7 @@ func (p *Profile) WaitEnrollment(ctx context.Context, waiting func()) (IdentityR
 	if waiting != nil {
 		waiting()
 	}
-	for interval := 2 * time.Second; ; {
+	for interval := firstPoll; ; {
 		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
@@ -426,8 +435,6 @@ func (p *Profile) WaitEnrollment(ctx context.Context, waiting func()) (IdentityR
 		if !isCode(err, "issuance_pending") {
 			return answer, err
 		}
-		if interval < 15*time.Second {
-			interval = min(interval*2, 15*time.Second)
-		}
+		interval = nextPoll(interval)
 	}
 }
