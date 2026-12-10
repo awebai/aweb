@@ -241,6 +241,16 @@ class Walk:
             "the dump lacks the organization"
         )
         assert "PRIVATE KEY" in (self.server / "standing.pem").read_text()
+        say("\n== If you lose the server")
+        self.compose("down", "-v")
+        self.guide("psql")
+        self.healthy()
+        restored = self.compose(
+            "exec", "-T", "awid", "sha256sum", "/run/registry-key/standing.pem"
+        )
+        assert restored == key, "the registry's key is not the one restored"
+        self.founder("aweb who")
+        self.founder("aweb mail inbox")
         say("\nWALKED")
 
     def remove(self):
