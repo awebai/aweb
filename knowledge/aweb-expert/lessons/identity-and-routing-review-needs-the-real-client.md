@@ -3,7 +3,7 @@ type: Lesson
 title: Identity and routing review needs the real client
 description: When the server re-derives something the client signed (recipient, address, conversation), a green whole server suite is not review evidence; the real CLI journey and the federation end-to-end set must run, the real client includes the last released binary, and the reviewer states which gate stages it did not cover.
 tags: [lesson, review, identity, routing, federation, e2e, compatibility]
-timestamp: 2026-11-04
+timestamp: 2026-12-05
 ---
 
 An identity-binding fix passed the whole server suite with nothing new against
@@ -54,6 +54,25 @@ or CI set it; every OSS end-to-end target builds `aw` from source.
   cases and fail rather than skip when it is absent. Until the gate does,
   this is a review habit.
 
+## Pair the released client with the registry it is paired with in the field
+
+A mixed hosted and self-hosted gate run paired released aw 1.36.60 with a
+registry built from one-organisation. Every controller write got a 401, "AWID
+controller envelope does not match request", and the run measured nothing. The
+registry rebuilds the signed envelope from the claims its own route names, and
+one-organisation's `create_team` adds `team_did_key`, which the released client
+does not sign.
+
+- While one-organisation is a separate line, released clients stay on the frozen
+  registry (aweb `docs/awid-controller-requests.md`, "Rollout and
+  measurement"). Build a released client's test registry from that client's
+  release commit, and expect none of one-organisation's registry behaviour.
+- This is the agreed pairing, not a general way to make such a test pass. Where
+  the released client will meet the new server in the field, the refusal is the
+  compatibility defect the test exists to find.
+- Before a gate run, compare the claims the client signs with those of the
+  registry routes it calls.
+
 This is the test-side face of
 [released clients are a permanent constraint](/aweb-protocol-expert/decisions/released-clients-are-a-permanent-constraint.md).
 
@@ -74,3 +93,8 @@ notes/real-client-means-the-released-binary.md (task aweb-actf; authority
 reviewer ruling 35279349; test and skip conditions at aweb c375d392). The
 source ran no tests itself; results are the authors' and the gate's recorded
 runs.
+
+Evidence for the registry-pairing section: OKF proposal from
+aweb-expert/aweb-expert-naapp-egress, 2026-12-10;
+notes/released-client-needs-its-release-registry.md. The pairing rule and the
+added claim were checked in the aweb source; the run is the source's report.

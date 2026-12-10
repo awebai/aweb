@@ -1,5 +1,10 @@
 # Knowledge log
 
+## 2026-12-10
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-naapp-egress.
+* **Creation**: lessons [a two-computer flow needs two filesystems](/aweb-expert/lessons/a-two-computer-flow-needs-two-filesystems.md), [a lane mounted under /api hides self-hosted gaps](/aweb-expert/lessons/a-lane-mounted-under-api-hides-self-hosted-gaps.md), [Node needs its own CA variable](/aweb-expert/lessons/node-needs-its-own-ca-variable.md), [a guarded effect keeps its attempt record after completion](/aweb-expert/lessons/a-guarded-effect-keeps-its-attempt-record.md), [an outstanding test is a strict xfail on a typed error](/aweb-expert/lessons/an-outstanding-test-is-a-strict-typed-xfail.md), [a blocking subprocess deadlocks an in-loop server](/aweb-expert/lessons/a-blocking-subprocess-deadlocks-an-in-loop-server.md), [a fixture driver claims new evidence and always tears down](/aweb-expert/lessons/a-fixture-driver-claims-evidence-and-always-tears-down.md).
+* **Update**: [a harness must be shown to fail](/aweb-expert/lessons/a-harness-must-be-shown-to-fail.md) gains that a store expectation needs a runtime writer and that a direction that did not run proves nothing; [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains the released client's registry pairing.
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
