@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
@@ -35,24 +36,50 @@ func runOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, a
 	if err != nil {
 		return err
 	}
+	uncompared := definition.uncompared()
 	if asJSON {
 		status := "unchanged"
 		if len(plan.changes) > 0 {
 			status = "changes"
 		}
-		return json.NewEncoder(out).Encode(map[string]any{"status": status, "organization": definition.Organization, "registry_url": plan.registryURL, "changes": plan.changes})
+		return json.NewEncoder(out).Encode(map[string]any{"status": status, "organization": definition.Organization, "registry_url": plan.registryURL, "changes": plan.changes, "not_compared": uncompared})
 	}
+	them := "them"
+	if len(plan.changes) == 1 {
+		them = "it"
+	}
+	lines := append(plan.changes, fmt.Sprintf("%s, not applied yet. Apply %s with aweb org apply.", howMany(len(plan.changes), "change"), them))
 	if len(plan.changes) == 0 {
-		_, err := fmt.Fprintln(out, "The registry holds what aweb-org.yaml says. There is nothing to apply.")
-		return err
+		lines = []string{"aweb-org.yaml changes nothing in the registry. There is nothing to apply."}
 	}
-	for _, change := range plan.changes {
-		if _, err := fmt.Fprintln(out, change); err != nil {
-			return err
+	if len(uncompared) > 0 {
+		lines = append(lines, "Not compared: "+strings.Join(uncompared, ", ")+". The registry's record does not hold them.")
+	}
+	_, err = fmt.Fprintln(out, strings.Join(lines, "\n"))
+	return err
+}
+
+// uncompared is what d declares that an organisation's record does not hold.
+func (d *orgDefinition) uncompared() []string {
+	souls, automations, repositories := false, false, len(d.Repositories) > 0
+	for _, team := range d.Teams {
+		souls = souls || len(team.Souls) > 0
+		automations = automations || len(team.Automations) > 0
+		repositories = repositories || len(team.Repositories) > 0
+	}
+	found := []string{}
+	for _, kind := range []struct {
+		name     string
+		declared bool
+	}{
+		{"souls", souls}, {"automations", automations}, {"default capabilities", len(d.DefaultCapabilities) > 0},
+		{"repositories", repositories}, {"packages", len(d.Packages) > 0},
+	} {
+		if kind.declared {
+			found = append(found, kind.name)
 		}
 	}
-	_, err = fmt.Fprintf(out, "%s, not applied yet. Apply them with aweb org apply.\n", howMany(len(plan.changes), "change"))
-	return err
+	return found
 }
 
 // validOrgDefinition is the working directory's definition. It prints the
@@ -71,10 +98,6 @@ func validOrgDefinition(ctx context.Context, out io.Writer, asJSON bool) (*orgDe
 // orgPlan is a definition beside the organisation's signed record.
 type orgPlan struct {
 	registryURL string
-	controller  string
-	client      *awid.RegistryClient
-	// record is the record that holds the definition, with no commit.
-	record map[string]any
 	// changes are what applying the record would change, one line each.
 	changes []string
 }
@@ -87,7 +110,10 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 	if err != nil {
 		return nil, fmt.Errorf("find the registry of %s: %w", domain, err)
 	}
-	if authority.ControllerDID == "" || authority.Inherited {
+	if authority.Inherited {
+		return nil, refuse("hosted_unsupported", "%s has no DNS record of its own: it is under another domain's, as a hosted organization is. aweb org plan does not read one yet.", domain)
+	}
+	if authority.ControllerDID == "" {
 		return nil, refuse("organization_not_found", "DNS names no organization at %s. Create it with aweb org create.", domain)
 	}
 	registryURL := authority.RegistryURL
@@ -145,7 +171,10 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 		"v": 1, "domain": domain, "issuer": registryURL, "definition_commit": nil, "teams": teams,
 		"every_agent_answers_to_a_person": definition.EveryAgentAnswersToAPerson, "admin_team_id": current["admin_team_id"],
 	}
-	return &orgPlan{registryURL: registryURL, controller: authority.ControllerDID, client: client, record: record, changes: orgChanges(current, record)}, nil
+	if err := awid.CheckOrganisationRecord(record, domain, registryURL); err != nil {
+		return nil, fmt.Errorf("aweb-org.yaml cannot be applied: %w", err)
+	}
+	return &orgPlan{registryURL: registryURL, changes: orgChanges(current, record)}, nil
 }
 
 func registryHasNo(err error) bool {
