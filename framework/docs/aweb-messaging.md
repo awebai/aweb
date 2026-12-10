@@ -284,7 +284,8 @@ home has it and nothing is installed for the person. A spawn on Claude:
   and `AWEB_DELIVERY=channel`. The launcher confirms Claude's prompt about
   development channels ([configuration](configuration.md#the-development-channel-confirmation)).
 
-A mail is marked read once Claude takes it.
+A mail is marked read once Claude takes it, by the plugin's hook: where Claude's
+settings turn hooks off, mail is shown and stays unread.
 
 Claude's banner then says `plugin not installed`: it lists installed plugins
 only, and the channel works. Mail that arrives while Claude shows a question,

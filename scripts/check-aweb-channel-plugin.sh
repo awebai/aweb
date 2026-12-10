@@ -8,7 +8,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FROM="$ROOT/packages/channel-standing"
 TO="$ROOT/framework/oats-package/capabilities/aweb-messaging/plugin"
-FILES=(.claude-plugin/plugin.json .mcp.json dist/index.js)
+FILES=(.claude-plugin/plugin.json .mcp.json dist/index.js hooks/hooks.json hooks/mark-read.mjs)
 for file in "${FILES[@]}"; do
   case "${1:-}" in
     --write) mkdir -p "$(dirname "$TO/$file")"; install -m 644 "$FROM/$file" "$TO/$file" ;;

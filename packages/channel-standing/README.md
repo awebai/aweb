@@ -27,8 +27,9 @@ presence, and relays what that channel writes
 - once Claude has taken a mail, the plugin's prompt hook
   (`hooks/mark-read.mjs`) marks it read with the same client and home. Claude
   runs the hook for the messages it takes and not for one it ignores, so a
-  mail it never showed stays unread in the inbox. A notice that a mail could
-  not be decrypted leaves it unread;
+  mail it never showed stays unread in the inbox. Where
+  Claude's settings turn hooks off, every mail stays unread. A notice that a
+  mail could not be decrypted leaves it unread;
 - each change of the stream's state is logged on stderr, never presented;
 - any other line is ignored.
 
