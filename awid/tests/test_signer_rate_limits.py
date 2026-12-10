@@ -306,7 +306,8 @@ async def test_an_identitys_own_writes_spend_its_budget(client, monkeypatch):
         now=datetime.now(timezone.utc) - timedelta(hours=1),
     )
     respelled = {**assertion, "signature": assertion["signature"] + "=="}
-    for resent in (assertion, respelled, older, assertion):
+    renamed = {**assertion, "encryption_key_id": assertion["encryption_key_id"] + " "}
+    for resent in (assertion, respelled, renamed, older, assertion):
         response = await client.post(path, json=resent)
         assert response.status_code == 200, response.text
         assert _spent(limiter)[f"did_encryption_key_publish_signer:{did}"] == 1

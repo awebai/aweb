@@ -26,7 +26,7 @@ from awid.log import (
     log_entry_payload as awid_log_entry_payload,
     sha256_hex as awid_sha256_hex,
 )
-from awid.e2ee_keys import validate_encryption_key_assertion
+from awid.e2ee_keys import encryption_key_id, validate_encryption_key_assertion
 from awid.signing import verify_did_key_signature
 from awid.pagination import encode_cursor, validate_pagination_params
 from awid_service.routes.dns_addresses import (
@@ -489,16 +489,16 @@ async def publish_encryption_key(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         # Anyone can resend a published assertion, so only a key's first one is
-        # the identity's. Neither its signature nor its age says which it is:
-        # one signature has many spellings, and an older assertion resent
-        # replaces a newer.
+        # the identity's. Neither its signature, its age nor the key ID it
+        # gives says which it is: a signature and an ID have many spellings,
+        # and an older assertion resent replaces a newer.
         if not await tx.fetch_value(
             """
             SELECT EXISTS (SELECT 1 FROM {{tables.identity_encryption_keys}}
             WHERE did_aw = $1 AND encryption_key_id = $2)
             """,
             did_aw,
-            assertion.encryption_key_id,
+            encryption_key_id(assertion.encryption_public_key),
         ):
             await count_signer(request, did_aw)
 
