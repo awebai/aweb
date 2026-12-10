@@ -29,7 +29,7 @@ func TestSelectedFounderSignsAnInvitationRequestThroughCustody(t *testing.T) {
 	}
 	show := &bytes.Buffer{}
 
-	request, err := openPersonRequest(ctx, noKeychain(t, selection.ID, selection.Domain, show), w.stack.TXTResolver(), "invite bob@example.com to an ID under "+selection.Domain)
+	request, err := openPersonRequest(ctx, noKeychain(t, selection.ID, selection.Domain, show), "invite bob@example.com to an ID under "+selection.Domain)
 	if err != nil {
 		t.Fatalf("the selected founder's invitation request: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestSelectedCustodyRefusesAnInvitationRequestWithoutTheKeychain(t *testing.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(w.home, 0o700) })
-	if _, err := openPersonRequest(ctx, noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{}), w.stack.TXTResolver(), "invite"); err == nil || strings.Contains(err.Error(), "no terminal here") {
+	if _, err := openPersonRequest(ctx, noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{}), "invite"); err == nil || strings.Contains(err.Error(), "no terminal here") {
 		t.Fatalf("an unopenable selected custody: %v; want its refusal, not a keychain attempt", err)
 	}
 }
@@ -77,7 +77,7 @@ func TestInvitationRequestForAnotherPersonUsesTheirKeychain(t *testing.T) {
 	prompts := 0
 	person := personTerminal(w.person)
 	person.Prompt = func(string) ([]byte, error) { prompts++; return []byte(personPassphrase), nil }
-	request, err := openPersonRequest(ctx, person, w.stack.TXTResolver(), "invite")
+	request, err := openPersonRequest(ctx, person, "invite")
 	if err != nil {
 		t.Fatalf("the keychain person's request: %v", err)
 	}

@@ -158,7 +158,7 @@ import { START_ENV_FILE, START_ENV_KEY_FILE, START_ENV_TMP, checkStartEnv, launc
 import { watchResumeConfirmation } from "./launch-prompt-resume.mjs";
 import { lastConversation } from "../packages/record/lib/last-conversation.mjs";
 import { PKG_ROOT } from "./version.mjs";
-import { canonicalDeploymentPath } from "./deployment-path.mjs";
+import { canonicalDeploymentPath, isDeployment } from "./deployment-path.mjs";
 import { INSTANCE_NAME_RE, RESERVED, capabilityAgentDirs, enclosingInstanceHome, findInstanceHomes, listAgents, logicalCwd, readSoul, soulOf, stripInternalAnnotations, withConfigFile, yamlKey } from "./soul-listing.mjs";
 import { endpointAgrees, providerHomeOf } from "./session-inspect.mjs";
 import { RETIRE_BASELINE_VERSION, authorityMismatch, findRetirementBaseline, inspectInstanceSession, instanceSessionTarget, instancesRetirementRoot, isPlainObject, launchStateAgrees, missingSessionReceipt, readJsonOrUndefined, receiptHomeIdentity, receiptRecordsHome, recordsHerdr, refuseHerdrHome, retirementBaselinePath, runtimeAuthorityOf } from "./session-inspect.mjs";
@@ -748,7 +748,7 @@ export function capabilityManifests(startDir) {
   // resolver): a store entry answers with its own manifest, trusted like an
   // instance module (the lock pinned the package before the fetch).
   if (startDir && basename(dirname(startDir)) === "modules" && basename(dirname(dirname(startDir))) === ".oats"
-      && existsSync(join(dirname(dirname(dirname(startDir))), "oats-local.yaml")) && existsSync(join(startDir, "oats.json"))) {
+      && isDeployment(dirname(dirname(dirname(startDir)))) && existsSync(join(startDir, "oats.json"))) {
     const m = loadManifestAt(startDir, `module:${startDir}`);
     if (m) add(m);
     return out;
@@ -3081,11 +3081,11 @@ export function launchShellCommand(command, home, harness) {
 }
 
 /** The deployment directory a home belongs to: the one its spawn recorded, else the nearest
- *  ancestor holding oats-local.yaml, else the agents root's parent. */
+ *  ancestor that is a deployment, else the agents root's parent. */
 function deploymentOfHome(home, meta) {
   if (typeof meta?.workspace?.deployment === "string" && meta.workspace.deployment) return realPathOrNearest(meta.workspace.deployment);
   for (let d = dirname(resolve(home)); ; d = dirname(d)) {
-    if (existsSync(join(d, "oats-local.yaml"))) return realPathOrNearest(d);
+    if (isDeployment(d)) return realPathOrNearest(d);
     if (dirname(d) === d) return realPathOrNearest(dirname(dirname(dirname(dirname(resolve(home))))));
   }
 }

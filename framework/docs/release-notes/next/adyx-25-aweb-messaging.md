@@ -9,11 +9,9 @@
   - `id team show-server` from the bound reader home;
   - `id seat-binding preflight`, in `resolve` and then `before_create`;
   - each guarded effect in order, from the home its operation belongs to:
-    create, then the `before_issue` check, then invite, request, receive,
-    approve and import, then the `before_admission` check, then admit, from
-    the team key owner's home, under the instance's name, then the
-    `before_activation` check and the seat's guarded fetch of its admitted
-    certificate, then the seat's guarded connect to the bound service, then
+    create, then invite, request, receive, approve and import, then admit,
+    from the team key owner's home, under the instance's name, then the
+    seat's guarded fetch of its admitted certificate, then the seat's guarded connect to the bound service, then
     the guarded registration of the seat with the standing wake broker for
     the bound delivery (`session`, by `external-session`). Each effect's step
     is published `intended` with its attempt and intent before it runs, and

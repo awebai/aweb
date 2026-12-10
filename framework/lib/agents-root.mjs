@@ -5,7 +5,7 @@ import { existsSync, lstatSync } from "node:fs";
 import { resolve, dirname, join, basename } from "node:path";
 import { resolvedDeployment } from "./resolved-deployment.mjs";
 import { oatsError } from "./errors.mjs";
-import { canonicalDeploymentPath } from "./deployment-path.mjs";
+import { ORG_FILE, canonicalDeploymentPath, isDeployment } from "./deployment-path.mjs";
 
 // ---------- root discovery ----------
 /** Closest agents/ walking up from `cwd`. A deployment whose agents/ was never
@@ -29,14 +29,15 @@ export function ensureRoot(cwd) {
   const root = findRoot(cwd);
   if (!root) {
     const from = resolve(cwd ?? process.cwd());
-    // Workspace model: an oats-local.yaml above `from` IS a deployment whose instance
+    // Workspace model: an aweb-org.yaml or oats-local.yaml above `from` IS a deployment whose instance
     // root (<deployment>/agents/) was never created — name that remedy, not a v1 verb.
     let localDeployment = null;
-    for (let d = from; ; d = dirname(d)) { if (existsSync(join(d, "oats-local.yaml"))) { localDeployment = d; break; } if (dirname(d) === d) break; }
+    for (let d = from; ; d = dirname(d)) { if (isDeployment(d)) { localDeployment = d; break; } if (dirname(d) === d) break; }
     if (localDeployment) {
+      const file = join(localDeployment, existsSync(join(localDeployment, ORG_FILE)) ? ORG_FILE : "oats-local.yaml");
       throw oatsError("E_NO_DEPLOYMENT",
-        `no instance root walking up from ${from}: ${join(localDeployment, "oats-local.yaml")} names this deployment but ${join(localDeployment, "agents")} does not exist — mkdir ${join(localDeployment, "agents")} (or run \`oats sync --dir ${localDeployment}\`, which creates it)`,
-        { from, looked: ["agents/"], deployment: localDeployment, local: join(localDeployment, "oats-local.yaml"), remedy: `mkdir ${join(localDeployment, "agents")} (or run oats sync)` });
+        `no instance root walking up from ${from}: ${file} names this deployment but ${join(localDeployment, "agents")} does not exist — mkdir ${join(localDeployment, "agents")} (or run \`oats sync --dir ${localDeployment}\`, which creates it)`,
+        { from, looked: ["agents/"], deployment: localDeployment, local: file, remedy: `mkdir ${join(localDeployment, "agents")} (or run oats sync)` });
     }
     throw oatsError("E_NO_DEPLOYMENT",
       `no deployment found walking up from ${from}: no agents/ directory — run from the deployment (where oats-local.yaml lives; \`oats onboard\` creates one), or set PI_AGENTS_ROOT`,

@@ -124,23 +124,16 @@ type seatBindingInput struct {
 	stage      string
 	binding    seatBinding
 	membership *seatBindingRef
-	// seat is a later stage's seat: the key the seat's guarded create made.
-	seat *seatBindingSeat
-	// admission is before_activation's Admission: the seat's one O4
-	// admission and its owner's receipt.
-	admission *seatBindingAdmission
 	// expected is a resolve's Candidate as the file holds it, which the
 	// resolve answers back as its Binding.
 	expected map[string]any
 }
 
-// The check stages of r4 §3, with the members each carries beside surface,
-// mode, stage and binding. This client checks every stage.
+// The check stages, with the members each carries beside surface, mode, stage
+// and binding: before_create alone, as the later stages' checks are made by
+// the commands that follow them.
 var seatBindingCheckStages = map[string][]string{
-	"before_create":     {"membership"},
-	"before_issue":      {"seat", "membership"},
-	"before_admission":  {"seat", "membership"},
-	"before_activation": {"seat", "admission"},
+	"before_create": {"membership"},
 }
 
 // readSeatBindingInput reads an expected-binding file under its file policy
@@ -156,10 +149,16 @@ func readSeatBindingInput(path string) (seatBindingInput, error) {
 // readSeatBindingFile reads an expected-binding file under its file policy:
 // its exact bytes, and the one strict JSON object they hold.
 func readSeatBindingFile(path string) ([]byte, map[string]any, error) {
+	return readSeatBindingFileWithin(path, seatBindingInputMaxBytes)
+}
+
+// readSeatBindingFileWithin is readSeatBindingFile with limit as its bound
+// on the file's size.
+func readSeatBindingFileWithin(path string, limit int) ([]byte, map[string]any, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || len(path) > seatBindingMaxPathBytes {
 		return nil, nil, seatBindingInputRefusal("--expected-binding-file must be an absolute, clean path")
 	}
-	raw, err := readSeatBindingFileBytes(path, seatBindingInputMaxBytes)
+	raw, err := readSeatBindingFileBytes(path, limit)
 	if err != nil {
 		return nil, nil, seatBindingInputRefusal("read the expected-binding file: %v", err)
 	}
@@ -306,32 +305,17 @@ func seatBindingInputFrom(object map[string]any) (seatBindingInput, error) {
 			return seatBindingInput{}, err
 		}
 		input := seatBindingInput{mode: mode, stage: stage, binding: binding}
-		if stage == "before_activation" {
-			admission, err := seatBindingAdmissionFrom(object["admission"])
-			if err != nil {
-				return seatBindingInput{}, err
-			}
-			input.admission = admission
-		} else {
-			membership, err := seatBindingRefFrom(object["membership"], "membership")
-			if err != nil {
-				return seatBindingInput{}, err
-			}
-			input.membership = &membership
+		membership, err := seatBindingRefFrom(object["membership"], "membership")
+		if err != nil {
+			return seatBindingInput{}, err
 		}
-		if stage != "before_create" {
-			seat := newSeatBindingFields(object["seat"], "seat", "did_key")
-			input.seat = &seatBindingSeat{DIDKey: seat.didKey("did_key", false)}
-			if seat.err != nil {
-				return seatBindingInput{}, seat.err
-			}
-		}
+		input.membership = &membership
 		return input, nil
 	}
 	return seatBindingInput{}, seatBindingInputRefusal("mode %q is not resolve or check", object["mode"])
 }
 
-// seatBindingAdmissionFrom reads before_activation's closed Admission.
+// seatBindingAdmissionFrom reads a closed Admission.
 func seatBindingAdmissionFrom(value any) (*seatBindingAdmission, error) {
 	members := []string{"team_id", "registry_url", "member_did_key", "certificate_id", "certificate_sha256", "owner_receipt"}
 	object, _ := value.(map[string]any)

@@ -205,7 +205,7 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 	// The person's custody as selected: exactly a selected custody, which
 	// needs no terminal, or the keychain at a terminal; never a fallback
 	// (personCustody).
-	custody, err := openPersonCustody(ctx, p, resolver)
+	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return hostedTeamCreateOutput{}, err
 	}
@@ -226,9 +226,6 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 		return hostedTeamCreateOutput{}, fmt.Errorf("human %s's membership of %s records another service; a membership is bound to one service", record.StableID, membership.teamID)
 	}
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
-		return hostedTeamCreateOutput{}, err
-	}
-	if err := checkPersonCurrent(ctx, resolver, personDomain, membership.pin, selected); err != nil {
 		return hostedTeamCreateOutput{}, err
 	}
 	teamID := awid.BuildTeamID(membership.domain, req.Name)

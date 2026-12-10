@@ -521,7 +521,7 @@ func executePersonTeamShowServer(ctx context.Context, p *personSelection, nameFl
 	if id == "" || personDomain == "" {
 		return teamServerOutput{}, usage(personSelectorsRequired)
 	}
-	custody, err := openPersonCustody(ctx, p, resolver)
+	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return teamServerOutput{}, err
 	}

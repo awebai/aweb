@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/awebai/aw/aweb/awconfig"
-	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 )
@@ -72,9 +71,8 @@ func personAtTerminal(p *personSelection) error {
 	return keychainAtTerminal(p, id)
 }
 
-// openPersonCustody opens p's custody for the command, reading DNS through
-// resolver, the command's. The caller closes it.
-func openPersonCustody(ctx context.Context, p *personSelection, resolver awid.TXTResolver) (*personCustody, error) {
+// openPersonCustody opens p's custody for the command. The caller closes it.
+func openPersonCustody(ctx context.Context, p *personSelection) (*personCustody, error) {
 	id, domain := strings.TrimSpace(p.ID), awconfig.NormalizeDomain(p.Domain)
 	named, err := selectionNames(id, domain)
 	if err != nil {
@@ -86,7 +84,7 @@ func openPersonCustody(ctx context.Context, p *personSelection, resolver awid.TX
 		}
 		return &personCustody{}, nil
 	}
-	signer, err := founderauth.OpenSelectedPerson(ctx, id, domain, resolver)
+	signer, err := founderauth.OpenSelectedPerson(ctx, id, domain)
 	if err != nil {
 		return nil, fmt.Errorf("--human signs as %s through the selected custody: %w", id, err)
 	}

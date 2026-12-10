@@ -89,7 +89,7 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 						t.Error("positional address lost")
 					}
 					w.WriteHeader(202)
-					json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8})
+					json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
 				case "GET /api/v1/cli/sign-in/attempts/" + attempt:
 					json.NewEncoder(w).Encode(map[string]any{"state": "pending", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
 				case "POST /api/v1/cli/sign-in/complete":

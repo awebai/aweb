@@ -23,6 +23,7 @@ type RegistryError struct {
 	Detail     string
 	Code       string
 	Message    string
+	RetryAfter string // the answer's Retry-After header, as sent
 }
 
 func (e *RegistryError) Error() string {
@@ -578,6 +579,9 @@ func (c *RegistryClient) requestBytesWithRetry(ctx context.Context, method, regi
 			}
 			continue
 		}
+		if (method == http.MethodGet || method == http.MethodHead) && waitOutRegistryThrottle(ctx, err, attempt) {
+			continue
+		}
 		return err
 	}
 }
@@ -758,6 +762,7 @@ func parseRegistryError(resp *http.Response) error {
 	regErr := &RegistryError{
 		StatusCode: resp.StatusCode,
 		Detail:     body,
+		RetryAfter: resp.Header.Get("Retry-After"),
 	}
 	var parsed struct {
 		Detail any `json:"detail"`

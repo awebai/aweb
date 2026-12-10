@@ -177,7 +177,7 @@ func newTeamFetchCertCmd() *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Namespace domain")
 	cmd.Flags().StringVar(&team, "team", "", "Team name")
 	cmd.Flags().StringVar(&certificateID, "cert-id", "", "Certificate ID to fetch")
-	cmd.Flags().StringVar(&fetchBinding, "expected-binding-file", "", "A seat binding's fetch effect: install the seat's one admitted certificate, after before_activation's checks")
+	cmd.Flags().StringVar(&fetchBinding, "expected-binding-file", "", "A seat binding's fetch effect: install the seat's one admitted certificate, after its activation's checks")
 	cmd.Flags().StringVar(&registry, "registry", "", "With --human, the team's registry, as the team's namespace record allows it")
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing local certificate for the team")
 	addPersonFlags(cmd, &human, &humanDomain, "Fetch")

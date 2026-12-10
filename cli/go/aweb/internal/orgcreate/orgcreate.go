@@ -159,6 +159,13 @@ func protected(path string, directory bool) error {
 }
 
 func begin(o Options, prepare bool) (*operation, func(), error) {
+	return beginUnder(o, prepare, false)
+}
+
+// beginUnder is begin, or with signing the opening of a completed founding
+// by a command that only signs with it: it changes nothing retained, so it
+// runs beside others that only sign.
+func beginUnder(o Options, prepare, signing bool) (*operation, func(), error) {
 	var err error
 	o, err = ResolveOptions(o)
 	if err != nil {
@@ -180,14 +187,18 @@ func begin(o Options, prepare bool) (*operation, func(), error) {
 	if err := pathpreflight.PreflightFile(lockPath, "founder lock", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
 		return nil, nil, err
 	}
-	lock, err := awconfig.TryLockExclusive(lockPath)
+	take := awconfig.TryLockExclusive
+	if signing {
+		take = awconfig.TryLockShared
+	}
+	lock, err := take(lockPath)
 	if err != nil {
 		return nil, nil, refuse("founding_in_progress", "Another call owns this founder setup; retry the same command when it finishes.")
 	}
 	finish := func() { _ = lock.Close() }
 	op := &operation{options: o, home: o.Home, store: awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: o.Home, Source: awconfig.IdentityHomeFlag}, Name: "founder.json"}}
 	raw, err := op.store.ReadBounded(131072)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) && !signing {
 		op.state, err = op.initial(prepare)
 		if err == nil {
 			err = op.save()

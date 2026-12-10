@@ -247,6 +247,14 @@ function delivered(path) {
   return Boolean(st?.isFile() && (st.mode & 0o777) === 0o600);
 }
 
+/** A regular file's bytes, read without following a link: public material the start hands off.
+ *  Anything else is an unsafe artifact. */
+function regularBytes(path) {
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  if (!st?.isFile()) throw new UnsafeArtifacts(`${path} is not a regular file`);
+  return readFileSync(path);
+}
+
 /** Block this thread for `ms` milliseconds. */
 function sleepFor(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -346,11 +354,11 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     // answer to the bytes kept as the step's result, or says why it is not one, or that it is
     // pending. An effect that `replays` runs the same intent again after a pending answer's wait,
     // while a whole run still fits; any other pending answer stops it.
-    const effect = (step, { operation = step, seat, args, prior = null, withMembership = false, limitMs = EFFECT_TIMEOUT_MS, replays = false, argv, dispatch, read }) => {
+    const effect = (step, { operation = step, seat, args, prior = null, withMembership = false, evidence, limitMs = EFFECT_TIMEOUT_MS, replays = false, argv, dispatch, read }) => {
       const early = outOfTime(`before ${step}`, limitMs, step === "create" ? "Create was not run, and no seat exists." : `${step} was not run.`);
       if (early) return early;
       const attemptKey = randomUUID();
-      const input = JSON.stringify({ surface: SURFACE, mode: "effect", binding, seat, call: { operation, attempt_key: attemptKey, arguments: args }, prior, membership: withMembership ? membership : null }, null, 2) + "\n";
+      const input = JSON.stringify({ surface: SURFACE, mode: "effect", binding, seat, call: { operation, attempt_key: attemptKey, arguments: args }, prior, membership: withMembership ? membership : null, ...(evidence ? { evidence } : {}) }, null, 2) + "\n";
       const intentPath = writeDurable(refs.dir, basename(refs.intent(step)), input);
       const intent = { path: intentPath, sha256: sha256(input) };
       receipt = withStep(receipt, step, { state: "intended", attempt_key: attemptKey, intent });
@@ -387,15 +395,6 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     const seat = { did_key: created.json.seat.did_key };
 
     const ISSUED_PARTIAL = "The seat is partial: retire keeps its home until it is reconciled.";
-    // A check before a stage, on the seat, with the facts that stage reads: the membership, or for
-    // activation the admission.
-    const before = (stage, after, facts = { membership }) => {
-      const late = outOfTime(`before the check before ${stage === "issue" ? "issuance" : stage}`, NATIVE_TIMEOUT_MS, after);
-      if (late) return late;
-      return check(`seat binding before_${stage}`, `binding-before_${stage}.json`, { surface: SURFACE, mode: "check", stage: `before_${stage}`, binding, seat, ...facts });
-    };
-    const issuable = before("issue", `The seat's key was created and nothing was issued. ${ISSUED_PARTIAL}`);
-    if (!issuable.ok) return issuable;
 
     const recipient = `seat ${binding.binding_id}`;
     const invited = effect("invite", {
@@ -437,9 +436,6 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     });
     if (!imported.ok) return imported;
 
-    const admissible = before("admission", `The seat was issued to the seat and installed, and nothing was admitted. ${ISSUED_PARTIAL}`);
-    if (!admissible.ok) return admissible;
-
     let admitted;
     if (hosted) {
       // The service mints the seat's invitation for the key create answered, and the starter
@@ -466,8 +462,17 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       const request = `${binding.binding_id}.admit.json`;
       const reply = join(handoff, `${binding.binding_id}.admit-answer.json`);
       const admitArgs = { team: binding.team.name, namespace: binding.team.namespace, did: seat.did_key, name: alias, registry_url: binding.team.registry_url };
+      // The holder is on another computer and reads nothing on this one: the request carries the
+      // seat's installed chain, as an ID chain header, and the person's hand-back, both public, inside
+      // the bytes its digest covers. The holder verifies the chain against the registry.
+      const handback = regularBytes(membership.path);
+      if (sha256(handback) !== membership.sha256) return refuse("seat_settings_mismatch", `membership_handback ${membership.path} no longer holds the bytes membership_handback_sha256 pins`);
+      const evidence = {
+        seat_chain: regularBytes(join(seatHome, "id-chain.json")).toString("base64url"),
+        membership: handback.toString("base64"),
+      };
       admitted = effect("admit", {
-        seat, args: admitArgs, withMembership: true, read: admittedSeat(binding, seat, "admit"),
+        seat, args: admitArgs, withMembership: true, evidence, read: admittedSeat(binding, seat, "admit"),
         dispatch: (input) => {
           writeDurable(handoff, request, input);
           while (!delivered(reply)) {
@@ -496,8 +501,6 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     // A hand-off's Admission also names the admit intent it handed off: its receipt has no admitter's
     // record on this computer to be checked against, so the intent binds it to this attempt.
     const admission = { team_id, registry_url, member_did_key, certificate_id, certificate_sha256, owner_receipt: admitted.result, ...(handoff ? { intent: admitted.intent } : {}) };
-    const activatable = before("activation", `The seat was issued its certificate by the machine and admitted to the team; it has not installed its team certificate. ${ISSUED_PARTIAL}`, { admission });
-    if (!activatable.ok) return activatable;
 
     // certificate, in the seat's home: the guarded fetch installs the admitted certificate.
     const fetchArgs = { team: binding.team.name, namespace: binding.team.namespace, certificate_id };
