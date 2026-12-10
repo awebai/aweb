@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -40,7 +41,17 @@ type completionPeer struct {
 	dir, domain, pin string
 	mutate           func() error
 	mutated          bool
-	requests         atomic.Int32
+	// main, when set, makes the organisation start with a first team:
+	// mainCertificate and mainAct are its.
+	main            bool
+	mainCertificate *awid.TeamCertificate
+	mainAct         awid.TeamKeyActRecord
+	// creating answers organisation_unknown until the instruction is posted;
+	// instructions are the bodies posted, and lost refuses that many first.
+	creating     bool
+	lost         int
+	instructions []string
+	requests     atomic.Int32
 	// asked is the registry's requests, by route.
 	askedMu sync.Mutex
 	asked   map[string]int
@@ -161,7 +172,7 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.record, err = awid.SignOrganisationRecord(orgcreate.InitialOrganisationRecord(f.domain, f.pin), f.domain, f.pin, controller)
+	f.record, err = awid.SignOrganisationRecord(orgcreate.InitialOrganisationRecord(f.domain, f.pin, false), f.domain, f.pin, controller)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,6 +211,10 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 		if err != nil {
 			t.Fatal(err)
 		}
+		// A founding set up before organisations had a first team.
+		delete(state, "member_name")
+		delete(state, "main_did")
+		delete(state, "main_certificate")
 		state["chain"], state["writes_started"], state["admin_certificate"], state["organisation"] = f.chain, true, f.certificate, f.record
 		raw, err = json.Marshal(state)
 		if err != nil {
@@ -236,6 +251,10 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 	}
 	var answer any
 	path := r.URL.Path
+	certificate, act := f.certificate, f.act
+	if strings.Contains(path, "/teams/main/") {
+		certificate, act = f.mainCertificate, f.mainAct
+	}
 	switch {
 	case path == "/v1/id-certificates/status":
 		var request struct {
@@ -256,29 +275,50 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 			status["domain"], status["identities"] = request.Domain, []any{}
 			answer = status
 		}
+	case r.Method == http.MethodPost && strings.HasSuffix(path, "/organizations"):
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		f.instructions = append(f.instructions, string(body))
+		if f.lost > 0 {
+			f.lost--
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		f.creating = false
+		w.WriteHeader(http.StatusAccepted)
+		answer = map[string]any{"domain": f.domain, "state": "creating"}
+	case f.creating && strings.Contains(path, "/organizations/"):
+		w.WriteHeader(http.StatusNotFound)
+		answer = map[string]any{"code": "organisation_unknown"}
 	case strings.HasPrefix(path, "/v1/did/"):
 		answer = map[string]any{"did_aw": f.p.ID(), "current_did_key": f.p.Key()}
 	case strings.HasPrefix(path, "/api/v1/cli/sessions/") && strings.Contains(path, "/organizations/"):
-		answer = map[string]any{"domain": f.domain, "state": "active", "registry_origin": f.pin, "namespace": map[string]any{"controller_did": f.act.SignerDIDKey, "epoch": 1}, "admin_team_id": "admin:" + f.domain, "first_admin": map[string]any{"did_aw": f.p.ID()}}
+		coordinates := map[string]any{"domain": f.domain, "state": "active", "registry_origin": f.pin, "namespace": map[string]any{"controller_did": f.act.SignerDIDKey, "epoch": 1}, "admin_team_id": "admin:" + f.domain, "first_admin": map[string]any{"did_aw": f.p.ID()}}
+		if f.main {
+			coordinates["main_team"] = "main:" + f.domain
+		}
+		answer = coordinates
 	case strings.HasPrefix(path, "/api/v1/cli/sessions/") && strings.HasSuffix(path, "/person/bind"):
 		answer = map[string]any{"person": Person{ID: f.p.ID(), Key: f.p.Key()}}
 	case strings.HasPrefix(path, "/api/v1/cli/sessions/"):
 		session := answerSession(f.p)
 		answer = session
 	case strings.HasSuffix(path, "/key-act"):
-		answer = f.act
+		answer = act
 	case strings.HasSuffix(path, "/status"):
-		answer = awid.TeamCertificateStatus{TeamID: f.certificate.Team, TeamDIDKey: f.certificate.TeamDIDKey, Status: "active"}
+		answer = awid.TeamCertificateStatus{TeamID: certificate.Team, TeamDIDKey: certificate.TeamDIDKey, Status: "active"}
 	case strings.HasSuffix(path, "/certificates"):
-		answer = map[string]any{"certificates": []any{map[string]any{"certificate_id": f.certificate.CertificateID, "team_id": f.certificate.Team, "member_did_aw": f.p.ID(), "member_did_key": f.p.Key(), "identity_scope": "global", "alias": f.certificate.Alias}}, "has_more": false}
+		answer = map[string]any{"certificates": []any{map[string]any{"certificate_id": certificate.CertificateID, "team_id": certificate.Team, "member_did_aw": f.p.ID(), "member_did_key": f.p.Key(), "identity_scope": "global", "alias": certificate.Alias}}, "has_more": false}
 	case strings.Contains(path, "/certificates/"):
-		header, err := awid.EncodeTeamCertificateHeader(f.certificate)
+		header, err := awid.EncodeTeamCertificateHeader(certificate)
 		if err != nil {
 			t.Error(err)
 			w.WriteHeader(500)
 			return
 		}
-		answer = map[string]any{"certificate": header, "team_id": f.certificate.Team}
+		answer = map[string]any{"certificate": header, "team_id": certificate.Team}
 	case path == "/v1/namespaces/"+f.domain:
 		answer = map[string]any{"domain": f.domain, "controller_did": f.act.SignerDIDKey, "organisation_record": f.record}
 	default:
@@ -370,7 +410,7 @@ func TestCompletionRefusesOriginalsChangedWhileItWaits(t *testing.T) {
 				var result orgcreate.Result
 				var err error
 				if hosted {
-					result, err = f.p.CreateOrganisation(t.Context(), "acme", f.options.Directory, false)
+					result, err = f.p.CreateOrganisation(t.Context(), "acme", f.options.Directory, "", false)
 				} else {
 					result, err = orgcreate.Create(t.Context(), f.options)
 				}
@@ -561,6 +601,148 @@ func TestCommandsThatOnlySignShareTheSelectedPerson(t *testing.T) {
 	}
 }
 
+// withMain gives the hosted fixture's organisation a first team, with its
+// creator in both teams as name.
+func (f *completionPeer) withMain(t *testing.T, name string) {
+	t.Helper()
+	controller := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, 32))
+	f.main = true
+	for team, seed := range map[string]byte{"admin": 13, "main": 14} {
+		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, 32))
+		certificate, err := awid.SignTeamCertificate(key, awid.TeamCertificateFields{Team: team + ":" + f.domain, MemberDIDAW: f.p.ID(), MemberDIDKey: f.p.Key(), IdentityScope: "global", Alias: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		act := f.teamAct(t, controller, team, certificate.TeamDIDKey)
+		if team == "main" {
+			f.mainCertificate, f.mainAct = certificate, act
+		} else {
+			f.certificate, f.act = certificate, act
+		}
+	}
+	var err error
+	if f.record, err = awid.SignOrganisationRecord(orgcreate.InitialOrganisationRecord(f.domain, f.pin, true), f.domain, f.pin, controller); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// teamAct is the creation of team with teamKey, signed by signer.
+func (f *completionPeer) teamAct(t *testing.T, signer ed25519.PrivateKey, team, teamKey string) awid.TeamKeyActRecord {
+	t.Helper()
+	payload, err := awid.ControllerRequestPayload(f.pin, "POST", "/v1/namespaces/"+f.domain+"/teams", []byte(`{}`), "2026-12-07T00:00:00Z", f.domain, "create_team", map[string]any{"name": team, "team_did_key": teamKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return awid.TeamKeyActRecord{TeamID: team + ":" + f.domain, TeamDIDKey: teamKey, SignerDIDKey: awid.ComputeDIDKey(signer.Public().(ed25519.PublicKey)), SignedPayload: base64.RawURLEncoding.EncodeToString(payload), Signature: base64.RawStdEncoding.EncodeToString(ed25519.Sign(signer, payload))}
+}
+
+// A hosted organisation starts with a first team: its creator is in both
+// teams under the name the instruction gave, every retry gives the same
+// name, and the first team is the one they act in.
+func TestHostedOrganisationStartsWithAFirstTeam(t *testing.T) {
+	f := newCompletionPeer(t, true)
+	f.p.state.Address = "Ada.Byron@mail.example"
+	f.withMain(t, "ada-byron")
+	f.creating, f.lost = true, 1
+	create := func(name string) (orgcreate.Result, error) {
+		return f.p.CreateOrganisation(t.Context(), "acme", f.options.Directory, name, false)
+	}
+	if _, err := create(""); err == nil {
+		t.Fatal("a lost answer was taken as accepted")
+	}
+	// Another address, or another name asked for, changes nothing already sent.
+	f.p.state.Address = "other@mail.example"
+	if _, err := create("other"); !isCode(err, "organisation_pending") {
+		t.Fatalf("accepted instruction: %v", err)
+	}
+	if len(f.instructions) != 2 || f.instructions[0] != f.instructions[1] || !strings.Contains(f.instructions[0], `"name":"ada-byron"`) {
+		t.Fatalf("instructions: %q", f.instructions)
+	}
+	if _, err := create("other"); !isCode(err, "organisation_original_conflict") {
+		t.Fatalf("another name than the one created: %v", err)
+	}
+	result, err := create("")
+	if err != nil || result.Status != "created" || result.MainTeamID != "main:"+f.domain || result.MainCertificate == nil || result.MainCertificate.Alias != "ada-byron" {
+		t.Fatalf("created: %+v, %v", result, err)
+	}
+	teams, err := awconfig.LoadTeamStateFromIdentityHome(f.dir)
+	if err != nil || teams.ActiveTeam != "main:"+f.domain || teams.Membership("admin:"+f.domain) == nil || teams.Membership("main:"+f.domain) == nil {
+		t.Fatalf("installed: %+v, %v", teams, err)
+	}
+	definition, err := os.ReadFile(filepath.Join(f.options.Directory, "aweb-org.yaml"))
+	if err != nil || !strings.Contains(string(definition), "main: {souls: [aweb-agent]}") {
+		t.Fatalf("definition: %q, %v", definition, err)
+	}
+}
+
+// What the service says of the first team is checked as the admin team is.
+func TestHostedFirstTeamIsVerified(t *testing.T) {
+	controller := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, 32))
+	subject := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{3}, 32))
+	admin := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{13}, 32))
+	main := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{14}, 32))
+	sign := func(t *testing.T, f *completionPeer, key ed25519.PrivateKey, mutate func(*awid.TeamCertificateFields)) {
+		fields := awid.TeamCertificateFields{Team: "main:" + f.domain, MemberDIDAW: f.p.ID(), MemberDIDKey: f.p.Key(), IdentityScope: "global", Alias: "ada"}
+		mutate(&fields)
+		var err error
+		if f.mainCertificate, err = awid.SignTeamCertificate(key, fields); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, test := range map[string]struct {
+		code   string
+		change func(*testing.T, *completionPeer)
+	}{
+		"not named by the service": {"organisation_coordinates_incomplete", func(t *testing.T, f *completionPeer) {
+			f.main = false
+			var err error
+			if f.record, err = awid.SignOrganisationRecord(orgcreate.InitialOrganisationRecord(f.domain, f.pin, false), f.domain, f.pin, controller); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"absent from the record": {"organisation_record_conflict", func(t *testing.T, f *completionPeer) {
+			var err error
+			if f.record, err = awid.SignOrganisationRecord(orgcreate.InitialOrganisationRecord(f.domain, f.pin, false), f.domain, f.pin, controller); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"another name": {"admin_membership_conflict", func(t *testing.T, f *completionPeer) {
+			sign(t, f, main, func(c *awid.TeamCertificateFields) { c.Alias = "creator" })
+		}},
+		"the admin team's key": {"signer_roles_conflict", func(t *testing.T, f *completionPeer) {
+			sign(t, f, admin, func(*awid.TeamCertificateFields) {})
+			f.mainAct = f.teamAct(t, controller, "main", f.mainCertificate.TeamDIDKey)
+		}},
+		"the person's own key": {"signer_roles_conflict", func(t *testing.T, f *completionPeer) {
+			sign(t, f, subject, func(*awid.TeamCertificateFields) {})
+			f.mainAct = f.teamAct(t, controller, "main", f.mainCertificate.TeamDIDKey)
+		}},
+		"a certificate under another key": {"", func(t *testing.T, f *completionPeer) {
+			sign(t, f, admin, func(*awid.TeamCertificateFields) {})
+		}},
+		"made by another than the controller": {"", func(t *testing.T, f *completionPeer) {
+			f.mainAct = f.teamAct(t, subject, "main", f.mainCertificate.TeamDIDKey)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCompletionPeer(t, true)
+			f.withMain(t, "ada")
+			f.creating = true
+			if _, err := f.p.CreateOrganisation(t.Context(), "acme", f.options.Directory, "ada", false); !isCode(err, "organisation_pending") {
+				t.Fatal(err)
+			}
+			test.change(t, f)
+			result, err := f.p.CreateOrganisation(t.Context(), "acme", f.options.Directory, "", false)
+			if err == nil || result.Status == "created" || test.code != "" && !isCode(err, test.code) {
+				t.Fatalf("wanted %s: %+v, %v", test.code, result, err)
+			}
+			if _, err := os.Stat(filepath.Join(f.dir, "teams.yaml")); !os.IsNotExist(err) {
+				t.Fatalf("a refused organisation was installed: %v", err)
+			}
+		})
+	}
+}
+
 // Finishing an organisation reads the registry's evidence once. Self-hosted,
 // it reads once to decide what is left to write, and once when all is written.
 func TestFinishingAnOrganisationReadsItsEvidenceOnce(t *testing.T) {
@@ -570,7 +752,7 @@ func TestFinishingAnOrganisationReadsItsEvidenceOnce(t *testing.T) {
 			var result orgcreate.Result
 			var err error
 			if hosted {
-				result, err = f.p.CreateOrganisation(t.Context(), "acme", f.options.Directory, false)
+				result, err = f.p.CreateOrganisation(t.Context(), "acme", f.options.Directory, "", false)
 			} else {
 				result, err = orgcreate.Create(t.Context(), f.options)
 			}

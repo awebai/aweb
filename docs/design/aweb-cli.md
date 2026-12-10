@@ -994,10 +994,11 @@ binding:
 
 The public command is `aweb org create [--root-domain DOMAIN] NAME`. The name is required at creation. These examples specify the customer interface for the new line. The installed new-line executable is `aweb`; at the cut it becomes `aw`. These are new-line commands. The frozen `cmd/aw` executable retains its released service and commands unchanged. The release pair builds `cli/go/aweb/cmd/aweb`, and qualification exercises that installed binary.
 
-- Hosted. For a person who needs to sign in, `aweb auth login ADDRESS` sends a single-use code. Enter it in the initiating CLI to obtain the scoped login. Preserve attempt binding, expiry and limits on guesses. No dashboard visit is required. A person who already has the required login skips this step. `aweb org create acme` creates the hosted child `acme.aweb.ai` and admits the signed-in person's registered ID as the first member of its admin team.
+- Hosted. For a person who needs to sign in, `aweb auth login ADDRESS` sends a single-use code. Enter it in the initiating CLI to obtain the scoped login. Preserve attempt binding, expiry and limits on guesses. No dashboard visit is required. A person who already has the required login skips this step. `aweb org create acme` creates the hosted child `acme.aweb.ai` with two teams, `admin` and an ordinary one, `main`, and admits the signed-in person's registered ID to both.
 - Own domain. `aweb org prepare --root-domain acme.com` works offline with no organisation name or controlling terminal. It saves domain-scoped setup and prints the exact public DNS TXT owner and value to publish. Its output shows the subsequent create command with a placeholder for the name. Preparation grants no public authority. On aweb-hosted infrastructure use the hosted registry. For self-hosting, `aweb org prepare --root-domain acme.com --registry https://registry.acme.com` includes that registry in the printed DNS record. Create discovers and checks that registry and refuses a conflicting selection.
 - After DNS publication, `aweb org create --root-domain acme.com acme` completes the organisation named acme at exactly acme.com. This also works without a prior prepare when matching DNS and the required protected signer material already exist and the caller supplies their references. The CLI must document those inputs and their exact option names in its help. A previous CLI invocation is never a credential.
-- Default own-domain creation can run on the founder’s behalf without a TTY or approval service. It uses the namespace controller to authorise the founder identity, the founder's own key to prove possession and the team key to admit the founder. It reports completion only after verifying the organisation record, the registered identity and active membership of its initial admin team. The starter definition is `aweb-org.yaml`; membership lives in the registry.
+- Default own-domain creation can run on the founder’s behalf without a TTY or approval service. It uses the namespace controller to authorise the founder identity, the founder's own key to prove possession and each team's key to admit the founder to the organisation's two teams, `admin` and an ordinary one, `main`. It reports completion only after verifying the organisation record, the registered identity and active membership of both. The starter definition is `aweb-org.yaml`, where `main` offers the soul that ships with aweb, `aweb-agent`; membership lives in the registry.
+- The founder is in both teams under one name of their own: `--member-name`, or the account name of whoever runs an own-domain creation, or the part of a hosted person's address before the `@`. `main` becomes the team they act in when they name none. An organisation whose creation began without a first team finishes without one.
 - Missing DNS leaves setup pending. Conflicting authority or another existing founder stops creation. Retry after a partial write reconciles the same keys and state. A completed retry returns the same organisation and founder.
 - Optional `--prove-human` on create requests authenticator evidence bound to this founder's original creation. Report the verified grade or an explicit failure if the requested proof cannot be obtained. Default creation carries no independent human-presence evidence. The CLI may run without a TTY even when the optional authenticator requires the person to act.
 
@@ -1087,24 +1088,25 @@ Hosted organisation creation:
   Own-domain signer options require explicit `--root-domain` and never select
   a hosted fallback. `--timeout` bounds the asynchronous creation wait.
 - The bound original ID signs POST
-  `/api/v1/cli/sessions/{session_id}/organizations` with `{slug: NAME}` and
+  `/api/v1/cli/sessions/{session_id}/organizations` with
+  `{slug: NAME, name: MEMBER}`, the same body on every retry, and
   reads its own account's child at the same path plus `/{domain}`. The readback
   contains `domain`, `state` (`creating`, `active` or `frozen`),
   `registry_origin`, optional `namespace: {controller_did, epoch}`, optional
-  `admin_team_id`, `first_admin: {did_aw}`, and optional `waiting_on`.
+  `admin_team_id`, `main_team`, `first_admin: {did_aw}`, and optional `waiting_on`.
   These are coordinates, not a current-membership verdict. The client expects
   exactly NAME under its selected managed issuer namespace. This operator
   profile requires the identity issuer domain and managed organisation base
   to be the same; a different returned domain refuses rather than selecting
   another target. The client keeps the
   original creator, key, registry, instruction intent, signed organisation
-  record and first-admin certificate in a protected per-domain journal.
+  record and the creator's certificates in a protected per-domain journal.
 - Completion requires independent selected-pin DNS/delegation and current
   namespace epoch checks, the controller-signed initial organisation record,
-  the exact admin team's controller creation act, the unchanged current
-  original person, and their member-authenticated exact current global admin
-  certificate. The initial hosted alias is `creator`; it selects the retained
-  certificate, not authority from the string. Registry records and signatures
+  each of the two teams' controller creation act, the unchanged current
+  original person, and their member-authenticated exact current global
+  certificate of each team. Both carry the name the instruction gave; it
+  selects the retained certificate, not authority from the string. Registry records and signatures
   supply authority. A historical `active` answer cannot replace those checks.
   Completed reruns retain the same original certificate; ordinary later
   members do not invalidate it. Revocation, changed keys/authority or another

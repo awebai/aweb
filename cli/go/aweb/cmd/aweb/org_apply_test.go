@@ -43,16 +43,16 @@ func (o foundedOrg) published(t *testing.T) map[string]any {
 
 // checkOrgApply follows checkOrgPlan, which registered team product.
 func checkOrgApply(t *testing.T, o foundedOrg) {
-	o.define(t, "  admin: {}\n")
+	o.define(t, "  admin: {}\n  main: {}\n")
 	if out, err := o.apply(t, ""); err != nil || !strings.HasPrefix(out, "aweb-org.yaml changes nothing") {
 		t.Fatalf("nothing to apply: %q, %v", out, err)
 	}
 
-	o.define(t, "  admin: {}\n  product: { machines: { build-1: {} }, operations: [teams.rotate] }\n")
+	o.define(t, "  admin: {}\n  main: {}\n  product: { machines: { build-1: {} }, operations: [teams.rotate] }\n")
 	if _, err := o.apply(t, canonicalDir(t)); err == nil {
 		t.Fatal("a home that founded nothing applied the file")
 	}
-	if teams := o.published(t)["teams"].([]any); len(teams) != 1 {
+	if teams := o.published(t)["teams"].([]any); len(teams) != 2 {
 		t.Fatalf("a refused apply changed the record: %v", teams)
 	}
 	if err := runOrgApply(t.Context(), &bytes.Buffer{}, o.stack.TXTResolver(), orgApply{named: true}, false); err == nil || !strings.Contains(err.Error(), "--human") {
@@ -85,7 +85,7 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 	if out, err := o.apply(t, ""); err != nil || o.published(t)["definition_commit"] != git("rev-parse", "HEAD") {
 		t.Fatalf("a committed file: %q, %v, %v", out, err, o.published(t)["definition_commit"])
 	}
-	if err := os.WriteFile("aweb-org.yaml", []byte("organization: "+o.domain+"\nteams: { admin: {} }\n"), 0o644); err != nil {
+	if err := os.WriteFile("aweb-org.yaml", []byte("organization: "+o.domain+"\nteams: { admin: {}, main: {} }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := o.apply(t, ""); err != nil || out != "remove team product\nApplied.\n" || o.published(t)["definition_commit"] != nil {

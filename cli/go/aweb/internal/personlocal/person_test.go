@@ -291,7 +291,7 @@ func TestFounderMembershipUsesTheCanonicalInstaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := InstallMembership(id, domain, key, pin, pin, fields.Team, chain, certificate); err != nil {
+	if err := InstallMembership(id, domain, key, pin, pin, fields.Team, chain, certificate, false); err != nil {
 		t.Fatal(err)
 	}
 	state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
@@ -306,17 +306,17 @@ func TestFounderMembershipUsesTheCanonicalInstaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := InstallMembership(id, domain, key, pin, pin, fields.Team, chain, certificate); err != nil {
+	if err := InstallMembership(id, domain, key, pin, pin, fields.Team, chain, certificate, false); err != nil {
 		t.Fatal("same original retry:", err)
 	}
 	replacement, err := awid.SignTeamCertificate(admin, fields)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := InstallMembership(id, domain, key, pin, pin, fields.Team, chain, replacement); err == nil {
+	if err := InstallMembership(id, domain, key, pin, pin, fields.Team, chain, replacement, false); err == nil {
 		t.Fatal("replaced the original membership without force")
 	}
-	if err := InstallMembership(id, domain, "did:key:other", pin, pin, fields.Team, chain, certificate); err == nil {
+	if err := InstallMembership(id, domain, "did:key:other", pin, pin, fields.Team, chain, certificate, false); err == nil {
 		t.Fatal("changed the selected person")
 	}
 	wrongFields := fields
@@ -325,7 +325,7 @@ func TestFounderMembershipUsesTheCanonicalInstaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = InstallMembership(id, domain, key, pin, pin, fields.Team, chain, wrongTeam)
+	err = InstallMembership(id, domain, key, pin, pin, fields.Team, chain, wrongTeam, false)
 	var refused *personmembership.Refusal
 	if !errors.As(err, &refused) || refused.Code != "member_mismatch" {
 		t.Fatalf("wrong independent team: %v", err)
@@ -406,7 +406,7 @@ func TestFinalInstalledMembershipReadPreservesAChangedOriginal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := InstallMembership(id, domain, key, pin, pin, team, chain, cert); err != nil {
+			if err := InstallMembership(id, domain, key, pin, pin, team, chain, cert, false); err != nil {
 				t.Fatal(err)
 			}
 			err = personmembership.Lock(dir, func() error {
