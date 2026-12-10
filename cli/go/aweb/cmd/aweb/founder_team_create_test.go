@@ -45,6 +45,14 @@ func TestFounderHomeCreatesASecondTeam(t *testing.T) {
 		t.Fatalf("the same command again answered %v, want the same team key", again)
 	}
 
+	// The founder's membership of a team names the home that holds its key.
+	for team, home := range map[string]string{"admin": w.home, "crew": w.home, "other": ""} {
+		_, person, err := selectedExport(noKeychain(t, "", "", &bytes.Buffer{}), w.domain, team, "c1")
+		if err != nil || person.FounderHome != home {
+			t.Fatalf("%s's founder home: %+v, %v", team, person, err)
+		}
+	}
+
 	if registered := run("id", "team", "register", "--team", teamID, "--service", w.stack.ServerURL); registered.exit != 0 {
 		t.Fatalf("register the second team: exit %d, %s", registered.exit, registered.stdout)
 	}

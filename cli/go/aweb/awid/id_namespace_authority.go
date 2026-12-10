@@ -34,10 +34,10 @@ func verifyIDNamespaceAuthority(domain string, authority DomainAuthority, contro
 // exact TXT needs no registry row for initial BYOT setup. An inherited TXT
 // requires the delegate registry's witnessed child record before its key is used.
 func (c *RegistryClient) IDNamespaceController(ctx context.Context, domain, registryURL string, authority DomainAuthority) (string, error) {
-	controller := authority.ControllerDID
-	var delegation map[string]any
+	var namespace *RegistryNamespace
 	if authority.Inherited {
-		namespace, _, err := c.GetNamespaceAt(ctx, registryURL, domain)
+		var err error
+		namespace, _, err = c.GetNamespaceAt(ctx, registryURL, domain)
 		if err != nil {
 			var refused *RegistryError
 			if errors.As(err, &refused) && refused.StatusCode == 404 {
@@ -45,7 +45,17 @@ func (c *RegistryClient) IDNamespaceController(ctx context.Context, domain, regi
 			}
 			return "", err
 		}
-		if namespace.Domain != domain {
+	}
+	return IDNamespaceControllerOf(domain, authority, namespace)
+}
+
+// IDNamespaceControllerOf is IDNamespaceController on domain's namespace
+// already read at its registry, which only an inherited TXT needs.
+func IDNamespaceControllerOf(domain string, authority DomainAuthority, namespace *RegistryNamespace) (string, error) {
+	controller := authority.ControllerDID
+	var delegation map[string]any
+	if authority.Inherited {
+		if namespace == nil || namespace.Domain != domain {
 			return "", idCertificateRefusal(IDRefusalEvidenceUnavailable)
 		}
 		controller, delegation = namespace.ControllerDID, namespace.Delegation

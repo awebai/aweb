@@ -392,6 +392,44 @@ def cli_source_files(files: list[str]) -> list[str]:
     ]
 
 
+# The disposable installed-journey world's Mailpit (scripts/e2e/installed_world.py,
+# MAILPIT_API): its readiness, message list and single-message reads are Mailpit's
+# own public API (axllent/mailpit server/apiv1/routes.go), not aweb endpoints. Each
+# is classified only as a complete template on the fixture's run-local origin, so
+# the same paths for any other caller, a suffix after one, or another path on that
+# origin stay hosted-only endpoints.
+FIXTURE_MAILPIT_ORIGIN = "http://mail.{domain}:8025"
+FIXTURE_MAILPIT_OPERATIONS = frozenset(
+    {
+        "http://mail.{domain}:8025/api/v1/info",
+        "http://mail.{domain}:8025/api/v1/messages",
+        "http://mail.{domain}:8025/api/v1/message/{message_id}",
+    }
+)
+
+
+# The one source profile in which an operation is recognised: a line that is only
+# the literal, as a set member, a dict value or an assignment, in either quote.
+FIXTURE_MAILPIT_DECLARATION = re.compile(
+    r"(?:\"\w+\": |\w+ = )?(?P<quote>[\"'])(?P<url>[^\"'\\]+)(?P=quote),?"
+)
+
+
+def is_fixture_mailpit(text: str, match: re.Match[str], endpoint: str) -> bool:
+    """Whether the endpoint sits in one of the fixture's operations declared alone on
+    its line, so the literal is the whole value: no other string, concatenation or
+    text on the line can contain, prefix or extend it."""
+    start = text.rfind("\n", 0, match.start()) + 1
+    end = text.find("\n", match.end())
+    line = text[start : len(text) if end < 0 else end].strip()
+    declared = FIXTURE_MAILPIT_DECLARATION.fullmatch(line)
+    return (
+        declared is not None
+        and declared.group("url") in FIXTURE_MAILPIT_OPERATIONS
+        and declared.group("url").endswith(endpoint)
+    )
+
+
 def find_hosted_endpoints(root: Path, files: list[str]) -> dict[str, set[str]]:
     """Hosted-only endpoints anywhere in the corpus, not only in CLI Go source.
 
@@ -410,7 +448,11 @@ def find_hosted_endpoints(root: Path, files: list[str]) -> dict[str, set[str]]:
             continue
         for match in re.finditer(r"(/api/v1/[a-zA-Z0-9/_{}.\-]*)", text):
             endpoint = normalized_endpoint(match.group(1))
-            if endpoint is None or is_oss_route(endpoint, served):
+            if (
+                endpoint is None
+                or is_oss_route(endpoint, served)
+                or is_fixture_mailpit(text, match, endpoint)
+            ):
                 continue
             found.setdefault(endpoint, set()).add(rel)
     return found
@@ -624,6 +666,88 @@ def self_test(root: Path) -> int:
             print("self-test failed: an endpoint outside the baseline was not rejected")
             return 1
         (tmp / "cli/go/awid/new.go").unlink()
+        subprocess.run(["git", "-C", str(tmp), "add", "-A"], check=True)
+
+        # The disposable fixture's Mailpit operations pass on its Mailpit origin;
+        # the same paths on any other origin, or another path on that origin, fail.
+        # The routes are spelled in parts here only so this file's own scan does
+        # not read them as bare endpoints.
+        required = {
+            FIXTURE_MAILPIT_ORIGIN + "/api/v1/" + route
+            for route in ("info", "messages", "message/{message_id}")
+        }
+        if FIXTURE_MAILPIT_OPERATIONS != required:
+            print(
+                "self-test failed: the fixture's Mailpit operations are not its three"
+            )
+            return 1
+        for url in sorted(FIXTURE_MAILPIT_OPERATIONS):
+            operation = url.removeprefix(FIXTURE_MAILPIT_ORIGIN)
+            for declared in (
+                f'url = "{url}"',
+                f"url = '{url}'",
+                f'    "{url}",',
+                f'    "name": "{url}",',
+            ):
+                write("scripts/mailpit.py", declared + "\n")
+                if failures := check(tmp):
+                    print(
+                        f"self-test failed: the fixture's Mailpit {declared} was rejected"
+                    )
+                    return 1
+            # Quotes that are data inside another string do not bound a literal.
+            for enclosing in (
+                f"url = 'https://app.example.test/\"{url}\"'",
+                f"url = \"https://app.example.test/'{url}'\"",
+                f'url = f"{{base}}/" + "{url}"',
+            ):
+                write("scripts/mailpit.py", enclosing + "\n")
+                if not any(operation in f for f in check(tmp)):
+                    print(f"self-test failed: {enclosing} was not rejected")
+                    return 1
+            for literal in (
+                f"https://app.example.test{operation}",
+                f"{{origin}}{operation}",
+                operation,
+                f"https://app.example.test/{url}",
+                f"{{origin}}{url}",
+                f"{url}?redirect=https://app.example.test",
+                f"see {url} there",
+            ):
+                write("scripts/mailpit.py", f'url = "{literal}"\n')
+                if not any(operation in f for f in check(tmp)):
+                    print(f"self-test failed: {literal} was not rejected")
+                    return 1
+        invented = "/api/v1/" + "invented-mail-endpoint"
+        read = next(u for u in FIXTURE_MAILPIT_OPERATIONS if u.endswith("{message_id}"))
+        for literal, unclassified in (
+            (FIXTURE_MAILPIT_ORIGIN + invented, invented),
+            (read + "/raw", read.removeprefix(FIXTURE_MAILPIT_ORIGIN) + "/raw"),
+        ):
+            write("scripts/mailpit.py", f'url = "{literal}"\n')
+            if not any(unclassified in f for f in check(tmp)):
+                print(f"self-test failed: {literal} on the fixture's origin passed")
+                return 1
+        # The fixture's Mailpit in a file leaves the file's other rules in force.
+        write(
+            "scripts/mailpit.py",
+            f'url = "{read}"\naccount = {{"' + "org_id" + '": 1}\n'
+            'note = "' + "ac/backend/" + 'src/aweb_cloud/x"\n',
+        )
+        failures = check(tmp)
+        if not (
+            any(
+                "account-model schema" in f and "scripts/mailpit.py" in f
+                for f in failures
+            )
+            and any("private repository path" in f for f in failures)
+            and not any("hosted-only endpoint" in f for f in failures)
+        ):
+            print(
+                f"self-test failed: the fixture's Mailpit file escaped a rule: {failures}"
+            )
+            return 1
+        (tmp / "scripts/mailpit.py").unlink()
         subprocess.run(["git", "-C", str(tmp), "add", "-A"], check=True)
 
         # A new struct carrying the hosted account model must fail, by name and

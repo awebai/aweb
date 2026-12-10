@@ -65,17 +65,11 @@ func newOrgCheckCommand() *cobra.Command {
 		Short: "Check aweb-org.yaml offline and say what is wrong and where",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			definition, problems, err := readOrgDefinition(cmd.Context())
-			if err != nil {
-				return err
-			}
 			asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
 			out := cmd.OutOrStdout()
-			if definition == nil {
-				if err := writeOrgProblems(out, problems, asJSON); err != nil {
-					return err
-				}
-				return &retainedResult{exit: 2, message: orgDefinitionFile + " is not valid"}
+			definition, err := validOrgDefinition(cmd.Context(), out, asJSON)
+			if err != nil {
+				return err
 			}
 			unchecked := definition.unchecked()
 			if asJSON {

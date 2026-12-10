@@ -71,7 +71,7 @@ func VerifyPublic(ctx context.Context, expected Result, absence bool) error {
 	if err != nil {
 		return err
 	}
-	if err := op.adminAct(c, ctx, current, act); err != nil {
+	if err := op.adminAct(current, act); err != nil {
 		return err
 	}
 	public, err := awid.ExtractPublicKey(act.TeamDIDKey)

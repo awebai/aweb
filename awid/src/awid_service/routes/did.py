@@ -15,7 +15,7 @@ from awid_service.standing_feed import (
     StandingSigner,
     sign_member_standing,
 )
-from awid.ratelimit import rate_limit_dep
+from awid.ratelimit import count_signer, rate_limit_dep
 from awid.did import (
     public_key_from_did,
     stable_id_from_public_key,
@@ -26,7 +26,7 @@ from awid.log import (
     log_entry_payload as awid_log_entry_payload,
     sha256_hex as awid_sha256_hex,
 )
-from awid.e2ee_keys import validate_encryption_key_assertion
+from awid.e2ee_keys import encryption_key_id, validate_encryption_key_assertion
 from awid.signing import verify_did_key_signature
 from awid.pagination import encode_cursor, validate_pagination_params
 from awid_service.routes.dns_addresses import (
@@ -488,6 +488,20 @@ async def publish_encryption_key(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+        # Anyone can resend a published assertion, so only a key's first one is
+        # the identity's. Neither its signature, its age nor the key ID it
+        # gives says which it is: a signature and an ID have many spellings,
+        # and an older assertion resent replaces a newer.
+        if not await tx.fetch_value(
+            """
+            SELECT EXISTS (SELECT 1 FROM {{tables.identity_encryption_keys}}
+            WHERE did_aw = $1 AND encryption_key_id = $2)
+            """,
+            did_aw,
+            encryption_key_id(assertion.encryption_public_key),
+        ):
+            await count_signer(request, did_aw)
+
         await tx.execute(
             """
             INSERT INTO {{tables.identity_encryption_keys}}
@@ -871,6 +885,7 @@ async def update_mapping(request: Request, did_aw: str, req: DidUpdateRequest) -
             )
         except Exception as exc:
             raise HTTPException(status_code=401, detail="invalid signature") from exc
+        await count_signer(request, did_aw)
 
         rotated_at = serialization_time(
             app_clock(request.app),

@@ -9,13 +9,13 @@
 // intended with its attempt and intent before it runs, and done with its answer after; a start
 // that runs them all is complete. A hosted team, whose key stays with the service, admits the seat
 // by the seat's own accept of the invitation the service minted for its key (coordinator dc08bf04,
-// 25d6d123): the start waits within the hook for that invitation, and runs the same accept again
-// while the service answers it pending. A team whose key is held on another computer admits the
+// 25d6d123): the start mints it as the person, and runs the same accept again while the service
+// answers it pending. A team whose key is held on another computer admits the
 // seat by hand-off (coordinator a5ac1c53, f9fc5e44): the start hands the admit effect's input to
 // that key's holder through a private directory and waits within the hook for its guarded
 // admission's answer there. The start never assumes who that holder is.
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { basename, join } from "node:path";
 import { UnsafeArtifacts, ensureArtifactDir, writeDurable } from "./artifacts.mjs";
@@ -41,8 +41,8 @@ export const AFTER_RUN_MS = 5_000;
 /** The limit of one hosted accept run: short enough that a pending accept can run again inside the
  *  hook. A run it ends keeps native's retained original request for the same intent. */
 export const ACCEPT_TIMEOUT_MS = 30_000;
-/** How often the start looks for the hosted invitation while it waits. */
-export const INVITATION_POLL_MS = 1_000;
+/** How often the start looks for the hand-off's answer while it waits. */
+export const ANSWER_POLL_MS = 1_000;
 /** The wait before a pending accept runs again, when the service names none, and the least wait. */
 export const PENDING_RETRY_MS = 2_000;
 const CREATED = new Set(["created", "resumed", "already_exists"]);
@@ -239,9 +239,7 @@ function approvedResponse(answer) {
   return { kept: out.slice(0, -1) };
 }
 
-/** Whether a delivered file has arrived: a regular file, not a link, at 0600. The hosted
- *  invitation is one, whose bytes are a bearer token: only the client reads them, and makes the
- *  owner and no-follow checks of its own read. The hand-off's answer is another. */
+/** Whether the hand-off's answer has arrived: a regular file, not a link, at 0600. */
 function delivered(path) {
   const st = lstatSync(path, { throwIfNoEntry: false });
   return Boolean(st?.isFile() && (st.mode & 0o777) === 0o600);
@@ -438,16 +436,13 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
 
     let admitted;
     if (hosted) {
-      // The service mints the seat's invitation for the key create answered, and the starter
-      // delivers it to the invitation file within the hook. The start waits for it while an accept
-      // still fits; until then admit is not started and nothing is dispatched.
+      // The service mints the seat's invitation, for the key create answered, to the person as a
+      // member of the team. The client alone writes and reads it: it is a bearer token.
       const invitation = s.hosted_invitation_file;
-      while (!delivered(invitation)) {
-        if (!leaves(INVITATION_POLL_MS + ACCEPT_TIMEOUT_MS)) {
-          return refuse("seat_admission_invitation_required", `no invitation for ${seat.did_key} arrived at ${invitation} while an accept still fit in the spawn hook: admit was not started, and nothing was dispatched. ${ISSUED_PARTIAL}`);
-        }
-        sleep(INVITATION_POLL_MS);
-      }
+      const late = outOfTime("before its invitation", NATIVE_TIMEOUT_MS + ACCEPT_TIMEOUT_MS, ISSUED_PARTIAL);
+      if (late) return late;
+      const minted = native("the invitation", ["team", "invite-agent", "--service", binding.team.api_base, "--team", binding.team.id, "--request", q, "--response", approved.result.path, "--out", invitation, "--human", binding.person, "--human-domain", binding.issuer.domain, "--json"]);
+      if (!minted.ok) return refuse(minted.code, `${minted.message}: admit was not started. ${ISSUED_PARTIAL}`);
       // admit, as the seat's accept of that invitation from its own home, to the bound team at the
       // bound service, under the instance's name. A pending accept runs again with the same intent.
       const acceptArgs = { team: binding.team.name, namespace: binding.team.namespace, name: alias, api_base: binding.team.api_base, invitation_file: invitation };
@@ -478,8 +473,8 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
         dispatch: founder ? undefined : (input) => {
           writeDurable(handoff, request, input);
           while (!delivered(reply)) {
-            if (!leaves(INVITATION_POLL_MS)) return refuse("seat_admission_unanswered", `no admission answered the admit request ${join(handoff, request)} at ${reply} while the spawn hook had room`);
-            sleep(INVITATION_POLL_MS);
+            if (!leaves(ANSWER_POLL_MS)) return refuse("seat_admission_unanswered", `no admission answered the admit request ${join(handoff, request)} at ${reply} while the spawn hook had room`);
+            sleep(ANSWER_POLL_MS);
           }
           const stdout = readFileSync(reply, "utf8");
           let json;
@@ -497,6 +492,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       });
     }
     if (!admitted.ok) return admitted;
+    if (hosted) rmSync(s.hosted_invitation_file, { force: true }); // it is spent
 
     // The Admission: admit's commitment, with its kept stdout as the owner's receipt.
     const { team_id, registry_url, member_did_key, certificate_id, certificate_sha256 } = admitted.json.admission;
