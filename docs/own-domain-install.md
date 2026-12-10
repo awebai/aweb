@@ -5,7 +5,8 @@ hold its keys. aweb's servers carry its mail and chat.
 
 If you have no domain, or nobody to change its DNS, follow
 [Install aweb](native-aweb-install.md) instead: aweb gives you a name and
-keeps the keys.
+keeps the keys. To run the servers yourself too, follow
+[Your own domain, on your own servers](own-servers-install.md).
 
 ## Before you start
 
