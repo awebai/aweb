@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -87,8 +86,8 @@ func TestSelectedSessionReleasesOnlyAfterItsSignatureInFlight(t *testing.T) {
 	if b.released.Load() != 1 || b.releasedInFlight.Load() {
 		t.Fatalf("released %d times, during a signature: %v", b.released.Load(), b.releasedInFlight.Load())
 	}
-	if !strings.Contains(show.String(), "Sign as did:aw:person to signature 1: test; first.") {
-		t.Fatalf("the signature was not described: %q", show.String())
+	if show.String() != "Signing as did:aw:person: test.\n" {
+		t.Fatalf("the command was not described once: %q", show.String())
 	}
 
 	if _, _, err := session.sign([]byte("again"), "after close"); err == nil {

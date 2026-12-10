@@ -539,11 +539,11 @@ class Joined(unittest.TestCase):
 
     def test_the_selected_founder_is_already_joined_with_her_original_membership(self):
         fj.check_founder_joined(
-            self.joined(), 0, "Sign as did:aw:F to signature 1: register\n", CREATED
+            self.joined(), 0, "Signing as did:aw:F: register.\n", CREATED
         )
 
     def test_any_other_join_answer_or_missing_signature_description_is_refused(self):
-        signed = "Sign as did:aw:F to signature 1: x\n"
+        signed = "Signing as did:aw:F: x.\n"
         for change, exit_code, stderr in [
             ({}, 2, signed),
             ({"status": "joined"}, 0, signed),
@@ -553,7 +553,7 @@ class Joined(unittest.TestCase):
             ({"member_did_key": "did:key:zX"}, 0, signed),
             ({"extra": 1}, 0, signed),
             ({}, 0, ""),
-            ({}, 0, "Sign as did:aw:G to signature 1: x\n"),
+            ({}, 0, "Signing as did:aw:G: x.\n"),
         ]:
             with (
                 self.subTest(change=change, exit=exit_code, stderr=stderr[:20]),

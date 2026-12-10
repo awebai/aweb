@@ -18,6 +18,8 @@ def signs(person, n, operation="op"):
     )
 
 
+TOLD = f"Signing as {FOUNDER}: connect.\n"
+READING = f"Reading as founder in {TEAM}, at {S}.\n"
 UNLOCK = f"Unlock human {BOB} for connect.\nPassphrase for that human key: \n"
 
 
@@ -160,7 +162,7 @@ class Connect(unittest.TestCase):
         fj.check_connected(
             self.answer("founder", FOUNDER),
             0,
-            signs(FOUNDER, 1),
+            TOLD,
             S,
             "founder",
             FOUNDER,
@@ -171,7 +173,7 @@ class Connect(unittest.TestCase):
             fj.check_connected(
                 self.answer("founder", FOUNDER),
                 0,
-                UNLOCK.replace(BOB, FOUNDER) + signs(FOUNDER, 1),
+                UNLOCK.replace(BOB, FOUNDER) + TOLD,
                 S,
                 "founder",
                 FOUNDER,
@@ -225,7 +227,7 @@ class Mail(unittest.TestCase):
             "verification_status": "verified",
         }
         inbox = {"messages": [message], "has_more": False, "next_cursor": None}
-        fj.check_inbox(inbox, 0, signs(FOUNDER, 1), "m1", BOB, BOB_KEY, FOUNDER)
+        fj.check_inbox(inbox, 0, READING, "m1", BOB, BOB_KEY, FOUNDER)
         for key, value in (
             ("from_alias", "carol"),
             ("from_stable_id", FOUNDER),
@@ -238,7 +240,7 @@ class Mail(unittest.TestCase):
                 fj.check_inbox(
                     {**inbox, "messages": [{**message, key: value}]},
                     0,
-                    signs(FOUNDER, 1),
+                    READING,
                     "m1",
                     BOB,
                     BOB_KEY,
@@ -246,12 +248,12 @@ class Mail(unittest.TestCase):
                 )
         for bad in ({**inbox, "messages": []}, {"items": [message]}):
             with self.assertRaises(fj.Unexpected):
-                fj.check_inbox(bad, 0, signs(FOUNDER, 1), "m1", BOB, BOB_KEY, FOUNDER)
+                fj.check_inbox(bad, 0, READING, "m1", BOB, BOB_KEY, FOUNDER)
         with self.assertRaises(fj.Unexpected):
             fj.check_inbox(
                 inbox,
                 0,
-                UNLOCK.replace(BOB, FOUNDER) + signs(FOUNDER, 1),
+                UNLOCK.replace(BOB, FOUNDER) + READING,
                 "m1",
                 BOB,
                 BOB_KEY,

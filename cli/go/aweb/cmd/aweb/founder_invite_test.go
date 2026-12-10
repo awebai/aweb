@@ -295,7 +295,7 @@ func TestSelectedFounderJoinsThroughTheirRetainedCustody(t *testing.T) {
 	if err != nil || out.Status != "already_joined" || out.Membership != "active" || out.MemberDIDAW != selection.ID {
 		t.Fatalf("the selected founder's join: %+v, %v", out, err)
 	}
-	if !strings.Contains(show.String(), "Sign as "+selection.ID+" to signature 1: ") {
+	if !strings.Contains(show.String(), "Signing as "+selection.ID+": ") {
 		t.Fatalf("the founder was not told what they sign: %q", show.String())
 	}
 }

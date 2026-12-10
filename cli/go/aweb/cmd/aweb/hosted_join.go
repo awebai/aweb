@@ -169,6 +169,13 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 	}
 	selection := person
 	if selection == nil {
+		// A new ID is not selected while another person is, and only a
+		// selected one's custody can sign for the install.
+		if signed, err := personlocal.Selected(); err == nil && signed.ID != out.Identity.ID {
+			return hostedJoinRefused(cmd, out, refuse("selected_person_conflict", "another person is signed in on this machine; run `aweb auth select %s`, then the same join again", address))
+		} else if err != nil && !errors.Is(err, personlocal.ErrNoSelection) {
+			return hostedJoinRefused(cmd, out, err)
+		}
 		selection = &personSelection{ID: out.Identity.ID, Domain: out.Identity.Domain, Show: cmd.ErrOrStderr()}
 		personAt(selection)
 	}
