@@ -141,57 +141,111 @@ func (p *Profile) checkCreatorCertificate(certificate *awid.TeamCertificate, dom
 	return nil
 }
 
-func (p *Profile) verifyOrganisation(ctx context.Context, coordinates organisationCoordinates, original *organisationOriginal) (map[string]any, error) {
+// organisationEvidence is what the registry says of an organisation: all that
+// checkOrganisation decides on, read once.
+type organisationEvidence struct {
+	authority   awid.DomainAuthority
+	status      *awid.IDChainEvidence
+	namespace   *awid.RegistryNamespace
+	act         *awid.TeamKeyActRecord
+	certificate *awid.TeamCertificate
+}
+
+// readOrganisation reads the evidence of original's organisation at its
+// pinned registry, which the domain's _awid record must allow. The first
+// admin's certificate is the retained one's, or else the creator's on the
+// admin roster; it is returned only while the registry says it is current.
+func (p *Profile) readOrganisation(ctx context.Context, original *organisationOriginal) (organisationEvidence, error) {
+	var read organisationEvidence
 	domain, pin := original.Domain, original.Registry
-	if err := p.checkCoordinates(coordinates, domain); err != nil {
-		return nil, err
-	}
-	if coordinates.State != "active" {
-		return nil, refusal("organisation_not_active", "The organisation is not active; resume the same retained creation after its worker finishes.")
-	}
-	authority, err := registryselection.CheckPin(ctx, p.options.Resolver, domain, pin)
-	if err != nil {
-		return nil, err
+	var err error
+	if read.authority, err = registryselection.CheckPin(ctx, p.options.Resolver, domain, pin); err != nil {
+		return read, err
 	}
 	c := p.options.RegistryClient
 	if c == nil {
 		c = awid.NewAWIDRegistryClient(nil, p.options.Resolver)
 	}
 	if err := c.TrustRegistryOrigin(pin); err != nil {
-		return nil, err
+		return read, err
 	}
-	controller, err := c.IDNamespaceController(ctx, domain, pin, authority)
-	if err != nil {
-		return nil, err
+	if read.namespace, _, err = c.GetNamespaceAt(ctx, pin, domain); err != nil {
+		return read, err
 	}
 	status := awid.NewIDStatusClient(c, p.options.Resolver)
 	status.Authority = func(ctx context.Context, d string) (awid.DomainAuthority, error) {
 		if d != domain {
 			return awid.DomainAuthority{}, fmt.Errorf("unexpected organisation namespace")
 		}
-		return registryselection.CheckPin(ctx, p.options.Resolver, d, pin)
+		return read.authority, nil
 	}
-	status.Route = func(ctx context.Context, d string) (string, error) {
-		if _, err := status.Authority(ctx, d); err != nil {
-			return "", err
+	status.Route = func(context.Context, string) (string, error) { return pin, nil }
+	read.status = status.NamespaceEvidence(ctx, domain)
+	if read.act, err = c.GetTeamKeyAct(ctx, pin, domain, "admin"); err != nil {
+		return read, err
+	}
+	var certID string
+	if original.Certificate != nil {
+		certID = original.Certificate.CertificateID
+	} else {
+		roster, err := c.ListCertificates(ctx, pin, domain, "admin", true, p.key)
+		if err != nil {
+			return read, err
 		}
-		return pin, nil
+		if certID, err = p.firstAdminCertificateID(roster, domain); err != nil {
+			return read, err
+		}
 	}
-	epoch, err := awid.CurrentNamespaceEpoch(status.NamespaceEvidence(ctx, domain), domain)
+	// The fetch checks the certificate's current status itself.
+	read.certificate, err = c.FetchTeamCertificate(ctx, pin, domain, "admin", certID, p.key)
+	if err != nil && original.Certificate != nil {
+		// Public status distinguishes revocation/key loss from a private-read
+		// refusal after this member has lost access to the admin roster.
+		if current := c.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: pin, Certificate: original.Certificate}); current != nil {
+			return read, current
+		}
+	}
+	return read, err
+}
+
+// firstAdminCertificateID is the one certificate roster holds for the
+// creator as the organisation's first admin.
+func (p *Profile) firstAdminCertificateID(roster []awid.RegistryCertificate, domain string) (string, error) {
+	var certID string
+	for _, row := range roster {
+		if row.TeamID == "admin:"+domain && row.MemberDIDAW == p.ID() && row.MemberDIDKey == p.Key() && row.IdentityScope == "global" && row.Alias == "creator" {
+			if certID != "" {
+				return "", refusal("admin_certificate_ambiguous", "Several first-admin certificates were returned; retain the original and ask the operator for its exact certificate.")
+			}
+			certID = row.CertificateID
+		}
+	}
+	if certID == "" {
+		return "", refusal("admin_membership_not_current", "The original creator has no current first-admin certificate. No certificate was reissued.")
+	}
+	return certID, nil
+}
+
+// checkOrganisation is the organisation's signed record, once read's evidence
+// shows it is the one original asked for, active under the controller the
+// service named, with the creator as its first admin.
+func (p *Profile) checkOrganisation(coordinates organisationCoordinates, original *organisationOriginal, read organisationEvidence) (map[string]any, error) {
+	domain, pin := original.Domain, original.Registry
+	controller, err := awid.IDNamespaceControllerOf(domain, read.authority, read.namespace)
+	if err != nil {
+		return nil, err
+	}
+	epoch, err := awid.CurrentNamespaceEpoch(read.status, domain)
 	if err != nil {
 		return nil, err
 	}
 	if controller != coordinates.Namespace.Controller || epoch.DIDKey != controller || epoch.Sequence != coordinates.Namespace.Epoch {
 		return nil, refusal("organisation_authority_changed", "The current namespace controller or epoch differs from the creation coordinates. Preserve the original; no takeover or re-pinning was attempted.")
 	}
-	namespace, _, err := c.GetNamespaceAt(ctx, pin, domain)
-	if err != nil {
-		return nil, err
-	}
-	if namespace.Domain != domain || namespace.ControllerDID != controller || len(namespace.OrganisationRecord) == 0 {
+	if read.namespace.Domain != domain || read.namespace.ControllerDID != controller || len(read.namespace.OrganisationRecord) == 0 {
 		return nil, refusal("organisation_record_missing", "The current namespace does not publish this organisation under its selected controller; no success was reported.")
 	}
-	record, err := awid.DecodeOrganisationRecord(namespace.OrganisationRecord)
+	record, err := awid.DecodeOrganisationRecord(read.namespace.OrganisationRecord)
 	if err != nil {
 		return nil, err
 	}
@@ -209,85 +263,45 @@ func (p *Profile) verifyOrganisation(ctx context.Context, coordinates organisati
 	} else if !canonicalEqual(record["record"], orgcreate.InitialOrganisationRecord(domain, pin)) {
 		return nil, refusal("organisation_record_conflict", "The signed organisation is not the initial admin-only record; no first-admin completion was reported.")
 	}
-	act, err := c.GetTeamKeyAct(ctx, pin, domain, "admin")
-	if err != nil {
-		return nil, err
-	}
-	if controller == p.Key() || act.TeamDIDKey == p.Key() || act.TeamDIDKey == controller {
+	if controller == p.Key() || read.act.TeamDIDKey == p.Key() || read.act.TeamDIDKey == controller {
 		return nil, refusal("signer_roles_conflict", "The namespace, person and admin team must retain distinct signing keys. Preserve the original person and ask the operator to repair its issuer/team custody.")
 	}
-	checked, err := awid.VerifyTeamKeyAct(*act, domain, "admin", act.TeamDIDKey)
+	checked, err := awid.VerifyTeamKeyAct(*read.act, domain, "admin", read.act.TeamDIDKey)
 	if err != nil {
 		return nil, err
 	}
 	if checked.Operation != "create_team" || checked.SignerDIDKey != controller {
 		return nil, refusal("admin_team_conflict", "The admin team's creation act is not authorised by this namespace's original controller; no replacement was attempted.")
 	}
-	certificate := original.Certificate
-	if certificate != nil {
-		if err := p.checkCreatorCertificate(certificate, domain, act.TeamDIDKey); err != nil {
-			return nil, err
-		}
-		// Public status distinguishes revocation/key loss from a private-read
-		// refusal after this member has lost access to the admin roster.
-		if err := c.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: pin, Certificate: certificate}); err != nil {
-			return nil, err
-		}
-	}
-	if certificate == nil {
-		roster, err := c.ListCertificates(ctx, pin, domain, "admin", true, p.key)
-		if err != nil {
-			return nil, err
-		}
-		var certID string
-		for _, row := range roster {
-			if row.TeamID == "admin:"+domain && row.MemberDIDAW == p.ID() && row.MemberDIDKey == p.Key() && row.IdentityScope == "global" && row.Alias == "creator" {
-				if certID != "" {
-					return nil, refusal("admin_certificate_ambiguous", "Several first-admin certificates were returned; retain the original and ask the operator for its exact certificate.")
-				}
-				certID = row.CertificateID
-			}
-		}
-		if certID == "" {
-			return nil, refusal("admin_membership_not_current", "The original creator has no current first-admin certificate. No certificate was reissued.")
-		}
-		certificate, err = c.FetchTeamCertificate(ctx, pin, domain, "admin", certID, p.key)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if err := p.checkCreatorCertificate(certificate, domain, act.TeamDIDKey); err != nil {
+	if err := p.checkCreatorCertificate(read.certificate, domain, read.act.TeamDIDKey); err != nil {
 		return nil, err
 	}
-	current, err := c.FetchTeamCertificate(ctx, pin, domain, "admin", certificate.CertificateID, p.key)
-	if err != nil {
-		return nil, err
-	}
-	if !canonicalEqual(current, certificate) {
+	if original.Certificate != nil && !canonicalEqual(read.certificate, original.Certificate) {
 		return nil, refusal("admin_membership_conflict", "The member-authenticated certificate differs from the original; no completion was reported.")
 	}
-	if err := c.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: pin, Certificate: certificate}); err != nil {
+	return record, nil
+}
+
+// verifyOrganisation reads and checks the active organisation, and retains
+// its record and the first admin's certificate.
+func (p *Profile) verifyOrganisation(ctx context.Context, coordinates organisationCoordinates, original *organisationOriginal) (map[string]any, error) {
+	if err := p.checkCoordinates(coordinates, original.Domain); err != nil {
 		return nil, err
 	}
-	finalStatus := awid.NewIDStatusClient(c, p.options.Resolver)
-	finalStatus.Authority, finalStatus.Route = status.Authority, status.Route
-	finalEpoch, err := awid.CurrentNamespaceEpoch(finalStatus.NamespaceEvidence(ctx, domain), domain)
+	if coordinates.State != "active" {
+		return nil, refusal("organisation_not_active", "The organisation is not active; resume the same retained creation after its worker finishes.")
+	}
+	read, err := p.readOrganisation(ctx, original)
 	if err != nil {
 		return nil, err
 	}
-	if finalEpoch != epoch {
-		return nil, refusal("organisation_authority_changed", "The organisation's current epoch changed during verification; retain the original and resolve its current authority before retrying.")
-	}
-	finalAuthority, err := registryselection.CheckPin(ctx, p.options.Resolver, domain, pin)
+	record, err := p.checkOrganisation(coordinates, original, read)
 	if err != nil {
 		return nil, err
 	}
-	if finalAuthority.ControllerDID != authority.ControllerDID || finalAuthority.DNSName != authority.DNSName || finalAuthority.Inherited != authority.Inherited {
-		return nil, refusal("organisation_authority_changed", "The organisation's DNS authority changed during verification; preserve the original, without re-pinning.")
-	}
-	original.Certificate = certificate
+	original.Certificate = read.certificate
 	if len(original.Record) == 0 {
-		original.Record = append(json.RawMessage(nil), namespace.OrganisationRecord...)
+		original.Record = append(json.RawMessage(nil), read.namespace.OrganisationRecord...)
 	}
 	if err := p.saveOrganisation(original); err != nil {
 		return nil, err
@@ -386,10 +400,6 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory string
 		return result, err
 	}
 	if err := personlocal.InstallMembership(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, original.Registry, "admin:"+original.Domain, p.state.Chain, original.Certificate); err != nil {
-		return result, err
-	}
-	record, err = p.verifyOrganisation(ctx, coordinates, original)
-	if err != nil {
 		return result, err
 	}
 	if _, err := p.Status(ctx); err != nil {

@@ -544,23 +544,14 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 		}
 	}
 	if absent(err) {
-		if _, err := c.RegisterNamespaceAt(ctx, s.Registry, s.Domain, s.ControllerDID, keys[0]); err != nil {
+		ns, err = c.RegisterNamespaceAt(ctx, s.Registry, s.Domain, s.ControllerDID, keys[0])
+		if err != nil {
+			return result, err
+		}
+		if err := op.namespace(ns); err != nil {
 			return result, err
 		}
 	}
-	ns, _, err = c.GetNamespaceAt(ctx, s.Registry, s.Domain)
-	if err != nil {
-		return result, err
-	}
-	if err := op.namespace(ns); err != nil {
-		return result, err
-	}
-	if len(ns.OrganisationRecord) > 0 {
-		if err := op.record(ns); err != nil {
-			return result, err
-		}
-	}
-	status := op.status(c)
 	if s.Chain == nil {
 		store := awconfig.IDIssuanceFileStore{Dir: filepath.Join(op.home, "id-issuance")}
 		issued, err := store.EntryForSubject(s.FounderID)
@@ -570,7 +561,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 		if issued != nil {
 			s.Chain = map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": []any{issued.Signed}}
 		} else {
-			s.Chain, err = awid.IssueIDChild(store, awid.IDChild{ID: s.FounderID, Domain: s.Domain, Parent: map[string]any{"kind": "namespace", "id": s.Domain}, Kind: "human"}, nil, status.NamespaceEvidence(ctx, s.Domain), awid.KeySigner(keys[0]), time.Now())
+			s.Chain, err = awid.IssueIDChild(store, awid.IDChild{ID: s.FounderID, Domain: s.Domain, Parent: map[string]any{"kind": "namespace", "id": s.Domain}, Kind: "human"}, nil, op.status(c).NamespaceEvidence(ctx, s.Domain), awid.KeySigner(keys[0]), time.Now())
 			if err != nil {
 				return result, err
 			}
@@ -582,16 +573,6 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if err := op.checkChain(); err != nil {
 		return result, err
 	}
-	resolved, err := c.ResolveKeyAt(ctx, s.Registry, s.FounderID)
-	if absent(err) {
-		if err := c.RegisterIdentitySigned(ctx, s.Registry, s.FounderDID, s.FounderID, awid.KeySigner(keys[1])); err != nil {
-			return result, err
-		}
-	} else if err != nil {
-		return result, err
-	} else if resolved.CurrentDIDKey != s.FounderDID {
-		return result, refuse("founder_key_conflict", "The registered founder key differs; no replacement was attempted.")
-	}
 	// An absent head is a supported first registration. A different existing
 	// head is a contradiction, never permission to re-parent or replace it.
 	if err := op.currentFounder(ctx, c); err != nil {
@@ -599,10 +580,16 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 		if !errors.As(err, &missing) {
 			return result, err
 		}
-		if _, err := c.RegisterIDCertificateAt(ctx, s.Registry, s.Chain, awid.KeySigner(keys[1]), nil, nil); err != nil {
+		err := c.RegisterIdentitySigned(ctx, s.Registry, s.FounderDID, s.FounderID, awid.KeySigner(keys[1]))
+		var already *awid.AlreadyRegisteredError
+		if errors.As(err, &already) {
+			if already.ExistingDIDKey != s.FounderDID {
+				return result, refuse("founder_key_conflict", "The registered founder key differs; no replacement was attempted.")
+			}
+		} else if err != nil {
 			return result, err
 		}
-		if err := op.currentFounder(ctx, c); err != nil {
+		if _, err := c.RegisterIDCertificateAt(ctx, s.Registry, s.Chain, awid.KeySigner(keys[1]), nil, nil); err != nil {
 			return result, err
 		}
 	}
@@ -611,16 +598,9 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 		if _, err := registryoperations.CreateTeam(ctx, op.options.Resolver, s.Registry, s.Domain, "admin", s.Name+" administrators", s.AdminDID, keys[0]); err != nil {
 			return result, fmt.Errorf("create initial admin team: %w", err)
 		}
-		keyAct, err = c.GetTeamKeyAct(ctx, s.Registry, s.Domain, "admin")
-	}
-	if err != nil {
+	} else if err != nil {
 		return result, err
-	}
-	if err := op.adminAct(c, ctx, authority, keyAct); err != nil {
-		return result, err
-	}
-	roster, err := c.ListCertificates(ctx, s.Registry, s.Domain, "admin", true, keys[2])
-	if err != nil {
+	} else if err := op.adminAct(authority, keyAct); err != nil {
 		return result, err
 	}
 	registered, err := c.GetTeamCertificateStatus(ctx, s.Registry, s.Domain, "admin", s.AdminCertificate.CertificateID)
@@ -630,34 +610,29 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if absent(err) {
 		registered = nil
 	}
+	var roster []awid.RegistryCertificate
+	if registered == nil {
+		// Only an absent original needs the competing-first-founder ceiling.
+		// A live original is verified below; ordinary later admins are allowed.
+		if roster, err = c.ListCertificates(ctx, s.Registry, s.Domain, "admin", true, keys[2]); err != nil {
+			return result, err
+		}
+	}
 	if err := op.checkAdminAdmission(registered, roster); err != nil {
 		return result, err
 	}
 	if registered == nil {
-		// Only an absent original needs the competing-first-founder ceiling.
-		// A live original is reverified below; ordinary later admins are allowed.
 		if err := c.RegisterCertificate(ctx, s.Registry, s.Domain, "admin", s.AdminCertificate, keys[2]); err != nil {
 			return result, err
 		}
-	}
-	if err := op.currentMembership(ctx, c, keys[1]); err != nil {
-		return result, err
-	}
-	ns, _, err = c.GetNamespaceAt(ctx, s.Registry, s.Domain)
-	if err != nil {
-		return result, err
-	}
-	if err := op.namespace(ns); err != nil {
-		return result, err
 	}
 	if len(ns.OrganisationRecord) == 0 {
 		if _, err := c.CreateOrganisationRecordAt(ctx, s.Registry, s.Domain, s.Organisation, keys[0]); err != nil {
 			return result, err
 		}
-	} else if err := op.record(ns); err != nil {
-		return result, err
 	}
-	// Success uses fresh independently pinned evidence, not a stored receipt.
+	// Success is decided by one read of it all, now that all is written, and
+	// not by what the writes answered.
 	current, err := op.checkedAuthority(ctx)
 	if err != nil {
 		return result, err
@@ -679,7 +654,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if err != nil {
 		return result, err
 	}
-	if err := op.adminAct(c, ctx, current, keyAct); err != nil {
+	if err := op.adminAct(current, keyAct); err != nil {
 		return result, err
 	}
 	if err := op.currentMembership(ctx, c, keys[1]); err != nil {
@@ -702,15 +677,6 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 		return result, err
 	}
 	if err := personlocal.InstallMembership(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Registry, "admin:"+s.Domain, s.Chain, s.AdminCertificate); err != nil {
-		return result, err
-	}
-	if err := op.currentFounder(ctx, c); err != nil {
-		return result, err
-	}
-	if err := op.currentMembership(ctx, c, keys[1]); err != nil {
-		return result, err
-	}
-	if err := personlocal.CheckInstalledMembership(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Registry, "admin:"+s.Domain, s.Chain, s.AdminCertificate); err != nil {
 		return result, err
 	}
 	selection, err := personlocal.SelectForCompletion(personlocal.Selection{Version: 1, Kind: "founder", ID: s.FounderID, Home: op.home, Domain: s.Domain, Registry: s.Registry})
@@ -827,18 +793,11 @@ func (op *operation) currentFounder(ctx context.Context, c *awid.RegistryClient)
 	if verdict.IdentityValid == nil || !*verdict.IdentityValid || verdict.Kind == nil || *verdict.Kind != "human" {
 		return refuse("founder_not_current", "The exact original founder is not currently valid; restore current authority before retrying.")
 	}
-	resolution, err := c.ResolveKeyAt(ctx, s.Registry, s.FounderID)
-	if err != nil {
-		return err
-	}
-	if resolution.CurrentDIDKey != s.FounderDID {
-		return refuse("founder_key_conflict", "The founder's current registered key changed; it was not replaced.")
-	}
 	return nil
 }
-func (op *operation) adminAct(c *awid.RegistryClient, ctx context.Context, authority awid.DomainAuthority, record *awid.TeamKeyActRecord) error {
+func (op *operation) adminAct(authority awid.DomainAuthority, record *awid.TeamKeyActRecord) error {
 	s := op.state
-	controller, err := c.IDNamespaceController(ctx, s.Domain, s.Registry, authority)
+	controller, err := awid.IDNamespaceControllerOf(s.Domain, authority, nil)
 	if err != nil {
 		return err
 	}
@@ -856,6 +815,7 @@ func (op *operation) adminAct(c *awid.RegistryClient, ctx context.Context, autho
 }
 func (op *operation) currentMembership(ctx context.Context, c *awid.RegistryClient, key ed25519.PrivateKey) error {
 	s := op.state
+	// The fetch checks the certificate's current status itself.
 	cert, err := c.FetchTeamCertificate(ctx, s.Registry, s.Domain, "admin", s.AdminCertificate.CertificateID, key)
 	if err != nil {
 		return err
@@ -863,7 +823,7 @@ func (op *operation) currentMembership(ctx context.Context, c *awid.RegistryClie
 	if !equal(cert, s.AdminCertificate) {
 		return refuse("admin_certificate_conflict", "The registered admin certificate differs from the retained original; it was not replaced.")
 	}
-	return c.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: s.Registry, Certificate: cert})
+	return nil
 }
 
 // checkAdminAdmission protects initial admission, without freezing the team's

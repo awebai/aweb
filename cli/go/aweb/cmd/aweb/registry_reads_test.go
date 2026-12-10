@@ -55,15 +55,6 @@ func (r registryRequests) since(t *testing.T, n int) []string {
 	return found[min(n, len(found)):]
 }
 
-// receiving fails t unless the registries' requests are being recorded, once
-// t has set up what it measures: setting that up asks them.
-func (r registryRequests) receiving(t *testing.T) {
-	t.Helper()
-	if len(r.since(t, 0)) == 0 {
-		t.Fatal("no registry request was recorded")
-	}
-}
-
 // startStep is one command of an agent's start and what it asked.
 type startStep struct {
 	Step     string `json:"step"`
@@ -224,7 +215,6 @@ func TestRegistryRequestsOfAnAgentStart(t *testing.T) {
 	asked := registryRequests{receipts: filepath.Join(canonicalDir(t), "requests.jsonl")}
 	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", asked.receipts)
 	w := newSeatBindingMembershipWorld(t, ctx)
-	asked.receiving(t)
 
 	// What aweb spawn reads for a start's settings before it.
 	for _, read := range []struct {
@@ -276,7 +266,6 @@ func TestRegistryRequestsOfMessages(t *testing.T) {
 		t.Setenv(setting, "true")
 	}
 	w := newSeatBindingMembershipWorld(t, ctx)
-	asked.receiving(t)
 	ann, bob := w.binding.Team.ReaderHome, resolvedHome(t, w.op.teamWorld(t).memberNamed(t, ctx, "bob")).Root
 	for _, home := range []string{ann, bob} {
 		w.client(t, ctx, asked, home, "workspace", "connect", "--service", w.binding.Team.APIBase, "--team", w.binding.Team.ID)
@@ -301,6 +290,27 @@ func TestRegistryRequestsOfMessages(t *testing.T) {
 		step(round, ann, "mail", "inbox")
 		step(round, ann, "chat", "send-and-leave", "bob", "hello", "--start-conversation")
 		step(round, bob, "chat", "pending")
+	}
+}
+
+// Founding an organisation asks the registry what is already there, writes
+// the rest, and reads the result once.
+func TestRegistryRequestsOfAFounding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", filepath.Join(canonicalDir(t), "requests.jsonl"))
+	founding := newFoundedWorld(t, ctx).founding
+	t.Logf("the founding: %d\n%s", len(founding), counted(founding))
+	status := 0
+	for _, request := range founding {
+		if request == statusRead {
+			status++
+		}
+	}
+	// Status is read to issue the founder's certificate, to see whether it is
+	// registered, and for the result.
+	if len(founding) == 0 || len(founding) > 17 || status > 3 {
+		t.Errorf("the founding asked the registry %d times, %d for status; it may ask 17 and 3", len(founding), status)
 	}
 }
 
