@@ -186,7 +186,7 @@ func TestFirstAdminCertificateCannotNameAnotherPrincipalOrScope(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = p.checkCreatorCertificate(certificate, "acme.aweb.ai", teamKey)
+			err = p.checkCreatorCertificate(certificate, "admin:acme.aweb.ai", teamKey, "creator")
 			if (err == nil) != (mode == "original") {
 				t.Fatalf("%s: %v", mode, err)
 			}

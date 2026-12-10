@@ -431,8 +431,8 @@ func TestFounderHomeAdmitsAHandedOffSeat(t *testing.T) {
 		if kept, _ := readAdmissionRecord(f.home, bindingID); !reflect.DeepEqual(kept, record) {
 			t.Fatal("the replay changed the kept admission")
 		}
-		if _, err := os.Stat(filepath.Join(f.home, "team-keys")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("the founder home grew a team-keys copy: %v", err)
+		if _, err := os.Stat(standinghome.TeamKeyPath(f.home, f.domain, "admin")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the founder home grew a copy of the admin key: %v", err)
 		}
 	})
 

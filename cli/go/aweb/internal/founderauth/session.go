@@ -458,7 +458,7 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 	}
 	response, err := awid.DoNoRedirectWithTimeout(client, req, awid.APITimeout())
 	if err != nil {
-		return fmt.Errorf("hosted founder answer unavailable; original state retained: %w", err)
+		return fmt.Errorf("can't reach aweb at %s; check your connection and run this again: %w", p.state.Origin, err)
 	}
 	defer response.Body.Close()
 	data, err := awid.ReadAllBounded(response.Body, awid.MaxResponseSize)
@@ -580,7 +580,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		}
 	}
 	if readCode == nil {
-		return fmt.Errorf("sign-in awaits the 8-digit code in this initiating CLI; the original attempt is retained")
+		return fmt.Errorf("the code we emailed is still to be entered; run this again in a terminal")
 	}
 	if p.state.Subject == nil {
 		if err := p.showIssuerDomain(); err != nil {
@@ -594,7 +594,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		}
 		code = strings.TrimSpace(code)
 		if !signInCode.MatchString(code) {
-			return fmt.Errorf("enter the eight digits from the email in this initiating CLI; original attempt retained")
+			return fmt.Errorf("that isn't the 8-digit code from the email; run this again and enter it")
 		}
 		var answer sessionAnswer
 		err = p.do(ctx, http.MethodPost, "/api/v1/cli/sign-in/complete", map[string]any{"attempt_id": p.state.AttemptID, "code": code}, false, &answer)

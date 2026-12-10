@@ -1,0 +1,54 @@
+package foundercli
+
+import (
+	"bytes"
+	"errors"
+	"testing"
+
+	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/spf13/cobra"
+)
+
+// A person is told what happened and what to do next, in words, and a
+// failure is left to the command's error to say, once.
+func TestPeopleAreToldInWords(t *testing.T) {
+	dns := orgcreate.Result{Status: "pending", Code: "dns_pending", Message: "for a program", Domain: "bobco.example",
+		DNS: orgcreate.DNS{Name: "_awid.bobco.example", Value: "awid=v1; controller=did:key:zC;"}, FinishCommand: "aweb org create --root-domain bobco.example NAME"}
+	for name, c := range map[string]struct {
+		run  func(cmd *cobra.Command) error
+		want string
+		err  bool
+	}{
+		"signed in": {func(cmd *cobra.Command) error {
+			return writeAuth(cmd, "alice@example.com", founderauth.IdentityResult{Status: "registered", ID: "did:aw:alice"}, nil)
+		}, "Signed in as alice@example.com.\n", false},
+		"not signed in": {func(cmd *cobra.Command) error {
+			return writeAuth(cmd, "alice@example.com", founderauth.IdentityResult{Status: "pending"}, errors.New("can't reach aweb"))
+		}, "", true},
+		"an organisation": {func(cmd *cobra.Command) error {
+			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "acme", Domain: "acme.aweb.ai", FounderID: "did:aw:alice", MainTeamID: "main:acme.aweb.ai"}, nil)
+		}, "acme is ready, at acme.aweb.ai. Its settings are in aweb-org.yaml, in this directory.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n\nThen start your first one:\n\n  aweb spawn aweb-agent\n", false},
+		"a record to add": {func(cmd *cobra.Command) error { return WriteAnswer(cmd, false, dns, nil) },
+			"Add this record to the DNS of bobco.example, where you manage the domain (often the company you bought it from):\n\n" +
+				"  Type:   TXT\n  Name:   _awid.bobco.example\n  Value:  awid=v1; controller=did:key:zC;\n\n" +
+				"Some of them add the domain to the name themselves; leave it off there.\n" +
+				"Once it is there, which can take a while, run:\n\n  aweb org create --root-domain bobco.example NAME\n\nNAME is what to call your organisation.\n", false},
+		"a failure after the record is there": {func(cmd *cobra.Command) error {
+			return WriteAnswer(cmd, false, dns, errors.New("the registry can't be reached"))
+		}, "To try again, run:\n\n  aweb org create --root-domain bobco.example NAME\n", true},
+		"a refusal after the record is there": {func(cmd *cobra.Command) error {
+			return WriteAnswer(cmd, false, dns, &orgcreate.Error{Code: "admin_team_conflict", Message: "another's"})
+		}, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := &cobra.Command{}
+			cmd.PersistentFlags().Bool("json", false, "")
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			if err := c.run(cmd); (err != nil) != c.err || out.String() != c.want {
+				t.Fatalf("%v, said:\n%s\nwant:\n%s", err, out.String(), c.want)
+			}
+		})
+	}
+}

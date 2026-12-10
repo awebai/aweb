@@ -109,9 +109,9 @@ func TestOrgCheckSaysWhatTheFileDeclaresOrWhatIsWrongAndWhere(t *testing.T) {
 		t.Fatalf("no file: exit %d, %q, %q", code, out, errOut)
 	}
 
-	c.write(t, "aweb-org.yaml", string(orgcreate.Definition("Acme", "acme.com")))
+	c.write(t, "aweb-org.yaml", string(orgcreate.Definition("Acme", "acme.com", true)))
 	code, out, errOut = c.run(t, "org", "check")
-	if code != 0 || out != "aweb-org.yaml is valid: acme.com, 1 team (admin).\n" || errOut != "" {
+	if code != 0 || out != "aweb-org.yaml is valid: acme.com, 2 teams (admin, main).\nNot checked: whether the souls it names exist. This reads only the file.\n" || errOut != "" {
 		t.Fatalf("the file org create writes: exit %d, %q, %q", code, out, errOut)
 	}
 	code, out, errOut = c.run(t, "org", "check", "--json")
@@ -119,7 +119,7 @@ func TestOrgCheckSaysWhatTheFileDeclaresOrWhatIsWrongAndWhere(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &valid); err != nil || code != 0 || errOut != "" {
 		t.Fatalf("valid --json: exit %d, %q, %q, %v", code, out, errOut, err)
 	}
-	if valid["status"] != "valid" || valid["organization"] != "acme.com" || len(valid["teams"].([]any)) != 1 {
+	if valid["status"] != "valid" || valid["organization"] != "acme.com" || len(valid["teams"].([]any)) != 2 {
 		t.Fatalf("valid --json: %s", out)
 	}
 
@@ -152,7 +152,7 @@ func TestOrgCheckSaysWhatTheFileDeclaresOrWhatIsWrongAndWhere(t *testing.T) {
 // The framework is proved before it reads the file: a changed one never runs.
 func TestOrgCheckRefusesAChangedFramework(t *testing.T) {
 	c := newOrgClient(t)
-	c.write(t, "aweb-org.yaml", string(orgcreate.Definition("Acme", "acme.com")))
+	c.write(t, "aweb-org.yaml", string(orgcreate.Definition("Acme", "acme.com", true)))
 	reader := filepath.Join(filepath.Dir(c.framework.Launcher), "lib", "org-definition.mjs")
 	if err := os.WriteFile(reader, []byte("export function parseOrgDefinition() { return {valid: true, definition: {}, problems: []}; }\n"), 0o644); err != nil {
 		t.Fatal(err)

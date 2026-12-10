@@ -25,7 +25,7 @@ func Apply(ctx context.Context, home, domain string, client *awid.RegistryClient
 		}
 	}()
 	s := op.state
-	if err := op.currentMembership(ctx, client, keys[1]); err != nil {
+	if err := op.currentMembership(ctx, client, op.adminTeam(), keys[1]); err != nil {
 		return err
 	}
 	signed, err := awid.SignOrganisationRecord(record, s.Domain, s.Registry, keys[0])

@@ -361,7 +361,7 @@ func checkRegistrationDocument(data []byte) error {
 }
 
 func newWakeCommand() *cobra.Command {
-	cmd := &cobra.Command{Use: "wake", Short: "The standing wake broker"}
+	cmd := &cobra.Command{Use: "wake", Short: "Wake agents when mail arrives for them"}
 	// Flag and argument errors are refusals too: exit 2 with the envelope.
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usage("%v", err) })
 	noArgs := func(_ *cobra.Command, args []string) error {

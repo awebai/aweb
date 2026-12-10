@@ -1,6 +1,7 @@
 package founderauth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,10 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/agentinvitation"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
@@ -33,6 +36,7 @@ type organisationCoordinates struct {
 		Epoch      int    `json:"epoch"`
 	} `json:"namespace"`
 	AdminTeam  *string `json:"admin_team_id"`
+	MainTeam   *string `json:"main_team"`
 	FirstAdmin struct {
 		ID string `json:"did_aw"`
 	} `json:"first_admin"`
@@ -40,16 +44,21 @@ type organisationCoordinates struct {
 }
 
 type organisationOriginal struct {
-	Version            int                   `json:"v"`
-	Domain             string                `json:"domain"`
-	CreatorID          string                `json:"creator_id"`
-	CreatorKey         string                `json:"creator_key"`
-	Registry           string                `json:"registry_origin"`
-	Accepted           bool                  `json:"accepted"`
-	InstructionStarted bool                  `json:"instruction_started"`
-	ProofRequested     bool                  `json:"proof_requested"`
-	Certificate        *awid.TeamCertificate `json:"admin_certificate,omitempty"`
-	Record             json.RawMessage       `json:"organisation_record,omitempty"`
+	Version            int    `json:"v"`
+	Domain             string `json:"domain"`
+	CreatorID          string `json:"creator_id"`
+	CreatorKey         string `json:"creator_key"`
+	Registry           string `json:"registry_origin"`
+	Accepted           bool   `json:"accepted"`
+	InstructionStarted bool   `json:"instruction_started"`
+	ProofRequested     bool   `json:"proof_requested"`
+	// MemberName is the creator's name in the organisation's teams, as the
+	// instruction gave it: every retry gives the same one. An original
+	// instructed without a name makes no first team.
+	MemberName      string                `json:"member_name,omitempty"`
+	MainCertificate *awid.TeamCertificate `json:"main_certificate,omitempty"`
+	Certificate     *awid.TeamCertificate `json:"admin_certificate,omitempty"`
+	Record          json.RawMessage       `json:"organisation_record,omitempty"`
 }
 
 func (p *Profile) organisationStore(domain string) awconfig.RecoveryFile {
@@ -122,6 +131,9 @@ func (p *Profile) checkCoordinates(c organisationCoordinates, domain string) err
 	if c.AdminTeam != nil && *c.AdminTeam != "admin:"+domain {
 		return refusal("organisation_coordinates_conflict", "The service named another admin team; no completion was reported.")
 	}
+	if c.MainTeam != nil && *c.MainTeam != awid.BuildTeamID(domain, orgcreate.MainTeam) {
+		return refusal("organisation_coordinates_conflict", "The service named another first team; no completion was reported.")
+	}
 	if c.State == "active" && (c.Namespace == nil || c.Namespace.Epoch < 1 || c.Namespace.Controller == "" || c.AdminTeam == nil) {
 		return refusal("organisation_coordinates_incomplete", "The active answer lacks namespace and admin coordinates; retain the original request and ask its operator to recover them.")
 	}
@@ -134,9 +146,9 @@ func canonicalEqual(a, b any) bool {
 	return e == nil && f == nil && x == y
 }
 
-func (p *Profile) checkCreatorCertificate(certificate *awid.TeamCertificate, domain, teamKey string) error {
-	if certificate == nil || certificate.Team != "admin:"+domain || certificate.TeamDIDKey != teamKey || certificate.MemberDIDAW != p.ID() || certificate.MemberDIDKey != p.Key() || certificate.IdentityScope != "global" || certificate.Alias != "creator" {
-		return refusal("admin_membership_conflict", "The retained first-admin certificate names another team, key or person; it was not replaced.")
+func (p *Profile) checkCreatorCertificate(certificate *awid.TeamCertificate, team, teamKey, name string) error {
+	if certificate == nil || certificate.Team != team || certificate.TeamDIDKey != teamKey || certificate.MemberDIDAW != p.ID() || certificate.MemberDIDKey != p.Key() || certificate.IdentityScope != "global" || certificate.Alias != name {
+		return refusal("admin_membership_conflict", "The creator's certificate of "+team+" names another team, key, person or name; it was not replaced.")
 	}
 	return nil
 }
@@ -144,18 +156,36 @@ func (p *Profile) checkCreatorCertificate(certificate *awid.TeamCertificate, dom
 // organisationEvidence is what the registry says of an organisation: all that
 // checkOrganisation decides on, read once.
 type organisationEvidence struct {
-	authority   awid.DomainAuthority
-	status      *awid.IDChainEvidence
-	namespace   *awid.RegistryNamespace
+	authority awid.DomainAuthority
+	status    *awid.IDChainEvidence
+	namespace *awid.RegistryNamespace
+	// teams are the organisation's teams, the admin team first.
+	teams []teamEvidence
+}
+
+// teamEvidence is what the registry says of one of them: its creation, and
+// the creator's certificate of it.
+type teamEvidence struct {
+	name, id    string
 	act         *awid.TeamKeyActRecord
 	certificate *awid.TeamCertificate
 }
 
+// retained is original's certificate of the team name, nil before it is
+// verified.
+func (original *organisationOriginal) retained(name string) *awid.TeamCertificate {
+	if name == orgcreate.MainTeam {
+		return original.MainCertificate
+	}
+	return original.Certificate
+}
+
 // readOrganisation reads the evidence of original's organisation at its
-// pinned registry, which the domain's _awid record must allow. The first
-// admin's certificate is the retained one's, or else the creator's on the
-// admin roster; it is returned only while the registry says it is current.
-func (p *Profile) readOrganisation(ctx context.Context, original *organisationOriginal) (organisationEvidence, error) {
+// pinned registry, which the domain's _awid record must allow: the admin team
+// and, with main, the first team. The creator's certificate of each is the
+// retained one's, or else theirs on that team's roster; it is returned only
+// while the registry says it is current.
+func (p *Profile) readOrganisation(ctx context.Context, original *organisationOriginal, main bool) (organisationEvidence, error) {
 	var read organisationEvidence
 	domain, pin := original.Domain, original.Registry
 	var err error
@@ -181,47 +211,66 @@ func (p *Profile) readOrganisation(ctx context.Context, original *organisationOr
 	}
 	status.Route = func(context.Context, string) (string, error) { return pin, nil }
 	read.status = status.NamespaceEvidence(ctx, domain)
-	if read.act, err = c.GetTeamKeyAct(ctx, pin, domain, "admin"); err != nil {
-		return read, err
+	names := []string{"admin"}
+	if main {
+		names = append(names, orgcreate.MainTeam)
 	}
-	var certID string
-	if original.Certificate != nil {
-		certID = original.Certificate.CertificateID
-	} else {
-		roster, err := c.ListCertificates(ctx, pin, domain, "admin", true, p.key)
+	for _, name := range names {
+		team, err := p.readTeam(ctx, c, original, name)
 		if err != nil {
 			return read, err
 		}
-		if certID, err = p.firstAdminCertificateID(roster, domain); err != nil {
+		read.teams = append(read.teams, team)
+	}
+	return read, nil
+}
+
+// readTeam reads the evidence of original's team name at its pinned registry.
+func (p *Profile) readTeam(ctx context.Context, c *awid.RegistryClient, original *organisationOriginal, name string) (teamEvidence, error) {
+	domain, pin, retained := original.Domain, original.Registry, original.retained(name)
+	read := teamEvidence{name: name, id: awid.BuildTeamID(domain, name)}
+	var err error
+	if read.act, err = c.GetTeamKeyAct(ctx, pin, domain, name); err != nil {
+		return read, err
+	}
+	var certID string
+	if retained != nil {
+		certID = retained.CertificateID
+	} else {
+		roster, err := c.ListCertificates(ctx, pin, domain, name, true, p.key)
+		if err != nil {
+			return read, err
+		}
+		if certID, err = p.creatorCertificateID(roster, read.id); err != nil {
 			return read, err
 		}
 	}
 	// The fetch checks the certificate's current status itself.
-	read.certificate, err = c.FetchTeamCertificate(ctx, pin, domain, "admin", certID, p.key)
-	if err != nil && original.Certificate != nil {
+	read.certificate, err = c.FetchTeamCertificate(ctx, pin, domain, name, certID, p.key)
+	if err != nil && retained != nil {
 		// Public status distinguishes revocation/key loss from a private-read
-		// refusal after this member has lost access to the admin roster.
-		if current := c.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: pin, Certificate: original.Certificate}); current != nil {
+		// refusal after this member has lost access to the team's roster.
+		if current := c.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: pin, Certificate: retained}); current != nil {
 			return read, current
 		}
 	}
 	return read, err
 }
 
-// firstAdminCertificateID is the one certificate roster holds for the
-// creator as the organisation's first admin.
-func (p *Profile) firstAdminCertificateID(roster []awid.RegistryCertificate, domain string) (string, error) {
+// creatorCertificateID is the one certificate team's roster holds for the
+// creator.
+func (p *Profile) creatorCertificateID(roster []awid.RegistryCertificate, team string) (string, error) {
 	var certID string
 	for _, row := range roster {
-		if row.TeamID == "admin:"+domain && row.MemberDIDAW == p.ID() && row.MemberDIDKey == p.Key() && row.IdentityScope == "global" && row.Alias == "creator" {
+		if row.TeamID == team && row.MemberDIDAW == p.ID() && row.MemberDIDKey == p.Key() && row.IdentityScope == "global" {
 			if certID != "" {
-				return "", refusal("admin_certificate_ambiguous", "Several first-admin certificates were returned; retain the original and ask the operator for its exact certificate.")
+				return "", refusal("admin_certificate_ambiguous", "Several certificates of the creator were returned for "+team+"; retain the original and ask the operator for its exact certificate.")
 			}
 			certID = row.CertificateID
 		}
 	}
 	if certID == "" {
-		return "", refusal("admin_membership_not_current", "The original creator has no current first-admin certificate. No certificate was reissued.")
+		return "", refusal("admin_membership_not_current", "The original creator has no current certificate of "+team+". No certificate was reissued.")
 	}
 	return certID, nil
 }
@@ -260,30 +309,56 @@ func (p *Profile) checkOrganisation(coordinates organisationCoordinates, origina
 		if !canonicalEqual(record, retained) {
 			return nil, refusal("organisation_record_conflict", "The signed organisation record differs from this original; it was not replaced.")
 		}
-	} else if !canonicalEqual(record["record"], orgcreate.InitialOrganisationRecord(domain, pin)) {
-		return nil, refusal("organisation_record_conflict", "The signed organisation is not the initial admin-only record; no first-admin completion was reported.")
+	} else if !canonicalEqual(record["record"], orgcreate.InitialOrganisationRecord(domain, pin, coordinates.MainTeam != nil)) {
+		return nil, refusal("organisation_record_conflict", "The signed organisation is not the one it starts with; no first-admin completion was reported.")
 	}
-	if controller == p.Key() || read.act.TeamDIDKey == p.Key() || read.act.TeamDIDKey == controller {
-		return nil, refusal("signer_roles_conflict", "The namespace, person and admin team must retain distinct signing keys. Preserve the original person and ask the operator to repair its issuer/team custody.")
-	}
-	checked, err := awid.VerifyTeamKeyAct(*read.act, domain, "admin", read.act.TeamDIDKey)
+	name, err := creatorName(coordinates, original, read)
 	if err != nil {
 		return nil, err
 	}
-	if checked.Operation != "create_team" || checked.SignerDIDKey != controller {
-		return nil, refusal("admin_team_conflict", "The admin team's creation act is not authorised by this namespace's original controller; no replacement was attempted.")
+	signers := map[string]bool{controller: true, p.Key(): true}
+	for _, team := range read.teams {
+		signers[team.act.TeamDIDKey] = true
 	}
-	if err := p.checkCreatorCertificate(read.certificate, domain, read.act.TeamDIDKey); err != nil {
-		return nil, err
+	if len(signers) != 2+len(read.teams) {
+		return nil, refusal("signer_roles_conflict", "The namespace, the person and each team must retain distinct signing keys. Preserve the original person and ask the operator to repair its issuer/team custody.")
 	}
-	if original.Certificate != nil && !canonicalEqual(read.certificate, original.Certificate) {
-		return nil, refusal("admin_membership_conflict", "The member-authenticated certificate differs from the original; no completion was reported.")
+	for _, team := range read.teams {
+		checked, err := awid.VerifyTeamKeyAct(*team.act, domain, team.name, team.act.TeamDIDKey)
+		if err != nil {
+			return nil, err
+		}
+		if checked.Operation != "create_team" || checked.SignerDIDKey != controller {
+			return nil, refusal("admin_team_conflict", "The creation of "+team.id+" is not authorised by this namespace's original controller; no replacement was attempted.")
+		}
+		if err := p.checkCreatorCertificate(team.certificate, team.id, team.act.TeamDIDKey, name); err != nil {
+			return nil, err
+		}
+		if retained := original.retained(team.name); retained != nil && !canonicalEqual(team.certificate, retained) {
+			return nil, refusal("admin_membership_conflict", "The member-authenticated certificate of "+team.id+" differs from the original; no completion was reported.")
+		}
 	}
 	return record, nil
 }
 
+// creatorName is the creator's name in the organisation's teams: the one
+// original gave; "creator" where the organisation has no first team; or, for
+// one instructed from elsewhere, the one its admin team holds.
+func creatorName(coordinates organisationCoordinates, original *organisationOriginal, read organisationEvidence) (string, error) {
+	if original.MemberName != "" {
+		if coordinates.MainTeam == nil {
+			return "", refusal("organisation_coordinates_incomplete", "The active answer names no first team, which this creation asked for; retain the original request and ask its operator to finish it.")
+		}
+		return original.MemberName, nil
+	}
+	if coordinates.MainTeam == nil {
+		return "creator", nil
+	}
+	return read.teams[0].certificate.Alias, nil
+}
+
 // verifyOrganisation reads and checks the active organisation, and retains
-// its record and the first admin's certificate.
+// its record and the creator's certificates.
 func (p *Profile) verifyOrganisation(ctx context.Context, coordinates organisationCoordinates, original *organisationOriginal) (map[string]any, error) {
 	if err := p.checkCoordinates(coordinates, original.Domain); err != nil {
 		return nil, err
@@ -291,7 +366,7 @@ func (p *Profile) verifyOrganisation(ctx context.Context, coordinates organisati
 	if coordinates.State != "active" {
 		return nil, refusal("organisation_not_active", "The organisation is not active; resume the same retained creation after its worker finishes.")
 	}
-	read, err := p.readOrganisation(ctx, original)
+	read, err := p.readOrganisation(ctx, original, coordinates.MainTeam != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +374,10 @@ func (p *Profile) verifyOrganisation(ctx context.Context, coordinates organisati
 	if err != nil {
 		return nil, err
 	}
-	original.Certificate = read.certificate
+	original.Certificate = read.teams[0].certificate
+	if len(read.teams) > 1 {
+		original.MainCertificate = read.teams[1].certificate
+	}
 	if len(original.Record) == 0 {
 		original.Record = append(json.RawMessage(nil), read.namespace.OrganisationRecord...)
 	}
@@ -311,7 +389,7 @@ func (p *Profile) verifyOrganisation(ctx context.Context, coordinates organisati
 
 // CreateOrganisation never creates/re-parents a person. The exact currently
 // bound original signs the account instruction and its own membership reads.
-func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory string, proveHuman bool) (orgcreate.Result, error) {
+func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, memberName string, proveHuman bool) (orgcreate.Result, error) {
 	result := orgcreate.Result{Status: "pending", Name: slug, FounderID: p.ID(), FounderKey: p.Key(), FounderChain: p.state.Chain, Registry: p.state.Registry, CreationGrade: "unproved"}
 	if err := p.requireOwnedKey(); err != nil {
 		return result, err
@@ -328,16 +406,6 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory string
 			return result, err
 		}
 	}
-	definitionPath := filepath.Join(directory, "aweb-org.yaml")
-	definition := orgcreate.Definition(slug, domain)
-	if err := pathpreflight.PreflightFile(definitionPath, "organisation definition", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
-		return result, err
-	}
-	if old, err := os.ReadFile(definitionPath); err == nil && string(old) != string(definition) {
-		return result, refusal("definition_conflict", "aweb-org.yaml holds another definition. Keep it and choose a fresh target directory.")
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return result, err
-	}
 	if _, err := p.Status(ctx); err != nil {
 		return result, err
 	}
@@ -350,6 +418,19 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory string
 	if err != nil {
 		return result, err
 	}
+	definitionPath := filepath.Join(directory, "aweb-org.yaml")
+	if _, err := checkDefinition(definitionPath, orgcreate.Definition(slug, domain, true), orgcreate.Definition(slug, domain, false)); err != nil {
+		return result, err
+	}
+	asked := memberName != ""
+	if !asked {
+		memberName, _, _ = strings.Cut(p.state.Address, "@")
+		memberName = orgcreate.MemberName(memberName)
+	} else if name, ok := agentinvitation.GlobalName(memberName); ok {
+		memberName = name
+	} else {
+		return result, refusal("member_name_invalid", "--member-name must start with a letter or digit, and hold only letters, digits, underscores and hyphens.")
+	}
 	path, err := p.sessionPath("/organizations")
 	if err != nil {
 		return result, err
@@ -357,15 +438,23 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory string
 	var coordinates organisationCoordinates
 	err = p.do(ctx, http.MethodGet, path+"/"+domain, nil, true, &coordinates)
 	if isCode(err, "organisation_unknown") && !original.Accepted {
+		// The service has nothing of an instruction that gave no name.
+		if original.MemberName == "" {
+			original.MemberName = memberName
+		}
 		original.InstructionStarted = true
 		if err := p.saveOrganisation(original); err != nil {
 			return result, err
+		}
+		instruction := map[string]any{"slug": slug}
+		if original.MemberName != "" {
+			instruction["name"] = original.MemberName
 		}
 		var accepted struct {
 			Domain string `json:"domain"`
 			State  string `json:"state"`
 		}
-		if err := p.do(ctx, http.MethodPost, path, map[string]any{"slug": slug}, true, &accepted); err != nil {
+		if err := p.do(ctx, http.MethodPost, path, instruction, true, &accepted); err != nil {
 			return result, err
 		}
 		if accepted.Domain != domain || accepted.State != "creating" {
@@ -395,36 +484,75 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory string
 	if coordinates.State == "creating" {
 		return result, &Error{Status: 202, Code: "organisation_pending", Message: "The original organisation is still creating. Resume the same command; no new creator is selected."}
 	}
+	main := coordinates.MainTeam != nil
+	if _, err := checkDefinition(definitionPath, orgcreate.Definition(slug, domain, main)); err != nil {
+		return result, err
+	}
 	record, err := p.verifyOrganisation(ctx, coordinates, original)
 	if err != nil {
 		return result, err
 	}
-	if err := personlocal.InstallMembership(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, original.Registry, "admin:"+original.Domain, p.state.Chain, original.Certificate); err != nil {
-		return result, err
+	if asked && original.Certificate.Alias != memberName {
+		return result, refusal("organisation_original_conflict", "You are already in this organisation as "+original.Certificate.Alias+"; run the same command without --member-name.")
+	}
+	memberships := []*awid.TeamCertificate{original.Certificate}
+	if main {
+		memberships = append(memberships, original.MainCertificate)
+	}
+	// The first team is the one the creator acts in from now on.
+	for _, certificate := range memberships {
+		if err := personlocal.InstallMembership(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, original.Registry, certificate.Team, p.state.Chain, certificate, certificate == original.MainCertificate); err != nil {
+			return result, err
+		}
 	}
 	if _, err := p.Status(ctx); err != nil {
 		return result, err
 	}
-	if old, err := os.ReadFile(definitionPath); errors.Is(err, os.ErrNotExist) {
+	definition := orgcreate.Definition(slug, domain, main)
+	if exists, err := checkDefinition(definitionPath, definition); err != nil {
+		return result, err
+	} else if !exists {
 		if err := atomicfile.WriteExclusive(definitionPath, definition, 0644); err != nil {
 			return result, err
 		}
-	} else if err != nil {
-		return result, err
-	} else if string(old) != string(definition) {
-		return result, refusal("definition_conflict", "The target definition changed during creation; it was not overwritten.")
 	}
-	if err := personlocal.CheckInstalledMembership(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, original.Registry, "admin:"+original.Domain, p.state.Chain, original.Certificate); err != nil {
-		return result, err
+	for _, certificate := range memberships {
+		if err := personlocal.CheckInstalledMembership(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, original.Registry, certificate.Team, p.state.Chain, certificate); err != nil {
+			return result, err
+		}
 	}
 	result.Status, result.Code, result.Message = "created", "organisation_ready", "Organisation, current original creator and first-admin membership verified at the selected registry."
 	result.AdminCertificate, result.Organisation = original.Certificate, record
+	if main {
+		result.MainTeamID, result.MainCertificate = original.MainCertificate.Team, original.MainCertificate
+	}
 	return result, nil
 }
 
-func (p *Profile) WaitOrganisation(ctx context.Context, slug, directory string, proveHuman bool) (orgcreate.Result, error) {
+// checkDefinition reports whether path holds one of definitions, and refuses
+// any other content: it is the person's and is never overwritten.
+func checkDefinition(path string, definitions ...[]byte) (bool, error) {
+	if err := pathpreflight.PreflightFile(path, "organisation definition", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
+		return false, err
+	}
+	held, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, definition := range definitions {
+		if bytes.Equal(held, definition) {
+			return true, nil
+		}
+	}
+	return false, refusal("definition_conflict", "aweb-org.yaml holds another definition. Keep it and choose a fresh target directory.")
+}
+
+func (p *Profile) WaitOrganisation(ctx context.Context, slug, directory, memberName string, proveHuman bool) (orgcreate.Result, error) {
 	for interval := firstPoll; ; {
-		result, err := p.CreateOrganisation(ctx, slug, directory, proveHuman)
+		result, err := p.CreateOrganisation(ctx, slug, directory, memberName, proveHuman)
 		if !isCode(err, "organisation_pending") {
 			return result, err
 		}

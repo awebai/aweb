@@ -13,9 +13,10 @@ import "github.com/spf13/cobra"
 func newInitCommand() *cobra.Command {
 	var global, newAccount bool
 	cmd := &cobra.Command{
-		Use:   "init",
-		Short: "Prepare a standing workspace through its admission flow",
-		Args:  cobra.NoArgs,
+		Use:    "init",
+		Short:  "Prepare a standing workspace through its admission flow",
+		Hidden: true,
+		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			switch {
 			case global:
