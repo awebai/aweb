@@ -46,8 +46,7 @@ type hostedInviteClaim struct {
 // executeHostedInvite mints req's invitation at the team's hosted service as
 // the selected person p. It signs once, through p's custody, with p's
 // membership of the admission team (its certificate and p's chain), after
-// checking that the membership's team server record names exactly the
-// service. It never retries: the service does not mint a second invitation
+// finding the service the membership's team server record names. It never retries: the service does not mint a second invitation
 // for an outstanding one, and keeps only the token's digest.
 func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInviteRequest, resolver awid.TXTResolver) (hostedInviteOutput, error) {
 	var none hostedInviteOutput
@@ -57,10 +56,6 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	}
 	teamDomain, _, _ := awid.ParseTeamID(strings.TrimSpace(req.Team))
 	teamID := strings.TrimSpace(req.Team)
-	base, err := checkServiceBase(req.Service)
-	if err != nil {
-		return none, err
-	}
 	admission := strings.TrimSpace(req.AdmissionTeam)
 	if admission == "" {
 		admission = awid.BuildTeamID(teamDomain, "admin")
@@ -83,8 +78,8 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	if err != nil {
 		return none, err
 	}
-	if membership.awebURL != "" && membership.awebURL != base {
-		return none, fmt.Errorf("human %s's membership of %s records another service; a membership is bound to one service", record.StableID, membership.teamID)
+	if err := checkGivenService(req.Service, record.StableID, membership); err != nil {
+		return none, err
 	}
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
 		return none, err
@@ -93,13 +88,15 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	if err != nil {
 		return none, err
 	}
-	session.operation = "invite " + strings.ToLower(strings.TrimSpace(req.Address)) + " to " + teamID + " at " + base + " as " + membership.cert.Alias + " of " + membership.teamID
+	session.operation = "invite " + strings.ToLower(strings.TrimSpace(req.Address)) + " to " + teamID + " as " + membership.cert.Alias + " of " + membership.teamID
 	session.watchSignals()
 	defer session.close()
 	sign := personSigner(session, personDomain, selected)
-	if _, err := verifyTeamServerRead(ctx, resolver, membership.pin, membership.domain, membership.team, membership.teamID, base, personTeamRead(membership, record.DIDKey, sign)); err != nil {
+	base, err := personTeamService(ctx, resolver, req.Service, record.StableID, membership, personTeamRead(membership, record.DIDKey, sign))
+	if err != nil {
 		return none, err
 	}
+	session.operation += " at " + base
 	client, err := awid.NewWithInteractiveSigner(base, record.DIDKey, membership.cert, sign)
 	if err != nil {
 		return none, err
