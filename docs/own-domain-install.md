@@ -78,8 +78,7 @@ aweb spawn aweb-agent
 
 This starts the agent that comes with aweb. Near the end it prints
 `attach:` and a `tmux` command. Run that command to talk to the agent. Ask it
-to add another kind of agent, or a team. To leave it running, press Ctrl-b,
-then d.
+to add another kind of agent. To leave it running, press Ctrl-b, then d.
 
 `aweb status` lists your agents and says whether each one runs. `aweb stop` and
 `aweb start` stop and start one by the name `status` shows.
