@@ -553,6 +553,12 @@ test("HIGH: packages: values accept exactly two forms — a catalog version or g
   assert.throws(() => parsePackageRequest("x", "git:github.com/a/b", {}), (e) => e.code === "E_REPO_REF");
   assert.throws(() => parsePackageRequest("x", "main", {}), (e) => e.code === "E_WORKSPACE_SCHEMA" && e.details.path === "/packages/x");
   assert.throws(() => parsePackageRequest("x", "git@github.com:a/b.git@v1", {}), (e) => e.code === "E_WORKSPACE_SCHEMA");
+  // A pair's own build of a package is its commit; every other version keeps the entry's tag pattern.
+  const commit = "a".repeat(40);
+  const paired = { x: { url: "https://github.com/a/b.git", ref: "x/v1.32.0", path: "p", pair: { version: "1.32.0+aaaaaaaaaaaa", commit } } };
+  assert.equal(parsePackageRequest("x", "1.32.0+aaaaaaaaaaaa", paired).at, commit);
+  assert.equal(parsePackageRequest("x", "v1.32.0", paired).at, "x/v1.32.0");
+  assert.equal(parsePackageRequest("x", "v1.31.0", paired).at, "x/v1.31.0");
   assert.deepEqual(parsePackageRequest("x", "git:/abs/bare.git@v0.4.0", {}), { kind: "git", remoteRef: "/abs/bare.git", at: "v0.4.0", path: "oats-package" });
 });
 
