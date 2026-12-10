@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/signaturewire"
 )
 
 // A team admission request asks the holder of a team's key to admit an agent.
@@ -66,8 +67,7 @@ func signTeamAdmissionRequest(effect seatBindingEffect, teamDIDKey string, machi
 	if err != nil {
 		return nil, err
 	}
-	signature := ed25519.Sign(machine, []byte(teamAdmissionRequestType+request))
-	signed, err := awid.CanonicalJSONValue(map[string]any{"request": request, "signature": base64.RawURLEncoding.EncodeToString(signature)})
+	signed, err := awid.CanonicalJSONValue(map[string]any{"request": request, "signature": signaturewire.SignStd(machine, []byte(teamAdmissionRequestType+request))})
 	return []byte(signed), err
 }
 
@@ -125,7 +125,7 @@ func readTeamAdmissionRequest(signed []byte) (*teamAdmissionRequest, error) {
 	if err != nil {
 		return nil, seatBindingInputRefusal("request.machine.did_key: %v", err)
 	}
-	signature, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	signature, err := signaturewire.DecodeStdStrict(encoded)
 	if err != nil || !ed25519.Verify(key, []byte(teamAdmissionRequestType+text), signature) {
 		return nil, seatBindingMismatch("the request is not signed by the machine it names")
 	}

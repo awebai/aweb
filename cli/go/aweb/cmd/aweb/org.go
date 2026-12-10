@@ -71,6 +71,7 @@ func newOrgCommand() *cobra.Command {
 		out, err := orgcreate.Create(cmd.Context(), o)
 		if err == nil && out.Status == "created" {
 			err = serveFounding(cmd.Context(), &out, o.Service, teamServiceResolver, cmd.ErrOrStderr())
+			startKeyHolder(cmd.Context(), hostWakeService, cmd.ErrOrStderr())
 		}
 		return answer(cmd, out, err)
 	}}

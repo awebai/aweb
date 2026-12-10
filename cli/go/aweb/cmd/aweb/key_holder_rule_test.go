@@ -169,7 +169,7 @@ func resigned(t *testing.T, signed []byte, key ed25519.PrivateKey, change func(r
 		t.Fatal(err)
 	}
 	signature := ed25519.Sign(key, []byte(teamAdmissionRequestType+text))
-	out, err := json.Marshal(map[string]string{"request": text, "signature": base64.RawURLEncoding.EncodeToString(signature)})
+	out, err := json.Marshal(map[string]string{"request": text, "signature": base64.RawStdEncoding.EncodeToString(signature)})
 	if err != nil {
 		t.Fatal(err)
 	}

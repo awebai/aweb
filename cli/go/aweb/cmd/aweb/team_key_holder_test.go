@@ -1,0 +1,237 @@
+//go:build unix
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/signaturewire"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/wakeservice"
+)
+
+// askHolder runs the guarded admit of the agent key, of file, as the machine
+// that issued it runs it: it asks the holder of the team's key.
+func (w keyHolderWorld) askHolder(t *testing.T, key, file string) commandRun {
+	t.Helper()
+	previous := teamServiceResolver
+	teamServiceResolver = w.op.stack.TXTResolver()
+	defer func() { teamServiceResolver = previous }()
+	var stdout, stderr bytes.Buffer
+	exit := runCLI([]string{"id", "team", "add-member", "--team", w.binding.Team.Name, "--namespace", w.binding.Team.Namespace,
+		"--did", key, "--name", "seat-agent", "--local", "--expected-binding-file", file, "--key-holder", "--json"}, &stdout, &stderr)
+	return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}
+}
+
+// newAgent is the file of the admit effect of a new agent, and its key.
+func (w keyHolderWorld) newAgent(t *testing.T, bindingID string) (key, file string) {
+	t.Helper()
+	binding, key := w.handedOff(t, bindingID)
+	return key, w.admitEffect(t, binding, key, admitAttempt)
+}
+
+// TestKeyHolderServiceLetsAMachinesAgentIn: a colleague's machine asks at the
+// team's service, and the founder's computer, when it is on, lets the agent
+// in.
+func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
+	defer cancel()
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	w := newKeyHolderWorld(t, ctx)
+	w.publish(t, ctx, w.publishedTeam())
+	if chosen, err := personlocal.Selected(); err != nil || chosen.Home != w.founded.home {
+		t.Fatalf("the founder is %+v, %v", chosen, err)
+	}
+	holder := newTeamKeyHolder(w.op.stack.TXTResolver(), func(format string, args ...any) { t.Errorf(format, args...) })
+
+	refused := func(run commandRun, exit int, code, message string) {
+		t.Helper()
+		got := run.refusal(t)
+		if run.exit != exit || got["code"] != code || !strings.Contains(got["message"].(string), message) {
+			t.Fatalf("exit %d, %v; want %d, %s: %s", run.exit, got, exit, code, message)
+		}
+	}
+	admitted := func(run commandRun, key string) {
+		t.Helper()
+		if run.exit != 0 {
+			t.Fatalf("exit %d; %s%s", run.exit, run.stdout, run.stderr)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(run.stdout, &out); err != nil || out["status"] != admissionStatusAdmitted || !strings.Contains(string(run.stdout), key) {
+			t.Fatalf("answered %s, %v", run.stdout, err)
+		}
+	}
+
+	key, file := w.newAgent(t, "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
+	refused(w.askHolder(t, key, file), 1, codeKeyHolderWaiting, "the computer of whoever set up "+w.founded.domain)
+	asked, err := os.ReadFile(file + ".request")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With its founder at work in the home, the computer leaves it waiting.
+	holder.logf = func(string, ...any) {}
+	opened, err := orgcreate.OpenFounderTeamAuthority(w.founded.home, w.binding.Team.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder.answerAll(ctx)
+	opened.Close()
+	holder.logf = func(format string, args ...any) { t.Errorf(format, args...) }
+	refused(w.askHolder(t, key, file), 1, codeKeyHolderWaiting, "founder's computer to let this agent into main")
+	if again, err := os.ReadFile(file + ".request"); err != nil || !bytes.Equal(again, asked) {
+		t.Fatalf("it asked anew: %v", err)
+	}
+	holder.said = map[string]string{}
+	holder.answerAll(ctx)
+	admitted(w.askHolder(t, key, file), key)
+	admitted(w.askHolder(t, key, file), key)
+
+	namesake, file := w.newAgent(t, "2c3d4e5f-6a7b-4c8d-9e8f-1a2b3c4d5e6f")
+	refused(w.askHolder(t, namesake, file), 1, codeKeyHolderWaiting, "")
+	holder.answerAll(ctx)
+	refused(w.askHolder(t, namesake, file), 2, nameTaken, "already called seat-agent")
+
+	// Another agent's certificate lets no agent in.
+	effect, err := readSeatBindingEffect(file, "admit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := w.answer(t, ctx, asked)
+	if err != nil || first.certificate == nil {
+		t.Fatalf("answered %+v, %v", first, err)
+	}
+	var mismatch *refusal
+	if _, err := admittedByHolder(ctx, effect, first.certificate, w.op.stack.TXTResolver()); !errors.As(err, &mismatch) || mismatch.code != codeSeatBindingMismatch {
+		t.Fatalf("with another agent's certificate: %v", err)
+	}
+
+	// The first leaves, so that its name is free.
+	authority, err := orgcreate.OpenFounderTeamAuthority(w.founded.home, w.binding.Team.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamKey := append(ed25519.PrivateKey{}, authority.Key...)
+	authority.Close()
+	registry := w.op.registry(t)
+	listed, err := registry.ListCertificates(ctx, w.founded.pin, w.founded.domain, orgcreate.MainTeam, true, teamKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, certificate := range listed {
+		if certificate.MemberDIDKey == key {
+			if err := registry.RevokeCertificate(ctx, w.founded.pin, w.founded.domain, orgcreate.MainTeam, certificate.CertificateID, teamKey); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	t.Run("a request that ended", func(t *testing.T) {
+		late, file := w.newAgent(t, "3d4e5f6a-7b8c-4d9e-8f9a-2b3c4d5e6f7a")
+		refused(w.askHolder(t, late, file), 1, codeKeyHolderWaiting, "")
+		signed, err := os.ReadFile(file + ".request")
+		if err != nil {
+			t.Fatal(err)
+		}
+		over := func() commandRun {
+			seatEvidenceNow = func() time.Time { return time.Now().Add(teamAdmissionRequestLife) }
+			defer func() { seatEvidenceNow = time.Now }()
+			return w.askHolder(t, late, file)
+		}
+		refused(over(), 2, codeKeyHolderUnanswered, "No answer from founder's computer")
+		// The holder admitted it, and its answer never came.
+		if answer, err := w.answer(t, ctx, signed); err != nil || answer.certificate == nil {
+			t.Fatalf("answered %+v, %v", answer, err)
+		}
+		admitted(over(), late)
+	})
+
+	t.Run("a team with powers takes no request", func(t *testing.T) {
+		w.publish(t, ctx, w.publishedTeam("team.create"))
+		defer w.publish(t, ctx, w.publishedTeam())
+		other, file := w.newAgent(t, "4e5f6a7b-8c9d-4e0f-9a0b-3c4d5e6f7a8b")
+		refused(w.askHolder(t, other, file), 2, codePersonMustAdmit, "")
+		if _, err := os.Stat(file + ".request"); !os.IsNotExist(err) {
+			t.Fatalf("it kept a request it never made: %v", err)
+		}
+	})
+
+	t.Run("a service out of reach is asked again", func(t *testing.T) {
+		binding, other := w.handedOff(t, "5f6a7b8c-9d0e-4f1a-8b1c-4d5e6f7a8b9c")
+		team := binding["team"].(map[string]any)
+		team["api_base"], team["service_origin"] = "http://localhost:1/api", "http://localhost:1"
+		file := w.admitEffect(t, binding, other, admitAttempt)
+		refused(w.askHolder(t, other, file), 1, codeSeatBindingUnavailable, "")
+		if _, err := os.Stat(file + ".request"); !os.IsNotExist(err) {
+			t.Fatalf("it kept a request nobody has: %v", err)
+		}
+	})
+
+	t.Run("a holder leaves a service that fails it alone for a while", func(t *testing.T) {
+		var logged []string
+		failing := newTeamKeyHolder(w.op.stack.TXTResolver(), func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+		failing.services[w.binding.Team.ID] = heldService{base: "http://localhost:1", origin: "http://localhost:1", readAt: time.Now()}
+		var until []time.Time
+		for range 2 {
+			failing.answerAll(ctx)
+			until = append(until, failing.faults[w.binding.Team.ID].until)
+		}
+		if until[0].IsZero() || until[1] != until[0] || len(logged) != 1 {
+			t.Fatalf("it rests until %v and said %q", until, logged)
+		}
+	})
+
+	t.Run("a founding stands where the wake service cannot run", func(t *testing.T) {
+		var said bytes.Buffer
+		startKeyHolder(ctx, func() (wakeservice.Service, error) {
+			return wakeservice.Service{}, refuse(wakeservice.CodeUnsupported, "no wake service here")
+		}, &said)
+		if !strings.Contains(said.String(), "no wake service here") || !strings.Contains(said.String(), "aweb machine add") {
+			t.Fatalf("it said %q", said.String())
+		}
+	})
+
+	t.Run("only the team's own answer to the request counts", func(t *testing.T) {
+		request, err := readTeamAdmissionRequest(asked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := teamAdmissionAnswerText{TeamID: w.binding.Team.ID, ServiceURL: w.op.origin, RequestSHA256: request.digest, Refused: &teamAdmissionRefused{Code: "the_teams", Message: "no"}}
+		for name, c := range map[string]struct {
+			change func(*teamAdmissionAnswerText)
+			key    ed25519.PrivateKey
+			kind   string
+			code   string
+		}{
+			"its own":         {func(*teamAdmissionAnswerText) {}, teamKey, teamAdmissionAnswerType, "the_teams"},
+			"another key's":   {func(*teamAdmissionAnswerText) {}, newKey(t), teamAdmissionAnswerType, codeSeatBindingMismatch},
+			"a list":          {func(*teamAdmissionAnswerText) {}, teamKey, teamAdmissionListType, codeSeatBindingMismatch},
+			"another request": {func(a *teamAdmissionAnswerText) { a.RequestSHA256 = strings.Repeat("0", 64) }, teamKey, teamAdmissionAnswerType, codeSeatBindingMismatch},
+			"another service": {func(a *teamAdmissionAnswerText) { a.ServiceURL = "https://other.example" }, teamKey, teamAdmissionAnswerType, codeSeatBindingMismatch},
+			"another team":    {func(a *teamAdmissionAnswerText) { a.TeamID = "crew:" + w.founded.domain }, teamKey, teamAdmissionAnswerType, codeSeatBindingMismatch},
+			"no certificate":  {func(a *teamAdmissionAnswerText) { a.Refused = nil }, teamKey, teamAdmissionAnswerType, codeSeatBindingMismatch},
+		} {
+			answer := text
+			c.change(&answer)
+			raw, err := json.Marshal(answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = signedAnswer{Answer: string(raw), Signature: signaturewire.SignStd(c.key, []byte(c.kind+string(raw)))}.certificate(request, w.teamKey, w.op.origin)
+			if got, ok := err.(*refusal); !ok || got.code != c.code {
+				t.Errorf("%s: %v, want %s", name, err, c.code)
+			}
+		}
+	})
+}
