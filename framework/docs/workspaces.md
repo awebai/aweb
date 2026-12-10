@@ -114,8 +114,9 @@ below it, reads the organisation from it:
 
 `aweb spawn` there joins the agent to its team and needs no settings. It checks,
 with aweb, that the person signed in on this machine is a member of the team
-(`E_TEAM_MEMBERSHIP`), and that this machine, the identity home
-`~/.config/aw/machine`, answers to that person (`E_MACHINE_NOT_ADDED`); that the
+(`E_TEAM_MEMBERSHIP`), and that this machine, which `aweb machine add` gave the
+identity home `~/.config/aw/machine`, answers to that person
+(`E_MACHINE_NOT_ADDED`); that the
 team offers the soul is the rule above. A team's key must be one the person's
 own founder home holds (`E_TEAM_ADMISSION`). It then gives `aweb.messaging`
 [the settings it needs](aweb-messaging.md), and keeps the membership it read
