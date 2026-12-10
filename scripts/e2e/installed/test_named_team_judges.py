@@ -34,7 +34,7 @@ def joined(team):
         "member_did_key": BOB_KEY,
         "member_domain": "bob-issuer.test",
         "membership": "active",
-        "connected": False,
+        "connected": True,
     }
 
 

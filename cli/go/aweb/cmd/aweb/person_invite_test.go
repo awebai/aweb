@@ -574,3 +574,11 @@ func TestTeamInviteRefusesAnEmailBeforeSelectingAHome(t *testing.T) {
 		t.Fatalf("the refused invite made the home: %v", err)
 	}
 }
+
+// A service that has never met the person's registry refuses their first
+// connect while it starts following it; connect waits and is admitted.
+func TestOutsidePersonConnectsToAServiceThatHasNotMetTheirRegistry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	newPersonTeamWorldWith(t, ctx, true, "AW_COMMAND_UNMET_TEAM_REGISTRY=true").connected(t, ctx)
+}

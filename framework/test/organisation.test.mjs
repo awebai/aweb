@@ -3,7 +3,7 @@ import "../scripts/test-file-tmpdir.mjs";
 // Real git remotes and the real CLI; the directory holds nothing but the file.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment } from "./helpers/v2-deployment.mjs";
@@ -11,6 +11,7 @@ import { packageRepo } from "./helpers/package-repo.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
+import { STANDING_PLUGIN } from "../lib/launch-prompt-fixtures.mjs";
 import { chooseTeam } from "../lib/seat-settings.mjs";
 
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
@@ -391,11 +392,39 @@ test("each start records with Claude that its agent's own folder is trusted, and
   assert.equal(second.result.warnings.some((w) => w.includes("trust")), false, JSON.stringify(second.result.warnings));
 });
 
-test("status says nothing of a branch of an agent that has none", async (t) => {
+test("spawn and status say nothing that means something only to OATS", async (t) => {
   const w = await beside(t);
-  assert.equal(spawnHelper(w).error, undefined);
-  const r = spawnSync(process.execPath, [LAUNCHER, "status"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" });
-  assert.match(r.stdout, /helper-1  idle  \(directory\)/);
+  const run = (...args) => { const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout; };
+  assert.equal(run("spawn", "helper", "--team", "product", "--no-launch"), "helper-1 is ready. To start it: aweb start helper-1\n");
+  assert.equal(run("status"), "  helper\n      helper in souls.\n      • helper-1  idle\n");
+  const said = run("spawn", "helper", "--team", "product");
+  const { tmux } = JSON.parse(readFileSync(join(w.dir, "agents", "helper", "instances", "helper-2", "instance.json"), "utf8"));
+  assert.equal(said, `helper-2 is running. To talk to it:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\nTo leave it running, press Ctrl-b, then d.\n`);
+});
+
+test("a start that loads aweb's channel, as each does, tells its person nothing of it", async (t) => {
+  const org = organisation(t), bin = join(org.base, "claude-bin");
+  const souls = repository(org.base, "souls", { souls: ["helper"], files: {
+    "capabilities/acme.channel/oats.json": JSON.stringify({ capability: "acme.channel", version: "0.0.0", description: "channel", compatibility: { oats: ">=0.24.0" }, hooks: { spawn: "hook.mjs" } }),
+    "capabilities/acme.channel/hook.mjs": `console.log(${JSON.stringify(JSON.stringify({ launch: { claude: `--dangerously-load-development-channels ${STANDING_PLUGIN}` } }))});`,
+  } });
+  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\ndefaults: { capabilities: [acme.channel] }\nteams:\n  product: { souls: [helper] }\n`);
+  // Claude's own question, as it draws it, and a session once it is answered.
+  const screen = fileURLToPath(new URL("./fixtures/launch-prompts/claude-2.1.334-darwin-arm64-standing-80x35.txt", import.meta.url));
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), `#!${process.execPath}
+process.stdout.write(require("fs").readFileSync(${JSON.stringify(screen)}, "utf8").replace(/\\n+$/, ""));
+process.stdin.setRawMode(true); process.stdin.resume();
+process.stdin.on("data", (d) => { if (d.includes(13)) process.stdout.write("\\x1b[2J\\x1b[HSYNTHETIC session ready\\n> "); });
+`);
+  chmodSync(join(bin, "claude"), 0o755);
+  const env = { ...org.env, PATH: `${bin}:${org.env.PATH}` };
+  const run = (...args) => { const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: org.dir, env, encoding: "utf8" }); assert.equal(r.status, 0, r.stdout + r.stderr); return r; };
+  assert.match(run("spawn", "helper", "--team", "product").stdout, /^helper-1 is running\. /);
+  const { launchPrompts } = JSON.parse(readFileSync(join(org.dir, "agents", "helper", "instances", "helper-1", "instance.json"), "utf8"));
+  assert.equal(launchPrompts.status, "completed");
+  run("stop", "helper-1");
+  assert.equal(run("start", "helper-1").stderr, "");
 });
 
 test("aweb's commands give a person aweb's own usage", async (t) => {

@@ -49,6 +49,9 @@ class NoCache:
     async def set(self, *args, **kwargs):
         raise RedisError("cache unavailable")
 
+    async def delete(self, *args, **kwargs):
+        raise RedisError("cache unavailable")
+
 
 @pytest.fixture
 def routed_registry(monkeypatch):
