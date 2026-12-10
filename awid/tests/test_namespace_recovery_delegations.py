@@ -1,21 +1,18 @@
-"""Recovery/rotation through real DNS, signed HTTP, PostgreSQL and Redis."""
+"""Recovery/rotation through DNS answers, signed HTTP, PostgreSQL and Redis."""
 
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
 import json
+import math
 import os
-import socketserver
-import threading
 from types import SimpleNamespace
 
 import dns.asyncresolver
-import dns.exception
 import dns.flags
 import dns.message
+import dns.nameserver
 import dns.rcode
-import dns.resolver
 import dns.rrset
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -55,28 +52,10 @@ def child_certificate(name):
 
 
 class NamespaceDNS:
-    """Real authoritative UDP answers; absent child records inherit the parent."""
+    """Authoritative answers; absent child records inherit the parent."""
 
     def __init__(self):
         self.records = {PARENT: "depth1"}
-
-    @contextmanager
-    def served(self):
-        """Serve on a port of 127.0.0.1, in a thread that the test's loop cannot hold up."""
-
-        class Handler(socketserver.BaseRequestHandler):
-            def handle(handler):
-                wire, channel = handler.request
-                channel.sendto(self.answer(wire), handler.client_address)
-
-        with socketserver.UDPServer(("127.0.0.1", 0), Handler) as server:
-            thread = threading.Thread(target=server.serve_forever, args=(0.05,))
-            thread.start()
-            try:
-                yield server.server_address[1]
-            finally:
-                server.shutdown()
-                thread.join()
 
     def answer(self, wire):
         query = dns.message.from_wire(wire)
@@ -96,23 +75,40 @@ class NamespaceDNS:
         return answer.to_wire()
 
 
-class NamespaceResolver:
-    """Looks names up at NamespaceDNS, in a thread: a paused loop spends none of a lookup's time.
+class Here(dns.nameserver.Nameserver):
+    """The resolver's nameserver, answering in place.
 
-    It prints a lookup's own failure, which the registry's answer does not carry.
+    Nothing is sent and nothing waits, so a pause of the machine cannot lose an
+    answer. The resolver still reads each answer off the wire.
     """
 
-    def __init__(self, port):
-        self.resolver = dns.resolver.Resolver(configure=False)
-        self.resolver.nameservers, self.resolver.port = ["127.0.0.1"], port
-        self.resolver.timeout, self.resolver.lifetime = 0.3, 1
+    def __init__(self, authority):
+        self.authority = authority
 
-    async def resolve(self, name, kind, *_):
-        try:
-            return await asyncio.to_thread(self.resolver.resolve, name, kind)
-        except (dns.exception.DNSException, OSError) as exc:
-            print(f"DNS {name} {kind}: {exc!r}")
-            raise
+    def __str__(self):
+        return "here"
+
+    def kind(self):
+        return "here"
+
+    def is_always_max_size(self):
+        return True
+
+    def answer_nameserver(self):
+        return "here"
+
+    def answer_port(self):
+        return 0
+
+    async def async_query(self, request, *_args, **_kwargs):
+        return dns.message.from_wire(self.authority.answer(request.to_wire()))
+
+
+def resolver_at(authority):
+    resolver = dns.asyncresolver.Resolver(configure=False)
+    resolver.nameservers = [Here(authority)]
+    resolver.lifetime = math.inf
+    return resolver
 
 
 def parent_headers(parent, domain, child, *, recovery=False):
@@ -210,41 +206,38 @@ def unavailable(response):
 async def delegation_world(awid_db_infra, manual_clock, monkeypatch):
     monkeypatch.delenv("AWID_SKIP_DNS_VERIFY", raising=False)
     authority = NamespaceDNS()
-    with authority.served() as port:
-        monkeypatch.setattr(
-            dns.asyncresolver, "default_resolver", NamespaceResolver(port)
+    monkeypatch.setattr(dns.asyncresolver, "default_resolver", resolver_at(authority))
+    redis_url = os.environ.get("AWID_REDIS_URL") or os.environ.get(
+        "REDIS_URL", "redis://127.0.0.1:6379/0"
+    )
+    async with Redis.from_url(redis_url) as redis:
+        app = create_app(
+            db_infra=awid_db_infra,
+            redis=redis,
+            rate_limiter=MemoryFixedWindowRateLimiter(),
         )
-        redis_url = os.environ.get("AWID_REDIS_URL") or os.environ.get(
-            "REDIS_URL", "redis://127.0.0.1:6379/0"
-        )
-        async with Redis.from_url(redis_url) as redis:
-            app = create_app(
-                db_infra=awid_db_infra,
-                redis=redis,
-                rate_limiter=MemoryFixedWindowRateLimiter(),
-            )
-            app.state.id_tree_clock = manual_clock
-            async with app.router.lifespan_context(app):
-                async with AsyncClient(
-                    transport=ASGITransport(app), base_url=ORIGIN
-                ) as client:
-                    client.app = app
-                    tree = Tree(client, manual_clock)
-                    world = SimpleNamespace(
-                        tree=tree, dns=authority, db=awid_db_infra.get_manager("aweb")
+        app.state.id_tree_clock = manual_clock
+        async with app.router.lifespan_context(app):
+            async with AsyncClient(
+                transport=ASGITransport(app), base_url=ORIGIN
+            ) as client:
+                client.app = app
+                tree = Tree(client, manual_clock)
+                world = SimpleNamespace(
+                    tree=tree, dns=authority, db=awid_db_infra.get_manager("aweb")
+                )
+                # Tree.root/exact_dns install synthetic authority; never use them here.
+                ok(await tree.register_namespace("depth1", domain=PARENT))
+                ok(await register_child(world))
+                await tree.did("alice")
+                ok(
+                    await tree.register(
+                        [child_certificate("alice")],
+                        when=at("2026-10-26T00:01:00Z"),
                     )
-                    # Tree.root/exact_dns install synthetic authority; never use them here.
-                    ok(await tree.register_namespace("depth1", domain=PARENT))
-                    ok(await register_child(world))
-                    await tree.did("alice")
-                    ok(
-                        await tree.register(
-                            [child_certificate("alice")],
-                            when=at("2026-10-26T00:01:00Z"),
-                        )
-                    )
-                    tree.clock.now = at("2026-10-26T00:10:00Z")
-                    yield world
+                )
+                tree.clock.now = at("2026-10-26T00:10:00Z")
+                yield world
 
 
 @consumes("namespace-recovery-withdraws-delegations-and-explicit-restore")
