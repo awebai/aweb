@@ -156,7 +156,7 @@ export function codexTrustsRoot(root, { env = process.env } = {}) {
 const shellWord = value => /^[A-Za-z0-9_\/.,:@%+=-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\"'\"'") + "'";
 
 /** Under aweb, whether a launch on `harness` whose folder trust is not covered is one whose folder aweb
- *  itself records as trusted (trustAgentHome in core.mjs): what adding the machine agreed to. */
+ *  itself records as trusted (trustAgentHome in core.mjs). */
 export const awebTrusts = (harness) => isFrameworkPair() && harness === "claude";
 
 /** The spawn and readiness warning for a launch whose harness configuration does not trust the

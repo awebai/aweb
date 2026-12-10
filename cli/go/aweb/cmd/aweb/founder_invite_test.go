@@ -319,7 +319,8 @@ func TestSelectedFounderExportsTheirMembershipUnnamed(t *testing.T) {
 	if err != nil || out.Status != "exported" || out.CertificateID == "" || out.TeamID != "admin:"+w.domain {
 		t.Fatalf("the founder's export: %+v, %v", out, err)
 	}
-	if _, _, err := selectedExport(p, w.domain, "product", ""); err == nil || !strings.Contains(err.Error(), "holds no certificate for product:"+w.domain) {
+	var missing *refusal
+	if _, _, err := selectedExport(p, w.domain, "product", ""); !errors.As(err, &missing) || missing.code != noTeamMembership || !strings.Contains(err.Error(), "holds no certificate for product:"+w.domain) {
 		t.Fatalf("a team the founder is not in: %v", err)
 	}
 	// Their founder home holds no other team's key, and is not named for one.

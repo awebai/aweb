@@ -3050,11 +3050,12 @@ async function spawnCmd() {
       // In an organisation's directory the start gathers what its messaging needs: the person sets nothing by hand.
       if (local.organisation && !isPreview) {
         const [{ ownTeam, seatSettings }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);
+        let member;
         if (spawnChoices.team === undefined && isFrameworkPair() && wsPrepared.resolution.slots.messaging === MESSAGING && wsPrepared.resolution.teams.length > 1) {
-          spawnChoices.team = ownTeam(wsPrepared.resolution.teams);
+          ({ label: spawnChoices.team, member } = ownTeam(wsPrepared.resolution.teams));
           wsPrepared = await prepareInstance(dirFlag(), name, { spawn: spawnChoices, remoteOptions, discovery });
         }
-        const settings = seatSettings(wsPrepared.resolution);
+        const settings = seatSettings(wsPrepared.resolution, member);
         if (settings) wsPrepared = await prepareInstance(dirname(localPath), name, { spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: settings } } });
       }
       // Each package the soul composes is the content the lock records (E_PACKAGE_INTEGRITY), before the
