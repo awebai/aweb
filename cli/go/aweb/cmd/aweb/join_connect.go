@@ -12,7 +12,7 @@ import (
 )
 
 // connectJoined connects p, who is now in teamID, to its service, so that
-// they can be written to there. It reports whether they are connected. The
+// they can be written to there; the team they act in stays as it was. It reports whether they are connected. The
 // service, when it is given, must be the team's. A team that has published
 // none is one they are simply in; any other failure is told on errOut and
 // leaves them in the team, unconnected.
@@ -25,7 +25,7 @@ func connectJoined(ctx context.Context, p *personSelection, service, teamID stri
 		}
 	}
 	if err == nil {
-		_, err = executePersonConnect(ctx, p, service, teamID, resolver)
+		_, err = connectPerson(ctx, p, service, teamID, false, resolver)
 	}
 	if err == nil {
 		return true
