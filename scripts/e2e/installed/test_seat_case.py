@@ -546,13 +546,20 @@ class Seat(unittest.TestCase):
             while not (home / "gateway.pid").exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
             alive, state, tail = seat.gateway_state(str(home))
-            report = seat.stop_gateway()
+            (home / "logs").mkdir()
+            (home / "logs" / "gateway.log").write_text("why the stream was refused\n")
+            report = seat.stop_gateway(str(home))
         self.assertEqual((alive, state, tail), (True, {}, "ran gateway run\n"))
         self.assertEqual(
-            report, dict(running_at_stop=True, exit=143, output="ran gateway run\n")
+            report,
+            dict(
+                running_at_stop=True,
+                exit=143,
+                output="ran gateway run\n--- log\nwhy the stream was refused\n",
+            ),
         )
         self.assertEqual(
-            sorted(p.name for p in home.iterdir()), ["gateway.pid", "hermes"]
+            sorted(p.name for p in home.iterdir()), ["gateway.pid", "hermes", "logs"]
         )
 
     def test_the_gateway_s_output_is_read_wherever_its_end_starts(self):
@@ -572,8 +579,8 @@ class Seat(unittest.TestCase):
                 self.assertTrue(seat.gateway_state(str(home))[2].endswith("the end\n"))
                 (Path(seat.gateway) / "pid").unlink()
                 (Path(seat.gateway) / "exit").write_text("0\n")
-                report = seat.stop_gateway()["output"]
-                self.assertTrue(report.endswith("the end\n"))
+                report = seat.stop_gateway(str(home))["output"]
+                self.assertIn("the end\n", report)
                 self.assertNotIn("\ufffd", report)
 
     def test_a_failed_call_says_what_it_printed_on_either_stream(self):

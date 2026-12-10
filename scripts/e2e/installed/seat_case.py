@@ -416,20 +416,21 @@ class Seat:
                 )
             time.sleep(1)
 
-    def stop_gateway(self) -> dict:
+    def stop_gateway(self, hermes_home: str) -> dict:
         """The gateway stopped: whether it was still running, its exit status if it ended, and the
-        end of its output."""
+        end of its output and of Hermes's log, which says why a stream was refused."""
         script = (
             'pid="$(cat "$1/pid" 2>/dev/null)";'
             ' if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo running; kill "$pid"; else echo exited; fi;'
             ' i=0; while [ ! -s "$1/exit" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done;'
             ' if [ -s "$1/exit" ]; then echo "exit $(cat "$1/exit")"; else echo "exit none"; fi;'
-            ' echo "--- output"; tail -n 60 "$1/out" 2>/dev/null || true'
+            ' echo "--- output"; tail -n 60 "$1/out" 2>/dev/null;'
+            ' echo "--- log"; tail -n 80 "$2/logs/gateway.log" 2>/dev/null || true'
         )
         return stop_report(
             self.ok(
                 "hermes-gateway-stop",
-                self.exec("sh", "-u", "-c", script, "sh", self.gateway),
+                self.exec("sh", "-u", "-c", script, "sh", self.gateway, hermes_home),
             )
         )
 

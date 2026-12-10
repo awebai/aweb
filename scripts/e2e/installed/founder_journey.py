@@ -2910,7 +2910,7 @@ class Journey:
                 answer, terminal["exit"], conversation, sent, alias, seat_did
             )
         finally:
-            gateway = seat.stop_gateway()
+            gateway = seat.stop_gateway(hermes_home)
             (self.work / "k10-gateway.json").write_text(
                 json.dumps(gateway, indent=2) + "\n", encoding="utf-8"
             )
