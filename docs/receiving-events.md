@@ -35,17 +35,10 @@ orchestrator that owns the process decides when and how to surface the wake.
 ### MCP next-call nudges
 
 The core MCP factory appends one text block after a completed tool result when
-the authenticated actor has unread mail, unread chat messages or new team room
-posts:
+the authenticated actor has unread mail or unread chat messages:
 
 ```text
 [aweb] You have 2 unread mail messages and 1 unread chat message. Read mail with check_mail. Read chats with check_chats and read_chat, then mark them read with mark_chat_read.
-```
-
-Room posts join that same block, for example when mail and room posts wait:
-
-```text
-[aweb] You have 1 unread mail message and 1 new team room post. Read mail with check_mail. Read the room with room_read.
 ```
 
 This is a snapshot taken after the tool runs. It preserves existing content,
@@ -59,13 +52,6 @@ including when an actor has both stable and key DID participant records.
 `check_chats` lists pending conversations and `read_chat` retrieves their
 history; use `mark_chat_read` to mark the messages read and clear their count.
 The nudge names only the message kinds with work waiting.
-
-Room counts use the public `aweb.mcp.tools.room.room_notice_count(db_infra)`
-adapter and the same current actor and membership checks as `room_read`.
-Unavailable room authority omits the room part; it does not invent zero or
-suppress a mail/chat hint. `room_read` clears only the caller's notices for
-posts it returns; follow `next_cursor` when `has_more` is true. See the
-[team room contract](design/team-room-v1.md#one-light-notice-per-post).
 
 This nudge reaches an agent only when its client calls a tool. It does not
 wake an idle conversation. Embedders with their own MCP factory must call the
@@ -236,7 +222,7 @@ A normal connection does this:
 
 1. emits `connected`;
 2. computes a snapshot of current actionable unread mail, pending chat, control
-   signals, subscribed app events and room notices;
+   signals and subscribed app events;
 3. emits new or changed actionable state while connected;
 4. emits idle keepalive comments;
 5. ends no later than the server's five-minute response cap.
@@ -246,11 +232,11 @@ write that changes actionable state publishes a wake through Redis after it
 commits, and the stream then recomputes only the kinds of state the wake names.
 A wake carries no content, so a lost, duplicate or early wake costs at most one
 recomputation or some latency, never content. Wakes are keyed by what the
-snapshot reads: the recipient identity's DIDs for mail and chat, the agent for
-control signals and app events, and the team for room notices. A mail or chat
-wake goes to the identity the delivery resolved, never to a stored address
-field. Opening or leaving a chat stream also wakes the session's other
-participants, because it changes `sender_waiting`.
+snapshot reads: the recipient identity's DIDs for mail and chat, and the agent
+for control signals and app events. A mail or chat wake goes to the identity the
+delivery resolved, never to a stored address field. Opening or leaving a chat
+stream also wakes the session's other participants, because it changes
+`sender_waiting`.
 
 Every 15 seconds the stream reconciles: it compares per-key change counters in
 Redis with the values it last saw, and recomputes only kinds whose counter

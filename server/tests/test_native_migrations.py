@@ -1,7 +1,9 @@
 """A host applies and checks every native migration module through one owner."""
 
+import asyncpg
 import pytest
 from pgdbm import AsyncMigrationManager
+from pgdbm.errors import QueryError
 
 from aweb.db import DatabaseInfra
 
@@ -111,3 +113,25 @@ async def test_changed_migration_receipt_fails_readiness_actionably(aweb_cloud_d
         "Check the database connection and packaged migration files, then retry before serving traffic."
     )
     assert refused.value.__cause__ is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "effect_kind", ["workspace_task_unclaimed", "team_task_unclaimed"]
+)
+async def test_outbox_refuses_effect_kinds_replay_cannot_apply(
+    aweb_cloud_db, effect_kind
+):
+    db = aweb_cloud_db.aweb_db
+    with pytest.raises(QueryError) as refused:
+        # unreachable-state: an outbox effect of a kind no producer emits
+        await db.execute(
+            """
+            INSERT INTO {{tables.lifecycle_side_effect_outbox}} (
+                operation_id, effect_order, team_id, effect_kind, payload_json
+            )
+            VALUES (gen_random_uuid(), 0, 'backend:acme.com', $1, '{}'::jsonb)
+            """,
+            effect_kind,
+        )
+    assert isinstance(refused.value.__cause__, asyncpg.CheckViolationError)

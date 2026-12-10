@@ -19,7 +19,7 @@ from aweb.lifecycle_agent import apply_agent_disposition_on
 from aweb.member_status import MemberStatus
 from test_dashboard_privacy import TEAM, _request
 from test_dashboard_privacy import privacy_app
-from test_team_room import admit_room_member
+from team_member_http import admit_team_member
 from test_workspace_liveness_http import _send_member_request
 from test_lifecycle import _seed_waiting_chat, _seed_workspace
 from test_lifecycle import lifecycle_redis
@@ -87,7 +87,7 @@ async def test_agent_cleanup_retains_history_and_releases_live_coordination(
     env = privacy_app
     alice, bob = env.actors["alice"], env.actors["bob"]
     for alias in ("alice", "bob"):
-        await admit_room_member(env, alias=alias)
+        await admit_team_member(env, alias=alias)
     actor = LifecycleActor(
         actor_id="test-host", actor_type="system", authority="embedding"
     )

@@ -23,7 +23,6 @@ from aweb.agent_wake import (
     did_wake_key,
     read_wake_marks,
     record_agent_wake,
-    team_room_wake_key,
     wake_kinds_for_key,
 )
 from tests.redis_fault_proxy import RedisFaultProxy
@@ -79,10 +78,8 @@ async def _next_batch(subscription, timeout=2.0):
 def test_wake_keys_name_the_predicate_the_snapshot_filters_on():
     assert did_wake_key("did:aw:abc") == "did:did:aw:abc"
     assert agent_wake_key("4c0a") == "agent:4c0a"
-    assert team_room_wake_key("backend:acme.com") == "team-room:backend:acme.com"
     assert wake_kinds_for_key(did_wake_key("did:aw:abc")) == ("mail", "chat")
     assert wake_kinds_for_key(agent_wake_key("4c0a")) == ("control", "app")
-    assert wake_kinds_for_key(team_room_wake_key("t")) == ("room",)
 
 
 @pytest.mark.asyncio

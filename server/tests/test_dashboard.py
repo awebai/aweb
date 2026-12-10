@@ -22,7 +22,7 @@ from aweb.lifecycle import (
 from dashboard_test_support import _JWT_SECRET as _JWT_SECRET, _make_jwt as _make_jwt
 from test_dashboard_privacy import TEAM, TEAM_NAME, _request, privacy_stack
 from test_dashboard_privacy import privacy_app
-from test_team_room import admit_room_member
+from team_member_http import admit_team_member
 from test_workspace_liveness_http import _send_member_request
 
 __all__ = ["privacy_app"]
@@ -43,7 +43,7 @@ async def dashboard_stack(shared_test_pool, monkeypatch):
 async def _seed(env):
     """Actual member admission and mail write."""
     for alias in ("alice", "bob"):
-        await admit_room_member(env, alias=alias)
+        await admit_team_member(env, alias=alias)
     alice, bob = env.actors["alice"], env.actors["bob"]
     sent = await _request(
         env,
@@ -305,7 +305,7 @@ async def test_list_agents_prefers_live_workspace_over_newer_deleted_workspace(
 ):
     env = privacy_app
     bob = env.actors["bob"]
-    await admit_room_member(env, alias="bob")
+    await admit_team_member(env, alias="bob")
     removed = await apply_lifecycle_cascade(
         env.db,
         env.redis,

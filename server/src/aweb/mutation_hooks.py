@@ -50,7 +50,6 @@ logger = logging.getLogger(__name__)
 INTENTIONALLY_UNPUBLISHED_EVENTS = frozenset(
     {
         MutationEventType.AGENT_DELETED,
-        MutationEventType.ROOM_MESSAGE_SENT,
     }
 )
 
