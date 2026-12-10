@@ -560,9 +560,10 @@ async def main(stop: asyncio.Event) -> None:
             )
         )
         if standing:
-            # The test supplies the time owner the deployment has not yet
-            # chosen: the host's wall clock, read together with the elapsed
-            # clock (macOS has no boot-time clock for the default). The
+            # The test supplies its own time owner: the host's wall clock, read
+            # together with the elapsed clock. Production reads the Linux
+            # kernel's (awid.standing_clock), which macOS does not have and a
+            # test host need not have synchronised. The
             # production clock's interval, ceiling and fault checks remain
             # real.
             def host_clock_evidence() -> ClockEvidence:

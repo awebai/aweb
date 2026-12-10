@@ -212,6 +212,19 @@ For a registry that serves standing, use the [standing feed deployment
 settings](../awid/README.md#deploy-the-standing-feed) in place of the
 comma-separated origin example above.
 
+`AWEB_MEMBER_STANDING=true` in the aweb service makes it admit members by those
+statements, with no registry call for each request. It needs every registry
+its teams and members use to serve standing, and a Linux host whose clock is
+synchronised (by chrony or systemd-timesyncd, for example): otherwise it
+answers members' requests with 503 `standing_unavailable`. Before turning it
+on, check that the clock is trusted where the service runs:
+
+```bash
+uv run python -c "from awid.standing_clock import kernel_clock_evidence; print(kernel_clock_evidence())"
+```
+
+`None` means that it is not.
+
 In the aweb service terminal:
 
 ```bash

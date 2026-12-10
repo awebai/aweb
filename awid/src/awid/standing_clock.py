@@ -11,7 +11,9 @@ invalid, unbounded or older than a detected fault.
 
 from __future__ import annotations
 
+import ctypes
 import math
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -64,8 +66,7 @@ _DEFAULT_ELAPSED = _boottime if hasattr(time, "CLOCK_BOOTTIME") else None
 class QualifiedClock:
     """The verifier's UTC interval, or None when it cannot be shown sound.
 
-    With no time-owner evidence source, the production default until a source
-    profile is chosen, or with no suspend-inclusive elapsed clock, it is
+    With no time-owner evidence source, or with no suspend-inclusive elapsed clock, it is
     never qualified. Missing, invalid, non-finite or over-ceiling evidence is
     a fault that holds until evidence acquired after it arrives; the read that
     detects it never clears it. An elapsed reading that is non-finite or goes
@@ -122,6 +123,89 @@ class QualifiedClock:
                     return None
                 self._fault_at = None
         return interval
+
+
+# A reading is refused past this bound. systemd-timesyncd zeroes the kernel's
+# bound at most every 2048 s and the kernel grows it 500 ppm, so a clock it
+# keeps synchronised reaches 1.024 s.
+KERNEL_CLOCK_CEILING = 1.25
+# How fast the kernel grows its own bound between synchronisations.
+_KERNEL_DRIFT = 500e-6
+
+# linux/timex.h
+_STA_UNSYNC, _STA_CLOCKERR, _STA_NANO = 0x0040, 0x1000, 0x2000
+# TIME_OK, a leap second announced or just taken. TIME_OOP, the leap second
+# itself, and TIME_ERROR, an unsynchronised clock, are refused.
+_KERNEL_STATES = {0, 1, 2, 4}
+
+
+class _Timex(ctypes.Structure):
+    """struct timex, as 64-bit Linux lays it out."""
+
+    _fields_ = [
+        ("modes", ctypes.c_uint),
+        ("offset", ctypes.c_long),
+        ("freq", ctypes.c_long),
+        ("maxerror", ctypes.c_long),
+        ("esterror", ctypes.c_long),
+        ("status", ctypes.c_int),
+        ("constant", ctypes.c_long),
+        ("precision", ctypes.c_long),
+        ("tolerance", ctypes.c_long),
+        ("time_sec", ctypes.c_long),
+        ("time_usec", ctypes.c_long),
+        ("tick", ctypes.c_long),
+        ("ppsfreq", ctypes.c_long),
+        ("jitter", ctypes.c_long),
+        ("shift", ctypes.c_int),
+        ("stabil", ctypes.c_long),
+        ("jitcnt", ctypes.c_long),
+        ("calcnt", ctypes.c_long),
+        ("errcnt", ctypes.c_long),
+        ("stbcnt", ctypes.c_long),
+        ("tai", ctypes.c_int),
+        ("reserved", ctypes.c_int * 11),
+    ]
+
+
+def _libc_adjtimex() -> Callable[[_Timex], int] | None:
+    if sys.platform != "linux" or ctypes.sizeof(ctypes.c_long) != 8:
+        return None
+    adjtimex = ctypes.CDLL(None).adjtimex
+    adjtimex.argtypes, adjtimex.restype = [ctypes.POINTER(_Timex)], ctypes.c_int
+    return lambda reading: adjtimex(ctypes.byref(reading))
+
+
+_ADJTIMEX = _libc_adjtimex()
+
+
+def kernel_clock_evidence(
+    *,
+    adjtimex: Callable[[_Timex], int] | None = _ADJTIMEX,
+    elapsed: Callable[[], float] | None = _DEFAULT_ELAPSED,
+) -> ClockEvidence | None:
+    """The Linux kernel's clock and its own bound on its error, read with
+    adjtimex(2); None when the kernel says that the clock is not synchronised,
+    or where there is no such kernel."""
+    if adjtimex is None or elapsed is None:
+        return None
+    # A zeroed `modes` sets nothing, and needs no privilege.
+    reading = _Timex()
+    acquired_at = elapsed()
+    state = adjtimex(reading)
+    took = elapsed() - acquired_at
+    if state not in _KERNEL_STATES or reading.status & (_STA_UNSYNC | _STA_CLOCKERR):
+        return None
+    subsecond = 1e-9 if reading.status & _STA_NANO else 1e-6
+    return ClockEvidence(
+        utc_at_acquisition=reading.time_sec + reading.time_usec * subsecond,
+        # `offset` is the part of the last correction not yet applied. The
+        # clock was read at some moment of `took`.
+        error_bound=reading.maxerror * 1e-6 + abs(reading.offset) * subsecond + took,
+        acquired_at=acquired_at,
+        drift_bound=_KERNEL_DRIFT,
+        provenance="the kernel's synchronised clock",
+    )
 
 
 def _interval(

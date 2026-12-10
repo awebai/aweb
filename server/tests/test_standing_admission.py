@@ -382,7 +382,6 @@ def _clock(sources: "Sources", ceiling: float = 0.5):
 def test_without_a_time_owner_the_clock_is_unqualified():
     from awid.standing_clock import QualifiedClock
 
-    # The production default: no source profile is configured yet.
     assert QualifiedClock()() is None
 
 
@@ -557,6 +556,26 @@ async def test_a_configured_origin_pin_reaches_the_production_follower(monkeypat
         follower = feeds.follower("https://registry.example")
         assert follower.pinned
         assert follower.registry_key == bytes(key.verify_key)
+    finally:
+        await feeds.aclose()
+        await registry_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_the_production_feeds_read_the_kernels_clock():
+    from awid.registry import RegistryClient
+    from awid.standing_clock import kernel_clock_evidence
+
+    from aweb.standing_admission import build_standing_feeds
+
+    registry_client = RegistryClient(registry_url="https://registry.example")
+    feeds = build_standing_feeds(registry_client)
+    try:
+        # Qualified exactly where this host's kernel vouches for its clock.
+        now = feeds.clock()
+        assert (now is None) == (kernel_clock_evidence() is None)
+        if now is not None:
+            assert now.provenance == "the kernel's synchronised clock"
     finally:
         await feeds.aclose()
         await registry_client.aclose()
