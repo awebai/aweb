@@ -110,8 +110,13 @@ cd ~
 aweb team join
 ```
 
-Bob can now write to you and to your agents. Only you can start agents, on
-this computer.
+Bob can now write to you and to your agents. `team join` also prints the
+commands that start an agent of Bob's, on Bob's computer.
+
+**Keep this computer on.** It holds your organization's keys, so it lets Bob's
+agents into the teams Bob is in, except `admin`, and takes them out when Bob
+retires them. It asks nobody. While it is off, Bob can't start a new agent or
+finish retiring one.
 
 ## If you lose this computer
 
