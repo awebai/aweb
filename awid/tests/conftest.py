@@ -7,6 +7,7 @@ import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
+import anyio.lowlevel
 import httpx
 from redis.asyncio import Redis
 from datetime import datetime, timezone
@@ -339,3 +340,18 @@ async def controller_app(awid_db_infra):
                     ]
                     if owned:
                         await redis.delete(*owned)
+
+
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_runtest_teardown(item):
+    """Let go of what a finished test's event loop holds.
+
+    anyio keeps a record for each loop. The record refers to the loop, so it outlives it,
+    and it holds the app of a test whose setup used a thread. Held apps make every full garbage
+    collection longer, up to seconds.
+    """
+    result = yield
+    for loop in list(anyio.lowlevel._run_vars):
+        if loop.is_closed():
+            del anyio.lowlevel._run_vars[loop]
+    return result
