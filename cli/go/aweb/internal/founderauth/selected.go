@@ -12,12 +12,12 @@ import (
 
 type PersonSigner = personlocal.PersonSigner
 
-// OpenSelectedPerson exposes current public identity and a command-owned
+// OpenSelectedPerson exposes the retained public identity and a command-owned
 // signing callback; it never returns private key bytes or synthesises a TTY.
 // Membership installation uses RecordDir, the canonical HumanRecord directory.
-// resolver is the command's DNS source for each current check; nil keeps the
-// existing OS-resolver default and never overrides the retained registry pin.
-func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string, resolver awid.TXTResolver) (PersonSigner, error) {
+// What it signs with is checked against this machine's records only: whoever
+// accepts the signature checks that the person is current.
+func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string) (PersonSigner, error) {
 	var none PersonSigner
 	selection, err := personlocal.Selected()
 	if err != nil {
@@ -27,7 +27,7 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string, 
 		return none, err
 	}
 	if selection.Kind == "founder" {
-		person, err := orgcreate.OpenFounderPerson(ctx, selection.Home, selection.Domain, resolver)
+		person, err := orgcreate.OpenFounderPerson(ctx, selection.Home, selection.Domain)
 		if err != nil {
 			return none, err
 		}
@@ -40,7 +40,7 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string, 
 	if selection.Kind != "hosted" {
 		return none, fmt.Errorf("unsupported selected-person custody")
 	}
-	p, err := OpenExisting(Options{Origin: selection.Origin, Address: selection.Address, Home: selection.Home, Registry: selection.Registry, IssuerDomain: selection.Domain, Resolver: resolver})
+	p, err := OpenExisting(Options{Origin: selection.Origin, Address: selection.Address, Home: selection.Home, Registry: selection.Registry, IssuerDomain: selection.Domain, signing: true})
 	if err != nil {
 		return none, err
 	}
@@ -48,7 +48,10 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string, 
 	if p.ID() != expectedID || p.state.IssuerDomain != expectedDomain {
 		return fail(refusal("selected_person_mismatch", "The original sign-in home names another person; select the requested person's original custody."))
 	}
-	if err := p.CurrentIdentity(ctx); err != nil {
+	if len(p.state.Response) == 0 {
+		return fail(errNoRetainedApproval)
+	}
+	if err := p.checkResponse(p.state.Response); err != nil {
 		return fail(err)
 	}
 	dir, err := personlocal.MatchRecord(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, p.state.Chain)
@@ -76,16 +79,6 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string, 
 		keyMu.Unlock()
 		if ended {
 			return "", nil, fmt.Errorf("the selected-person command has ended")
-		}
-		// Open validated and retained this immutable original. Recheck its
-		// public current evidence without rewriting profile state: Close may
-		// release its home while this read is waiting.
-		c, status, err := p.registry(ctx)
-		if err != nil {
-			return "", nil, err
-		}
-		if err := p.current(ctx, c, status); err != nil {
-			return "", nil, err
 		}
 		if _, err := personlocal.MatchRecord(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, p.state.Chain); err != nil {
 			return "", nil, err

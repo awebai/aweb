@@ -126,9 +126,7 @@ type personCertificate struct {
 //
 // The person is selected as the issuer commands select them: at a terminal
 // (humanAtTerminal), then their record and installed chain read without the
-// person's lock (loadHumanParent), verified current as a human's at the
-// record's pin under the person's own domain's authority. The certificate is
-// read at the team's registry: the one the team namespace's _awid record
+// person's lock (loadHumanParent). The certificate is read at the team's registry: the one the team namespace's _awid record
 // names, else the registry the person was given with the certificate, else
 // the person's pin, as registrysel.DomainRegistry chooses it. A given
 // registry the record does not name is refused. A person whose ID another
@@ -141,7 +139,7 @@ type personCertificate struct {
 func fetchPersonCertificate(ctx context.Context, p *personSelection, request membershipRequest, operation string, resolver awid.TXTResolver) (*personCertificate, error) {
 	id := strings.TrimSpace(p.ID)
 	personDomain := awconfig.NormalizeDomain(p.Domain)
-	custody, err := openPersonCustody(ctx, p, resolver)
+	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -154,9 +152,6 @@ func fetchPersonCertificate(ctx context.Context, p *personSelection, request mem
 	pin := strings.TrimSpace(record.RegistryURL)
 	if pin == "" {
 		return nil, usage("human %s records no registry, so its membership cannot be read", record.StableID)
-	}
-	if err := checkPersonCurrent(ctx, resolver, personDomain, pin, selected); err != nil {
-		return nil, err
 	}
 	given := request.registry
 	if given == "" {
