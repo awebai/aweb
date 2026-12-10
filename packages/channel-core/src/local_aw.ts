@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
 import type { ChatMessage } from "./api/chat.js";
+import type { MemberStandingSource } from "./api/client.js";
 import type { InboxMessage } from "./api/mail.js";
 import type { PinStoreWriter } from "./identity/pinstore.js";
 
@@ -88,6 +89,37 @@ export function createLocalAWDecryptProvider(options: LocalAWDecryptOptions): Lo
       const payload = parseJSONOutput<{ session_id?: string; messages?: ChatMessage[] }>(stdout);
       const message = (payload.messages || []).find((msg) => msg.message_id === id);
       return message ? { ...decryptionProof(message), conversation_id: payload.session_id, body: message.body } : null;
+    },
+  };
+}
+
+/**
+ * The member standing statements as aweb acquires, checks and keeps them
+ * (`aweb channel standing`), reused until a minute before the first expires.
+ */
+export function createLocalAWStandingSource(options: LocalAWDecryptOptions): MemberStandingSource {
+  const awCommand = options.awCommand || process.env.AW_BIN || "aw";
+  const identityArgs = options.identityHome?.trim() ? ["--identity-home", options.identityHome.trim()] : [];
+  const teamArgs = options.teamID?.trim() ? ["--team", options.teamID.trim()] : [];
+  let kept: object[] = [];
+  let usableUntil = 0;
+  let reading: Promise<object[]> | undefined;
+  const read = async (renew: boolean): Promise<object[]> => {
+    const { stdout } = await execFileAsync(
+      awCommand,
+      [...identityArgs, ...teamArgs, "channel", "standing", ...(renew ? ["--renew"] : [])],
+      { cwd: options.workdir, timeout: 30_000, maxBuffer: 1024 * 1024 },
+    );
+    const { statements } = parseJSONOutput<{ statements?: { expires_at?: string }[] }>(stdout);
+    const expiry = Math.min(...(statements ?? []).map((statement) => Date.parse(statement.expires_at ?? "")));
+    if (!statements?.length || !Number.isFinite(expiry)) throw new Error("aweb gave no member standing statement");
+    usableUntil = expiry - 60_000;
+    return kept = statements;
+  };
+  return {
+    statements(renew) {
+      if (!renew && Date.now() < usableUntil) return Promise.resolve(kept);
+      return reading ??= read(renew).finally(() => { reading = undefined; });
     },
   };
 }

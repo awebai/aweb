@@ -6,6 +6,7 @@ import {
   createChannelClient,
   createLocalAWDecryptProvider,
   createLocalAWPinStoreWriter,
+  createLocalAWStandingSource,
   createRegistryResolver,
   createTerminalAwakeningHandler,
   normalizeTerminalReadiness,
@@ -222,7 +223,7 @@ async function start(init: InitLine): Promise<void> {
     const config = await resolveConfig(init.home, { identityHome: binding.identity_home, teamID: binding.team_id });
     const grantScopes = new Set(config.grantScopes || []);
     bindingCapabilities.set(binding.binding_id, { grant: config.authMode === "grant", scopes: grantScopes });
-    const client = createChannelClient(config);
+    const client = createChannelClient(config, createLocalAWStandingSource({ workdir: init.home, awCommand, identityHome: binding.identity_home, teamID: config.teamID }));
     const pinStore = await loadPinStore(binding.pin_store_path);
     const trust = new SenderTrustManager(client, createRegistryResolver(config), config.teamID, config.did, config.stableID);
     const deliveryStore = await DeliveryStore.load(binding.delivery_store_path);

@@ -568,7 +568,10 @@ func writeFakeAW(t *testing.T, root, logPath string) string {
 	if logPath != "" {
 		logLine = "printf '%s\\n' \"$*\" >> " + shellQuoteForTest(logPath) + "\n"
 	}
-	script := "#!/bin/sh\n" + logLine + "printf '{\"messages\":[]}\\n'\n"
+	// The runner's team requests ask it for member standing statements.
+	script := "#!/bin/sh\n" +
+		"case \"$*\" in *\" channel standing\"*) printf '{\"statements\":[{\"expires_at\":\"2999-01-01T00:00:00Z\"}]}\\n'; exit;; esac\n" +
+		logLine + "printf '{\"messages\":[]}\\n'\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

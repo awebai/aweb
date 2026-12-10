@@ -13,6 +13,7 @@ import {
   createChannelCredentialReload,
   createLocalAWDecryptProvider,
   createLocalAWPinStoreWriter,
+  createLocalAWStandingSource,
   createRegistryResolver,
   formatEventStreamState,
   loadPinStore,
@@ -75,7 +76,7 @@ async function main(): Promise<void> {
     return { ...loaded, registryURL: init.registry };
   };
   const config = await load();
-  const client = createChannelClient(config);
+  const client = createChannelClient(config, createLocalAWStandingSource({ workdir, awCommand: init.aw_command, identityHome: init.identity_home, teamID: config.teamID }));
   const abort = new AbortController();
   process.once("SIGINT", () => abort.abort());
   process.once("SIGTERM", () => abort.abort());

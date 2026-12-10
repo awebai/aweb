@@ -1,11 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/channelstdio"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/wake"
@@ -57,7 +59,45 @@ func newChannelCommand() *cobra.Command {
 			return channelstdio.Run(ctx, init, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	})
+	channel.AddCommand(newChannelStandingCommand())
 	return channel
+}
+
+// newChannelStandingCommand is where channel-core gets the member standing
+// statements its signed team requests carry: the same source as aweb's own
+// requests. A refusal's --renew acquires new ones.
+func newChannelStandingCommand() *cobra.Command {
+	var renew bool
+	standing := &cobra.Command{
+		Use:   "standing",
+		Short: "Write the selected standing home's member standing statements as JSON",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			home, err := selectedHome(cmd)
+			if err != nil {
+				return err
+			}
+			team, err := cmd.Flags().GetString("team")
+			if err != nil {
+				return err
+			}
+			signed, err := standinghome.LoadSignedService(home, team)
+			if err != nil {
+				return err
+			}
+			source := ordinaryStandingSource(home, signed)
+			if renew {
+				source.Renew()
+			}
+			claims, err := awid.StandingClaims(cmd.Context(), source)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"statements": claims["standing"]})
+		},
+	}
+	standing.Flags().BoolVar(&renew, "renew", false, "Acquire new statements: the service refused the last ones")
+	return standing
 }
 
 // channelStdioInit places the channel's stores at aweb's own config
