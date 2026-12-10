@@ -121,13 +121,16 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	post := func(mint agentinvitation.Request) (int, []byte, string, error) {
 		answer, err := client.PostAgentInvitation(ctx, awid.MemberInvitationMint, mint.Body())
 		if err != nil {
-			return 0, nil, "", fmt.Errorf("the service's answer did not arrive, so the invitation may or may not have been made; run the same command again: %w", err)
+			return 0, nil, "", inviteUncertain(err)
 		}
 		var refused struct {
 			Code string `json:"code"`
 		}
 		if answer.StatusCode() != http.StatusOK {
 			_ = json.Unmarshal(answer.Body(), &refused)
+		}
+		if answer.StatusCode() >= http.StatusInternalServerError && refused.Code == "" {
+			return 0, nil, "", inviteUncertain(fmt.Errorf("HTTP %d", answer.StatusCode()))
 		}
 		return answer.StatusCode(), answer.Body(), refused.Code, nil
 	}
@@ -149,7 +152,7 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 		switch {
 		case code == "invitation_already_accepted":
 			return none, refuse(code, "they have already accepted an invitation to %s", teamID)
-		case replaced && (code == "malformed" || code == ""):
+		case replaced && status == http.StatusBadRequest && code == "malformed":
 			return none, refuse("invitation_already_outstanding", "they already have an invitation to %s, and this service cannot replace it yet; send them the one you have", teamID)
 		case code == "":
 			code = "invitation_refused"
@@ -175,6 +178,12 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 		out.AliasHint = *claim.AliasHint
 	}
 	return out, nil
+}
+
+// inviteUncertain is the error of an invitation the service may have made
+// without its answer arriving, because of err.
+func inviteUncertain(err error) error {
+	return fmt.Errorf("the service's answer did not arrive, so the invitation may or may not have been made; run the same command again: %w", err)
 }
 
 // sameFixedName reports whether the service's alias hint is exactly the

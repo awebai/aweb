@@ -170,9 +170,14 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		t.Fatalf("an accepted invitation: %v", err)
 	}
 	// A service that cannot replace one refuses the request it does not know.
-	answers = append(answers, outstanding, reply(422, map[string]any{"detail": "extra"}))
+	answers = append(answers, outstanding, reply(400, map[string]any{"code": "malformed"}))
 	if _, err := invite(); !hostedRefusal(err, "invitation_already_outstanding") {
 		t.Fatalf("a service that cannot replace it: %v", err)
+	}
+	// A gateway's failure may hide a replacement that was made.
+	answers = append(answers, outstanding, func(w http.ResponseWriter) { w.WriteHeader(502) })
+	if _, err := invite(); err == nil || !strings.Contains(err.Error(), "may or may not have been made") {
+		t.Fatalf("a replacement whose answer was lost: %v", err)
 	}
 	answers = append(answers, reply(200, claim(awid.BuildTeamID(w.domain, "other"))))
 	if _, err := invite(); !hostedRefusal(err, "invitation_answer_invalid") {
@@ -199,8 +204,8 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		t.Fatalf("an invite to a service the team does not name: %v, %d requests reached it", err, strays)
 	}
 	base = elsewhere
-	if mints != 13 {
-		t.Fatalf("the service saw %d mints for ten invites, three of them replacing", mints)
+	if mints != 15 {
+		t.Fatalf("the service saw %d mints for eleven invites, four of them replacing", mints)
 	}
 }
 
