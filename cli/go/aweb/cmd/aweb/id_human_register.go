@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 
-	proof "github.com/awebai/approval-service/verify"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
@@ -85,11 +84,11 @@ func executeIDHumanRegister(ctx context.Context, raw []byte, in idHumanRegisterI
 		return idHumanInitOutput{}, err
 	}
 	if record.State == awconfig.HumanRegistered {
-		installed, err := proof.Canonical(r.prepared.chain)
+		installed, err := awid.StrictCanonicalJSON(r.prepared.chain)
 		if err != nil {
 			return idHumanInitOutput{}, err
 		}
-		incoming, err := proof.Canonical(chain)
+		incoming, err := awid.StrictCanonicalJSON(chain)
 		if err != nil {
 			return idHumanInitOutput{}, err
 		}
@@ -192,7 +191,7 @@ func registeredHuman(record *awconfig.HumanRecord) idHumanInitOutput {
 // issuer it names signed. The file supplies no trust: the registry and DNS
 // establish the issuer's authority.
 func parseIssuedHumanChain(raw []byte, record *awconfig.HumanRecord) (map[string]any, error) {
-	packet, err := proof.Parse(raw)
+	packet, err := awid.DecodeJSONObject(raw)
 	if err != nil {
 		return nil, err
 	}
