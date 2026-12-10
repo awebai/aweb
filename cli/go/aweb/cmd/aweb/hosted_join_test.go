@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/spf13/cobra"
 )
 
 func hostedToken(t *testing.T, base string) string {
@@ -28,7 +33,7 @@ func runJoin(t *testing.T, stdin string, args ...string) (string, error) {
 
 func TestHostedJoinFlagsApplyOnlyWithHosted(t *testing.T) {
 	for _, args := range [][]string{{"--address", "bob@example.com"}, {"--name", "bob"}} {
-		_, err := runJoin(t, "", append(args, "--human", "did:aw:bob", "--human-domain", "bob-issuer.test")...)
+		_, err := runJoin(t, "an-ordinary-invitation\n", args...)
 		if err == nil || !strings.Contains(err.Error(), "only with --hosted") {
 			t.Errorf("%v without --hosted: %v", args, err)
 		}
@@ -36,7 +41,7 @@ func TestHostedJoinFlagsApplyOnlyWithHosted(t *testing.T) {
 }
 
 func TestHostedJoinRefusesBeforeAnyServiceCall(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	hostedJoinHome(t)
 	cases := map[string]struct {
 		stdin string
 		args  []string
@@ -171,5 +176,94 @@ func TestHostedInviteFixedNameIsTheRequestedOne(t *testing.T) {
 		if got := sameFixedName(c.requested, c.hint); got != c.want {
 			t.Errorf("requested %q, hint %v: %v, want %v", c.requested, c.hint, got, c.want)
 		}
+	}
+}
+
+// signedIn selects a person on this machine as a hosted sign-in does.
+func signedIn(t *testing.T, address string) personlocal.Selection {
+	t.Helper()
+	selection := personlocal.Selection{Version: 1, Kind: "hosted", Home: filepath.Join(hostedJoinHome(t), "sign-in"), Domain: "issuer.test",
+		Origin: "https://app.example.test", Address: address, Registry: "https://registry.example.test", ID: "did:aw:bob"}
+	if err := personlocal.Select(selection); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	atTerminal(t, nil)
+	return selection
+}
+
+// atTerminal makes every selected person's terminal check answer err.
+func atTerminal(t *testing.T, err error) {
+	t.Helper()
+	previous := personAt
+	personAt = func(p *personSelection) { p.Terminal = func() error { return err } }
+	t.Cleanup(func() { personAt = previous })
+}
+
+// Somebody signed in who pastes a hosted invitation joins as that person, at
+// their own address, and gives no flag; another address, or a sign-in of its
+// own, is a new ID's join.
+func TestHostedJoinIsTheSignedInPersons(t *testing.T) {
+	for name, c := range map[string]struct {
+		address string
+		flags   hostedJoinFlags
+		person  bool
+		want    string
+	}{
+		"nothing given":         {"", hostedJoinFlags{}, true, "bob@example.com"},
+		"their own address":     {"Bob@Example.com", hostedJoinFlags{}, true, "Bob@Example.com"},
+		"another address":       {"carol@example.com", hostedJoinFlags{}, false, "carol@example.com"},
+		"a sign-in of its own":  {"bob@example.com", hostedJoinFlags{AuthHome: "x"}, false, "bob@example.com"},
+		"a registry of its own": {"bob@example.com", hostedJoinFlags{Registry: "x"}, false, "bob@example.com"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			selection := signedIn(t, "bob@example.com")
+			person, address, err := hostedJoiner(&cobra.Command{}, c.address, c.flags, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (person != nil) != c.person || address != c.want {
+				t.Fatalf("the joiner is %+v at %q", person, address)
+			}
+			if person != nil && (person.ID != selection.ID || person.Domain != selection.Domain) {
+				t.Fatalf("the joiner is %s at %s", person.ID, person.Domain)
+			}
+		})
+	}
+
+	t.Run("a join begun as a new ID resumes as it", func(t *testing.T) {
+		signedIn(t, "bob@example.com")
+		person, address, err := hostedJoiner(&cobra.Command{}, "", hostedJoinFlags{}, &hostedJoinContext{Branch: "new", Address: "bob@example.com"})
+		if err != nil || person != nil || address != "bob@example.com" {
+			t.Fatalf("the joiner is %+v at %q: %v", person, address, err)
+		}
+	})
+	t.Run("an agent on their machine is not them", func(t *testing.T) {
+		signedIn(t, "bob@example.com")
+		refused := errors.New("no person is at the terminal")
+		atTerminal(t, refused)
+		if person, _, err := hostedJoiner(&cobra.Command{}, "", hostedJoinFlags{}, nil); !errors.Is(err, refused) || person != nil {
+			t.Fatalf("the joiner is %+v: %v", person, err)
+		}
+		if _, err := runJoin(t, "an-ordinary-invitation\n"); !errors.Is(err, refused) {
+			t.Fatalf("an ordinary invitation: %v", err)
+		}
+	})
+	t.Run("nobody is signed in", func(t *testing.T) {
+		hostedJoinHome(t)
+		person, _, err := hostedJoiner(&cobra.Command{}, "bob@example.com", hostedJoinFlags{}, nil)
+		if err != nil || person != nil {
+			t.Fatalf("the joiner is %+v: %v", person, err)
+		}
+	})
+}
+
+// A hosted invitation says what it is: join needs no --hosted, and finds
+// its person before it asks for anything else.
+func TestJoinTakesAHostedInvitationWithoutTheFlag(t *testing.T) {
+	signedIn(t, "bob@example.com")
+	if _, err := runJoin(t, hostedToken(t, "https://app.example.test/other")+"\n"); err == nil || !strings.Contains(err.Error(), "API base") {
+		t.Fatalf("a hosted invitation without --hosted: %v", err)
 	}
 }
