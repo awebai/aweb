@@ -166,11 +166,6 @@ async def harness(privacy_app, monkeypatch):
             assert "SELECT last_seq FROM {{tables.chat_sessions}}" in sql
             return self.last_seq
 
-        async def fetch_val(self, sql, *args):
-            # No room activity adds authority reads to these existing streams.
-            assert "SELECT EXISTS" in sql and "{{tables.room_post_notices}}" in sql
-            return False
-
     class Redis:
         closed = False
 

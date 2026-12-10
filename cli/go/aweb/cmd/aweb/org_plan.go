@@ -43,7 +43,11 @@ func runOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, a
 	if len(plan.changes) == 1 {
 		them = "it"
 	}
-	return plan.write(out, asJSON, "changes", fmt.Sprintf("%s, not applied yet. Apply %s with aweb org apply.", howMany(len(plan.changes), "change"), them))
+	how := fmt.Sprintf("Apply %s with aweb org apply.", them)
+	if plan.hosted {
+		how = fmt.Sprintf("aweb org apply cannot apply %s yet: the hosted service holds the key that signs.", them)
+	}
+	return plan.write(out, asJSON, "changes", fmt.Sprintf("%s, not applied yet. %s", howMany(len(plan.changes), "change"), how))
 }
 
 const nothingToApply = "aweb-org.yaml changes nothing in the registry. There is nothing to apply."
@@ -102,6 +106,9 @@ func validOrgDefinition(ctx context.Context, out io.Writer, asJSON bool) (*orgDe
 type orgPlan struct {
 	registryURL string
 	client      *awid.RegistryClient
+	// hosted is whether the domain is under another's DNS record, which is
+	// how a hosted service's organisations are.
+	hosted bool
 	// current is the record the registry holds.
 	current map[string]any
 	// record is the record that holds the definition, with no commit.
@@ -119,9 +126,6 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 	authority, err := awid.DiscoverAuthoritativeRegistry(ctx, resolver, domain)
 	if err != nil {
 		return nil, fmt.Errorf("find the registry of %s: %w", domain, err)
-	}
-	if authority.Inherited {
-		return nil, refuse("hosted_unsupported", "%s has no DNS record of its own: it is under another domain's, as a hosted organization is. aweb org plan does not read one yet.", domain)
 	}
 	if authority.ControllerDID == "" {
 		return nil, refuse("organization_not_found", "DNS names no organization at %s. Create it with aweb org create.", domain)
@@ -145,10 +149,17 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 	if err != nil {
 		return nil, err
 	}
-	if namespace.ControllerDID != authority.ControllerDID {
+	controller, err := awid.IDNamespaceControllerOf(domain, authority, namespace)
+	if err != nil && authority.Inherited {
+		return nil, refuse("namespace_not_delegated", "The domain %s is under has not authorized its controller, so its record cannot be verified.", domain)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if namespace.ControllerDID != controller {
 		return nil, refuse("namespace_controller_conflict", "DNS and the registry name different controllers of %s.", domain)
 	}
-	if err := awid.VerifyOrganisationRecord(signed, domain, registryURL, authority.ControllerDID); err != nil {
+	if err := awid.VerifyOrganisationRecord(signed, domain, registryURL, controller); err != nil {
 		return nil, fmt.Errorf("verify the organization's record: %w", err)
 	}
 	current := signed["record"].(map[string]any)
@@ -160,7 +171,9 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 		if len(team.PermanentAgents) > 0 {
 			return nil, refuse("permanent_agents_unsupported", "Permanent agents cannot be applied yet. Take %s out of team %s.", team.PermanentAgents[0].Name, team.Name)
 		}
-		if _, err := client.GetTeamKeyAct(ctx, registryURL, domain, team.Name); registryHasNo(err) {
+		if _, err := client.GetTeamKeyAct(ctx, registryURL, domain, team.Name); registryHasNo(err) && authority.Inherited {
+			return nil, refuse("team_not_found", "The registry has no team %s. Create it with aweb id team create --service, or take it out of aweb-org.yaml.", team.Name)
+		} else if registryHasNo(err) {
 			return nil, refuse("team_not_found", "The registry has no team %[1]s. Create it with aweb id team create --name %[1]s --namespace %[2]s --founder-home .aweb-founder/%[2]s, or take it out of aweb-org.yaml.", team.Name, domain)
 		} else if err != nil {
 			return nil, err
@@ -184,7 +197,7 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 	if err := awid.CheckOrganisationRecord(record, domain, registryURL); err != nil {
 		return nil, fmt.Errorf("aweb-org.yaml cannot be applied: %w", err)
 	}
-	return &orgPlan{registryURL: registryURL, client: client, current: current, record: record, uncompared: definition.uncompared(), changes: orgChanges(current, record)}, nil
+	return &orgPlan{registryURL: registryURL, client: client, hosted: authority.Inherited, current: current, record: record, uncompared: definition.uncompared(), changes: orgChanges(current, record)}, nil
 }
 
 func registryHasNo(err error) bool {

@@ -102,7 +102,12 @@ func (c *personCustody) session(p *personSelection, selected *humanParent) (*hum
 	if c.selected.DIDKey != record.DIDKey || filepath.Clean(c.selected.RecordDir) != filepath.Clean(selected.dir) {
 		return nil, refuse("selected_person_mismatch", "the selected custody of %s holds key %s, not the record's %s", record.StableID, c.selected.DIDKey, record.DIDKey)
 	}
-	return newSelectedSigningSession(record, *c.selected, personOutput(p)), nil
+	session := newSelectedSigningSession(record, *c.selected, personOutput(p))
+	// They know themselves by the address they signed in with.
+	if selection, err := personlocal.Selected(); err == nil && selection.ID == record.StableID && selection.Address != "" {
+		session.name = selection.Address
+	}
+	return session, nil
 }
 
 // close releases a selected custody; it is safe to call more than once.

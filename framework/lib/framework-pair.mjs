@@ -5,3 +5,5 @@
 let pair = false;
 export function enterFrameworkPair() { pair = true; }
 export function isFrameworkPair() { return pair; }
+/** The command a person runs this kernel by, as a message names it. */
+export function clientCommand() { return pair ? "aweb" : "oats"; }

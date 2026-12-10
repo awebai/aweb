@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,8 +24,10 @@ func TestAFounderAddsTheirMachine(t *testing.T) {
 	resolver := w.stack.TXTResolver()
 	selection, _ := selectedFounder(t, w)
 	var asked []string
+	var shown bytes.Buffer
 	founder := func(answer bool) *personSelection {
-		p := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
+		p := noKeychain(t, selection.ID, selection.Domain, &shown)
+		p.Address = "ana@example.test"
 		p.Terminal = func() error { return nil }
 		p.Confirm = func(question string) (bool, error) {
 			asked = append(asked, question)
@@ -57,8 +60,9 @@ func TestAFounderAddsTheirMachine(t *testing.T) {
 	if err != nil || who.ID != out.ID || who.HumanID == nil || *who.HumanID != selection.ID {
 		t.Fatalf("the machine declined at first is %+v (%v), want %s", who, err, out.ID)
 	}
-	if len(asked) != 2 || !strings.Contains(asked[1], selection.ID) {
-		t.Fatalf("asked %q", asked)
+	question := "Add this machine to ana@example.test? The agents it runs will be yours. [y/N] "
+	if !slices.Equal(asked, []string{question, question}) || shown.Len() != 0 {
+		t.Fatalf("asked %q, and showed %q", asked, shown.String())
 	}
 	again, err := executeMachineAdd(ctx, absent, selection.Registry, resolver)
 	if err != nil || again.Status != "already_added" || again.ID != out.ID {

@@ -15,12 +15,13 @@
  *  not exported from `./core`. Dependency-free. */
 
 /** The dispatch's own modules: argv's `--flag=value` expansion, the flags each state-changing command defines,
- *  the deprecated-name warning, the typed failures, the resume feature, the inherited captured context's refusal. */
-const DISPATCH = { argv: ["argv"], "command-flags": ["command-flags"], deprecation: ["deprecation"], errors: ["errors"], "session-resume-contract": ["session-resume-contract"], "captured-context": ["captured-context"] };
+ *  the deprecated-name warning, the typed failures, the resume feature, the inherited captured context's refusal,
+ *  the command a refusal is said by. */
+const DISPATCH = { argv: ["argv"], "command-flags": ["command-flags"], deprecation: ["deprecation"], errors: ["errors"], "session-resume-contract": ["session-resume-contract"], "captured-context": ["captured-context"], "framework-pair": ["framework-pair"] };
 /** A read that lists its deployment (LISTS_ITS_DEPLOYMENT in bin/oats.mjs): the observer and the list. */
 const LISTS = { "resolved-deployment": ["resolved-deployment"], deployments: ["deployments"] };
 /** Where `status` may run when aweb's client runs it (requireOrganisation in bin/oats.mjs). */
-const AWEB = { "deployment-path": ["deployment-path"], "framework-pair": ["framework-pair"] };
+const AWEB = { "deployment-path": ["deployment-path"] };
 /** The deployment reads (status and workspace status): their call scope (lib/read-call.mjs: the remote budget,
  *  the read session, `--max-age`'s parse), the local-input revision `--max-age` records, and the remote cache's
  *  location (lib/remote.mjs remoteCacheDirOf, a module read-call loads already). */

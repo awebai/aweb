@@ -336,7 +336,7 @@ func formatIDParentRequest(v any) string {
 	return fmt.Sprintf("Request %s for %s (%s).\nTell your parent this fingerprint through a different trusted channel: %s\n", out.RequestID, out.ID, out.Kind, out.Fingerprint)
 }
 
-const humanSigningHelp = "\n\nWhen acting as a person, the first signature asks once for the selected person's\nkeychain passphrase at a real terminal. Each signature is described; the key\nstays in memory for this command, including confirmation waits, and is wiped\non success, error or interruption. Another command asks again."
+const humanSigningHelp = "\n\nWhen acting as a person, the first signature asks once for the selected person's\nkeychain passphrase at a real terminal. Each signature that key makes is\ndescribed; it stays in memory for this command, including confirmation waits, and is wiped\non success, error or interruption. Another command asks again."
 
 // childIssuerSelection is the issuer the flags select: the self-held person
 // --human names, at this terminal, or else the selected standing home.

@@ -166,6 +166,7 @@ import { CLAIM_VERBS, DEFAULT_TMUX_SESSION, LAUNCH_RECIPE_VERSION, claimAction, 
 import { LAYERS, PACKAGE_ID_RE } from "./package-catalog.mjs";
 import { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
 import { INSTANCE_IDENTITY_ENV, callerInstance } from "./caller-instance.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 import { readAutomation } from "./made-by-automation.mjs";
 import { workspaceOf } from "./agents-root.mjs";
 export { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
@@ -5337,7 +5338,7 @@ function* spawnBody(root, agent, o = {}) {
         }
         return { unconfirmed: true, note: quarantineInstanceHome({
           home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
-          repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {},
+          repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {}, workspaceRecord,
           launched: false, directoryHome: homeReal,
         }) };
       }
@@ -5366,7 +5367,7 @@ function* spawnBody(root, agent, o = {}) {
         }
         return { unconfirmed: true, note: quarantineInstanceHome({
           home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
-          repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {},
+          repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {}, workspaceRecord,
           launched: true, tmux: spawnTmux, directoryHome: homeReal, recordRetirementBaseline: true,
         }) };
       }
@@ -5386,7 +5387,7 @@ function* spawnBody(root, agent, o = {}) {
       }
       const note = quarantineInstanceHome({
         home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
-        repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {}, compensationMeta,
+        repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {}, compensationMeta, workspaceRecord,
         launched: false, directoryPreservation: true, directoryHome: homeReal,
         // (A provider home stays one in its receipt: its composition is what its cleanup runs by.)
         ...(provider ? { session: { backend, provider: provider.capability } } : {}),
@@ -5469,7 +5470,7 @@ function* spawnBody(root, agent, o = {}) {
         home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete,
         failed,
         outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg,
-        hookMeta: hookRes.meta || {}, compensationMeta, launched: false, session: plannedSession,
+        hookMeta: hookRes.meta || {}, compensationMeta, launched: false, session: plannedSession, workspaceRecord,
         directoryHome: homeReal, recordRetirementBaseline: true,
       });
     } else {
@@ -6131,7 +6132,7 @@ function buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, f
           ...spawnReceiptMember(cap),
         })),
         capabilityMeta: hookMeta || {},
-        // A spawn's in-progress marker: the record's `workspace`, `teams` and `defaultTeam`, which
+        // A spawn's marker: the record's `workspace`, `teams` and `defaultTeam`, which
         // the retire hooks' team and workspace environment is read from and the stub does not hold.
         ...workspaceRecord,
       },
@@ -6150,8 +6151,8 @@ function writeQuarantineMarker(home, marker, extra = {}, mode) {
 function writeQuarantineMarkerAt(path, marker, mode) {
   writeJsonAtomic(path, marker, mode, { durable: bearsSpawnReceipt(marker?.cleanup?.capabilityRuntime) });
 }
-function quarantineInstanceHome({ home, instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, session = null, recordRetirementBaseline = false, reason, directoryPreservation = false, orphanedWork = false, directoryHome = realPathOrNearest(home) }) {
-  const marker = buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation, orphanedWork });
+function quarantineInstanceHome({ home, instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, session = null, recordRetirementBaseline = false, reason, directoryPreservation = false, orphanedWork = false, workspaceRecord, directoryHome = realPathOrNearest(home) }) {
+  const marker = buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation, orphanedWork, workspaceRecord });
   try {
     if (work === "directory") {
       assertDirectoryHome(home, directoryHome);
@@ -6179,7 +6180,7 @@ function quarantineInstanceHome({ home, instance, agent, soulDir, soulId, incomp
       incomplete.push(`independent retirement authority: ${e.message}`);
     }
   }
-  return ` — rollback INCOMPLETE. The instance home is RETAINED at ${home} because it holds the state needed to finish cleanup; it is not a live instance. Retry with \`oats retire ${instance}\`, then remove it once cleanup succeeds. Outstanding: ${incomplete.join("; ")}`;
+  return ` — rollback INCOMPLETE. The instance home is RETAINED at ${home} because it holds the state needed to finish cleanup; it is not a live instance. Remove it with \`${clientCommand()} retire ${instance}\`. Outstanding: ${incomplete.join("; ")}`;
 }
 
 /** The version of the stored digests a spawn baseline is written with (fingerprintTrees,
@@ -11986,7 +11987,7 @@ function retireSteps(root, name, o, found, at) {
       const noHook = !!cap && !cap.hooks?.retire;
       if (noHook) retryNonHook++;
       retryFailures.push(noHook
-        ? `${capId}: declares no retire hook, so OATS cannot verify or undo what its failed spawn hook may have created — clean up by hand, then remove the home with \`oats retire ${name} --force\``
+        ? `${capId}: declares no retire hook, so OATS cannot verify or undo what its failed spawn hook may have created — clean up by hand, then remove the home with \`${clientCommand()} retire ${name} --force\``
         : `retire hook ${capId}: did not run on this retry, so the cleanup it owed is unverified`);
     }
     if (!hookResults) { retryNonHook++; retryFailures.push("retire hooks could not be rerun (cleanup descriptor lost its context repo)"); }

@@ -14,6 +14,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/agentinvitation"
 	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -43,6 +44,9 @@ type hostedJoinAdmission struct {
 	Membership    string `json:"membership,omitempty"`
 }
 
+// hostedInvitationPrefix begins every hosted invitation.
+const hostedInvitationPrefix = "aw_inv_v1_"
+
 // hostedJoinInput reads the private invitation and then the emailed code
 // from one reader, so the code is never prefetched and lost; at a terminal
 // each is read without echo.
@@ -53,7 +57,7 @@ type hostedJoinInput struct {
 }
 
 func newHostedJoinInput(in io.Reader, errOut io.Writer) *hostedJoinInput {
-	return &hostedJoinInput{in: in, errOut: errOut, lines: bufio.NewReader(io.LimitReader(in, awid.HostedInvitationTokenInputLimit+256))}
+	return &hostedJoinInput{in: in, errOut: errOut, lines: bufio.NewReader(io.LimitReader(in, max(awid.HostedInvitationTokenInputLimit, teamInvitationMaxBytes)+256))}
 }
 
 func (h *hostedJoinInput) line(prompt string) (string, error) {
@@ -81,24 +85,19 @@ func hostedJoinOrigin(token awid.HostedInvitationToken) (string, error) {
 	return awid.CanonicalRegistryServerOrigin(strings.TrimSuffix(base, "/api"))
 }
 
-// runHostedJoin joins the team of a hosted address invitation read from
-// stdin, signed in as address. With person set it is that existing person,
-// signing through their own custody; without, it obtains a new ID from the
-// service. The intent is pinned per invitation before sign-in.
+// runHostedJoin joins the team of the hosted address invitation raw, signed
+// in as address, with the emailed code read from input. With person set it is
+// that existing person, signing through their own custody; without, it is
+// hostedJoiner's, who may be a new ID the service issues. The intent is pinned per invitation before sign-in.
 // hostedJoinFlags are the hosted service a driver names, which must be the
 // invitation's, and, for a new ID only, its registry and sign-in home.
 type hostedJoinFlags struct {
 	Service, Registry, AuthHome string
 }
 
-func runHostedJoin(cmd *cobra.Command, person *personSelection, address, name string, flags hostedJoinFlags, timeout time.Duration) error {
+func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, person *personSelection, address, name string, flags hostedJoinFlags, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 	defer cancel()
-	input := newHostedJoinInput(cmd.InOrStdin(), cmd.ErrOrStderr())
-	raw, err := input.line("Paste the team invitation you were sent: ")
-	if err != nil {
-		return usage("supply the team invitation as one line on stdin")
-	}
 	token, err := awid.ParseHostedInvitationToken(raw)
 	clear([]byte(raw))
 	if err != nil {
@@ -115,6 +114,17 @@ func runHostedJoin(cmd *cobra.Command, person *personSelection, address, name st
 		}
 	}
 	address = strings.TrimSpace(address)
+	if person == nil {
+		join, err := openHostedJoin(token.Encoded())
+		if err != nil {
+			return err
+		}
+		pinned := join.Pinned()
+		join.Close()
+		if person, address, err = hostedJoiner(cmd, address, flags, pinned); err != nil {
+			return err
+		}
+	}
 	if address == "" {
 		return usage("--address is required: the email address the invitation was sent to")
 	}
@@ -159,6 +169,13 @@ func runHostedJoin(cmd *cobra.Command, person *personSelection, address, name st
 	}
 	selection := person
 	if selection == nil {
+		// A new ID is not selected while another person is, and only a
+		// selected one's custody can sign for the install.
+		if signed, err := personlocal.Selected(); err == nil && signed.ID != out.Identity.ID {
+			return hostedJoinRefused(cmd, out, refuse("selected_person_conflict", "another person is signed in on this machine; run `aweb auth select %s`, then the same join again", address))
+		} else if err != nil && !errors.Is(err, personlocal.ErrNoSelection) {
+			return hostedJoinRefused(cmd, out, err)
+		}
 		selection = &personSelection{ID: out.Identity.ID, Domain: out.Identity.Domain, Show: cmd.ErrOrStderr()}
 		personAt(selection)
 	}
@@ -171,6 +188,43 @@ func runHostedJoin(cmd *cobra.Command, person *personSelection, address, name st
 	}
 	out.Admission = hostedJoinAdmission{Status: joined.Status, TeamID: joined.TeamID, Alias: joined.Alias, CertificateID: joined.CertificateID, Membership: joined.Membership}
 	return printOutput(cmd, out, formatHostedJoin)
+}
+
+// hostedJoiner is who joins when no person is named, and at which address:
+// the person signed in on this machine, at the address they signed in with;
+// or nobody, for a new ID, when a join pinned as one is resumed, when flags
+// choose a new sign-in, when address is not the signed-in person's, or when
+// nobody is signed in.
+func hostedJoiner(cmd *cobra.Command, address string, flags hostedJoinFlags, pinned *hostedJoinContext) (*personSelection, string, error) {
+	if pinned != nil {
+		if address == "" {
+			address = pinned.Address
+		}
+		if pinned.Branch == "new" {
+			return nil, address, nil
+		}
+	}
+	if flags.Registry != "" || flags.AuthHome != "" {
+		return nil, address, nil
+	}
+	selection, err := personlocal.Selected()
+	if errors.Is(err, personlocal.ErrNoSelection) {
+		return nil, address, nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if address == "" {
+		address = selection.Address
+	}
+	if selection.Address != "" && !strings.EqualFold(selection.Address, address) {
+		return nil, address, nil
+	}
+	person, err := signedInPerson(cmd, selection)
+	if err != nil {
+		return nil, "", err
+	}
+	return person, address, nil
 }
 
 // hostedJoinInstall installs an admitted certificate: the fixed-person

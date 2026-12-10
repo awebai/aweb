@@ -30,11 +30,6 @@ from test_awid_transport import awid, db_infra  # noqa: F401  (fixtures)
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401  (fixture)
 from test_app_events_http import _make_app_keypair, _signed_app_headers
 from test_messages_http import _signed_team_headers
-from test_team_room import (
-    metadata as room_metadata,
-    post as room_post,
-    post_payload as room_post_payload,
-)
 
 __all__ = ["awid", "db_infra", "privacy_app", "route_pair"]
 
@@ -318,19 +313,6 @@ async def test_rest_control_signal_wakes_target(wake_app):
     assert event["signal_id"] == sent.json()["signal_id"]
 
 
-@pytest.mark.asyncio
-async def test_room_post_wakes_team_members(wake_app):
-    env = wake_app
-    room = await room_metadata(env)
-    async with agent_stream(env, "bob") as next_event:
-        await _quiet(next_event)
-        started = time.monotonic()
-        sent = await room_post(env, room)
-        assert sent.status_code == 200, sent.text
-        event = await _expect_within_bound(next_event, started, "actionable_room_post")
-    assert event["message_id"] == sent.json()["message_id"]
-
-
 async def _install_emitting_app(env):
     signing_key, did_key = _make_app_keypair()
     await install_app(
@@ -563,20 +545,6 @@ async def test_mcp_mark_chat_read_wakes_reader(wake_app, mcp_call):
         )
         event = await _expect_within_bound(next_event, started, "actionable_chat")
     assert event["unread_count"] == 1
-
-
-@pytest.mark.asyncio
-async def test_mcp_room_post_wakes_team_members(wake_app, mcp_call):
-    env = wake_app
-    room = await room_metadata(env)
-    async with agent_stream(env, "bob") as next_event:
-        await _quiet(next_event)
-        started = time.monotonic()
-        posted = await mcp_call(
-            "alice", "room_post", signed_post=room_post_payload(env, room)
-        )
-        event = await _expect_within_bound(next_event, started, "actionable_room_post")
-    assert event["message_id"] == posted["message_id"]
 
 
 @pytest.mark.asyncio

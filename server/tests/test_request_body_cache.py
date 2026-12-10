@@ -21,7 +21,7 @@ from aweb.identity_auth_deps import resolve_identity_auth
 from awid.signing import canonical_json_bytes, sign_message
 from nacl.signing import SigningKey
 from test_dashboard_privacy import privacy_app as privacy_app
-from test_team_room import admit_room_member
+from team_member_http import admit_team_member
 
 __all__ = ["privacy_app"]
 
@@ -37,7 +37,7 @@ async def test_identity_request_auth_binds_cached_bytes(
 ):
     """An embedding host's byte cache and the full middleware bind the same body."""
     env = privacy_app
-    await admit_room_member(env, alias="alice")
+    await admit_team_member(env, alias="alice")
     actor = env.actors["alice"]
     app = FastAPI()
     app.state.public_origin = "https://body.example"

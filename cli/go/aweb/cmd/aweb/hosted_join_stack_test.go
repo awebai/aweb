@@ -15,7 +15,6 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // hostedCloud is a component double for the hosted service's CLI routes:
@@ -109,13 +108,13 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	previous := teamServiceResolver
 	teamServiceResolver = w.stack.TXTResolver()
 	t.Cleanup(func() { teamServiceResolver = previous })
-	t.Setenv(standinghome.EnvVar, "")
-	t.Setenv("AWEB_IDENTITY_HOME", "")
+	noHomeSelected(t)
 
 	var out, errOut bytes.Buffer
 	root := newRootCommand(&out, &errOut)
 	root.SetIn(strings.NewReader(token + "\n12345678\n"))
-	root.SetArgs([]string{"team", "join", "--hosted", "--address", "founder@example.test", "--human", selection.ID, "--human-domain", selection.Domain, "--json"})
+	root.SetArgs([]string{"team", "join", "--address", "founder@example.test", "--json"})
+	atTerminal(t, nil)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("the hosted join: %v\n%s%s", err, out.String(), errOut.String())
 	}

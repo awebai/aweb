@@ -52,7 +52,11 @@ export const LOGIN_SESSION_ENV = ["SSH_AUTH_SOCK", "DISPLAY", "WAYLAND_DISPLAY",
 export const LOGIN_SHELLS = ["bash", "zsh", "fish"];
 export const LOGIN_CAPTURE_TIMEOUT_MS = 5000;
 export const LOGIN_CAPTURE_MAX_BYTES = 1024 * 1024;
-const SEED_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+/** Where the platform's own tools are run from. */
+const TOOL_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+/** The PATH a login shell starts from. On Linux it is the one login gives a user (login.defs ENV_PATH, /etc/environment),
+ *  with /usr/local: a distribution may set it there alone, where no shell's start-up file repeats it, as Ubuntu does. */
+const SEED_PATH = process.platform === "linux" ? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" : TOOL_PATH;
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PLATFORM_READ_TIMEOUT_MS = 2000;
 // The frame's delimiters, each `\n<marker><nonce>\n`; the emitter receives the nonce as its one
@@ -94,7 +98,7 @@ export function captureLoginEnvironment({ creatorEnv = process.env, instance = f
   try { accessSync(shell, fsConstants.X_OK); } catch (e) { return { failure: `your login shell could not be started (${e.code || "error"})`, notes }; }
   const seed = { HOME: user.homedir, USER: user.username, LOGNAME: user.username, SHELL: user.shell ?? shell, PATH: SEED_PATH, TERM: "dumb" };
   for (const name of ["LANG", "LC_ALL", "LC_CTYPE"]) if (creatorEnv[name] !== undefined) seed[name] = creatorEnv[name];
-  Object.assign(seed, sessionVariables({ creatorEnv, instance, recorded, notes, user, toolPath: ownSession ? SEED_PATH : creatorEnv.PATH }));
+  Object.assign(seed, sessionVariables({ creatorEnv, instance, recorded, notes, user, toolPath: ownSession ? TOOL_PATH : creatorEnv.PATH }));
   const sq = quoteFor(shell);
   const nonce = randomBytes(16).toString("hex");
   const r = spawnSync(shell, ["-l", "-i", "-c", `${sq(process.execPath)} -e ${sq(EMITTER)} ${nonce}`], {
@@ -164,12 +168,12 @@ function sessionVariables({ creatorEnv, instance, recorded, notes, user, toolPat
 
 /** The user session's variables of `names`: `systemctl --user show-environment` on Linux,
  *  `launchctl getenv NAME` on macOS, each bounded, never through a shell. The tool is looked up on
- *  `toolPath` (the seed's PATH; under the test seam, the creator's) and runs with an environment of
+ *  `toolPath` (TOOL_PATH; under the test seam, the creator's) and runs with an environment of
  *  the OS user's own (HOME, USER, LOGNAME and, on Linux, the user's runtime directory, where
  *  systemctl finds the user bus), never the creator's. A failed or unavailable read, a timeout or a
  *  missing tool leave every name absent. → `{ env, failure? }` */
-function platformSession(names, user, toolPath = SEED_PATH) {
-  const toolEnv = { HOME: user.homedir, USER: user.username, LOGNAME: user.username, PATH: toolPath ?? SEED_PATH, ...(process.platform === "linux" && user.uid >= 0 ? { XDG_RUNTIME_DIR: `/run/user/${user.uid}` } : {}) };
+function platformSession(names, user, toolPath = TOOL_PATH) {
+  const toolEnv = { HOME: user.homedir, USER: user.username, LOGNAME: user.username, PATH: toolPath ?? TOOL_PATH, ...(process.platform === "linux" && user.uid >= 0 ? { XDG_RUNTIME_DIR: `/run/user/${user.uid}` } : {}) };
   const run = (file, args) => spawnSync(file, args, { env: toolEnv, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: PLATFORM_READ_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: LOGIN_CAPTURE_MAX_BYTES, windowsHide: true });
   const why = (r, tool) => r.error ? (r.error.code === "ENOENT" ? `${tool} was not found` : r.error.code === "ETIMEDOUT" ? `${tool} timed out` : `${tool} failed (${r.error.code})`) : r.status !== 0 ? `${tool} exited with status ${r.status ?? r.signal}` : null;
   if (process.platform === "linux") {

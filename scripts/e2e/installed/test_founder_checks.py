@@ -539,11 +539,11 @@ class Joined(unittest.TestCase):
 
     def test_the_selected_founder_is_already_joined_with_her_original_membership(self):
         fj.check_founder_joined(
-            self.joined(), 0, "Sign as did:aw:F to signature 1: register\n", CREATED
+            self.joined(), 0, "Signing as did:aw:F: register.\n", CREATED
         )
 
     def test_any_other_join_answer_or_missing_signature_description_is_refused(self):
-        signed = "Sign as did:aw:F to signature 1: x\n"
+        signed = "Signing as did:aw:F: x.\n"
         for change, exit_code, stderr in [
             ({}, 2, signed),
             ({"status": "joined"}, 0, signed),
@@ -553,7 +553,7 @@ class Joined(unittest.TestCase):
             ({"member_did_key": "did:key:zX"}, 0, signed),
             ({"extra": 1}, 0, signed),
             ({}, 0, ""),
-            ({}, 0, "Sign as did:aw:G to signature 1: x\n"),
+            ({}, 0, "Signing as did:aw:G: x.\n"),
         ]:
             with (
                 self.subTest(change=change, exit=exit_code, stderr=stderr[:20]),
@@ -1340,9 +1340,7 @@ class Machine(unittest.TestCase):
 
     def test_the_person_adds_their_machine_in_order_with_one_signature(self):
         journey, calls = self.journey(self.answers())
-        machine, enrollment = journey.add_machine("did:aw:B", fj.PERSON_DOMAIN)
-        self.assertEqual(machine, "did:aw:M")
-        self.assertEqual(enrollment, self.answers()["machine-import"])
+        journey.add_machine("did:aw:B", fj.PERSON_DOMAIN)
         self.assertEqual(
             [c["name"] for c in calls],
             [
@@ -1540,7 +1538,7 @@ class Machine(unittest.TestCase):
             ["docker", "exec", "-it", "-w", "/exchange", "p-machine", "aweb", "id"],
         )
 
-    def test_case_k_ends_with_bob_s_machine_his_team_agent_and_its_wake(self):
+    def test_case_k_ends_with_bob_s_machine(self):
         import ast
         import inspect
         import textwrap
@@ -1548,12 +1546,10 @@ class Machine(unittest.TestCase):
         tree = ast.parse(textwrap.dedent(inspect.getsource(fj.Journey.k)))
         body = tree.body[0].body
         self.assertEqual(
-            [ast.unparse(statement) for statement in body[-4:]],
+            [ast.unparse(statement) for statement in body[-2:]],
             [
                 "self.start_machine()",
-                "machine, enrollment = self.add_machine(bob, PERSON_DOMAIN)",
-                "seat, home = self.start_seat(bob, certificate, machine, enrollment)",
-                "self.wake_registered(seat, home)",
+                "self.add_machine(bob, PERSON_DOMAIN)",
             ],
         )
 

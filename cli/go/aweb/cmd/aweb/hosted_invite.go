@@ -29,6 +29,7 @@ type hostedInviteOutput struct {
 	AliasHint  string `json:"alias_hint,omitempty"`
 	ExpiresAt  string `json:"expires_at"`
 	Invitation string `json:"invitation"`
+	Service    string `json:"service"`
 }
 
 // hostedInviteClaim is the part of the service's claim the CLI checks and
@@ -46,9 +47,9 @@ type hostedInviteClaim struct {
 // executeHostedInvite mints req's invitation at the team's hosted service as
 // the selected person p. It signs once, through p's custody, with p's
 // membership of the admission team (its certificate and p's chain), after
-// checking that the membership's team server record names exactly the
-// service. It never retries: the service does not mint a second invitation
-// for an outstanding one, and keeps only the token's digest.
+// finding the service the membership's team server record names. It never
+// retries: the service does not mint a second invitation for an outstanding
+// one, and keeps only the token's digest.
 func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInviteRequest, resolver awid.TXTResolver) (hostedInviteOutput, error) {
 	var none hostedInviteOutput
 	mint, err := agentinvitation.BuildMemberInvitation(req.Team, req.Address, req.Name, nil)
@@ -57,10 +58,6 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	}
 	teamDomain, _, _ := awid.ParseTeamID(strings.TrimSpace(req.Team))
 	teamID := strings.TrimSpace(req.Team)
-	base, err := checkServiceBase(req.Service)
-	if err != nil {
-		return none, err
-	}
 	admission := strings.TrimSpace(req.AdmissionTeam)
 	if admission == "" {
 		admission = awid.BuildTeamID(teamDomain, "admin")
@@ -83,8 +80,8 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	if err != nil {
 		return none, err
 	}
-	if membership.awebURL != "" && membership.awebURL != base {
-		return none, fmt.Errorf("human %s's membership of %s records another service; a membership is bound to one service", record.StableID, membership.teamID)
+	if err := checkGivenService(req.Service, record.StableID, membership); err != nil {
+		return none, err
 	}
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
 		return none, err
@@ -93,13 +90,15 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	if err != nil {
 		return none, err
 	}
-	session.operation = "invite " + strings.ToLower(strings.TrimSpace(req.Address)) + " to " + teamID + " at " + base + " as " + membership.cert.Alias + " of " + membership.teamID
+	session.operation = "invite " + strings.ToLower(strings.TrimSpace(req.Address)) + " to " + teamID + " as " + membership.cert.Alias + " of " + membership.teamID
 	session.watchSignals()
 	defer session.close()
 	sign := personSigner(session, personDomain, selected)
-	if _, err := verifyTeamServerRead(ctx, resolver, membership.pin, membership.domain, membership.team, membership.teamID, base, personTeamRead(membership, record.DIDKey, sign)); err != nil {
+	base, err := personTeamService(ctx, resolver, req.Service, record.StableID, membership, personTeamRead(membership, record.DIDKey, sign))
+	if err != nil {
 		return none, err
 	}
+	session.operation += " at " + base
 	client, err := awid.NewWithInteractiveSigner(base, record.DIDKey, membership.cert, sign)
 	if err != nil {
 		return none, err
@@ -139,7 +138,7 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	if !sameFixedName(strings.TrimSpace(req.Name), claim.AliasHint) {
 		return none, refuse("invitation_answer_invalid", "the service's invitation to %s does not carry the name you fixed; nothing was given to anyone", teamID)
 	}
-	out := hostedInviteOutput{Status: "invited", InviteID: claim.InviteID, TeamID: claim.TeamID, Address: strings.ToLower(strings.TrimSpace(req.Address)), ExpiresAt: claim.ExpiresAt, Invitation: token.Encoded()}
+	out := hostedInviteOutput{Status: "invited", InviteID: claim.InviteID, TeamID: claim.TeamID, Address: strings.ToLower(strings.TrimSpace(req.Address)), ExpiresAt: claim.ExpiresAt, Invitation: token.Encoded(), Service: base}
 	if claim.AliasHint != nil {
 		out.AliasHint = *claim.AliasHint
 	}
@@ -166,10 +165,10 @@ func sameFixedName(requested string, hint *string) bool {
 func formatHostedInvite(v any) string {
 	out := v.(hostedInviteOutput)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Invited %s to %s (until %s)\n", out.Address, out.TeamID, out.ExpiresAt)
+	fmt.Fprintf(&b, "Invited %s to %s at %s (until %s)\n", out.Address, out.TeamID, out.Service, out.ExpiresAt)
 	if out.AliasHint != "" {
 		fmt.Fprintf(&b, "  name in the team: %s\n", out.AliasHint)
 	}
-	fmt.Fprintf(&b, "Send this invitation to them privately; they join with `aweb team join --hosted`:\n%s\n", out.Invitation)
+	fmt.Fprintf(&b, "Send this invitation to them privately; they join with `aweb team join`:\n%s\n", out.Invitation)
 	return b.String()
 }

@@ -16,7 +16,7 @@ limit allowance; an empty one, {}, ends the test's.
 import asyncio
 import base64
 from collections.abc import Callable, Mapping
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
 import hashlib
 import json
@@ -311,12 +311,13 @@ async def serve_fixture_app(
             await asyncio.sleep(0.01)
 
 
-async def administer(connect, statement: str) -> None:
-    """Run one statement on a connection of its own: the fixture may outlive
-    PostgreSQL's idle_session_timeout."""
+@asynccontextmanager
+async def administrator(connect):
+    """A connection for one statement: the fixture may outlive PostgreSQL's
+    idle_session_timeout."""
     admin = await connect()
     try:
-        await admin.execute(statement)
+        yield admin
     finally:
         await admin.close()
 
@@ -327,10 +328,14 @@ async def create_owned_database(connect, name: str, resources: AsyncExitStack) -
     A CREATE that commits without its answer reaching this process is still
     dropped; the drop names only this database and tolerates its absence.
     """
-    resources.push_async_callback(
-        administer, connect, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'
-    )
-    await administer(connect, f'CREATE DATABASE "{name}"')
+
+    async def drop() -> None:
+        async with administrator(connect) as admin:
+            await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+    resources.push_async_callback(drop)
+    async with administrator(connect) as admin:
+        await admin.execute(f'CREATE DATABASE "{name}"')
 
 
 async def main(stop: asyncio.Event) -> None:

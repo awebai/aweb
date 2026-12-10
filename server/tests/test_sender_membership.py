@@ -15,7 +15,7 @@ from starlette.requests import Request
 from test_cli_never_grants import registry_listener
 from test_current_member_review_regressions import _archive_global_member
 from test_dashboard_privacy import TEAM, TEAM_NAME, _request, _seed_mail, privacy_app  # noqa: F401
-from test_team_room import admit_room_member, headers
+from team_member_http import admit_team_member, headers
 
 __all__ = ["privacy_app"]
 
@@ -50,7 +50,7 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
             assert response.json()["detail"] == refusal
 
     monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "false")
-    await admit_room_member(env, alias="bob")
+    await admit_team_member(env, alias="bob")
     paths = {}
     for alias in ("alice", "carol"):
         actor = env.actors[alias]

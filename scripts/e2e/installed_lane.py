@@ -73,8 +73,6 @@ PUBLIC_CASE_FILES = (
     "state.json",
     "teardown.json",
     "services.json",
-    "k8.json",
-    "k9.json",
 )
 PUBLIC_CASE_DIRECTORIES = ("calls", "loss")
 EXCHANGE_ANSWERS = "*.out"
