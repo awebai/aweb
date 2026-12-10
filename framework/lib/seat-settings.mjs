@@ -44,6 +44,14 @@ function memberIn(team) {
   return { person: json.person, kept, sha256 };
 }
 
+/** The name of each member `team` has or has had, read as the person. A member's who left is kept by the team's
+ *  service, and its mail with it, so it is nobody else's. */
+export function namesIn(team) {
+  const { json, why } = ask(nativeClient(), ["id", "team", "members", "--team-id", team, "--include-revoked", "--json"]);
+  if (why) throw fail("E_TEAM_MEMBERSHIP", `the names taken in ${team} could not be read: ${why}`);
+  return json.members.map((m) => m.alias);
+}
+
 /** The client's code for a person who holds no membership of the team. */
 const NO_MEMBERSHIP = "team_membership_missing";
 /** What a start that names no team joins, of the teams that offer its soul: the one the person is a member of.
