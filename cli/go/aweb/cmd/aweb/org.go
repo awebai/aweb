@@ -20,7 +20,14 @@ func newOrgCommand() *cobra.Command {
 		asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
 		return foundercli.WriteAnswer(cmd, asJSON, out, err)
 	}
-	prepare := &cobra.Command{Use: "prepare --root-domain DOMAIN", Short: "Prepare protected founder keys offline and print the DNS record", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	prepare := &cobra.Command{Use: "prepare DOMAIN", Short: "Start an organisation on your own domain: make its keys and show the DNS record to add", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) == 1 {
+			if flag := cmd.Flag("root-domain"); flag.Changed && flag.Value.String() != args[0] {
+				return usage("DOMAIN and --root-domain name two domains; give one")
+			} else if err := flag.Value.Set(args[0]); err != nil {
+				return err
+			}
+		}
 		o, err := options(cmd, "")
 		if err != nil {
 			return err
@@ -29,7 +36,7 @@ func newOrgCommand() *cobra.Command {
 		return answer(cmd, out, err)
 	}}
 	foundercli.AddFlags(prepare, false)
-	create := &cobra.Command{Use: "create [--root-domain DOMAIN] NAME", Short: "Create an organisation or verify its retained original", Args: func(cmd *cobra.Command, args []string) error {
+	create := &cobra.Command{Use: "create [--root-domain DOMAIN] NAME", Short: "Create an organisation, or finish creating it", Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) != 1 {
 			return fmt.Errorf("Usage: %s\nSupply NAME, the organisation name, exactly once.", cmd.UseLine())
 		}

@@ -359,3 +359,40 @@ func TestMemberInvitationMintIsATeamAuthenticatedPost(t *testing.T) {
 		}
 	}
 }
+
+// A leave is signed by the agent's own key alone, as its accept was, at the
+// service's own route.
+func TestAgentLeaveIsSignedByTheAgentsOwnKey(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"certificate_id":"c","team_id":"builders:acme.example"}`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, _ := io.ReadAll(r.Body)
+		if r.Method != "POST" || r.URL.Path != "/api/v1/spawn/agent-leave" || string(got) != string(body) {
+			t.Errorf("leave reached %s %s with %s", r.Method, r.URL.Path, got)
+		}
+		hash := sha256.Sum256(got)
+		canonical, _ := CanonicalJSONValue(map[string]any{"body_sha256": hex.EncodeToString(hash[:]), "method": "POST", "path": r.URL.Path, "timestamp": r.Header.Get(HeaderRequestTimestamp)})
+		auth := strings.Fields(r.Header.Get("Authorization"))
+		if len(auth) != 3 || auth[0] != "DIDKey" || auth[1] != ComputeDIDKey(pub) {
+			t.Error("the leave is not signed by the agent's key")
+		} else if signature, e := base64.RawStdEncoding.DecodeString(auth[2]); e != nil || !ed25519.Verify(pub, []byte(canonical), signature) {
+			t.Error("the signature does not bind the request")
+		}
+		if r.Header.Get(HeaderTeamCertificate) != "" || r.Header.Get(HeaderIDChain) != "" {
+			t.Error("the leave carried another authority")
+		}
+		w.WriteHeader(http.StatusAccepted)
+		io.WriteString(w, `{"state":"pending"}`)
+	}))
+	defer server.Close()
+	client, err := NewWithIdentity(server.URL+"/api", key, ComputeDIDKey(pub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := client.PostAgentInvitation(context.Background(), AgentLeave, body); err != nil || answer.StatusCode() != http.StatusAccepted {
+		t.Fatalf("%v, %v", answer, err)
+	}
+}

@@ -82,8 +82,14 @@ func runCLI(args []string, out, errOut io.Writer) int {
 func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	var jsonOutput bool
 	root := &cobra.Command{
-		Use:           "aweb",
-		Short:         "aweb CLI for the standing service",
+		Use:   "aweb",
+		Short: "Work with your teams and their agents",
+		Long: "Work with your teams and their agents.\n\n" +
+			"Start here:\n" +
+			"  aweb auth login you@example.com    sign in\n" +
+			"  aweb org create NAME               make an organisation, or\n" +
+			"  aweb team join                     join one you were invited to\n" +
+			"  aweb machine add                   let your agents run on this computer",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
@@ -103,8 +109,8 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	root.SetOut(stdout)
 	root.SetErr(errOut)
 	root.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
-	root.PersistentFlags().String("identity-home", "", "Use this absolute identity directory for commands that select an identity")
-	root.PersistentFlags().String("team", "", "Canonical AWID team id for team requests; defaults to the home's active team")
+	root.PersistentFlags().String("identity-home", "", "Act as the agent whose identity directory this is (an absolute path)")
+	root.PersistentFlags().String("team", "", "The team, as NAME:DOMAIN; yours when not given")
 	root.AddCommand(&cobra.Command{
 		Use:   "version",
 		Short: "Print version information",

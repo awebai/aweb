@@ -145,7 +145,7 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 		name = "your id " + person.ID
 	}
 	confirm.Confirm = func(string) (bool, error) {
-		return person.Confirm(fmt.Sprintf("Add this machine to %s? The agents it runs will be yours. [y/N] ", name))
+		return person.Confirm(fmt.Sprintf("Add this machine to %s? The agents it runs will be yours, and Claude will trust their folders. [y/N] ", name))
 	}
 	response, read, err := approveIDChild(ctx, issuerSelection{Person: &confirm}, requestID, resolver, nil)
 	if err != nil {

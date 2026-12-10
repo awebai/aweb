@@ -65,7 +65,7 @@ func TestOnlyExplicitPendingErrorsAreReportedAsPending(t *testing.T) {
 		if pending {
 			err = &founderauth.Error{Status: 202, Code: "issuance_pending", Message: "retained request awaits signing"}
 		}
-		_ = writeAuth(cmd, founderauth.IdentityResult{}, err)
+		_ = writeAuth(cmd, "alice@example.com", founderauth.IdentityResult{}, err)
 		var answer map[string]any
 		if err := json.Unmarshal(output.Bytes(), &answer); err != nil {
 			t.Fatal(err)
@@ -85,7 +85,7 @@ func TestCompletedAnswersKeepSelectionAdvisoryAndSuccessfulStatus(t *testing.T) 
 		advisory := &personlocal.SelectionAdvisory{Status: "retained_other", ID: "did:aw:retained", Domain: "other.example", Message: "Use aweb auth select to switch explicitly."}
 		var err error
 		if auth {
-			err = writeAuth(cmd, founderauth.IdentityResult{Status: "registered", Selection: advisory}, nil)
+			err = writeAuth(cmd, "alice@example.com", founderauth.IdentityResult{Status: "registered", Selection: advisory}, nil)
 		} else {
 			err = WriteAnswer(cmd, true, orgcreate.Result{Status: "created", Code: "organisation_ready", Message: "Organisation verified. " + advisory.Message, Selection: advisory}, nil)
 		}
