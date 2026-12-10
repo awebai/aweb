@@ -156,9 +156,7 @@ class Build(unittest.TestCase):
         self.assertEqual(machine[-1], str(self.out / "machine"))
         for arg in (
             f"NODE_IMAGE={images.MACHINE_NODE_IMAGE}",
-            f"UV_IMAGE={images.MACHINE_UV_IMAGE}",
             f"HERMES_SOURCE_SHA={images.HERMES_SOURCE_SHA}",
-            f"HERMES_PYTHON={images.HERMES_PYTHON}",
         ):
             self.assertIn(arg, machine)
         for build in builds:
@@ -368,17 +366,13 @@ if __name__ == "__main__":
 
 
 class HermesPins(unittest.TestCase):
-    """The machine's Hermes is the one the Hermes stage runs: the Makefile's HERMES_SOURCE_SHA and the stage
-    image's Python, so the repository pins Hermes in one place."""
+    """The machine's Hermes is the one the Hermes stage runs: the Makefile's HERMES_SOURCE_SHA, so the repository
+    pins Hermes in one place."""
 
-    def test_the_machine_s_hermes_is_the_makefile_s_and_the_stage_s(self):
+    def test_the_machine_s_hermes_is_the_makefile_s(self):
         root = Path(__file__).resolve().parents[1]
         makefile = (root / "Makefile").read_text(encoding="utf-8")
         self.assertIn(f"HERMES_SOURCE_SHA := {images.HERMES_SOURCE_SHA}\n", makefile)
-        stage = (root / "scripts" / "e2e" / "user_paths_hermes.Dockerfile").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn(f"ARG HERMES_PYTHON={images.HERMES_PYTHON}\n", stage)
 
 
 class CommittedRecipes(unittest.TestCase):
@@ -542,13 +536,7 @@ class BaseDefaults(unittest.TestCase):
                 "operator.Dockerfile",
                 {"PYTHON_IMAGE": images.PYTHON_IMAGE, "UV_IMAGE": images.UV_IMAGE},
             ),
-            (
-                "machine.Dockerfile",
-                {
-                    "NODE_IMAGE": images.MACHINE_NODE_IMAGE,
-                    "UV_IMAGE": images.MACHINE_UV_IMAGE,
-                },
-            ),
+            ("machine.Dockerfile", {"NODE_IMAGE": images.MACHINE_NODE_IMAGE}),
         ):
             text = (installed / name).read_text(encoding="utf-8")
             for argument, pin in pins.items():

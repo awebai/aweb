@@ -113,11 +113,9 @@ SPAWN_SOUL = "helper"
 KERNEL_RECORDS = (".oats-native-record", ".oats-retirement")
 # Where the pair's package catalog has oats.framework (framework/package-catalog.json).
 FRAMEWORK_URL = "https://github.com/awebai/aweb.git"
-# K10: Bob reads his inbox for the agent's reply at most this many times, this many seconds apart.
-REPLY_READS = 6
-REPLY_INTERVAL = 20
-# K10: seconds the gateway has to report its stream connected before Bob sends.
+# K10: seconds the gateway has to report its stream connected before Bob sends, and then to reply.
 GATEWAY_CONNECT = 120
+GATEWAY_REPLY = 120
 REPO_ROOT = HERE.parents[2]
 ADAPTER = HERE / "e5-person-pty.py"
 # The world a case runs in, held by the lane (scripts/e2e/installed_world.py).
@@ -2840,23 +2838,23 @@ class Journey:
         """K10, delivery plus a client reply, not product step 7. Hermes, in the machine image, runs the standing
         platform from the pair's source revision on the seat's home through the pair's aweb, installed as its
         README says. Bob mails the seat by its alias at his terminal; the gateway receives it and, with no model
-        credentials, Hermes answers with its own missing-provider text through aweb. Bob's inbox, read at his
-        terminal at most REPLY_READS times, must then hold exactly one verified reply from the seat in the same
-        conversation. Bob sends only once Hermes reports the platform's stream connected (gateway_state.json), so a
+        credentials, Hermes answers with its own missing-provider text through aweb. Once the seat's own read of the
+        conversation shows it, Bob's inbox, read once at his terminal, must hold exactly one verified reply from the
+        seat in the same conversation. Bob sends only once Hermes reports the platform's stream connected (gateway_state.json), so a
         slow start is not read as no reply, and a gateway that exits first stops the journey with its output. The
         gateway is stopped whatever happens, recording whether it was still running and how it ended."""
         staged = seat_case.stage_platform(
             REPO_ROOT, self.revision, self.exchange / "k10-platform"
         )
         repository = f"{MACHINE_USER_HOME}/hermes-platform"
-        hermes_home = f"{MACHINE_USER_HOME}/hermes"
+        hermes_home, seat_home = seat_case.HERMES_HOME, f"{home}/{seat_case.SEAT_HOME}"
         # The machine user's own copy: git serves a file:// repository only to its owner.
         seat.ok(
             "k10-platform-copy",
             seat.exec("cp", "-a", "/exchange/k10-platform", repository),
         )
-        seat.ok("k10-hermes-home", seat.exec("mkdir", "-m", "700", hermes_home))
-        seat.install_platform(hermes_home, repository, f"{home}/{seat_case.SEAT_HOME}")
+        hermes = seat.hermes("k10-hermes-version", hermes_home, "--version")
+        seat.install_platform(hermes_home, repository, seat_home)
         alias, seat_did = request["alias"], request["seat"]
         seat.start_gateway(hermes_home)
         try:
@@ -2886,31 +2884,28 @@ class Journey:
             sent, conversation = seat_case.check_delivered(
                 answer, terminal["exit"], seat_did
             )
-            for read in range(1, REPLY_READS + 1):
-                time.sleep(REPLY_INTERVAL)
-                answer, terminal = self.person_command(
-                    f"k10-bob-inbox-{read}",
+            seat.wait_replied(hermes_home, seat_home, conversation, sent, GATEWAY_REPLY)
+            answer, terminal = self.person_command(
+                "k10-bob-inbox",
+                bob,
+                [
+                    "mail",
+                    "inbox",
+                    "--human",
                     bob,
-                    [
-                        "mail",
-                        "inbox",
-                        "--human",
-                        bob,
-                        "--human-domain",
-                        PERSON_DOMAIN,
-                        "--team",
-                        f"admin:{DOMAIN}",
-                        "--json",
-                    ],
-                )
-                check_unlocks(terminal["stdout"], bob, 1)
-                if seat_case.replied(answer, conversation, sent):
-                    break
+                    "--human-domain",
+                    PERSON_DOMAIN,
+                    "--team",
+                    f"admin:{DOMAIN}",
+                    "--json",
+                ],
+            )
+            check_unlocks(terminal["stdout"], bob, 1)
             reply = seat_case.check_replied(
                 answer, terminal["exit"], conversation, sent, alias, seat_did
             )
         finally:
-            gateway = seat.stop_gateway(hermes_home)
+            gateway = seat.stop_gateway()
             (self.work / "k10-gateway.json").write_text(
                 json.dumps(gateway, indent=2) + "\n", encoding="utf-8"
             )
@@ -2921,6 +2916,7 @@ class Journey:
                     bundle_sha256=self.bundle_sha256,
                     source_revision=self.revision,
                     platform=staged,
+                    hermes=hermes.strip(),
                     sent=sent,
                     conversation_id=conversation,
                     connected=connected,

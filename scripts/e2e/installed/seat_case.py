@@ -41,9 +41,11 @@ SOUL = "seat"
 LAUNCH = "no-harness"
 SURFACE = {"name": "standing-seat-binding", "version": 1}
 SETTLED = {"admitted", "recovered", "already_admitted"}
-# The Hermes platform for a standing seat, in the pair's source; Hermes itself, in the machine image.
+# The Hermes platform for a standing seat, in the pair's source; Hermes itself, in the machine image
+# (machine.Dockerfile): its home, as its own installer leaves it, and its command.
 PLATFORM = "packages/hermes-aweb-platform-standing"
-HERMES = "/opt/hermes/.venv/bin/hermes"
+HERMES_HOME = "/home/machine/.hermes"
+HERMES = f"{HERMES_HOME}/hermes-agent/.hermes/bin/hermes"
 # The kernel's hook has 120 s; the spawn around it, its sync and its readback get more.
 SPAWN_TIMEOUT = 300
 
@@ -146,6 +148,9 @@ class Seat:
             f"{installed}/framework/aweb-framework",
         )
         self.oats = f"{home}/oats"
+        # The journey's own record of the gateway it starts, apart from HERMES_HOME, where Hermes keeps files of
+        # its own by the same names.
+        self.gateway = f"{home}/gateway"
         self.deployment = f"{self.oats}/deployment"
 
     def exec(
@@ -171,7 +176,7 @@ class Seat:
         result = self.call(name, argv, stdin, timeout=timeout)
         if result.returncode:
             raise Refused(
-                f"{name}: exited {result.returncode}: {result.stderr.strip()[:600]}"
+                f"{name}: exited {result.returncode}: {result.stderr.strip()[:600]} {result.stdout.strip()[-600:]}"
             )
         return result.stdout
 
@@ -306,30 +311,32 @@ class Seat:
             )
 
     def start_gateway(self, hermes_home: str) -> None:
-        """`hermes gateway run`, detached: its output in HERMES_HOME/gateway.out, its pid in gateway.pid and, once
-        it ends, its exit status in gateway.exit. Returns once the pid is recorded."""
+        """`hermes gateway run`, detached: in self.gateway, its output in out, its pid in pid and, once it ends,
+        its exit status in exit. Returns once the pid is recorded."""
         script = (
-            'cd "$1"; nohup sh -c \''
-            'HERMES_HOME="$1" HERMES_SKIP_UPDATE_CHECK=1 "$2" gateway run > "$1/gateway.out" 2>&1 < /dev/null &'
-            ' echo $! > "$1/gateway.pid.part"; mv "$1/gateway.pid.part" "$1/gateway.pid";'
-            ' wait $!; echo $? > "$1/gateway.exit"\' sh "$1" "$2" > /dev/null 2>&1 &'
-            ' i=0; while [ ! -s "$1/gateway.pid" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done;'
-            ' test -s "$1/gateway.pid"'
+            'mkdir -p "$3"; cd "$1"; nohup sh -c \''
+            'HERMES_HOME="$1" HERMES_SKIP_UPDATE_CHECK=1 "$2" gateway run > "$3/out" 2>&1 < /dev/null &'
+            ' echo $! > "$3/pid.part"; mv "$3/pid.part" "$3/pid";'
+            ' wait $!; echo $? > "$3/exit"\' sh "$1" "$2" "$3" > /dev/null 2>&1 &'
+            ' i=0; while [ ! -s "$3/pid" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done;'
+            ' test -s "$3/pid"'
         )
         self.ok(
             "hermes-gateway-start",
-            self.exec("sh", "-eu", "-c", script, "sh", hermes_home, HERMES),
+            self.exec(
+                "sh", "-eu", "-c", script, "sh", hermes_home, HERMES, self.gateway
+            ),
         )
 
     def gateway_state(self, hermes_home: str) -> tuple[bool, dict, str]:
         """Outside the numbered calls: whether the gateway's process is alive, its gateway_state.json (empty until
         written) and the end of its output."""
         script = (
-            'if kill -0 "$(cat "$1/gateway.pid")" 2>/dev/null; then echo alive; else echo dead; fi;'
-            ' cat "$1/gateway_state.json" 2>/dev/null; echo; echo "--- output"; tail -c 2000 "$1/gateway.out" 2>/dev/null'
+            'if kill -0 "$(cat "$2/pid")" 2>/dev/null; then echo alive; else echo dead; fi;'
+            ' cat "$1/gateway_state.json" 2>/dev/null; echo; echo "--- output"; tail -c 2000 "$2/out" 2>/dev/null'
         )
         out = subprocess.run(
-            self.exec("sh", "-u", "-c", script, "sh", hermes_home),
+            self.exec("sh", "-u", "-c", script, "sh", hermes_home, self.gateway),
             capture_output=True,
             text=True,
         ).stdout
@@ -363,20 +370,64 @@ class Seat:
                 )
             time.sleep(1)
 
-    def stop_gateway(self, hermes_home: str) -> dict:
-        """The gateway stopped: whether it was still running, its exit status if it ended (gateway.exit), and the
+    def wait_replied(
+        self,
+        hermes_home: str,
+        seat_home: str,
+        conversation_id: str,
+        sent_id: str,
+        timeout: float,
+    ) -> None:
+        """Returns once the seat's reply to SENT_ID is in CONVERSATION_ID at the service, for at most TIMEOUT
+        seconds: Hermes's log says it is sending its response there, then the seat reads its own conversation,
+        which acknowledges nothing. Looked at each second, outside the numbered calls. A gateway that exits first
+        stops the journey with its output."""
+        sending = rf"Sending response \([0-9]+ chars\) to mail:{conversation_id}$"
+        log = f"{hermes_home}/logs/gateway.log"
+        read = [self.aweb, "--identity-home", seat_home, "mail", "show"]
+        read += ["--conversation-id", conversation_id, "--json"]
+        deadline = time.monotonic() + timeout
+        responded, said = False, ""
+        while True:
+            responded = responded or not (
+                subprocess.run(
+                    self.exec("grep", "-qE", sending, log), capture_output=True
+                ).returncode
+            )
+            if responded:
+                shown = subprocess.run(self.exec(*read), capture_output=True, text=True)
+                said = f"{shown.stdout.strip()[-600:]} {shown.stderr.strip()[-600:]}"
+                try:
+                    answer = json.loads(shown.stdout)
+                except json.JSONDecodeError:
+                    answer = {}
+                if replied(answer, conversation_id, sent_id):
+                    return
+            alive, _, tail = self.gateway_state(hermes_home)
+            if not alive:
+                raise Refused(
+                    f"the Hermes gateway exited before it replied: {tail.strip()[-1500:]}"
+                )
+            if time.monotonic() > deadline:
+                raise Refused(
+                    f"no reply in {timeout} s (Hermes sent a response: {responded}): {said} {tail.strip()[-1500:]}"
+                )
+            time.sleep(1)
+
+    def stop_gateway(self) -> dict:
+        """The gateway stopped: whether it was still running, its exit status if it ended, and the
         end of its output."""
         script = (
-            'pid="$(cat "$1/gateway.pid" 2>/dev/null)";'
+            'pid="$(cat "$1/pid" 2>/dev/null)";'
             ' if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo running; kill "$pid"; else echo exited; fi;'
-            ' i=0; while [ ! -s "$1/gateway.exit" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done;'
-            ' if [ -s "$1/gateway.exit" ]; then echo "exit $(cat "$1/gateway.exit")"; else echo "exit none"; fi;'
-            ' echo "--- output"; tail -c 4000 "$1/gateway.out" 2>/dev/null || true'
+            ' i=0; while [ ! -s "$1/exit" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done;'
+            ' if [ -s "$1/exit" ]; then echo "exit $(cat "$1/exit")"; else echo "exit none"; fi;'
+            ' echo "--- output"; tail -c 4000 "$1/out" 2>/dev/null || true'
         )
         return stop_report(
             self.ok(
                 "hermes-gateway-stop",
-                self.exec("sh", "-u", "-c", script, "sh", hermes_home),
+                self.exec("sh", "-u", "-c", script, "sh", self.gateway),
             )
         )
 
@@ -544,7 +595,7 @@ def answers_in(answer: dict, conversation_id: str, sent_id: str) -> list[dict]:
 
 
 def replied(answer: dict, conversation_id: str, sent_id: str) -> bool:
-    """Whether an inbox read holds any other message in the conversation SENT_ID started."""
+    """Whether a read holds any other message in the conversation SENT_ID started."""
     return bool(answers_in(answer, conversation_id, sent_id))
 
 
