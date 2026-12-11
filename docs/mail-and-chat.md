@@ -353,9 +353,11 @@ order, and from signed content alone:
   the thread's state is unknown from there, and nothing that depends on it is
   sent.
 - Before a question has been asked, a resolution or reopen must name both
-  parties in its signed payload. The first verified ordinary mail that signs
-  both identities establishes the pair. With a closed question, its asker
-  and addressee are the parties. An ordinary reply leaves the resolution as it
+  parties in its signed payload. The participant-authorized conversation
+  index supplies the two native participant IDs. Verified ordinary mail must
+  corroborate that exact pair. Missing or contradictory evidence leaves
+  ordinary thread state unavailable. With a closed question, its asker and
+  addressee are the parties. An ordinary reply leaves the resolution as it
   was. Earlier clients display these acts as mail and ignore resolve and
   reopen in a thread with no question.
 - Nothing of it is kept: it is worked out again at each read. Verification is

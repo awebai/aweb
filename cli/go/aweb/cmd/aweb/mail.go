@@ -93,7 +93,7 @@ func newMailShowCmd() *cobra.Command {
 			state := threadState{Questions: []threadQuestion{}}
 			if len(resp.Messages) > 0 {
 				// The window may leave out what closed a question.
-				if _, read, err := readThread(ctx, c, conversationID); err != nil {
+				if _, read, err := readThread(ctx, c, conversationID, nil); err != nil {
 					state.Unknown = err.Error()
 				} else {
 					state = read

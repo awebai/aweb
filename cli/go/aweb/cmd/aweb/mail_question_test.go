@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -189,6 +191,75 @@ func TestAgentAsksItsPerson(t *testing.T) {
 	// A question is not asked of a thread with somebody else.
 	other := agent("send", "--to", "seat", "--subject", "Other", "--body", "Hello").thread(t)
 	agent("ask", "--conversation-id", other.ConversationID, "--body", "Which?", "--choice", "Red").refused(t, "not_your_person")
+
+	// The signed mail still reads if its conversation binding is ambiguous.
+	before := person("show", "--conversation-id", started.ConversationID).thread(t)
+	addFixtureThreadParticipant(t, ctx, w.op.stack, started.ConversationID, didOf(newKey(t)))
+	run = person("threads", "--state")
+	if err := json.Unmarshal(run.stdout, &listed); err != nil || run.exit != 0 {
+		t.Fatalf("list with an ambiguous participant binding: %v %s", err, run.stdout)
+	}
+	for _, item := range listed.Conversations {
+		byID[item.ConversationID] = item.Thread
+	}
+	if state := byID[started.ConversationID]; state.Unknown == "" || state.Resolved {
+		t.Fatalf("the list should expose unavailable state: %+v", state)
+	}
+	person("resolve", started.ConversationID).refused(t, "thread_unknown")
+	agent("reopen", started.ConversationID).refused(t, "thread_unknown")
+	for _, run := range []commandRun{
+		person("show", "--conversation-id", started.ConversationID),
+		agent("show", "--conversation-id", started.ConversationID),
+	} {
+		shown := run.thread(t)
+		if shown.Thread.Unknown == "" || shown.Thread.Resolved || len(shown.Messages) != len(before.Messages) ||
+			shown.Messages[0].Body != "When can we start?" {
+			t.Fatalf("the ambiguous thread should keep its mail and refuse changes: %+v", shown)
+		}
+	}
+}
+
+// Add a third participant to the fixture-owned database so list, show and
+// actions exercise a conflict between the stored binding and the signed mail.
+func addFixtureThreadParticipant(t *testing.T, ctx context.Context, stack realStack, conversationID, did string) {
+	t.Helper()
+	if !strings.HasPrefix(stack.Database, "aw_command_") {
+		t.Fatal("expected a disposable stack database")
+	}
+	project := filepath.Join(processDirectory, "../../../../../server")
+	query := `
+import asyncio
+import os
+import sys
+from uuid import UUID
+
+from pgdbm import AsyncDatabaseManager, DatabaseConfig
+
+async def main():
+    database, conversation_id, did = sys.argv[1:]
+    db = AsyncDatabaseManager(DatabaseConfig(
+        host=os.environ["PGHOST"], port=int(os.environ.get("PGPORT", 5432)),
+        user=os.environ.get("PGUSER", "postgres"),
+        password=os.environ.get("PGPASSWORD", "postgres"),
+        database=database, schema="aweb", min_connections=1, max_connections=1,
+    ))
+    await db.connect()
+    try:
+        await db.execute(
+            """INSERT INTO {{tables.conversation_participants}}
+               (conversation_id, did, alias, transport_hint)
+               VALUES ($1, $2, 'extra participant', 'mail')""",
+            UUID(conversation_id), did,
+        )
+    finally:
+        await db.disconnect()
+
+asyncio.run(main())
+`
+	cmd := exec.CommandContext(ctx, "uv", "run", "--offline", "--frozen", "--project", project, "python", "-c", query, stack.Database, conversationID, did)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("add participant to disposable database: %v: %s", err, out)
+	}
 }
 
 // threadMailOf is a mail the server would show, with an act signed as the
@@ -201,6 +272,7 @@ func threadMailOf(id string, from, to threadIdentity, act awid.ThreadAct) awid.I
 
 func TestThreadProjectionUsesSignedMail(t *testing.T) {
 	person, agent, other := threadIdentity{"did:key:person", "did:aw:person"}, threadIdentity{"did:key:agent", ""}, threadIdentity{"did:key:other", ""}
+	binding := [2]string{person.id(), agent.id()}
 	ask := threadMailOf("q", agent, person, awid.ThreadAct{Act: awid.ThreadAsk, Choices: []string{"Red", "Blue"}})
 	text := "1. Red\n2. Blue\nEarlier notes.\nWhich colour?"
 	body, err := json.Marshal(text + "\n\n1. Red\n2. Blue\n")
@@ -209,12 +281,12 @@ func TestThreadProjectionUsesSignedMail(t *testing.T) {
 	}
 	ask.SignedPayload = strings.Replace(ask.SignedPayload, `"body":""`, `"body":`+string(body), 1)
 	ask.Body = "A different display body."
-	state := threadStateOf("thread", []awid.InboxMessage{ask})
+	state := threadStateOf("thread", []awid.InboxMessage{ask}, binding)
 	if q := state.open(); q == nil || q.Text == nil || *q.Text != text || q.To != person.stableID {
 		t.Fatalf("verified ask projection: %+v", q)
 	}
 	ask.SignedPayload = strings.Replace(ask.SignedPayload, `2. Blue\n"`, `2. Green\n"`, 1)
-	state = threadStateOf("thread", []awid.InboxMessage{ask})
+	state = threadStateOf("thread", []awid.InboxMessage{ask}, binding)
 	if q := state.open(); q == nil || q.Text != nil || !reflect.DeepEqual(q.Choices, []string{"Red", "Blue"}) {
 		t.Fatalf("signed ask with an unexpected body: %+v", q)
 	}
@@ -225,17 +297,25 @@ func TestThreadProjectionUsesSignedMail(t *testing.T) {
 		threadMailOf("r", other, agent, awid.ThreadAct{Act: awid.ThreadResolve}),
 		threadMailOf("r", person, other, awid.ThreadAct{Act: awid.ThreadResolve}),
 	} {
-		if got := threadStateOf("thread", []awid.InboxMessage{ordinary, rejected}); got.Resolved {
+		if got := threadStateOf("thread", []awid.InboxMessage{ordinary, rejected}, binding); got.Resolved {
 			t.Fatalf("resolve outside the signed pair: %+v", got)
 		}
 	}
 	unverified := ordinary
 	unverified.VerificationStatus = awid.Failed
-	if got := threadStateOf("thread", []awid.InboxMessage{unverified, resolve}); got.Resolved {
+	if got := threadStateOf("thread", []awid.InboxMessage{unverified, resolve}, binding); got.Resolved || got.Unknown == "" {
 		t.Fatalf("unverified mail established participants: %+v", got)
 	}
-	if got := threadStateOf("thread", []awid.InboxMessage{ordinary, resolve}); got.ResolvedBy != resolve.MessageID {
+	if got := threadStateOf("thread", []awid.InboxMessage{ordinary, resolve}, binding); got.ResolvedBy != resolve.MessageID {
 		t.Fatalf("verified pair's resolve was lost: %+v", got)
+	}
+	conflict := threadMailOf("bad-first", other, agent, awid.ThreadAct{})
+	unrelatedResolve := threadMailOf("bad-resolve", other, agent, awid.ThreadAct{Act: awid.ThreadResolve})
+	if got := threadStateOf("thread", []awid.InboxMessage{conflict, ordinary, unrelatedResolve}, binding); got.Resolved || got.Unknown == "" {
+		t.Fatalf("conflicting participant evidence should be unavailable: %+v", got)
+	}
+	if got := threadStateOf("thread", []awid.InboxMessage{ordinary, resolve}, [2]string{}); got.Resolved || got.Unknown == "" {
+		t.Fatalf("missing participant evidence should be unavailable: %+v", got)
 	}
 }
 
@@ -303,7 +383,7 @@ func TestThreadState(t *testing.T) {
 		"resolved by another":          {[]awid.InboxMessage{ask, answer, threadMailOf("r", other, agent, awid.ThreadAct{Act: awid.ThreadResolve})}, "q answered 2 a"},
 		"asked once resolved":          {[]awid.InboxMessage{ask, answer, threadMailOf("r", agent, person, awid.ThreadAct{Act: awid.ThreadResolve}), named("q2", ask)}, "q answered 2 a resolved"},
 	} {
-		if state := threadStateOf("thread", c.messages); said(state) != c.want {
+		if state := threadStateOf("thread", c.messages, [2]string{}); said(state) != c.want {
 			t.Errorf("%s: %q, want %q", name, said(state), c.want)
 		}
 	}

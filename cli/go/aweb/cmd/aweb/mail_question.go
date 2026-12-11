@@ -85,9 +85,10 @@ func (s *threadState) question(messageID string) *threadQuestion {
 // threadStateOf is the state of the thread conversationID, whose whole mail
 // is messages in the server's order. A message of another conversation is
 // none of its mail, and one the server repeats counts once.
-func threadStateOf(conversationID string, messages []awid.InboxMessage) threadState {
+func threadStateOf(conversationID string, messages []awid.InboxMessage, binding [2]string) threadState {
 	state := threadState{Questions: []threadQuestion{}}
 	counted := map[string]bool{}
+	conflict := false
 	for _, message := range messages {
 		id := message.MessageID
 		if counted[id] || message.ConversationID != conversationID {
@@ -95,10 +96,13 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage) threadSt
 		}
 		act := message.ThreadAct()
 		if act == nil {
-			if state.parties[0] == "" {
-				sender, recipient := message.SignedMailParties()
-				if sender != "" && recipient != "" && sender != recipient {
-					state.parties = [2]string{sender, recipient}
+			if len(state.Questions) == 0 {
+				if sender, recipient := message.SignedMailParties(); sender != "" && recipient != "" && sender != recipient {
+					if binding == [2]string{sender, recipient} || binding == [2]string{recipient, sender} {
+						state.parties = binding
+					} else {
+						conflict = true
+					}
 				}
 			}
 			continue
@@ -111,7 +115,18 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage) threadSt
 			state.Unknown = fmt.Sprintf("message %s cannot be checked (%s)", id, message.VerificationStatus)
 			break
 		}
+		if len(state.Questions) == 0 && (act.Act == awid.ThreadResolve || act.Act == awid.ThreadReopen) &&
+			(conflict || state.parties[0] == "") {
+			state.Unknown = "the conversation's signed mail does not establish its participant pair"
+			break
+		}
 		counted[id] = state.apply(id, act)
+	}
+	if len(messages) > 0 && len(state.Questions) == 0 && (conflict || state.parties[0] == "") {
+		if state.Unknown == "" {
+			state.Unknown = "the conversation's signed mail does not establish its participant pair"
+		}
+		state.Resolved, state.ResolvedBy = false, ""
 	}
 	return state
 }
@@ -204,7 +219,7 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 	for _, conversation := range page.Conversations {
 		item := mailThreadItem{conversation, threadState{Questions: []threadQuestion{}}}
 		if conversation.ConversationID != "" {
-			_, state, err := readThread(ctx, c, conversation.ConversationID)
+			_, state, err := readThread(ctx, c, conversation.ConversationID, &conversation)
 			if ctx.Err() != nil {
 				return mailThreadsAnswer{}, ctx.Err()
 			}
@@ -221,7 +236,7 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 
 // readThread is the whole mail of a conversation, in the server's order, and
 // the state of its thread. It marks nothing read.
-func readThread(ctx context.Context, c messaging, conversationID string) ([]awid.InboxMessage, threadState, error) {
+func readThread(ctx context.Context, c messaging, conversationID string, indexed *awid.ConversationItem) ([]awid.InboxMessage, threadState, error) {
 	if !conversationUUID.MatchString(conversationID) {
 		return nil, threadState{}, usage("%q is not a conversation ID", conversationID)
 	}
@@ -242,7 +257,80 @@ func readThread(ctx context.Context, c messaging, conversationID string) ([]awid
 		}
 		seen[cursor] = true
 	}
-	return messages, threadStateOf(conversationID, messages), nil
+	self := c.identity().id()
+	if indexed == nil {
+		indexed = findThreadParticipants(ctx, c, conversationID, messages)
+	}
+	return messages, threadStateOf(conversationID, messages, nativeThreadPair(indexed, conversationID, self)), nil
+}
+
+// nativeThreadPair accepts only the caller and one exact native peer from
+// the participant-authorized index row of this conversation.
+func nativeThreadPair(item *awid.ConversationItem, conversationID, self string) [2]string {
+	var pair [2]string
+	if item == nil || item.ConversationType != "mail" || item.ConversationID != conversationID ||
+		len(item.ParticipantDetails) != len(pair) {
+		return pair
+	}
+	for i, part := range item.ParticipantDetails {
+		if part.ParticipantRef == nil || part.ParticipantRef.Kind != "native" {
+			return [2]string{}
+		}
+		pair[i] = part.ParticipantRef.DID
+	}
+	if pair[0] == "" || pair[1] == "" || pair[0] == pair[1] || (self != pair[0] && self != pair[1]) {
+		return [2]string{}
+	}
+	return pair
+}
+
+// findThreadParticipants uses a signed witness only to narrow the index
+// lookup. The index establishes the pair; the witness cannot choose it.
+func findThreadParticipants(ctx context.Context, c messaging, conversationID string, messages []awid.InboxMessage) *awid.ConversationItem {
+	self, peer := c.identity().id(), ""
+	for _, message := range messages {
+		if message.ConversationID != conversationID {
+			continue
+		}
+		if act := message.ThreadAct(); act != nil {
+			if act.Act == awid.ThreadAsk && (message.VerificationStatus == awid.Verified || message.VerificationStatus == awid.VerifiedCustodial) {
+				// A thread that starts with a question uses that question's binding.
+				return nil
+			}
+			continue
+		}
+		sender, recipient := message.SignedMailParties()
+		switch {
+		case sender == self && recipient != self:
+			peer = recipient
+		case recipient == self && sender != self:
+			peer = sender
+		}
+		if peer != "" {
+			break
+		}
+	}
+	if peer == "" {
+		return nil
+	}
+	params := awid.ConversationListParams{Limit: 100, ConversationType: "mail", ParticipantDID: peer}
+	seen := map[string]bool{}
+	for {
+		page, err := c.ListConversationsWithParams(ctx, params)
+		if err != nil {
+			return nil
+		}
+		for _, item := range page.Conversations {
+			if item.ConversationID == conversationID {
+				return &item
+			}
+		}
+		cursor := strings.TrimSpace(page.NextCursor)
+		if cursor == "" || seen[cursor] {
+			return nil
+		}
+		seen[cursor], params.Cursor = true, cursor
+	}
 }
 
 // threadActAnswer is what an act's command answers: the mail it sent, none
@@ -264,7 +352,7 @@ func sendThreadAct(ctx context.Context, c messaging, req *awid.SendMessageReques
 		return threadActAnswer{}, err
 	}
 	answer := threadActAnswer{MessageID: resp.MessageID, ConversationID: resp.ConversationID}
-	if _, answer.Thread, err = readThread(ctx, c, resp.ConversationID); err != nil {
+	if _, answer.Thread, err = readThread(ctx, c, resp.ConversationID, nil); err != nil {
 		// It was sent, whatever it now is.
 		answer.Thread = threadState{Questions: []threadQuestion{}, Unknown: err.Error()}
 	}
@@ -341,7 +429,7 @@ func newMailAskCmd() *cobra.Command {
 			var messages []awid.InboxMessage
 			if conversationID != "" {
 				var state threadState
-				if messages, state, err = readThread(ctx, c, conversationID); err != nil {
+				if messages, state, err = readThread(ctx, c, conversationID, nil); err != nil {
 					return err
 				}
 				if err := unknownThread(state); err != nil {
@@ -418,7 +506,7 @@ func questionThread(ctx context.Context, c messaging, questionID string) (string
 		return fail(fmt.Errorf("mail message not found: %s", questionID))
 	}
 	conversationID := found.Messages[0].ConversationID
-	messages, state, err := readThread(ctx, c, conversationID)
+	messages, state, err := readThread(ctx, c, conversationID, nil)
 	if err != nil {
 		return fail(err)
 	}
@@ -566,7 +654,7 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 			defer c.Close()
 			conversationID := strings.TrimSpace(args[0])
 			c.describeMail("conversation "+conversationID, use, body)
-			messages, state, err := readThread(ctx, c, conversationID)
+			messages, state, err := readThread(ctx, c, conversationID, nil)
 			if err != nil {
 				return err
 			}
