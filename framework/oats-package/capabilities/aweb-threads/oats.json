@@ -1,0 +1,17 @@
+{
+  "capability": "aweb.threads",
+  "version": "0.1.0",
+  "description": "How an agent works with the person who owns it through aweb mail threads: one thread per matter, replies in the thread it was asked in, questions asked in a thread and never in a harness dialog, threads resolved when their matter is done, and the three kinds of message (a decision with one to five numbered options, a short FYI, long form in minimal HTML with its plain text) in the agent's voice, with a default voice. Needs the messaging slot. Whether an agent writes to people at all stays its coordination's call.",
+  "compatibility": {
+    "oats": ">=0.71.0-0"
+  },
+  "requires": [],
+  "requiresLayers": [
+    "messaging"
+  ],
+  "skills": [
+    "skills/work-in-threads",
+    "skills/thread-messages"
+  ],
+  "inject": "injects/threads.md"
+}
