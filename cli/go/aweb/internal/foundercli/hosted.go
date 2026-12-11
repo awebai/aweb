@@ -10,8 +10,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// DefaultTeamService serves the teams of an organisation on its own domain
+// that the default registry records.
+const DefaultTeamService = founderauth.DefaultOrigin + "/api"
+
 func AddHostedOrgFlags(cmd *cobra.Command) {
-	cmd.Flags().String("service", founderauth.DefaultOrigin, "Hosted service of the selected email sign-in")
+	cmd.Flags().String("service", founderauth.DefaultOrigin, "The service: by email sign-in, its origin; on your own domain, the address its teams are served at (by default "+DefaultTeamService+" with "+orgcreate.DefaultFounderRegistry+")")
 	cmd.Flags().String("auth-home", "", "Original protected email sign-in home, checked against the selected person")
 	cmd.Flags().Duration("timeout", 10*time.Minute, "Maximum time to await current organisation and first-admin verification")
 }

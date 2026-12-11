@@ -77,7 +77,7 @@ func TestOrgFounderCustodyIsExcludedFromGit(t *testing.T) {
 	if raw, err := exec.Command("git", "init", dir).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, raw)
 	}
-	cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--json")
+	cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--home", ".aweb-founder/acme.example", "--json")
 	cmd.Dir = dir
 	configureHumanInitWithoutTerminal(cmd)
 	cmd.Env = append(os.Environ(), "HOME="+canonicalDir(t), "AW_NO_UPDATE_CHECK=1")
@@ -118,7 +118,7 @@ func TestOrgFounderGitCaseSpelling(t *testing.T) {
 	}
 	bin := filepath.Join(canonicalDir(t), "aweb")
 	buildFounderNative(t, ctx, bin)
-	cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--json")
+	cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--home", ".aweb-founder/acme.example", "--json")
 	cmd.Dir = other
 	configureHumanInitWithoutTerminal(cmd)
 	cmd.Env = append(os.Environ(), "HOME="+canonicalDir(t), "PWD="+other, "AW_NO_UPDATE_CHECK=1")
@@ -147,7 +147,7 @@ func TestOrgFounderGitUnavailableIsNotOutsideGit(t *testing.T) {
 	}
 	noGit := canonicalDir(t)
 	run := func(dir string) (string, error) {
-		cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--json")
+		cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--home", ".aweb-founder/acme.example", "--json")
 		cmd.Dir = dir
 		configureHumanInitWithoutTerminal(cmd)
 		cmd.Env = append(os.Environ(), "HOME="+canonicalDir(t), "PATH="+noGit, "AW_NO_UPDATE_CHECK=1", "GIT_DIR=", "GIT_WORK_TREE=", "GIT_COMMON_DIR=")
@@ -181,7 +181,7 @@ func TestOrgFounderGitLogicalParentDoesNotExposeCustody(t *testing.T) {
 	}
 	bin := filepath.Join(canonicalDir(t), "aweb")
 	buildFounderNative(t, ctx, bin)
-	cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--json")
+	cmd := exec.CommandContext(ctx, bin, "org", "prepare", "--root-domain", "acme.example", "--home", ".aweb-founder/acme.example", "--json")
 	cmd.Dir = alias
 	configureHumanInitWithoutTerminal(cmd)
 	cmd.Env = append(os.Environ(), "HOME="+canonicalDir(t), "PWD="+alias, "AW_NO_UPDATE_CHECK=1")

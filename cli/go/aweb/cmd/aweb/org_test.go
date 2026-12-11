@@ -23,11 +23,12 @@ func TestNativeEntrypointPreparesFounderWithoutTerminal(t *testing.T) {
 	if raw, err := exec.Command("git", "init", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, raw)
 	}
+	home := canonicalDir(t)
 	run := func(args ...string) (map[string]any, string, error) {
 		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Dir = repo
 		configureHumanInitWithoutTerminal(cmd)
-		cmd.Env = append(os.Environ(), "HOME="+canonicalDir(t))
+		cmd.Env = append(os.Environ(), "HOME="+home)
 		raw, err := cmd.CombinedOutput()
 		var answer map[string]any
 		_ = json.Unmarshal(raw, &answer)
@@ -40,14 +41,21 @@ func TestNativeEntrypointPreparesFounderWithoutTerminal(t *testing.T) {
 	if first["status"] != "pending" || first["code"] != "dns_pending" || first["registry_url"] != "https://api.awdid.org" || !strings.HasPrefix(first["finish_command"].(string), "aweb org create --root-domain acme.example NAME") {
 		t.Fatalf("wrong native route: %s", raw)
 	}
-	for _, key := range []string{"controller.key", "founder.key", "admin.key", "founder.json", "founder.lock"} {
-		if err := exec.Command("git", "-C", repo, "check-ignore", "--quiet", "--", filepath.Join(".aweb-founder", "acme.example", key)).Run(); err != nil {
-			t.Fatalf("native custody is not excluded: %s", key)
-		}
+	keys := filepath.Join(home, ".config", "aw", "founder", "acme.example")
+	if first["keys_directory"] != keys {
+		t.Fatalf("the keys are in %v, not %s", first["keys_directory"], keys)
+	}
+	if entries, err := os.ReadDir(repo); err != nil || len(entries) != 1 {
+		t.Fatalf("the founding left %v in the directory that is shared, %v", entries, err)
 	}
 	second, raw, err := run("org", "prepare", "--root-domain", "acme.example", "--json")
 	if err != nil || first["founder_id"] != second["founder_id"] {
 		t.Fatalf("native retry replaced identity: %v %s", err, raw)
+	}
+
+	pending, raw, err := run("org", "create", "--root-domain", "acme.example", "acme", "--service", "https://aweb.acme.example/api/", "--json")
+	if err == nil || !strings.Contains(raw, "--service") {
+		t.Fatalf("a service's address that is not exact: %v %v %s", pending, err, raw)
 	}
 
 	absent := filepath.Join(repo, "no-name")

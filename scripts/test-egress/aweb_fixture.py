@@ -594,7 +594,13 @@ async def main(stop: asyncio.Event) -> None:
             follower.view.apply(await reader.read_range(0), now=clock())
             feeds.add(follower)
             feed_tasks = [asyncio.create_task(follower.run(poll_interval=1.0))]
-            if team_domain:
+            # AW_COMMAND_UNMET_TEAM_REGISTRY leaves the second registry's feed
+            # for the server to start following at the first request that
+            # needs it.
+            if (
+                team_domain
+                and os.environ.get("AW_COMMAND_UNMET_TEAM_REGISTRY") != "true"
+            ):
                 team_reader = RegistryFeedReader(
                     application_registry_client(server.app.state), team_registry_url
                 )

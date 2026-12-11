@@ -31,14 +31,22 @@ type foundedWorld struct {
 	stack  realStack
 	domain string
 	home   string
-	pin    string
-	person personWorld
+	// directory holds the aweb-org.yaml that the founding wrote.
+	directory string
+	pin       string
+	person    personWorld
 	// founding is what the founding asked the registry, when its requests
 	// are kept.
 	founding []string
 }
 
 func newFoundedWorld(t *testing.T, ctx context.Context, env ...string) foundedWorld {
+	t.Helper()
+	return newFoundedWorldIn(t, ctx, "", env...)
+}
+
+// newFoundedWorldIn is newFoundedWorld with the founding's home at founder.
+func newFoundedWorldIn(t *testing.T, ctx context.Context, founder string, env ...string) foundedWorld {
 	t.Helper()
 	t.Setenv("HOME", canonicalDir(t))
 	domain := freshDomain(t)
@@ -66,7 +74,7 @@ func newFoundedWorld(t *testing.T, ctx context.Context, env ...string) foundedWo
 		t.Fatal(err)
 	}
 	directory := canonicalDir(t)
-	options := orgcreate.Options{Domain: domain, Name: "acme", MemberName: "founder", Directory: directory, Registry: pin, Resolver: resolver, Client: client}
+	options := orgcreate.Options{Domain: domain, Name: "acme", MemberName: "founder", Home: founder, Directory: directory, Registry: pin, Resolver: resolver, Client: client}
 	prepared, err := orgcreate.Prepare(options)
 	if err != nil {
 		t.Fatalf("prepare the founding: %v", err)
@@ -88,8 +96,8 @@ func newFoundedWorld(t *testing.T, ctx context.Context, env ...string) foundedWo
 		t.Fatalf("register the person's namespace: %v", err)
 	}
 	person := registeredPerson(t, ctx, stack, stack.TeamRegistryURL, idDomain, idKey)
-	home := filepath.Join(directory, ".aweb-founder", domain)
-	return foundedWorld{stack: stack, domain: domain, home: home, pin: pin, person: person, founding: founding}
+	home := prepared.KeysDirectory
+	return foundedWorld{stack: stack, domain: domain, home: home, directory: directory, pin: pin, person: person, founding: founding}
 }
 
 // An own-domain founding's home invites a person into its admin team with
@@ -385,6 +393,40 @@ func TestFounderHomeBindsItsAdminTeamAndItsPeopleMail(t *testing.T) {
 	if got.FromAlias != "bob" || got.FromStableID != w.person.Person.StableID || got.FromDID != w.person.Person.DIDKey ||
 		got.Body != "From Bob" || got.VerificationStatus != awid.Verified {
 		t.Fatalf("the founder received %+v, want Bob's verified mail", got)
+	}
+}
+
+// On the machine they founded their domain on, the founder invites a person by
+// the ID that who shows them, into their first team, from the terminal; an
+// agent there does not get the founding's keys.
+func TestAFounderInvitesByID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	founder, _, run := w.mailing(t, ctx)
+	noHomeSelected(t)
+	var who, said bytes.Buffer
+	if exit := runCLI([]string{"who"}, &who, &said); exit != 0 || !strings.Contains(who.String(), "Your ID is "+founder.ID+", at "+w.domain+".") ||
+		!strings.Contains(who.String(), "  "+founder.ID+" --human-domain "+w.domain+"\n") {
+		t.Fatalf("who the founder is: %d, %s%s", exit, who.String(), said.String())
+	}
+	if shown := run("who").answer(t, "domain", "id"); shown["id"] != founder.ID || shown["domain"] != w.domain {
+		t.Fatalf("who the founder is, to a program: %v", shown)
+	}
+
+	invite := []string{"team", "invite", w.person.Person.StableID, "--human-domain", w.person.Domain, "--name", "bob"}
+	atTerminal := personAt
+	personAt = func(p *personSelection) { p.Terminal = func() error { return errors.New("no terminal here") } }
+	refused := run(invite...)
+	personAt = atTerminal
+	if refused.exit == 0 || !strings.Contains(string(refused.stdout), "no terminal here") {
+		t.Fatalf("an invitation from no terminal: exit %d, %s", refused.exit, refused.stdout)
+	}
+	if elsewhere := run(append(invite, "--team", "crew:elsewhere.example")...); elsewhere.exit == 0 {
+		t.Fatalf("an invitation into another domain's team: %s", elsewhere.stdout)
+	}
+	if invited := run(invite...); invited.exit != 0 || !strings.Contains(string(invited.stdout), `"team_id":"main:`+w.domain+`"`) {
+		t.Fatalf("the invitation: exit %d, %s %s", invited.exit, invited.stdout, invited.stderr)
 	}
 }
 

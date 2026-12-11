@@ -1,0 +1,7 @@
+{$AWEB_HOSTNAME} {
+	reverse_proxy aweb:8000
+}
+
+{$REGISTRY_HOSTNAME} {
+	reverse_proxy awid:8010
+}

@@ -50,13 +50,17 @@ type teamAddMemberOutput struct {
 func newTeamAddMemberCmd() *cobra.Command {
 	var request teamAddMemberRequest
 	var admitBinding, founderHome string
+	var keyHolder bool
 	cmd := &cobra.Command{
 		Use:   "add-member",
 		Short: "Add a member by signing and registering its team certificate",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("expected-binding-file") {
-				return runGuardedAdmit(cmd, admitBinding, founderHome, request)
+				return runGuardedAdmit(cmd, admitBinding, founderHome, keyHolder, request)
+			}
+			if keyHolder {
+				return usage("--key-holder asks for a seat binding's hand-off: pass the admit effect with --expected-binding-file")
 			}
 			if cmd.Flags().Changed("founder-home") {
 				return usage("--founder-home answers a seat binding's hand-off: pass the admit effect with --expected-binding-file")
@@ -84,6 +88,7 @@ func newTeamAddMemberCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
 	cmd.Flags().StringVar(&admitBinding, "expected-binding-file", "", "A seat binding's admit effect: admit the seat once, keeping its certificate before the only POST")
 	cmd.Flags().StringVar(&founderHome, "founder-home", "", "With --expected-binding-file, answer the binding's hand-off with the admin team key an own-domain founding's home retained")
+	cmd.Flags().BoolVar(&keyHolder, "key-holder", false, "With --expected-binding-file, ask the holder of the team's key to answer the binding's hand-off, as the machine that issued the seat")
 	return cmd
 }
 

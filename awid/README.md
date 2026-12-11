@@ -47,6 +47,9 @@ Optional environment:
   client IPs for rate limits. Configured proxy peers are trusted first-party
   callers, including private services on Render; they may choose their rate
   attribution. Keep Uvicorn's `FORWARDED_ALLOW_IPS` at its loopback default.
+  `*` is allowed only where the only way in from the internet is a proxy that
+  replaces `X-Forwarded-For`, and only the operator's own services can reach
+  the registry directly.
   See [client IP rate attribution](../docs/awid-sot.md#client-ip-rate-attribution)
   for the full trust boundary and fallback behavior.
 - `AWID_SERVICE_TOKEN` optional for standalone AWID, but required when AWID

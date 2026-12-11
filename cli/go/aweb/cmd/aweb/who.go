@@ -10,6 +10,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -24,13 +25,37 @@ type whoAnswer struct {
 	Chain []idexchange.WhoLink `json:"chain,omitempty"`
 }
 
+// whoPerson is the person signed in on this machine.
+type whoPerson struct {
+	ID      string `json:"id"`
+	Domain  string `json:"domain"`
+	Address string `json:"address,omitempty"`
+}
+
+func formatWhoPerson(v any) string {
+	p := v.(whoPerson)
+	you := p.Address
+	if you == "" {
+		you = "signed in"
+	}
+	return fmt.Sprintf("You are %s.\nYour ID is %s, at %s.\n\nTo be invited into a team on somebody's own domain, send them this:\n\n  %s --human-domain %s\n", you, p.ID, p.Domain, p.ID, p.Domain)
+}
+
 func newWhoCmd() *cobra.Command {
 	var registry string
 	cmd := &cobra.Command{
 		Use:   "who",
-		Short: "Show who an agent is and who answers for it",
-		Args:  cobra.NoArgs,
+		Short: "Show who an agent is and who answers for it, or who you are",
+		Long: "Show who an agent is and who answers for it.\n\n" +
+			"With no agent selected, show who is signed in on this machine: the ID that\n" +
+			"somebody inviting you into a team on their own domain asks you for.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if none, err := resolveHome(cmd); err == nil && noHome(none) && registry == "" {
+				if person, err := personlocal.Selected(); err == nil {
+					return printOutput(cmd, whoPerson{ID: person.ID, Domain: person.Domain, Address: person.Address}, formatWhoPerson)
+				}
+			}
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err

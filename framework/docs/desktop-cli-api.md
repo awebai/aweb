@@ -7075,7 +7075,8 @@ A first retire prints the **raw receipt**, not an envelope:
     names only that one
     ([souls-and-instances.md](souls-and-instances.md#retire)).
 - When they apply: `rollbackIncomplete` and `retainedHome` (cleanup
-  incomplete, home kept, exit 1), `forcedIncomplete`, `relinked`,
+  incomplete, home kept, exit 1), `refusal` (with them: the sentence to show
+  the person, when the one thing left says why in its own words), `forcedIncomplete`, `relinked`,
   `capabilityMeta`, `warnings`, `wakeSchedulesRemoved`.
 - A deferred self-retire (`--self`) prints `{retired, agent, deferred: true,
   pendingMarker, resultPath, logPath, completesInSec, completionPid}`, or

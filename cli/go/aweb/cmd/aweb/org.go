@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/spf13/cobra"
@@ -51,7 +53,7 @@ func newOrgCommand() *cobra.Command {
 				return connectJoined(ctx, person, "", teamID, teamServiceResolver, cmd.ErrOrStderr())
 			})
 		}
-		for _, flag := range []string{"service", "auth-home", "timeout"} {
+		for _, flag := range []string{"auth-home", "timeout"} {
 			if cmd.Flags().Changed(flag) {
 				return fmt.Errorf("--%s is a hosted account option; own-domain creation uses its retained --home and --registry", flag)
 			}
@@ -60,7 +62,19 @@ func newOrgCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if cmd.Flags().Changed("service") {
+			given, _ := cmd.Flags().GetString("service")
+			if o.Service, _, err = awid.CanonicalTeamServerURL(strings.TrimSpace(given)); err != nil {
+				return usage("--service: %v", err)
+			}
+		}
 		out, err := orgcreate.Create(cmd.Context(), o)
+		if err == nil && out.Status == "created" {
+			err = serveFounding(cmd.Context(), &out, o.Service, teamServiceResolver, cmd.ErrOrStderr())
+			if out.Service != "" {
+				startKeyHolder(cmd.Context(), hostWakeService, cmd.ErrOrStderr())
+			}
+		}
 		return answer(cmd, out, err)
 	}}
 	foundercli.AddFlags(create, true)

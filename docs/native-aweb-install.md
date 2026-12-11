@@ -3,6 +3,9 @@
 This installs `aweb`, the new client, on macOS (Apple silicon) or Linux
 (x86-64). It changes nothing in an `aw` you already have.
 
+To use a domain you own, such as `acme.com`, read
+[Your own domain](own-domain-install.md), which sends you here to install.
+
 ## Before you start
 
 You need Node.js, Git and tmux. On macOS, with Homebrew:
@@ -103,13 +106,25 @@ Answer `y`. You do this once. The agents this machine runs answer to you.
 aweb spawn aweb-agent
 ```
 
-This starts the agent that comes with aweb. Near the end it prints
-`attach:` and a `tmux` command. Run that command to talk to the agent. Ask it
+This starts the agent that comes with aweb. At the end it prints
+a `tmux` command. Run that command to talk to the agent. Ask it
 to add another kind of agent, or a team. To leave it running, press Ctrl-b,
 then d.
 
 `aweb status` lists your agents and says whether each one runs. `aweb stop` and
 `aweb start` stop and start one by the name `status` shows.
+
+You can also mail an agent, by that same name:
+
+```sh
+aweb mail send --to aweb-agent-1 --subject Hello --body "What can you do?"
+```
+
+It answers by mail. Read the answer with:
+
+```sh
+aweb mail inbox
+```
 
 ## Invite someone
 

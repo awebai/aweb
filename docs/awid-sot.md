@@ -301,7 +301,10 @@ membership is not independent ingress authentication. This model requires the
 private network to be restricted to the operator's services; an operator with
 untrusted private callers needs a different ingress trust boundary. The ASGI
 host must preserve the socket peer: keep Uvicorn's `FORWARDED_ALLOW_IPS` at its
-loopback default rather than adding private ranges or `*`.
+loopback default rather than adding private ranges or `*`. The one exception
+is `*` where the only way in from the internet is a proxy that replaces
+`X-Forwarded-For`, and only the operator's own services can reach the registry
+directly, as in `server/docker-compose.own.yml`.
 
 This selects rate-limit buckets only. Service-token exemptions and route
 authentication and write authority are unchanged. The Cloud resolver remains

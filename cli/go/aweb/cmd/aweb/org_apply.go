@@ -32,7 +32,7 @@ func newOrgApplyCommand() *cobra.Command {
 			}, asJSON)
 		},
 	}
-	cmd.Flags().StringVar(&home, "home", "", "Protected founder setup directory, for a domain whose key you hold (default .aweb-founder/DOMAIN)")
+	cmd.Flags().StringVar(&home, "home", "", "Protected founder setup directory, for a domain whose key you hold (default: the one org create made)")
 	addPersonFlags(cmd, &human, &humanDomain, "Apply a hosted organization's file")
 	cmd.Flags().DurationVar(&timeout, "timeout", 2*time.Minute, "How long to wait for the hosted service to apply the file")
 	return cmd
@@ -83,7 +83,9 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 	}
 	home := request.home
 	if home == "" {
-		home = filepath.Join(".aweb-founder", definition.Organization)
+		if home, err = orgcreate.FounderHome(".", definition.Organization); err != nil {
+			return err
+		}
 	}
 	if home, err = filepath.Abs(home); err != nil {
 		return err

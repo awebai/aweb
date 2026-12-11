@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/spf13/cobra"
 )
@@ -179,7 +180,11 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 		if _, err := client.GetTeamKeyAct(ctx, registryURL, domain, team.Name); registryHasNo(err) && plan.hosted {
 			return nil, refuse("team_not_found", "The registry has no team %[1]s. Create it with aweb id team create --name %[1]s, or take it out of aweb-org.yaml.", team.Name)
 		} else if registryHasNo(err) {
-			return nil, refuse("team_not_found", "The registry has no team %[1]s. Create it with aweb id team create --name %[1]s --namespace %[2]s --founder-home .aweb-founder/%[2]s, or take it out of aweb-org.yaml.", team.Name, domain)
+			home, err := orgcreate.FounderHome(".", domain)
+			if err != nil {
+				return nil, err
+			}
+			return nil, refuse("team_not_found", "The registry has no team %[1]s. Create it with aweb id team create --name %[1]s --namespace %[2]s --founder-home '%[3]s', or take it out of aweb-org.yaml.", team.Name, domain, home)
 		} else if err != nil {
 			return nil, err
 		}

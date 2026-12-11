@@ -106,6 +106,96 @@ func TestPrepareOriginalCustodyAndOffline(t *testing.T) {
 		t.Fatal("missing DNS initiated public effects")
 	}
 }
+
+// The directory of an organisation's files is shared, so a founding keeps its
+// keys with the person's others; one that has them in the directory, from
+// before, goes on from them there.
+func TestFoundingKeepsItsKeysOutOfTheSharedDirectory(t *testing.T) {
+	o := options(t)
+	user := filepath.Dir(o.Home)
+	o.Home = ""
+	o.Directory = filepath.Join(user, "acme")
+	t.Setenv("HOME", user)
+	if err := os.Mkdir(o.Directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	first, err := Prepare(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := filepath.Join(user, ".config", "aw", "founder", "acme.example")
+	if entries, err := os.ReadDir(o.Directory); first.KeysDirectory != keys || err != nil || len(entries) != 0 {
+		t.Fatalf("keys in %s, and %v in the shared directory, %v", first.KeysDirectory, entries, err)
+	}
+	if first.FinishCommand != "aweb org create --root-domain acme.example NAME" {
+		t.Fatalf("finish: %s", first.FinishCommand)
+	}
+	elsewhere := o
+	elsewhere.Directory = user
+	if again, err := Prepare(elsewhere); err != nil || again.FounderID != first.FounderID {
+		t.Fatalf("from another directory: %+v, %v", again, err)
+	}
+
+	inside := filepath.Join(o.Directory, ".aweb-founder", "acme.example")
+	if err := os.Mkdir(filepath.Dir(inside), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(keys, inside); err != nil {
+		t.Fatal(err)
+	}
+	if home, err := FounderHome(o.Directory, o.Domain); err != nil || home != inside {
+		t.Fatalf("a founding made in the directory: %s, %v", home, err)
+	}
+}
+
+// A founding's home is whole: a copy of it elsewhere, as a backup is, goes on
+// with the keys it holds and not those where it was made.
+func TestACopiedFoundingUsesItsOwnKeys(t *testing.T) {
+	o := options(t)
+	first, err := Prepare(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := o.Home
+	o.Home = filepath.Join(o.Directory, "restored")
+	if err := os.CopyFS(o.Home, os.DirFS(made)); err != nil {
+		t.Fatal(err)
+	}
+	if err := filepath.WalkDir(o.Home, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return os.Chmod(path, 0o700)
+		}
+		return os.Chmod(path, 0o600)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(made); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Prepare(o)
+	if err != nil || restored.FounderID != first.FounderID || restored.DNS != first.DNS {
+		t.Fatalf("the restored founding: %+v, %v", restored, err)
+	}
+	if err := os.WriteFile(filepath.Join(o.Home, "admin.key"), mustRead(t, filepath.Join(o.Home, "founder.key")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Prepare(o); err == nil {
+		t.Fatal("a key that is not the founding's was used")
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func TestDirectCreateWithoutPrepareAndProofRetention(t *testing.T) {
 	original := options(t)
 	if _, err := Prepare(original); err != nil {

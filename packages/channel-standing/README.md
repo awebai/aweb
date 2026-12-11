@@ -34,6 +34,10 @@ presence, and relays what that channel writes
 - each change of the stream's state is logged on stderr, never presented;
 - any other line is ignored.
 
+When a session opens, the plugin says on Claude's screen that it is loaded:
+Claude's banner lists installed plugins only, and says of one loaded from a
+directory that it is not installed.
+
 The plugin's stdout carries MCP only.
 
 With `AWEB_DELIVERY=session`, something else on the host delivers: the plugin

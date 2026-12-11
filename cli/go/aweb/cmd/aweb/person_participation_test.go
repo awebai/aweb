@@ -44,13 +44,13 @@ func newOutsidePersonTeamWorld(t *testing.T, ctx context.Context) personTeamWorl
 	return newPersonTeamWorldWith(t, ctx, true)
 }
 
-func newPersonTeamWorldWith(t *testing.T, ctx context.Context, outside bool) personTeamWorld {
+func newPersonTeamWorldWith(t *testing.T, ctx context.Context, outside bool, serviceEnv ...string) personTeamWorld {
 	t.Helper()
 	t.Setenv("HOME", canonicalDir(t))
 	// The registry signs member standing (AW_COMMAND_STANDING), and the
 	// service requires it on every ordinary team request
 	// (AWEB_MEMBER_STANDING).
-	env := []string{"AW_COMMAND_STANDING=true", "AWEB_MEMBER_STANDING=true"}
+	env := append([]string{"AW_COMMAND_STANDING=true", "AWEB_MEMBER_STANDING=true"}, serviceEnv...)
 	idDomain, idKey := freshDomain(t), newKey(t)
 	if outside {
 		env = append(env, "AW_COMMAND_TEAM_REGISTRY_DOMAIN="+idDomain, "AW_COMMAND_TEAM_REGISTRY_CONTROLLER="+didOf(idKey))

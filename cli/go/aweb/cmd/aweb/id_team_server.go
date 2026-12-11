@@ -364,7 +364,7 @@ func registerTeamWithService(ctx context.Context, teamID, service string, resolv
 		Status    string          `json:"status"`
 		NextSteps json.RawMessage `json:"next_steps"`
 	}
-	if err := postServiceRegister(ctx, base, body, &answer); err != nil {
+	if err := postToService(ctx, "service register", base, "/v1/teams/service-register", body, &answer); err != nil {
 		return teamRegisterOutput{}, err
 	}
 	out := teamRegisterOutput{
@@ -380,10 +380,10 @@ func registerTeamWithService(ctx context.Context, teamID, service string, resolv
 	return out, nil
 }
 
-// postServiceRegister is aw's postTeamRegister: a refusal is the service's
-// answer, its open code kept as the error's code.
-func postServiceRegister(ctx context.Context, base string, body []byte, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/teams/service-register", bytes.NewReader(body))
+// postToService posts body to path of the service at base, for what: a
+// refusal is the service's answer, its open code kept as the error's code.
+func postToService(ctx context.Context, what, base, path string, body []byte, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -401,10 +401,10 @@ func postServiceRegister(ctx context.Context, base string, body []byte, out any)
 	}
 	data, err := awid.ReadAllBounded(resp.Body, limit)
 	if err != nil {
-		return fmt.Errorf("read service register response: %w", err)
+		return fmt.Errorf("read %s response: %w", what, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		refused := fmt.Errorf("service register: %w", &awid.APIError{StatusCode: resp.StatusCode, Body: string(data)})
+		refused := fmt.Errorf("%s: %w", what, &awid.APIError{StatusCode: resp.StatusCode, Body: string(data)})
 		if code := awid.RefusalCode(refused); code != "" {
 			return withErrorCode(code, refused)
 		}

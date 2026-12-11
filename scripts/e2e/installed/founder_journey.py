@@ -61,6 +61,8 @@ CLI = "aweb"
 # user can write, as /tmp is (mode 1777).
 INSTALLED = "/w/aweb-pair"
 DEFAULT_ORIGIN = "https://api.awdid.org"
+# The world's aweb server (installed_world.SERVER_HOST), which a founding at DEFAULT_ORIGIN names to serve its teams.
+SERVICE = "https://service.awebai.org"
 SELF_HOSTED_ORIGIN = "https://registry.founder.test"
 # The fields a founding original keeps from its preparation to every completion of it.
 ORIGINAL = (
@@ -156,8 +158,10 @@ def check_answer(
     }
     dns = answer.get("dns") or {}
     want_value = dns.get("value", "")
+    served = expect.status == "created" and registry == DEFAULT_ORIGIN
     if not (
         exit_ok
+        and answer.get("service_url") == (SERVICE if served else None)
         and seen
         == {
             "status": expect.status,
@@ -172,7 +176,7 @@ def check_answer(
         and want_value.endswith(f"; registry={registry};")
     ):
         raise Unexpected(
-            f"exit {exit_code}, answer {seen}, dns {dns}; expected exit {expect.exit}, {expect}"
+            f"exit {exit_code}, answer {seen}, service {answer.get('service_url')}, dns {dns}; expected exit {expect.exit}, {expect}"
         )
 
 
@@ -195,7 +199,7 @@ def check_chain(failed: dict, completed: dict, required: bool) -> None:
 
 def finish_argv(answer: dict, name: str, domain: str = DOMAIN) -> list[str]:
     """The answer's finish command as argv, NAME supplied: exactly aw org create --root-domain DOMAIN NAME --home
-    HOME [--prove-human]."""
+    HOME [--prove-human]; then --service, at DEFAULT_ORIGIN."""
     try:
         argv = shlex.split(answer.get("finish_command", ""))
     except ValueError as error:
@@ -213,6 +217,8 @@ def finish_argv(answer: dict, name: str, domain: str = DOMAIN) -> list[str]:
             f"the finish command {answer.get('finish_command')!r} is not the expected shape"
         )
     argv[5] = name
+    if answer["registry_url"] == DEFAULT_ORIGIN:
+        argv += ["--service", SERVICE]
     return argv
 
 
@@ -352,8 +358,8 @@ def check_founder_joined(
         "member_did_key": created["founder_key"],
         "member_domain": created["domain"],
         "membership": "active",
-        # No case's team has published a service when somebody joins it.
-        "connected": False,
+        # The founding's teams are served, so joining one connects to it.
+        "connected": True,
     }
     described = stderr.startswith(f"Signing as {created['founder_id']}: ")
     if exit_code != 0 or answer != want or not described:
@@ -508,8 +514,8 @@ def check_person_joined(
         "member_did_key": key,
         "member_domain": domain,
         "membership": "active",
-        # No case's team has published a service when somebody joins it.
-        "connected": False,
+        # The founding's teams are served, so joining one connects to it.
+        "connected": True,
     }
     described = any(
         line.startswith(
@@ -760,8 +766,7 @@ def check_loss(lines: list, target: tuple[str, str]) -> None:
         )
 
 
-# Case k's judges, from AW Tests' shapes at 21c5c074 (f0f4a64f): the service binding (K1, K2), each person's
-# connect (K3 Bob at his terminal, K4 the founder with none), Bob's message (K5) and the founder's inbox (K6).
+# Case k's judges, from AW Tests' shapes at 21c5c074 (f0f4a64f): Bob's message (K5) and the founder's inbox (K6).
 SENT_KEYS = {
     "conversation_id",
     "delivered_at",
@@ -802,81 +807,6 @@ def check_unlocks(text: str, person: str, want: int) -> None:
         raise Unexpected(f"{person} was asked to unlock {seen} times; expected {want}")
 
 
-def check_k1(answer: dict, exit_code: int, service: str, team: str = "admin") -> str:
-    """K1 `id team register --service S`: created on a fresh world (service_registration.py:215-217) for TEAM
-    at exactly S, not a dry run (id_team_server.go:39-47, 355-361); the team's controller, which K2's
-    record must name."""
-    ok = (
-        exit_code == 0
-        and answer.get("status") == "created"
-        and str(answer.get("controller_did") or "")
-        and answer.get("awid_team_id") == f"{team}:{DOMAIN}"
-        and answer.get("service_url") == service
-        and answer.get("dry_run") is False
-    )
-    if not ok:
-        raise Unexpected(
-            f"the registration exited {exit_code} with {answer}; expected created for {team}:{DOMAIN} "
-            f"at {service} with its controller"
-        )
-    return answer["controller_did"]
-
-
-def check_k2(
-    answer: dict, exit_code: int, service: str, controller: str, team: str = "admin"
-) -> None:
-    """K2 `id team set-server`: published and read back through the founder authority's signed team read
-    (id_team_server.go:409-448): TEAM, exactly S, under K1's key, with its audience, time and registry."""
-    ok = (
-        exit_code == 0
-        and answer.get("status") == "published"
-        and answer.get("team_id") == f"{team}:{DOMAIN}"
-        and answer.get("server_url") == service
-        and answer.get("team_did_key") == controller
-        and all(answer.get(k) for k in ("audience", "issued_at", "registry_url"))
-    )
-    if not ok:
-        raise Unexpected(
-            f"set-server exited {exit_code} with {answer}; expected {service} published for "
-            f"{team}:{DOMAIN} under {controller}"
-        )
-
-
-def check_connected(
-    answer: dict,
-    exit_code: int,
-    text: str,
-    service: str,
-    alias: str,
-    person: str,
-    unlocks: int,
-    least: int,
-) -> None:
-    """K3/K4 `workspace connect --human`: connected to S for the admin team as PERSON with ALIAS and a workspace
-    (workspace_connect.go:45-53); exit 0 is the evidence that the service answered agent_type human. For the
-    founder (K4) the proof of no keychain is exit 0 with no terminal: the call runs with no TTY, where any keychain
-    fallback refuses at p.Terminal() (person_custody.go:71-74); the zero unlock prompts in its stderr are only a
-    second sign."""
-    ok = (
-        exit_code == 0
-        and answer.get("status") == "connected"
-        and answer.get("team_id") == f"admin:{DOMAIN}"
-        and answer.get("aweb_url") == service
-        and answer.get("workspace_id")
-        and answer.get("alias") == alias
-        and answer.get("stable_id") == person
-    )
-    if not ok:
-        raise Unexpected(
-            f"{alias}'s connect exited {exit_code} with {answer}; expected connected to {service}"
-        )
-    check_unlocks(text, person, unlocks)
-    if not unlocks:
-        check_told(text, f"Signing as {person}: ")
-    elif signatures(text, person) < least:
-        raise Unexpected(f"{alias}'s connect described fewer than {least} signatures")
-
-
 def check_sent(
     answer: dict,
     exit_code: int,
@@ -915,8 +845,8 @@ def check_inbox(
     reader: str,
 ) -> None:
     """K6 `mail inbox --human`: Bob's message under `messages`, from bob with his ids, Hello / From Bob, verified
-    (awid/mail.go:674-718; signing.go:39). The founder's custody is proved by exit 0 with no terminal (see
-    check_connected); the zero unlock prompts in stderr are a second sign."""
+    (awid/mail.go:674-718; signing.go:39). The founder's custody is proved by exit 0 with no terminal, where
+    any keychain refuses; the zero unlock prompts in stderr are a second sign."""
     found = [
         m
         for m in answer.get("messages") or []
@@ -987,9 +917,8 @@ CASES = {
         "namespaces": ["awebai.org", "alice-org.test"],
         "services": "alice-org.test",
     },
-    # AW Tests' case K (98820934) at 21c5c074: D1 founded, J1, J3's Bob joined, then the admin team bound to the
-    # world's stock aweb server (founder_world FOUNDER_SERVER, member standing off), both people connected, Bob's
-    # message and the founder's inbox.
+    # AW Tests' case K (98820934) at 21c5c074: D1 founded, J1, J3's Bob joined, Bob's message and the founder's
+    # inbox.
     "k": {
         "origin": DEFAULT_ORIGIN,
         "loss": None,
@@ -1619,6 +1548,8 @@ class Journey:
             "/w/homes/direct",
             "--member-name",
             "founder",
+            "--service",
+            SERVICE,
         ]
         self.created(
             "create-direct",
@@ -2706,13 +2637,6 @@ class Journey:
             machine,
         )
 
-    def service(self) -> str:
-        """The origin of the world's started aweb server."""
-        server = self.state.get("server", {})
-        if server.get("live") != "200" or not server.get("origin"):
-            raise Unexpected("the world has no started aweb server")
-        return server["origin"]
-
     def founded_and_joined(self) -> dict:
         """D1 founded, as w1 founds it, with no founder-read, and J1: its founder joined; the create's answer."""
         prepared = self.prepare("main")
@@ -2729,101 +2653,7 @@ class Journey:
         self.founder_join("founder-join", first)
         return first
 
-    def bind_team(self, team: str, service: str) -> None:
-        """K1 and K2: TEAM registered with SERVICE and its server record published, by the founder home, whose own
-        team keys the commands leave as they were."""
-        keys = self.fs / "homes" / "main" / "team-keys"
-
-        def held() -> list[str]:
-            return sorted(str(k.relative_to(keys)) for k in keys.glob("*/*.key"))
-
-        if held() != [f"{DOMAIN}/main.key"]:
-            raise Unexpected(f"the founder home holds the team keys {held()} before K1")
-        # K1: the team registered with the service.
-        registered = self.native_raw(
-            "k1-register",
-            [
-                CLI,
-                "id",
-                "team",
-                "register",
-                "--team",
-                f"{team}:{DOMAIN}",
-                "--service",
-                service,
-                "--founder-home",
-                "/w/homes/main",
-                "--json",
-            ],
-        )
-        controller = check_k1(
-            self.answer_of("k1-register", registered),
-            registered.returncode,
-            service,
-            team,
-        )
-        # K2: the team's server record published and read back by set-server itself.
-        published = self.native_raw(
-            "k2-set-server",
-            [
-                CLI,
-                "id",
-                "team",
-                "set-server",
-                "--team",
-                team,
-                "--namespace",
-                DOMAIN,
-                "--url",
-                service,
-                "--founder-home",
-                "/w/homes/main",
-                "--json",
-            ],
-        )
-        check_k2(
-            self.answer_of("k2-set-server", published),
-            published.returncode,
-            service,
-            controller,
-            team,
-        )
-        if held() != [f"{DOMAIN}/main.key"]:
-            raise Unexpected(f"the founder home holds the team keys {held()} after K2")
-
-    def connect_founder(self, first: dict, service: str) -> None:
-        """K4: the founder connects to SERVICE for her admin team."""
-        # K4: the founder connects with no terminal and no unlock.
-        connected = self.native_raw(
-            "k4-founder-connect",
-            [
-                CLI,
-                "workspace",
-                "connect",
-                "--human",
-                first["founder_id"],
-                "--human-domain",
-                DOMAIN,
-                "--service",
-                service,
-                "--team",
-                f"admin:{DOMAIN}",
-                "--json",
-            ],
-        )
-        check_connected(
-            self.answer_of("k4-founder-connect", connected),
-            connected.returncode,
-            connected.stderr,
-            service,
-            "founder",
-            first["founder_id"],
-            unlocks=0,
-            least=1,
-        )
-
     def k(self) -> None:
-        service = self.service()
         first = self.founded_and_joined()
         # J3: the founding home invites an outside keychain person, who joins at his own terminal.
         self.issue_namespace()
@@ -2865,33 +2695,6 @@ class Journey:
             certificate,
         )
         self.roster(first, [person_row(first, certificate, bob, bob_key)])
-        self.bind_team("admin", service)
-        team = ["--service", service, "--team", f"admin:{DOMAIN}", "--json"]
-        # K3: Bob connects at his terminal, one unlock.
-        answer, terminal = self.person_command(
-            "k3-bob-connect",
-            bob,
-            [
-                "workspace",
-                "connect",
-                "--human",
-                bob,
-                "--human-domain",
-                PERSON_DOMAIN,
-                *team,
-            ],
-        )
-        check_connected(
-            answer,
-            terminal["exit"],
-            terminal["stdout"],
-            service,
-            "bob",
-            bob,
-            unlocks=1,
-            least=1,
-        )
-        self.connect_founder(first, service)
         # K5: Bob's message to the founder, one unlock, at least two signatures.
         answer, terminal = self.person_command(
             "k5-bob-send",
@@ -2952,10 +2755,8 @@ class Journey:
         self.add_machine(bob, PERSON_DOMAIN)
 
     def s(self) -> None:
-        service = self.service()
         self.prepare_spawner()
         first = self.founded_and_joined()
-        self.bind_team("main", service)
         founder, here = first["founder_id"], self.fs / "cwd"
         # S1: a HOME where nobody has signed in, the founder's own before her machine is added, and the admin team.
         (self.fs / "stranger").mkdir(mode=0o700)
@@ -3010,7 +2811,8 @@ class Journey:
             raise Unexpected(f"the crew team's create answered {created}")
         # Whoever creates a team is in it.
         self.spawn_refused("s4-spawn-either", "E_BAD_ARGS")
-        # S5: in another organisation's main team, which she joins, nothing here can admit an agent.
+        # S5: in another organisation's main team, which she joins, the start asks its founder's key holder: none
+        # answers here, and nothing of the agent is left.
         second = self.prepare(
             "second-org", name="s5-prepare", domain=SECOND_DOMAIN, cwd="/w/cwd-second"
         )
@@ -3026,7 +2828,9 @@ class Journey:
         check_originals(second, created, ORIGINAL)
         check_retained_other(created, first)
         self.join_second(first)
-        self.spawn_refused("s5-spawn-second", "E_TEAM_ADMISSION", cwd="cwd-second")
+        self.spawn_refused(
+            "s5-spawn-second", "E_REQUIRED_HOOK_FAILED", cwd="cwd-second"
+        )
 
     def wake_status(self, name: str, home: str) -> dict:
         return self.native_ok(name, [CLI, "wake", "status", "--home", home, "--json"])
