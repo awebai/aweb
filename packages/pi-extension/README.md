@@ -113,7 +113,8 @@ After a first install, an already-running current Pi can load the package with
 
 ## Delivery behavior
 
-- Mail and chat **wake** the LLM so it can read and respond.
+- Mail and chat **wake** the LLM so it can read and respond. A wake that arrives while Pi is busy (a run, a retry, a compaction) is held by the extension and handed to Pi when it is idle again, so it neither interrupts the run nor is lost when the run is interrupted. Several held wakes arrive together, in order, and start one run.
+- Mail is marked read on the server once its message is in the Pi session, not when it is received. A mail the session never showed (Pi exited first) stays unread: `aw mail inbox` shows it.
 - A waiting chat sender or a control signal (pause / resume / interrupt) **steers** the active turn.
 - Ambient work and claim notifications are **queued** for the next natural turn — they inform without interrupting focused work.
 

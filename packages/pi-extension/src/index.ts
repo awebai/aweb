@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
+  ackMessage,
   type ActivityEmitter,
   createActivityEmitter,
   endActivity,
@@ -269,6 +270,21 @@ export function handlePiStreamState(
   log(formatEventStreamState(state));
 }
 
+// Marks a mail read once Pi has it in the session. A mail that never gets
+// there (the session ended first) stays unread, where `aw mail inbox` shows it.
+export function acknowledgePresentedMail(
+  client: Parameters<typeof ackMessage>[0],
+  awakening: ChannelAwakening,
+  warn: (message: string) => void = console.warn,
+): Promise<void> {
+  const id = awakening.meta.message_id;
+  if (awakening.kind !== "mail" || !id) return Promise.resolve();
+  return ackMessage(client, id).catch((error) => {
+    const detail = error instanceof Error ? error.message : String(error);
+    warn(`aweb: could not mark mail ${JSON.stringify(id)} read: ${detail}`);
+  });
+}
+
 export function createPiAwakeningHandler(wakeDispatcher: WakeDispatcher | undefined) {
   return (awakening: ChannelAwakening) => {
     if (!wakeDispatcher) return Promise.reject(new Error("Pi wake dispatcher is unavailable"));
@@ -282,6 +298,14 @@ export default function awebPiExtension(pi: ExtensionAPI) {
   registerActivityHandlers(pi, () => activity);
   let channelLoop: Promise<void> | undefined;
   let wakeDispatcher: WakeDispatcher | undefined;
+  // Wakes a closed dispatcher still held. Their mail is unread on the server
+  // but already marked dispatched, so the stream will not present it again:
+  // the next session of this process takes them over.
+  let carriedWakes: ChannelAwakening[] = [];
+  const closeWakeDispatcher = (reason: string) => {
+    if (wakeDispatcher) carriedWakes.push(...wakeDispatcher.close(new Error(reason)));
+    wakeDispatcher = undefined;
+  };
   const wakeLog = createWakeLogger();
   installWakeDiagnostics(wakeLog);
 
@@ -293,12 +317,22 @@ export default function awebPiExtension(pi: ExtensionAPI) {
     return reason ? { block: true, reason } : undefined;
   });
 
-  pi.on("turn_start", () => {
-    wakeDispatcher?.setTurnActive(true);
+  // Busy is Pi's own ctx.isIdle(), read when a wake is dispatched. These
+  // events only tell the dispatcher when to look again. agent_settled is the
+  // final idle signal (agent_end is not: a retry, a compaction or a queued
+  // message may follow); the installed Pi types may predate it.
+  pi.on("agent_start", () => {
+    wakeDispatcher?.runStarted();
   });
-
-  pi.on("turn_end", () => {
-    wakeDispatcher?.setTurnActive(false);
+  (pi.on as unknown as (event: string, handler: () => void) => void)("agent_settled", () => {
+    wakeDispatcher?.flushHeld();
+  });
+  pi.on("session_compact", () => {
+    wakeDispatcher?.flushHeld();
+  });
+  pi.on("message_end", (event) => {
+    wakeDispatcher?.messageEntered(event.message);
+    return undefined;
   });
 
   pi.on("session_shutdown", async () => {
@@ -307,8 +341,7 @@ export default function awebPiExtension(pi: ExtensionAPI) {
     await endActivity(ending);
     abortController?.abort();
     abortController = undefined;
-    wakeDispatcher?.close(new Error("Pi session shut down before wake delivery"));
-    wakeDispatcher = undefined;
+    closeWakeDispatcher("Pi session shut down before wake delivery");
     await channelLoop;
   });
 
@@ -317,8 +350,7 @@ export default function awebPiExtension(pi: ExtensionAPI) {
     activity = undefined;
     await endActivity(replaced);
     abortController?.abort();
-    wakeDispatcher?.close(new Error("Pi session replaced before wake delivery"));
-    wakeDispatcher = undefined;
+    closeWakeDispatcher("Pi session replaced before wake delivery");
     await channelLoop;
     abortController = new AbortController();
 
@@ -434,7 +466,13 @@ export default function awebPiExtension(pi: ExtensionAPI) {
       identityHome: config.identityHome!, kind: "pi-extension", did: config.did, stableID: config.stableID,
       onError: (message) => console.warn(message),
     });
-    wakeDispatcher = createWakeDispatcher(pi, wakeLog);
+    wakeDispatcher = createWakeDispatcher(pi, wakeLog, {
+      isBusy: () => !ctx.isIdle(),
+      onPresented: (awakening) => acknowledgePresentedMail(client, awakening),
+    });
+    for (const awakening of carriedWakes.splice(0)) {
+      wakeDispatcher.enqueue(awakening).catch(() => {});
+    }
     const self = {
       alias: config.alias,
       address: config.address,
@@ -450,6 +488,10 @@ export default function awebPiExtension(pi: ExtensionAPI) {
       teamID: config.teamID,
       workdir: ctx.cwd,
       onAwakening: (awakening) => createPiAwakeningHandler(wakeDispatcher)(awakening),
+      // The dispatcher accepts a wake before Pi shows it (it holds mail while
+      // Pi is busy), so acceptance is not presentation. Mail is acknowledged
+      // by acknowledgePresentedMail once its message is in the session.
+      mailAcknowledgment: "manual",
       onChatPresented: (sessionID, options) => activity?.chatWakeDelivered(sessionID, options),
       onStreamState: (state) => handlePiStreamState(state, ctx),
       reloadCredentials: createChannelCredentialReload({

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Mail and non-waiting chat that arrive while Pi is busy are held by the
+  extension and delivered when Pi is idle, instead of going into Pi's
+  follow-up queue. An interrupt (Esc) clears that queue, so such a message was
+  lost silently (#68, #388). Held messages are delivered in order and start one
+  run.
+- "Busy" is now Pi's own `ctx.isIdle()`, not `turn_start`/`turn_end`. Those
+  bracket one model response, so a mail that arrived between two responses of
+  a run, typically during an automatic compaction, was injected mid-run as a
+  steer (#388).
+- Mail is marked read once its message is in the Pi session (`message_end`),
+  not when Pi's `sendMessage` returns. Mail that never reached the session
+  stays unread.
+- Wakes still held when a session is replaced are delivered in the next
+  session of the same Pi process.
+
 ## 0.4.0
 
 - Publish live agent activity for the session when the host owner opts in
