@@ -331,7 +331,7 @@ signed payload carries one more field, `thread_act`:
 | `{"act":"ask","choices":["Red","Blue"]}` | the agent, to its person | no question is open and the thread is not resolved |
 | `{"act":"answer","choice":2,"question":"MESSAGE_ID","text":"Blue"}` | the person asked | that question is open, and `text` is its choice of that number |
 | `{"act":"withdraw","question":"MESSAGE_ID"}` | the agent that asked | that question is open |
-| `{"act":"resolve"}`, `{"act":"reopen"}` | either | a question was asked and none is open; the thread is not so already |
+| `{"act":"resolve"}`, `{"act":"reopen"}` | either participant | no question is open and the requested state differs |
 
 Choices are numbered from 1. There are one to five, all different, each one
 line of at most 200 printable characters. The field is canonical JSON, as the
@@ -352,6 +352,12 @@ order, and from signed content alone:
   `verified_legacy` mail does not. An act with any other status is not settled:
   the thread's state is unknown from there, and nothing that depends on it is
   sent.
+- Before a question has been asked, a resolution or reopen must name both
+  parties in its signed payload. The first verified ordinary mail that signs
+  both identities establishes the pair. With a closed question, its asker
+  and addressee are the parties. An ordinary reply leaves the resolution as it
+  was. Earlier clients display these acts as mail and ignore resolve and
+  reopen in a thread with no question.
 - Nothing of it is kept: it is worked out again at each read. Verification is
   against the sender's current key, so once a participant's key changes, an act
   signed with the old one leaves the state unknown.
@@ -361,12 +367,20 @@ withhold mail. An answer is a message and never an approval: it stands in for
 nothing that needs a person's own confirmation.
 
 `aweb mail show --conversation-id ID --json` answers the thread's state as
-`thread`, whatever part of its mail it shows: `resolved`, the `questions`, each
-with its `message_id`, `choices`, `state` (`open`, `answered` or `withdrawn`),
-and, once closed, `closed_by` and the `choice`; and `unknown`, which says why,
-when the state cannot be told. Read `unknown` first: with it, nothing in
-`questions` is to be acted on. `aweb mail threads --state --json` answers it
-for each thread.
+`thread`, whatever part of its mail it shows. `resolved_by` names the mail
+that set the current resolution. Read that mail for its author and timestamp.
+Reopening clears `resolved_by`. Each question has its `message_id`, `to`
+(the addressee's stable ID), `text`, `choices`, and `state` (`open`,
+`answered` or `withdrawn`). `closed_by` names the answer or withdrawal and
+`choice` gives the selected number on an answer.
+
+`text` comes from the signed body with the exact numbered suffix for its
+signed choices removed. If the body lacks that suffix, `text` is null and
+the original mail and signed choices are still available. Read `unknown`
+first. When it is set, keep the mail visible and withhold actions that depend
+on the thread's state. `aweb mail threads --state --json` answers the same
+state for each thread. Thread actions in encrypted conversations are
+currently refused before sending.
 
 ### Inbox and read state
 

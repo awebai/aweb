@@ -57,9 +57,9 @@ func TestAgentAsksItsPerson(t *testing.T) {
 	person := func(args ...string) commandRun {
 		return w.personRun(t, &prompts, append([]string{"mail"}, args...)...)
 	}
-	both := func(conversation string, resolved bool, questions ...threadQuestion) {
+	both := func(conversation, resolvedBy string, questions ...threadQuestion) {
 		t.Helper()
-		want := threadState{Resolved: resolved, Questions: questions}
+		want := threadState{Resolved: resolvedBy != "", ResolvedBy: resolvedBy, Questions: append([]threadQuestion{}, questions...)}
 		for who, run := range map[string]commandRun{"agent": agent("show", "--conversation-id", conversation, "--limit", "1"), "person": person("show", "--conversation-id", conversation)} {
 			if got := run.thread(t).Thread; !reflect.DeepEqual(got, want) {
 				t.Fatalf("the %s reads %+v; want %+v", who, got, want)
@@ -73,10 +73,13 @@ func TestAgentAsksItsPerson(t *testing.T) {
 		t.Fatalf("a refused question was sent: %+v", got.Messages)
 	}
 
-	asked := agent("ask", "--subject", "Colour", "--body", "The page needs one colour.", "--choice", "Red", "--choice", "Blue <é>").thread(t)
+	questionText := "The page needs one colour."
+	ask := agent("ask", "--subject", "Colour", "--body", questionText, "--choice", "Red", "--choice", "Blue <é>")
+	asked := ask.thread(t)
+	t.Logf("ask JSON: %s", ask.stdout)
 	conversation := asked.ConversationID
-	question := threadQuestion{MessageID: asked.MessageID, Choices: []string{"Red", "Blue <é>"}, State: questionOpen}
-	both(conversation, false, question)
+	question := threadQuestion{MessageID: asked.MessageID, To: w.person.Person.StableID, Text: &questionText, Choices: []string{"Red", "Blue <é>"}, State: questionOpen}
+	both(conversation, "", question)
 	got := message(t, person("inbox").inbox(t), asked.MessageID)
 	if got.Body != "The page needs one colour.\n\n1. Red\n2. Blue <é>\n" || got.VerificationStatus != awid.Verified {
 		t.Fatalf("the person received %+v", got)
@@ -86,17 +89,18 @@ func TestAgentAsksItsPerson(t *testing.T) {
 	agent("answer", asked.MessageID, "1").refused(t, "not_asked")
 
 	// Words, even a number, are no answer.
-	if run := person("reply", asked.MessageID, "--body", "2"); run.exit != 0 {
-		t.Fatalf("reply: %s", run.stdout)
+	reply := person("reply", asked.MessageID, "--body", "2").thread(t)
+	if reply.MessageID == "" || reply.ConversationID != conversation {
+		t.Fatalf("the plain reply: %+v, want a message in %s", reply, conversation)
 	}
-	both(conversation, false, question)
+	both(conversation, "", question)
 
 	answered := person("answer", asked.MessageID, "2").thread(t)
 	question.State, question.Choice, question.ClosedBy = questionAnswered, 2, answered.MessageID
 	if answered.MessageID == "" || !reflect.DeepEqual(answered.Thread.Questions, []threadQuestion{question}) {
 		t.Fatalf("the answer: %+v", answered)
 	}
-	both(conversation, false, question)
+	both(conversation, "", question)
 	if got := message(t, agent("inbox").inbox(t), answered.MessageID); got.Body != "2. Blue <é>" || got.FromStableID != w.person.Person.StableID {
 		t.Fatalf("the agent received %+v", got)
 	}
@@ -108,17 +112,19 @@ func TestAgentAsksItsPerson(t *testing.T) {
 	agent("withdraw", asked.MessageID).refused(t, "question_closed")
 
 	// Either resolves it and either reopens it; meanwhile nothing is asked.
-	if got := agent("resolve", conversation).thread(t); !got.Thread.Resolved {
-		t.Fatalf("resolved: %+v", got)
+	resolved := agent("resolve", conversation).thread(t)
+	if resolved.MessageID == "" || resolved.Thread.ResolvedBy != resolved.MessageID {
+		t.Fatalf("resolved: %+v", resolved)
 	}
-	both(conversation, true, question)
+	both(conversation, resolved.MessageID, question)
 	agent("ask", "--conversation-id", conversation, "--body", "And?", "--choice", "Yes").refused(t, "thread_resolved")
 	if got := person("reopen", conversation).thread(t); got.Thread.Resolved {
 		t.Fatalf("reopened: %+v", got)
 	}
-	both(conversation, false, question)
+	both(conversation, "", question)
 
-	second := agent("ask", "--conversation-id", conversation, "--body", "And the size?", "--choice", "Big").thread(t)
+	secondText := "And the size?"
+	second := agent("ask", "--conversation-id", conversation, "--body", secondText, "--choice", "Big").thread(t)
 	if second.ConversationID != conversation {
 		t.Fatalf("asked in %s, want %s", second.ConversationID, conversation)
 	}
@@ -126,8 +132,8 @@ func TestAgentAsksItsPerson(t *testing.T) {
 		t.Fatalf("the person withdrew the agent's question: %s", run.stdout)
 	}
 	withdrawn := agent("withdraw", second.MessageID, "--body", "I found it.").thread(t)
-	closed := threadQuestion{MessageID: second.MessageID, Choices: []string{"Big"}, State: questionWithdrawn, ClosedBy: withdrawn.MessageID}
-	both(conversation, false, question, closed)
+	closed := threadQuestion{MessageID: second.MessageID, To: w.person.Person.StableID, Text: &secondText, Choices: []string{"Big"}, State: questionWithdrawn, ClosedBy: withdrawn.MessageID}
+	both(conversation, "", question, closed)
 	person("answer", second.MessageID, "1").refused(t, "question_closed")
 
 	var listed struct {
@@ -137,6 +143,47 @@ func TestAgentAsksItsPerson(t *testing.T) {
 	if err := json.Unmarshal(run.stdout, &listed); err != nil || run.exit != 0 || len(listed.Conversations) != 1 ||
 		listed.Conversations[0].ConversationID != conversation || len(listed.Conversations[0].Thread.Questions) != 2 {
 		t.Fatalf("the person's threads: %v %s", err, run.stdout)
+	}
+
+	// A person can start an ordinary thread, and the agent continues it.
+	started := person("send", "--to", "helper", "--subject", "Schedule", "--body", "When can we start?").thread(t)
+	if started.MessageID == "" || started.ConversationID == "" || started.ConversationID == conversation {
+		t.Fatalf("the person's new thread: %+v", started)
+	}
+	continued := agent("send", "--conversation-id", started.ConversationID, "--body", "Tomorrow.").thread(t)
+	if continued.MessageID == "" || continued.ConversationID != started.ConversationID {
+		t.Fatalf("the agent's continuation: %+v, want a message in %s", continued, started.ConversationID)
+	}
+	both(started.ConversationID, "")
+	resolve := person("resolve", started.ConversationID)
+	ordinary := resolve.thread(t)
+	t.Logf("ordinary resolve JSON: %s", resolve.stdout)
+	if ordinary.MessageID == "" || ordinary.Thread.ResolvedBy != ordinary.MessageID {
+		t.Fatalf("the resolved ordinary thread: %+v", ordinary)
+	}
+	both(started.ConversationID, ordinary.MessageID)
+	received := message(t, agent("inbox").inbox(t), ordinary.Thread.ResolvedBy)
+	if received.FromStableID != w.person.Person.StableID || received.CreatedAt == "" {
+		t.Fatalf("the referenced resolution mail: %+v", received)
+	}
+	if again := agent("resolve", started.ConversationID).thread(t); again.MessageID != "" || again.Thread.ResolvedBy != ordinary.MessageID {
+		t.Fatalf("the repeated resolve: %+v", again)
+	}
+	person("send", "--conversation-id", started.ConversationID, "--body", "Thanks.").thread(t)
+	both(started.ConversationID, ordinary.MessageID)
+	agent("reopen", started.ConversationID).thread(t)
+	both(started.ConversationID, "")
+	run = person("threads", "--state")
+	if err := json.Unmarshal(run.stdout, &listed); err != nil || run.exit != 0 || len(listed.Conversations) != 2 {
+		t.Fatalf("the person's threads after the ordinary send: %v %s", err, run.stdout)
+	}
+	byID := make(map[string]threadState, 2)
+	for _, item := range listed.Conversations {
+		byID[item.ConversationID] = item.Thread
+	}
+	want := threadState{Questions: []threadQuestion{}}
+	if !reflect.DeepEqual(byID[started.ConversationID], want) {
+		t.Fatalf("the ordinary thread has state %+v, want %+v", byID[started.ConversationID], want)
 	}
 
 	// A question is not asked of a thread with somebody else.
@@ -150,6 +197,46 @@ func threadMailOf(id string, from, to threadIdentity, act awid.ThreadAct) awid.I
 	payload := awid.CanonicalJSON(&awid.MessageEnvelope{FromDID: from.did, FromStableID: from.stableID, ToDID: to.did, ToStableID: to.stableID,
 		Type: "mail", MessageID: id, ConversationID: "thread", ThreadAct: &act})
 	return awid.InboxMessage{MessageID: id, ConversationID: "thread", FromDID: from.did, FromStableID: from.stableID, SignedPayload: payload, VerificationStatus: awid.Verified}
+}
+
+func TestThreadProjectionUsesSignedMail(t *testing.T) {
+	person, agent, other := threadIdentity{"did:key:person", "did:aw:person"}, threadIdentity{"did:key:agent", ""}, threadIdentity{"did:key:other", ""}
+	ask := threadMailOf("q", agent, person, awid.ThreadAct{Act: awid.ThreadAsk, Choices: []string{"Red", "Blue"}})
+	text := "1. Red\n2. Blue\nEarlier notes.\nWhich colour?"
+	body, err := json.Marshal(text + "\n\n1. Red\n2. Blue\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask.SignedPayload = strings.Replace(ask.SignedPayload, `"body":""`, `"body":`+string(body), 1)
+	ask.Body = "A different display body."
+	state := threadStateOf("thread", []awid.InboxMessage{ask})
+	if q := state.open(); q == nil || q.Text == nil || *q.Text != text || q.To != person.stableID {
+		t.Fatalf("verified ask projection: %+v", q)
+	}
+	ask.SignedPayload = strings.Replace(ask.SignedPayload, `2. Blue\n"`, `2. Green\n"`, 1)
+	state = threadStateOf("thread", []awid.InboxMessage{ask})
+	if q := state.open(); q == nil || q.Text != nil || !reflect.DeepEqual(q.Choices, []string{"Red", "Blue"}) {
+		t.Fatalf("signed ask with an unexpected body: %+v", q)
+	}
+
+	ordinary := threadMailOf("m", person, agent, awid.ThreadAct{})
+	resolve := threadMailOf("r", person, agent, awid.ThreadAct{Act: awid.ThreadResolve})
+	for _, rejected := range []awid.InboxMessage{
+		threadMailOf("r", other, agent, awid.ThreadAct{Act: awid.ThreadResolve}),
+		threadMailOf("r", person, other, awid.ThreadAct{Act: awid.ThreadResolve}),
+	} {
+		if got := threadStateOf("thread", []awid.InboxMessage{ordinary, rejected}); got.Resolved {
+			t.Fatalf("resolve outside the signed pair: %+v", got)
+		}
+	}
+	unverified := ordinary
+	unverified.VerificationStatus = awid.Failed
+	if got := threadStateOf("thread", []awid.InboxMessage{unverified, resolve}); got.Resolved {
+		t.Fatalf("unverified mail established participants: %+v", got)
+	}
+	if got := threadStateOf("thread", []awid.InboxMessage{ordinary, resolve}); got.ResolvedBy != resolve.MessageID {
+		t.Fatalf("verified pair's resolve was lost: %+v", got)
+	}
 }
 
 // What a thread's state is when its mail crosses or cannot be checked.

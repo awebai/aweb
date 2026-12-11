@@ -23,17 +23,21 @@ const (
 // threadState is what a thread's signed mail says of its questions, read the
 // same by both participants.
 type threadState struct {
-	Resolved  bool             `json:"resolved"`
-	Questions []threadQuestion `json:"questions"`
+	Resolved   bool             `json:"resolved"`
+	ResolvedBy string           `json:"resolved_by,omitempty"`
+	Questions  []threadQuestion `json:"questions"`
 	// Unknown says why the thread's state cannot be told now: what is above
 	// is only as far as it could be read.
 	Unknown string `json:"unknown,omitempty"`
+	parties [2]string
 }
 
 // threadQuestion is one question of a thread. ClosedBy is the message that
 // answered or withdrew it.
 type threadQuestion struct {
 	MessageID string   `json:"message_id"`
+	To        string   `json:"to"`
+	Text      *string  `json:"text"`
 	Choices   []string `json:"choices"`
 	State     string   `json:"state"`
 	Choice    int      `json:"choice,omitempty"`
@@ -44,6 +48,13 @@ type threadQuestion struct {
 
 // threadIdentity is a participant as a signature names them.
 type threadIdentity struct{ did, stableID string }
+
+func (a threadIdentity) id() string {
+	if a.stableID != "" {
+		return a.stableID
+	}
+	return a.did
+}
 
 // is reports whether both are one identity: its stable ID, which outlives a
 // key, where either has one.
@@ -83,7 +94,16 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage) threadSt
 			continue
 		}
 		act := message.ThreadAct()
-		if act == nil || message.VerificationStatus == awid.Failed || message.VerificationStatus == awid.VerifiedLegacy {
+		if act == nil {
+			if state.parties[0] == "" {
+				sender, recipient := message.SignedMailParties()
+				if sender != "" && recipient != "" && sender != recipient {
+					state.parties = [2]string{sender, recipient}
+				}
+			}
+			continue
+		}
+		if message.VerificationStatus == awid.Failed || message.VerificationStatus == awid.VerifiedLegacy {
 			continue
 		}
 		if message.VerificationStatus != awid.Verified && message.VerificationStatus != awid.VerifiedCustodial {
@@ -94,6 +114,23 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage) threadSt
 		counted[id] = state.apply(id, act)
 	}
 	return state
+}
+
+// resolutionPeer returns the other party if caller can resolve or reopen.
+func (s *threadState) resolutionPeer(caller string) string {
+	parties := s.parties
+	if n := len(s.Questions); n != 0 {
+		last := s.Questions[n-1]
+		parties = [2]string{last.asker.id(), last.person.id()}
+	}
+	switch {
+	case caller != "" && caller == parties[0]:
+		return parties[1]
+	case caller != "" && caller == parties[1]:
+		return parties[0]
+	default:
+		return ""
+	}
 }
 
 // apply reports whether the act counts, having counted it.
@@ -107,7 +144,11 @@ func (s *threadState) apply(id string, act *awid.SignedThreadAct) bool {
 		if open != nil || s.Resolved || person.stableID == "" || person.is(sender) {
 			return false
 		}
-		s.Questions = append(s.Questions, threadQuestion{MessageID: id, Choices: act.Choices, State: questionOpen, asker: sender, person: person})
+		var text *string
+		if context, ok := strings.CutSuffix(act.Body, "\n\n"+numberedChoices(act.Choices)); ok {
+			text = &context
+		}
+		s.Questions = append(s.Questions, threadQuestion{MessageID: id, To: person.stableID, Text: text, Choices: act.Choices, State: questionOpen, asker: sender, person: person})
 	case awid.ThreadAnswer:
 		if !closes || !open.person.is(sender) || act.Choice > len(open.Choices) || open.Choices[act.Choice-1] != act.Text {
 			return false
@@ -120,14 +161,19 @@ func (s *threadState) apply(id string, act *awid.SignedThreadAct) bool {
 		open.State, open.ClosedBy = questionWithdrawn, id
 	case awid.ThreadResolve, awid.ThreadReopen:
 		resolved := act.Act == awid.ThreadResolve
-		if open != nil || len(s.Questions) == 0 || s.Resolved == resolved {
+		if open != nil || s.Resolved == resolved {
 			return false
 		}
-		last := s.Questions[len(s.Questions)-1]
-		if !last.asker.is(sender) && !last.person.is(sender) {
+		peer := s.resolutionPeer(sender.id())
+		if peer == "" || (len(s.Questions) == 0 && peer != (threadIdentity{act.ToDID, act.ToStableID}).id()) {
 			return false
 		}
 		s.Resolved = resolved
+		if resolved {
+			s.ResolvedBy = id
+		} else {
+			s.ResolvedBy = ""
+		}
 	}
 	return true
 }
@@ -229,7 +275,7 @@ func sendThreadAct(ctx context.Context, c messaging, req *awid.SendMessageReques
 func threadMail(conversationID string, messages []awid.InboxMessage, act awid.ThreadAct, body string) (*awid.SendMessageRequest, error) {
 	for _, message := range messages {
 		if awid.StoredRowEncrypted(message.ContentMode, message.MessageVersion, message.Encrypted) {
-			return nil, usage("this thread is encrypted, and a question is plain mail: ask in a new thread")
+			return nil, refuse("encrypted_thread_acts_unsupported", "thread actions are unavailable in this encrypted thread; nothing was sent")
 		}
 	}
 	subject := ""
@@ -503,7 +549,7 @@ func newMailWithdrawCmd() *cobra.Command {
 // newMailResolveCmd marks a thread resolved, or, with reopen, no longer.
 func newMailResolveCmd(reopen bool) *cobra.Command {
 	var human, humanDomain string
-	use, short, act, body := "resolve", "Mark a thread resolved, once its question is closed", awid.ThreadResolve, "Resolved."
+	use, short, act, body := "resolve", "Mark a thread resolved when it has no open question", awid.ThreadResolve, "Resolved."
 	if reopen {
 		use, short, act, body = "reopen", "Reopen a resolved thread", awid.ThreadReopen, "Reopened."
 	}
@@ -527,18 +573,26 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 			if err := unknownThread(state); err != nil {
 				return err
 			}
-			if len(state.Questions) == 0 {
-				return refuse("no_question", "nothing has been asked in this thread")
-			}
 			if state.open() != nil {
 				return refuse("question_open", "this thread has an open question: %s", state.open().MessageID)
-			}
-			if state.Resolved != reopen {
-				return printOutput(cmd, threadActAnswer{ConversationID: conversationID, Thread: state}, formatThreadAct)
 			}
 			req, err := threadMail(conversationID, messages, awid.ThreadAct{Act: act}, body)
 			if err != nil {
 				return err
+			}
+			peer := state.resolutionPeer(c.identity().id())
+			if peer == "" {
+				return refuse("thread_participants_unknown", "the two participants in this thread could not be established for this identity; nothing was sent")
+			}
+			if state.Resolved != reopen {
+				return printOutput(cmd, threadActAnswer{ConversationID: conversationID, Thread: state}, formatThreadAct)
+			}
+			if len(state.Questions) == 0 {
+				if strings.HasPrefix(peer, "did:aw:") {
+					req.ToStableID = peer
+				} else {
+					req.ToDID = peer
+				}
 			}
 			answer, err := sendThreadAct(ctx, c, req)
 			if err != nil {

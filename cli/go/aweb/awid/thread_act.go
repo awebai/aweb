@@ -81,6 +81,7 @@ type SignedThreadAct struct {
 	ThreadAct
 	FromDID, FromStableID string
 	ToDID, ToStableID     string
+	Body                  string
 }
 
 // ThreadAct is the act this mail's sender signed, or nil. It is read from
@@ -88,21 +89,14 @@ type SignedThreadAct struct {
 // its sender. Whether the signature is the sender's is VerificationStatus's
 // to say.
 func (m InboxMessage) ThreadAct() *SignedThreadAct {
-	if m.Encrypted != nil || m.MessageID == "" || m.ConversationID == "" {
+	fields := m.signedMailFields()
+	if fields == nil {
 		return nil
 	}
-	fields := canonicalFields(m.SignedPayload)
-	text := func(name string) string {
-		var value string
-		if json.Unmarshal(fields[name], &value) != nil {
-			return ""
-		}
-		return value
-	}
-	signed := &SignedThreadAct{FromDID: text("from_did"), FromStableID: text("from_stable_id"), ToDID: text("to_did"), ToStableID: text("to_stable_id")}
-	if text("type") != "mail" || text("message_id") != m.MessageID || text("conversation_id") != m.ConversationID ||
-		signed.FromDID == "" || signed.FromDID != m.FromDID || signed.FromStableID != m.FromStableID {
-		return nil
+	signed := &SignedThreadAct{
+		FromDID: fields.text("from_did"), FromStableID: fields.text("from_stable_id"),
+		ToDID: fields.text("to_did"), ToStableID: fields.text("to_stable_id"),
+		Body: fields.text("body"),
 	}
 	if json.Unmarshal(fields["thread_act"], &signed.ThreadAct) != nil {
 		return nil
@@ -113,6 +107,41 @@ func (m InboxMessage) ThreadAct() *SignedThreadAct {
 		return nil
 	}
 	return signed
+}
+
+// SignedMailParties returns the explicit sender and recipient identities a
+// verified plain mail signed for this conversation. A stable ID takes
+// precedence over its signing key, and a legacy route need not name a recipient.
+func (m InboxMessage) SignedMailParties() (sender, recipient string) {
+	if m.VerificationStatus != Verified && m.VerificationStatus != VerifiedCustodial {
+		return "", ""
+	}
+	fields := m.signedMailFields()
+	return firstNonEmptyString(fields.text("from_stable_id"), fields.text("from_did")),
+		firstNonEmptyString(fields.text("to_stable_id"), fields.text("to_did"))
+}
+
+func (m InboxMessage) signedMailFields() canonicalMailFields {
+	if StoredRowEncrypted(m.ContentMode, m.MessageVersion, m.Encrypted) || m.MessageID == "" || m.ConversationID == "" {
+		return nil
+	}
+	fields := canonicalMailFields(canonicalFields(m.SignedPayload))
+	if fields.text("type") != "mail" || fields.text("message_id") != m.MessageID ||
+		fields.text("conversation_id") != m.ConversationID || m.FromDID == "" ||
+		fields.text("from_did") != m.FromDID || fields.text("from_stable_id") != m.FromStableID {
+		return nil
+	}
+	return fields
+}
+
+type canonicalMailFields map[string]json.RawMessage
+
+func (f canonicalMailFields) text(name string) string {
+	var value string
+	if json.Unmarshal(f[name], &value) != nil {
+		return ""
+	}
+	return value
 }
 
 // canonicalFields are the fields of a signed payload written as CanonicalJSON
