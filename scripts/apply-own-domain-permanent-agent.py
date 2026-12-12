@@ -22,10 +22,16 @@ def unique_members(pairs):
     return result
 
 
+def reject_json_constant(_value):
+    raise ValueError("invalid JSON constant in export receipt")
+
+
 def verify_export(raw, team, certificate, owner=None):
     if len(raw) > RECEIPT_LIMIT:
         raise ValueError("export receipt is too large")
-    result = json.loads(raw, object_pairs_hook=unique_members)
+    result = json.loads(
+        raw, object_pairs_hook=unique_members, parse_constant=reject_json_constant
+    )
     if (
         not isinstance(result, dict)
         or result.get("status") != "exported"
@@ -62,8 +68,16 @@ class Setup:
     def interrupt(self, signum, _frame):
         if self.signal is None:
             self.signal = signum
-            if self.child is not None:
-                self.child.terminate()
+            self.stop_child()
+
+    def stop_child(self):
+        if self.child is not None:
+            self.child.terminate()
+            signal.setitimer(signal.ITIMER_REAL, 1)
+
+    def kill_child(self, _signum, _frame):
+        if self.child is not None:
+            self.child.kill()
 
     def run(self, args, *, capture=False, evidence=None, env=None):
         if self.signal is not None:
@@ -76,18 +90,14 @@ class Setup:
         ) as process:
             self.child = process
             if self.signal is not None:
-                process.terminate()
+                self.stop_child()
             try:
-                while True:
-                    try:
-                        output, _ = process.communicate(input=evidence, timeout=1)
-                        break
-                    except subprocess.TimeoutExpired:
-                        evidence = None
-                        if self.signal is not None:
-                            process.kill()
+                # Submit the whole stream once. Older Python retries after a
+                # timeout can stop writing an input pipe before EOF.
+                output, _ = process.communicate(input=evidence)
             finally:
                 self.child = None
+                signal.setitimer(signal.ITIMER_REAL, 0)
             if self.signal is not None:
                 raise InterruptedError
             if process.returncode != 0:
@@ -119,6 +129,7 @@ def main(args):
     setup = Setup()
     for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, setup.interrupt)
+    signal.signal(signal.SIGALRM, setup.kill_child)
     person_env = {
         key: value
         for key, value in os.environ.items()
