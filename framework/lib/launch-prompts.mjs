@@ -27,8 +27,8 @@ const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 
 
 /** What a controller reads on its harness's screen, and the one prompt it may answer:
  *  - `answerClass`: the class its one Enter is recorded under;
- *  - `match(text)`: the entry the screen IS (the only screen that gets the Enter), or null;
- *  - `confirmationShown(text)`: whether any known confirmation is visible after the Enter;
+ *  - `match(text, width)`: the exact entry shown by the screen, or null;
+ *  - `confirmationShown(text, width)`: whether any known confirmation is visible after Enter;
  *  - `unanswered(text)`: before any Enter, a screen that ends the start with no key
  *    (`{status, reason, signatureId, recognition}`), or null;
  *  - `answered(text)`: after the Enter, a screen that is not the entry: `complete` (the start ended
@@ -65,12 +65,12 @@ function claudeDevChannelScreens({ channel, entries, flagIgnoredEntries }) {
  *  (lib/antigravity-screen.mjs) */
 export function antigravityTrustScreens({ workspace }) {
   const SESSION = "antigravity-session";
-  const match = text => matchAntigravityTrust(text, { workspace });
+  const match = (text, width) => matchAntigravityTrust(text, { workspace, width });
   return {
     answerClass: "antigravityWorkspaceTrust",
     answerSettled: true,
     match,
-    confirmationShown: text => match(text) !== null,
+    confirmationShown: (text, width) => match(text, width) !== null,
     unanswered: text => antigravitySessionScreen(text) ? { status: "completed", reason: "recognized launch boundary", signatureId: SESSION, recognition: "session-screen" } : null,
     answered: text => antigravitySessionScreen(text) ? "complete" : hasAntigravityDialog(text) ? "question" : "unknown",
     difference: text => antigravityTrustDifference(text, { workspace }),
@@ -214,7 +214,7 @@ export function createLaunchPromptController({ home, startId, channel, transport
         if (submitted()) {
           // Completion reporting only, never input authority: no key follows.
           last = screen;
-          if (screens.confirmationShown(screen.text)) {
+          if (screens.confirmationShown(screen.text, screen.width)) {
             // Still painted just after the Enter is waited out; back after leaving, or still there
             // after RETURN, it came back.
             if (left || now() - enteredAt >= RETURN) return blocked(screen, "blocked: repeated or unsupported prompt");
@@ -242,7 +242,7 @@ export function createLaunchPromptController({ home, startId, channel, transport
           sleep(Math.min(INTERVAL, remaining()));
           continue;
         }
-        const entry = screens.match(screen.text);
+        const entry = screens.match(screen.text, screen.width);
         if (!entry) {
           // Any other screen restarts a settled question's wait: it must hold still again.
           held = undefined;

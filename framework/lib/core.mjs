@@ -36,7 +36,7 @@ import { isLaunchEnvReference, referenceSource, referenceValue, fileReferenceRem
 import { canonicalHomePath, realPathOrNearest } from "./real-path.mjs";
 import { LAUNCH_HARNESSES } from "./kernel-features.mjs";
 import { antigravityPromptAdvice, antigravityTrustScreens, createLaunchPromptController, neverSettled } from "./launch-prompts.mjs";
-import { antigravityPastedReading, antigravityScreenReading, antigravityTakesInput } from "./antigravity-screen.mjs";
+import { antigravityScreenReading, antigravityTakesInput, readAntigravityPaste } from "./antigravity-screen.mjs";
 import { retainLaunchPromptFrame } from "./launch-prompt-evidence.mjs";
 import { launchChannel, STANDING_PLUGIN, claudeVersionOf, CLAUDE_SESSION_HINT } from "./launch-prompt-fixtures.mjs";
 import { LAUNCH_PANE_FORMAT, launchPaneTarget, launchPromptTransport } from "./launch-prompt-transport.mjs";
@@ -547,7 +547,9 @@ function retainedPromptError(home, instance, target, parentLineageCommitted, lau
     : "If Claude's development-channel confirmation changed, read the prompt and press Enter yourself, or add its captured wording as a tolerance entry in a reviewed change; never broaden the matcher.";
   const name = instance ?? basename(home), socket = target?.socket ? ` -S ${shellWord(target.socket)}` : "";
   const message = isFrameworkPair()
-    ? `${name} is running, but Claude is not ready (${launchPrompts.reason}). If Claude is not set up on this computer yet, run claude once and sign in. Then start ${name} again: aweb stop ${name}, and aweb start ${name}. To see what Claude shows: tmux${socket} attach -t ${shellWord(target?.session ?? name)}`
+    ? harness === "antigravity"
+      ? `${name} did not finish starting Antigravity (${launchPrompts.reason}). Inspect its pane with tmux${socket} attach -t ${shellWord(target?.session ?? name)}. ${advice}`
+      : `${name} is running, but Claude is not ready (${launchPrompts.reason}). If Claude is not set up on this computer yet, run claude once and sign in. Then start ${name} again: aweb stop ${name}, and aweb start ${name}. To see what Claude shows: tmux${socket} attach -t ${shellWord(target?.session ?? name)}`
     : `${launchPrompts.reason}; home and pane retained: inspect ${home}, then use oats session start --home ${shellWord(home)}. ${advice}${hint}`;
   return Object.assign(oatsError("E_SPAWN_INCOMPLETE", message), {
     instance, home, launched: "unknown",
@@ -7656,8 +7658,8 @@ function sessionNoTerminal(s) {
  *    session-input-screen-refusal): agy raises no claim for its dialogs, so its visible screen is
  *    read under the lock after the claims, before any key (antigravityScreenRefusal), and a dialog,
  *    a draft or a screen with no input line refuses E_SESSION_PROMPT_OPEN, nothing typed;
- *    it is read again just before the Enter, where anything but the paste alone keeps the Enter
- *    and refuses with `details.unsubmitted: true` (the text left pasted). */
+ *    it is read again just before Enter. A refusal carries `details.unsubmitted` only when
+ *    the frame confirms the paste is still in the input box. */
 export function inputInstanceSession(home, text) {
   if (typeof text !== "string" || !text.trim() || text.includes("\0") || Buffer.byteLength(text) > 256 * 1024) throw oatsError("E_BAD_ARGS", "session input must be nonempty text without NUL, at most 256 KiB");
   const s = instanceSessionTarget(home);
@@ -7699,14 +7701,13 @@ export function inputInstanceSession(home, text) {
  *    input box at all refuses the same way (`unrecognized`): nothing is typed where it can't be seen.
  *  - Just before Enter, require the input box to show the pasted text or its recognized
  *    placeholder. An empty box leaves delivery pending with E_SESSION_INPUT_FAILED.
- *    Anything else (a dialog that opened during the paste's settle, a
- *    person's keys joined to the paste, an unrecognised screen) sends no Enter and refuses
- *    E_SESSION_PROMPT_OPEN with `details.unsubmitted: true`: the text was pasted and is left in
- *    agy's input line, never cleared, so the next input finds a draft and refuses until a person
- *    answers the dialog or clears the line. */
+ *    A dialog, draft or unreadable screen prevents Enter. `details.unsubmitted` is set only
+ *    when the refused frame confirms the paste is still in the line. */
 function antigravityScreenRefusal(home, name, shown, { pasted } = {}) {
   const after = typeof pasted === "string";
-  const reading = after ? antigravityPastedReading(shown, pasted) : antigravityScreenReading(shown);
+  const { reading, retained } = after
+    ? readAntigravityPaste(shown, pasted)
+    : { reading: antigravityScreenReading(shown), retained: false };
   // (A screen that could not be read says nothing of agy's screens: readiness keeps the last read.)
   if (shown !== null) { try { lastScreenRead(home).write(reading); } catch { /* readiness goes without this read */ } }
   if (antigravityTakesInput(reading)) {
@@ -7718,8 +7719,11 @@ function antigravityScreenRefusal(home, name, shown, { pasted } = {}) {
   const attach = `oats session attach --home ${shellWord(home)}`;
   if (after) {
     const seen = shown === null ? "agy's screen could not be read" : reading === "dialog" ? "agy showed a dialog" : reading === "draft" ? "agy's input line held more than the input's text" : "agy's screen was none OATS recognises";
-    throw Object.assign(oatsError("E_SESSION_PROMPT_OPEN", `${name}: ${seen} just before the Enter, so the input's text was pasted into agy's input line and NOT submitted: no Enter was sent, and the text is left there. Look at the agent's terminal (${attach}): ${reading === "dialog" ? "answer the dialog, then " : ""}send or clear the line; inputs to ${name} are refused until then${reading === "dialog" ? ". If no dialog is open, a dialog's words are quoted on the screen: inputs are refused until they scroll off" : ""}`),
-      { details: { screen: reading ?? "unrecognized", unsubmitted: true } });
+    const action = retained
+      ? `The paste is visible in the input line. Open the pane (${attach}), resolve the dialog, and send or clear the line.`
+      : `Check the pane (${attach}) and retry once the input line is clear.`;
+    throw Object.assign(oatsError("E_SESSION_PROMPT_OPEN", `${name}: ${seen} before submission. ${action}`),
+      { details: { screen: reading ?? "unrecognized", ...(retained ? { unsubmitted: true } : {}) } });
   }
   const why = reading === "dialog" ? `agy shows a dialog, and an input's Enter would answer it with its preselected Yes, so nothing was sent. Answer it in the agent's terminal (${attach}), then send the input again. If no dialog is open, its words are quoted on the screen (a sent line, a reply): every input is refused until they scroll off, so have the agent go on in that terminal`
     : reading === "draft" ? `agy's input line holds a draft, and an input would be joined to it and submitted with it, so nothing was sent. Send or clear the draft in the agent's terminal (${attach}), then send the input again`

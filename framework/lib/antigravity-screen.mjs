@@ -65,19 +65,36 @@ export const ANTIGRAVITY_TRUST_ENTRIES = validateAntigravityTrustEntries(
 
 const withWorkspace = (entry, workspace) => entry.text.split("{workspace}").join(workspace);
 
-/** The trust entry the screen is, for the workspace `workspace` (the directory agy was started in, as
- *  tmux was given it: the home as spelled for a spawn, its real path for a start), or null.
- *  The screen's text rows, less at most one final status row, are compared with the entry's text
- *  (`{workspace}` replaced) with all whitespace removed on both sides: that absorbs agy wrapping
- *  the path at any character, its padding and the pane's width, and nothing else. Never a
- *  contains test: anything else on the screen is no match. */
-export function matchAntigravityTrust(text, { workspace, entries = ANTIGRAVITY_TRUST_ENTRIES } = {}) {
-  if (typeof workspace !== "string" || !workspace) return null;
-  const rows = textRows(text);
-  if (!rows.length) return null;
-  const body = rows.length > 1 && isAntigravityStatusRow(rows.at(-1)) ? rows.slice(0, -1) : rows;
-  const screen = squeeze(body.join(""));
-  return entries.find((entry) => entry.kind === "workspace-trust" && squeeze(withWorkspace(entry, workspace)) === screen) ?? null;
+/** Count the rows that show the exact workspace. An unwrapped path is one row.
+ *  The recorded 80-column agy frame wraps at column 77. Use that layout for wrapped ASCII paths
+ *  and compare each row verbatim. Other layouts have no path evidence for automatic confirmation. */
+function workspaceRowCount(rows, workspace, width) {
+  if (rows[0] === workspace) return 1;
+  const columns = width - 3;
+  if (!Number.isInteger(columns) || columns < 1 || !/^[\x20-\x7e]+$/u.test(workspace)) return 0;
+  for (let offset = 0, row = 0; offset < workspace.length; offset += columns, row++) {
+    if (rows[row] !== workspace.slice(offset, offset + columns)) return 0;
+  }
+  return Math.ceil(workspace.length / columns);
+}
+
+/** Match the captured trust dialog, preserving the displayed workspace path byte for byte.
+ *  Whitespace tolerance applies to the surrounding prompt prose and the trailing status row. */
+export function matchAntigravityTrust(text, { workspace, width, entries = ANTIGRAVITY_TRUST_ENTRIES } = {}) {
+  if (typeof workspace !== "string" || !workspace.startsWith("/") || /[\p{C}\p{Zl}\p{Zp}]/u.test(workspace)) return null;
+  const rows = String(text).split("\n");
+  const titleRow = rows.findIndex(row => !RULE_ROW.test(row));
+  if (titleRow < 0) return null;
+  const pathStart = titleRow + (rows[titleRow + 1] === "" ? 2 : 1);
+  const pathRows = workspaceRowCount(rows.slice(pathStart), workspace, width);
+  if (!pathRows) return null;
+  const promptRows = rows.slice(pathStart + pathRows).filter(row => !RULE_ROW.test(row));
+  if (promptRows.length && isAntigravityStatusRow(collapse(promptRows.at(-1)))) promptRows.pop();
+  const prompt = squeeze(promptRows.join(""));
+  return entries.find((entry) => {
+    const [title, wording] = entry.text.split(" {workspace} ");
+    return entry.kind === "workspace-trust" && rows[titleRow] === title && wording && prompt === squeeze(wording);
+  }) ?? null;
 }
 
 /** Text that, anywhere on the screen, says agy shows a dialog: a selector list's key hint, the
@@ -174,7 +191,7 @@ export function antigravityScreenReading(text) {
   const footer = lastTextRow(text);
   return footerHint(footer, IDLE_HINT) ? "idle" : footerHint(footer, WORKING_HINT) ? "working" : "empty";
 }
-/** Whether a reading (antigravityScreenReading, antigravityPastedReading) lets an input's keys go:
+/** Whether a reading lets an input's keys go:
  *  agy's input line is empty (or holds that input's own paste) and no dialog shows. */
 export const antigravityTakesInput = (reading) => reading === "idle" || reading === "working" || reading === "empty" || reading === "pasted";
 
@@ -188,31 +205,25 @@ export function antigravitySessionScreen(text) {
 // How agy shows a long paste in its input line instead of its text (seen live from 1.5.26: 30 lines,
 // and 1500 characters on one line; 10 lines and 500 characters still show as text; 1.5.27 the same).
 const PASTE_PLACEHOLDER = /^\[Pasted text #\d+ (?:\+(\d+) lines|(\d+) chars)\]$/u;
-/** agy's screen just before the Enter of an input whose `pasted` text is already in the pane (the
- *  second look; upstream Antigravity design, section 2), the same two questions:
- *  `pasted` when the input box (antigravityInputBox) holds that text and nothing else, all
- *  whitespace aside, or the placeholder agy shows for it (`[Pasted text #N +M lines]` with M its
- *  line count, `[Pasted text #N K chars]` with K its length), and no dialog shows outside the box;
- *  else what antigravityScreenReading reads: `dialog`, `draft` (the box holds anything else: a
- *  person's keys joined to the paste), `idle`, `working` or `empty` (the paste is not in the line),
- *  or null (no box). A dialog's words inside the box holding the paste alone are the paste's: only
- *  the rest of the screen is searched for them then. */
-export function antigravityPastedReading(text, pasted) {
-  if (typeof text !== "string") return null;
-  const plain = antigravityScreenReading(text);
-  if (typeof pasted !== "string") return plain;
+/** Read the pane after tmux attempts a paste. Retention requires the visible input box to hold
+ *  this text or its recognized placeholder. A dialog outside that box prevents Enter even when
+ *  the box still proves the text is there. */
+export function readAntigravityPaste(text, pasted) {
+  if (typeof text !== "string") return { reading: null, retained: false };
   const box = antigravityInputBox(text);
-  if (!box) return plain;
+  const fallback = { reading: antigravityScreenReading(text), retained: false };
+  if (!box) return fallback;
   const shown = box.shown;
   const placeholder = shown.match(PASTE_PLACEHOLDER);
   const textLines = pasted.split("\n"), count = placeholder ? Number(placeholder[1] ?? placeholder[2]) : NaN;
   const ours = (squeeze(shown) === squeeze(pasted) && squeeze(pasted) !== "")
     || (placeholder !== null && (placeholder[1] !== undefined ? [textLines.length, textLines.at(-1) === "" ? textLines.length - 1 : -1].includes(count) : [pasted.length, [...pasted].length].includes(count)));
-  if (!ours) return plain;
+  if (!ours) return fallback;
   // The paste's own words are not agy's: a text that quotes a dialog's words is judged by the rest
   // of the screen, the input box left out.
   const lines = text.split("\n");
-  return hasAntigravityDialog(lines.filter((_, i) => i <= box.above || i >= box.below).join("\n")) ? "dialog" : "pasted";
+  const dialog = hasAntigravityDialog(lines.filter((_, i) => i <= box.above || i >= box.below).join("\n"));
+  return { reading: dialog ? "dialog" : "pasted", retained: true };
 }
 /** A reading (antigravityScreenReading) in the words of `oats session inspect`'s `state`, which a
  *  session provider's home already answers: a dialog or a draft is `blocked`; an empty input line

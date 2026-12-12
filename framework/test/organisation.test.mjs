@@ -14,6 +14,7 @@ import { isDeepStrictEqual } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { STANDING_PLUGIN } from "../lib/launch-prompt-fixtures.mjs";
 import { chooseTeam } from "../lib/seat-settings.mjs";
+import { addSchedule, readState, tickWorkspace, withHostLock } from "../lib/schedule.mjs";
 import { unsubmittedPaste } from "../lib/session-input-lock.mjs";
 
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
@@ -221,46 +222,67 @@ const LAUNCHER = fileURLToPath(new URL("../aweb-framework", import.meta.url));
 
 test("aweb spawns and stops a soul that declares Antigravity", { timeout: 60_000 }, async (t) => {
   const org = organisation(t);
+  const dir = join(org.dir, "wrapped-workspace-".repeat(12));
+  mkdirSync(dir);
   const souls = repository(org.base, "souls", {
     souls: ["helper"],
     files: {
       "souls/helper/soul.yaml": "schemaVersion: 2\nname: helper\ndescription: Test soul.\nwork: directory\nmessaging: none\nlaunch:\n  harness: antigravity\n  model: fixture-model\n",
     },
   });
-  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  product: { souls: [helper] }\n`);
+  writeFileSync(join(dir, "aweb-org.yaml"), `organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  product: { souls: [helper] }\n`);
   const agy = writeFixtureExecutable(org.base, join(org.base, "agy"), `#!${process.execPath}
 const fs = require('node:fs');
 fs.writeFileSync('agy-start.json', JSON.stringify({ pid: process.pid, argv: process.argv.slice(2) }));
-const trust = 'Accessing workspace: {workspace} Do you trust the contents of this project? Antigravity CLI requires permission to read, edit, and execute files here. > Yes, I trust this folder No, exit ↑/↓ Navigate · enter Confirm';
 const draw = (text) => process.stdout.write('\\x1b[2J\\x1b[H' + text);
 const rule = '─'.repeat(40);
-function drawInput(draft = '') { draw([rule, '> ' + draft, rule, '? for shortcuts'].join('\\n')); }
+const modeFile = 'agy-fixture-mode';
+const mode = () => fs.existsSync(modeFile) ? fs.readFileSync(modeFile, 'utf8') : 'accept';
+const permission = 'Requesting permission for: fixture\\nRun this command?';
+function drawInput(draft = '', banner = '') { draw([banner, rule, '> ' + draft, rule, '? for shortcuts'].join('\\n')); }
 let trusted = false, blocked = false, draft = '';
-draw(trust.replace('{workspace}', process.env.OATS_INSTANCE_HOME));
+const home = process.env.OATS_INSTANCE_HOME;
+const shown = process.env.OATS_INSTANCE === 'wrong-workspace' ? home.replace('/instances/', '/instance s/') : home;
+const columns = process.stdout.columns - 3;
+const pathRows = [];
+for (let offset = 0; offset < shown.length; offset += columns) pathRows.push(shown.slice(offset, offset + columns));
+fs.writeFileSync('agy-trust-rows.json', JSON.stringify(pathRows));
+draw(['Accessing workspace:', '', ...pathRows, '', 'Do you trust the contents of this project?',
+  'Antigravity CLI requires permission to read, edit, and execute files here.',
+  '> Yes, I trust this folder', '  No, exit', '  ↑/↓ Navigate · enter Confirm'].join('\\n'));
 process.stdin.setRawMode(true);
 process.stdin.resume();
 process.stdin.on('data', (keys) => {
   fs.appendFileSync('agy-keys', keys);
+  const currentMode = mode();
   for (const key of keys.toString()) {
     if (key === '\\r') {
       if (trusted) fs.appendFileSync('agy-submitted', JSON.stringify(draft) + '\\n');
       trusted = true;
       draft = '';
-    } else if (fs.readFileSync('agy-fixture-mode', 'utf8') !== 'drop') {
+    } else if (currentMode !== 'drop' && currentMode !== 'overlay') {
       draft += key;
     }
   }
-  if (trusted) drawInput(draft);
+  if (trusted) {
+    if (currentMode === 'overlay') draw('Fixture overlay');
+    else drawInput(draft, currentMode === 'retain' && draft ? permission : '');
+  }
 });
 process.on('SIGUSR2', () => {
+  if (mode() === 'reset') {
+    draft = '';
+    drawInput();
+    return;
+  }
   blocked = !blocked;
-  if (blocked) draw('Requesting permission for: fixture\\nRun this command?');
+  if (blocked) draw(permission);
   else drawInput();
 });
 `);
   const env = { ...org.env, PATH: `${org.base}:${org.env.PATH}` };
   function run(...args) {
-    const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: org.dir, env, encoding: "utf8", timeout: 45_000 });
+    const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: dir, env, encoding: "utf8", timeout: 45_000 });
     assert.ifError(r.error);
     return r;
   }
@@ -274,6 +296,9 @@ process.on('SIGUSR2', () => {
   assert.equal(meta.harness, "antigravity");
   assert.equal(meta.launch.executable, agy);
   assert.equal(meta.launchPrompts.status, "completed");
+  const pathRows = JSON.parse(readFileSync(join(home, "agy-trust-rows.json"), "utf8"));
+  assert.ok(pathRows.length > 1);
+  assert.equal(pathRows.join(""), home);
   const { pid, argv } = JSON.parse(readFileSync(join(home, "agy-start.json"), "utf8"));
   assert.deepEqual(argv, ["--model", "fixture-model", "-i", "Read TASK.md in this directory first: it is your briefing and your task."]);
   assert.match(readFileSync(join(home, "TASK.md"), "utf8"), /A private fixture task/);
@@ -322,6 +347,41 @@ process.on('SIGUSR2', () => {
   assert.equal(readFileSync(join(home, "agy-submitted"), "utf8"), `${JSON.stringify(message)}\n`);
   assert.equal(await org.fx.inEnv(() => unsubmittedPaste(home).read()), null);
 
+  const scheduled = "Fixture scheduled wake.";
+  await org.fx.inEnv(() => addSchedule(dir, { id: "fixture-wake", cron: "0,5 * * * *", tz: "UTC", kind: "wake", home, message: scheduled }));
+  const tick = async (minute) => (await org.fx.inEnv(() => withHostLock(() => tickWorkspace(dir, {
+    now: new Date(`2026-12-12T10:0${minute}:00Z`), reg: { maxConcurrent: 1 }, wsList: [dir],
+  }))))[0];
+  const keys = () => readFileSync(join(home, "agy-keys"), "utf8");
+  const pendingWake = async () => (await org.fx.inEnv(() => readState(dir))).jobs["fixture-wake"].pendingWake;
+  const resetInput = async () => {
+    writeFileSync(mode, "reset");
+    process.kill(pid, "SIGUSR2");
+    await waitForState("idle");
+    writeFileSync(mode, "accept");
+  };
+  const beforeWake = keys();
+  writeFileSync(mode, "overlay");
+  const unproved = await tick(0);
+  assert.deepEqual([unproved.action, unproved.pending, unproved.held.screen, unproved.held.unsubmitted], ["skipped", true, "unrecognized", undefined]);
+  assert.ok(await pendingWake());
+  assert.equal(keys(), beforeWake + scheduled);
+  await resetInput();
+  assert.equal((await tick(1)).action, "delivered");
+  await waitForState("idle");
+  assert.equal(keys(), `${beforeWake}${scheduled}${scheduled}\r`);
+  assert.equal(await pendingWake(), undefined);
+
+  const beforeRetained = keys();
+  writeFileSync(mode, "retain");
+  const retained = await tick(5);
+  assert.deepEqual([retained.action, retained.pending, retained.held.screen, retained.held.unsubmitted], ["skipped", false, "dialog", true]);
+  assert.equal(await pendingWake(), undefined);
+  assert.equal(keys(), beforeRetained + scheduled);
+  await resetInput();
+  assert.equal(await tick(6), undefined);
+  assert.equal(keys(), beforeRetained + scheduled);
+
   const restarted = run("session", "restart", "--home", home, "--json");
   assert.equal(restarted.status, 0, restarted.stdout + restarted.stderr);
   const restartMeta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
@@ -345,6 +405,24 @@ process.on('SIGUSR2', () => {
   assert.equal(stoppedAgain.status, 0, stoppedAgain.stdout + stoppedAgain.stderr);
   assert.throws(() => process.kill(again.pid, 0), { code: "ESRCH" });
 
+  const machineConfig = join(env.OATS_HOME_DIR, "config", "launch-configs.yaml");
+  mkdirSync(join(machineConfig, ".."), { recursive: true });
+  writeFileSync(machineConfig, JSON.stringify({ "launch-configs": {
+    "fixture-claude": { harness: "claude", executable: agy, args: ["--dangerously-load-development-channels", STANDING_PLUGIN] },
+  } }));
+  for (const [instance, args, advice] of [
+    ["wrong-workspace", [], /Antigravity.*workspace-trust/s],
+    ["blocked-claude", ["--launch-config", "fixture-claude"], /Claude is not ready.*run claude once and sign in/s],
+  ]) {
+    const blockedLaunch = run("spawn", "helper", "--team", "product", "--name", instance, ...args, "--json");
+    assert.notEqual(blockedLaunch.status, 0, blockedLaunch.stdout + blockedLaunch.stderr);
+    const { error } = JSON.parse(blockedLaunch.stdout.trim().split("\n").at(-1));
+    assert.equal(error.code, "E_SPAWN_INCOMPLETE");
+    assert.match(error.message, advice);
+    assert.deepEqual(error.details.launchPrompts.answers, []);
+    assert.equal(existsSync(join(error.details.home, "agy-keys")), false);
+  }
+
   const selected = run("spawn", "helper", "--team", "product", "--name", "selected", "--harness", "antigravity", "--no-launch", "--json");
   assert.equal(selected.status, 0, selected.stdout + selected.stderr);
   const unsupported = run("spawn", "helper", "--team", "product", "--name", "unsupported", "--harness", "no-such-harness", "--json");
@@ -352,7 +430,7 @@ process.on('SIGUSR2', () => {
   const { error } = JSON.parse(unsupported.stdout.trim().split("\n").at(-1));
   assert.equal(error.code, "E_UNSUPPORTED_HARNESS");
   assert.match(error.message, /unknown harness "no-such-harness"/);
-  assert.equal(existsSync(join(org.dir, "agents", "helper", "instances", "unsupported")), false);
+  assert.equal(existsSync(join(dir, "agents", "helper", "instances", "unsupported")), false);
 });
 
 /** An OATS deployment with one agent, `theirs`, and an organisation's directory with none (`under` it, or beside it),

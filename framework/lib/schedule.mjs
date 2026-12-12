@@ -976,11 +976,11 @@ function performWake(def, io, { startIfStopped = true, canStart = true, reserve,
   catch (e) {
     // An agy home's screen holds the wake as a claim does (wakeHold `on-screen`): the input's own
     // check, under its lock (lib/core.mjs antigravityScreenRefusal), found a dialog, a draft or no
-    // input line, and typed nothing. Pending, with no expiry, until agy's input line is empty again:
+    // input line, and sent no Enter. Pending, with no expiry, until agy's input line is empty again:
     // it is typed at the first tick that finds it so, once (one pending wake stands for every later
     // due minute of the job).
     const screen = !seen.provider && e?.code === "E_SESSION_PROMPT_OPEN" ? e.details?.screen : undefined;
-    // `unsubmitted`: refused just before its Enter, the wake's text is already in agy's input line.
+    // `unsubmitted` confirms that the wake's text is still visible in agy's input line.
     // That ends the wake: its text stays in the line for the person's Enter, and it is never typed
     // again, since the person may send that line (never the same wake twice).
     if (typeof screen === "string" && e.details?.unsubmitted === true) return { kind: "wake", action: "skipped", reason: "typed into agy's input line, not submitted: it stays there for the person's Enter, and is not typed again", pending: false, held: { claimReason: null, producer: null, screen, unsubmitted: true } };

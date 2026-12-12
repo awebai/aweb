@@ -247,11 +247,15 @@ shared by its Antigravity instances. [Google's CLI setup guide](https://antigrav
 The CLI reads the instance's `AGENTS.md` and `.agents/skills` from its home.
 The initial prompt tells it to read `TASK.md`. A workspace-trust prompt for
 that exact home can receive one Enter when it matches the captured prompt.
-The CLI writes its own trust entry. Other startup prompts require attention
-in the pane. During a session, automated input waits on dialogs, drafts, and
+For a wrapped path, the launcher compares each visible row with the exact
+path at the recorded wrap width. The CLI writes its own trust entry.
+Unrecognized layouts and other startup prompts require attention in the pane.
+During a session, automated input waits on dialogs, drafts, and
 screens where the framework cannot find the input line. It sends Enter only
-when it sees the current paste or its recognized placeholder. An empty line
-after a paste leaves delivery pending for retry. Start after a lost
+when it sees the current paste or its recognized placeholder. A scheduled
+wake stays pending if the pane cannot confirm the paste. When a dialog blocks
+Enter and the wake text remains visible, the scheduler leaves it for the
+operator to submit and ends that wake. Start after a lost
 session opens a fresh conversation. Transcript capture from `agy` is unavailable.
 The launch and input rules come from the [upstream OATS Antigravity adapter](https://github.com/oats-project/oats/blob/47917be0cbb25935fec2957cf1835d3d8bbeb2b3/docs/design/2026-12-08-antigravity-harness.md).
 
