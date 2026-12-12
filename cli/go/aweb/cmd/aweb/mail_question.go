@@ -313,21 +313,30 @@ func findThreadParticipants(ctx context.Context, c messaging, conversationID str
 	if peer == "" {
 		return nil
 	}
+	item, _ := findIndexedThread(ctx, c, peer, conversationID)
+	return item
+}
+
+// findIndexedThread finds one conversation in the caller's exact-peer mail index.
+func findIndexedThread(ctx context.Context, c messaging, peer, conversationID string) (*awid.ConversationItem, error) {
 	params := awid.ConversationListParams{Limit: 100, ConversationType: "mail", ParticipantDID: peer}
 	seen := map[string]bool{}
 	for {
 		page, err := c.ListConversationsWithParams(ctx, params)
 		if err != nil {
-			return nil
+			return nil, err
 		}
 		for _, item := range page.Conversations {
 			if item.ConversationID == conversationID {
-				return &item
+				return &item, nil
 			}
 		}
 		cursor := strings.TrimSpace(page.NextCursor)
-		if cursor == "" || seen[cursor] {
-			return nil
+		if cursor == "" {
+			return nil, nil
+		}
+		if seen[cursor] {
+			return nil, errors.New("mail conversation index: invalid continuation")
 		}
 		seen[cursor], params.Cursor = true, cursor
 	}
