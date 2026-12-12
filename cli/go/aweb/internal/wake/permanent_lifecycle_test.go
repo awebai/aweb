@@ -93,7 +93,12 @@ func TestPermanentBrokerRejectsInvalidOrFullHistoryBeforeAdmission(t *testing.T)
 	check := cfg.AuthorizePermanentReceive
 	cfg.AuthorizePermanentReceive = func(ctx context.Context, reg Registration, retiring bool) (PermanentReceive, error) {
 		proof, err := check(ctx, reg, retiring)
-		proof.Target = json.RawMessage(`"` + strings.Repeat("x", permanentHistoryMax) + `"`)
+		if err != nil {
+			return proof, err
+		}
+		proof.Target, err = json.Marshal(map[string]string{
+			"run_id": reg.Permanent.RunID, "grant_id": reg.Permanent.GrantID, "padding": strings.Repeat("x", permanentHistoryMax),
+		})
 		return proof, err
 	}
 	b, err := NewBroker(cfg)
