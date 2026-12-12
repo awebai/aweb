@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { fstatSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { runNative } from "./native.mjs";
+import { allowPermanentRelease, confirmPermanentWakeStop, permanentWakeRegistration, readyPermanentWake } from "./permanent-run-wake.mjs";
 
 const PERMANENT_SELECTION_SOURCE = "aweb spawn --permanent";
 export const PERMANENT_GRANT_HOME = ".aweb-permanent-grant";
@@ -40,13 +41,29 @@ function fixtureOwnerFD() {
   return null;
 }
 
-function call(client, verb, request, run) {
+function callPinned(client, args, request, run, ownerFD = null) {
   try {
     const verified = permanentClient(client.path);
     if (verified.path !== client.path || verified.sha256 !== client.sha256) return null;
-    const argv = [verified.path, "id", "permanent-run", verb, "--request-json", "-", "--json"];
-    const result = run(argv, { timeoutMs, input: JSON.stringify(request) + "\n", ownerFD: fixtureOwnerFD() });
+    const result = run([verified.path, ...args], { timeoutMs, input: JSON.stringify(request) + "\n", ownerFD });
     return result.status === 0 ? result.json : null;
+  } catch {
+    return null;
+  }
+}
+
+function call(client, verb, request, run) {
+  return callPinned(client, ["id", "permanent-run", verb, "--request-json", "-", "--json"], request, run, fixtureOwnerFD());
+}
+
+function callWake(receipt, verb, args, input, run) {
+  return callPinned(receipt.client, ["wake", verb, ...args, "--state-dir", receipt.wake_state_dir, "--json"], input, run);
+}
+
+function fixtureWakeDirectory(value) {
+  if (typeof value !== "string" || !isAbsolute(value)) return null;
+  try {
+    return realpathSync(value) === value && lstatSync(value).isDirectory() ? value : null;
   } catch {
     return null;
   }
@@ -74,6 +91,11 @@ export function startPermanentRun({ env, settings, origins, publish, run = runNa
   if (!hasBinding(binding) || !BINDING_KEYS.every(fromPermanentSelection)) {
     return unavailable("the selected permanent run has no verified host binding");
   }
+  const wakeRequested = env.OATS_TEST_PERMANENT_WAKE_STATE_DIR !== undefined;
+  const wakeDirectory = wakeRequested ? fixtureWakeDirectory(env.OATS_TEST_PERMANENT_WAKE_STATE_DIR) : null;
+  if (wakeRequested && (!wakeDirectory || fixtureOwnerFD() === null)) {
+    return unavailable("the disposable wake broker needs a canonical private state directory and its protected owner fixture");
+  }
   const runtime_home = realpathSync(env.OATS_INSTANCE_HOME);
   const grant_home = join(runtime_home, PERMANENT_GRANT_HOME);
   const client = { path: settings.client_path, sha256: settings.client_sha256 };
@@ -87,8 +109,20 @@ export function startPermanentRun({ env, settings, origins, publish, run = runNa
       !WORKER_SCOPES.every((scope) => ack.scopes.includes(scope))) {
     return unavailable("the native owner did not confirm the exact scoped grant; retain the run for reconciliation");
   }
-  publish({ ...receipt, grant_id: ack.grant_id });
-  return { ok: true, env: { AWEB_STANDING_CLIENT: client.path, AWEB_STANDING_IDENTITY_HOME: grant_home } };
+  // The kernel commits this receipt before the register effect. The broker
+  // may need to resolve it even if register's acknowledgement was lost.
+  const minted = { ...receipt, grant_id: ack.grant_id, ...(wakeDirectory ? { wake_state_dir: wakeDirectory } : {}) };
+  publish(minted);
+  const agent = { AWEB_STANDING_CLIENT: client.path, AWEB_STANDING_IDENTITY_HOME: grant_home };
+  if (wakeDirectory) {
+    const registration = permanentWakeRegistration(minted);
+    const ready = callWake(minted, "register", ["--registration-json", "-"], registration, run);
+    if (!readyPermanentWake(ready, registration)) {
+      return unavailable("the disposable wake broker did not confirm the exact live receiver; retain the run for reconciliation");
+    }
+    agent.AWEB_DELIVERY = "session";
+  }
+  return { ok: true, env: agent };
 }
 
 export function retirePermanentRun(env, receipt, run = runNative) {
@@ -108,6 +142,21 @@ export function retirePermanentRun(env, receipt, run = runNative) {
     return incomplete("the permanent run's receipt cannot be verified; the home is kept");
   }
   const { binding, run_id, grant_id } = receipt;
+  if (Object.hasOwn(receipt, "wake_state_dir")) {
+    if (!grant_id || !fixtureWakeDirectory(receipt.wake_state_dir)) {
+      return incomplete("the disposable wake registration intent cannot be verified; the home is kept");
+    }
+    const registration = permanentWakeRegistration(receipt);
+    const live = callWake(receipt, "permanent-receiver", ["--registration-json", "-"], registration, run);
+    if (!allowPermanentRelease(live, registration)) {
+      const receiver = readyPermanentWake(live, registration);
+      const stop = receiver && callWake(receipt, "deregister",
+        ["--home", runtime_home, "--require-managed-stop", "--expect-registration", "-"], receiver, run);
+      if (!confirmPermanentWakeStop(stop, registration, receiver)) {
+        return incomplete("the disposable wake broker did not confirm absence or the exact receiver stop; the home is kept");
+      }
+    }
+  }
   const ack = call(receipt.client, "release", { binding, run_id, runtime_home, ...(grant_id ? { grant_id } : {}) }, run);
   const absent = closed(ack, ["status", "run_id"]) && ack.status === "absent" && grant_id === undefined;
   const revoked = closed(ack, ["status", "run_id", "grant_id"]) && ack.status === "revoked" &&
