@@ -789,6 +789,7 @@ async def _store_mail(
                 agent_id=str(recipient_storage_agent_id)
                 if recipient_storage_agent_id is not None
                 else None,
+                wake_dids=(recipient.get("did_aw"), recipient.get("did_key")),
             ),
             content=content,
             attestation=MailAttestation(
@@ -1066,11 +1067,10 @@ async def _deliver_federated_phase_b(
                 signature=signature,
                 id_chain=id_chain,
             )
-        # Wake the admitted identity whose residence is locked through commit.
-        # Storage row references never become wake or participant authority.
-        record_did_wakes(
-            (recipient.get("did_aw"), recipient.get("did_key")), envelope.type
-        )
+            # Mail storage owns the wake decision for its admitted recipient.
+            record_did_wakes(
+                (recipient.get("did_aw"), recipient.get("did_key")), "chat"
+            )
 
         created_at: datetime = message["created_at"]
         result: dict[str, object] = {

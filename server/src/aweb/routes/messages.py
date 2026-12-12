@@ -13,6 +13,7 @@ from aweb.messaging.mail_attribution import (
     incoming_mail_sql,
     readable_mail_sql,
 )
+from aweb.messaging.thread_notices import ACTIONABLE_MAIL_SQL, UNREAD_MAIL_SQL
 
 from aweb.identity_auth_deps import participant_dids
 from aweb.attachment_service import (
@@ -413,7 +414,7 @@ async def unread_mail_count(
         raise HTTPException(401, "Authenticated identity is missing a routing DID")
     count = await db.get_manager("aweb").fetch_val(
         f"""SELECT COUNT(*) FROM {{{{tables.messages}}}} m
-            WHERE {incoming_mail_sql("$1")} AND m.read_at IS NULL""",
+            WHERE {incoming_mail_sql("$1")} AND {UNREAD_MAIL_SQL}""",
         dids,
     )
     return UnreadMailCount(unread_count=count)
@@ -481,9 +482,13 @@ async def get_inbox(
     if exact_message_id is not None:
         params.append(exact_message_id)
         where_clause += f" AND m.message_id = ${len(params)}"
+        if unread_only:
+            # The wake consumer uses an unread exact fetch. A delivery hint
+            # retained before the notice was classified cannot present it.
+            where_clause += f" AND {ACTIONABLE_MAIL_SQL}"
     else:
         if unread_only:
-            where_clause += " AND m.read_at IS NULL"
+            where_clause += f" AND {UNREAD_MAIL_SQL}"
         if cursor_data is not None:
             try:
                 cursor_created_at = datetime.fromisoformat(

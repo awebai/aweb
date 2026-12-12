@@ -5,6 +5,7 @@ from __future__ import annotations
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 from aweb.messaging.kinds import ContentMode
 from aweb.messaging.mail_attribution import incoming_mail_snapshot_predicate
+from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
 from aweb.messaging.participant_succession import (
     MailSuccessionScope,
     load_mail_succession_scope,
@@ -199,7 +200,7 @@ async def _current_actionable_mail(
                    created_at, content_mode, message_version
             FROM {{{{tables.messages}}}} m
             WHERE {predicate.sql}
-              AND read_at IS NULL
+              AND {UNREAD_MAIL_SQL}
         ),
         windowed AS (
             SELECT message_id, conversation_id, from_did, from_alias, from_address, subject, priority,
