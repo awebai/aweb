@@ -172,3 +172,20 @@ func newPermanentFixtureWakeOutcomeCheck(file *os.File) (func(context.Context, p
 		return owner.checkWakeOutcomeReplay(target)
 	}, nil
 }
+
+// newPermanentFixtureWakeMintReconcile gives the disposable broker access to
+// the original protected run for retirement or rollback before a grant ID is
+// available in the kernel receipt.
+func newPermanentFixtureWakeMintReconcile(file *os.File) (func(context.Context, permanentRunMint) (permanentWakeMintResolution, error), error) {
+	config, err := readPermanentFixtureOwner(file)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, req permanentRunMint) (permanentWakeMintResolution, error) {
+		owner, err := config.selectedOwner(ctx, true)
+		if err != nil {
+			return permanentWakeMintResolution{Status: "pending", RunID: req.RunID}, err
+		}
+		return owner.reconcileWakeMint(ctx, req)
+	}, nil
+}
