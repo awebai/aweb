@@ -8,8 +8,9 @@ import (
 
 // Apply signs record, the organisation's definition, with the controller key
 // that home retained from founding domain, and publishes it at the registry
-// that founding used. The home's founder must still be an admin.
-func Apply(ctx context.Context, home, domain string, client *awid.RegistryClient, record map[string]any) error {
+// that founding used. The home's founder must still be an admin. If supplied,
+// check verifies the proposed configuration with that authority established.
+func Apply(ctx context.Context, home, domain string, client *awid.RegistryClient, record map[string]any, check func() error) error {
 	op, done, err := openFounderTeam(home, "admin:"+domain)
 	if err != nil {
 		return err
@@ -27,6 +28,11 @@ func Apply(ctx context.Context, home, domain string, client *awid.RegistryClient
 	s := op.state
 	if err := op.currentMembership(ctx, client, op.adminTeam(), keys[1]); err != nil {
 		return err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
 	}
 	signed, err := awid.SignOrganisationRecord(record, s.Domain, s.Registry, keys[0])
 	if err != nil {
