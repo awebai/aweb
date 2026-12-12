@@ -85,6 +85,14 @@ test("retirement refuses crossed or missing wake evidence in surviving launch re
     writeFileSync(instance, JSON.stringify({ ...live, capabilityMeta: { [cap]: receipt } }));
     assert.throws(admit, { code: "E_UNIDENTIFIED_INSTANCE_HOME", message: /wake run receipts do not agree/ });
   }
+  for (const receipt of [run, { ...run, wake_state_dir: join(home, "crossed") }, { ...run, wake_state_dir: undefined }]) {
+    writeFileSync(instance, JSON.stringify({ ...live, work: undefined, capabilityMeta: { [cap]: receipt } }));
+    if (receipt === run) {
+      assert.deepEqual(admit().meta.capabilityMeta[cap], run);
+    } else {
+      assert.throws(admit, { code: "E_UNIDENTIFIED_INSTANCE_HOME", message: /wake run receipts do not agree/ });
+    }
+  }
   writeFileSync(instance, JSON.stringify({ modules: [] }));
   assert.deepEqual(admit().meta.capabilityMeta[cap], run);
 });
