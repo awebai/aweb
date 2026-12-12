@@ -133,6 +133,10 @@ func executeTeamExportCert(ctx context.Context, p *personSelection, domain, team
 	if err != nil {
 		return teamExportCertOutput{}, err
 	}
+	return writePersonMembershipHandback(p, request, fetched, path, write)
+}
+
+func writePersonMembershipHandback(p *personSelection, request membershipRequest, fetched *personCertificate, path string, write func(string, []byte) error) (teamExportCertOutput, error) {
 	sum := sha256.Sum256([]byte(fetched.header))
 	handback := awid.MembershipHandback{RegistryURL: fetched.registry, TeamID: request.teamID, CertificateID: request.certificateID, CertificateSHA256: hex.EncodeToString(sum[:]), Certificate: fetched.header}
 	raw, err := exportArtifact(handback)
