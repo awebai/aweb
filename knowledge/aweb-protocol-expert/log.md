@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-12-06
+* **Harvest**: OKF proposal from seat aweb-protocol-expert-bundle-entry with three backing notes, from the review of aweb spawn and the native framework pair. All three are on review branches, not yet on one-organisation.
+* **Creation**: lessons [a foreground child owns the interrupt](/aweb-protocol-expert/lessons/a-foreground-child-owns-the-interrupt.md) (corrected to catch-and-discard, as the landed fix does, not ignore) and [argv stand-ins hide the consumer's order](/aweb-protocol-expert/lessons/argv-stand-ins-hide-the-consumers-order.md); decision [the pair flag is process-local](/aweb-protocol-expert/decisions/the-pair-flag-is-process-local.md), with the rejected environment variable and OATS_CLI_BIN alternatives.
+
 ## 2026-11-06
 * **Fix**: review of the db-access proposal on npm gitHead, PubSub release and stream checkouts: hosted specifics in [stream bodies leave the request connection scope](/aweb-protocol-expert/lessons/stream-bodies-leave-the-request-connection-scope.md) and [an npm tarball publish records no gitHead](/aweb-protocol-expert/lessons/npm-tarball-publish-records-no-githead.md) are stated generically or dropped, as the OSS and Cloud boundary requires.
 * **Update**: [SSE cleanup is cancelled on client disconnect](/aweb-protocol-expert/lessons/sse-cleanup-is-cancelled-on-disconnect.md) and [a PubSub release survives any cancellation](/aweb-protocol-expert/decisions/pubsub-release-survives-any-cancellation.md) link each other: the AnyIO shield covers Starlette's disconnect, not native task cancellation.
