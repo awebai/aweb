@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	aweb "github.com/awebai/aw/aweb"
@@ -84,8 +83,7 @@ func signedTeamClient(ctx context.Context, home standinghome.Home, team string, 
 // selection the request is signed with: its kept team statement, and its ID
 // statement when its identity's registry is not the team's.
 func ordinaryStandingSource(home standinghome.Home, signed standinghome.SignedService) *teamStandingSource {
-	identity := newKeptIDStatementSource(home, signed, identityPinResolver)
-	return &teamStandingSource{home: home, signed: signed, cached: signed.Membership.Standing, identity: identity}
+	return selectedMemberStanding(home, signed, identityPinResolver)
 }
 
 // identityPinResolver reads the _awid record that allows the identity's pin
@@ -116,46 +114,7 @@ func pinnedRegistryResolver(c *aweb.Client, registryURL, domain string) (*awid.R
 
 // recheckTeamKey is the client's one network check; a variable so a test can
 // count it.
-var recheckTeamKey = recheckUnconfirmedTeamKey
-
-// recheckUnconfirmedTeamKey is aw's (cli/go/cmd/aw/team_key_confirmation.go):
-// a membership whose team key is not yet confirmed for this certificate's key
-// is checked at the registry, here the home's pinned registry, before the
-// certificate is used, and the evidence is recorded under the standing
-// home's lock.
-func recheckUnconfirmedTeamKey(ctx context.Context, home standinghome.Home, membership *awconfig.TeamMembership, registryURL string, cert *awid.TeamCertificate) error {
-	if membership.TeamKey == nil {
-		return nil
-	}
-	if membership.TeamKey.State == awid.TeamKeyConfirmed && membership.TeamKey.DIDKey == cert.TeamDIDKey {
-		return nil
-	}
-	registry := awid.NewAWIDRegistryClient(nil, nil)
-	if err := registry.Resolver.TrustRegistryOrigin(registryURL); err != nil {
-		return err
-	}
-	observation, err := registry.CheckTeamCertificateCurrentKey(ctx, awid.CurrentTeamCertificateCheck{
-		RegistryURL: registryURL, Certificate: cert,
-	})
-	if err != nil {
-		return err
-	}
-	if observation.Evidence.State == awid.TeamKeyUnconfirmed && membership.TeamKey.DIDKey == cert.TeamDIDKey {
-		return nil
-	}
-	// teams.yaml is written, so under the standing home's lock, which every
-	// writer of the home holds exclusively (docs/design/aweb-cli.md §3.1);
-	// aw's update rechecks the membership and certificate under it.
-	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
-	if err != nil {
-		return fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
-	}
-	defer lock.Close()
-	return awconfig.RecordTeamKeyEvidence(awconfig.TeamKeyEvidenceUpdate{
-		IdentityHome: home.Root, TeamID: cert.Team, CertificateID: cert.CertificateID,
-		Evidence: observation.Evidence,
-	})
-}
+var recheckTeamKey = recheckStandingTeamKey
 
 // afterBindingRead runs once the home's locked reading has returned; a test
 // sets it to change the home there.
