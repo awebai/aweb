@@ -66,6 +66,19 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 	if err != nil {
 		return permanentRunResult{}, err
 	}
+	if o.foregroundCustody != nil {
+		if err := o.recheckActor(); err != nil {
+			return permanentRunResult{}, err
+		}
+		socket, serviceID, err := o.foregroundCustody(ctx, selection.Home, signed)
+		if err != nil {
+			return permanentRunResult{}, err
+		}
+		if socket == "" || serviceID == "" {
+			return permanentRunResult{}, refuse("permanent_custody_unavailable", "The selected resident's custody provider returned no verified endpoint.")
+		}
+		selection.CustodySocket, selection.CustodyServiceID, selection.CustodyServiceURL = socket, serviceID, signed.Base
+	}
 	if err := checkPermanentCustody(ctx, selection, signed); err != nil {
 		return permanentRunResult{}, err
 	}
@@ -81,6 +94,9 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 	if intent.Phase == runStaged {
 		crashtest.Checkpoint("permanent-run-key-staged", intent.path)
 		if err := o.requireApplied(ctx, req.Binding); err != nil {
+			return permanentRunResult{}, err
+		}
+		if err := o.recheckActor(); err != nil {
 			return permanentRunResult{}, err
 		}
 		// The phase is committed before dispatch. A retry in runPending can
@@ -127,6 +143,9 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 		return permanentRunResult{}, err
 	}
 	if err := provePermanentCustody(ctx, selection, signed, intent, key, checked.GrantID); err != nil {
+		return permanentRunResult{}, permanentRunPending(err)
+	}
+	if err := o.recheckActor(); err != nil {
 		return permanentRunResult{}, permanentRunPending(err)
 	}
 	binding := req.Binding
@@ -178,6 +197,9 @@ func (o permanentRunOwner) release(ctx context.Context, req permanentRunRelease)
 	if req.GrantID != "" && intent.GrantID != "" && req.GrantID != intent.GrantID {
 		return permanentRunResult{}, wrongPermanentGrant()
 	}
+	if err := o.recheckActor(); err != nil {
+		return permanentRunResult{}, err
+	}
 	switch intent.Phase {
 	case "":
 		return permanentRunResult{}, missingPermanentRun()
@@ -210,6 +232,9 @@ func (o permanentRunOwner) release(ctx context.Context, req permanentRunRelease)
 		return permanentRunResult{}, wrongPermanentGrant()
 	}
 	if view.RevokedAt == "" {
+		if err := o.recheckActor(); err != nil {
+			return permanentRunResult{}, err
+		}
 		outcome, _, err := requestGrantRevocation(ctx, client, view.GrantID, intent.Binding.TeamID)
 		if outcome != revocationConfirmed {
 			return permanentRunResult{}, permanentRunPending(err)

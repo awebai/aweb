@@ -41,6 +41,16 @@ type permanentRunOwner struct {
 	resolver awid.TXTResolver
 	actorDID string
 	lookup   func(residentDID, teamID string) (permanentResidentSelection, error)
+
+	foregroundCustody permanentForegroundCustody
+	confirmActor      func() error
+}
+
+func (o permanentRunOwner) recheckActor() error {
+	if o.confirmActor == nil {
+		return nil
+	}
+	return o.confirmActor()
 }
 
 func (o permanentRunOwner) selected(binding permanentRunBinding) (permanentResidentSelection, error) {
@@ -74,6 +84,9 @@ func (o permanentRunOwner) prepare(ctx context.Context, declaration permanentRun
 	}
 	_, signed, _, err := o.currentResident(ctx, selection, binding)
 	if err != nil {
+		return permanentRunBinding{}, err
+	}
+	if err := o.recheckActor(); err != nil {
 		return permanentRunBinding{}, err
 	}
 	binding.ServiceURL = signed.Base
