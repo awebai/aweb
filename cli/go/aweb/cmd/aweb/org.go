@@ -68,6 +68,7 @@ func newOrgCommand() *cobra.Command {
 				return usage("--service: %v", err)
 			}
 		}
+		o.Resolver = teamServiceResolver
 		out, err := orgcreate.Create(cmd.Context(), o)
 		if err == nil && out.Status == "created" {
 			err = serveFounding(cmd.Context(), &out, o.Service, teamServiceResolver, cmd.ErrOrStderr())
