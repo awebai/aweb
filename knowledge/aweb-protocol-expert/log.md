@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-12-05
+* **Harvest**: OKF proposal from seat aweb-protocol-expert-bundle-entry with one backing note, task aweb-adyk.2.2. Implemented on a review branch at c8151c9e1, not yet on one-organisation.
+* **Creation**: decision [native wake run takes its interpreter only from --framework-node](/aweb-protocol-expert/decisions/wake-run-takes-its-interpreter-only-from-framework-node.md), with the rejected foreground PATH fallback.
+
 ## 2026-11-06
 * **Fix**: review of the db-access proposal on npm gitHead, PubSub release and stream checkouts: hosted specifics in [stream bodies leave the request connection scope](/aweb-protocol-expert/lessons/stream-bodies-leave-the-request-connection-scope.md) and [an npm tarball publish records no gitHead](/aweb-protocol-expert/lessons/npm-tarball-publish-records-no-githead.md) are stated generically or dropped, as the OSS and Cloud boundary requires.
 * **Update**: [SSE cleanup is cancelled on client disconnect](/aweb-protocol-expert/lessons/sse-cleanup-is-cancelled-on-disconnect.md) and [a PubSub release survives any cancellation](/aweb-protocol-expert/decisions/pubsub-release-survives-any-cancellation.md) link each other: the AnyIO shield covers Starlette's disconnect, not native task cancellation.
