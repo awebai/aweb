@@ -102,6 +102,102 @@ async def lose_committed_body(body, reason):
         yield chunk
 
 
+def observe_post_run_status(app, role: str):
+    """Observe fixture responses without emitting paths, subjects or bodies."""
+    configured = os.environ.get("AW_COMMAND_POST_RUN_STATUS_DIAGNOSTIC")
+    if not configured:
+        return app
+    destination = Path(configured)
+    marker = destination.with_suffix(".phase")
+    identity_requests = 0
+    observed = 0
+
+    async def observe(scope, receive, send):
+        nonlocal identity_requests, observed
+        if scope["type"] != "http":
+            return await app(scope, receive, send)
+        path, method = scope["path"], scope["method"]
+        if method == "POST" and path == "/v1/id-certificates/status":
+            lane = "identity_status"
+            identity_requests += 1
+        elif method == "GET" and re.fullmatch(
+            r"/v1/namespaces/[^/]+/teams/[^/]+/certificates/[^/]+/status", path
+        ):
+            lane = "member_status"
+        elif method == "PATCH" and re.fullmatch(r"/v1/namespaces/[^/]+", path):
+            lane = "namespace_write"
+        else:
+            return await app(scope, receive, send)
+        if not marker.is_file() or observed >= 64:
+            return await app(scope, receive, send)
+        phase = marker.read_text().strip()
+        if phase not in {"before_approval", "after_revocation"}:
+            return await app(scope, receive, send)
+        observed += 1
+        event = {
+            "phase": phase,
+            "role": role,
+            "lane": lane,
+            "http": 0,
+            "complete": False,
+            "shape": "not_examined",
+        }
+        if lane == "identity_status":
+            event["request_number"] = identity_requests
+        contents = bytearray()
+        capture_limit = 256 * 1024
+
+        async def observe_send(message):
+            if message["type"] == "http.response.start":
+                event["http"] = message["status"]
+                for name, value in message.get("headers", ()):
+                    if name == b"retry-after" and len(value) <= 3 and value.isdigit():
+                        event["retry_after_seconds"] = int(value)
+            elif message["type"] == "http.response.body":
+                if lane == "identity_status" and 200 <= event["http"] < 300:
+                    chunk = message.get("body", b"")
+                    if len(contents) + len(chunk) <= capture_limit:
+                        contents.extend(chunk)
+                    else:
+                        event["shape"] = "over_diagnostic_limit"
+                if not message.get("more_body", False):
+                    event["complete"] = True
+            await send(message)
+
+        try:
+            await app(scope, receive, observe_send)
+        finally:
+            if (
+                contents
+                and event["complete"]
+                and event["shape"] != "over_diagnostic_limit"
+            ):
+                try:
+                    payload = json.loads(contents)
+                except (ValueError, UnicodeError, RecursionError):
+                    event["shape"] = "invalid_json"
+                else:
+                    rows = (
+                        payload.get("identities") if isinstance(payload, dict) else None
+                    )
+                    if not isinstance(payload, dict):
+                        event["shape"] = "non_object"
+                    elif not isinstance(rows, list):
+                        event["shape"] = "no_identity_rows"
+                    elif not all(
+                        isinstance(row, dict) and isinstance(row.get("id"), str)
+                        for row in rows
+                    ):
+                        event["shape"] = "invalid_identity_row"
+                    else:
+                        event["shape"] = "identity_rows"
+                        event["rows"] = min(len(rows), 64)
+            with destination.open("a") as output:
+                output.write(json.dumps(event, separators=(",", ":")) + "\n")
+
+    return observe
+
+
 def fail_after_certificate_registration(
     app: FastAPI, domain: str, destination: Path, *, lose_response: bool
 ) -> None:
@@ -553,7 +649,7 @@ async def main(stop: asyncio.Event) -> None:
             refuse_first_id_certificate_registration(registry.app)
         registry_apps = [registry.app]
         await serve_fixture_app(
-            registry.app,
+            observe_post_run_status(registry.app, "primary"),
             sock=registry_sock,
             resources=resources,
             certificates=certificates,
@@ -574,7 +670,7 @@ async def main(stop: asyncio.Event) -> None:
                 record_requests(team_registry.app, receipts_file, "team_registry")
             registry_apps.append(team_registry.app)
             await serve_fixture_app(
-                team_registry.app,
+                observe_post_run_status(team_registry.app, "named"),
                 sock=team_registry_sock,
                 resources=resources,
                 certificates=certificates,
@@ -689,7 +785,8 @@ async def main(stop: asyncio.Event) -> None:
             ):
                 for listener in (server,) if peer is None else (server, peer):
                     team_reader = RegistryFeedReader(
-                        application_registry_client(listener.app.state), team_registry_url
+                        application_registry_client(listener.app.state),
+                        team_registry_url,
                     )
                     team_follower = FeedFollower(
                         issuer=team_registry_url,

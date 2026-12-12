@@ -48,6 +48,11 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 	}
 	receipts := registryRequests{receipts: filepath.Join(canonicalDir(t), "requests.jsonl")}
 	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", receipts.receipts)
+	var diagnosticPath string
+	if handoff != nil && os.Getenv("AEGI3_POST_RUN_STATUS_DIAGNOSTIC") == "1" {
+		diagnosticPath = filepath.Join(canonicalDir(t), "post-run-status.jsonl")
+		t.Setenv("AW_COMMAND_POST_RUN_STATUS_DIAGNOSTIC", diagnosticPath)
+	}
 	var org foundedOrg
 	var controller standinghome.Home
 	var teamID string
@@ -427,7 +432,9 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 		assertClean(applied.current)
 		assertDelivery()
 		// The first-use setup test exercises revocation on its own fresh lease.
-		return
+		if diagnosticPath == "" {
+			return
+		}
 	}
 
 	restored := org.published(t)
@@ -435,7 +442,23 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 	if err := orgcreate.Apply(ctx, org.home, org.domain, registry, restored, nil); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := run(ownerUserHome, 'y', func() {
+	var beforeSigned json.RawMessage
+	markDiagnosticPhase := func(phase string) {
+		if diagnosticPath != "" {
+			if err := os.WriteFile(strings.TrimSuffix(diagnosticPath, ".jsonl")+".phase", []byte(phase), 0600); err != nil {
+				t.Fatal("write the disposable diagnostic phase")
+			}
+		}
+	}
+	if diagnosticPath != "" {
+		namespace, _, err := registry.GetNamespaceAt(ctx, org.pin, org.domain)
+		if err != nil {
+			t.Fatal("read the signed record before the diagnostic refusal")
+		}
+		beforeSigned = namespace.OrganisationRecord
+		markDiagnosticPhase("before_approval")
+	}
+	out, err := run(ownerUserHome, 'y', func() {
 		authority, err := orgcreate.OpenFounderTeamAuthority(org.home, teamID)
 		if err != nil {
 			t.Fatal(err)
@@ -444,7 +467,40 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 		if err := registry.RevokeCertificate(ctx, org.pin, org.domain, "crew", member.CertificateID, authority.Key); err != nil {
 			t.Fatal(err)
 		}
-	}); err == nil || !strings.Contains(out, "revoked") {
+		markDiagnosticPhase("after_revocation")
+	})
+	if diagnosticPath != "" {
+		assertClean(restored)
+		namespace, _, readErr := registry.GetNamespaceAt(ctx, org.pin, org.domain)
+		if readErr != nil || !bytes.Equal(beforeSigned, namespace.OrganisationRecord) {
+			t.Fatal("diagnostic refusal changed the signed record")
+		}
+		assertDelivery()
+		records, readErr := os.ReadFile(diagnosticPath)
+		if readErr != nil || len(records) > 64*1024 {
+			t.Fatal("read the bounded registry observations")
+		}
+		for _, row := range bytes.Split(bytes.TrimSpace(records), []byte("\n")) {
+			var event struct{ Lane string }
+			if json.Unmarshal(row, &event) != nil || event.Lane == "namespace_write" {
+				t.Fatal("diagnostic refusal attempted publication or produced invalid observation")
+			}
+			t.Logf("AEGI3_STATUS_DIAG %s", row)
+		}
+		switch {
+		case err == nil:
+			t.Fatal("diagnostic command did not refuse")
+		case strings.Contains(out, "verify the declared owner") &&
+			strings.Contains(out, awid.ErrMalformedIDStatus.Error()):
+			t.Log("AEGI3_STATUS_RESULT owner_identity_status_refusal signed_record_equal=true publication_attempts=0")
+		case strings.Contains(out, "verify current membership") && strings.Contains(out, "revoked"):
+			t.Log("AEGI3_STATUS_RESULT revoked_membership_refusal signed_record_equal=true publication_attempts=0")
+		default:
+			t.Fatal("diagnostic refused at an unclassified stage")
+		}
+		return
+	}
+	if err == nil || !strings.Contains(out, "revoked") {
 		t.Fatalf("evidence lost standing after export: %q (%v)", out, err)
 	}
 	assertClean(restored)
