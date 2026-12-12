@@ -20,10 +20,10 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-func prepareOwnDomainPermanentTeam(t *testing.T) (foundedOrg, standinghome.Home, string) {
+func prepareOwnDomainPermanentTeamService(t *testing.T) (foundedOrg, string) {
 	t.Helper()
 	org := foundOrg(t)
-	ctx, resolver, registry := t.Context(), org.stack.TXTResolver(), org.client(t)
+	ctx, registry := t.Context(), org.client(t)
 	service := org.stack.ServerURL
 	org.createTeam(t, "crew")
 	teamID := awid.BuildTeamID(org.domain, "crew")
@@ -44,6 +44,14 @@ func prepareOwnDomainPermanentTeam(t *testing.T) (foundedOrg, standinghome.Home,
 		t.Fatal(err)
 	}
 
+	return org, teamID
+}
+
+func prepareOwnDomainPermanentTeam(t *testing.T) (foundedOrg, standinghome.Home, string) {
+	t.Helper()
+	org, teamID := prepareOwnDomainPermanentTeamService(t)
+	ctx, resolver, service := t.Context(), org.stack.TXTResolver(), org.stack.ServerURL
+
 	controller, err := orgcreate.OpenFounderController(org.home, org.domain)
 	if err != nil {
 		t.Fatal(err)
@@ -60,16 +68,23 @@ func prepareOwnDomainPermanentTeam(t *testing.T) (foundedOrg, standinghome.Home,
 
 func admitOwnDomainPermanentResident(t *testing.T, org foundedOrg, controllerHome standinghome.Home, teamID string, person issuerSelection) (standinghome.Home, idCreateOutput, teamAddMemberOutput) {
 	t.Helper()
+	return admitOwnDomainPermanentResidentWithCreate(t, org, teamID, person, func(destination standinghome.Home) (idCreateOutput, error) {
+		return executeIDCreate(t.Context(), destination, idCreateRequest{
+			Domain: org.domain, Name: "keeper", ControllerHome: controllerHome.Root, Resolver: org.stack.TXTResolver(),
+		})
+	})
+}
+
+func admitOwnDomainPermanentResidentWithCreate(t *testing.T, org foundedOrg, teamID string, person issuerSelection, create func(standinghome.Home) (idCreateOutput, error)) (standinghome.Home, idCreateOutput, teamAddMemberOutput) {
+	t.Helper()
 	ctx, resolver := t.Context(), org.stack.TXTResolver()
 	service := org.stack.ServerURL
-
 	destination := freshHome(t)
-	created, err := executeIDCreate(ctx, destination, idCreateRequest{
-		Domain: org.domain, Name: "keeper", ControllerHome: controllerHome.Root, Resolver: resolver,
-	})
+	created, err := create(destination)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	agent := resolvedHome(t, destination.Root)
 	invite, err := executeIDChildInvite(ctx, person, idChildInviteRequest{
 		Kind: "agent", Recipient: "permanent keeper", SubjectID: created.DIDAW, Expires: time.Hour, Resolver: resolver,
