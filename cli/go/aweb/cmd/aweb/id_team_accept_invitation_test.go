@@ -17,7 +17,7 @@ func TestHostedAcceptCommandSurface(t *testing.T) {
 	if err != nil || command == nil || command.Name() != "accept-invitation" {
 		t.Fatalf("hosted acceptance entry is absent: %v", err)
 	}
-	for _, name := range []string{"invitation-file", "team", "namespace", "name", "service", "expected-binding-file"} {
+	for _, name := range []string{"invitation-file", "team", "namespace", "name", "service", "expected-binding-file", "subject-id"} {
 		if command.Flags().Lookup(name) == nil {
 			t.Errorf("hosted acceptance lacks explicit --%s", name)
 		}

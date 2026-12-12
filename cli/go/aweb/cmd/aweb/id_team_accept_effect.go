@@ -61,10 +61,28 @@ func hostedAcceptPendingAnswer(e seatBindingEffect, r *hostedAcceptRecord, reaso
 }
 
 func newTeamAcceptInvitationCmd() *cobra.Command {
-	var file, team, namespace, name, service, binding string
-	cmd := &cobra.Command{Use: "accept-invitation", Short: "Accept the bound seat's explicit hosted invitation, using its own key", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	var file, team, namespace, name, service, binding, subjectID string
+	cmd := &cobra.Command{Use: "accept-invitation", Short: "Accept the explicit hosted invitation using the selected agent's own key", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
 			return usage("hosted acceptance answers only as JSON: pass --json")
+		}
+		if cmd.Flags().Changed("subject-id") {
+			if cmd.Flags().Changed("expected-binding-file") || !cmd.Flags().Changed("identity-home") || !awid.RegisteredIDValid(subjectID) {
+				return usage("global acceptance requires the registered --subject-id and explicit --identity-home, without --expected-binding-file")
+			}
+			home, err := selectedHome(cmd)
+			if err != nil {
+				return err
+			}
+			request := globalAcceptRequest{file: file, team: team, namespace: namespace, name: name, service: service, subject: subjectID}
+			out, err := executeGlobalHostedAccept(cmd.Context(), home, request, teamServiceResolver)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
+		}
+		if !cmd.Flags().Changed("expected-binding-file") {
+			return usage("select the local seat's --expected-binding-file or the registered agent's --subject-id")
 		}
 		e, err := readSeatBindingEffect(binding, "accept")
 		if err != nil {
@@ -90,10 +108,11 @@ func newTeamAcceptInvitationCmd() *cobra.Command {
 	cmd.Flags().StringVar(&file, "invitation-file", "", "The host's private complete invitation file")
 	cmd.Flags().StringVar(&team, "team", "", "The bound team's name")
 	cmd.Flags().StringVar(&namespace, "namespace", "", "The bound team's namespace")
-	cmd.Flags().StringVar(&name, "name", "", "The seat's final local alias")
+	cmd.Flags().StringVar(&name, "name", "", "The local seat alias or registered agent's canonical name")
 	cmd.Flags().StringVar(&service, "service", "", "The bound team's exact API base")
 	cmd.Flags().StringVar(&binding, "expected-binding-file", "", "The original accept effect input")
-	for _, flag := range []string{"invitation-file", "team", "namespace", "name", "service", "expected-binding-file"} {
+	cmd.Flags().StringVar(&subjectID, "subject-id", "", "The exact registered agent accepting in its own standing home")
+	for _, flag := range []string{"invitation-file", "team", "namespace", "name", "service"} {
 		_ = cmd.MarkFlagRequired(flag)
 	}
 	return cmd
@@ -338,25 +357,36 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 }
 
 func inspectHostedAccept(ctx context.Context, client *awid.Client, token awid.HostedInvitationToken, b seatBinding, seat seatBindingSeat) (awid.AgentInvitationCommitment, error) {
-	request, err := agentinvitation.BuildInspect(token)
+	fields, err := readHostedInvitationInspection(ctx, client, token)
 	if err != nil {
-		return awid.AgentInvitationCommitment{}, seatBindingInputRefusal("supply one complete supported hosted invitation")
+		return awid.AgentInvitationCommitment{}, err
 	}
-	response, err := client.PostAgentInvitation(ctx, awid.AgentInvitationInspect, request.Body())
-	if err != nil {
-		return awid.AgentInvitationCommitment{}, seatBindingUnavailable("the original hosted invitation could not be inspected")
-	}
-	reply, err := awid.DecodeAgentInvitationResponse(awid.AgentInvitationInspect, response.StatusCode(), response.Body())
-	if err != nil {
-		return awid.AgentInvitationCommitment{}, seatBindingMismatch("the service returned no supported fixed-agent invitation claim")
-	}
-	if reply.Kind() != awid.AgentInvitationInspectClaim {
-		return awid.AgentInvitationCommitment{}, seatBindingMismatch("the service could not identify the selected fixed-agent invitation")
-	}
-	fields := reply.Fields()
 	if err := matchHostedAcceptCommitment(fields.Commitment, b, seat); err != nil {
 		return awid.AgentInvitationCommitment{}, err
 	}
+	return openHostedInvitation(fields)
+}
+
+func readHostedInvitationInspection(ctx context.Context, client *awid.Client, token awid.HostedInvitationToken) (awid.AgentInvitationReplyFields, error) {
+	request, err := agentinvitation.BuildInspect(token)
+	if err != nil {
+		return awid.AgentInvitationReplyFields{}, seatBindingInputRefusal("supply one complete supported hosted invitation")
+	}
+	response, err := client.PostAgentInvitation(ctx, awid.AgentInvitationInspect, request.Body())
+	if err != nil {
+		return awid.AgentInvitationReplyFields{}, seatBindingUnavailable("the original hosted invitation could not be inspected")
+	}
+	reply, err := awid.DecodeAgentInvitationResponse(awid.AgentInvitationInspect, response.StatusCode(), response.Body())
+	if err != nil {
+		return awid.AgentInvitationReplyFields{}, seatBindingMismatch("the service returned no supported fixed-agent invitation claim")
+	}
+	if reply.Kind() != awid.AgentInvitationInspectClaim {
+		return awid.AgentInvitationReplyFields{}, seatBindingMismatch("the service could not identify the selected fixed-agent invitation")
+	}
+	return reply.Fields(), nil
+}
+
+func openHostedInvitation(fields awid.AgentInvitationReplyFields) (awid.AgentInvitationCommitment, error) {
 	if fields.Status != "open" {
 		return awid.AgentInvitationCommitment{}, seatBindingMismatch("a new native accept requires the original open invitation; keep any earlier native attempt")
 	}
