@@ -155,3 +155,20 @@ func (config permanentFixtureOwner) selectedOwner(ctx context.Context, checkStan
 	}
 	return owner, nil
 }
+
+// newPermanentFixtureWakeOutcomeCheck builds the owner check for broker
+// outcome replay. The caller supplies the same protected fixture selection as
+// for admission. No grant seat or signing key is returned.
+func newPermanentFixtureWakeOutcomeCheck(file *os.File) (func(context.Context, permanentRunWakeTarget) error, error) {
+	config, err := readPermanentFixtureOwner(file)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, target permanentRunWakeTarget) error {
+		owner, err := config.selectedOwner(ctx, true)
+		if err != nil {
+			return err
+		}
+		return owner.checkWakeOutcomeReplay(target)
+	}, nil
+}
