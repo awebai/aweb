@@ -278,6 +278,18 @@ async def test_pinned_budgeted_status_preserves_response_and_one_lookup(
             assert revoked["team_did_key"] == team_did_key
             assert revoked["status"] == "revoked"
             assert isinstance(revoked["revoked_at"], str)
+
+            def utc_designator(_request, response):
+                status = response.json()
+                status["revoked_at"] = status["revoked_at"].replace("+00:00", "Z")
+                return httpx.Response(200, json=status)
+
+            registry.transport.fault = utc_designator
+            assert await read("dropped") == {
+                **revoked,
+                "revoked_at": revoked["revoked_at"].removesuffix("+00:00") + "Z",
+            }
+            registry.transport.fault = None
             assert await read("missing") is None
 
             def unrelated_not_found(_request, _response):
@@ -300,7 +312,15 @@ async def test_pinned_budgeted_status_preserves_response_and_one_lookup(
 
         assert [str(call.url) for call in registry.transport.calls] == [
             f"{REGISTRY_URL}/v1/namespaces/{domain}/teams/{NAME}/certificates/{certificate_id}/status"
-            for certificate_id in ("kept", "dropped", "missing", "kept", "kept", "kept")
+            for certificate_id in (
+                "kept",
+                "dropped",
+                "dropped",
+                "missing",
+                "kept",
+                "kept",
+                "kept",
+            )
         ]
 
 
@@ -312,7 +332,11 @@ async def test_pinned_budgeted_status_preserves_response_and_one_lookup(
         "invalid-json",
         "non-object",
         "duplicate-member",
+        "duplicate-not-found-detail",
         "missing-key",
+        "invalid-did",
+        "invalid-revoked-at",
+        "unzoned-revoked-at",
         "missing-revoked-at",
         "wrong-team",
         "inconsistent",
@@ -353,8 +377,19 @@ async def test_unreadable_budgeted_status_is_unavailable_and_never_cached(
                 return httpx.Response(
                     200, content=b'{"status":"revoked",' + response.content[1:]
                 )
+            if bad_answer == "duplicate-not-found-detail":
+                return httpx.Response(
+                    404,
+                    content=b'{"detail":"Not Found","detail":"Certificate not found"}',
+                )
             status = response.json()
-            if bad_answer == "missing-key":
+            if bad_answer == "invalid-did":
+                status["team_did_key"] = "did:key:zInvalid"
+            elif bad_answer == "invalid-revoked-at":
+                status.update(status="revoked", revoked_at="invalid")
+            elif bad_answer == "unzoned-revoked-at":
+                status.update(status="revoked", revoked_at="2026-01-01T00:00:00")
+            elif bad_answer == "missing-key":
                 del status["team_did_key"]
             elif bad_answer == "missing-revoked-at":
                 del status["revoked_at"]
@@ -387,16 +422,28 @@ async def test_unreadable_budgeted_status_is_unavailable_and_never_cached(
                 await direct.get_team_certificate_status_fresh(
                     domain, NAME, "kept", registry_url=REGISTRY_URL, budgeted=True
                 )
-            assert raw_error.value.status_code == 502
+            ambiguous_404 = bad_answer == "duplicate-not-found-detail"
+            assert raw_error.value.status_code == (404 if ambiguous_404 else 502)
             for client in (direct, cached):
                 with pytest.raises(RegistryError) as standing_error:
                     await client.team_certificate_standing(domain, NAME, "kept")
-                assert standing_error.value.status_code == 502
+                assert standing_error.value.status_code == (
+                    503 if ambiguous_404 else 502
+                )
 
+            if ambiguous_404:
+                assert (
+                    await direct.get_team_certificate_status_fresh(
+                        domain, NAME, "kept", registry_url=REGISTRY_URL
+                    )
+                    is None
+                )
             registry.transport.fault = None
             assert (
                 await cached.team_certificate_standing(domain, NAME, "kept")
                 is TeamCertificateStanding.ACTIVE
             )
 
-        assert _paths(registry.transport.calls) == [["kept", "status"]] * 4
+        assert _paths(registry.transport.calls) == [["kept", "status"]] * (
+            5 if ambiguous_404 else 4
+        )

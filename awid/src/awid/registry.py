@@ -111,7 +111,7 @@ from awid.signing import canonical_json_bytes, sign_message, verify_did_key_sign
 from awid.team_certificate import TeamCertificateStanding as TeamCertificateStanding
 from awid.team_certificate import evaluate_team_certificate_standing
 from awid.team_ids import build_team_id
-from awid.utc_timestamps import parse_utc_seconds
+from awid.utc_timestamps import parse_utc_seconds, parse_zoned_timestamp
 
 DomainRegistryResolver = Callable[[str], Awaitable[str]]
 # Signs exactly the bytes it is given and answers with its did:key and the raw
@@ -522,14 +522,19 @@ _ADDRESS_CONFLICT_ERRORS = {
 }
 
 
-def _raise_registry_response_error(*, status_code: int, content: bytes) -> None:
+def _raise_registry_response_error(
+    *, status_code: int, content: bytes, reject_duplicate_members: bool
+) -> None:
     """Decode bounded registry errors without interpreting malformed JSON as absence."""
     detail = None
     code = None
     parsed_error = None
     body_is_json = False
     try:
-        parsed_error = json_loads(content)
+        parsed_error = json_loads(
+            content,
+            object_pairs_hook=_unique_json_object if reject_duplicate_members else None,
+        )
         body_is_json = True
         if isinstance(parsed_error, dict):
             raw_detail = parsed_error.get("detail")
@@ -537,7 +542,7 @@ def _raise_registry_response_error(*, status_code: int, content: bytes) -> None:
                 detail = _safe_error_text(str(raw_detail).encode("utf-8"))
             if isinstance(raw_detail, dict) and isinstance(raw_detail.get("code"), str):
                 code = _safe_error_text(raw_detail["code"].encode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError, UnicodeEncodeError):
+    except ValueError:
         # Malformed JSON or non-encodable detail/code remains the original
         # HTTP failure, with a bounded textual fallback and no inferred code.
         detail = None
@@ -618,12 +623,19 @@ def _validate_team_certificate_status(domain: str, name: str, status: Any) -> No
     if (
         status.get("team_id") != build_team_id(domain, name)
         or not isinstance(reported_team_key, str)
-        or not reported_team_key
+        or not validate_did(reported_team_key)
         or "revoked_at" not in status
         or (state, revoked_at is None) not in (("active", True), ("revoked", False))
         or (revoked_at is not None and not isinstance(revoked_at, str))
     ):
         raise RegistryError("Invalid AWID certificate status response", status_code=502)
+    if revoked_at is not None:
+        try:
+            parse_zoned_timestamp(revoked_at)
+        except (ValueError, OverflowError) as exc:
+            raise RegistryError(
+                "Invalid AWID certificate revocation timestamp", status_code=502
+            ) from exc
 
 
 def _team_certificate_standing_from_status(
@@ -1068,7 +1080,9 @@ class RegistryClient:
             ) from exc
         if not 200 <= response.status_code < 300:
             _raise_registry_response_error(
-                status_code=response.status_code, content=response_content
+                status_code=response.status_code,
+                content=response_content,
+                reject_duplicate_members=reject_duplicate_members,
             )
         parsed = {}
         if response_content:
