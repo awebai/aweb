@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -59,6 +60,8 @@ type hostedAcceptMeta struct {
 	RegistryURL       string `json:"registry_url"`
 	APIBase           string `json:"api_base"`
 	MemberDIDKey      string `json:"member_did_key"`
+	SubjectID         string `json:"subject_id,omitempty"`
+	SubjectAddress    string `json:"subject_address,omitempty"`
 	Alias             string `json:"alias"`
 	CreatorID         string `json:"creator_id"`
 	SubjectDomain     string `json:"subject_issuer_domain"`
@@ -135,19 +138,43 @@ func newHostedAcceptRecord(meta hostedAcceptMeta, private hostedAcceptPrivate) *
 }
 
 func hostedAcceptFile(root, bindingID string) awconfig.RecoveryFile {
-	return hostedAcceptFileNamed(root, bindingID+".json")
+	return hostedAcceptFileAt(root, bindingID, false)
 }
 
 func hostedAcceptStatedFile(root, bindingID string) awconfig.RecoveryFile {
-	return hostedAcceptFileNamed(root, bindingID+".request")
+	return hostedAcceptFileNamed(root, "hosted", bindingID+".request")
 }
 
 func hostedAcceptRefusalFile(root, bindingID string) awconfig.RecoveryFile {
-	return hostedAcceptFileNamed(root, bindingID+".refused")
+	return hostedAcceptFileNamed(root, "hosted", bindingID+".refused")
 }
 
-func hostedAcceptFileNamed(root, name string) awconfig.RecoveryFile {
-	return awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: root}, Name: filepath.Join(standinghome.AdmissionsDir, "hosted", name)}
+func hostedAcceptFileNamed(root, dir, name string) awconfig.RecoveryFile {
+	return awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: root}, Name: filepath.Join(standinghome.AdmissionsDir, dir, name)}
+}
+
+func hostedAcceptFileAt(root, bindingID string, global bool) awconfig.RecoveryFile {
+	dir := "hosted"
+	if global {
+		dir = "hosted-global"
+	}
+	return hostedAcceptFileNamed(root, dir, bindingID+".json")
+}
+
+func (m hostedAcceptMeta) subject() (id, scope, nameField string) {
+	if m.SubjectID != "" {
+		return m.SubjectID, awid.IdentityModeGlobal, "name"
+	}
+	return m.MemberDIDKey, awid.IdentityModeLocal, "alias"
+}
+
+func (m hostedAcceptMeta) matchesCertificate(cert *awid.TeamCertificate) bool {
+	_, scope, _ := m.subject()
+	if cert.Team != m.TeamID || cert.TeamDIDKey != m.TeamDIDKey || cert.MemberDIDKey != m.MemberDIDKey ||
+		cert.CertificateID != m.CertificateID || cert.Alias != m.Alias || cert.IdentityScope != scope || cert.MemberDIDAW != m.SubjectID {
+		return false
+	}
+	return cert.MemberAddress == "" || cert.MemberAddress == m.SubjectAddress
 }
 
 func (r *hostedAcceptRecord) check(bindingID string) error {
@@ -197,7 +224,17 @@ func (r *hostedAcceptRecord) check(bindingID string) error {
 	if err != nil {
 		return errors.New("original request shape")
 	}
-	if err := closedMembers(body, "retained hosted request", strings.Fields(hostedAcceptRequestMembers)...); err != nil {
+	id, scope, nameField := m.subject()
+	members := strings.Fields(hostedAcceptRequestMembers)
+	if scope == awid.IdentityModeGlobal {
+		_, addressName, err := parseAddress(m.SubjectAddress)
+		if err != nil || !awid.RegisteredIDValid(id) || addressName != m.Alias || p.Stated != nil ||
+			m.BindingID != m.InviteID || m.AttemptKey != m.InviteID || m.IntentSHA256 != p.RequestSHA256 {
+			return errors.New("original global subject and invitation coordinates")
+		}
+		members[slices.Index(members, "alias")] = nameField
+	}
+	if err := closedMembers(body, "retained hosted request", members...); err != nil {
 		return errors.New("original request shape")
 	}
 	if p.Stated != nil {
@@ -205,7 +242,7 @@ func (r *hostedAcceptRecord) check(bindingID string) error {
 			return err
 		}
 	}
-	if body["subject_id"] != m.MemberDIDKey || body["subject_did_key"] != m.MemberDIDKey || body["identity_scope"] != awid.IdentityModeLocal || body["alias"] != m.Alias {
+	if body["subject_id"] != id || body["subject_did_key"] != m.MemberDIDKey || body["identity_scope"] != scope || body[nameField] != m.Alias {
 		return errors.New("original subject")
 	}
 	encoded, ok := body["token"].(string)
@@ -217,7 +254,7 @@ func (r *hostedAcceptRecord) check(bindingID string) error {
 		return errors.New("original invitation service")
 	}
 	chain, err := hostedAcceptRequestChain(p.Request)
-	if err != nil || chain.Leaf().ID() != m.MemberDIDKey || chain.Leaf().Domain() != m.SubjectDomain || chain.Leaf().Parent().ID() != m.CreatorID {
+	if err != nil || chain.Leaf().ID() != id || chain.Leaf().Domain() != m.SubjectDomain || chain.Leaf().Parent().ID() != m.CreatorID {
 		return errors.New("original issuing context")
 	}
 	if m.State == "confirmed" {
@@ -228,7 +265,7 @@ func (r *hostedAcceptRecord) check(bindingID string) error {
 	if m.Certificate != "" {
 		record := admissionRecord{TeamID: m.TeamID, RegistryURL: m.RegistryURL, MemberDIDKey: m.MemberDIDKey, Alias: m.Alias, CertificateID: m.CertificateID, Certificate: m.Certificate, CertificateSHA256: m.CertificateSHA256}
 		cert, err := record.certificate()
-		if err != nil || cert.Team != m.TeamID || cert.TeamDIDKey != m.TeamDIDKey || cert.MemberDIDKey != m.MemberDIDKey || cert.CertificateID != m.CertificateID || cert.Alias != m.Alias || cert.IdentityScope != awid.IdentityModeLocal || cert.MemberDIDAW != "" || cert.MemberAddress != "" {
+		if err != nil || !m.matchesCertificate(cert) {
 			return errors.New("original certificate")
 		}
 	}
@@ -279,7 +316,11 @@ func readHostedAcceptIndex(root, bindingID string) (map[string]*hostedAcceptReco
 	if !seatBindingUUIDPattern.MatchString(bindingID) {
 		return nil, seatBindingInputRefusal("the hosted admission requires the binding's canonical UUID")
 	}
-	path, err := hostedAcceptFile(root, bindingID).Path()
+	return readHostedAcceptIndexAt(root, false)
+}
+
+func readHostedAcceptIndexAt(root string, global bool) (map[string]*hostedAcceptRecord, error) {
+	path, err := hostedAcceptFileAt(root, "unused", global).Path()
 	if err != nil {
 		return nil, seatBindingMismatch("the hosted admission index path cannot be read; keep its original attempt")
 	}
@@ -300,14 +341,15 @@ func readHostedAcceptIndex(root, bindingID string) (map[string]*hostedAcceptReco
 		if !seatBindingUUIDPattern.MatchString(id) {
 			return nil, seatBindingMismatch("the hosted admission index contains an ambiguous record name; it is kept unchanged")
 		}
-		record, err := readHostedAcceptRecordFile(root, id)
+		record, err := readHostedAcceptRecordFileAt(root, id, global)
 		if err != nil {
 			return nil, err
 		}
 		if record == nil {
 			return nil, seatBindingUnavailable("a hosted admission record disappeared during the complete index read")
 		}
-		key := record.meta.TeamID + "\x00" + record.meta.MemberDIDKey
+		subjectID, _, _ := record.meta.subject()
+		key := record.meta.TeamID + "\x00" + subjectID
 		if subjects[key] {
 			return nil, seatBindingMismatch("the hosted admission index contains competing original admissions")
 		}
@@ -318,10 +360,14 @@ func readHostedAcceptIndex(root, bindingID string) (map[string]*hostedAcceptReco
 }
 
 func readHostedAcceptRecordFile(root, bindingID string) (*hostedAcceptRecord, error) {
+	return readHostedAcceptRecordFileAt(root, bindingID, false)
+}
+
+func readHostedAcceptRecordFileAt(root, bindingID string, global bool) (*hostedAcceptRecord, error) {
 	if !seatBindingUUIDPattern.MatchString(bindingID) {
 		return nil, seatBindingInputRefusal("the hosted admission requires the binding's canonical UUID")
 	}
-	file := hostedAcceptFile(root, bindingID)
+	file := hostedAcceptFileAt(root, bindingID, global)
 	path, err := file.Path()
 	if err != nil {
 		return nil, seatBindingMismatch("the hosted admission record path cannot be read; keep its original attempt")
@@ -337,7 +383,11 @@ func readHostedAcceptRecordFile(root, bindingID string) (*hostedAcceptRecord, er
 	if err != nil {
 		return nil, seatBindingMismatch("the hosted admission record is malformed; it is kept unchanged")
 	}
-	if err := closedMembers(object, "the hosted admission record", strings.Fields(hostedAcceptRecordMembers)...); err != nil {
+	members := hostedAcceptRecordMembers
+	if global {
+		members += " subject_id subject_address"
+	}
+	if err := closedMembers(object, "the hosted admission record", strings.Fields(members)...); err != nil {
 		return nil, seatBindingMismatch("the hosted admission record has noncanonical members; keep its original bytes and check the retained attempt")
 	}
 	var disk hostedAcceptDisk
@@ -348,7 +398,7 @@ func readHostedAcceptRecordFile(root, bindingID string) (*hostedAcceptRecord, er
 		return nil, seatBindingUnavailable("what is kept beside the hosted admission record cannot be read; keep its original attempt")
 	}
 	r := newHostedAcceptRecord(disk.hostedAcceptMeta, disk.hostedAcceptPrivate)
-	if r.check(bindingID) != nil {
+	if (r.meta.SubjectID != "") != global || (r.meta.SubjectAddress != "") != global || r.check(bindingID) != nil {
 		return nil, seatBindingMismatch("the hosted admission record does not hold together; it is kept unchanged")
 	}
 	return r, nil
@@ -413,12 +463,15 @@ func writeHostedAcceptRecord(root string, r *hostedAcceptRecord) error {
 	}
 	// Production callers hold H's marker lock across this full-index decision
 	// and the durable write. A new binding cannot replace a used original slot.
-	records, err := readHostedAcceptIndex(root, r.meta.BindingID)
+	global := r.meta.SubjectID != ""
+	records, err := readHostedAcceptIndexAt(root, global)
 	if err != nil {
 		return err
 	}
+	subjectID, _, _ := r.meta.subject()
 	for id, original := range records {
-		if id != r.meta.BindingID && original.meta.TeamID == r.meta.TeamID && original.meta.MemberDIDKey == r.meta.MemberDIDKey {
+		otherSubjectID, _, _ := original.meta.subject()
+		if id != r.meta.BindingID && original.meta.TeamID == r.meta.TeamID && otherSubjectID == subjectID {
 			return seatBindingMismatch("the seat already keeps an original hosted admission to this team; continue that binding and attempt")
 		}
 		if id == r.meta.BindingID && !sameHostedAcceptOriginal(original, r) {
@@ -446,7 +499,7 @@ func writeHostedAcceptRecord(root string, r *hostedAcceptRecord) error {
 	if err != nil {
 		return seatBindingUnavailable("the original hosted admission cannot be encoded")
 	}
-	if err := hostedAcceptFile(root, r.meta.BindingID).Write(append(raw, '\n')); err != nil {
+	if err := hostedAcceptFileAt(root, r.meta.BindingID, global).Write(append(raw, '\n')); err != nil {
 		return unretained()
 	}
 	return nil

@@ -2486,6 +2486,26 @@ and use the existing current identity/certificate owners before effects.
 The code-only family is not proof that an earlier retained attempt had no
 effect; decoding never frees or replaces that attempt.
 
+An operator accepting as an already registered, addressed agent supplies
+`aweb --identity-home H id team accept-invitation --subject-id DID --team N --namespace D --name A --service S --invitation-file F --json`.
+The agent's own standing home keeps its completed identity exchange and
+signs with its current key. The client verifies the agent's immediate
+human owner, address and delivery origin, and the team's signed service at
+its pinned registry. It inspects the original invitation at that service
+and requires the exact global subject, key, owner, issuing namespace and
+team before sending the acceptance. It keeps the original request under
+the home lock before that send. A later invocation with the same selection
+uses the exact kept body with fresh possession authentication. Changed
+operands or a changed invitation refuse. There is no automatic retry.
+
+The client checks the claimed global result against the original
+selection and requires an exact current certificate read as the agent
+before installing it. A confirmed retry rechecks that certificate and the
+subject rather than dispatching again. Workspace connection remains a
+separate operation, as does the registered address claim. The guarded
+local-seat acceptance uses its original `--expected-binding-file`
+selection.
+
 The code-only HTTP409 `team_not_in_service_custody` is a positive finding
 that the selected team lacks the service's applicable held-key custody. It
 contains no token or result IDs and grants no controller authority. The service

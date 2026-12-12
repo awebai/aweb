@@ -97,6 +97,9 @@ func TestOwnDomainPermanentAgentAdmission(t *testing.T) {
 	if _, err := executeTeamFetchCert(ctx, agent, world.domain, world.team, member.CertificateID, false, resolver); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("hosted consumer checks the admitted artifact at the real registry", func(t *testing.T) {
+		checkGlobalHostedAcceptanceReadback(t, ctx, world, agent, created.DIDAW, member.CertificateID)
+	})
 	if _, err := executeWorkspaceConnect(ctx, agent, service, world.teamID, resolver); err != nil {
 		t.Fatal(err)
 	}
