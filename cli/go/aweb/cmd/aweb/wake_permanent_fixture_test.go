@@ -98,6 +98,12 @@ func TestPermanentWakeReceiptBindsExactStore(t *testing.T) {
 	if _, err := readPermanentWakeReceipt(home, false); err == nil {
 		t.Fatal("the retained cleanup descriptor enabled new admission")
 	}
+	write("instance.json", map[string]any{"repo": home, "work": "directory"})
+	for _, retiring := range []bool{false, true} {
+		if _, err := readPermanentWakeReceipt(home, retiring); err == nil || (retiring && !strings.Contains(err.Error(), "complete instance record")) {
+			t.Fatalf("a complete instance without its matching receipt was treated as a stub: %v", err)
+		}
+	}
 	meta["wake_state_dir"] = other
 	write("instance.json", map[string]any{"capabilityMeta": capabilities})
 	if _, err := readPermanentWakeReceipt(home, true); err == nil || !strings.Contains(err.Error(), "receipts disagree") {
@@ -105,10 +111,27 @@ func TestPermanentWakeReceiptBindsExactStore(t *testing.T) {
 	}
 	meta["wake_state_dir"] = store
 	write("instance.json", map[string]any{"modules": []any{}})
-	cleanup["outstanding"] = map[string]any{"hooks": []string{}, "git": []string{}}
+	for _, debt := range []map[string]any{
+		{"hooks": []string{}, "git": []string{}},
+		{"Hooks": []string{"aweb.messaging"}, "git": []string{}},
+		{"hooks": []string{"aweb.messaging"}, "git": []string{}, "orphanedWork": true},
+		{"hooks": []string{"aweb.messaging"}, "git": []string{}, "directory": "true"},
+	} {
+		cleanup["outstanding"] = debt
+		write(".oats-rollback-incomplete.json", marker)
+		if _, err := readPermanentWakeReceipt(home, true); err == nil {
+			t.Fatalf("an invalid outstanding cleanup was accepted: %+v", debt)
+		}
+	}
+	cleanup["outstanding"] = map[string]any{"hooks": []string{"aweb.messaging"}, "git": []string{}, "directory": true}
+	write(".oats-rollback-incomplete.json", marker)
+	if _, err := readPermanentWakeReceipt(home, true); err != nil {
+		t.Fatalf("the valid directory cleanup debt refused: %v", err)
+	}
+	cleanup["branch"] = nil
 	write(".oats-rollback-incomplete.json", marker)
 	if _, err := readPermanentWakeReceipt(home, true); err == nil {
-		t.Fatal("the retained descriptor without the outstanding messaging hook was accepted")
+		t.Fatal("a null branch was accepted as an absent branch")
 	}
 }
 
