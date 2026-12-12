@@ -1228,7 +1228,7 @@ async def _preflight_named_chat(
             await authorize_message_delivery(
                 db,
                 registry_client=runtime.registry_client,
-                domain_authority=runtime.federation_authority,
+                domain_authority=runtime.contact_domain_reader,
                 recipient_agent=row,
                 sender_did=actor_did,
                 sender_address=sender_address,
@@ -1565,7 +1565,7 @@ async def _resolve_session_target(
             await authorize_message_delivery(
                 db,
                 registry_client=runtime.registry_client,
-                domain_authority=runtime.federation_authority,
+                domain_authority=runtime.contact_domain_reader,
                 recipient_agent=policy_recipient,
                 sender_did=actor_did,
                 sender_address=sender_address,

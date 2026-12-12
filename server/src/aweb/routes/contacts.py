@@ -229,7 +229,13 @@ async def create_contact_domain(
     owner = _domain_contact_owner(identity)
     domain = _domain_for_contact(payload.domain)
     authority = getattr(request.app.state, "federation_authority", None)
-    evidence = await authority.read_contact_domain(domain) if authority else None
+    evidence = (
+        await authority.read_contact_domain(
+            domain, source_ip=request_client_address(request)
+        )
+        if authority
+        else None
+    )
     if evidence is None:
         raise HTTPException(
             503, "The organization's verified authority is unavailable."

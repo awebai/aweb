@@ -61,7 +61,7 @@ def domain_authority_for_message(runtime, payload):
     committing delivery. The earlier policy check never stores a message.
     """
     if payload.encrypted_envelope or (payload.signature and payload.signed_payload):
-        return runtime.federation_authority
+        return runtime.contact_domain_reader
     return None
 
 

@@ -546,6 +546,7 @@ async def receive_federated_message(
                 domain_authority=getattr(
                     request.app.state, "federation_authority", None
                 ),
+                source_ip=request_client_address(request),
                 stored_route_continuation=stored_route,
                 stored_route_snapshot=stored_route_snapshot,
                 envelope_hash_override=ingress_envelope_hash,

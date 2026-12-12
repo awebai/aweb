@@ -157,7 +157,7 @@ class StrictExternalRegistry:
         )
 
     async def _client(
-        self, authority: RegistryAuthority, generation: int
+        self, authority: RegistryAuthority, generation: int, *, reusable: bool = True
     ) -> tuple[RegistryHTTP, tuple[str, ...]]:
         hostname = urlsplit(authority.registry_origin).hostname
         if not hostname:
@@ -169,6 +169,10 @@ class StrictExternalRegistry:
                 authority.registry_origin, self.origin_context
             ),
         )
+        if not reusable:
+            return self.http_factory(
+                authority.registry_origin, approved, generation
+            ), approved
         key = (authority.registry_origin, approved, generation)
         client = self._clients.get(key)
         if client is None:
@@ -207,12 +211,19 @@ class StrictExternalRegistry:
         domain: str,
         *,
         authority: RegistryAuthority,
+        authority_generation: int,
         sender: tuple[str, str, str] | None = None,
+        cohort_controller: str | None = None,
     ) -> ContactDomainEvidence | None:
         """Read exact namespace continuity and, for delivery, the concrete sender."""
+        client = None
         try:
             async with asyncio.timeout(self.deadline_seconds):
-                client, _ = await self._client(authority, 1)
+                if authority.selection != "dns":
+                    return None
+                client, approved_ips = await self._client(
+                    authority, authority_generation, reusable=False
+                )
                 namespace, controller = await self._verified_namespace(
                     client,
                     domain,
@@ -225,7 +236,10 @@ class StrictExternalRegistry:
                     not isinstance(namespace_id, str)
                     or not namespace_id
                     or namespace.get("verification_status") != "verified"
-                    or authority.selection != "dns"
+                    or (
+                        cohort_controller is not None
+                        and controller != cohort_controller
+                    )
                 ):
                     return None
                 if sender is not None:
@@ -234,18 +248,18 @@ class StrictExternalRegistry:
                         return None
                     current = await self._fetch_evidence(
                         address,
-                        authority_generation=1,
+                        authority_generation=authority_generation,
                         checkpoint=None,
                         bypass_cache=True,
                         discovered_authority=authority,
                         not_found_reason="sender_identity_not_found",
                         require_delivery=False,
+                        verified_namespace=(client, approved_ips, controller),
                     )
                     if (
                         current.canonical_address != address
                         or current.did_aw != did_aw
                         or current.current_did_key != did_key
-                        or current.controller_did != controller
                     ):
                         return None
                 acquired_at = time.monotonic_ns()
@@ -256,18 +270,21 @@ class StrictExternalRegistry:
                 )
                 if (
                     snapshot.age_seconds() > 5
-                    or not namespace_authority_valid(
-                        domain,
-                        {
-                            "domain": domain,
-                            "dns_name": authority.authority_name,
-                            "inherited": authority.inherited,
-                            "controller_key": authority.controller_did,
-                        },
-                        snapshot.open_epoch.did_key,
-                        snapshot.delegation,
-                    )
                     or snapshot.open_epoch.did_key != controller
+                    or (
+                        cohort_controller is None
+                        and not namespace_authority_valid(
+                            domain,
+                            {
+                                "domain": domain,
+                                "dns_name": authority.authority_name,
+                                "inherited": authority.inherited,
+                                "controller_key": authority.controller_did,
+                            },
+                            snapshot.open_epoch.did_key,
+                            snapshot.delegation,
+                        )
+                    )
                 ):
                     return None
                 return ContactDomainEvidence(
@@ -275,6 +292,9 @@ class StrictExternalRegistry:
                 )
         except (FederationAuthorityError, NamespaceEpochsError, TimeoutError):
             return None
+        finally:
+            if client is not None:
+                await client.aclose()
 
     async def _fetch_evidence(
         self,
@@ -286,6 +306,7 @@ class StrictExternalRegistry:
         discovered_authority: RegistryAuthority | None,
         not_found_reason: str,
         require_delivery: bool = True,
+        verified_namespace: tuple[RegistryHTTP, tuple[str, ...], str] | None = None,
     ) -> ExternalAuthorityEvidence:
         canonical_address = canonical_protocol_address(address)
         domain, name = canonical_address.split("/", 1)
@@ -298,14 +319,17 @@ class StrictExternalRegistry:
                 self.txt_resolver,
                 origin_context=self.origin_context,
             )
-        client, approved_ips = await self._client(authority, authority_generation)
-        _, controller_did = await self._verified_namespace(
-            client,
-            domain,
-            authority,
-            bypass_cache=bypass_cache,
-            not_found_reason=not_found_reason,
-        )
+        if verified_namespace is None:
+            client, approved_ips = await self._client(authority, authority_generation)
+            _, controller_did = await self._verified_namespace(
+                client,
+                domain,
+                authority,
+                bypass_cache=bypass_cache,
+                not_found_reason=not_found_reason,
+            )
+        else:
+            client, approved_ips, controller_did = verified_namespace
         statement = authority_statement(
             authority_name=authority.authority_name,
             controller_did=controller_did,

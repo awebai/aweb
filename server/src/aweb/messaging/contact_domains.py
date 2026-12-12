@@ -80,9 +80,7 @@ async def contact_domain_matches(
     )
     if row is None:
         return False
-    evidence = await authority.read_contact_domain(
-        domain, sender=(address, did_aw, did_key)
-    )
+    evidence = await authority(domain, sender=(address, did_aw, did_key))
     if (
         evidence is None
         or evidence.origin != row["registry_origin"]

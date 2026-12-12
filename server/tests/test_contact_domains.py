@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 from awid.did import did_key_from_signing_key
+from awid.external_http import PinnedRegistryHTTP
 from nacl.signing import SigningKey
 
 from aweb.messaging.contacts import add_contact
@@ -160,6 +161,12 @@ async def test_verified_domain_contact_native(route_pair):
     )
     refused = await send(second)
     assert refused.status_code == 403, refused.text
+    # This journey compresses several separate account operations. Advance
+    # the disposable bucket clock before the next operator action.
+    await world.target.node.server.db.get_manager("aweb").execute(
+        "UPDATE {{tables.federation_authority_token_buckets}} "
+        "SET refilled_at=clock_timestamp() - INTERVAL '1 minute'"
+    )
     await _opt_in(env, recipient, "sender.test")
     allowed = await send(second)
     assert allowed.status_code == 200, allowed.text
@@ -273,6 +280,8 @@ async def test_federated_domain_consent_reuses_sender_authority(
     activation = world.target.node.server.app.state.federation_authority
     discoveries = []
     reads = []
+    epoch_reads = []
+    read_epoch = PinnedRegistryHTTP.read_namespace_status
     discover = activation._discover_registry_authority
     read = activation.resolver._fetch_evidence
 
@@ -284,8 +293,13 @@ async def test_federated_domain_consent_reuses_sender_authority(
         reads.append(address)
         return await read(address, **kwargs)
 
+    async def observed_epochs(client, name):
+        epoch_reads.append(name)
+        return await read_epoch(client, name)
+
     monkeypatch.setattr(activation, "_discover_registry_authority", observed_discovery)
     monkeypatch.setattr(activation.resolver, "_fetch_evidence", observed_read)
+    monkeypatch.setattr(PinnedRegistryHTTP, "read_namespace_status", observed_epochs)
 
     async def send():
         payload = _federated_mail_payload(
@@ -305,10 +319,13 @@ async def test_federated_domain_consent_reuses_sender_authority(
     assert first.status_code == 200, first.text
     assert discoveries.count(domain) == 1
     assert reads == [sender.address]
+    assert epoch_reads == [domain]
     repeated = await send()
     assert repeated.status_code == 200, repeated.text
     assert discoveries.count(domain) == 1
     assert reads == [sender.address]
+
+    assert epoch_reads == [domain, domain]
 
     # The reusable sender cohort remains valid while new domain work cannot
     # acquire a permit. The policy must not retry via an uncoordinated reader.
@@ -326,6 +343,7 @@ async def test_federated_domain_consent_reuses_sender_authority(
             env, recipient, "POST", "/v1/contacts/domains", {"domain": domain}
         )
         assert opts.status_code == 503, opts.text
+        assert epoch_reads == [domain, domain]
     finally:
         await activation.work.release_permits(owner_id=permits)
     exact = await _request(env, recipient, "GET", "/v1/contacts")
