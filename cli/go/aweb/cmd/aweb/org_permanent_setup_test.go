@@ -21,6 +21,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -28,14 +29,18 @@ import (
 )
 
 func TestOwnDomainPermanentAgentSetupLauncher(t *testing.T) {
-	testOwnDomainPermanentAgentSetupLauncher(t, false)
+	testOwnDomainPermanentAgentSetupLauncher(t, false, false)
 }
 
 func TestOwnDomainDefaultFounderSetupLauncher(t *testing.T) {
-	testOwnDomainPermanentAgentSetupLauncher(t, true)
+	testOwnDomainPermanentAgentSetupLauncher(t, true, false)
 }
 
-func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder bool) {
+func TestOwnDomainFirstUseSetupAfterHostedLogin(t *testing.T) {
+	testOwnDomainPermanentAgentSetupLauncher(t, true, true)
+}
+
+func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, hostedFirst bool) {
 	t.Helper()
 	script, err := filepath.Abs("../../../../../scripts/apply-own-domain-permanent-agent.py")
 	if err != nil {
@@ -46,12 +51,19 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder bool)
 	var org foundedOrg
 	var controller standinghome.Home
 	var teamID string
+	var prior personlocal.Selection
 	if defaultFounder {
 		// This disposable command runs as the human at the terminal.
 		for _, marker := range agentRuntimeMarkers {
 			t.Setenv(marker, "")
 		}
-		org, teamID = prepareOwnDomainPermanentTeamService(t)
+		if hostedFirst {
+			org, prior = firstUseFoundingAfterHostedLogin(t)
+			org.createTeam(t, "crew")
+			teamID = awid.BuildTeamID(org.domain, "crew")
+		} else {
+			org, teamID = prepareOwnDomainPermanentTeamService(t)
+		}
 	} else {
 		org, controller, teamID = prepareOwnDomainPermanentTeam(t)
 	}
@@ -69,28 +81,33 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder bool)
 
 	// Found the separate owner context at its existing, verified issuer so
 	// the real subprocess can sign through retained custody with no test keychain.
-	ownerUserHome := canonicalDir(t)
-	t.Setenv("HOME", ownerUserHome)
-	issuer := org.person.Domain
-	issuerKeys := filepath.Join(canonicalDir(t), "issuer-original")
-	if err := os.Mkdir(issuerKeys, 0700); err != nil {
-		t.Fatal(err)
-	}
-	controllerKey := filepath.Join(issuerKeys, "controller.key")
-	if err := awid.SaveSigningKey(controllerKey, org.person.NamespaceKey); err != nil {
-		t.Fatal(err)
+	ownerUserHome, issuer := founderUserHome, org.person.Domain
+	if hostedFirst {
+		selectHostedSetupOwner(t, prior)
+	} else {
+		ownerUserHome = canonicalDir(t)
+		t.Setenv("HOME", ownerUserHome)
+		issuerKeys := filepath.Join(canonicalDir(t), "issuer-original")
+		if err := os.Mkdir(issuerKeys, 0700); err != nil {
+			t.Fatal(err)
+		}
+		controllerKey := filepath.Join(issuerKeys, "controller.key")
+		if err := awid.SaveSigningKey(controllerKey, org.person.NamespaceKey); err != nil {
+			t.Fatal(err)
+		}
+
+		options := orgcreate.Options{Domain: issuer, Name: "owner-org", Directory: canonicalDir(t), Registry: org.pin,
+			ControllerKey: controllerKey, Resolver: resolver, Client: registry}
+		if _, err := orgcreate.Prepare(options); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := orgcreate.Create(ctx, options); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	options := orgcreate.Options{Domain: issuer, Name: "owner-org", Directory: canonicalDir(t), Registry: org.pin,
-		ControllerKey: controllerKey, Resolver: resolver, Client: registry}
-	if _, err := orgcreate.Prepare(options); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := orgcreate.Create(ctx, options); err != nil {
-		t.Fatal(err)
-	}
 	owner, err := personlocal.Selected()
-	if err != nil || owner.Domain != issuer {
+	if err != nil || owner.Domain != issuer || (hostedFirst && owner != prior) {
 		t.Fatalf("selected disposable owner: %v", err)
 	}
 	person := issuerSelection{Person: &personSelection{ID: owner.ID, Domain: issuer, Show: &bytes.Buffer{}}}
@@ -179,6 +196,22 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder bool)
 		t.Fatal(err)
 	}
 	org.define(t, "  admin: {}\n  main: {}\n  crew: {souls: [s], permanent-agents: {keeper: {soul: s, owner: "+owner.ID+"}}}\n")
+	var definitionRevision string
+	if hostedFirst {
+		git := func(args ...string) string {
+			t.Helper()
+			options := []string{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"}
+			out, err := exec.CommandContext(ctx, "git", append(options, args...)...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("prepare the applied definition in Git: %s (%v)", out, err)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		git("init", "-q")
+		git("add", "aweb-org.yaml")
+		git("commit", "-qm", "Declare the admitted resident")
+		definitionRevision = git("rev-parse", "HEAD")
+	}
 
 	framework, err := foregroundFramework()
 	if err != nil {
@@ -311,6 +344,12 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder bool)
 		}
 		assertDelivery()
 	}
+	if hostedFirst {
+		var out, diagnostics bytes.Buffer
+		if exit := runCLI([]string{"auth", "select", "--founder-home", org.home, "--root-domain", org.domain, "--json"}, &out, &diagnostics); exit != 0 {
+			t.Fatalf("switch to the founder for the negative owner control: %s %s", out.String(), diagnostics.String())
+		}
+	}
 	requestCount := len(receipts.since(t, 0))
 	if out, err := run(founderUserHome, 0, nil, func(args []string) { args[5] = otherCertificate.CertificateID }); err == nil || strings.Contains(out, "Applied.") {
 		t.Fatalf("a switched owner selection reached publication: %q (%v)", out, err)
@@ -320,6 +359,9 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder bool)
 		t.Fatal("switched selection made a certificate request")
 	}
 	assertClean(before)
+	if hostedFirst {
+		selectHostedSetupOwner(t, prior)
+	}
 	for _, index := range []int{5, 9} {
 		requestCount = len(receipts.since(t, 0))
 		if out, err := run(ownerUserHome, 0, nil, func(args []string) { args[index] = " " }); err == nil || !strings.Contains(out, "nonblank") {
@@ -362,6 +404,9 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder bool)
 		[]any{map[string]any{"did_aw": created.DIDAW, "owner_did_aw": owner.ID}}) {
 		t.Fatalf("independent signed readback did not contain the exact configuration: %v", err)
 	}
+	if hostedFirst && applied.current["definition_commit"] != definitionRevision {
+		t.Fatal("the signed applied record did not identify the exact committed declaration")
+	}
 	assertClean(applied.current)
 	if out, err := run(ownerUserHome, 0, nil); err != nil || !strings.Contains(out, nothingToApply) ||
 		strings.Contains(out, "team membership (unverified)") {
@@ -401,4 +446,66 @@ func (r *switchOwnerOnIssuerLookup) LookupTXT(ctx context.Context, name string) 
 		r.switchOwner = nil
 	}
 	return r.TXTResolver.LookupTXT(ctx, name)
+}
+
+func firstUseFoundingAfterHostedLogin(t *testing.T) (foundedOrg, personlocal.Selection) {
+	t.Helper()
+	ctx := t.Context()
+	useFramework(t, newOrgClient(t).framework)
+	world, _, published, prepared := prepareFoundingWorld(t, ctx, "")
+	noHomeSelected(t)
+	t.Chdir(world.directory)
+	oldResolver := teamServiceResolver
+	teamServiceResolver = world.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = oldResolver })
+
+	login := hostedFounderLoginOptions(t, world)
+	var out, diagnostic bytes.Buffer
+	root := newRootCommand(&out, &diagnostic)
+	root.SetIn(strings.NewReader("68195342\n"))
+	root.SetArgs([]string{"auth", "login", login.Address, "--service", login.Origin, "--auth-home", login.Home, "--registry", login.Registry, "--json"})
+	if err := root.ExecuteContext(ctx); err != nil {
+		t.Fatalf("disposable hosted login: %v %s", err, diagnostic.String())
+	}
+	prior, err := personlocal.Selected()
+	if err != nil || prior.Kind != "hosted" || prior.Domain == world.domain || prior.ID == prepared.FounderID {
+		t.Fatalf("the starting selected login is not the distinct hosted person: %v", err)
+	}
+	published.publish(t, ctx, prepared.DNS.Value)
+	out.Reset()
+	diagnostic.Reset()
+	if exit := runCLI([]string{"org", "create", "--root-domain", world.domain, "acme", "--service", world.stack.ServerURL, "--json"}, &out, &diagnostic); exit != 0 {
+		t.Fatalf("ordinary native founding after hosted login: %s %s", out.String(), diagnostic.String())
+	}
+	var founded orgcreate.Result
+	if err := json.Unmarshal(out.Bytes(), &founded); err != nil || founded.Status != "created" || !founded.Connected {
+		t.Fatalf("ordinary native founding did not connect: %v %s", err, out.String())
+	}
+	selected, err := personlocal.Selected()
+	if err != nil || selected.Kind != "founder" || selected.ID != prepared.FounderID || selected.Domain != world.domain || selected.Home != world.home {
+		t.Fatalf("founding did not automatically select its verified founder: %v", err)
+	}
+	out.Reset()
+	diagnostic.Reset()
+	if exit := runCLI([]string{"auth", "status", "--json"}, &out, &diagnostic); exit != 0 {
+		t.Fatalf("read back automatically selected founder: %s %s", out.String(), diagnostic.String())
+	}
+	var status founderauth.IdentityResult
+	if err := json.Unmarshal(out.Bytes(), &status); err != nil || status.Status != "registered" || status.ID != selected.ID || status.Domain != selected.Domain {
+		t.Fatalf("current auth status does not match the new founder: %v %s", err, out.String())
+	}
+	return foundedOrg{world}, prior
+}
+
+func selectHostedSetupOwner(t *testing.T, owner personlocal.Selection) {
+	t.Helper()
+	var out, diagnostic bytes.Buffer
+	if exit := runCLI([]string{"auth", "select", owner.Address, "--auth-home", owner.Home,
+		"--service", owner.Origin, "--registry", owner.Registry, "--json"}, &out, &diagnostic); exit != 0 {
+		t.Fatalf("select the actual hosted owner separately: %s %s", out.String(), diagnostic.String())
+	}
+	selected, err := personlocal.Selected()
+	if err != nil || selected != owner {
+		t.Fatalf("explicit owner selection did not preserve the original login: %v", err)
+	}
 }
