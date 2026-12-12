@@ -1377,6 +1377,28 @@ to addressed own-domain create. It does not change filesystem access:
 the operator must already be able to read C, and the worker runs from a
 grant home under the deployment's process isolation.
 
+For an existing own-domain organisation, the custodian can use
+`aweb --identity-home H id create --name N --domain D --founder-home F`.
+The completed founding in F must be for D. The client holds its founder
+lock, opens only the original namespace controller, and checks the
+founding's pin against D's `_awid` record and current registered namespace.
+This invocation requires the existing namespace and refuses a missing or
+different one. The retained attempt binds the explicit F through retry.
+The controller key stays in its original custody. The command takes no
+other controller or registry selector, and a selected founder identity
+does not supply namespace authority.
+
+The custodian sets the namespace's shared delivery default separately
+with `aweb id namespace set-delivery-origin --domain D --origin O --founder-home F`.
+It uses the original locked controller with the same DNS, namespace and
+registry checks, and reads back the signed change. An identical origin
+returns `unchanged` without a registry write. This affects every address
+that inherits D's delivery default. O is the origin only. Team service
+records keep their full mount for workspace connection. The operator
+chooses exactly one of the explicit standing `--identity-home` and the
+completed `--founder-home`. Creation, admission, apply and spawn leave
+the namespace default alone.
+
 See the [addressed create argument and refusal cases](../vectors/standing-addressed-create-delta-v1.json).
 
 #### The registered agent's membership handback
