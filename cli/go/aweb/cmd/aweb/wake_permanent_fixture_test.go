@@ -48,7 +48,7 @@ func TestPermanentWakeReceiptBindsExactStore(t *testing.T) {
 	write("instance.json", map[string]any{"instance": filepath.Base(home)})
 	checked := func() permanentWakeReceipt {
 		t.Helper()
-		receipt, err := readPermanentWakeReceipt(home)
+		receipt, err := readPermanentWakeReceipt(home, false)
 		if err != nil || receipt.StateDir != store {
 			t.Fatalf("the kernel receipt did not select its store: %+v %v", receipt, err)
 		}
@@ -74,13 +74,41 @@ func TestPermanentWakeReceiptBindsExactStore(t *testing.T) {
 	checked()
 	meta["wake_state_dir"] = other
 	write("instance.json", map[string]any{"capabilityMeta": capabilities})
-	if _, err := readPermanentWakeReceipt(home); err == nil || !strings.Contains(err.Error(), "receipts disagree") {
+	if _, err := readPermanentWakeReceipt(home, false); err == nil || !strings.Contains(err.Error(), "receipts disagree") {
 		t.Fatalf("crossed kernel receipts did not refuse: %v", err)
 	}
 	delete(meta, "wake_state_dir")
 	write("instance.json", map[string]any{"capabilityMeta": capabilities})
-	if _, err := readPermanentWakeReceipt(home); err == nil {
+	if _, err := readPermanentWakeReceipt(home, false); err == nil {
 		t.Fatal("a grant-bearing receipt with a missing store selector was accepted")
+	}
+
+	meta["wake_state_dir"] = store
+	write("instance.json", map[string]any{"modules": []any{}})
+	cleanup := map[string]any{
+		"version": 1, "repo": home, "work": "directory", "launched": false, "capabilityMeta": capabilities,
+		"capabilityRuntime": []map[string]string{{"id": "aweb.messaging"}},
+		"outstanding":       map[string]any{"hooks": []string{"aweb.messaging"}, "git": []string{}},
+	}
+	marker := map[string]any{"instance": filepath.Base(home), "createdAt": "2026-12-12T12:00:00Z", "cleanup": cleanup}
+	write(".oats-rollback-incomplete.json", marker)
+	if final, err := readPermanentWakeReceipt(home, true); err != nil || final != receipt {
+		t.Fatalf("retained messaging cleanup did not recover the exact original run: %+v %v", final, err)
+	}
+	if _, err := readPermanentWakeReceipt(home, false); err == nil {
+		t.Fatal("the retained cleanup descriptor enabled new admission")
+	}
+	meta["wake_state_dir"] = other
+	write("instance.json", map[string]any{"capabilityMeta": capabilities})
+	if _, err := readPermanentWakeReceipt(home, true); err == nil || !strings.Contains(err.Error(), "receipts disagree") {
+		t.Fatalf("retirement accepted a crossed live receipt: %v", err)
+	}
+	meta["wake_state_dir"] = store
+	write("instance.json", map[string]any{"modules": []any{}})
+	cleanup["outstanding"] = map[string]any{"hooks": []string{}, "git": []string{}}
+	write(".oats-rollback-incomplete.json", marker)
+	if _, err := readPermanentWakeReceipt(home, true); err == nil {
+		t.Fatal("the retained descriptor without the outstanding messaging hook was accepted")
 	}
 }
 

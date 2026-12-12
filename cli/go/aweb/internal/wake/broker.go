@@ -100,7 +100,7 @@ type Config struct {
 	AcceptRegistration func(data []byte) error
 
 	// Only the tagged fixture supplies this independently verified owner.
-	AuthorizePermanentReceive func(context.Context, Registration) (PermanentReceive, error)
+	AuthorizePermanentReceive func(context.Context, Registration, bool) (PermanentReceive, error)
 	AuthorizePermanentOutcome func(context.Context, Registration, json.RawMessage) error
 
 	// Framework is the bound framework the broker's caller proved at the
@@ -329,7 +329,7 @@ func (b *Broker) Reconcile() {
 					reg.permanentReceive = current.permanentReceive
 				}
 			} else {
-				validationErr = b.authorizePermanent(b.brokerContext(), &reg)
+				validationErr = b.authorizePermanent(b.brokerContext(), &reg, false)
 			}
 			if validationErr == nil && (reg.permanentReceive == nil || !sameJSONValue(stop.Target, reg.permanentReceive.Target)) {
 				validationErr = errors.New("the permanent wake owner proof differs from the saved admission")
@@ -760,7 +760,7 @@ func (b *Broker) register(reg Registration, exclusive bool) (bool, error) {
 		} else if stop != nil && stop.Phase != permanentAdmitting {
 			return false, errors.New("permanent wake cannot register a closed receiver or one whose join is pending")
 		}
-		if err := b.authorizePermanent(b.brokerContext(), &reg); err != nil {
+		if err := b.authorizePermanent(b.brokerContext(), &reg, false); err != nil {
 			return false, err
 		}
 		if b.permanentMailboxHeld(reg) {

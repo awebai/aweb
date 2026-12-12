@@ -87,7 +87,7 @@ func (b *Broker) DeregisterManaged(ctx context.Context, expected ManagedReceiver
 			}
 			return record.Joined, nil
 		case permanentAdmitting:
-			if err := b.authorizePermanent(ctx, &expected.Registration); err != nil {
+			if err := b.authorizePermanent(ctx, &expected.Registration, true); err != nil {
 				return nil, err
 			}
 			if !sameJSONValue(record.Target, expected.Registration.permanentReceive.Target) {

@@ -35,7 +35,7 @@ func permanentBrokerFixture(t *testing.T, store *Store) Config {
 		Framework:   writeFakeNode(t, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do :; done\n"),
 		ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t),
 		AcceptRegistration: func([]byte) error { return nil },
-		AuthorizePermanentReceive: func(_ context.Context, reg Registration) (PermanentReceive, error) {
+		AuthorizePermanentReceive: func(_ context.Context, reg Registration, _ bool) (PermanentReceive, error) {
 			raw, err := json.Marshal(reg.Permanent)
 			return PermanentReceive{
 				SubjectID: "fixture-resident", GrantID: reg.Permanent.GrantID, Target: raw,
@@ -83,12 +83,12 @@ func TestPermanentBrokerFenceSerializesRegister(t *testing.T) {
 			entered, proceed := make(chan struct{}), make(chan struct{})
 			check := cfg.AuthorizePermanentReceive
 			var once sync.Once
-			cfg.AuthorizePermanentReceive = func(ctx context.Context, reg Registration) (PermanentReceive, error) {
+			cfg.AuthorizePermanentReceive = func(ctx context.Context, reg Registration, retiring bool) (PermanentReceive, error) {
 				once.Do(func() {
 					close(entered)
 					<-proceed
 				})
-				return check(ctx, reg)
+				return check(ctx, reg, retiring)
 			}
 			b, _ := liveBroker(t, cfg)
 			reg := permanentTestRegistration(tempHome(t, "permanent"), "00000000-0000-0000-0000-000000000031", "00000000-0000-0000-0000-000000000032")
@@ -138,12 +138,12 @@ func TestPermanentBrokerRestoreChecksOriginalAdmission(t *testing.T) {
 	t.Cleanup(func() { b.stopUnverifiedPermanent(reg.Home) })
 	for _, check := range []struct {
 		name string
-		auth func(context.Context, Registration) (PermanentReceive, error)
+		auth func(context.Context, Registration, bool) (PermanentReceive, error)
 		open bool
 	}{
 		{name: "absent owner"},
-		{name: "changed owner target", auth: func(ctx context.Context, reg Registration) (PermanentReceive, error) {
-			checked, err := cfg.AuthorizePermanentReceive(ctx, reg)
+		{name: "changed owner target", auth: func(ctx context.Context, reg Registration, retiring bool) (PermanentReceive, error) {
+			checked, err := cfg.AuthorizePermanentReceive(ctx, reg, retiring)
 			checked.Target = json.RawMessage(`{"wrong":"target"}`)
 			return checked, err
 		}},
