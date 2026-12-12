@@ -96,6 +96,25 @@ function unavailable(message) {
   return { ok: false, code: "permanent_run_unavailable", message };
 }
 
+function finishPermanentWake(receipt, run) {
+  const expected = receipt.grant_id ? permanentWakeRegistration(receipt) : null;
+  const query = expected ?? { home: receipt.runtime_home, run_id: receipt.run_id };
+  const live = callWake(receipt, "permanent-receiver", ["--registration-json", "-"], query, run);
+  if (!receipt.grant_id && closed(live, ["status", "run_id"]) &&
+      live.status === "sealed_not_admitted" && live.run_id === receipt.run_id) return { sealed: true };
+
+  const grant_id = receipt.grant_id ?? live?.grant_id;
+  if (typeof grant_id !== "string" || !UUID.test(grant_id)) return null;
+  const registration = expected ?? permanentWakeRegistration({ ...receipt, grant_id });
+  if (!allowPermanentRelease(live, registration)) {
+    const receiver = readyPermanentWake(live, registration);
+    const stop = receiver && callWake(receipt, "deregister",
+      ["--home", receipt.runtime_home, "--require-managed-stop", "--expect-registration", "-"], receiver, run);
+    if (!confirmPermanentWakeStop(stop, registration, receiver)) return null;
+  }
+  return { grant_id };
+}
+
 export function startPermanentRun({ env, settings, origins, publish, run = runNative }) {
   const binding = settings.permanent_run;
   const fromPermanentSelection = (key) => {
@@ -152,25 +171,23 @@ export function retirePermanentRun(env, receipt, run = runNative) {
   if (!fitsPermanentRun(receipt, runtime_home)) {
     return incomplete("the permanent run's receipt cannot be verified; the home is kept");
   }
-  const { binding, run_id, grant_id } = receipt;
+  const { binding, run_id } = receipt;
+  let grant_id = receipt.grant_id;
+  let sealed = false;
   if (Object.hasOwn(receipt, "wake_state_dir")) {
-    if (!grant_id || !fixtureWakeDirectory(receipt.wake_state_dir)) {
+    if (!fixtureWakeDirectory(receipt.wake_state_dir)) {
       return incomplete("the disposable wake registration intent cannot be verified; the home is kept");
     }
-    const registration = permanentWakeRegistration(receipt);
-    const live = callWake(receipt, "permanent-receiver", ["--registration-json", "-"], registration, run);
-    if (!allowPermanentRelease(live, registration)) {
-      const receiver = readyPermanentWake(live, registration);
-      const stop = receiver && callWake(receipt, "deregister",
-        ["--home", runtime_home, "--require-managed-stop", "--expect-registration", "-"], receiver, run);
-      if (!confirmPermanentWakeStop(stop, registration, receiver)) {
-        return incomplete("the disposable wake broker did not confirm absence or the exact receiver stop; the home is kept");
-      }
+    const outcome = finishPermanentWake(receipt, run);
+    if (!outcome) {
+      return incomplete("the disposable wake broker did not confirm absence or the exact receiver stop; the home is kept");
     }
+    grant_id = outcome.grant_id;
+    sealed = outcome.sealed === true;
   }
   const ack = call(receipt.client, "release", { binding, run_id, runtime_home, ...(grant_id ? { grant_id } : {}) }, run);
   const absent = closed(ack, ["status", "run_id"]) && ack.status === "absent" && grant_id === undefined;
-  const revoked = closed(ack, ["status", "run_id", "grant_id"]) && ack.status === "revoked" &&
+  const revoked = !sealed && closed(ack, ["status", "run_id", "grant_id"]) && ack.status === "revoked" &&
     UUID.test(ack.grant_id ?? "") && (grant_id === undefined || ack.grant_id === grant_id);
   if ((!absent && !revoked) || ack.run_id !== run_id) {
     return incomplete("the native owner did not confirm release of this run; the home is kept");
