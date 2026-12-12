@@ -7,6 +7,7 @@
 package standingwake
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -64,8 +65,9 @@ func (r *Refusal) Error() string {
 }
 
 type marker struct {
-	Type    string `json:"type"`
-	Version int    `json:"version"`
+	Type             string `json:"type"`
+	Version          int    `json:"version"`
+	PermanentHistory bool   `json:"permanent_history,omitempty"`
 }
 
 // Test hooks: afterStage runs after the stage directory is created, and
@@ -177,7 +179,7 @@ func initialize(path string, prepare func(string) error) error {
 	if hook := afterStage; hook != nil {
 		hook(stage)
 	}
-	if err := writeMarker(stage); err != nil {
+	if err := writeMarker(stage, prepare != nil); err != nil {
 		_ = os.RemoveAll(stage)
 		return err
 	}
@@ -468,8 +470,8 @@ func refuseShared(store, entry string, info fs.FileInfo) error {
 	return nil
 }
 
-func writeMarker(dir string) error {
-	data, err := json.Marshal(marker{Type: markerType, Version: markerVersion})
+func writeMarker(dir string, permanentHistory bool) error {
+	data, err := json.Marshal(marker{Type: markerType, Version: markerVersion, PermanentHistory: permanentHistory})
 	if err != nil {
 		return err
 	}
@@ -489,6 +491,41 @@ func writeMarker(dir string) error {
 		return err
 	}
 	return syncDir(dir)
+}
+
+// PermanentHistoryRequired identifies a disposable tagged store even if its
+// entire history directory is missing. It carries no lifecycle outcome.
+func PermanentHistoryRequired(dir string) (bool, error) {
+	path := filepath.Join(dir, MarkerFile)
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxMarkerBytes {
+		return false, fmt.Errorf("the wake store has an invalid standing marker")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	var members map[string]json.RawMessage
+	if len(data) > maxMarkerBytes || json.Unmarshal(data, &members) != nil || members == nil {
+		return false, fmt.Errorf("the wake store has an invalid standing marker")
+	}
+	for key := range members {
+		if !strings.EqualFold(key, "permanent_history") {
+			continue
+		}
+		expected, err := json.Marshal(marker{Type: markerType, Version: markerVersion, PermanentHistory: true})
+		if err != nil || !bytes.Equal(data, expected) {
+			return false, fmt.Errorf("the tagged wake store marker is not canonical")
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 func hasValidMarker(dir string) bool {

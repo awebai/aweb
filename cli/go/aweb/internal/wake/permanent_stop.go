@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/awebai/aw/aweb/internal/atomicfile"
+	"github.com/awebai/aw/aweb/internal/standingwake"
 )
 
 const (
@@ -99,7 +100,10 @@ func (s *Store) savePermanentStop(record permanentStopRecord) error {
 func (s *Store) permanentPredecessorPending(reg Registration) error {
 	if !reg.IsPermanentReceiver() {
 		if _, err := os.Lstat(filepath.Join(s.Dir(), permanentReceiverDir)); errors.Is(err, os.ErrNotExist) {
-			return nil
+			required, err := standingwake.PermanentHistoryRequired(s.Dir())
+			if err != nil || !required {
+				return err
+			}
 		} else if err != nil {
 			return err
 		}

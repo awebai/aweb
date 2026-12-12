@@ -51,6 +51,13 @@ func (s *Store) permanentHistoryPath() string {
 
 func (s *Store) readPermanentHistory() (permanentHistory, error) {
 	var history permanentHistory
+	required, err := standingwake.PermanentHistoryRequired(s.Dir())
+	if err != nil {
+		return history, err
+	}
+	if !required {
+		return history, errors.New("the selected store has no tagged permanent history marker")
+	}
 	path := s.permanentHistoryPath()
 	if err := pathpreflight.PreflightFile(path, "permanent wake history", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
 		return history, err

@@ -222,7 +222,7 @@ func (c permanentCancelAtJoin) Deadline() (time.Time, bool) {
 }
 
 func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
-	for _, mode := range []string{"joined", "incomplete", "history-lost", "history-ambiguous"} {
+	for _, mode := range []string{"joined", "incomplete", "history-lost", "history-directory-lost", "history-ambiguous"} {
 		t.Run(mode, func(t *testing.T) {
 			store := permanentTestStore(t)
 			cfg := permanentBrokerFixture(t, store)
@@ -273,12 +273,17 @@ func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if mode == "history-lost" {
+			lostHistory := mode == "history-lost" || mode == "history-directory-lost"
+			if lostHistory {
 				before, err := os.Stat(store.Dir())
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Rename(store.permanentHistoryPath(), filepath.Join(t.TempDir(), "original-history.json")); err != nil {
+				lost := store.permanentHistoryPath()
+				if mode == "history-directory-lost" {
+					lost = filepath.Dir(lost)
+				}
+				if err := os.Rename(lost, filepath.Join(t.TempDir(), "original-history")); err != nil {
 					t.Fatal(err)
 				}
 				after, err := os.Stat(store.Dir())
@@ -305,12 +310,22 @@ func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
 				}
 				return
 			}
-			if mode == "history-lost" {
+			if lostHistory {
 				if err == nil || result.Status != "pending" || result.Joined != nil {
 					t.Fatalf("lost history certified no admission after incomplete join: %+v %v", result, err)
 				}
 				if _, err := b.RegisterExclusive(reg); err == nil {
 					t.Fatal("a missing history allowed same-home reuse")
+				}
+				ordinary := Registration{Home: reg.Home, IdentityHome: standingIdentityHome(t, reg.Home), Delivery: DeliverySession}
+				if err := reopened.CheckStandingMutation(ordinary.Home); err == nil {
+					t.Fatal("a missing history allowed an ordinary offline mutation")
+				}
+				if err := b.Register(ordinary); err == nil {
+					t.Fatal("a missing history allowed ordinary online registration")
+				}
+				if _, err := b.Deregister(ordinary.Home); err == nil {
+					t.Fatal("a missing history allowed ordinary online deregistration")
 				}
 				if _, err := os.Stat(reopened.permanentHistoryPath()); !os.IsNotExist(err) {
 					t.Fatalf("reopen recreated the missing history: %v", err)

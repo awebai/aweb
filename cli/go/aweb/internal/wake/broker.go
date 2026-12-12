@@ -748,6 +748,11 @@ func (b *Broker) register(reg Registration, exclusive bool) (bool, error) {
 	}
 	b.reconcileMu.Lock()
 	defer b.reconcileMu.Unlock()
+	if b.cfg.AuthorizePermanentReceive != nil {
+		if err := CheckPermanentHistory(b.cfg.Store.Dir()); err != nil {
+			return false, err
+		}
+	}
 	if err := b.cfg.Store.permanentPredecessorPending(reg); err != nil {
 		return false, err
 	}
@@ -937,6 +942,11 @@ func (b *Broker) Deregister(home string) (bool, error) {
 	}
 	b.reconcileMu.Lock()
 	defer b.reconcileMu.Unlock()
+	if b.cfg.AuthorizePermanentReceive != nil {
+		if err := CheckPermanentHistory(b.cfg.Store.Dir()); err != nil {
+			return false, err
+		}
+	}
 	if err := b.cfg.Store.permanentPredecessorPending(Registration{Home: canonical}); err != nil {
 		return false, err
 	}
