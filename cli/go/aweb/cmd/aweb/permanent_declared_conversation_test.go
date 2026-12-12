@@ -49,6 +49,7 @@ func checkDeclaredPermanentConversation(
 	t *testing.T,
 	p permanentMailWorld,
 	organizationDir, soul, label, declaredName string,
+	afterLaunch func(*testing.T, string, string),
 	call func(*testing.T, ...string) awebRun,
 ) {
 	t.Helper()
@@ -175,6 +176,7 @@ func checkDeclaredPermanentConversation(
 	}
 
 	first := launch()
+	afterLaunch(t, first.home, first.grantHome)
 	cert := p.checkResident(t)
 	const firstBody = "Mail after declared launch"
 	sent := p.sendMail(t, firstBody)

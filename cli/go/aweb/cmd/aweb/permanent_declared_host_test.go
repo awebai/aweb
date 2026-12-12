@@ -21,6 +21,10 @@ import (
 )
 
 func TestInstalledDeclaredConversation(t *testing.T) {
+	testInstalledDeclaredConversation(t, nil)
+}
+
+func testInstalledDeclaredConversation(t *testing.T, afterLaunch func(*testing.T, permanentMailWorld, string, string, func(*testing.T, ...string) awebRun)) {
 	pair := os.Getenv("AWEB_DECLARED_TEST_PAIR")
 	mirror := os.Getenv("AWEB_DECLARED_TEST_MIRROR")
 	if pair == "" || mirror == "" {
@@ -30,11 +34,11 @@ func TestInstalledDeclaredConversation(t *testing.T) {
 		name     string
 		separate bool
 	}{{"same-service", false}, {"separate-services", true}} {
-		t.Run(tc.name, func(t *testing.T) { installedDeclaredConversation(t, pair, mirror, tc.separate) })
+		t.Run(tc.name, func(t *testing.T) { installedDeclaredConversation(t, pair, mirror, tc.separate, afterLaunch) })
 	}
 }
 
-func installedDeclaredConversation(t *testing.T, pair, mirror string, separate bool) {
+func installedDeclaredConversation(t *testing.T, pair, mirror string, separate bool, afterLaunch func(*testing.T, permanentMailWorld, string, string, func(*testing.T, ...string) awebRun)) {
 	var owner *awid.TeamCertificate
 	p := newPermanentMailWorld(t, separate, func(t *testing.T, p permanentMailWorld) (standinghome.Home, string) {
 		return createMailResidentWithOwner(t, p, &owner)
@@ -201,7 +205,11 @@ func installedDeclaredConversation(t *testing.T, pair, mirror string, separate b
 	}
 	t.Log("physical native prepare verified the resident, owner, declaration and installed helper")
 	call := fixtureDeclaredPairCall(ctx, bin, org, env, fd)
-	checkDeclaredPermanentConversation(t, p, org, soul, "crew", "resident", func(t *testing.T, args ...string) awebRun {
+	checkDeclaredPermanentConversation(t, p, org, soul, "crew", "resident", func(t *testing.T, home, seat string) {
+		if afterLaunch != nil {
+			afterLaunch(t, p, home, seat, call)
+		}
+	}, func(t *testing.T, args ...string) awebRun {
 		if args[0] == "spawn" {
 			args = append(args, "--harness", "pi")
 		}
