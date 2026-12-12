@@ -41,6 +41,8 @@
     "LICENSE",
     "README.md",
     "package-catalog.json",
+    "oats-package/capabilities/aweb-messaging/bin/aweb-messaging.mjs",
+    "oats-package/capabilities/aweb-messaging/lib/",
     "packages/record/bin/",
     "packages/record/lib/",
     "packages/record/docs/",

@@ -46,6 +46,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { homedir } from "node:os";
 import { accessSync, constants as fsConstants } from "node:fs";
 import { permanentFixtureOwnerFD } from "./permanent-run-fixture-owner.mjs";
+import { hasForegroundRetirement, permanentForegroundFD, permanentForegroundHook } from "./permanent-run-foreground.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { initializeNativeHistory, prepareNativeStart } from "../packages/record/lib/native-history.mjs";
 import { sameDirectory, unconfirmedRemount } from "../packages/record/lib/directory-identity.mjs";
@@ -1521,7 +1522,7 @@ function receiptHookTimeoutMs(env = process.env) {
  *  `receipts.onStart` records the hook's group, `{ hookPgid, hookStart, hookScope }`, before it can
  *  do anything long; `receipts.survived` is told when that group survived SIGTERM and SIGKILL.
  *  → what takeHookAnswer takes (`receipt: true`), with `receiptFailure` for a broken contract. */
-async function runReceiptHook(cap, command, { home, env, results, receipts, ownerFD }) {
+async function runReceiptHook(cap, command, { home, env, results, receipts, ownerFD, foregroundHook }) {
   const commit = (seq, receipt) => {
     try { receipts.commit({ ...results.meta, [cap.id]: receipt }); }
     catch (e) {
@@ -1536,7 +1537,7 @@ async function runReceiptHook(cap, command, { home, env, results, receipts, owne
   const timeoutMs = receiptHookTimeoutMs();
   let group = null;
   const run = await runHookGroup({ id: cap.id, command }, {
-    env, cwd: home, label: `${cap.id} spawn hook`, timeoutMs, receipt: { commit }, ownerFD,
+    env, cwd: home, label: `${cap.id} spawn hook`, timeoutMs, receipt: { commit }, ownerFD, foregroundHook,
     onStart: ({ pgid, hookStart }) => { group = pgid; receipts.onStart({ hookPgid: pgid, hookStart, hookScope: thisScope() }); },
   });
   results.warnings.push(...run.warnings);
@@ -1619,15 +1620,24 @@ function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId
       (event === "spawn" && permanentOrigin?.kind === "host" && permanentOrigin.at === "aweb spawn --permanent") ||
       (event === "retire" && priorMeta[cap.id]?.kind === "permanent-run")
     );
-    const ownerFD = usesOwner ? permanentFixtureOwnerFD() : null;
+    const foregroundHook = usesOwner ? permanentForegroundHook(event, cap, priorMeta[cap.id]) : null;
+    if (usesOwner && permanentForegroundFD() !== null && !foregroundHook) {
+      ran = { error: new Error("the permanent hook does not match the verified foreground pair") };
+    }
+    const ownerFD = usesOwner ? foregroundHook?.ownerFD ?? permanentFixtureOwnerFD() : null;
+    if (foregroundHook) delete env?.NODE_OPTIONS;
     if (!ran && event === "spawn" && cap.spawnReceipt === true) {
       if (!receipts) throw new Error(`lifecycleHookSteps: ${cap.id}'s spawn hook publishes its receipt, and this spawn has no marker for it`);
-      ran = yield () => runReceiptHook(cap, cmd, { home, env, results, receipts, ownerFD });
+      ran = yield () => runReceiptHook(cap, cmd, { home, env, results, receipts, ownerFD, foregroundHook });
     } else if (!ran) {
       try {
         const stdio = ["ignore", "pipe", "pipe"];
         if (ownerFD !== null) stdio.push("ignore", "ignore", ownerFD);
-        ran = { stdout: execSync(hookCommandLine(cmd), { cwd: home, encoding: "utf8", stdio, timeout: SPAWN_HOOK_TIMEOUT_MS, env }).trim() };
+        const options = { cwd: home, encoding: "utf8", stdio, timeout: SPAWN_HOOK_TIMEOUT_MS, env };
+        const stdout = foregroundHook
+          ? execFileSync(foregroundHook.file, foregroundHook.args, options)
+          : execSync(hookCommandLine(cmd), options);
+        ran = { stdout: stdout.trim() };
       } catch (e) {
         ran = { error: e };
       }
@@ -11640,6 +11650,9 @@ function retireSteps(root, name, o, found, at) {
   // the cleanup descriptor in the same shape, so retire can rerun compensation
   // instead of silently skipping every hook and deleting the credentials.
   const admission = retireCleanupAdmission(found.home, name, o, instanceWork);
+  if (permanentForegroundFD() !== null && (self || !hasForegroundRetirement(found.home, admission))) {
+    throw oatsError("E_BAD_ARGS", "--identity-home before retire requires a separate foreground retirement of the exact permanent run");
+  }
   const { meta, liveMeta, workIs, repoFromGit, hookRepo, directoryFallbackPath, quarantinePath, quarantine, hooksKnown, spawnGroupWarnings } = admission;
   let inProgressUnverified = admission.inProgressUnverified;
   // What this retire did to the hook group an interrupted spawn left, when it signalled it. Ending

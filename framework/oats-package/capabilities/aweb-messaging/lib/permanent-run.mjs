@@ -53,7 +53,11 @@ function callPinned(client, args, request, run, ownerFD = null) {
 }
 
 function call(client, verb, request, run) {
-  return callPinned(client, ["id", "permanent-run", verb, "--request-json", "-", "--json"], request, run, fixtureOwnerFD());
+  let ownerFD = fixtureOwnerFD();
+  if (ownerFD === null) {
+    try { if (fstatSync(5).isSocket()) ownerFD = 5; } catch { /* normal closed path */ }
+  }
+  return callPinned(client, ["id", "permanent-run", verb, "--request-json", "-", "--json"], request, run, ownerFD);
 }
 
 function callWake(receipt, verb, args, input, run) {
@@ -73,6 +77,14 @@ function fixtureWakeDirectory(value) {
 
 export function hasPermanentReceipt(receipt) {
   return receipt?.kind === RUN_KIND;
+}
+
+export function fitsPermanentRun(receipt, runtimeHome) {
+  return hasPermanentReceipt(receipt) && receipt.v === 1 && receipt.runtime_home === runtimeHome &&
+    receipt.grant_home === join(runtimeHome, PERMANENT_GRANT_HOME) && hasBinding(receipt.binding) &&
+    typeof receipt.run_id === "string" && UUID.test(receipt.run_id) &&
+    (receipt.grant_id === undefined || typeof receipt.grant_id === "string" && UUID.test(receipt.grant_id)) &&
+    typeof receipt.client?.path === "string" && isAbsolute(receipt.client.path);
 }
 
 export function hasPermanentGrant(home) {
@@ -133,14 +145,11 @@ export function retirePermanentRun(env, receipt, run = runNative) {
     warning: `aweb.messaging: ${message}`,
   });
   const runtime_home = realpathSync(env.OATS_INSTANCE_HOME);
-  const grantHome = join(runtime_home, PERMANENT_GRANT_HOME);
   if (receipt && Object.keys(receipt).length === 0 && !hasPermanentGrant(runtime_home)) {
     // The required spawn receipt is durable before mint can run.
     return { meta: { retired: false, reason: "nothing-to-delete" } };
   }
-  if (!hasPermanentReceipt(receipt) || receipt.v !== 1 || receipt.runtime_home !== runtime_home ||
-      receipt.grant_home !== grantHome || !hasBinding(receipt.binding) || !UUID.test(receipt.run_id ?? "") ||
-      (receipt.grant_id !== undefined && !UUID.test(receipt.grant_id)) || !isAbsolute(receipt.client?.path ?? "")) {
+  if (!fitsPermanentRun(receipt, runtime_home)) {
     return incomplete("the permanent run's receipt cannot be verified; the home is kept");
   }
   const { binding, run_id, grant_id } = receipt;
