@@ -158,15 +158,17 @@ type Registration struct {
 	// True only for an accepted normalized in-memory snapshot. Reconciliation
 	// validates fresh disk state; dispatch must retain this last-good snapshot.
 	bindingsNormalized  bool
-	Home                string             `json:"home"`
-	IdentityHome        string             `json:"identity_home"`
-	Delivery            string             `json:"delivery"`
-	RuntimeDelivery     string             `json:"runtime_delivery,omitempty"`
-	PrimaryIdentityHome string             `json:"primary_identity_home,omitempty"`
-	ReceiveIdentities   []ReceiveIdentity  `json:"receive_identities,omitempty"`
-	PresenceIdentities  []PresenceIdentity `json:"presence_identities,omitempty"`
-	Backend             string             `json:"backend,omitempty"`
-	RegisteredAt        time.Time          `json:"registered_at"`
+	permanentReceive    *PermanentReceive
+	Permanent           *PermanentReceiverKey `json:"permanent_receiver,omitempty"`
+	Home                string                `json:"home"`
+	IdentityHome        string                `json:"identity_home"`
+	Delivery            string                `json:"delivery"`
+	RuntimeDelivery     string                `json:"runtime_delivery,omitempty"`
+	PrimaryIdentityHome string                `json:"primary_identity_home,omitempty"`
+	ReceiveIdentities   []ReceiveIdentity     `json:"receive_identities,omitempty"`
+	PresenceIdentities  []PresenceIdentity    `json:"presence_identities,omitempty"`
+	Backend             string                `json:"backend,omitempty"`
+	RegisteredAt        time.Time             `json:"registered_at"`
 }
 
 // Validate enforces explicit receive ownership, no double-consumed identity

@@ -2,6 +2,7 @@ package wake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -97,6 +98,10 @@ type Config struct {
 	// registration as held only when this accepts it, and refuses when it is
 	// not set.
 	AcceptRegistration func(data []byte) error
+
+	// Only the tagged fixture supplies this independently verified owner.
+	AuthorizePermanentReceive func(context.Context, Registration) (PermanentReceive, error)
+	AuthorizePermanentOutcome func(context.Context, Registration, json.RawMessage) error
 
 	// Framework is the bound framework the broker's caller proved at the
 	// managed start, which each delivery worker start proves again.
@@ -282,6 +287,14 @@ func (b *Broker) Reconcile() {
 		b.mu.Lock()
 		runner, ok := b.instances[registrationFileKey(fault.Path)]
 		b.mu.Unlock()
+		if ok && runner.registrationSnapshot().IsPermanentReceiver() {
+			b.reconcileMu.Lock()
+			if !b.reconcileChanged[runner.home()] {
+				b.stopUnverifiedPermanent(runner.home())
+			}
+			b.reconcileMu.Unlock()
+			continue
+		}
 		if ok {
 			seen[runner.home()] = true
 			runner.recordRegistrationError(errors.New(fault.Error))
@@ -297,8 +310,39 @@ func (b *Broker) Reconcile() {
 		reg.Home = canonical
 		seen[canonical] = true
 		validationErr := reg.Validate()
+		if validationErr == nil && reg.IsPermanentReceiver() {
+			if err := b.cfg.Store.permanentPredecessorPending(reg); err != nil {
+				validationErr = err
+			} else if stop, err := b.cfg.Store.loadPermanentStop(reg); err != nil {
+				validationErr = err
+			} else if stop == nil || stop.Phase != permanentAdmitting {
+				validationErr = errors.New("the stored permanent wake receiver has no open broker admission")
+			} else if !sameDocumentRegistration(stop.Registration, reg) {
+				validationErr = errors.New("the stored permanent wake receiver differs from its broker admission")
+			}
+		}
+		if validationErr == nil && reg.IsPermanentReceiver() {
+			if runner, ok := b.instanceRunner(canonical); ok {
+				current := runner.registrationSnapshot()
+				if !sameDocumentRegistration(current, reg) {
+					validationErr = errors.New("the stored permanent wake receiver changed")
+				} else {
+					reg.permanentReceive = current.permanentReceive
+				}
+			} else {
+				validationErr = b.authorizePermanent(b.brokerContext(), &reg)
+			}
+		}
 		b.reconcileMu.Lock()
 		if b.reconcileChanged[canonical] {
+			b.reconcileMu.Unlock()
+			continue
+		}
+		current, hasRunner := b.instanceRunner(canonical)
+		if hasRunner && current.registrationSnapshot().IsPermanentReceiver() &&
+			(validationErr != nil || !reg.IsPermanentReceiver()) {
+			b.stopUnverifiedPermanent(canonical)
+			b.cfg.Log("permanent registration refused home=%s err=%v", canonical, validationErr)
 			b.reconcileMu.Unlock()
 			continue
 		}
@@ -338,6 +382,11 @@ func (b *Broker) Reconcile() {
 				conflictHome = owner
 				break
 			}
+		}
+		if reg.permanentReceive != nil && b.permanentMailboxHeld(reg) {
+			b.cfg.Log("permanent wake receiver refused home=%s: the resident already has a receiver for this team", canonical)
+			b.reconcileMu.Unlock()
+			continue
 		}
 		b.applyRegistrationLocked(reg, conflictHome)
 		if conflictHome == "" {
@@ -431,7 +480,7 @@ func (b *Broker) startInstance(reg Registration, conflictHome string) *instanceR
 	admittedCount := 0
 	if conflictHome == "" {
 		for _, binding := range bindings {
-			admitted := b.ensureStream(binding)
+			admitted := b.ensureRegistrationStream(reg, binding)
 			runner.setStreamAdmitted(binding, admitted)
 			if admitted {
 				admittedCount++
@@ -447,8 +496,9 @@ func (b *Broker) startInstance(reg Registration, conflictHome string) *instanceR
 }
 
 func (b *Broker) admitRunnerStreams(runner *instanceRunner) {
-	for _, binding := range runner.receiveBindings() {
-		runner.setStreamAdmitted(binding, b.ensureStream(binding))
+	reg := runner.registrationSnapshot()
+	for _, binding := range reg.ReceiveBindings() {
+		runner.setStreamAdmitted(binding, b.ensureRegistrationStream(reg, binding))
 	}
 }
 
@@ -468,6 +518,10 @@ func orDash(s string) string {
 // explicit request for the stream: a quarantined stream keeps its pace. An
 // explicit request is a registration (Register), which calls requestStreams.
 func (b *Broker) ensureStream(binding ReceiveIdentity) bool {
+	return b.ensureRegistrationStream(Registration{}, binding)
+}
+
+func (b *Broker) ensureRegistrationStream(reg Registration, binding ReceiveIdentity) bool {
 	key, err := bindingKey(binding.IdentityHome, binding.TeamID)
 	if err != nil || strings.TrimSpace(binding.IdentityHome) == "" {
 		return false
@@ -486,28 +540,30 @@ func (b *Broker) ensureStream(binding ReceiveIdentity) bool {
 	}
 	b.mu.Unlock()
 
-	if b.cfg.OpenStream == nil {
-		return false
-	}
-	ctx := b.runningContext()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	opener, err := b.cfg.OpenStream(ctx, binding.IdentityHome, teamID)
-	if err != nil {
-		b.cfg.Log("stream unavailable identity_home=%s team=%s err=%v", binding.IdentityHome, teamID, err)
-		return false
-	}
+	var opener run.EventStreamOpener
+	var reload run.StreamReload
 	identityHome := binding.IdentityHome
-	// OpenStream and ReloadStream resolve the identity home from disk, so
-	// calling one again is how a refused stream's retry picks up a renewed
-	// certificate or grant.
-	reopen := b.cfg.OpenStream
-	if b.cfg.ReloadStream != nil {
-		reopen = b.cfg.ReloadStream
-	}
-	reload := func(ctx context.Context) (run.EventStreamOpener, error) {
-		return reopen(ctx, identityHome, teamID)
+	if reg.permanentReceive != nil {
+		// Each connection calls through the original checked run, including
+		// planned reconnects that do not go through StreamPolicy's reload.
+		opener = reg.permanentReceive.Open
+	} else {
+		if b.cfg.OpenStream == nil || reg.IsPermanentReceiver() {
+			return false
+		}
+		var err error
+		opener, err = b.cfg.OpenStream(b.brokerContext(), identityHome, teamID)
+		if err != nil {
+			b.cfg.Log("stream unavailable identity_home=%s team=%s err=%v", identityHome, teamID, err)
+			return false
+		}
+		reopen := b.cfg.OpenStream
+		if b.cfg.ReloadStream != nil {
+			reopen = b.cfg.ReloadStream
+		}
+		reload = func(ctx context.Context) (run.EventStreamOpener, error) {
+			return reopen(ctx, identityHome, teamID)
+		}
 	}
 	runner := newStreamRunner(key, identityHome, teamID, opener, reload, func(ev awid.AgentEvent) {
 		b.dispatchStream(key, ev)
@@ -687,11 +743,40 @@ func (b *Broker) register(reg Registration, exclusive bool) (bool, error) {
 	}
 	b.reconcileMu.Lock()
 	defer b.reconcileMu.Unlock()
+	if reg.IsPermanentReceiver() {
+		if err := b.cfg.Store.permanentPredecessorPending(reg); err != nil {
+			return false, err
+		}
+		if !exclusive {
+			return false, errors.New("permanent wake requires exclusive broker registration")
+		}
+		if stop, err := b.cfg.Store.loadPermanentStop(reg); err != nil {
+			return false, err
+		} else if stop != nil && stop.Phase != permanentAdmitting {
+			return false, errors.New("permanent wake cannot register a closed receiver or one whose join is pending")
+		}
+		if err := b.authorizePermanent(b.brokerContext(), &reg); err != nil {
+			return false, err
+		}
+		if b.permanentMailboxHeld(reg) {
+			return false, errors.New("the resident's mail receiver is already registered for this team")
+		}
+	}
 	if exclusive {
 		if b.cfg.AcceptRegistration == nil {
 			return false, errors.New("register-exclusive: this broker has no standing acceptance to judge a stored registration")
 		}
-		held, err := b.cfg.Store.HoldsRegistration(reg, b.cfg.AcceptRegistration)
+		accept := b.cfg.AcceptRegistration
+		if reg.permanentReceive != nil {
+			// The protected proof above applies to the very same record only.
+			accept = func(data []byte) error {
+				if !validPermanentStoredRecord(data, reg) {
+					return errors.New("stored permanent wake receiver differs from the verified run")
+				}
+				return nil
+			}
+		}
+		held, err := b.cfg.Store.HoldsRegistration(reg, accept)
 		if err != nil || held {
 			return held, err
 		}
@@ -711,6 +796,23 @@ func (b *Broker) register(reg Registration, exclusive bool) (bool, error) {
 		reg.RegisteredAt = existing.RegisteredAt
 		hadExistingRegistration = true
 		bindingsChanged = !sameReceiveBindings(existing.ReceiveBindings(), reg.ReceiveBindings())
+	}
+	if reg.permanentReceive != nil {
+		record, err := b.cfg.Store.loadPermanentStop(reg)
+		if err != nil {
+			return false, err
+		}
+		if record == nil {
+			record = &permanentStopRecord{Phase: permanentAdmitting, Registration: reg, Target: reg.permanentReceive.Target}
+			if err := b.cfg.Store.savePermanentStop(*record); err != nil {
+				return false, err
+			}
+		} else {
+			reg.RegisteredAt = record.Registration.RegisteredAt
+			if !sameDocumentRegistration(reg, record.Registration) || !sameJSONValue(record.Target, reg.permanentReceive.Target) {
+				return false, errors.New("permanent wake registration differs from its original admission")
+			}
+		}
 	}
 	if err := b.cfg.Store.SaveRegistration(reg); err != nil {
 		return false, err

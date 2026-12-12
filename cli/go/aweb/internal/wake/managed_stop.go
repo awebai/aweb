@@ -70,6 +70,33 @@ func (b *Broker) DeregisterManaged(ctx context.Context, expected ManagedReceiver
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("E_WAKE_STOP_UNKNOWN: admission: %w", err)
 	}
+	permanent := expected.Registration.IsPermanentReceiver()
+	var record *permanentStopRecord
+	if permanent {
+		record, err = b.cfg.Store.loadPermanentStop(expected.Registration)
+		if err != nil || record == nil {
+			return nil, fmt.Errorf("E_WAKE_STOP_UNKNOWN: the exact permanent wake admission is unavailable: %v", err)
+		}
+		switch record.Phase {
+		case permanentJoined:
+			if !sameManagedReceiver(*record.Receiver, expected) {
+				return nil, fmt.Errorf("E_WAKE_RECEIVER_MISMATCH: stop record names another receiver")
+			}
+			if err := b.authorizePermanentOutcome(ctx, expected.Registration, *record); err != nil {
+				return nil, err
+			}
+			return record.Joined, nil
+		case permanentAdmitting:
+			if err := b.authorizePermanent(ctx, &expected.Registration); err != nil {
+				return nil, err
+			}
+			if !sameJSONValue(record.Target, expected.Registration.permanentReceive.Target) {
+				return nil, fmt.Errorf("E_WAKE_RECEIVER_MISMATCH: the permanent wake target changed")
+			}
+		default:
+			return nil, fmt.Errorf("E_WAKE_STOP_UNKNOWN: the exact permanent wake receiver has no joined receipt")
+		}
+	}
 	home := expected.Registration.Home
 	key := HomeKey(home)
 	b.mu.Lock()
@@ -100,6 +127,12 @@ func (b *Broker) DeregisterManaged(ctx context.Context, expected ManagedReceiver
 		return nil, fmt.Errorf("E_WAKE_STOP_UNSUPPORTED: owned process-group confirmation unavailable")
 	}
 	// All expected-receiver checks precede invalidation or stop.
+	if permanent {
+		record.Phase, record.Receiver = permanentStopping, &captured
+		if err := b.cfg.Store.savePermanentStop(*record); err != nil {
+			return nil, fmt.Errorf("E_WAKE_STOP_UNKNOWN: save permanent wake stop intent: %w", err)
+		}
+	}
 	b.registrationChangedLocked(home)
 	b.mu.Lock()
 	delete(b.instances, key)
@@ -117,7 +150,14 @@ func (b *Broker) DeregisterManaged(ctx context.Context, expected ManagedReceiver
 	if err := child.confirmManagedStop(confirmCtx); err != nil {
 		return nil, fmt.Errorf("E_WAKE_STOP_INCOMPLETE: %w", err)
 	}
-	return &ManagedStopReceipt{Version: 1, Scope: "captured-managed-worker", Receiver: captured, ManagedJoined: true, CompletedAt: b.cfg.Now().UTC(), AcceptedInputDisposition: "not_certified"}, nil
+	joined := &ManagedStopReceipt{Version: 1, Scope: "captured-managed-worker", Receiver: captured, ManagedJoined: true, CompletedAt: b.cfg.Now().UTC(), AcceptedInputDisposition: "not_certified"}
+	if permanent {
+		record.Phase, record.Joined = permanentJoined, joined
+		if err := b.cfg.Store.savePermanentStop(*record); err != nil {
+			return nil, fmt.Errorf("E_WAKE_STOP_UNKNOWN: save permanent wake joined receipt: %w", err)
+		}
+	}
+	return joined, nil
 }
 
 // CallManagedStop never performs file fallback and never accepts legacy OK or

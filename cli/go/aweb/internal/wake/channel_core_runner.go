@@ -157,11 +157,12 @@ type channelCoreChildConfig struct {
 }
 
 type childBinding struct {
-	BindingID         string `json:"binding_id"`
-	IdentityHome      string `json:"identity_home"`
-	TeamID            string `json:"team_id"`
-	DeliveryStorePath string `json:"delivery_store_path"`
-	PinStorePath      string `json:"pin_store_path"`
+	BindingID         string            `json:"binding_id"`
+	IdentityHome      string            `json:"identity_home"`
+	TeamID            string            `json:"team_id"`
+	DeliveryStorePath string            `json:"delivery_store_path"`
+	PinStorePath      string            `json:"pin_store_path"`
+	Permanent         *PermanentReceive `json:"permanent,omitempty"`
 }
 
 type initLine struct {
@@ -519,7 +520,8 @@ func (c *ChannelCoreChild) initLine() initLine {
 	for _, b := range c.reg.ReceiveBindings() {
 		teamID := b.TeamID
 		bindings = append(bindings, childBinding{BindingID: bindingID(b), IdentityHome: b.IdentityHome, TeamID: teamID,
-			DeliveryStorePath: c.runner.deliveryStorePath(b.IdentityHome, teamID), PinStorePath: c.cfg.PinStorePath})
+			DeliveryStorePath: c.runner.deliveryStorePath(b.IdentityHome, teamID), PinStorePath: c.cfg.PinStorePath,
+			Permanent: c.reg.permanentReceive})
 	}
 	c.mu.Lock()
 	paused := c.paused
