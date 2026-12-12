@@ -1,0 +1,260 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+
+	aweb "github.com/awebai/aw/aweb"
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/internal/crashtest"
+	"github.com/awebai/aw/aweb/internal/custodypath"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+)
+
+var permanentWorkerScopes = []string{"mail.read", "mail.send", "events.read"}
+
+type permanentRunRequest struct {
+	Binding     permanentRunBinding `json:"binding"`
+	RunID       string              `json:"run_id"`
+	RuntimeHome string              `json:"runtime_home"`
+}
+
+type permanentRunMint struct {
+	permanentRunRequest
+	GrantHome string `json:"grant_home"`
+}
+
+type permanentRunRelease struct {
+	permanentRunRequest
+	GrantID string `json:"grant_id,omitempty"`
+}
+
+type permanentRunResult struct {
+	Status    string   `json:"status"`
+	RunID     string   `json:"run_id"`
+	GrantID   string   `json:"grant_id,omitempty"`
+	GrantHome string   `json:"grant_home,omitempty"`
+	Scopes    []string `json:"scopes,omitempty"`
+}
+
+func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (permanentRunResult, error) {
+	if err := req.validate(); err != nil {
+		return permanentRunResult{}, err
+	}
+	if req.GrantHome != req.grantHome() {
+		return permanentRunResult{}, usage("permanent run grant_home must be the fixed grant home under runtime_home")
+	}
+	selection, err := o.selected(req.Binding)
+	if err != nil {
+		return permanentRunResult{}, err
+	}
+	intent, err := lockPermanentRun(selection.Home, req.permanentRunRequest, true)
+	if err != nil {
+		return permanentRunResult{}, err
+	}
+	defer intent.close()
+	if intent.closed() {
+		return permanentRunResult{}, refuse("permanent_run_closed", "This permanent run was already released.")
+	}
+	if err := o.requireApplied(ctx, req.Binding); err != nil {
+		return permanentRunResult{}, err
+	}
+	client, signed, teamKey, err := o.currentResident(ctx, selection, req.Binding)
+	if err != nil {
+		return permanentRunResult{}, err
+	}
+	if selection.CustodySocket != "" {
+		if selection.CustodySocket != awconfig.CustodySocketPath(selection.Home.Root) {
+			return permanentRunResult{}, refuse("permanent_custody_mismatch", "The custody socket is not the protected resident's default.")
+		}
+		if err := custodypath.Check(selection.CustodySocket); err != nil {
+			return permanentRunResult{}, fmt.Errorf("preflight resident custody: %w", err)
+		}
+	}
+
+	key, err := intent.sessionKey()
+	if err != nil {
+		return permanentRunResult{}, err
+	}
+	if intent.IssuerCertificateID != "" && intent.IssuerCertificateID != signed.Certificate.CertificateID {
+		return permanentRunResult{}, refuse("permanent_mint_certificate_changed", "The resident certificate changed since mint was attempted. Release this run before starting another.")
+	}
+	var view *aweb.IdentityGrantView
+	if intent.Phase == runStaged {
+		crashtest.Checkpoint("permanent-run-key-staged", intent.path)
+		if err := o.requireApplied(ctx, req.Binding); err != nil {
+			return permanentRunResult{}, err
+		}
+		// The phase is committed before dispatch. A retry in runPending can
+		// read back this effect, but can't create a second grant after a
+		// release has revoked the first one.
+		if err := withHomeLock(selection.Home, func() error {
+			if err := requireSelectedResident(selection.Home, signed, "no grant was minted"); err != nil {
+				return err
+			}
+			intent.IssuerCertificateID = signed.Certificate.CertificateID
+			return intent.save(runPending, "")
+		}); err != nil {
+			return permanentRunResult{}, err
+		}
+		crashtest.Checkpoint("permanent-run-before-mint", intent.path)
+		view, err = client.MintIdentityGrant(ctx, &aweb.IdentityGrantMintRequest{
+			GrantDIDKey: intent.SessionDID, Scopes: permanentWorkerScopes,
+			NeverExpires: true, Label: intent.RunID,
+		})
+		if err != nil {
+			return permanentRunResult{}, permanentRunPending(err)
+		}
+		if err := intent.checkGrant(view); err != nil {
+			return permanentRunResult{}, permanentRunPending(err)
+		}
+		crashtest.Checkpoint("permanent-run-mint-confirmed", intent.path)
+	} else {
+		view, err = intent.findGrant(ctx, client)
+		if err != nil {
+			return permanentRunResult{}, err
+		}
+	}
+	checked, err := client.IdentityGrantStatus(ctx, view.GrantID)
+	if err != nil {
+		return permanentRunResult{}, permanentRunPending(err)
+	}
+	if err := intent.checkGrant(checked); err != nil || checked.GrantID != view.GrantID || checked.Label != intent.RunID {
+		return permanentRunResult{}, permanentRunPending(errors.Join(err, errors.New("the grant status did not match the run")))
+	}
+	if checked.EffectiveStatus != "active" {
+		return permanentRunResult{}, refuse("permanent_grant_inactive", "Grant %s is %s.", checked.GrantID, checked.EffectiveStatus)
+	}
+	if err := o.requireApplied(ctx, req.Binding); err != nil {
+		return permanentRunResult{}, err
+	}
+	binding := req.Binding
+	state := awconfig.GrantHome{
+		Version: awconfig.GrantHomeSchemaVersion, GrantID: checked.GrantID, TeamID: binding.TeamID,
+		Subject: awconfig.GrantSubject{
+			DIDAW: binding.ResidentDID, DIDKey: signed.Certificate.MemberDIDKey,
+			Address: binding.Address, Alias: signed.Certificate.Alias,
+		},
+		Scopes: permanentWorkerScopes, ExpiresAt: checked.ExpiresAt,
+		AwebURL: signed.Base, MintedAt: checked.IssuedAt, TeamDIDKey: teamKey,
+	}
+	state.Custody.SocketPath = selection.CustodySocket
+	if err := withHomeLock(selection.Home, func() error {
+		if err := requireSelectedResident(selection.Home, signed, "the grant was not handed to the runtime"); err != nil {
+			return err
+		}
+		return intent.save(runMinted, state.GrantID)
+	}); err != nil {
+		return permanentRunResult{}, permanentRunPending(err)
+	}
+	crashtest.Checkpoint("permanent-run-before-seat", intent.path)
+	if err := intent.completeSeat(key, &state); err != nil {
+		return permanentRunResult{}, permanentRunPending(err)
+	}
+	return permanentRunResult{
+		Status: "ready", RunID: req.RunID, GrantID: state.GrantID, GrantHome: req.GrantHome,
+		Scopes: slices.Clone(permanentWorkerScopes),
+	}, nil
+}
+
+func (o permanentRunOwner) release(ctx context.Context, req permanentRunRelease) (permanentRunResult, error) {
+	if err := req.validate(); err != nil {
+		return permanentRunResult{}, err
+	}
+	if req.GrantID != "" && !permanentRunUUID.MatchString(req.GrantID) {
+		return permanentRunResult{}, usage("permanent run release requires a canonical grant_id when supplied")
+	}
+	selection, err := o.selected(req.Binding)
+	if err != nil {
+		return permanentRunResult{}, err
+	}
+	intent, err := lockPermanentRun(selection.Home, req.permanentRunRequest, false)
+	if err != nil {
+		return permanentRunResult{}, err
+	}
+	defer intent.close()
+	result := permanentRunResult{RunID: req.RunID, GrantID: intent.GrantID}
+	if req.GrantID != "" && intent.GrantID != "" && req.GrantID != intent.GrantID {
+		return permanentRunResult{}, wrongPermanentGrant()
+	}
+	switch intent.Phase {
+	case "":
+		return permanentRunResult{}, missingPermanentRun()
+	case runRevoked:
+		result.Status = "revoked"
+		return result, nil
+	case runStaged, runAbsent:
+		if req.GrantID != "" {
+			return permanentRunResult{}, wrongPermanentGrant()
+		}
+		if err := intent.save(runAbsent, ""); err != nil {
+			return permanentRunResult{}, err
+		}
+		result.Status = "absent"
+		return result, nil
+	}
+	// Release uses the original resident-scoped effect, even if a later
+	// organization record withdrew the declaration.
+	client, _, err := signedTeamClient(ctx, selection.Home, req.Binding.TeamID, func(signed standinghome.SignedService) error {
+		return checkPermanentResident(signed, intent.Binding)
+	})
+	if err != nil {
+		return permanentRunResult{}, err
+	}
+	view, err := intent.findGrant(ctx, client)
+	if err != nil {
+		return permanentRunResult{}, err
+	}
+	if req.GrantID != "" && view.GrantID != req.GrantID {
+		return permanentRunResult{}, wrongPermanentGrant()
+	}
+	if view.RevokedAt == "" {
+		outcome, _, err := requestGrantRevocation(ctx, client, view.GrantID, intent.Binding.TeamID)
+		if outcome != revocationConfirmed {
+			return permanentRunResult{}, permanentRunPending(err)
+		}
+		crashtest.Checkpoint("permanent-run-revoke-confirmed", intent.path)
+	}
+	if err := intent.save(runRevoked, view.GrantID); err != nil {
+		return permanentRunResult{}, permanentRunPending(err)
+	}
+	result.Status, result.GrantID = "revoked", view.GrantID
+	return result, nil
+}
+
+func missingPermanentRun() error {
+	return refuse("permanent_run_missing", "The resident has no intent for this exact run.")
+}
+
+func wrongPermanentGrant() error {
+	return refuse("permanent_grant_mismatch", "The supplied grant does not belong to this permanent run.")
+}
+
+func permanentRunPending(err error) error {
+	r := refuse("permanent_run_pending", "The permanent run's grant outcome is unconfirmed. Keep the receipt and grant home.")
+	r.exit = 1
+	if err != nil {
+		return fmt.Errorf("%w (%v)", r, err)
+	}
+	return r
+}
+
+func (req permanentRunRequest) grantHome() string {
+	return filepath.Join(req.RuntimeHome, ".aweb-permanent-grant")
+}
+
+func (req permanentRunRequest) validate() error {
+	if !permanentRunUUID.MatchString(req.RunID) || !filepath.IsAbs(req.RuntimeHome) || filepath.Clean(req.RuntimeHome) != req.RuntimeHome ||
+		req.RuntimeHome == string(os.PathSeparator) || len(req.RuntimeHome) > seatBindingMaxPathBytes {
+		return usage("permanent run requires its canonical run UUID and absolute runtime_home")
+	}
+	if req.Binding.ResidentDID == "" || req.Binding.OwnerDID == "" || req.Binding.TeamID == "" ||
+		req.Binding.Address == "" || req.Binding.DefinitionCommit == "" || req.Binding.RegistryURL == "" || req.Binding.ServiceURL == "" {
+		return usage("permanent run requires its complete prepared binding")
+	}
+	return nil
+}
