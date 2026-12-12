@@ -48,6 +48,23 @@ func newFoundedWorld(t *testing.T, ctx context.Context, env ...string) foundedWo
 // newFoundedWorldIn is newFoundedWorld with the founding's home at founder.
 func newFoundedWorldIn(t *testing.T, ctx context.Context, founder string, env ...string) foundedWorld {
 	t.Helper()
+	world, options, published, prepared := prepareFoundingWorld(t, ctx, founder, env...)
+	published.publish(t, ctx, prepared.DNS.Value)
+	asked := registryRequests{receipts: os.Getenv("AW_COMMAND_HTTP_RECEIPTS")}
+	before := len(asked.since(t, 0))
+	created, err := orgcreate.Create(ctx, options)
+	world.founding = asked.since(t, before)
+	if err != nil {
+		t.Fatalf("found the organisation: %v (code %s)", err, created.Code)
+	}
+	if created.AdminTeamID != awid.BuildTeamID(world.domain, "admin") {
+		t.Fatalf("the founding answered %+v", created)
+	}
+	return world
+}
+
+func prepareFoundingWorld(t *testing.T, ctx context.Context, founder string, env ...string) (foundedWorld, orgcreate.Options, publishedRecordStack, orgcreate.Result) {
+	t.Helper()
 	t.Setenv("HOME", canonicalDir(t))
 	domain := freshDomain(t)
 	record := filepath.Join(canonicalDir(t), "awid-record.txt")
@@ -80,24 +97,13 @@ func newFoundedWorldIn(t *testing.T, ctx context.Context, founder string, env ..
 		t.Fatalf("prepare the founding: %v", err)
 	}
 	published := publishedRecordStack{realStack: stack, domain: domain, file: record}
-	published.publish(t, ctx, prepared.DNS.Value)
-	asked := registryRequests{receipts: os.Getenv("AW_COMMAND_HTTP_RECEIPTS")}
-	before := len(asked.since(t, 0))
-	created, err := orgcreate.Create(ctx, options)
-	founding := asked.since(t, before)
-	if err != nil {
-		t.Fatalf("found the organisation: %v (code %s)", err, created.Code)
-	}
-	if created.AdminTeamID != awid.BuildTeamID(domain, "admin") {
-		t.Fatalf("the founding answered %+v", created)
-	}
 
 	if _, err := client.RegisterNamespaceAt(ctx, stack.TeamRegistryURL, idDomain, didOf(idKey), idKey); err != nil {
 		t.Fatalf("register the person's namespace: %v", err)
 	}
 	person := registeredPerson(t, ctx, stack, stack.TeamRegistryURL, idDomain, idKey)
 	home := prepared.KeysDirectory
-	return foundedWorld{stack: stack, domain: domain, home: home, directory: directory, pin: pin, person: person, founding: founding}
+	return foundedWorld{stack: stack, domain: domain, home: home, directory: directory, pin: pin, person: person}, options, published, prepared
 }
 
 // An own-domain founding's home invites a person into its admin team with
