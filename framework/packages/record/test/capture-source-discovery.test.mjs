@@ -145,8 +145,12 @@ test('default-root admission precedes selectors and publication rollback retains
 
 test('format rotation and restart retain public file order within each format and native root precedence', t => {
   const f = fixture(t);
+  f.put('case-probe/A');
+  // Keep case-only neighbors where the volume supports them. Otherwise B sorts
+  // before a bytewise, but after a if the discovery order folds case.
+  const awNames = fs.existsSync(join(f.base, 'case-probe/a')) ? ['B', 'a', 'z'] : ['A', 'a', 'z'];
   for (const path of ['cc-a/project/a.jsonl', 'cc-a/project/z.jsonl', 'cc-b/project/a.jsonl',
-    'pi/s/a.jsonl', 'codex/y/m/d/a.jsonl', 'aw/z.jsonl', 'aw/A.jsonl', 'aw/a.jsonl', 'aw/ignored.txt']) f.put(path);
+    'pi/s/a.jsonl', 'codex/y/m/d/a.jsonl', ...awNames.toReversed().map(name => `aw/${name}.jsonl`), 'aw/ignored.txt']) f.put(path);
   const roots = [{ source: 'cc', path: join(f.base, 'cc-a') }, { source: 'cc', path: join(f.base, 'cc-b') },
     ...['pi', 'codex', 'aw'].map(source => ({ source, path: join(f.base, source) }))];
   const turns = []; let done = false;
@@ -163,7 +167,7 @@ test('format rotation and restart retain public file order within each format an
         for (const row of found.filter(row => row.source === source))
           assert.equal(row.stream, `fixture~${source}.${SESSION_FORMATS[source].sessionId(row.path)}`);
       }
-      assert.deepEqual(found.filter(row => row.source === 'aw').map(row => row.path), ['A', 'a', 'z'].map(name => join(f.base, 'aw', name + '.jsonl')));
+      assert.deepEqual(found.filter(row => row.source === 'aw').map(row => row.path), awNames.map(name => join(f.base, 'aw', name + '.jsonl')));
       assert.ok(found.every(row => row.outcome === 'ready'));
       assert.equal(opened.state.transaction(() => opened.queue.finish()), false, 'enumeration is not source processing completion');
     }
