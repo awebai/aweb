@@ -3045,7 +3045,7 @@ async function spawnCmd() {
     if (args.includes("--no-launch") && !args.includes("--preview")) bail("E_BAD_ARGS", "a permanent grant belongs to a launched run; --no-launch cannot mint it");
     if (args.filter((arg) => arg === "--permanent").length !== 1) bail("E_BAD_ARGS", "select exactly one --permanent agent");
     try {
-      const { locatePermanentAgent, permanentSelection, verifyPermanentAgentDefinition } = await import("../lib/permanent-agent-definition.mjs");
+      const { locatePermanentAgent, permanentSelection, verifyPermanentAgentDefinition, withPermanentSelectionOrigins } = await import("../lib/permanent-agent-definition.mjs");
       const { preparePermanentAgent } = await import("../lib/seat-settings.mjs");
       const selection = permanentSelection({ name: flag("permanent"), team: teamFlag, soul: name, runtimeName: nameFlag });
       const declaration = locatePermanentAgent(found.path, selection);
@@ -3059,7 +3059,7 @@ async function spawnCmd() {
         if (canonicalFile !== found.path) verifyPermanentAgentDefinition(canonicalFile, selection, binding);
       };
       recheck();
-      permanent = { binding, client, recheck, origin: "aweb spawn --permanent" };
+      permanent = { binding, client, recheck, withPermanentSelectionOrigins };
     } catch (e) {
       if (e.code?.startsWith?.("E_")) bail(e.code, e.message);
       bail("E_PERMANENT_AGENT_UNAVAILABLE", "the exact permanent declaration or bound native client could not be read");
@@ -3111,11 +3111,8 @@ async function spawnCmd() {
         wsPrepared = await prepareInstance(dirname(localPath), name, {
           spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: settings } },
         });
-        // The hook distinguishes the explicit CLI selection from any
-        // operator-authored provider settings in a legacy deployment.
-        for (const [path, origin] of Object.entries(wsPrepared.resolution.payloadOrigins[MESSAGING])) {
-          if (path.startsWith("/permanent_run/") && origin.kind === "host") origin.at = permanent.origin;
-        }
+        // Keep the resolution and all existing provenance immutable.
+        wsPrepared.resolution = permanent.withPermanentSelectionOrigins(wsPrepared.resolution, MESSAGING);
         permanent.recheck();
       } else if (local.organisation && !isPreview) {
         const [{ namesIn, ownTeam, seatSettings }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);

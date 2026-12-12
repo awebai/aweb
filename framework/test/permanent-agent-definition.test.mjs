@@ -5,7 +5,12 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { locatePermanentAgent, permanentSelection, verifyPermanentAgentDefinition } from "../lib/permanent-agent-definition.mjs";
+import { locatePermanentAgent, permanentSelection, verifyPermanentAgentDefinition, withPermanentSelectionOrigins } from "../lib/permanent-agent-definition.mjs";
+import { prepareInstance } from "../lib/instance-resolution.mjs";
+import { officialPackageCatalog } from "../lib/package-catalog.mjs";
+import { resolvePackages, standalonePackages, writeLock } from "../lib/packages.mjs";
+import { loadLocal } from "../lib/workspace.mjs";
+import { standInCatalog } from "./helpers/framework-stand-in.mjs";
 import { startPermanentRun } from "../oats-package/capabilities/aweb-messaging/lib/permanent-run.mjs";
 import { fixtureBase, fixtureEnv } from "./helpers/host-fixture.mjs";
 import { git } from "./helpers/v2-deployment.mjs";
@@ -99,4 +104,53 @@ test("provider settings cannot substitute for the explicit permanent selection",
   });
   assert.equal(answer.ok, false);
   assert.equal(answer.code, "permanent_run_unavailable");
+});
+
+test("explicit permanent selection annotates real frozen package provenance for the hook", async (t) => {
+  const { directory, binding } = fixture(t);
+  const previousCatalog = process.env.OATS_PACKAGE_CATALOG;
+  process.env.OATS_PACKAGE_CATALOG = standInCatalog(t);
+  t.after(() => {
+    if (previousCatalog === undefined) delete process.env.OATS_PACKAGE_CATALOG;
+    else process.env.OATS_PACKAGE_CATALOG = previousCatalog;
+  });
+  const catalog = officialPackageCatalog();
+  const remoteOptions = { cacheDir: join(directory, "package-cache") };
+  const { lock } = await resolvePackages(standalonePackages(catalog), { catalog, remoteOptions });
+  writeLock(directory, lock);
+  const messaging = "aweb.messaging";
+  const supplied = { ...binding, registry_url: "https://registry.fixture.test", service_url: "https://service.fixture.test/api" };
+  const { local } = loadLocal(directory);
+  const { resolution } = await prepareInstance(directory, selection.soul, {
+    spawn: { team: selection.team }, remoteOptions,
+    local: { ...local, settings: { [messaging]: {
+      permanent_run: supplied, client_path: "/fixture/aweb", client_sha256: "a".repeat(64),
+    } } },
+  });
+  const original = resolution.payloadOrigins[messaging];
+  const before = JSON.stringify(resolution);
+  assert.ok(Object.isFrozen(resolution) && Object.isFrozen(resolution.payloadOrigins));
+  assert.ok(Object.isFrozen(original) && Object.isFrozen(original["/permanent_run/organization"]));
+  const selected = withPermanentSelectionOrigins(resolution, messaging);
+  assert.equal(JSON.stringify(resolution), before);
+  assert.notEqual(selected, resolution);
+  assert.ok(Object.isFrozen(selected) && Object.isFrozen(selected.payloadOrigins));
+  assert.ok(Object.isFrozen(selected.payloadOrigins[messaging]));
+  assert.equal(original["/client_path"].kind, "host");
+  assert.equal(selected.payloads, resolution.payloads);
+  assert.equal(selected.revision, resolution.revision);
+  for (const [key, value] of Object.entries(original)) {
+    const origin = selected.payloadOrigins[messaging][key];
+    if (key.startsWith("/permanent_run/") && value.kind === "host") {
+      assert.deepEqual(origin, { ...value, at: "aweb spawn --permanent" });
+      assert.ok(Object.isFrozen(origin));
+    } else {
+      assert.equal(origin, value);
+    }
+  }
+  const refused = startPermanentRun({
+    env: { OATS_INSTANCE_HOME: directory }, settings: resolution.payloads[messaging], origins: original,
+    publish: () => assert.fail("operator settings cannot reach mint"),
+  });
+  assert.equal(refused.code, "permanent_run_unavailable");
 });

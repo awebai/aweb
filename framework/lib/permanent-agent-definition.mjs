@@ -58,3 +58,19 @@ export function verifyPermanentAgentDefinition(path, selection, binding) {
   }
   return declaration;
 }
+
+// Only the explicit launch path calls this, after supplying the paired
+// client's verified binding as the host settings in its own resolution.
+export function withPermanentSelectionOrigins(resolution, messaging) {
+  const payloadOrigins = resolution.payloadOrigins;
+  const origins = Object.fromEntries(Object.entries(payloadOrigins[messaging]).map(([path, origin]) => [
+    path,
+    path.startsWith("/permanent_run/") && origin.kind === "host"
+      ? Object.freeze({ ...origin, at: "aweb spawn --permanent" })
+      : origin,
+  ]));
+  return Object.freeze({
+    ...resolution,
+    payloadOrigins: Object.freeze({ ...payloadOrigins, [messaging]: Object.freeze(origins) }),
+  });
+}
