@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -61,7 +62,7 @@ func servePrivateFixture(ctx context.Context) error {
 	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF || input.N == 0 {
 		return errors.New("private custody needs one bounded owner binding")
 	}
-	resident, err := expected.read()
+	_, resident, err := expected.read()
 	if err != nil {
 		return err
 	}
@@ -93,7 +94,7 @@ func servePrivateFixture(ctx context.Context) error {
 		replay: map[string]string{}, replayAt: map[string]time.Time{}, results: map[string]any{},
 		grantStatus: expected.grantStatus,
 		readinessCheck: func(ctx context.Context) (string, error) {
-			client, err := expected.client()
+			client, err := expected.client(ctx)
 			if err != nil {
 				return "", err
 			}
@@ -123,27 +124,34 @@ func servePrivateFixture(ctx context.Context) error {
 	return nil
 }
 
-func (b residentBinding) read() (standinghome.SignedService, error) {
+func (b residentBinding) read() (standinghome.Home, standinghome.SignedService, error) {
 	if b.Home == "" || b.Team == "" || b.StableID == "" || b.DID == "" || b.Address == "" || b.CertificateID == "" || b.Registry == "" || b.Base == "" {
-		return standinghome.SignedService{}, errors.New("private custody needs the exact addressed resident, certificate and service binding")
+		return standinghome.Home{}, standinghome.SignedService{}, errors.New("private custody needs the exact addressed resident, certificate and service binding")
 	}
 	home, err := standinghome.Resolve("", &b.Home)
 	if err != nil {
-		return standinghome.SignedService{}, err
+		return standinghome.Home{}, standinghome.SignedService{}, err
 	}
 	resident, err := standinghome.LoadSignedService(home, b.Team)
 	if err != nil {
-		return standinghome.SignedService{}, err
+		return standinghome.Home{}, standinghome.SignedService{}, err
 	}
 	if resident.Identity.DID != b.DID || resident.Identity.StableID != b.StableID || resident.Identity.Address != b.Address ||
 		resident.Certificate.CertificateID != b.CertificateID || resident.Team != b.Team || resident.Base != b.Base || resident.Registry != b.Registry {
-		return standinghome.SignedService{}, errors.New("the selected resident or installed service does not match the private custody binding")
+		return standinghome.Home{}, standinghome.SignedService{}, errors.New("the selected resident or installed service does not match the private custody binding")
 	}
-	return resident, nil
+	return home, resident, nil
 }
 
-func (b residentBinding) client() (*native.Client, error) {
-	resident, err := b.read()
+func (b residentBinding) client(ctx context.Context) (*native.Client, error) {
+	home, resident, err := b.read()
+	if err != nil {
+		return nil, err
+	}
+	if err := recheckStandingTeamKey(ctx, home, &resident.Membership, resident.Registry, resident.Certificate); err != nil {
+		return nil, err
+	}
+	resolver, err := privateStandingResolver()
 	if err != nil {
 		return nil, err
 	}
@@ -156,11 +164,29 @@ func (b residentBinding) client() (*native.Client, error) {
 			return nil, err
 		}
 	}
+	client.SetMemberStandingSource(selectedMemberStanding(home, resident, resolver))
 	return client, nil
 }
 
+// The disposable installed native client uses the same loopback TXT zone.
+// The standing source still checks the issuer selected by the resident's pin.
+func privateStandingResolver() (awid.TXTResolver, error) {
+	zone := os.Getenv("AWEB_TEST_CLIENT_ZONE")
+	if zone == "" {
+		return &awid.NetTXTResolver{}, nil
+	}
+	ip, _, err := net.SplitHostPort(zone)
+	if err != nil || !net.ParseIP(ip).IsLoopback() {
+		return nil, errors.New("the private standing fixture requires a loopback TXT resolver")
+	}
+	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "udp", zone)
+	}}
+	return &awid.NetTXTResolver{Resolver: resolver}, nil
+}
+
 func (b residentBinding) grantStatus(ctx context.Context, id string) (custodyGrantStatus, error) {
-	client, err := b.client()
+	client, err := b.client(ctx)
 	if err != nil {
 		return custodyGrantStatus{}, err
 	}

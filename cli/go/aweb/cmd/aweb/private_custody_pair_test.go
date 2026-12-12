@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,7 +85,7 @@ func TestInstalledPrivateCustodyPair(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	t.Cleanup(cancel)
 	bin := buildAweb(t, ctx)
-	w := newServiceTeam(t, ctx).teamWorld
+	w := newPermanentTestTeam(t)
 	resident, residentKey, _ := registeredMember(t, ctx, w, "resident", "agent")
 	peer, _, peerClient := member(t, ctx, w, "peer")
 	selected, err := standinghome.LoadSignedService(resident, w.teamID)
@@ -199,6 +200,34 @@ func TestInstalledPrivateCustodyPair(t *testing.T) {
 	if _, err := standinghome.Resolve("", &resident.Root); err != nil {
 		t.Fatalf("co-built helper changed the standing resident home's format: %v", err)
 	}
+
+	t.Run("resident standing revoked", func(t *testing.T) {
+		if err := w.registry.RevokeCertificate(ctx, selected.Registry, w.domain, w.team, selected.Certificate.CertificateID, w.teamKey); err != nil {
+			t.Fatal(err)
+		}
+		transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		}}
+		defer transport.CloseIdleConnections()
+		client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+		response, err := client.Get("http://local/status")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var status struct {
+			Teams []struct {
+				ID    string `json:"team_id"`
+				Ready bool   `json:"ready"`
+			}
+			Errors []string
+		}
+		if err := json.NewDecoder(response.Body).Decode(&status); err != nil || response.StatusCode != http.StatusOK ||
+			len(status.Teams) != 1 || status.Teams[0].ID != w.teamID || status.Teams[0].Ready ||
+			!slices.Contains(status.Errors, "grant_status_unavailable") {
+			t.Fatalf("the revoked resident's helper claimed readiness: %+v (%v)", status, err)
+		}
+	})
 }
 
 func assertPrivatePairCustodyReady(t *testing.T, ctx context.Context, socket string, expected standinghome.SignedService) {
