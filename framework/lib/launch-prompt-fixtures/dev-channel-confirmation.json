@@ -61,6 +61,20 @@
       ]
     },
     {
+      "id": "aweb-standing-dev-channel-confirmation-2",
+      "kind": "confirmation",
+      "text": "WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: plugin:aweb-channel-standing@inline ❯ 1. I am using this for local development 2. Exit enter to confirm · esc to cancel",
+      "selected": "❯ 1. I am using this for local development",
+      "provenance": [
+        {
+          "claudeVersion": "2.1.346",
+          "platform": "linux-x64",
+          "capturedAt": "2026-12-12T12:01:25Z",
+          "source": "test/fixtures/launch-prompts/claude-2.1.346-linux-x64-standing-*.txt (110x35, 80x35): Claude 2.1.346 writes its footer in lower case"
+        }
+      ]
+    },
+    {
       "id": "aweb-standing-dev-channel-flag-ignored-1",
       "kind": "flag-ignored",
       "input": "none",

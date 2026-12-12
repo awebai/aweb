@@ -11,6 +11,8 @@ export const linux296 = Object.fromEntries(["194x50", "110x35", "80x35", "60x35"
 
 /** Claude 2.1.334's confirmation for aweb's own channel plugin, loaded from a directory. */
 export const standing334 = ["110x35", "80x35"].map(g => fixture(`claude-2.1.334-darwin-arm64-standing-${g}.txt`));
+/** The same confirmation from Claude 2.1.346, whose footer is in lower case. */
+export const standing346 = ["110x35", "80x35"].map(g => fixture(`claude-2.1.346-linux-x64-standing-${g}.txt`));
 
 /** Real Claude 2.1.289 folder-trust prompts: negative evidence, never answered. */
 export const trustPrompts = Object.fromEntries(["frame-01.txt", "frame-02-trust-selected.txt", "seq-02-trust-resized-110x35.txt", "seq-03-trust-confirm-selected.txt"]
