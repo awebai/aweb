@@ -55,10 +55,29 @@ const nothingToApply = "aweb-org.yaml changes nothing in the registry. There is 
 // write prints the plan's changes, one line each, then conclusion, then what
 // was not compared.
 func (p *orgPlan) write(out io.Writer, asJSON bool, status, conclusion string) error {
+	type ownerOutput struct {
+		TeamID  string  `json:"team_id"`
+		Address string  `json:"agent_address"`
+		DID     string  `json:"did_aw"`
+		Name    *string `json:"name"`
+	}
+	var owners []ownerOutput
+	for _, check := range p.permanent {
+		if id := check.identity.owner.ID; id != "" {
+			owners = append(owners, ownerOutput{TeamID: check.teamID, Address: check.declaration.Address, DID: id})
+		}
+	}
 	if asJSON {
-		return json.NewEncoder(out).Encode(map[string]any{"status": status, "organization": p.record["domain"], "registry_url": p.registryURL, "changes": p.changes, "not_compared": p.uncompared})
+		answer := map[string]any{"status": status, "organization": p.record["domain"], "registry_url": p.registryURL, "changes": p.changes, "not_compared": p.uncompared}
+		if len(owners) > 0 {
+			answer["permanent_agent_owners"] = owners
+		}
+		return json.NewEncoder(out).Encode(answer)
 	}
 	lines := append(slices.Clone(p.changes), conclusion)
+	for _, owner := range owners {
+		lines = append(lines, fmt.Sprintf("Verified owner of %s in %s is %s (name unavailable).", owner.Address, owner.TeamID, owner.DID))
+	}
 	if len(p.uncompared) > 0 {
 		lines = append(lines, "Not compared: "+strings.Join(p.uncompared, ", ")+". The registry's record does not hold them.")
 	}
