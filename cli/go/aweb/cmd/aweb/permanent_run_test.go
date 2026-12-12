@@ -118,6 +118,9 @@ func TestPermanentRunLifecycle(t *testing.T) {
 			!reflect.DeepEqual(result.Scopes, []string{"mail.read", "mail.send", "events.read"}) {
 			t.Fatalf("mint result %+v", result)
 		}
+		if _, err := standinghome.LoadGrantSeat(resolvedSeat(t, result.GrantHome), binding.TeamID); err != nil {
+			t.Fatalf("load the actual minted seat through the worker loader: %v", err)
+		}
 		return result
 	}
 	release := func(run permanentRunMint, id string) (permanentRunResult, error) {
@@ -299,18 +302,44 @@ func TestPermanentRunLifecycle(t *testing.T) {
 		publish(true, commit, row)
 		run := makeRun(t, 8)
 		run.GrantHome = run.grantHome()
-		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-before-seat", run)
+		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-pin-written", run)
 		exact, err := lockPermanentRun(home, run.permanentRunRequest, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		grantID := exact.GrantID
 		exact.close()
+		if pin, err := standinghome.ReadGrantRegistry(run.GrantHome, binding.TeamID); err != nil || pin != binding.RegistryURL {
+			t.Fatalf("the interrupted publication lost its checked pin: %s (%v)", pin, err)
+		}
+		if _, err := os.Stat(awconfig.GrantHomeStatePath(run.GrantHome)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("grant.yaml should not yet be published: %v", err)
+		}
 		if got := mint(t, run); got.GrantID != grantID {
 			t.Fatalf("reopen minted %s in place of %s", got.GrantID, grantID)
 		}
 		if result, err := release(run, grantID); err != nil || result.Status != "revoked" {
 			t.Fatalf("release reopened run %+v: %v", result, err)
+		}
+	})
+
+	t.Run("crossed worker registry refuses replay and keeps the exact release", func(t *testing.T) {
+		run := makeRun(t, 10)
+		run.GrantHome = run.grantHome()
+		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-pin-written", run)
+		path := filepath.Join(run.GrantHome, standinghome.GrantRegistryFile)
+		conflicting := []byte(`{"registry_url":"https://other-registry.test"}`)
+		if err := os.WriteFile(path, conflicting, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := len(grants(t))
+		_, err := lifecycle.mint(ctx, run)
+		assertRefuses(t, err, "permanent_grant_registry_mismatch")
+		if raw, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, conflicting) || len(grants(t)) != before {
+			t.Fatalf("crossed pin was changed or replay minted again: %v", err)
+		}
+		if result, err := release(run, ""); err != nil || result.Status != "revoked" {
+			t.Fatalf("release with a crossed worker pin %+v: %v", result, err)
 		}
 	})
 
