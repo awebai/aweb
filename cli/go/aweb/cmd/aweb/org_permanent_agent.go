@@ -97,20 +97,27 @@ func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTRe
 // current status still have to be checked at the organization's registry.
 type orgMembershipArtifact func(ctx context.Context, teamID, subjectID string) (*awid.TeamCertificate, error)
 
+func (p *orgPlan) recheckPermanentAgent(ctx context.Context, resolver awid.TXTResolver, domain string, check orgPermanentCheck) error {
+	current, err := p.resolvePermanentAgent(ctx, resolver, domain, check.declaration)
+	if err != nil {
+		return err
+	}
+	if current != check.identity {
+		return refuse("agent_identity_conflict", "The current identity or owner of %s changed during apply. Nothing was applied.", check.declaration.Address)
+	}
+	return nil
+}
+
 func (p *orgPlan) checkPermanentAgents(ctx context.Context, resolver awid.TXTResolver, domain string, artifact orgMembershipArtifact) error {
 	for _, check := range p.permanent {
-		current, err := p.resolvePermanentAgent(ctx, resolver, domain, check.declaration)
-		if err != nil {
+		if err := p.recheckPermanentAgent(ctx, resolver, domain, check); err != nil {
 			return err
 		}
-		if current != check.identity {
-			return refuse("agent_identity_conflict", "The current identity or owner of %s changed during apply. Nothing was applied.", check.declaration.Address)
-		}
-		if err := p.checkPermanentMembership(ctx, check.teamID, current.agent, artifact); err != nil {
+		if err := p.checkPermanentMembership(ctx, check.teamID, check.identity.agent, artifact); err != nil {
 			return err
 		}
-		if current.owner.ID != "" {
-			if err := p.checkPermanentMembership(ctx, check.teamID, current.owner, artifact); err != nil {
+		if check.identity.owner.ID != "" {
+			if err := p.checkPermanentMembership(ctx, check.teamID, check.identity.owner, artifact); err != nil {
 				return err
 			}
 		}
