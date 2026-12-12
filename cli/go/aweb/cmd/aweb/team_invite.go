@@ -509,8 +509,11 @@ func resolveRegisteredPerson(ctx context.Context, resolver awid.TXTResolver, id,
 	}
 	chain, err := awid.RegisteredIDChain(evidence.Status, id)
 	if err != nil {
-		if reportOwnerStatus && errors.Is(err, awid.ErrMalformedIDStatus) {
-			return invitedPerson{}, permanentOwnerStatusFailure(err)
+		// A missing row in an invalid snapshot does not establish that
+		// the owner is unregistered.
+		if reportOwnerStatus && (errors.Is(err, awid.ErrMalformedIDStatus) ||
+			awid.CheckIDChain(nil, subject, evidence, domain).Diagnostic() != "") {
+			return invitedPerson{}, permanentOwnerStatusFailure(awid.ErrMalformedIDStatus)
 		}
 		return invitedPerson{}, fmt.Errorf("%s is not a registered ID of %s at %s: %w", id, domain, registry, err)
 	}
