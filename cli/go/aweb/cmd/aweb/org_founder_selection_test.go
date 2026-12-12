@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
@@ -26,6 +29,61 @@ func TestOrgCreateSelectsOwnDomainFounderAfterHostedLogin(t *testing.T) {
 	t.Run("service_setup_failed", func(t *testing.T) {
 		checkFounderSelection(t, true)
 	})
+}
+
+func TestOrgCreateKeepsClearedHostedSelection(t *testing.T) {
+	ctx := t.Context()
+	w, options, published, prepared := prepareFoundingWorld(t, ctx, "")
+	noHomeSelected(t)
+	t.Chdir(w.directory)
+	prior := signInHostedFounder(t, ctx, w)
+	path, err := awconfig.PathInUserState("selected-person", "selected.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := w.stack.TXTResolver()
+	published.publish(t, ctx, prepared.DNS.Value)
+	options.PriorLogin = &prior
+	options.Serve = func(ctx context.Context, out *orgcreate.Result) error {
+		if err := serveFounding(ctx, out, w.stack.ServerURL, resolver); err != nil {
+			return err
+		}
+		// Clear only the selection after the registry and service have finished
+		// and before the founder can replace the initial login.
+		return os.Rename(path, path+".cleared")
+	}
+	created, err := orgcreate.Create(ctx, options)
+	if err != nil || created.Status != "created" || created.FounderID != prepared.FounderID || created.Service != w.stack.ServerURL {
+		t.Fatalf("public founding did not complete: %+v, %v", created, err)
+	}
+	namespace, _, err := options.Client.GetNamespaceAt(ctx, w.pin, w.domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := awid.DecodeOrganisationRecord(namespace.OrganisationRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.VerifyOrganisationRecord(record, w.domain, w.pin, namespace.ControllerDID); err != nil {
+		t.Fatal(err)
+	}
+	if selected, err := personlocal.Selected(); !errors.Is(err, personlocal.ErrNoSelection) {
+		t.Fatalf("founding replaced the cleared selection with %+v, %v", selected, err)
+	}
+	previousPersonAt, previousResolver := personAt, teamServiceResolver
+	personAt = func(*personSelection) { t.Fatal("automatic connect opened a person after selection was cleared") }
+	teamServiceResolver = resolver
+	t.Cleanup(func() { personAt, teamServiceResolver = previousPersonAt, previousResolver })
+	connectFounding(ctx, &created, resolver, io.Discard)
+	for _, args := range [][]string{
+		{"auth", "select", prior.Address, "--auth-home", prior.Home, "--service", prior.Origin, "--registry", prior.Registry},
+		{"auth", "select", "--founder-home", w.home, "--root-domain", w.domain},
+	} {
+		var stdout, stderr bytes.Buffer
+		if exit := runCLI(args, &stdout, &stderr); exit != 0 {
+			t.Fatalf("retained profile could not be selected explicitly: %d %s %s", exit, &stdout, &stderr)
+		}
+	}
 }
 
 func checkFounderSelection(t *testing.T, serviceFails bool) {
