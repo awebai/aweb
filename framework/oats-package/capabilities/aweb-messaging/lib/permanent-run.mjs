@@ -1,7 +1,7 @@
 // Private framework caller for the native permanent-run owner. Its durable
 // intent precedes mint, and native owns exact grant reconciliation.
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { fstatSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { runNative } from "./native.mjs";
 
@@ -27,12 +27,25 @@ function permanentClient(path) {
   return { path: canonical, sha256: createHash("sha256").update(readFileSync(canonical)).digest("hex") };
 }
 
+// The disposable kernel uses FD 3 and 4 for its receipt protocol and gives
+// the isolated owner selection to this hook on FD 5.
+function fixtureOwnerFD() {
+  try {
+    const file = fstatSync(5);
+    if (file.isFile() && file.uid === process.getuid() && (file.mode & 0o077) === 0 &&
+        file.size > 0 && file.size <= 1024 * 1024) return 5;
+  } catch {
+    // A hook without a protected selection gets the normal native refusal.
+  }
+  return null;
+}
+
 function call(client, verb, request, run) {
   try {
     const verified = permanentClient(client.path);
     if (verified.path !== client.path || verified.sha256 !== client.sha256) return null;
     const argv = [verified.path, "id", "permanent-run", verb, "--request-json", "-", "--json"];
-    const result = run(argv, { timeoutMs, input: JSON.stringify(request) + "\n" });
+    const result = run(argv, { timeoutMs, input: JSON.stringify(request) + "\n", ownerFD: fixtureOwnerFD() });
     return result.status === 0 ? result.json : null;
   } catch {
     return null;
