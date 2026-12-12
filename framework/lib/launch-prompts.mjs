@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { DEV_CHANNEL_ENTRIES, FLAG_IGNORED_ENTRIES, matchDevChannelEntry, matchFlagIgnoredEntry, devChannelDifference, normalizeScreen, showsClaudeSession } from "./launch-prompt-fixtures.mjs";
+import { DEV_CHANNEL_ENTRIES, FLAG_IGNORED_ENTRIES, devChannelEntriesFor, matchDevChannelEntry, matchFlagIgnoredEntry, devChannelDifference, normalizeScreen, showsClaudeSession } from "./launch-prompt-fixtures.mjs";
 import { hasClaudeQuestionMarker } from "./launch-prompt-completion.mjs";
 
 const LIMIT = 30000;
@@ -26,16 +26,19 @@ const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 
 
 /** Private, single-invocation authority over the development-channel
  * confirmation in the one pane this start created. The caller constructs it only
- * when the launch argv engages it (launchPromptEngages). It sends at most one
- * fixed Enter, and only while the normalized screen EQUALS a tolerance entry.
- * A screen whose notice block EQUALS a flag-ignored entry means Claude ignored
- * the flag and shows no confirmation: that start ends flag-ignored, with no key.
+ * with the development channel returned by launchChannel for the launch argv.
+ * It sends at most one fixed Enter, and only while the normalized screen
+ * EQUALS a tolerance entry for that channel.
+ * A notice block that EQUALS a flag-ignored entry for that channel means Claude
+ * ignored the flag: that start ends flag-ignored, with no key.
  * Transport captures visible bytes only and independently verifies ownership
  * around capture. Every call receives the remaining deadline.
  * audit receives launch-prompt event data and returns appendEvent's checked result.
  */
-export function createLaunchPromptController({ home, startId, transport, audit, retainFrame, entries = DEV_CHANNEL_ENTRIES, flagIgnoredEntries = FLAG_IGNORED_ENTRIES,
+export function createLaunchPromptController({ home, startId, channel, transport, audit, retainFrame, entries = DEV_CHANNEL_ENTRIES, flagIgnoredEntries = FLAG_IGNORED_ENTRIES,
   claudeVersion = "unknown", claudeVersionSource = "unknown", now = () => performance.now(), sleep = wait, expectedHomeIdentity }) {
+  const confirmations = devChannelEntriesFor(entries, channel);
+  const ignoredNotices = devChannelEntriesFor(flagIgnoredEntries, channel);
   let identity;
   try {
     const st = lstatSync(home);
@@ -112,7 +115,8 @@ export function createLaunchPromptController({ home, startId, transport, audit, 
   function blocked(screen, reason, beforeEnter = false) {
     const sessionShown = beforeEnter && showsClaudeSession(screen.text);
     if (!retain(screen, "blocked", "unmatched")) reason += "; private launch evidence retention failed";
-    return finish("blocked", reason, { differed: devChannelDifference(screen.text, entries), ...(sessionShown ? { claudeSessionShown: true } : {}) });
+    const expectedEntries = beforeEnter && confirmations.length ? confirmations : entries;
+    return finish("blocked", reason, { differed: devChannelDifference(screen.text, expectedEntries), ...(sessionShown ? { claudeSessionShown: true } : {}) });
   }
   function observe(t, before) {
     if (used) return terminal ?? { status: "blocked", answers: [], reason: "blocked: launch authority already used", receipt: [] };
@@ -145,7 +149,7 @@ export function createLaunchPromptController({ home, startId, transport, audit, 
           sleep(Math.min(INTERVAL, remaining()));
           continue;
         }
-        const entry = matchDevChannelEntry(screen.text, entries);
+        const entry = matchDevChannelEntry(screen.text, submitted() ? entries : confirmations);
         if (submitted()) {
           // Completion reporting only, never input authority: no key follows.
           last = screen;
@@ -169,7 +173,7 @@ export function createLaunchPromptController({ home, startId, transport, audit, 
         }
         if (!entry) {
           // A question beside the notice means someone must answer: that screen is a miss.
-          const ignored = !hasClaudeQuestionMarker(screen.text) && matchFlagIgnoredEntry(screen.text, flagIgnoredEntries);
+          const ignored = !hasClaudeQuestionMarker(screen.text) && matchFlagIgnoredEntry(screen.text, ignoredNotices);
           if (ignored) {
             // Claude ignored the flag and asks nothing: no key, ever.
             if (!retain(screen, "flag-ignored", "notice-block")) return finish("incomplete", "private launch evidence retention failed");

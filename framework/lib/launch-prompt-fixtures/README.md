@@ -3,7 +3,8 @@
 `dev-channel-confirmation.json` is the list of Claude development-channel
 confirmation wordings the launcher may confirm. `launch-prompt-fixtures.mjs`
 loads and validates it; the controller (`launch-prompts.mjs`) sends its one
-Enter only while the normalized screen EQUALS one `confirmation` entry's `text`.
+Enter only while the normalized screen EQUALS one `confirmation` entry's `text`
+for the exact channel requested in the launch argv.
 It also holds the notice Claude shows when it ignores the development-channel
 flag (`flag-ignored` entries), which ends a start with no key.
 
@@ -40,7 +41,7 @@ with a notice in its notices area. A `flag-ignored` entry is matched against a
 3. Drop the `▎` from each row of the block, then normalize the block as above.
 
 The entry matches when one notice block EQUALS its `text`. The controller
-accepts it only on a screen with no question marker
+accepts it only for the requested channel, on a screen with no question marker
 (`lib/launch-prompt-completion.mjs`): a notice beside a question is a miss. Another plugin,
 another wording, an extra row in the block (another notice stacked against it),
 the text without the bar, or the text inside a longer row is no match. A notice
@@ -62,13 +63,19 @@ name exactly one aweb channel, `plugin:aweb-channel@awebai-marketplace` or
 `plugin:aweb-channel-standing@inline`. A hand edit
 that moves the selection fails the tests.
 
-One entry for each channel. `aweb-standing-dev-channel-confirmation-1`, aweb's
-own: Claude 2.1.334 on darwin-arm64. `aweb-dev-channel-confirmation-1`: Claude 2.1.289 and 2.1.296
-on darwin-arm64 and 2.1.296 on linux-arm64 render the same text. The raw
-captures and their provenance are in `test/fixtures/launch-prompts/`
-(`dev-channel-provenance.json`), each tested against the entry. The entry's
-2.1.288 linux-x64 row is reported coverage, not a committed capture: the
-oats#917 release review (5481510495) matched its own frames, which it keeps.
+Each channel has an entry for each captured wording.
+
+- `aweb-dev-channel-confirmation-1` covers the marketplace plugin. Claude
+  2.1.289 and 2.1.296 on darwin-arm64 and 2.1.296 on linux-arm64 render the same text.
+- `aweb-standing-dev-channel-confirmation-1` covers aweb's own channel in
+  Claude 2.1.334 on darwin-arm64, captured at 110×35 and 80×35.
+- `aweb-standing-dev-channel-confirmation-2` covers the lower-case footer in
+  Claude 2.1.346 on linux-x64, captured at 110×35 and 80×35.
+
+The raw captures and their provenance are in `test/fixtures/launch-prompts/`
+(`dev-channel-provenance.json`). Tests compare each capture to its entry. The
+oats#917 release review (5481510495) keeps its Claude 2.1.288 linux-x64 frames
+and reports that they match the marketplace entry.
 
 One `flag-ignored` entry for each channel. `aweb-standing-dev-channel-flag-ignored-1`,
 aweb's own: Claude 2.1.334 on darwin-arm64. `aweb-dev-channel-flag-ignored-1`: Claude 2.1.296 on

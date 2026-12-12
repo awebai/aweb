@@ -177,7 +177,8 @@ and nothing is captured. `--no-launch` never answers.
 **What it proves before the one key.** The visible screen of the pane this start
 created, normalized by the [enumerated tolerance](../lib/launch-prompt-fixtures/README.md)
 (box-drawing rows dropped, whitespace collapsed, nothing else), must equal one
-entry of the tolerance list: the confirmation's own text, exactly one channel
+entry of the tolerance list for the exact channel requested in the launch argv:
+the confirmation's own text, exactly one channel
 (`plugin:aweb-channel@awebai-marketplace` or `plugin:aweb-channel-standing@inline`,
 each an entry of its own), the affirmative option
 `1. I am using this for local development` with `❯` before it, option `2. Exit`
@@ -197,8 +198,8 @@ settle window (`SETTLE`, 2 s): Claude paints transient frames while it starts (a
 logo mid-animation, a renderer notice) and can hold one for a second or more
 under load. An unknown screen that holds still for `SETTLE` blocks with no key,
 `blocked: unexpected prompt`, and the receipt says what `differed` from the
-nearest entry. A screen still changing when the 30 s bound is reached, or blank
-for the whole bound, never settled into a prompt: it blocks with no key,
+nearest entry for the requested channel. A screen still changing when the 30 s
+bound is reached, or blank for the whole bound, never settled into a prompt: it blocks with no key,
 `blocked: observation timeout`, keeping what `differed` and the last screen as
 evidence, and its error and readiness remedy say no prompt was established (look
 at the pane; restart a running session) rather than to read and answer one. The instance then waits for a person: the spawn is retained
@@ -224,9 +225,9 @@ session with a notice: `--dangerously-load-development-channels ignored
 (plugin:aweb-channel@awebai-marketplace) Channels are not currently available`.
 Before 0.52 such a start reported launched and said nothing, and the instance
 was never woken by mail or chat. Now, when that notice block equals a
-`flag-ignored` tolerance entry (the block's rows with their `▎` dropped,
-normalized the same way; never a contains test; the entry takes no input), and
-the screen shows no question (none of the
+`flag-ignored` tolerance entry for the requested channel (the block's rows with
+their `▎` dropped, normalized the same way; never a contains test; the entry
+takes no input), and the screen shows no question (none of the
 [question markers](launch-prompt-completion.md)), OATS sends no key and the start
 succeeds. A notice beside a question blocks like any unknown screen. It records `launchPrompts: {status:
 "flag-ignored", reason: "channels-unavailable", signatureId, startId, at}` (the

@@ -5,8 +5,8 @@ import { mkdtempSync, realpathSync, rmSync, renameSync, mkdirSync } from "node:f
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createLaunchPromptController, neverSettled } from "../lib/launch-prompts.mjs";
-import { DEV_CHANNEL_ENTRIES, FLAG_IGNORED_ENTRIES } from "../lib/launch-prompt-fixtures.mjs";
-import { raw296, linux296, trustPrompts, sessions, flagIgnored, flagIgnoredHidden, logoAnimating, rendererFallback, edit } from "./helpers/dev-channel-screens.mjs";
+import { DEV_CHANNEL_ENTRIES, FLAG_IGNORED_ENTRIES, STANDING_PLUGIN } from "../lib/launch-prompt-fixtures.mjs";
+import { raw296, linux296, standing334, standing346, trustPrompts, sessions, flagIgnored, flagIgnoredHidden, standingFlagIgnored, logoAnimating, rendererFallback, edit } from "./helpers/dev-channel-screens.mjs";
 
 // The prompt screens are real captures; the post-answer session screen is
 // SYNTHETIC (any non-blank screen without a question marker completes).
@@ -42,7 +42,7 @@ function setup(t, options = {}) {
       return this.auditHook?.(data) ?? { ok: true, row: { at: "2026-10-10T00:00:00.000Z", kind: "launch-prompt", incarnation: "test-incarnation", data: { ...data } }, results: [{ path: join(home, "events.jsonl"), ok: true }, { path: "/unavailable/log", ok: false }] };
     },
   };
-  const args = { home, startId: "start-test", ...version, transport: io, audit: data => io.audit(data),
+  const args = { home, startId: "start-test", channel: PLUGIN, ...version, transport: io, audit: data => io.audit(data),
     retainFrame: input => { io.retained.push({ outcome: input.outcome, recognition: input.recognition, text: input.screen.text }); return { ok: true }; },
     now: () => io.time, sleep: ms => { io.time += ms; } };
   options.configure?.({ args, io, home, base });
@@ -81,6 +81,49 @@ for (const [label, text] of [["2.1.296 linux 80 columns", linux296["80x35"]], ["
     assert.equal(controller.observeNew(target).status, "completed");
     assert.deepEqual(io.sends, ["Enter"]);
   });
+}
+
+for (const [i, width] of [110, 80].entries()) {
+  const marketplace = linux296[`${width}x35`];
+  const standing = standing346[i];
+  const cases = [
+    ["marketplace argv / marketplace prompt", PLUGIN, marketplace, ENTRY],
+    ["standing argv / legacy standing prompt", STANDING_PLUGIN, standing334[i], "aweb-standing-dev-channel-confirmation-1"],
+    ["standing argv / updated standing prompt", STANDING_PLUGIN, standing, "aweb-standing-dev-channel-confirmation-2"],
+    ["marketplace argv / standing prompt", PLUGIN, standing],
+    ["standing argv / marketplace prompt", STANDING_PLUGIN, marketplace],
+    ["standing argv / unknown plugin", STANDING_PLUGIN, edit(standing, STANDING_PLUGIN, "plugin:other@inline")],
+    ["standing argv / mixed-case footer", STANDING_PLUGIN, edit(standing, "esc to cancel", "Esc to cancel")],
+    ["standing argv / stacked question", STANDING_PLUGIN, standing + "\nDo you want to proceed?\n"],
+  ];
+  for (const phase of ["start", "restart"]) {
+    for (const [label, channel, text, signatureId] of cases) {
+      test(`channel binding: ${phase} ${width}x35 ${label}`, t => {
+        const { controller, io } = setup(t, { configure({ args, io }) {
+          args.channel = channel;
+          io.snapshotHook = screen => ({ ...screen, width, height: 35 });
+        } });
+        let result;
+        if (phase === "restart") {
+          io.text = "SYNTHETIC prior process";
+          const token = controller.captureBeforeRespawn({ ...target, pid: "41" });
+          assert.equal(token.ok, true);
+          io.text = text;
+          result = controller.observeRespawn(target, token);
+        } else {
+          io.text = text;
+          result = controller.observeNew(target);
+        }
+        assert.deepEqual(io.sends, signatureId ? ["Enter"] : [], "only the requested channel may receive input");
+        assert.equal(result.status, signatureId ? "completed" : "blocked");
+        assert.deepEqual(result.answers, signatureId ? [{ class: "awebDevelopmentChannel", signatureId, status: "submitted" }] : []);
+        if (!signatureId) {
+          assert.equal(result.reason, "blocked: unexpected prompt");
+          assert.deepEqual(io.audits.map(row => row.status), ["blocked"]);
+        }
+      });
+    }
+  }
 }
 
 const nearMisses = [
@@ -419,6 +462,17 @@ test("Claude ignoring the flag (its notice block visible) is flag-ignored: no ke
   assert.ok(!Object.hasOwn(io.audits[0], "differed") && !Object.hasOwn(result, "differed"));
   assert.deepEqual(io.retained.map(r => [r.outcome, r.recognition]), [["flag-ignored", "notice-block"]]);
   assert.ok(!JSON.stringify(io.audits).includes("Channels are not"));
+});
+
+test("a flag-ignored notice for the other channel blocks with zero input", t => {
+  for (const [channel, text] of [[PLUGIN, standingFlagIgnored[1]], [STANDING_PLUGIN, flagIgnored]]) {
+    const { controller, io } = setup(t, { configure({ args, io }) { args.channel = channel; io.text = text; } });
+    const result = controller.observeNew(target);
+    assert.equal(result.status, "blocked");
+    assert.equal(result.reason, "blocked: unexpected prompt");
+    assert.deepEqual(io.sends, []);
+    assert.deepEqual(io.audits.map(row => row.status), ["blocked"]);
+  }
 });
 
 test("the flag-ignored notice beside a question Claude asks is a loud miss, never a successful start", t => {

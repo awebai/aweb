@@ -482,14 +482,13 @@ const STANDING_FLAG_IGNORED_WARNING = "Claude reported that channels are not cur
 /** A start's warnings once Claude ignored the flag: the statement that OATS
  *  confirms the prompt is replaced by what the outcome means. */
 const flagIgnoredWarnings = warnings => [...warnings.filter(w => w !== DEV_CHANNEL_STATEMENT && w !== STANDING_CHANNEL_STATEMENT), warnings.includes(STANDING_CHANNEL_STATEMENT) ? STANDING_FLAG_IGNORED_WARNING : FLAG_IGNORED_WARNING];
-/** Whether this launch engages the confirmation: decided from the rendered argv
- *  alone, never from provider settings. */
-function devChannelEngaged(harness, command) {
-  return launchChannel({ harness, argv: describeLaunchCommand(command).argv }) !== null;
+/** Which development channel the rendered launch argv requests, if any. */
+function launchDevelopmentChannel(harness, command) {
+  return launchChannel({ harness, argv: describeLaunchCommand(command).argv });
 }
 /** What a launch that engages it says, or null. */
 function devChannelStatement(harness, command) {
-  const channel = launchChannel({ harness, argv: describeLaunchCommand(command).argv });
+  const channel = launchDevelopmentChannel(harness, command);
   return channel === null ? null : channel === STANDING_PLUGIN ? STANDING_CHANNEL_STATEMENT : DEV_CHANNEL_STATEMENT;
 }
 /** A start that does not engage the confirmation still records that, so the
@@ -519,9 +518,9 @@ function assertLaunchHome(home, expected) {
   const actual = directoryIdentity(home);
   if (!expected || actual.dev !== expected.dev || actual.ino !== expected.ino) throw oatsError("E_RUNTIME_AUTHORITY_MISMATCH", "launch home identity changed");
 }
-function promptController(home, startId, command, io, expectedHomeIdentity) {
+function promptController(home, startId, channel, command, io, expectedHomeIdentity) {
   assertLaunchHome(home, expectedHomeIdentity);
-  return createLaunchPromptController({ home: realPathOrNearest(home), startId, ...claudeVersionOf(describeLaunchCommand(command).executable), expectedHomeIdentity,
+  return createLaunchPromptController({ home: realPathOrNearest(home), startId, channel, ...claudeVersionOf(describeLaunchCommand(command).executable), expectedHomeIdentity,
     transport: launchPromptTransport(io), audit: data => appendEvent(home, { kind: "launch-prompt", data }), retainFrame: retainLaunchPromptFrame,
     ...(io?.now ? { now: io.now } : {}), ...(io?.sleep ? { sleep: io.sleep } : {}) });
 }
@@ -5844,8 +5843,8 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       // The spawn's launch is the home's first start: its id names it in the exit marker and a stop's
       // receipt (lib/session-end.mjs), as a start's does.
       meta.startId = promptStartId;
-      const engaged = devChannelEngaged(harness, cmdline);
-      if (engaged) warnings.push(devChannelStatement(harness, cmdline));
+      const channel = launchDevelopmentChannel(harness, cmdline);
+      if (channel) warnings.push(devChannelStatement(harness, cmdline));
       else meta.launchPrompts = notEngaged(promptStartId);
       // Commit the final child metadata and its independent byte authority before
       // the managed harness can write. No child-home transition follows launch.
@@ -5867,8 +5866,8 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       // Only a launch that engages the confirmation needs lineage committed before
       // dispatch: its uncertain input outcome retains the new process and parent
       // link. Other launches keep their established post-launch commit/rollback.
-      if (engaged) commitParentLineage();
-      const controller = engaged ? promptController(home, promptStartId, cmdline, undefined, createdHomeIdentity) : null;
+      if (channel) commitParentLineage();
+      const controller = channel ? promptController(home, promptStartId, channel, cmdline, undefined, createdHomeIdentity) : null;
       windowMayExist = true;
       promptDispatched = !!controller;
       let windowId;
@@ -8703,7 +8702,7 @@ function startSession(home, o) {
   if (resume?.warning) { warnings.push(resume.warning); appendEvent(realHome, { kind: "launch-warning", data: { message: resume.warning } }); }
   warnings.push(...launchStartNotices(dirname(dirname(dirname(dirname(home)))), launchPlan?.harness || harness, command));
   if (kernelNode().warning) warnings.push(kernelNode().warning);
-  const engaged = devChannelEngaged(launchPlan?.harness || harness, command);
+  const channel = launchDevelopmentChannel(launchPlan?.harness || harness, command);
   let stopReceipt = null;
   if (state.present && state.state !== "shell") {
     // Restart: every preflight above passed, so ask the running harness to
@@ -8733,11 +8732,11 @@ function startSession(home, o) {
   writeKernelShim(realHome);
   const startedAt = new Date().toISOString();
   const id = randomUUID();
-  if (!engaged) planExtra.launchPrompts = notEngaged(id);
+  if (!channel) planExtra.launchPrompts = notEngaged(id);
   // This start's launch environment, recorded just before its pane is made (best effort: never a
   // refusal). A home without a recipe renders none and records nothing.
   const recordEnv = () => { if (recipeForEnv) recordStartEnv(realHome, id, referenceNames, referenceValues); };
-  const makeLaunchController = () => engaged ? promptController(realHome, id, command, o.io, originalHomeIdentity) : null;
+  const makeLaunchController = () => channel ? promptController(realHome, id, channel, command, o.io, originalHomeIdentity) : null;
   let launchController;
   let launchPromptTarget, launchPrompts, beforeRespawn, promptDispatched = false;
   // A resumed Claude session is watched for its resume-cost dialog once it runs (after the record):
