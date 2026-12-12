@@ -49,7 +49,9 @@ func attachPermanentRunFixture(root *cobra.Command, args []string) error {
 	if active && (config.CustodySocket == "" || config.CustodyServiceID == "" || config.CustodyServiceURL == "") {
 		return errors.New("the private fixture owner selection has no verified custody endpoint")
 	}
-	owner, err := config.selectedOwner(root.Context(), args[2] != "release")
+	// Cobra supplies its default context when the command executes, after
+	// the fixture has been attached.
+	owner, err := config.selectedOwner(root.Context, args[2] != "release")
 	if err != nil {
 		return err
 	}
@@ -70,7 +72,7 @@ func newPermanentFixtureWakeCheck(file *os.File) (func(context.Context, permanen
 		return nil, err
 	}
 	return func(ctx context.Context, target permanentRunWakeTarget) (standinghome.GrantSeat, error) {
-		owner, err := config.selectedOwner(ctx, true)
+		owner, err := config.selectedOwner(func() context.Context { return ctx }, true)
 		if err != nil {
 			return standinghome.GrantSeat{}, err
 		}
@@ -115,7 +117,7 @@ func readPermanentFixtureOwner(file *os.File) (permanentFixtureOwner, error) {
 	return config, nil
 }
 
-func (config permanentFixtureOwner) selectedOwner(ctx context.Context, checkStanding bool) (permanentRunOwner, error) {
+func (config permanentFixtureOwner) selectedOwner(lookupContext func() context.Context, checkStanding bool) (permanentRunOwner, error) {
 	home, err := standinghome.Resolve("", &config.StandingHome)
 	if err != nil {
 		return permanentRunOwner{}, err
@@ -143,7 +145,7 @@ func (config permanentFixtureOwner) selectedOwner(ctx context.Context, checkStan
 				return permanentResidentSelection{}, errors.New("the protected fixture does not own this resident and team")
 			}
 			if checkStanding {
-				if _, err := resolvePermanentResident(ctx, protectedLookup, want, config.OwnerDID, resolver); err != nil {
+				if _, err := resolvePermanentResident(lookupContext(), protectedLookup, want, config.OwnerDID, resolver); err != nil {
 					return permanentResidentSelection{}, err
 				}
 			}
@@ -165,7 +167,7 @@ func newPermanentFixtureWakeOutcomeCheck(file *os.File) (func(context.Context, p
 		return nil, err
 	}
 	return func(ctx context.Context, target permanentRunWakeTarget) error {
-		owner, err := config.selectedOwner(ctx, true)
+		owner, err := config.selectedOwner(func() context.Context { return ctx }, true)
 		if err != nil {
 			return err
 		}
@@ -182,7 +184,7 @@ func newPermanentFixtureWakeMintReconcile(file *os.File) (func(context.Context, 
 		return nil, err
 	}
 	return func(ctx context.Context, req permanentRunMint) (permanentWakeMintResolution, error) {
-		owner, err := config.selectedOwner(ctx, true)
+		owner, err := config.selectedOwner(func() context.Context { return ctx }, true)
 		if err != nil {
 			return permanentWakeMintResolution{Status: "pending", RunID: req.RunID}, err
 		}
