@@ -428,6 +428,9 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 	assertClean(applied.current)
 	assertDelivery()
 	if handoff != nil {
+		if diagnosticPath != "" {
+			t.Log("AEGI3_STATUS_RESULT verified_apply_and_unchanged_repeat signed_record_equal=true delivery_equal=true")
+		}
 		handoff.consume(t, org, agent, fetched.cert, person.Person.Domain, receipts.receipts, definitionRevision)
 		assertClean(applied.current)
 		assertDelivery()
@@ -482,13 +485,17 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 		}
 		var ownerRetryAfter *int
 		var observedIncompleteControl bool
+		var observedOwnerRowControl string
 		for _, row := range bytes.Split(bytes.TrimSpace(records), []byte("\n")) {
 			var event struct {
 				Lane              string
 				Phase             string
 				HTTP              int
-				RetryAfterSeconds *int `json:"retry_after_seconds"`
-				IncompleteControl bool `json:"incomplete_control"`
+				RetryAfterSeconds *int   `json:"retry_after_seconds"`
+				IncompleteControl bool   `json:"incomplete_control"`
+				OwnerRowControl   string `json:"owner_row_control"`
+				Rows              int
+				MissingRows       int `json:"missing_rows"`
 			}
 			if json.Unmarshal(row, &event) != nil || event.Lane == "namespace_write" {
 				t.Fatal("diagnostic refusal attempted publication or produced invalid observation")
@@ -499,7 +506,35 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 			if event.IncompleteControl {
 				observedIncompleteControl = true
 			}
+			if event.OwnerRowControl != "" {
+				if event.HTTP != 200 || event.Rows != 0 ||
+					(event.OwnerRowControl == "omitted" && event.MissingRows != 0) ||
+					(event.OwnerRowControl == "missing" && event.MissingRows != 1) {
+					t.Fatal("owner-row control did not reach the expected successful status shape")
+				}
+				observedOwnerRowControl = event.OwnerRowControl
+			}
 			t.Logf("AEGI3_STATUS_DIAG %s", row)
+		}
+		if rowControl := os.Getenv("AEGI3_POST_RUN_OWNER_ROW"); rowControl != "" {
+			if observedOwnerRowControl != rowControl || err == nil ||
+				!strings.Contains(out, "verify the declared owner") {
+				t.Fatal("owner-row control did not reach owner verification")
+			}
+			if rowControl == "omitted" {
+				if !strings.Contains(out, "The owner's current identity status is unavailable.") ||
+					strings.Contains(out, "unregistered_identity") {
+					t.Log("AEGI3_STATUS_RESULT owner_omission_misclassified signed_record_equal=true publication_attempts=0")
+					t.Fatal("a silent omission must give the unavailable owner refusal")
+				}
+				t.Log("AEGI3_STATUS_RESULT owner_identity_unavailable signed_record_equal=true publication_attempts=0")
+				return
+			}
+			if !strings.Contains(out, "The owner is unregistered at the verified issuer.") {
+				t.Fatal("a checked missing entry must give the unregistered owner refusal")
+			}
+			t.Log("AEGI3_STATUS_RESULT owner_identity_explicitly_missing signed_record_equal=true publication_attempts=0")
+			return
 		}
 		if os.Getenv("AEGI3_POST_RUN_STATUS_INCOMPLETE") == "1" {
 			if !observedIncompleteControl || err == nil ||

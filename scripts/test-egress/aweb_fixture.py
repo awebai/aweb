@@ -147,17 +147,24 @@ def observe_post_run_status(app, role: str):
             event["request_number"] = identity_requests
             if phase == "after_revocation":
                 post_revocation_identity_requests += 1
-        incomplete_control = (
-            os.environ.get("AEGI3_POST_RUN_STATUS_INCOMPLETE") == "1"
-            and lane == "identity_status"
+        owner_control = (
+            lane == "identity_status"
             and phase == "after_revocation"
             and post_revocation_identity_requests == 2
+        )
+        incomplete_control = (
+            owner_control and os.environ.get("AEGI3_POST_RUN_STATUS_INCOMPLETE") == "1"
+        )
+        row_control = (
+            os.environ.get("AEGI3_POST_RUN_OWNER_ROW") if owner_control else None
         )
         incomplete_reply = b'{"identities":[]}'
         contents = bytearray()
         capture_limit = 256 * 1024
+        deferred_start = None
 
         async def observe_send(message):
+            nonlocal deferred_start
             if message["type"] == "http.response.start":
                 event["http"] = message["status"]
                 for name, value in message.get("headers", ()):
@@ -174,7 +181,39 @@ def observe_post_run_status(app, role: str):
                         ]
                         + [(b"content-length", str(len(incomplete_reply)).encode())],
                     }
+                elif row_control in {"omitted", "missing"} and event["http"] == 200:
+                    deferred_start = message
+                    return
             elif message["type"] == "http.response.body":
+                if deferred_start is not None:
+                    chunk = message.get("body", b"")
+                    if len(contents) + len(chunk) > capture_limit:
+                        raise ValueError(
+                            "disposable owner status exceeded the diagnostic bound"
+                        )
+                    contents.extend(chunk)
+                    if message.get("more_body", False):
+                        return
+                    payload = json.loads(contents)
+                    if len(payload["identities"]) != 1 or payload["missing"] != []:
+                        raise ValueError(
+                            "disposable owner status did not contain its exact row"
+                        )
+                    row = payload["identities"].pop()
+                    if row_control == "missing":
+                        payload["missing"] = [row["id"]]
+                    reply = json.dumps(payload, separators=(",", ":")).encode()
+                    event["owner_row_control"] = row_control
+                    event["missing_rows"] = len(payload["missing"])
+                    headers = [
+                        (name, value)
+                        for name, value in deferred_start.get("headers", ())
+                        if name not in (b"content-length", b"content-encoding")
+                    ]
+                    headers.append((b"content-length", str(len(reply)).encode()))
+                    await send({**deferred_start, "headers": headers})
+                    contents.clear()
+                    message = {**message, "body": reply}
                 if event.get("incomplete_control"):
                     if message.get("more_body", False):
                         return
