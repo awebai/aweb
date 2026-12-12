@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
@@ -85,12 +88,51 @@ func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTRe
 	}
 	// The parent link proves responsibility. Read the person's own current
 	// identity for the key that their team membership must bind.
-	person, err := resolveInvitedPerson(ctx, resolver, owner, issuer)
+	person, err := resolveRegisteredPerson(ctx, resolver, owner, issuer, true)
 	if err != nil {
 		return orgPermanentIdentity{}, fmt.Errorf("verify the declared owner of %s: %w", agent.Address, err)
 	}
 	resolved.owner = awid.IDChainSubject{ID: person.id, DIDKey: person.didKey}
 	return resolved, nil
+}
+
+type ownerIdentityStatusError struct {
+	code              string
+	message           string
+	httpStatus        int
+	retryAfterSeconds *uint64
+	cause             error
+}
+
+func (err *ownerIdentityStatusError) Error() string { return err.message }
+func (err *ownerIdentityStatusError) Unwrap() error { return err.cause }
+
+func permanentOwnerStatusFailure(cause error) error {
+	result := &ownerIdentityStatusError{
+		code: "owner_identity_unavailable", message: "The owner's current identity status is unavailable.",
+		cause: cause,
+	}
+	if errors.Is(cause, awid.ErrMalformedIDStatus) {
+		result.code = "owner_identity_invalid_status"
+		result.message = "The registry returned invalid identity status for the owner."
+		return result
+	}
+	var response *awid.RegistryError
+	if !errors.As(cause, &response) {
+		return result
+	}
+	result.httpStatus = response.StatusCode
+	if response.StatusCode == http.StatusTooManyRequests {
+		result.code = "owner_identity_throttled"
+		result.message = "The registry rate-limited the owner's current identity status read."
+	}
+	// AWID's status endpoints express Retry-After as whole seconds. Report
+	// the validated hint without sleeping or printing the registry's body.
+	if seconds, err := strconv.ParseUint(strings.TrimSpace(response.RetryAfter), 10, 64); err == nil {
+		result.retryAfterSeconds = &seconds
+		result.message += fmt.Sprintf(" Retry after %d seconds.", seconds)
+	}
+	return result
 }
 
 func (p *orgPlan) recheckPermanentAgent(ctx context.Context, resolver awid.TXTResolver, domain string, check orgPermanentCheck) error {
