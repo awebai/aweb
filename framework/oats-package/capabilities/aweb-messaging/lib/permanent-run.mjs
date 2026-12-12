@@ -63,7 +63,9 @@ function callWake(receipt, verb, args, input, run) {
 function fixtureWakeDirectory(value) {
   if (typeof value !== "string" || !isAbsolute(value)) return null;
   try {
-    return realpathSync(value) === value && lstatSync(value).isDirectory() ? value : null;
+    if (realpathSync(value) !== value) return null;
+    const directory = lstatSync(value);
+    return directory.isDirectory() && directory.uid === process.getuid() && (directory.mode & 0o077) === 0 ? value : null;
   } catch {
     return null;
   }
@@ -100,7 +102,7 @@ export function startPermanentRun({ env, settings, origins, publish, run = runNa
   const grant_home = join(runtime_home, PERMANENT_GRANT_HOME);
   const client = { path: settings.client_path, sha256: settings.client_sha256 };
   const request = { binding, run_id: randomUUID(), runtime_home, grant_home };
-  const receipt = { kind: RUN_KIND, v: 1, client, ...request };
+  const receipt = { kind: RUN_KIND, v: 1, client, ...request, ...(wakeDirectory ? { wake_state_dir: wakeDirectory } : {}) };
   publish(receipt);
   const ack = call(client, "mint", request, run);
   if (!closed(ack, ["status", "run_id", "grant_id", "grant_home", "scopes"]) || ack.status !== "ready" ||
@@ -111,7 +113,7 @@ export function startPermanentRun({ env, settings, origins, publish, run = runNa
   }
   // The kernel commits this receipt before the register effect. The broker
   // may need to resolve it even if register's acknowledgement was lost.
-  const minted = { ...receipt, grant_id: ack.grant_id, ...(wakeDirectory ? { wake_state_dir: wakeDirectory } : {}) };
+  const minted = { ...receipt, grant_id: ack.grant_id };
   publish(minted);
   const agent = { AWEB_STANDING_CLIENT: client.path, AWEB_STANDING_IDENTITY_HOME: grant_home };
   if (wakeDirectory) {
