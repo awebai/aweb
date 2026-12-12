@@ -228,6 +228,12 @@ founder's guarded admission of that intent itself
 (`id team add-member --founder-home`), once: a founder home another run holds
 stops it with `seat_binding_unavailable`, admit `intended`.
 
+An automatic start from `aweb-org.yaml` uses `team_key_holder` for an
+own-domain team, including when the selected person founded the team. The
+machine requests admission for its seat. A refusal or unavailable holder ends
+the attempt through that route. The setting `team_founder_home` is for
+explicit host configuration.
+
 With `team_key_holder` set, the key is on its founder's computer, where a key
 holder signs for the agents of the team's members. The binding and the intent
 are a hand-off's, and the start asks with

@@ -3,7 +3,8 @@ import "../scripts/test-file-tmpdir.mjs";
 // Real git remotes and the real CLI; the directory holds nothing but the file.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment } from "./helpers/v2-deployment.mjs";
@@ -12,9 +13,25 @@ import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 import { STANDING_PLUGIN } from "../lib/launch-prompt-fixtures.mjs";
-import { chooseTeam } from "../lib/seat-settings.mjs";
+import { admissionSettings, chooseTeam } from "../lib/seat-settings.mjs";
 
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
+
+test("organisation start selects delegated admission for an own-domain team", () => {
+  const state = mkdtempSync(join(tmpdir(), "admission-"));
+  const founder = { founder_home: join(state, "founding") };
+  assert.deepEqual(admissionSettings(founder, state), { team_key_holder: true });
+  assert.deepEqual(admissionSettings({}, state), { team_key_holder: true });
+  assert.equal(existsSync(join(state, "invitations")), false);
+});
+
+test("organisation start selects the invitation route for a hosted team", () => {
+  const state = mkdtempSync(join(tmpdir(), "admission-"));
+  const route = admissionSettings({ hosted_team: true }, state);
+  assert.deepEqual(Object.keys(route), ["hosted_invitation_file"]);
+  assert.ok(route.hosted_invitation_file.startsWith(join(state, "invitations") + "/"));
+  assert.equal(existsSync(route.hosted_invitation_file), false);
+});
 
 /** A bare repository of souls and capabilities, with no oats file in it. Its souls take no messaging, which
  *  joins the team (the last test), unless `messaging`. */

@@ -1144,7 +1144,9 @@ test("a key holder that does not answer in time ends the start, saying whose com
   const c = clocked();
   const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
   assert.deepEqual([answer.ok, answer.code, answer.message, answer.refusal], [false, "key_holder_waiting", ...Array(2).fill("waiting for Ada's computer to let this agent into crew")]);
-  assert.ok(w.calls.filter((a) => a.includes("add-member")).length > 1);
+  const waiting = w.calls.filter((a) => a.includes("add-member"));
+  assert.ok(waiting.length > 1);
+  assert.ok(waiting.every((argv) => argv.includes("--key-holder") && !argv.includes("--founder-home")));
   const end = HOOK_BUDGET_MS - c.at;
   const needs = KEY_HOLDER_TIMEOUT_MS + 3 * FINISH_TIMEOUT_MS + AFTER_RUN_MS;
   assert.ok(end < needs + 2 * PENDING_RETRY_MS, `stopped with ${end} ms left`);
@@ -1152,7 +1154,9 @@ test("a key holder that does not answer in time ends the start, saying whose com
   const refused = world(t, { keyHolder: true });
   refused.answers.admit = () => ({ status: 2, json: { error: { code: "not_in_team", message: "no" } } });
   assert.equal(startSeat({ env: refused.env, run: refused.run, publish: refused.publish }).code, "not_in_team");
-  assert.equal(refused.calls.filter((a) => a.includes("add-member")).length, 1);
+  const admits = refused.calls.filter((a) => a.includes("add-member"));
+  assert.equal(admits.length, 1);
+  assert.ok(admits[0].includes("--key-holder") && !admits[0].includes("--founder-home"));
 });
 
 test("only a hand-off's admit request carries evidence", (t) => {
