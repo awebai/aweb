@@ -222,7 +222,7 @@ func (c permanentCancelAtJoin) Deadline() (time.Time, bool) {
 }
 
 func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
-	for _, mode := range []string{"joined", "incomplete", "history-lost"} {
+	for _, mode := range []string{"joined", "incomplete", "history-lost", "history-ambiguous"} {
 		t.Run(mode, func(t *testing.T) {
 			store := permanentTestStore(t)
 			cfg := permanentBrokerFixture(t, store)
@@ -262,6 +262,17 @@ func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
 				t.Fatalf("stop must remove the row before confirming join: %v %v", found, err)
 			}
 			stop()
+			var ambiguous string
+			if mode == "history-ambiguous" {
+				raw, err := os.ReadFile(store.permanentHistoryPath())
+				if err != nil {
+					t.Fatal(err)
+				}
+				ambiguous = strings.TrimSuffix(string(raw), "}\n") + `,"records":{},"Records":{}}` + "\n"
+				if err := os.WriteFile(store.permanentHistoryPath(), []byte(ambiguous), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if mode == "history-lost" {
 				before, err := os.Stat(store.Dir())
 				if err != nil {
@@ -282,6 +293,18 @@ func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
 			cfg.Store = reopened
 			b, _ = liveBroker(t, cfg)
 			result, err := b.LookupPermanentReceiver(t.Context(), reg, true)
+			if mode == "history-ambiguous" {
+				if err == nil || !strings.Contains(err.Error(), "ambiguous or noncanonical") || result.Status != "pending" || result.Joined != nil {
+					t.Fatalf("ambiguous history certified no admission after incomplete join: %+v %v", result, err)
+				}
+				if raw, err := os.ReadFile(reopened.permanentHistoryPath()); err != nil || string(raw) != ambiguous {
+					t.Fatalf("reopen changed ambiguous retained history: %v", err)
+				}
+				if _, err := b.RegisterExclusive(reg); err == nil {
+					t.Fatal("ambiguous history allowed same-home reuse")
+				}
+				return
+			}
 			if mode == "history-lost" {
 				if err == nil || result.Status != "pending" || result.Joined != nil {
 					t.Fatalf("lost history certified no admission after incomplete join: %+v %v", result, err)

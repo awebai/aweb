@@ -1,6 +1,7 @@
 package wake
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,6 +68,13 @@ func (s *Store) readPermanentHistory() (permanentHistory, error) {
 	if err != nil || len(raw) > permanentHistoryMax ||
 		json.Unmarshal(raw, &history) != nil || history.Version != 1 || history.Records == nil {
 		return history, errors.New("the original permanent wake history is invalid or incomplete")
+	}
+	// The sole writer emits one canonical snapshot. Exact round-trip comparison
+	// also catches duplicate or case-aliased members at any typed level that
+	// Go's JSON decoder would otherwise accept and collapse.
+	canonical, err := json.Marshal(history)
+	if err != nil || !bytes.Equal(raw, append(canonical, '\n')) {
+		return history, errors.New("the original permanent wake history has ambiguous or noncanonical contents")
 	}
 	for key, record := range history.Records {
 		reg := record.Registration
