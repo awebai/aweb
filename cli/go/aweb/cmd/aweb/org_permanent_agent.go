@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -92,11 +93,6 @@ func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTRe
 	return resolved, nil
 }
 
-// orgMembershipArtifact locates an existing signed certificate in an
-// authorized source for this exact team and subject. The certificate and its
-// current status still have to be checked at the organization's registry.
-type orgMembershipArtifact func(ctx context.Context, teamID, subjectID string) (*awid.TeamCertificate, error)
-
 func (p *orgPlan) recheckPermanentAgent(ctx context.Context, resolver awid.TXTResolver, domain string, check orgPermanentCheck) error {
 	current, err := p.resolvePermanentAgent(ctx, resolver, domain, check.declaration)
 	if err != nil {
@@ -108,16 +104,16 @@ func (p *orgPlan) recheckPermanentAgent(ctx context.Context, resolver awid.TXTRe
 	return nil
 }
 
-func (p *orgPlan) checkPermanentAgents(ctx context.Context, resolver awid.TXTResolver, domain string, artifact orgMembershipArtifact) error {
+func (p *orgPlan) checkPermanentAgents(ctx context.Context, resolver awid.TXTResolver, domain string, evidence orgMembershipEvidence) error {
 	for _, check := range p.permanent {
 		if err := p.recheckPermanentAgent(ctx, resolver, domain, check); err != nil {
 			return err
 		}
-		if err := p.checkPermanentMembership(ctx, check.teamID, check.identity.agent, artifact); err != nil {
+		if err := p.checkPermanentMembership(ctx, check.teamID, check.identity.agent, evidence, true); err != nil {
 			return err
 		}
 		if check.identity.owner.ID != "" {
-			if err := p.checkPermanentMembership(ctx, check.teamID, check.identity.owner, artifact); err != nil {
+			if err := p.checkPermanentMembership(ctx, check.teamID, check.identity.owner, evidence, false); err != nil {
 				return err
 			}
 		}
@@ -125,22 +121,26 @@ func (p *orgPlan) checkPermanentAgents(ctx context.Context, resolver awid.TXTRes
 	return nil
 }
 
-func (p *orgPlan) checkPermanentMembership(ctx context.Context, teamID string, subject awid.IDChainSubject, artifact orgMembershipArtifact) error {
-	if artifact == nil {
-		return refuse("membership_unverified", "No authorized source supplied the signed team certificate for %s in %s. Nothing was applied.", subject.ID, teamID)
+func (p *orgPlan) checkPermanentMembership(ctx context.Context, teamID string, subject awid.IDChainSubject, evidence orgMembershipEvidence, agent bool) error {
+	handback, ok := evidence[orgMembershipKey{teamID, subject.ID}]
+	if !ok {
+		return refuse("membership_unverified", "No authorized handback supplied the signed team certificate for %s in %s. Nothing was applied.", subject.ID, teamID)
 	}
-	cert, err := artifact(ctx, teamID, subject.ID)
-	if err != nil {
-		return withErrorClassification("membership_unverified", fmt.Errorf("read the signed team certificate for %s in %s: %w", subject.ID, teamID, err))
+	var err error
+	if agent {
+		_, err = p.client.CheckAgentMembershipHandback(ctx, handback, awid.ExpectedAgentMembership{
+			RegistryURL: p.registryURL, TeamID: teamID, CertificateID: handback.CertificateID, AgentDIDAW: subject.ID, AgentDIDKey: subject.DIDKey,
+		})
+	} else {
+		_, err = p.client.CheckMembershipHandback(ctx, handback, awid.ExpectedMembership{
+			RegistryURL: p.registryURL, TeamID: teamID, PersonDIDAW: subject.ID, PersonDIDKey: subject.DIDKey,
+		})
 	}
-	if cert == nil {
-		return refuse("membership_unverified", "No signed team certificate is available for %s in %s. Nothing was applied.", subject.ID, teamID)
-	}
-	if cert.Team != teamID || cert.MemberDIDAW != subject.ID || cert.MemberDIDKey != subject.DIDKey ||
-		awid.NormalizeIdentityScope(cert.IdentityScope) != awid.IdentityModeGlobal {
+	var invalid *awid.MembershipHandbackError
+	if errors.As(err, &invalid) {
 		return refuse("membership_conflict", "The signed team certificate does not match the current global identity of %s in %s.", subject.ID, teamID)
 	}
-	if err := p.client.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: p.registryURL, Certificate: cert}); err != nil {
+	if err != nil {
 		return withErrorClassification("membership_unverified", fmt.Errorf("verify current membership for %s in %s: %w", subject.ID, teamID, err))
 	}
 	return nil

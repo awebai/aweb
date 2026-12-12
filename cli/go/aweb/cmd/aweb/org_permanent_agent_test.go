@@ -4,10 +4,13 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os/exec"
 	"reflect"
 	"strings"
@@ -117,7 +120,7 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 	teamKey := append(ed25519.PrivateKey(nil), authority.Key...)
 	authority.Close()
 	t.Cleanup(func() { clear(teamKey) })
-	issue := func(name string, subject idHolder) *awid.TeamCertificate {
+	issue := func(name string, subject idHolder) (*awid.TeamCertificate, []byte) {
 		t.Helper()
 		issuer := teamMembershipIssuer{TeamID: teamID, Key: teamKey, Registry: client, RegistryURL: org.pin}
 		cert, err := issuer.issue(ctx, awid.TeamCertificateFields{
@@ -128,27 +131,31 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Use each artifact as its own subject reads it from the real registry.
-		cert, err = client.FetchTeamCertificate(ctx, org.pin, org.domain, "crew", cert.CertificateID, subject.key)
+		cert, header, err := client.FetchTeamCertificateHeaderWithSigner(ctx, org.pin, org.domain, "crew", cert.CertificateID, subject.didKey, func(payload []byte, _ string) (string, []byte, error) { return awid.KeySigner(subject.key)(payload) })
 		if err != nil {
 			t.Fatal(err)
 		}
-		return cert
+		sum := sha256.Sum256([]byte(header))
+		return cert, encodeMembershipHandback(awid.MembershipHandback{
+			RegistryURL: org.pin, TeamID: teamID, CertificateID: cert.CertificateID,
+			CertificateSHA256: hex.EncodeToString(sum[:]), Certificate: header,
+		})
 	}
-	agentCert, ownerCert := issue("librarian", agent), issue("person", owner)
-	artifacts := func(ctx context.Context, team, id string) (*awid.TeamCertificate, error) {
-		if team != teamID {
-			return nil, fmt.Errorf("unexpected artifact lookup for %s", team)
-		}
-		return map[string]*awid.TeamCertificate{agent.id: agentCert, owner.id: ownerCert}[id], nil
-	}
+	_, agentHandback := issue("librarian", agent)
+	ownerCert, ownerHandback := issue("person", owner)
+	handbacks := append(bytes.Clone(agentHandback), ownerHandback...)
 
 	before := org.published(t)
 	define := func(name, ownerID string) {
 		org.define(t, fmt.Sprintf("  admin: {}\n  main: {}\n  crew: {souls: [s], machines: {build: {}}, operations: [teams.rotate], permanent-agents: {%s: {soul: s, owner: %s}}}\n", name, ownerID))
 	}
-	apply := func(input orgMembershipArtifact, confirm awid.ConfirmPrompt) (string, error) {
+	apply := func(input []byte, confirm awid.ConfirmPrompt) (string, error) {
 		var out bytes.Buffer
-		err := runOrgApply(ctx, &out, resolver, orgApply{home: org.home, confirm: confirm, membership: input}, false)
+		var evidence io.Reader
+		if input != nil {
+			evidence = bytes.NewReader(input)
+		}
+		err := runOrgApply(ctx, &out, resolver, orgApply{home: org.home, confirm: confirm, membership: evidence}, false)
 		return out.String(), err
 	}
 	assertUnchanged := func(t *testing.T, want map[string]any) {
@@ -167,7 +174,7 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 			if _, err := org.plan(t); refusalCode(err) != test.code {
 				t.Fatalf("plan should refuse with %s: %v", test.code, err)
 			}
-			if _, err := apply(artifacts, nil); refusalCode(err) != test.code {
+			if _, err := apply(handbacks, nil); refusalCode(err) != test.code {
 				t.Fatalf("apply should refuse with %s: %v", test.code, err)
 			}
 			assertUnchanged(t, before)
@@ -182,24 +189,35 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 		!strings.Contains(plan, "team membership (unverified)") {
 		t.Fatalf("anonymous plan of private team: %q, %v", plan, err)
 	}
+	previousResolver := net.DefaultResolver
+	net.DefaultResolver = zoneResolver(org.stack.zoneAddress())
+	t.Cleanup(func() { net.DefaultResolver = previousResolver })
+	applyCommand := func(input []byte) (string, error) {
+		var out bytes.Buffer
+		root := newRootCommand(&out, io.Discard)
+		args := []string{"org", "apply", "--home", org.home}
+		if input != nil {
+			root.SetIn(bytes.NewReader(input))
+			args = append(args, "--membership-evidence", "-")
+		}
+		root.SetArgs(args)
+		err := root.ExecuteContext(ctx)
+		return out.String(), err
+	}
+	crossed := strings.Replace(string(agentHandback), org.pin, "https://wrong.example", 1)
 	for _, test := range []struct {
 		name  string
-		input orgMembershipArtifact
+		input []byte
 		code  string
 	}{
-		{"no authorized source", nil, "membership_unverified"},
-		{"missing owner artifact", func(_ context.Context, _, id string) (*awid.TeamCertificate, error) {
-			if id == agent.id {
-				return agentCert, nil
-			}
-			return nil, nil
-		}, "membership_unverified"},
-		{"another subject's artifact", func(context.Context, string, string) (*awid.TeamCertificate, error) {
-			return ownerCert, nil
-		}, "membership_conflict"},
+		{"no authorized handback", nil, "membership_unverified"},
+		{"missing owner handback", agentHandback, "membership_unverified"},
+		{"crossed organization registry", append([]byte(crossed), ownerHandback...), "membership_conflict"},
+		{"duplicate subject evidence", append(bytes.Clone(handbacks), ownerHandback...), "membership_evidence_duplicate"},
+		{"malformed handback", []byte("{}\n"), "membership_evidence_invalid"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := apply(test.input, nil); refusalCode(err) != test.code {
+			if _, err := applyCommand(test.input); refusalCode(err) != test.code {
 				t.Fatalf("apply should refuse with %s: %v", test.code, err)
 			}
 			assertUnchanged(t, before)
@@ -218,7 +236,7 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 	git("init", "-q")
 	git("add", "aweb-org.yaml")
 	git("commit", "-qm", "define the permanent agent")
-	if out, err := apply(artifacts, nil); err != nil || !strings.Contains(out, "Applied.") {
+	if out, err := applyCommand(handbacks); err != nil || !strings.Contains(out, "Applied.") || !strings.Contains(out, owner.id+" (name unavailable)") {
 		t.Fatalf("apply: %q, %v", out, err)
 	}
 	readback, err := readOrgRecord(ctx, resolver, org.domain)
@@ -235,7 +253,7 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 		readback.current["definition_commit"] != git("rev-parse", "HEAD") {
 		t.Fatalf("signed declaration and other rows: %v", readback.current)
 	}
-	if out, err := apply(nil, nil); err != nil || !strings.Contains(out, nothingToApply) {
+	if out, err := applyCommand(nil); err != nil || !strings.Contains(out, nothingToApply) {
 		t.Fatalf("unchanged reapply: %q, %v", out, err)
 	}
 	assertUnchanged(t, readback.current)
@@ -244,7 +262,7 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 		t.Fatal(err)
 	}
 	git("commit", "--allow-empty", "-qm", "new provenance requires publication")
-	if out, err := apply(artifacts, nil); err == nil || out != "" {
+	if out, err := applyCommand(handbacks); err == nil || out != "" {
 		t.Fatalf("apply after the owner's certificate was revoked: %q, %v", out, err)
 	} else {
 		var standing *awid.CurrentTeamCertificateError
