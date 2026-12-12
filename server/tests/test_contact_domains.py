@@ -8,6 +8,7 @@ import pytest
 
 from awid.did import did_key_from_signing_key
 from awid.external_http import PinnedRegistryHTTP
+from awid.federation_errors import FederationAuthorityError
 from nacl.signing import SigningKey
 
 from aweb.messaging.contacts import add_contact
@@ -34,6 +35,18 @@ async def _opt_in(env, recipient, domain):
     )
     assert response.status_code == 200, response.text
     assert response.json()["domain"] == domain
+
+
+async def _assert_verified_delivery(env, recipient, sender, response):
+    assert response.status_code == 200, response.text
+    inbox = await _request(env, recipient, "GET", "/v1/messages/inbox")
+    assert inbox.status_code == 200, inbox.text
+    message_id = response.json()["message_id"]
+    message = next(
+        item for item in inbox.json()["messages"] if item["message_id"] == message_id
+    )
+    assert message["verification_status"] == "verified"
+    assert message["from_address"] == sender.address
 
 
 def _actor_mail(sender, recipient):
@@ -76,6 +89,16 @@ def _publish_dns(pair, side, domain, controller):
     pair.dns.records[(f"_awid.{domain}", "TXT")] = [
         f'"awid=v1;controller={did_key_from_signing_key(controller)};registry={side.node.registry_origin}"'
     ]
+
+
+async def _replace_domain_controller(pair, side, domain):
+    new_key = bytes(SigningKey.generate())
+    _publish_dns(pair, side, domain, new_key)
+    side.env.registry._namespace_keys[domain] = new_key
+    await side.node.registry_client.rotate_namespace_controller(
+        domain, did_key_from_signing_key(new_key), new_key
+    )
+    return new_key
 
 
 @pytest.mark.asyncio
@@ -153,23 +176,17 @@ async def test_verified_domain_contact_native(route_pair):
     allowed = await send(second)
     assert allowed.status_code == 200, allowed.text
 
-    replacement_key = bytes(SigningKey.generate())
-    _publish_dns(route_pair, world.target, "sender.test", replacement_key)
-    env.registry._namespace_keys["sender.test"] = replacement_key
-    await registry.rotate_namespace_controller(
-        "sender.test", did_key_from_signing_key(replacement_key), replacement_key
+    replacement_key = await _replace_domain_controller(
+        route_pair, world.target, "sender.test"
     )
-    refused = await send(second)
-    assert refused.status_code == 403, refused.text
     # This journey compresses several separate account operations. Advance
     # the disposable bucket clock before the next operator action.
     await world.target.node.server.db.get_manager("aweb").execute(
         "UPDATE {{tables.federation_authority_token_buckets}} "
         "SET refilled_at=clock_timestamp() - INTERVAL '1 minute'"
     )
-    await _opt_in(env, recipient, "sender.test")
     allowed = await send(second)
-    assert allowed.status_code == 200, allowed.text
+    await _assert_verified_delivery(env, recipient, second, allowed)
 
     unsigned = await _request(
         env,
@@ -231,12 +248,12 @@ async def test_verified_domain_contact_native(route_pair):
 
 
 @pytest.mark.asyncio
-async def test_verified_domain_contact_federation(route_pair):
+async def test_verified_domain_contact_federation(route_pair, monkeypatch):
     world = await _registered_routing_pair(route_pair)
     sender, recipient = world.source.actor, world.target.actor
     await set_messaging_inbound_mode(world.target.env, recipient, "contacts_only")
 
-    async def send():
+    async def send(sender):
         payload = _federated_mail_payload(
             sender_sk=sender.signing_key,
             sender_did_key=sender.did_key,
@@ -252,18 +269,57 @@ async def test_verified_domain_contact_federation(route_pair):
             "/v1/federation/messages", json=payload
         )
 
-    refused = await send()
+    refused = await send(sender)
     assert refused.status_code == 403, refused.text
     await _opt_in(world.target.env, recipient, sender.address.split("/", 1)[0])
-    allowed = await send()
+    allowed = await send(sender)
     assert allowed.status_code == 200, allowed.text
 
-    domain = sender.address.split("/", 1)[0]
+    domain, name = sender.address.split("/", 1)
+    replacement_key = await _replace_domain_controller(route_pair, world.source, domain)
+    registry = world.source.node.registry_client
+    await registry.revoke_team_certificate(
+        domain,
+        "members",
+        team_controller_signing_key=world.source.env.team_sk,
+        certificate_id=json.loads(base64.b64decode(sender.certificate))[
+            "certificate_id"
+        ],
+    )
+    await registry.delete_address(domain, name, replacement_key)
+    stale = await send(sender)
+    assert stale.status_code == 403, stale.text
+
+    successor = await admit_messaging_actor(
+        world.source.env,
+        alias="successor",
+        address=f"{domain}/successor",
+        team_id=sender.team_id,
+    )
+    allowed = await send(successor)
+    await _assert_verified_delivery(world.target.env, recipient, successor, allowed)
+    exact = await _request(world.target.env, recipient, "GET", "/v1/contacts")
+    assert exact.status_code == 200, exact.text
+    assert all(
+        row.get("contact_address") != successor.address
+        for row in exact.json()["contacts"]
+    )
+
+    async def unavailable_status(_client, _domain):
+        raise FederationAuthorityError("sender_registry_unavailable")
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(
+            PinnedRegistryHTTP, "read_namespace_status", unavailable_status
+        )
+        refused = await send(successor)
+        assert refused.status_code == 403, refused.text
+
     removed = await _request(
         world.target.env, recipient, "DELETE", f"/v1/contacts/domains/{domain}"
     )
     assert removed.json() == {"deleted": True}
-    refused = await send()
+    refused = await send(successor)
     assert refused.status_code == 403, refused.text
 
 

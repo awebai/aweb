@@ -1,4 +1,4 @@
-"""Recipient opt-in and exact current namespace consent for domain delivery."""
+"""Recipient opt-in to a canonical domain and current sender verification."""
 
 from awid.external_authority import canonical_protocol_domain
 from awid.external_registry import ContactDomainEvidence
@@ -69,8 +69,7 @@ async def contact_domain_matches(
         return False
     row = await db.get_manager("aweb").fetch_one(
         """
-        SELECT registry_origin, namespace_id, consent_epoch, consent_controller,
-               consent_epoch_registered_at
+        SELECT domain
         FROM {{tables.contact_domains}}
         WHERE owner_did = $1 AND domain = $2
         FOR SHARE
@@ -80,18 +79,4 @@ async def contact_domain_matches(
     )
     if row is None:
         return False
-    evidence = await authority(domain, sender=(address, did_aw, did_key))
-    if (
-        evidence is None
-        or evidence.origin != row["registry_origin"]
-        or evidence.namespace_id != row["namespace_id"]
-    ):
-        return False
-    epochs = evidence.snapshot.epochs
-    index = row["consent_epoch"] - 1
-    return (
-        0 <= index < len(epochs)
-        and epochs[index].did_key == row["consent_controller"]
-        and epochs[index].registered_at == row["consent_epoch_registered_at"]
-        and all(epoch.continuity == "rotated" for epoch in epochs[index + 1 :])
-    )
+    return await authority(domain, sender=(address, did_aw, did_key)) is not None

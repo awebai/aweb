@@ -125,11 +125,10 @@ A global recipient may also opt in to a verified organization domain with
 `aweb contacts list --domains`, or withdraw one with
 `aweb contacts remove --domain example.org`. The separate
 `/v1/contacts/domains` collection uses existing contacts read and write
-authority for the recipient's stable identity. Each opt-in records the
-registry, namespace and current controller epoch. Continuous verified
-rotation preserves that opt-in. Replacement, a different registry or
-namespace, or unavailable continuity evidence requires a new verified
-selection before that domain can admit a sender.
+authority for the recipient's stable identity. An opt-in lasts until the
+recipient removes it. It applies to the exact domain across controller,
+namespace or registry changes. Each delivery still requires current
+authoritative evidence for its sender at that domain.
 
 Restricted inbound modes consider a domain only after the existing
 shared-team and exact-contact decisions. An active exact-address entry with
