@@ -476,6 +476,10 @@ type invitedPerson struct {
 // resolveInvitedPerson reads id at the registry domain's _awid record names,
 // and verifies its registered chain there as a current human's of domain.
 func resolveInvitedPerson(ctx context.Context, resolver awid.TXTResolver, id, domain string) (invitedPerson, error) {
+	return resolveRegisteredPerson(ctx, resolver, id, domain, false)
+}
+
+func resolveRegisteredPerson(ctx context.Context, resolver awid.TXTResolver, id, domain string, reportOwnerStatus bool) (invitedPerson, error) {
 	registry, err := registrysel.DomainRegistry(ctx, resolver, domain, "")
 	if err != nil {
 		return invitedPerson{}, fmt.Errorf("the person's issuer %s names no usable registry: %w", domain, err)
@@ -489,15 +493,44 @@ func resolveInvitedPerson(ctx context.Context, resolver awid.TXTResolver, id, do
 		return invitedPerson{}, err
 	}
 	subject := awid.IDChainSubject{ID: id, DIDKey: didKey}
-	chain, err := awid.RegisteredIDChain(status.IDChainEvidence(ctx, nil, subject, domain).Status, id)
+	readEvidence := func(chain map[string]any) (*awid.IDChainEvidence, error) {
+		if !reportOwnerStatus {
+			return status.IDChainEvidence(ctx, chain, subject, domain), nil
+		}
+		evidence, err := status.ReadIDChainEvidence(ctx, chain, subject, domain)
+		if err != nil {
+			return nil, permanentOwnerStatusFailure(err)
+		}
+		return evidence, nil
+	}
+	evidence, err := readEvidence(nil)
 	if err != nil {
+		return invitedPerson{}, err
+	}
+	chain, err := awid.RegisteredIDChain(evidence.Status, id)
+	if err != nil {
+		if reportOwnerStatus {
+			if errors.Is(err, awid.ErrMalformedIDStatus) {
+				return invitedPerson{}, permanentOwnerStatusFailure(err)
+			}
+			// An absent row in the raw status can mean omission or an explicit
+			// missing assertion. Only the checked snapshot distinguishes them.
+			return invitedPerson{}, permanentOwnerChainRefusal(awid.CheckIDChain(nil, subject, evidence, domain), evidence, domain, id)
+		}
 		return invitedPerson{}, fmt.Errorf("%s is not a registered ID of %s at %s: %w", id, domain, registry, err)
 	}
-	verdict := awid.VerifyIDChain(chain, subject, status.IDChainEvidence(ctx, chain, subject, domain), domain)
-	if verdict.IdentityValid == nil || !*verdict.IdentityValid {
-		return invitedPerson{}, fmt.Errorf("%s is not a current ID of %s at %s: %s", id, domain, registry, verdict.Reason)
+	evidence, err = readEvidence(chain)
+	if err != nil {
+		return invitedPerson{}, err
 	}
-	if verdict.Kind == nil || *verdict.Kind != "human" {
+	verdict := awid.CheckIDChain(chain, subject, evidence, domain)
+	if verdict.IdentityValid == nil || !*verdict.IdentityValid {
+		if reportOwnerStatus {
+			return invitedPerson{}, permanentOwnerChainRefusal(verdict, evidence, domain, id)
+		}
+		return invitedPerson{}, fmt.Errorf("%s is not a current ID of %s at %s: %s", id, domain, registry, verdict.Refusal)
+	}
+	if verdict.Kind == nil || *verdict.Kind != awid.IDCertificateKindHuman {
 		return invitedPerson{}, refuse("not_a_person", "%s is not a person's ID: a team invitation is for a person", id)
 	}
 	return invitedPerson{id: id, didKey: didKey, domain: domain}, nil

@@ -74,21 +74,55 @@ func personAtTerminal(p *personSelection) error {
 // openPersonCustody opens p's custody for the command. The caller closes it.
 func openPersonCustody(ctx context.Context, p *personSelection) (*personCustody, error) {
 	id, domain := strings.TrimSpace(p.ID), awconfig.NormalizeDomain(p.Domain)
-	named, err := selectionNames(id, domain)
-	if err != nil {
-		return nil, err
-	}
-	if !named {
-		if err := keychainAtTerminal(p, id); err != nil {
+	var signer founderauth.PersonSigner
+	var err error
+	if p.retained != nil {
+		if err := personlocal.CheckSelection(*p.retained, id, domain); err != nil {
 			return nil, err
 		}
-		return &personCustody{}, nil
+		signer, err = founderauth.OpenRetainedPerson(ctx, *p.retained)
+	} else {
+		named, selectionErr := selectionNames(id, domain)
+		if selectionErr != nil {
+			return nil, selectionErr
+		}
+		if !named {
+			if err := keychainAtTerminal(p, id); err != nil {
+				return nil, err
+			}
+			return &personCustody{}, nil
+		}
+		signer, err = founderauth.OpenSelectedPerson(ctx, id, domain)
 	}
-	signer, err := founderauth.OpenSelectedPerson(ctx, id, domain)
 	if err != nil {
 		return nil, fmt.Errorf("--human signs as %s through the selected custody: %w", id, err)
 	}
+	if p.retained != nil {
+		selected := *p.retained
+		sign := signer.Sign
+		signer.Sign = func(payload []byte, description string) (string, []byte, error) {
+			if err := requireRetainedSelection(selected); err != nil {
+				return "", nil, err
+			}
+			key, signature, err := sign(payload, description)
+			if err != nil {
+				return "", nil, err
+			}
+			if err := requireRetainedSelection(selected); err != nil {
+				return "", nil, err
+			}
+			return key, signature, nil
+		}
+	}
 	return &personCustody{selected: &signer}, nil
+}
+
+func requireRetainedSelection(selected personlocal.Selection) error {
+	current, err := personlocal.Selected()
+	if err != nil || current != selected {
+		return refuse("selected_person_mismatch", "the selected person changed during the retained custody read")
+	}
+	return nil
 }
 
 // session is the command's signing session for the person as selected: the

@@ -26,6 +26,22 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string) 
 	if err := personlocal.CheckSelection(selection, expectedID, expectedDomain); err != nil {
 		return none, err
 	}
+	return openSelectedPerson(ctx, selection)
+}
+
+// OpenRetainedPerson opens only the original custody retained by the caller.
+// The complete selection is checked before opening either kind of custody.
+func OpenRetainedPerson(ctx context.Context, expected personlocal.Selection) (PersonSigner, error) {
+	current, err := personlocal.Selected()
+	if err != nil || current != expected {
+		return PersonSigner{}, refusal("selected_person_mismatch", "The retained person changed before custody could be opened.")
+	}
+	return openSelectedPerson(ctx, expected)
+}
+
+func openSelectedPerson(ctx context.Context, selection personlocal.Selection) (PersonSigner, error) {
+	var none PersonSigner
+	expectedID, expectedDomain := selection.ID, selection.Domain
 	if selection.Kind == "founder" {
 		person, err := orgcreate.OpenFounderPerson(ctx, selection.Home, selection.Domain)
 		if err != nil {

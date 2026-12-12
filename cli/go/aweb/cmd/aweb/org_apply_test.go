@@ -131,7 +131,7 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 	refused("the organization changed meanwhile", "organization_changed", "aweb org plan", func(string) (bool, error) {
 		changed := maps.Clone(before)
 		changed["every_agent_answers_to_a_person"] = before["every_agent_answers_to_a_person"] != true
-		if err := orgcreate.Apply(t.Context(), o.home, o.domain, o.client(t), changed); err != nil {
+		if err := orgcreate.Apply(t.Context(), o.home, o.domain, o.client(t), changed, nil); err != nil {
 			t.Error(err)
 		}
 		return true, nil

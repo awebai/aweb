@@ -39,6 +39,46 @@ type FounderController struct {
 	Close                             func()
 }
 
+// FounderNamespaceAuthority keeps just the namespace controller under the
+// completed founding's lock. Address operations do not need the founder's
+// signing key or any team key.
+type FounderNamespaceAuthority struct {
+	Registry, DID string
+	Key           ed25519.PrivateKey
+	Recheck       func() error
+	Close         func()
+}
+
+func OpenFounderNamespaceAuthority(home, domain string) (FounderNamespaceAuthority, error) {
+	op, done, err := openFounding(home, domain)
+	if err != nil {
+		return FounderNamespaceAuthority{}, err
+	}
+	key, err := foundingNamespaceControllerKey(op.state)
+	if err != nil {
+		done()
+		return FounderNamespaceAuthority{}, err
+	}
+	return FounderNamespaceAuthority{
+		Registry: op.state.Registry, DID: op.state.ControllerDID, Key: key,
+		Recheck: func() error {
+			current, err := foundingNamespaceControllerKey(op.state)
+			clear(current)
+			return err
+		},
+		Close: closeOnce(func() { clear(key); done() }),
+	}, nil
+}
+
+func foundingNamespaceControllerKey(s *state) (ed25519.PrivateKey, error) {
+	key, err := loadKey(s.ControllerKey)
+	if err == nil && did(key) != s.ControllerDID {
+		clear(key)
+		return nil, refuse("founder_key_changed", "The retained namespace controller key differs from the original; restore that original key.")
+	}
+	return key, err
+}
+
 // OpenFounderController opens the namespace controller home's founding of
 // domain retained, under the founder lock until Close.
 func OpenFounderController(home, domain string) (FounderController, error) {
@@ -47,11 +87,7 @@ func OpenFounderController(home, domain string) (FounderController, error) {
 		return FounderController{}, err
 	}
 	s := op.state
-	key, err := loadKey(s.ControllerKey)
-	if err == nil && did(key) != s.ControllerDID {
-		clear(key)
-		err = refuse("founder_key_changed", "The retained namespace controller key differs from the original; restore that original key.")
-	}
+	key, err := foundingNamespaceControllerKey(s)
 	if err != nil {
 		done()
 		return FounderController{}, err
