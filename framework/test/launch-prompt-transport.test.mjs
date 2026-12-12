@@ -106,7 +106,7 @@ test("private tmux: new-window and respawn direct identities bind changed PID an
   assert.equal(before.height, 35);
   assert.equal(before.width, 110);
   assert.deepEqual(transport.identity(socket, created.paneId), created);
-  const respawned = launchPaneTarget(socket, run("respawn-pane", "-k", "-t", created.paneId, "/bin/sh", "-c", "printf 'AFTER-STUB\\n'; exec sleep 60", ";", "display-message", "-p", "-t", created.paneId, LAUNCH_PANE_FORMAT));
+  const respawned = launchPaneTarget(socket, run("respawn-pane", "-k", "-t", created.paneId, "/bin/sh", "-c", "printf 'AFTER-STUB \\n'; exec sleep 60", ";", "display-message", "-p", "-t", created.paneId, LAUNCH_PANE_FORMAT));
   assert.equal(respawned.windowId, created.windowId);
   assert.equal(respawned.paneId, created.paneId);
   assert.notEqual(respawned.pid, created.pid);
@@ -114,7 +114,14 @@ test("private tmux: new-window and respawn direct identities bind changed PID an
   const after = await screenWith(respawned, "AFTER-STUB");
   assert.notEqual(after.text, before.text);
   assert.ok(!after.text.includes("BEFORE-STUB"));
+  assert.equal(after.text.split("\n")[0], "AFTER-STUB");
+  const exactTransport = launchPromptTransport(undefined, { preserveTrailingSpaces: true });
+  assert.equal(exactTransport.snapshot(respawned, 1000).text.split("\n")[0], "AFTER-STUB ");
 
-  run("split-window", "-d", "-t", respawned.paneId, "/bin/sh", "-c", "exec sleep 60");
-  assert.throws(() => transport.snapshot(respawned, 1000), /not exclusively owned/);
+  const softWrapped = launchPaneTarget(socket, run("respawn-pane", "-k", "-t", created.paneId, "/bin/sh", "-c", "printf '%0110dOVERFLOW\\n' 0; exec sleep 60", ";", "display-message", "-p", "-t", created.paneId, LAUNCH_PANE_FORMAT));
+  await screenWith(softWrapped, "OVERFLOW");
+  assert.throws(() => exactTransport.snapshot(softWrapped, 1000), /incomplete visible capture/);
+
+  run("split-window", "-d", "-t", softWrapped.paneId, "/bin/sh", "-c", "exec sleep 60");
+  assert.throws(() => transport.snapshot(softWrapped, 1000), /not exclusively owned/);
 });

@@ -529,11 +529,13 @@ function promptController(home, startId, { harness, channel, command }, io, expe
   // agy's question names the directory it was started in as tmux gave it (its $PWD, symlinks kept,
   // never shortened to ~): `home` here is the path the caller passes to tmux -c (the home as spelled
   // for a spawn, its real path for a start).
-  const profile = harness === "antigravity"
+  const antigravity = harness === "antigravity";
+  const profile = antigravity
     ? { screens: antigravityTrustScreens({ workspace: home }) }
     : { channel, ...claudeVersionOf(describeLaunchCommand(command).executable) };
   return createLaunchPromptController({ home: realPathOrNearest(home), startId, ...profile, expectedHomeIdentity,
-    transport: launchPromptTransport(io), audit: data => appendEvent(home, { kind: "launch-prompt", data }), retainFrame: retainLaunchPromptFrame,
+    transport: launchPromptTransport(io, { preserveTrailingSpaces: antigravity }),
+    audit: data => appendEvent(home, { kind: "launch-prompt", data }), retainFrame: retainLaunchPromptFrame,
     ...(io?.now ? { now: io.now } : {}), ...(io?.sleep ? { sleep: io.sleep } : {}) });
 }
 function retainedPromptError(home, instance, target, parentLineageCommitted, launchPrompts, harness) {

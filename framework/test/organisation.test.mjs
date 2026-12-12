@@ -242,7 +242,9 @@ const permission = 'Requesting permission for: fixture\\nRun this command?';
 function drawInput(draft = '', banner = '') { draw([banner, rule, '> ' + draft, rule, '? for shortcuts'].join('\\n')); }
 let trusted = false, blocked = false, draft = '';
 const home = process.env.OATS_INSTANCE_HOME;
-const shown = process.env.OATS_INSTANCE === 'wrong-workspace' ? home.replace('/instances/', '/instance s/') : home;
+let shown = home;
+if (process.env.OATS_INSTANCE === 'wrong-workspace') shown = home.replace('/instances/', '/instance s/');
+if (process.env.OATS_INSTANCE === 'trailing-space-workspace') shown = home + ' ';
 const columns = process.stdout.columns - 3;
 const pathRows = [];
 for (let offset = 0; offset < shown.length; offset += columns) pathRows.push(shown.slice(offset, offset + columns));
@@ -412,6 +414,7 @@ process.on('SIGUSR2', () => {
   } }));
   for (const [instance, args, advice] of [
     ["wrong-workspace", [], /Antigravity.*workspace-trust/s],
+    ["trailing-space-workspace", [], /Antigravity.*workspace-trust/s],
     ["blocked-claude", ["--launch-config", "fixture-claude"], /Claude is not ready.*run claude once and sign in/s],
   ]) {
     const blockedLaunch = run("spawn", "helper", "--team", "product", "--name", instance, ...args, "--json");
@@ -421,6 +424,10 @@ process.on('SIGUSR2', () => {
     assert.match(error.message, advice);
     assert.deepEqual(error.details.launchPrompts.answers, []);
     assert.equal(existsSync(join(error.details.home, "agy-keys")), false);
+    if (instance === "trailing-space-workspace") {
+      const rows = JSON.parse(readFileSync(join(error.details.home, "agy-trust-rows.json"), "utf8"));
+      assert.equal(rows.join(""), error.details.home + " ");
+    }
   }
 
   const selected = run("spawn", "helper", "--team", "product", "--name", "selected", "--harness", "antigravity", "--no-launch", "--json");

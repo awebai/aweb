@@ -1,6 +1,5 @@
-/** Launch-only tmux observations. Exact visible bytes, never scrollback or
- * joined wrapped lines; both identity/geometry reads must agree. The transport
- * never resizes: matching is width-independent. */
+/** Launch-only tmux observations of the visible pane. Both identity and
+ * geometry reads must agree, and every physical row must be accounted for. */
 import { execFileSync } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 
@@ -11,7 +10,10 @@ export function launchPaneTarget(socket, output) {
   if (!isAbsolute(socket || '') || fields.length !== 3 || !/^@\d+$/.test(fields[0]) || !/^%\d+$/.test(fields[1]) || !/^[1-9]\d*$/.test(fields[2])) throw new Error('invalid launch pane identity');
   return { socket, windowId: fields[0], paneId: fields[1], pid: fields[2] };
 }
-export function launchPromptTransport(io) {
+export function launchPromptTransport(io, { preserveTrailingSpaces = false } = {}) {
+  // tmux's -J keeps printed trailing spaces. If it also joins soft wraps,
+  // the row count below rejects the capture. The trust prompt emits its own rows.
+  const captureFlags = preserveTrailingSpaces ? ['-p', '-J'] : ['-p'];
   const run = (target, args, timeout) => {
     if (!isAbsolute(target.socket || '') || !/^%\d+$/.test(target.paneId || '') || !Number.isFinite(timeout) || !(timeout > 0)) throw new Error('invalid launch target');
     return String((io?.exec || execFileSync)('tmux', ['-u', '-S', target.socket, ...args], {
@@ -25,7 +27,7 @@ export function launchPromptTransport(io) {
     },
     snapshot(target, timeout) {
       const out = run(target, ['display-message', '-p', '-t', target.paneId, SNAPSHOT_FORMAT, ';',
-        'capture-pane', '-p', '-t', target.paneId, ';',
+        'capture-pane', ...captureFlags, '-t', target.paneId, ';',
         'display-message', '-p', '-t', target.paneId, SNAPSHOT_FORMAT], timeout);
       const lines = out.split('\n');
       if (lines.at(-1) === '') lines.pop();

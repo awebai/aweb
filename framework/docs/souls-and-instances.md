@@ -248,7 +248,9 @@ The CLI reads the instance's `AGENTS.md` and `.agents/skills` from its home.
 The initial prompt tells it to read `TASK.md`. A workspace-trust prompt for
 that exact home can receive one Enter when it matches the captured prompt.
 For a wrapped path, the launcher compares each visible row with the exact
-path at the recorded wrap width. The CLI writes its own trust entry.
+path at the recorded wrap width, including spaces. If the terminal itself
+wraps a row, the launcher leaves the prompt for the operator.
+The CLI writes its own trust entry.
 Unrecognized layouts and other startup prompts require attention in the pane.
 During a session, automated input waits on dialogs, drafts, and
 screens where the framework cannot find the input line. It sends Enter only
