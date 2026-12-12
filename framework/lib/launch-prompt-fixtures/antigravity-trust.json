@@ -1,0 +1,25 @@
+{
+  "entries": [
+    {
+      "id": "antigravity-workspace-trust-1",
+      "kind": "workspace-trust",
+      "text": "Accessing workspace: {workspace} Do you trust the contents of this project? Antigravity CLI requires permission to read, edit, and execute files here. > Yes, I trust this folder No, exit ↑/↓ Navigate · enter Confirm",
+      "selected": "> Yes, I trust this folder",
+      "options": ["Yes, I trust this folder", "No, exit"],
+      "provenance": [
+        {
+          "agyVersion": "1.5.26",
+          "platform": "darwin-arm64",
+          "capturedAt": "2026-12-08T13:12:41Z",
+          "source": "https://github.com/oats-project/oats/tree/54ac0a90a33d7d126945b723c2f76fdf994dcda4/test/fixtures/launch-prompts — test/fixtures/launch-prompts/agy-1.5.26-darwin-arm64-trust-*.txt (80x24 and 120x40; no status row, a partial one, a full one, and a wrapped workspace path)"
+        },
+        {
+          "agyVersion": "1.5.27",
+          "platform": "linux-x64",
+          "capturedAt": "2026-12-09T16:00:57Z",
+          "source": "https://github.com/oats-project/oats/tree/23e52046603720a16c68c10bc5e1bd79cfad207e/test/fixtures/launch-prompts — test/fixtures/launch-prompts/agy-1.5.27-linux-x64-trust-*.txt (121x40 and 80x24, the status row fully painted): the same words"
+        }
+      ]
+    }
+  ]
+}

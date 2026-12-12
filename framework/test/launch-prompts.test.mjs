@@ -126,6 +126,26 @@ for (const [i, width] of [110, 80].entries()) {
   }
 }
 
+test("after Enter a confirmation for the other Claude channel never counts as completion", t => {
+  for (const [channel, requested, other] of [
+    [PLUGIN, linux296["80x35"], standing346[1]],
+    [STANDING_PLUGIN, standing346[1], linux296["80x35"]],
+  ]) {
+    const { controller, io } = setup(t, { configure({ args, io }) {
+      args.channel = channel;
+      io.text = requested;
+      io.sendHook = () => {
+        io.text = other;
+        return { status: "submitted" };
+      };
+    } });
+    const result = controller.observeNew(target);
+    assert.deepEqual(io.sends, ["Enter"]);
+    assert.equal(result.status, "blocked");
+    assert.equal(result.reason, "blocked: repeated or unsupported prompt");
+  }
+});
+
 const nearMisses = [
   ["another plugin", edit(raw296, PLUGIN, "plugin:other-channel@elsewhere")],
   ["two plugins", edit(raw296, `Channels: ${PLUGIN}`, `Channels: ${PLUGIN}, plugin:other@elsewhere`)],

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { DEV_CHANNEL_ENTRIES, FLAG_IGNORED_ENTRIES, devChannelEntriesFor, matchDevChannelEntry, matchFlagIgnoredEntry, devChannelDifference, normalizeScreen, showsClaudeSession } from "./launch-prompt-fixtures.mjs";
 import { hasClaudeQuestionMarker } from "./launch-prompt-completion.mjs";
+import { antigravitySessionScreen, antigravityTrustDifference, hasAntigravityDialog, matchAntigravityTrust } from "./antigravity-screen.mjs";
 
 const LIMIT = 30000;
 const INTERVAL = 100;
@@ -24,21 +25,81 @@ const sameTarget = (a, b, pid = true) => a && b && ["socket", "windowId", "paneI
 const validTarget = t => t && typeof t.socket === "string" && t.socket.length > 0 && /^@\d+$/.test(t.windowId) && /^%\d+$/.test(t.paneId) && /^[1-9]\d*$/.test(String(t.pid));
 const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-/** Private, single-invocation authority over the development-channel
- * confirmation in the one pane this start created. The caller constructs it only
- * with the development channel returned by launchChannel for the launch argv.
- * It sends at most one fixed Enter, and only while the normalized screen
- * EQUALS a tolerance entry for that channel.
- * A notice block that EQUALS a flag-ignored entry for that channel means Claude
- * ignored the flag: that start ends flag-ignored, with no key.
+/** What a controller reads on its harness's screen, and the one prompt it may answer:
+ *  - `answerClass`: the class its one Enter is recorded under;
+ *  - `match(text)`: the entry the screen IS (the only screen that gets the Enter), or null;
+ *  - `confirmationShown(text)`: whether any known confirmation is visible after the Enter;
+ *  - `unanswered(text)`: before any Enter, a screen that ends the start with no key
+ *    (`{status, reason, signatureId, recognition}`), or null;
+ *  - `answered(text)`: after the Enter, a screen that is not the entry: `complete` (the start ended
+ *    well), `question` (blocked), `clean` (counts toward the settle window) or `unknown` (blocks
+ *    once it has held still for the settle window);
+ *  - `difference(text)`: what a blocked screen differed in from the nearest entry;
+ *  - `sessionShown(text)`: whether a blocked screen showed Claude's running session (a hint only).
+ *  Claude's development-channel confirmation is the default (claudeDevChannelScreens). */
+function claudeDevChannelScreens({ channel, entries, flagIgnoredEntries }) {
+  const confirmations = devChannelEntriesFor(entries, channel);
+  const ignoredNotices = devChannelEntriesFor(flagIgnoredEntries, channel);
+  return {
+    answerClass: "awebDevelopmentChannel",
+    match: text => matchDevChannelEntry(text, confirmations),
+    confirmationShown: text => matchDevChannelEntry(text, entries) !== null,
+    // A question beside the notice means someone must answer: that screen is a miss. Claude
+    // ignored the flag and asks nothing: no key, ever.
+    unanswered: (text) => {
+      const ignored = !hasClaudeQuestionMarker(text) && matchFlagIgnoredEntry(text, ignoredNotices);
+      return ignored ? { status: "flag-ignored", reason: "channels-unavailable", signatureId: ignored.id, recognition: "notice-block" } : null;
+    },
+    answered: text => hasClaudeQuestionMarker(text) ? "question" : "clean",
+    difference: (text, beforeEnter) => devChannelDifference(text, beforeEnter && confirmations.length ? confirmations : entries),
+    sessionShown: text => showsClaudeSession(text),
+  };
+}
+/** agy's (harness `antigravity`): its workspace-trust question for `workspace` (the directory agy
+ *  was started in, as tmux was given it: the home as spelled for a spawn, its real path for a start)
+ *  is the entry. It is answered only once it has held unchanged for SETTLE (`answerSettled`): agy
+ *  paints the question's status row in stages, about a second apart, and a repaint between the
+ *  match and the Enter would end the start blocked for nothing. Its session screen, idle or a turn
+ *  running, ends the start with no key before an Enter, and completes it after one. A dialog after
+ *  the Enter is a question; any other screen is unknown, never a completion.
+ *  (lib/antigravity-screen.mjs) */
+export function antigravityTrustScreens({ workspace }) {
+  const SESSION = "antigravity-session";
+  const match = text => matchAntigravityTrust(text, { workspace });
+  return {
+    answerClass: "antigravityWorkspaceTrust",
+    answerSettled: true,
+    match,
+    confirmationShown: text => match(text) !== null,
+    unanswered: text => antigravitySessionScreen(text) ? { status: "completed", reason: "recognized launch boundary", signatureId: SESSION, recognition: "session-screen" } : null,
+    answered: text => antigravitySessionScreen(text) ? "complete" : hasAntigravityDialog(text) ? "question" : "unknown",
+    difference: text => antigravityTrustDifference(text, { workspace }),
+    sessionShown: () => false,
+  };
+}
+
+/** What a person does about an agy start that ended blocked or incomplete: the agy words of
+ *  core.mjs retainedPromptError's advice (the readiness item's remedy says the same). */
+export function antigravityPromptAdvice(reason, enterSent) {
+  if (neverSettled(reason)) return enterSent
+    ? "OATS sent one Enter to agy's workspace-trust question, and the screen then never showed agy's session within the 30 s bound; no other key is sent: look at the pane, and if agy's session is running, it started."
+    : "The screen never settled into agy's trust question or its session within the 30 s bound, so OATS sent no key: look at the pane, and if agy's session is running, restart the instance.";
+  return "Look at the pane: if agy asks something (its workspace-trust question in a wording OATS doesn't know, a sign-in, a permission dialog), answer it yourself. A new agy wording of the trust question is added as a captured entry (lib/launch-prompt-fixtures/antigravity-trust.json) in a reviewed change; never broaden the matcher.";
+}
+/** Private, single-invocation authority over the one launch prompt of its harness's screens
+ * (`screens`: Claude's development-channel confirmation by default, or agy's workspace-trust
+ * question) in the one pane this start created. The caller constructs it only
+ * when the launch engages it (core.mjs promptEngaged). It sends at most one
+ * fixed Enter, and only while the screen IS an entry (`screens.match`).
+ * A screen whose notice block EQUALS a flag-ignored entry means Claude ignored
+ * the flag and shows no confirmation: that start ends flag-ignored, with no key.
  * Transport captures visible bytes only and independently verifies ownership
  * around capture. Every call receives the remaining deadline.
  * audit receives launch-prompt event data and returns appendEvent's checked result.
  */
 export function createLaunchPromptController({ home, startId, channel, transport, audit, retainFrame, entries = DEV_CHANNEL_ENTRIES, flagIgnoredEntries = FLAG_IGNORED_ENTRIES,
+  screens = claudeDevChannelScreens({ channel, entries, flagIgnoredEntries }),
   claudeVersion = "unknown", claudeVersionSource = "unknown", now = () => performance.now(), sleep = wait, expectedHomeIdentity }) {
-  const confirmations = devChannelEntriesFor(entries, channel);
-  const ignoredNotices = devChannelEntriesFor(flagIgnoredEntries, channel);
   let identity;
   try {
     const st = lstatSync(home);
@@ -113,10 +174,9 @@ export function createLaunchPromptController({ home, startId, channel, transport
   // Before any Enter, Claude's running-session banner on the blocked screen says
   // the session may already be up with the flag ignored and its notice hidden.
   function blocked(screen, reason, beforeEnter = false) {
-    const sessionShown = beforeEnter && showsClaudeSession(screen.text);
+    const sessionShown = beforeEnter && screens.sessionShown(screen.text);
     if (!retain(screen, "blocked", "unmatched")) reason += "; private launch evidence retention failed";
-    const expectedEntries = beforeEnter && confirmations.length ? confirmations : entries;
-    return finish("blocked", reason, { differed: devChannelDifference(screen.text, expectedEntries), ...(sessionShown ? { claudeSessionShown: true } : {}) });
+    return finish("blocked", reason, { differed: screens.difference(screen.text, beforeEnter), ...(sessionShown ? { claudeSessionShown: true } : {}) });
   }
   function observe(t, before) {
     if (used) return terminal ?? { status: "blocked", answers: [], reason: "blocked: launch authority already used", receipt: [] };
@@ -126,7 +186,8 @@ export function createLaunchPromptController({ home, startId, channel, transport
     // that never settles is an observation timeout at the bound, and says what differed.
     // After the Enter: `clean` is when the current run of clean captures began, `left` whether the
     // confirmation has been off screen since, and `last` the last non-blank screen.
-    let fresh = before === undefined, enteredAt, pending, unknown, clean, left = false, last;
+    // `held` is when the matched screen's current bytes were first seen (`answerSettled` profiles).
+    let fresh = before === undefined, enteredAt, pending, unknown, clean, left = false, last, after, held;
     const submitted = () => answers.length === 1 && answers[0].status === "submitted";
     try {
       checkHome();
@@ -145,21 +206,31 @@ export function createLaunchPromptController({ home, startId, channel, transport
         if (!fresh || reading === "") {
           // A blank screen restarts any window; after the Enter it also means the confirmation left.
           pending = undefined;
+          held = undefined;
           if (submitted()) { clean = undefined; left = true; }
           sleep(Math.min(INTERVAL, remaining()));
           continue;
         }
-        const entry = matchDevChannelEntry(screen.text, submitted() ? entries : confirmations);
         if (submitted()) {
           // Completion reporting only, never input authority: no key follows.
           last = screen;
-          if (entry) {
+          if (screens.confirmationShown(screen.text)) {
             // Still painted just after the Enter is waited out; back after leaving, or still there
             // after RETURN, it came back.
             if (left || now() - enteredAt >= RETURN) return blocked(screen, "blocked: repeated or unsupported prompt");
             clean = undefined;
-          } else if (hasClaudeQuestionMarker(screen.text)) {
+          } else if ((after = screens.answered(screen.text)) === "question") {
             return blocked(screen, "blocked: unexpected prompt");
+          } else if (after === "complete") {
+            // A screen the harness's profile recognizes as its session: the start ended well.
+            if (!retain(screen, "completed", "session-screen")) return finish("incomplete", "private launch evidence retention failed");
+            return finish("completed", "recognized launch boundary", { signatureId: answers[0].signatureId });
+          } else if (after === "unknown") {
+            // Never a completion: it blocks once it has held still for the settle window.
+            left = true;
+            clean = undefined;
+            if (pending?.reading === reading && now() - pending.at >= SETTLE) return blocked(screen, "blocked: unexpected prompt");
+            if (pending?.reading !== reading) pending = { reading, at: now() };
           } else {
             left = true;
             clean ??= now();
@@ -171,13 +242,15 @@ export function createLaunchPromptController({ home, startId, channel, transport
           sleep(Math.min(INTERVAL, remaining()));
           continue;
         }
+        const entry = screens.match(screen.text);
         if (!entry) {
-          // A question beside the notice means someone must answer: that screen is a miss.
-          const ignored = !hasClaudeQuestionMarker(screen.text) && matchFlagIgnoredEntry(screen.text, ignoredNotices);
-          if (ignored) {
-            // Claude ignored the flag and asks nothing: no key, ever.
-            if (!retain(screen, "flag-ignored", "notice-block")) return finish("incomplete", "private launch evidence retention failed");
-            return finish("flag-ignored", "channels-unavailable", { signatureId: ignored.id });
+          // Any other screen restarts a settled question's wait: it must hold still again.
+          held = undefined;
+          // A screen that ends the start with no key: Claude ignoring the flag, agy's session.
+          const ended = screens.unanswered(screen.text);
+          if (ended) {
+            if (!retain(screen, ended.status, ended.recognition)) return finish("incomplete", "private launch evidence retention failed");
+            return finish(ended.status, ended.reason, { signatureId: ended.signatureId });
           }
           // A screen still being painted keeps changing; an unknown one that
           // holds still for the settle window is a miss, and blocks without any key.
@@ -187,9 +260,16 @@ export function createLaunchPromptController({ home, startId, channel, transport
           sleep(Math.min(INTERVAL, remaining()));
           continue;
         }
+        // A profile that answers only a settled question (agy's) waits until the matched screen has
+        // held the same bytes for SETTLE; a repaint restarts the wait. No key meanwhile.
+        if (screens.answerSettled) {
+          pending = undefined;
+          if (held?.text !== screen.text) held = { text: screen.text, at: now() };
+          if (now() - held.at < SETTLE) { sleep(Math.min(INTERVAL, remaining())); continue; }
+        }
         const expected = screen;
         if (!exact(capture(target), expected)) return finish("blocked", "blocked: prompt changed before input");
-        const fields = { signatureId: entry.id, signatureDigest: digest(expected.text), class: "awebDevelopmentChannel", key: "Enter" };
+        const fields = { signatureId: entry.id, signatureDigest: digest(expected.text), class: screens.answerClass, key: "Enter" };
         if (!record({ ...fields, status: "attempted" })) {
           terminal = { status: "incomplete", answers: answers.map(a => ({ ...a })), reason: "launch prompt audit failed", receipt: receipts };
           return terminal;
@@ -208,7 +288,7 @@ export function createLaunchPromptController({ home, startId, channel, transport
           return terminal;
         }
         if (outcome !== "submitted") return finish("incomplete", `launch prompt input ${outcome}`, fields);
-        answers.push({ class: "awebDevelopmentChannel", signatureId: entry.id, status: "submitted" });
+        answers.push({ class: screens.answerClass, signatureId: entry.id, status: "submitted" });
         enteredAt = now();
         pending = undefined;
         sleep(Math.min(INTERVAL, remaining()));

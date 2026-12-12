@@ -73,6 +73,7 @@ process.stdin.on('data', d => fs.appendFileSync('stub-keys.log', JSON.stringify(
     standing: { harness: 'claude', executable: standing, args: [DEV[0], STANDING_PLUGIN] },
     crossedStanding: { harness: 'claude', executable: standing, args: [...DEV] },
     crossedMarketplace: { harness: 'claude', executable: confirm, args: [DEV[0], STANDING_PLUGIN] },
+    antigravityWithClaudeFlag: { harness: 'antigravity', executable: confirm, args: [...DEV] },
     question: { harness: 'claude', executable: question, args: [...DEV] },
     ignored: { harness: 'claude', executable: ignored, args: [...DEV] },
     standingIgnored: { harness: 'claude', executable: standingIgnored, args: ['--dangerously-load-development-channels', STANDING_PLUGIN] },
@@ -187,6 +188,20 @@ for (const [launchConfig, matchingConfig, label, nearest] of [
     });
   }
 }
+
+test('Antigravity gives a Claude channel prompt no input even when its argv carries the Claude flag', async t => {
+  const { fx, home } = fixture(t);
+  const h = home('crossed-harness');
+  await assert.rejects(fx.spawn('dev', { name: 'crossed-harness', launchConfig: 'antigravityWithClaudeFlag', launch: true }), error => {
+    assert.equal(error.code, 'E_SPAWN_INCOMPLETE');
+    assert.equal(error.details.launchPrompts.reason, 'blocked: unexpected prompt');
+    assert.deepEqual(error.details.launchPrompts.answers, []);
+    return true;
+  });
+  assert.deepEqual(keys(h), []);
+  assert.equal(meta(h).harness, 'antigravity');
+  assert.equal(meta(h).launchPrompts.status, 'blocked');
+});
 
 test('an ineligible argv, or codex, never engages: no capture, no key, and the start records not-engaged', async t => {
   const { fx, home } = fixture(t);
