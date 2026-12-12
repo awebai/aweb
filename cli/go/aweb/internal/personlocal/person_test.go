@@ -229,6 +229,39 @@ func TestExplicitSelectionRepairsOnlyInvalidProtectedReferences(t *testing.T) {
 	}
 }
 
+func TestFounderCompletionChecksThePriorLoginAtWrite(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", root)
+	before := Selection{Version: 1, Kind: "hosted", ID: "did:aw:before", Domain: "issuer.test", Home: filepath.Join(root, "before"), Registry: "https://registry.example.test"}
+	after := before
+	after.ID, after.Home = "did:aw:after", filepath.Join(root, "after")
+	founder := Selection{Version: 1, Kind: "founder", ID: "did:aw:founder", Domain: "founder.test", Home: filepath.Join(root, "founder"), Registry: before.Registry}
+	if err := Choose(after); err != nil {
+		t.Fatal(err)
+	}
+	advisory, err := SelectFounderForCompletion(t.Context(), founder, &before)
+	if err != nil || advisory == nil || advisory.Status != "retained_other" || advisory.ID != after.ID {
+		t.Fatalf("stale prior selection: %+v, %v", advisory, err)
+	}
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := SelectFounderForCompletion(stopped, founder, &after); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled before write: %v", err)
+	}
+	if selected, err := Selected(); err != nil || selected != after {
+		t.Fatalf("current login changed: %+v, %v", selected, err)
+	}
+	if advisory, err := SelectFounderForCompletion(t.Context(), founder, &after); err != nil || advisory != nil {
+		t.Fatalf("unchanged prior login: %+v, %v", advisory, err)
+	}
+	if selected, err := Selected(); err != nil || selected != founder {
+		t.Fatalf("founder was not selected: %+v, %v", selected, err)
+	}
+}
+
 func TestSelectionRequiresExplicitMatchingPersonAndAnExplicitSwitch(t *testing.T) {
 	userHome, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

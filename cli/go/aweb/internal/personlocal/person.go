@@ -53,7 +53,17 @@ type SelectionAdvisory struct {
 // an independently completed registration or founding into a failed outcome.
 // Invalid references and custody/I/O failures remain errors.
 func SelectForCompletion(s Selection) (*SelectionAdvisory, error) {
-	err := Select(s)
+	return selectForCompletion(context.Background(), s, nil)
+}
+
+// SelectFounderForCompletion can replace the exact login that was selected
+// when this founding began. The comparison and write share the selection lock.
+func SelectFounderForCompletion(ctx context.Context, s Selection, priorLogin *Selection) (*SelectionAdvisory, error) {
+	return selectForCompletion(ctx, s, priorLogin)
+}
+
+func selectForCompletion(ctx context.Context, s Selection, priorLogin *Selection) (*SelectionAdvisory, error) {
+	err := selectPerson(ctx, s, false, priorLogin)
 	var conflict *SelectionError
 	if errors.As(err, &conflict) && conflict.Code == "selected_person_conflict" && conflict.Retained != nil {
 		return conflict.Retained, nil
@@ -98,12 +108,12 @@ func (s Selection) valid() bool {
 	return s.Version == 1 && (s.Kind == "hosted" || s.Kind == "founder") && filepath.IsAbs(s.Home) && s.ID != "" && s.Domain != "" && s.Registry != ""
 }
 func Select(s Selection) error {
-	return selectPerson(s, false)
+	return selectPerson(context.Background(), s, false, nil)
 }
 
 // Choose replaces a selection only for an explicit command whose caller has
 // independently verified the named original person.
-func Choose(s Selection) error { return selectPerson(s, true) }
+func Choose(s Selection) error { return selectPerson(context.Background(), s, true, nil) }
 
 // WithRetainedSelection holds the existing selection lock across a local
 // effect for the expected selection. The caller finishes network work first.
@@ -127,7 +137,7 @@ func WithRetainedSelection(expected Selection, effect func() error) error {
 	return effect()
 }
 
-func selectPerson(s Selection, replace bool) error {
+func selectPerson(ctx context.Context, s Selection, replace bool, priorLogin *Selection) error {
 	if !s.valid() {
 		return fmt.Errorf("invalid selected-person reference")
 	}
@@ -170,7 +180,8 @@ func selectPerson(s Selection, replace bool) error {
 			if current == s {
 				return nil
 			}
-			if !replace {
+			sameLogin := priorLogin != nil && current == *priorLogin && current.Kind == "hosted"
+			if !replace && !(s.Kind == "founder" && sameLogin) {
 				message := fmt.Sprintf("The selected person remains %s in %s. Use aweb auth select with the new person's ADDRESS or original founder home to switch explicitly.", current.ID, current.Domain)
 				return &SelectionError{Code: "selected_person_conflict", Message: message, Retained: &SelectionAdvisory{Status: "retained_other", ID: current.ID, Domain: current.Domain, Message: message}}
 			}
@@ -180,6 +191,9 @@ func selectPerson(s Selection, replace bool) error {
 	}
 	raw, err := json.Marshal(s)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return store.Write(raw)

@@ -8,6 +8,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/spf13/cobra"
 )
 
@@ -62,6 +63,17 @@ func newOrgCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if marker := agentRuntimeMarker(); marker != "" {
+			return usage("own-domain founding needs a person's environment; %s is set", marker)
+		}
+		if home, err := resolveHome(cmd); err != nil {
+			return err
+		} else if !noHome(home) {
+			return usage("an agent's identity is selected here (%s); run own-domain founding outside that identity", home.Root)
+		}
+		if prior, err := personlocal.Selected(); err == nil && prior.Kind == "hosted" {
+			o.PriorLogin = &prior
+		}
 		if cmd.Flags().Changed("service") {
 			given, _ := cmd.Flags().GetString("service")
 			if o.Service, _, err = awid.CanonicalTeamServerURL(strings.TrimSpace(given)); err != nil {
@@ -69,12 +81,13 @@ func newOrgCommand() *cobra.Command {
 			}
 		}
 		o.Resolver = teamServiceResolver
+		o.Serve = func(ctx context.Context, out *orgcreate.Result) error {
+			return serveFounding(ctx, out, o.Service, teamServiceResolver)
+		}
 		out, err := orgcreate.Create(cmd.Context(), o)
-		if err == nil && out.Status == "created" {
-			err = serveFounding(cmd.Context(), &out, o.Service, teamServiceResolver, cmd.ErrOrStderr())
-			if out.Service != "" {
-				startKeyHolder(cmd.Context(), hostWakeService, cmd.ErrOrStderr())
-			}
+		if err == nil && out.Status == "created" && out.Service != "" {
+			connectFounding(cmd.Context(), &out, teamServiceResolver, cmd.ErrOrStderr())
+			startKeyHolder(cmd.Context(), hostWakeService, cmd.ErrOrStderr())
 		}
 		return answer(cmd, out, err)
 	}}
