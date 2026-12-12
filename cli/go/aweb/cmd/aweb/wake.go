@@ -319,7 +319,7 @@ func checkRegistrationDocument(data []byte) error {
 	}
 	allowed := map[string]bool{}
 	for key := range registrationKeys {
-		if key != "presence_identities" {
+		if key != "presence_identities" && key != "permanent_receiver" {
 			allowed[key] = true
 		}
 	}
@@ -392,6 +392,9 @@ func newWakeCommand() *cobra.Command {
 				data, err := readJSONSource(registrationJSON)
 				if err != nil {
 					return usage("read --registration-json: %v", err)
+				}
+				if permanentWakeFixtureEnabled && hasPermanentWakeMarker(data) {
+					return registerTaggedWake(c, stateDir, data)
 				}
 				if err := checkRegistrationDocument(data); err != nil {
 					return err
@@ -606,5 +609,8 @@ func newWakeCommand() *cobra.Command {
 		}
 	}
 	cmd.AddCommand(register, deregister, pause, resume, status, runCmd, newWakeServiceCommand())
+	if permanentWakeFixtureEnabled {
+		cmd.AddCommand(newTaggedPermanentReceiverCommand(&stateDir, stateDirFlag))
+	}
 	return cmd
 }

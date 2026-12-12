@@ -211,7 +211,14 @@ func guardedDeregister(stateDir, home, expectedSource string) (*wake.ManagedStop
 	if err := json.Unmarshal(data, &raw); err != nil || len(raw.Registration) == 0 {
 		return nil, usage("--expect-registration needs a managed_receiver with a registration")
 	}
-	if err := checkRegistrationDocument(raw.Registration); err != nil {
+	if permanentWakeFixtureEnabled && hasPermanentWakeMarker(raw.Registration) {
+		if stateDir == "" {
+			return nil, usage("permanent wake managed stop requires explicit --state-dir")
+		}
+		if _, err := readTaggedWakeRegistration(raw.Registration); err != nil {
+			return nil, refuse("E_WAKE_RECEIVER_MISMATCH", "the expected permanent receiver is invalid: %v", err)
+		}
+	} else if err := checkRegistrationDocument(raw.Registration); err != nil {
 		return nil, refuse("E_WAKE_RECEIVER_MISMATCH", "the expected receiver is not a standing registration: %s: %s", refusalCode(err), refusalMessage(err))
 	}
 	var expected wake.ManagedReceiver

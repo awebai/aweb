@@ -33,23 +33,26 @@ const (
 	OpPause             ControlOp = "pause"
 	OpResume            ControlOp = "resume"
 	OpStatus            ControlOp = "status"
+	OpPermanentReceiver ControlOp = "permanent-receiver"
 )
 
 // ControlRequest is one line of JSON sent to the daemon.
 type ControlRequest struct {
-	Op           ControlOp        `json:"op"`
-	Registration *Registration    `json:"registration,omitempty"`
-	Home         string           `json:"home,omitempty"`
-	Receiver     *ManagedReceiver `json:"receiver,omitempty"`
+	Op              ControlOp        `json:"op"`
+	Registration    *Registration    `json:"registration,omitempty"`
+	Home            string           `json:"home,omitempty"`
+	Receiver        *ManagedReceiver `json:"receiver,omitempty"`
+	CloseUnadmitted bool             `json:"close_unadmitted,omitempty"`
 }
 
 // ControlResponse is the daemon's single-line answer.
 type ControlResponse struct {
-	OK          bool                `json:"ok"`
-	Error       string              `json:"error,omitempty"`
-	Existed     bool                `json:"existed,omitempty"`
-	Status      *Status             `json:"status,omitempty"`
-	ManagedStop *ManagedStopReceipt `json:"managed_stop,omitempty"`
+	OK                bool                     `json:"ok"`
+	Error             string                   `json:"error,omitempty"`
+	Existed           bool                     `json:"existed,omitempty"`
+	Status            *Status                  `json:"status,omitempty"`
+	ManagedStop       *ManagedStopReceipt      `json:"managed_stop,omitempty"`
+	PermanentReceiver *PermanentReceiverResult `json:"permanent_receiver,omitempty"`
 }
 
 // ErrDaemonDown reports that no broker is listening on the control socket.
@@ -194,6 +197,15 @@ func (b *Broker) Handle(ctx context.Context, req ControlRequest) ControlResponse
 			return ControlResponse{Error: err.Error()}
 		}
 		return ControlResponse{OK: true, Existed: existed}
+	case OpPermanentReceiver:
+		if req.Registration == nil {
+			return ControlResponse{Error: "permanent-receiver requires the exact registration"}
+		}
+		result, err := b.LookupPermanentReceiver(ctx, *req.Registration, req.CloseUnadmitted)
+		if err != nil {
+			return ControlResponse{Error: err.Error()}
+		}
+		return ControlResponse{OK: true, PermanentReceiver: &result}
 	case OpDeregister:
 		existed, err := b.Deregister(req.Home)
 		if err != nil {
