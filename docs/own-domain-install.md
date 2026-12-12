@@ -86,6 +86,41 @@ to add another kind of agent, or a team. To leave it running, press Ctrl-b, then
 `aweb status` lists your agents and says whether each one runs. `aweb stop` and
 `aweb start` stop and start one by the name `status` shows.
 
+## Apply an existing permanent agent
+
+This step uses an addressed resident and its owner, each already admitted to
+the declared team. Put the permanent agent declaration in `aweb-org.yaml`,
+using the owner's registered `did:aw`. Check the declaration with
+`aweb org check` and inspect the proposed changes with `aweb org plan`.
+The plan can show the verified owner DID without access to the team's
+private membership evidence.
+
+For a same-machine setup from this checkout, run the setup helper from your
+organization directory. Use the exact IDs from the two admission receipts
+and the two existing protected homes. The controller uses its own founder
+home. Select the owner with `aweb auth select` before running the helper.
+The person export uses that retained selection. The resident operator
+authorizes the export from the already connected resident home.
+
+```sh
+bash "$AWEB_SOURCE/scripts/apply-own-domain-permanent-agent.sh" \
+  "$DOMAIN" "$TEAM_NAME" "$OWNER_DID" "$OWNER_ISSUER" "$OWNER_CERT_ID" \
+  "$RESIDENT_HOME" "$RESIDENT_DID" "$RESIDENT_CERT_ID" "$FOUNDER_HOME"
+```
+
+The helper sends the two signed results directly to `aweb org apply`. Keep
+your terminal open to answer any removal confirmation. The command checks
+current standing and reads back the signed record. Run the same command
+again to verify the evidence and see an unchanged result. If an export,
+confirmation or the apply is interrupted, run it again to obtain fresh
+evidence and reconcile the signed record. The helper removes its own
+temporary results on normal exit or a handled interruption. The owner and
+resident keep their original homes.
+
+This local handoff requires the two authorized export contexts on the same
+machine. Separate installations require a protected delivery path for the
+signed handbacks.
+
 ## Invite someone
 
 Bob follows [Install aweb](native-aweb-install.md) to the end of step 3. Then

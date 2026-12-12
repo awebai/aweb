@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/testhome"
 )
 
@@ -220,6 +221,14 @@ const clientZoneEnv = "AWEB_TEST_CLIENT_ZONE"
 
 func runAsClient(zone string) int {
 	net.DefaultResolver = zoneResolver(zone)
+	if raw := os.Getenv("AWEB_TEST_CLIENT_FRAMEWORK"); raw != "" {
+		var framework frameworkbundle.Framework
+		if err := json.Unmarshal([]byte(raw), &framework); err != nil {
+			fmt.Fprintln(os.Stderr, "invalid disposable framework binding")
+			return 1
+		}
+		foregroundFramework = func() (frameworkbundle.Framework, error) { return framework, nil }
+	}
 	return run()
 }
 

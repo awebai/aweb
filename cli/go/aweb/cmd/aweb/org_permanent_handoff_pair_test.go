@@ -17,9 +17,11 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-func TestOwnDomainPermanentAgentAdmissionAndApplyThroughAuthorizedHandoffs(t *testing.T) {
+func prepareOwnDomainPermanentTeam(t *testing.T) (foundedOrg, standinghome.Home, string) {
+	t.Helper()
 	org := foundOrg(t)
 	ctx, resolver, registry := t.Context(), org.stack.TXTResolver(), org.client(t)
 	service := org.stack.ServerURL
@@ -53,6 +55,63 @@ func TestOwnDomainPermanentAgentAdmissionAndApplyThroughAuthorizedHandoffs(t *te
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return org, controllerHome, teamID
+}
+
+func admitOwnDomainPermanentResident(t *testing.T, org foundedOrg, controllerHome standinghome.Home, teamID string, person issuerSelection) (standinghome.Home, idCreateOutput, teamAddMemberOutput) {
+	t.Helper()
+	ctx, resolver := t.Context(), org.stack.TXTResolver()
+	service := org.stack.ServerURL
+
+	destination := freshHome(t)
+	created, err := executeIDCreate(ctx, destination, idCreateRequest{
+		Domain: org.domain, Name: "keeper", ControllerHome: controllerHome.Root, Resolver: resolver,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := resolvedHome(t, destination.Root)
+	invite, err := executeIDChildInvite(ctx, person, idChildInviteRequest{
+		Kind: "agent", Recipient: "permanent keeper", SubjectID: created.DIDAW, Expires: time.Hour, Resolver: resolver,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, payload, err := executeIDParentRequest(agent, idParentRequestInput{
+		InvitationID: invite.InvitationID, Parent: person.Person.ID, Domain: person.Person.Domain,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeIDChildReceive(ctx, person, payload, resolver); err != nil {
+		t.Fatal(err)
+	}
+	response, err := executeIDChildApprove(ctx, person, request.RequestID, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeIDParentImport(ctx, agent, response, idParentImportInput{Domain: person.Person.Domain, Resolver: resolver}); err != nil {
+		t.Fatal(err)
+	}
+	member, err := addTeamMember(ctx, teamAddMemberRequest{
+		Team: "crew", Namespace: org.domain, Member: created.Address,
+	}, resolver, founderTeamController(org.home, resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeTeamFetchCert(ctx, agent, org.domain, "crew", member.CertificateID, false, resolver); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeWorkspaceConnect(ctx, agent, service, teamID, resolver); err != nil {
+		t.Fatal(err)
+	}
+
+	return agent, created, member
+}
+
+func TestOwnDomainPermanentAgentAdmissionAndApplyThroughAuthorizedHandoffs(t *testing.T) {
+	org, controllerHome, teamID := prepareOwnDomainPermanentTeam(t)
+	ctx, resolver, registry := t.Context(), org.stack.TXTResolver(), org.client(t)
 	owner := org.person
 	if owner.Domain == org.domain {
 		t.Fatal("the fixture must use an owner from a distinct verified issuer")
@@ -78,48 +137,7 @@ func TestOwnDomainPermanentAgentAdmissionAndApplyThroughAuthorizedHandoffs(t *te
 		t.Fatal(err)
 	}
 
-	destination := freshHome(t)
-	created, err := executeIDCreate(ctx, destination, idCreateRequest{
-		Domain: org.domain, Name: "keeper", ControllerHome: controllerHome.Root, Resolver: resolver,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agent := resolvedHome(t, destination.Root)
-	invite, err := executeIDChildInvite(ctx, person, idChildInviteRequest{
-		Kind: "agent", Recipient: "permanent keeper", SubjectID: created.DIDAW, Expires: time.Hour, Resolver: resolver,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	request, payload, err := executeIDParentRequest(agent, idParentRequestInput{
-		InvitationID: invite.InvitationID, Parent: owner.Person.StableID, Domain: owner.Domain,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := executeIDChildReceive(ctx, person, payload, resolver); err != nil {
-		t.Fatal(err)
-	}
-	response, err := executeIDChildApprove(ctx, person, request.RequestID, resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := executeIDParentImport(ctx, agent, response, idParentImportInput{Domain: owner.Domain, Resolver: resolver}); err != nil {
-		t.Fatal(err)
-	}
-	member, err := addTeamMember(ctx, teamAddMemberRequest{
-		Team: "crew", Namespace: org.domain, Member: created.Address,
-	}, resolver, founderTeamController(org.home, resolver))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := executeTeamFetchCert(ctx, agent, org.domain, "crew", member.CertificateID, false, resolver); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := executeWorkspaceConnect(ctx, agent, service, teamID, resolver); err != nil {
-		t.Fatal(err)
-	}
+	agent, created, member := admitOwnDomainPermanentResident(t, org, controllerHome, teamID, person)
 
 	oldResolver := net.DefaultResolver
 	net.DefaultResolver = zoneResolver(org.stack.zoneAddress())
@@ -192,7 +210,7 @@ func TestOwnDomainPermanentAgentAdmissionAndApplyThroughAuthorizedHandoffs(t *te
 	if out, err := apply(); err != nil || !strings.Contains(out, `"status":"unchanged"`) {
 		t.Fatalf("repeat apply: %q %v", out, err)
 	}
-	authority, err = orgcreate.OpenFounderTeamAuthority(org.home, teamID)
+	authority, err := orgcreate.OpenFounderTeamAuthority(org.home, teamID)
 	if err != nil {
 		t.Fatal(err)
 	}
