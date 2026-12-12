@@ -81,6 +81,9 @@ func newPermanentForegroundOwner(home standinghome.Home, custody permanentForegr
 		}
 		return permanentRunOwner{
 			resolver: resolver, actorDID: actor.ID, foregroundCustody: custody, confirmActor: checkActor,
+			retainActor: func(effect func() error) error {
+				return personlocal.WithRetainedSelection(actor, effect)
+			},
 			lookup: func(resident, team string) (permanentResidentSelection, error) {
 				key := permanentResidentKey{identity: resident, team: team}
 				lookup := func(want permanentResidentKey) (permanentResidentLocator, bool) {

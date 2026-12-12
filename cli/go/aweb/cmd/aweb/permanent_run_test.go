@@ -22,20 +22,25 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/crashtest"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/standingregistry"
 )
 
 func TestPermanentRunLifecycle(t *testing.T) {
-	testPermanentRun(t, false)
+	testPermanentRun(t, "lifecycle")
 }
 
 func TestPermanentRunWake(t *testing.T) {
-	testPermanentRun(t, true)
+	testPermanentRun(t, "wake")
+}
+
+func TestPermanentForegroundOwnerTiming(t *testing.T) {
+	testPermanentRun(t, "foreground")
 }
 
 // Each top-level test leases a fresh real registry rate limit allowance.
-func testPermanentRun(t *testing.T, wakeOnly bool) {
+func testPermanentRun(t *testing.T, mode string) {
 	t.Setenv("HOME", canonicalDir(t))
 	ctx := t.Context()
 	w := newPermanentTestTeam(t)
@@ -143,7 +148,7 @@ func testPermanentRun(t *testing.T, wakeOnly bool) {
 		}
 	}
 
-	if wakeOnly {
+	if mode == "wake" {
 		targetFor := func(n int) permanentRunWakeTarget {
 			run := makeRun(t, n)
 			return permanentRunWakeTarget{
@@ -283,6 +288,117 @@ func testPermanentRun(t *testing.T, wakeOnly bool) {
 			t.Fatalf("checking the reused home changed the previous grant: %+v (%v)", live, err)
 		}
 		checkSeat(successor)
+		return
+	}
+
+	if mode == "foreground" {
+		actor := personlocal.Selection{Version: 1, Kind: "founder", Home: ownerHome.Root, Domain: w.domain, Registry: binding.RegistryURL, ID: owner.id}
+		if err := personlocal.Select(actor); err != nil {
+			t.Fatal(err)
+		}
+		crossed := actor
+		crossed.ID = other.id
+		requestFor := func(t *testing.T, number int) (permanentRunMint, permanentCrashRequest) {
+			t.Helper()
+			run := makeRun(t, number)
+			run.GrantHome = run.grantHome()
+			return run, permanentRunCheckpointRequest(t, w, selection, "mint", run, &actor)
+		}
+		switchActor := func(t *testing.T) {
+			t.Helper()
+			if err := personlocal.Choose(crossed); err != nil {
+				t.Fatal(err)
+			}
+		}
+		restoreActor := func(t *testing.T) {
+			t.Helper()
+			if err := personlocal.Choose(actor); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		t.Run("a delayed dispatch refuses the switched person", func(t *testing.T) {
+			t.Cleanup(func() { restoreActor(t) })
+			run, request := requestFor(t, 101)
+			before := len(grants(t))
+			output, err := permanentRunAtCheckpoint(t, request, "permanent-run-before-mint", func() { switchActor(t) })
+			after := len(grants(t))
+			if err == nil || !strings.Contains(output, "selected_person_mismatch") || after != before {
+				t.Fatalf("after changing person, grant count %d to %d and result %s (%v)", before, after, output, err)
+			}
+			intent, err := lockPermanentRun(home, run.permanentRunRequest, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			phase := intent.Phase
+			intent.close()
+			if phase != runStaged {
+				t.Fatalf("refused dispatch advanced the intent to %s", phase)
+			}
+			restoreActor(t)
+			if result, err := release(run, ""); err != nil || result.Status != "absent" {
+				t.Fatalf("release of the original unminted run: %+v (%v)", result, err)
+			}
+		})
+
+		t.Run("a delayed publication retains the original grant for release", func(t *testing.T) {
+			t.Cleanup(func() { restoreActor(t) })
+			run, request := requestFor(t, 102)
+			before := len(grants(t))
+			output, err := permanentRunAtCheckpoint(t, request, "permanent-run-before-seat", func() { switchActor(t) })
+			if err == nil || !strings.Contains(output, "selected_person_mismatch") {
+				t.Fatalf("a changed person published the worker seat: %s (%v)", output, err)
+			}
+			for _, path := range []string{awconfig.GrantHomeStatePath(run.GrantHome), filepath.Join(run.GrantHome, standinghome.GrantRegistryFile)} {
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the refused publication left %s: %v", filepath.Base(path), err)
+				}
+			}
+			intent, err := lockPermanentRun(home, run.permanentRunRequest, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			phase, grantID := intent.Phase, intent.GrantID
+			intent.close()
+			if phase != runMinted || grantID == "" || len(grants(t)) != before+1 {
+				t.Fatalf("the confirmed original grant was lost: %s %s", phase, grantID)
+			}
+			restoreActor(t)
+			publish(true, strings.Repeat("3", 40))
+			if result, err := release(run, grantID); err != nil || result.Status != "revoked" || result.GrantID != grantID {
+				t.Fatalf("release of the retained grant after withdrawal: %+v (%v)", result, err)
+			}
+			publish(true, commit, row)
+		})
+
+		t.Run("an unchanged person holds the lock through the pin and seat", func(t *testing.T) {
+			run, request := requestFor(t, 103)
+			lockPath, err := awconfig.PathInUserState("selected-person", "selection.lock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			output, err := permanentRunAtCheckpoint(t, request, "permanent-run-pin-written", func() {
+				lock, err := awconfig.TryLockExistingExclusive(lockPath)
+				if err == nil {
+					lock.Close()
+				}
+				if !errors.Is(err, awconfig.ErrLockUnavailable) {
+					t.Fatalf("seat publication did not hold the retained selection: %v", err)
+				}
+			})
+			var result permanentRunResult
+			if err != nil || json.NewDecoder(strings.NewReader(output)).Decode(&result) != nil ||
+				result.Status != "ready" || result.RunID != run.RunID {
+				t.Fatalf("the unchanged owner did not publish the exact seat: %s (%v)", output, err)
+			}
+			seat, err := standinghome.LoadGrantSeat(resolvedSeat(t, run.GrantHome), binding.TeamID)
+			if err != nil || seat.Grant.GrantID != result.GrantID {
+				t.Fatalf("the verified seat does not hold the exact grant: %v", err)
+			}
+			if released, err := release(run, result.GrantID); err != nil || released.Status != "revoked" {
+				t.Fatalf("release of the valid neighboring run: %+v (%v)", released, err)
+			}
+		})
 		return
 	}
 
@@ -667,15 +783,29 @@ type permanentCrashRequest struct {
 	Zone, Operation string
 	Selection       permanentResidentSelection
 	Request         json.RawMessage
+	Actor           *personlocal.Selection
 }
 
 func permanentRunCrashAt(t *testing.T, w *teamWorld, selection permanentResidentSelection, op, point string, req any) {
+	t.Helper()
+	request := permanentRunCheckpointRequest(t, w, selection, op, req, nil)
+	if output, err := permanentRunAtCheckpoint(t, request, point, nil); err == nil {
+		t.Fatalf("child unexpectedly survived crash at %s: %s", point, output)
+	}
+}
+
+func permanentRunCheckpointRequest(t *testing.T, w *teamWorld, selection permanentResidentSelection, op string, req any, actor *personlocal.Selection) permanentCrashRequest {
 	t.Helper()
 	raw, err := json.Marshal(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	input, err := json.Marshal(permanentCrashRequest{Zone: w.stack.zoneAddress(), Operation: op, Selection: selection, Request: raw})
+	return permanentCrashRequest{Zone: w.stack.zoneAddress(), Operation: op, Selection: selection, Request: raw, Actor: actor}
+}
+
+func permanentRunAtCheckpoint(t *testing.T, request permanentCrashRequest, point string, paused func()) (string, error) {
+	t.Helper()
+	input, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -708,14 +838,31 @@ func permanentRunCrashAt(t *testing.T, w *teamWorld, selection permanentResident
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
 	notice.Close()
 	control.Close()
 	reached, readErr := bufio.NewReader(ready).ReadString('\n')
-	killErr := cmd.Process.Kill()
-	waitErr := cmd.Wait()
-	if readErr != nil || strings.TrimSpace(reached) != point || killErr != nil || waitErr == nil {
-		t.Fatalf("child did not crash at %s: notice %q, read %v, kill %v, wait %v, output %s", point, reached, readErr, killErr, waitErr, output.String())
+	if readErr != nil || strings.TrimSpace(reached) != point {
+		_ = cmd.Wait()
+		t.Fatalf("child did not reach %s: notice %q, read %v, output %s", point, reached, readErr, output.String())
 	}
+	if paused == nil {
+		if err := cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		paused()
+		if err := hold.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = cmd.Wait()
+	return output.String(), err
 }
 
 func TestPermanentRunCrashChild(t *testing.T) {
@@ -730,6 +877,21 @@ func TestPermanentRunCrashChild(t *testing.T) {
 		resolver: &awid.NetTXTResolver{Resolver: zoneResolver(request.Zone)},
 		actorDID: request.Selection.OwnerDID,
 		lookup:   func(string, string) (permanentResidentSelection, error) { return request.Selection, nil },
+	}
+	if request.Actor != nil {
+		actor.confirmActor = func() error {
+			current, err := personlocal.Selected()
+			if err != nil {
+				return err
+			}
+			if current != *request.Actor {
+				return refuse("selected_person_mismatch", "The selected person changed.")
+			}
+			return nil
+		}
+		actor.retainActor = func(effect func() error) error {
+			return personlocal.WithRetainedSelection(*request.Actor, effect)
+		}
 	}
 	if request.Operation == "test-reconcile-wake-mint" {
 		var run permanentRunMint
