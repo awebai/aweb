@@ -23,17 +23,18 @@ import (
 // Registered and admitted fixtures exercise the native worker independently
 // of the commands that create and apply a permanent declaration.
 type permanentMailWorld struct {
-	ctx           context.Context
-	w             *teamWorld
-	resident      standinghome.Home
-	senderTeam    *teamWorld
-	sender        standinghome.Home
-	target        awconfig.WorktreeIdentity
-	ownerID       string
-	cli           string
-	cwd           string
-	receipts      string
-	custodySocket string
+	ctx            context.Context
+	w              *teamWorld
+	resident       standinghome.Home
+	senderTeam     *teamWorld
+	sender         standinghome.Home
+	target         awconfig.WorktreeIdentity
+	ownerID        string
+	enrolledIssuer string
+	cli            string
+	cwd            string
+	receipts       string
+	custodySocket  string
 }
 
 func newPermanentMailWorld(t *testing.T, separate bool, provision func(*testing.T, permanentMailWorld) (standinghome.Home, string)) permanentMailWorld {
@@ -290,9 +291,18 @@ func (p permanentMailWorld) checkResident(t *testing.T) string {
 		ID: p.target.StableID, DIDKey: p.target.DID,
 		TeamMemberDIDAW: signed.Certificate.MemberDIDAW, TeamMemberDIDKey: signed.Certificate.MemberDIDKey,
 	}
-	evidence := idexchange.StatusAt(p.w.registry, p.w.stack.TXTResolver(), p.w.stack.RegistryURL).
-		IDChainEvidence(p.ctx, signed.Chain, subject, p.w.domain)
-	verdict := awid.CheckIDChain(signed.Chain, subject, evidence, p.w.domain)
+	leaf, registered, err := standinghome.RegisteredCertificate(&p.target, signed.Chain)
+	if err != nil || !registered || leaf.Kind() != awid.IDCertificateKindAgent ||
+		leaf.Parent().Kind() != awid.IDParentKindIdentity || leaf.Parent().ID() != p.ownerID {
+		t.Fatalf("registered resident leaf does not name its exact immediate owner: %v", err)
+	}
+	issuer := leaf.Domain()
+	if p.enrolledIssuer != "" && (issuer != p.enrolledIssuer || issuer == p.w.domain) {
+		t.Fatalf("resident issuer %q differs from enrollment issuer %q or equals the organization", issuer, p.enrolledIssuer)
+	}
+	evidence := idexchange.StatusAt(p.w.registry, p.w.stack.TXTResolver(), p.target.RegistryURL).
+		IDChainEvidence(p.ctx, signed.Chain, subject, issuer)
+	verdict := awid.CheckIDChain(signed.Chain, subject, evidence, issuer)
 	if verdict.Outcome != awid.IDChainOutcomeNearestHuman || verdict.HumanID == nil || *verdict.HumanID != p.ownerID ||
 		verdict.IdentityValid == nil || !*verdict.IdentityValid {
 		t.Fatalf("resident's registered chain did not verify its named owner: %+v", verdict)
@@ -301,8 +311,21 @@ func (p permanentMailWorld) checkResident(t *testing.T) string {
 	if err != nil || address.DIDAW != p.target.StableID || address.CurrentDIDKey != p.target.DID {
 		t.Fatalf("resident's registered address changed: %+v (%v)", address, err)
 	}
+	cert := signed.Certificate
+	if cert.Team != p.w.teamID || cert.MemberDIDAW != p.target.StableID || cert.MemberDIDKey != p.target.DID ||
+		(cert.MemberAddress != "" && cert.MemberAddress != p.target.Address) ||
+		signed.Base != p.w.stack.ServerURL || signed.Registry != p.w.stack.RegistryURL {
+		t.Fatal("resident membership, registered address or mounted service does not match the installed team")
+	}
+	if p.enrolledIssuer != "" {
+		_, origin, err := awid.CanonicalTeamServerURL(signed.Base)
+		if err != nil || address.Domain+"/"+address.Name != p.target.Address ||
+			address.Delivery == nil || address.Delivery.Origin != origin {
+			t.Fatalf("resident delivery no longer matches the organization's signed service: %v", err)
+		}
+	}
 	if err := p.w.registry.CheckCurrentTeamCertificate(p.ctx, awid.CurrentTeamCertificateCheck{
-		RegistryURL: p.w.stack.RegistryURL, Certificate: signed.Certificate,
+		RegistryURL: signed.Registry, Certificate: cert,
 	}); err != nil {
 		t.Fatalf("resident membership did not verify: %v", err)
 	}

@@ -58,7 +58,7 @@ func (h *permanentSetupHandoff) fixtureEnvironment() []string {
 }
 
 func (h *permanentSetupHandoff) consume(t *testing.T, target foundedOrg, resident standinghome.Home,
-	owner *awid.TeamCertificate, receipts, revision string) {
+	owner *awid.TeamCertificate, enrolledIssuer, receipts, revision string) {
 	t.Helper()
 	ctx, resolver := t.Context(), target.stack.TXTResolver()
 	registry := target.client(t)
@@ -112,7 +112,8 @@ func (h *permanentSetupHandoff) consume(t *testing.T, target foundedOrg, residen
 		t.Fatal(err)
 	}
 	p := permanentMailWorld{ctx: ctx, w: w, resident: resident, senderTeam: sender, sender: authorizedSender,
-		target: readPermanentMailIdentity(t, resident), ownerID: owner.MemberDIDAW, cli: cli, cwd: canonicalDir(t), receipts: receipts}
+		target: readPermanentMailIdentity(t, resident), ownerID: owner.MemberDIDAW,
+		enrolledIssuer: enrolledIssuer, cli: cli, cwd: canonicalDir(t), receipts: receipts}
 	org, soul, pair, mirror := target.directory, h.soul, h.pair, h.mirror
 	write := func(path, text string, mode os.FileMode) {
 		t.Helper()
@@ -157,7 +158,9 @@ func (h *permanentSetupHandoff) consume(t *testing.T, target foundedOrg, residen
 		"GIT_CONFIG_VALUE_0=https://github.com/awebai/aweb.git",
 		"GIT_CONFIG_KEY_1=protocol.file.allow", "GIT_CONFIG_VALUE_1=always",
 	}
-	daemon := exec.CommandContext(ctx, helper)
+	custodyCtx, stopCustody := context.WithCancel(context.WithoutCancel(ctx))
+	t.Cleanup(stopCustody)
+	daemon := exec.CommandContext(custodyCtx, helper)
 	daemon.Env, daemon.Dir, daemon.Stdin = env, runtime, bytes.NewReader(binding)
 	var diagnostic bytes.Buffer
 	daemon.Stderr = &diagnostic
@@ -244,7 +247,12 @@ func (h *permanentSetupHandoff) consume(t *testing.T, target foundedOrg, residen
 	}
 	t.Log("physical native prepare verified the resident, owner, declaration and installed helper")
 	call := fixtureDeclaredPairCall(ctx, bin, org, env, fd)
-	checkDeclaredPermanentConversation(t, p, org, soul, "crew", "keeper", func(t *testing.T, args ...string) awebRun {
+	cleanup := func(t *testing.T, args ...string) awebRun {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+		return fixtureDeclaredPairCall(cleanupCtx, bin, org, env, fd)(t, args...)
+	}
+	checkDeclaredPermanentConversation(t, p, org, soul, "crew", "keeper", cleanup, func(t *testing.T, args ...string) awebRun {
 		if args[0] == "spawn" {
 			args = append(args, "--harness", "pi")
 		}

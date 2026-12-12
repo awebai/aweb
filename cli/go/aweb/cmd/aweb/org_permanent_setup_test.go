@@ -423,9 +423,11 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 	assertClean(applied.current)
 	assertDelivery()
 	if handoff != nil {
-		handoff.consume(t, org, agent, fetched.cert, receipts.receipts, definitionRevision)
+		handoff.consume(t, org, agent, fetched.cert, person.Person.Domain, receipts.receipts, definitionRevision)
 		assertClean(applied.current)
 		assertDelivery()
+		// The first-use setup test exercises revocation on its own fresh lease.
+		return
 	}
 
 	restored := org.published(t)

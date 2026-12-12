@@ -51,7 +51,7 @@ from redis.asyncio import Redis
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from starlette.applications import Starlette
-from starlette.routing import Mount
+from starlette.routing import Mount, Route
 import uvicorn
 
 
@@ -719,7 +719,14 @@ async def main(stop: asyncio.Event) -> None:
         if server_mount:
             # The API at the mount, as a proxy serving it at a prefix does:
             # requests to <mount>/... reach the app with root_path set.
-            served = Starlette(routes=[Mount(server_mount, app=server.app)])
+            routes = [Mount(server_mount, app=server.app)]
+            if peer is not None:
+                # The published delivery origin serves federation at its
+                # root; preserve the signed path at the same native handler.
+                routes.append(
+                    Route("/v1/federation/messages", server.app, methods=["POST"])
+                )
+            served = Starlette(routes=routes)
         await serve_fixture_app(served, sock=server_sock, resources=resources)
         if peer is not None:
             if recorded:

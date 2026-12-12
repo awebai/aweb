@@ -49,7 +49,7 @@ func checkDeclaredPermanentConversation(
 	t *testing.T,
 	p permanentMailWorld,
 	organizationDir, soul, label, declaredName string,
-	call func(*testing.T, ...string) awebRun,
+	cleanup, call func(*testing.T, ...string) awebRun,
 ) {
 	t.Helper()
 	type launchedRun struct {
@@ -63,8 +63,16 @@ func checkDeclaredPermanentConversation(
 	t.Cleanup(func() {
 		for instance, home := range running {
 			if _, err := os.Stat(home); err == nil {
-				if retired := call(t, "retire", instance, "--json"); retired.exit != 0 {
-					t.Errorf("retire disposable instance %s: %s", instance, retired.stdout)
+				retired := cleanup(t, "retire", instance, "--json")
+				var answer struct {
+					Retired    string
+					RemovedDir bool
+				}
+				if retired.exit != 0 || json.Unmarshal(retired.stdout, &answer) != nil ||
+					answer.Retired != instance || !answer.RemovedDir {
+					t.Errorf("fixture cleanup could not retire %s: %s %s", instance, retired.stdout, retired.stderr)
+				} else {
+					t.Logf("fixture cleanup retired %s", instance)
 				}
 			}
 		}
@@ -201,9 +209,13 @@ func checkDeclaredPermanentConversation(
 	// Keep the disposable grant files for one live post-retirement refusal
 	// probe. The worker home has only scoped session state.
 	checkMailSeatFiles(t, first.grantHome)
-	stale := copiedHome(t, first.grantHome)
+	stale := filepath.Join(canonicalDir(t), "former-grant")
+	if err := os.CopyFS(stale, os.DirFS(first.grantHome)); err != nil {
+		t.Fatal(err)
+	}
+	checkMailSeatFiles(t, stale)
 	retire(first)
-	refused := worker(stale.Root, "mail", "inbox", "--show-all")
+	refused := worker(stale, "mail", "inbox", "--show-all")
 	var refusal cliErrorEnvelope
 	var returned awid.InboxResponse
 	if refused.exit != 2 || json.Unmarshal(refused.stdout, &refusal) != nil ||
