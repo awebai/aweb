@@ -91,8 +91,22 @@ func verifyPermanentAgent(ctx context.Context, home standinghome.Home, subjectID
 	if err != nil {
 		return verifiedPermanentAgent{}, err
 	}
+	if self.record.Address == "" {
+		return verifiedPermanentAgent{}, refuse("permanent_resident_mismatch", "select the registered addressed agent's own standing identity")
+	}
+	agent, err := verifyPermanentAgentChain(ctx, self, subjectID)
+	if err != nil {
+		return verifiedPermanentAgent{}, err
+	}
+	if _, _, err := readPermanentAgentAddress(ctx, self, self.record.Address, service); err != nil {
+		return verifiedPermanentAgent{}, err
+	}
+	return agent, nil
+}
+
+func verifyPermanentAgentChain(ctx context.Context, self *standingIdentity, subjectID string) (verifiedPermanentAgent, error) {
 	if subjectID == "" || self.record.StableID != subjectID || self.record.IdentityScope != awid.IdentityModeGlobal ||
-		self.record.RegistryStatus != "registered" || self.record.Address == "" {
+		self.record.RegistryStatus != "registered" {
 		return verifiedPermanentAgent{}, refuse("permanent_resident_mismatch", "select the registered addressed agent's own standing identity")
 	}
 	leaf, registered, err := standinghome.RegisteredCertificate(self.record, self.chain)
@@ -100,7 +114,7 @@ func verifyPermanentAgent(ctx context.Context, home standinghome.Home, subjectID
 		return verifiedPermanentAgent{}, refuse("permanent_resident_mismatch", "the agent has no registered certificate under its responsible person")
 	}
 	pin := self.record.RegistryURL
-	status, err := pinnedStatus(ctx, resolver, leaf.Domain(), pin)
+	status, err := pinnedStatus(ctx, self.resolver, leaf.Domain(), pin)
 	if err != nil {
 		return verifiedPermanentAgent{}, fmt.Errorf("verify the agent's issuing registry: %w", err)
 	}
@@ -110,26 +124,31 @@ func verifyPermanentAgent(ctx context.Context, home standinghome.Home, subjectID
 	if verdict.IdentityValid == nil || !*verdict.IdentityValid || verdict.HumanID == nil || *verdict.HumanID != leaf.Parent().ID() {
 		return verifiedPermanentAgent{}, refuse("permanent_resident_mismatch", "the agent's current registered chain does not verify its named immediate human owner")
 	}
-	domain, name, err := parseAddress(self.record.Address)
+	return verifiedPermanentAgent{self: self, owner: *verdict.HumanID, leaf: leaf, evidence: evidence}, nil
+}
+
+func readPermanentAgentAddress(ctx context.Context, self *standingIdentity, expectedAddress, service string) (*awid.RegistryAddress, string, error) {
+	domain, name, err := parseAddress(expectedAddress)
 	if err != nil {
-		return verifiedPermanentAgent{}, err
+		return nil, "", err
 	}
-	registry, err := registrysel.Client(resolver, pin)
+	pin := self.record.RegistryURL
+	registry, err := registrysel.Client(self.resolver, pin)
 	if err != nil {
-		return verifiedPermanentAgent{}, err
+		return nil, "", err
 	}
-	addressPin, err := addressRegistry(ctx, registry, resolver, domain, pin)
+	addressPin, err := addressRegistry(ctx, registry, self.resolver, domain, pin)
 	if err != nil {
-		return verifiedPermanentAgent{}, err
+		return nil, "", err
 	}
 	address, err := namespaceAddress(ctx, registry, addressPin, domain, name, self.key)
 	if err != nil {
-		return verifiedPermanentAgent{}, fmt.Errorf("read back the agent's address: %w", err)
+		return nil, "", fmt.Errorf("read back the agent's address: %w", err)
 	}
 	_, origin, err := awid.CanonicalTeamServerURL(service)
-	if err != nil || address.DIDAW != subjectID || address.CurrentDIDKey != self.record.DID ||
-		address.Domain+"/"+address.Name != self.record.Address || address.Delivery == nil || address.Delivery.Origin != origin {
-		return verifiedPermanentAgent{}, refuse("permanent_resident_mismatch", "the current address, subject key and delivery do not match the selected agent and service")
+	if err != nil || address.DIDAW != self.record.StableID || address.CurrentDIDKey != self.record.DID ||
+		address.Domain+"/"+address.Name != expectedAddress || address.Delivery == nil || address.Delivery.Origin != origin {
+		return nil, "", refuse("permanent_resident_mismatch", "the current address, subject key and delivery do not match the selected agent and service")
 	}
-	return verifiedPermanentAgent{self: self, owner: *verdict.HumanID, leaf: leaf, evidence: evidence}, nil
+	return address, addressPin, nil
 }

@@ -1789,6 +1789,27 @@ and use the existing current identity/certificate owners before effects.
 The code-only family is not proof that an earlier retained attempt had no
 effect; decoding never frees or replaces that attempt.
 
+An operator recording an address that the namespace controller has already
+assigned to a registered agent supplies
+`aweb --identity-home H id address record --address A/NAME --subject-id DID --team N --namespace D --service S --json`.
+`A/NAME` is the exact canonical assigned address. `D` and `N` select the
+admission team independently. `S` is its exact signed service URL, including
+any mount. The agent's owner-only standing home must keep the completed
+original parent exchange. The command checks the current agent and immediate
+human owner at the identity's pinned registry, and reads back the address,
+current subject key and effective delivery at the address namespace's
+registry. The bare delivery origin must match the origin of `S`. The command
+verifies the full signed service independently at the admission team's
+registry.
+
+The command records only the verified address in the existing local identity
+under its standing-home lock. It reports `recorded` after filling an empty
+address and `unchanged` after rechecking an identical recorded address. It
+refuses a different recorded address or crossed or unavailable evidence
+before writing. It requires neither a controller key nor a human signing
+key. Registry operations are reads. Team admission follows separately under
+the original fixed invitation.
+
 An operator accepting as an already registered, addressed agent supplies
 `aweb --identity-home H id team accept-invitation --subject-id DID --team N --namespace D --name A --service S --invitation-file F --json`.
 The agent's own standing home keeps its completed identity exchange and

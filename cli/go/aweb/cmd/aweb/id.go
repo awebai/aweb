@@ -9,6 +9,7 @@ func newIDCommand() *cobra.Command {
 	id.AddCommand(newPinStoreCommand())
 	id.AddCommand(newIDTeamCommand())
 	id.AddCommand(newIDNamespaceCommand())
+	id.AddCommand(newIDAddressCommand())
 	id.AddCommand(newIDCreateCmd())
 	id.AddCommand(newIDEncryptionKeyCommand())
 	id.AddCommand(newIDGrantCommand())
