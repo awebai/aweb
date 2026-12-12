@@ -41,6 +41,7 @@ type realStack struct {
 	TeamRegistryURL   string `json:"team_registry_url"`
 	ServerURL         string `json:"server_url"`
 	ServerListenerURL string `json:"server_listener_url"`
+	PeerServerURL     string `json:"peer_server_url"`
 	DNSPort           int    `json:"dns_port"`
 	RegistryCAFile    string `json:"registry_ca_file"`
 	// Database is the PostgreSQL database the stack created, and drops when

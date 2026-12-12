@@ -29,18 +29,18 @@ import (
 )
 
 func TestOwnDomainPermanentAgentSetupLauncher(t *testing.T) {
-	testOwnDomainPermanentAgentSetupLauncher(t, false, false)
+	testOwnDomainPermanentAgentSetupLauncher(t, false, false, nil)
 }
 
 func TestOwnDomainDefaultFounderSetupLauncher(t *testing.T) {
-	testOwnDomainPermanentAgentSetupLauncher(t, true, false)
+	testOwnDomainPermanentAgentSetupLauncher(t, true, false, nil)
 }
 
 func TestOwnDomainFirstUseSetupAfterHostedLogin(t *testing.T) {
-	testOwnDomainPermanentAgentSetupLauncher(t, true, true)
+	testOwnDomainPermanentAgentSetupLauncher(t, true, true, nil)
 }
 
-func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, hostedFirst bool) {
+func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, hostedFirst bool, handoff *permanentSetupHandoff) {
 	t.Helper()
 	script, err := filepath.Abs("../../../../../scripts/apply-own-domain-permanent-agent.py")
 	if err != nil {
@@ -58,7 +58,11 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 			t.Setenv(marker, "")
 		}
 		if hostedFirst {
-			org, prior = firstUseFoundingAfterHostedLogin(t)
+			var fixtureEnv []string
+			if handoff != nil {
+				fixtureEnv = handoff.fixtureEnvironment()
+			}
+			org, prior = firstUseFoundingAfterHostedLogin(t, fixtureEnv...)
 			org.createTeam(t, "crew")
 			teamID = awid.BuildTeamID(org.domain, "crew")
 		} else {
@@ -195,7 +199,11 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 	if err := orgcreate.Apply(ctx, org.home, org.domain, registry, before, nil); err != nil {
 		t.Fatal(err)
 	}
-	org.define(t, "  admin: {}\n  main: {}\n  crew: {souls: [s], permanent-agents: {keeper: {soul: s, owner: "+owner.ID+"}}}\n")
+	soul := "s"
+	if handoff != nil {
+		soul = handoff.soul
+	}
+	org.define(t, "  admin: {}\n  main: {}\n  crew: {souls: ["+soul+"], permanent-agents: {keeper: {soul: "+soul+", owner: "+owner.ID+"}}}\n")
 	var definitionRevision string
 	if hostedFirst {
 		git := func(args ...string) string {
@@ -414,6 +422,11 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 	}
 	assertClean(applied.current)
 	assertDelivery()
+	if handoff != nil {
+		handoff.consume(t, org, agent, fetched.cert, receipts.receipts, definitionRevision)
+		assertClean(applied.current)
+		assertDelivery()
+	}
 
 	restored := org.published(t)
 	recordTeams(restored)["admin:"+org.domain]["machine_ids"] = []any{"remove-me"}
@@ -448,11 +461,11 @@ func (r *switchOwnerOnIssuerLookup) LookupTXT(ctx context.Context, name string) 
 	return r.TXTResolver.LookupTXT(ctx, name)
 }
 
-func firstUseFoundingAfterHostedLogin(t *testing.T) (foundedOrg, personlocal.Selection) {
+func firstUseFoundingAfterHostedLogin(t *testing.T, fixtureEnv ...string) (foundedOrg, personlocal.Selection) {
 	t.Helper()
 	ctx := t.Context()
 	useFramework(t, newOrgClient(t).framework)
-	world, _, published, prepared := prepareFoundingWorld(t, ctx, "")
+	world, _, published, prepared := prepareFoundingWorld(t, ctx, "", fixtureEnv...)
 	noHomeSelected(t)
 	t.Chdir(world.directory)
 	oldResolver := teamServiceResolver
