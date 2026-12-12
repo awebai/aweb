@@ -50,7 +50,7 @@ func newMailInboxCmd() *cobra.Command {
 			if !countOnly {
 				return listMailInbox(ctx, cmd, showAll, limit, cursor)
 			}
-			c, err := newMessagingClient(ctx, cmd, keysUnused)
+			c, err := newWorkerMailClient(ctx, cmd, keysUnused)
 			if err != nil {
 				return err
 			}
@@ -116,7 +116,7 @@ func countUnreadMail(ctx context.Context, client *aweb.Client) (int, error) {
 // precedes presentation; an undecryptable placeholder presented nothing, so it
 // stays unread (presentAndAcknowledgeMailInbox).
 func listMailInbox(ctx context.Context, cmd *cobra.Command, showAll bool, limit int, cursor string) error {
-	c, err := newMessagingClient(ctx, cmd, keysForReading)
+	c, err := newWorkerMailClient(ctx, cmd, keysForReading)
 	if err != nil {
 		return err
 	}
