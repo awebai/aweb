@@ -1,5 +1,7 @@
 """A host applies and checks every native migration module through one owner."""
 
+import shutil
+
 import asyncpg
 import pytest
 from pgdbm import AsyncMigrationManager
@@ -16,6 +18,7 @@ def test_complete_native_migration_inventory_is_packaged():
         "aweb-aweb",
         "aweb_naapp_hooks",
     ]
+    assert (inventory[0].migrations_path / "004_contact_domains.sql").is_file()
     for module in inventory:
         assert module.migrations_path.is_dir()
         assert list(module.migrations_path.glob("*.sql")), module.module_name
@@ -135,3 +138,57 @@ async def test_outbox_refuses_effect_kinds_replay_cannot_apply(
             effect_kind,
         )
     assert isinstance(refused.value.__cause__, asyncpg.CheckViolationError)
+
+
+@pytest.mark.asyncio
+async def test_upgrade_from_002_adds_empty_domain_contacts_and_keeps_exact_contacts(
+    shared_test_pool, tmp_path
+):
+    from aweb.migrations import (
+        NativeMigration,
+        apply_native_migrations,
+        native_migration_modules,
+        pending_native_migrations,
+    )
+
+    infra = DatabaseInfra()
+    await infra.initialize(shared_pool=shared_test_pool, run_migrations=False)
+    try:
+        db = infra.get_manager("aweb")
+        legacy, hooks = native_migration_modules()
+        for name in ("001_initial.sql", "002_team_admission_requests.sql"):
+            shutil.copyfile(legacy.migrations_path / name, tmp_path / name)
+        await AsyncMigrationManager(
+            db, migrations_path=str(tmp_path), module_name=legacy.module_name
+        ).apply_pending_migrations()
+        await AsyncMigrationManager(
+            db,
+            migrations_path=str(hooks.migrations_path),
+            module_name=hooks.module_name,
+        ).apply_pending_migrations()
+        await db.execute(
+            "INSERT INTO {{tables.contacts}} (owner_did, contact_address, label) "
+            "VALUES ('did:aw:fixture', 'example.test/old', 'retained')"
+        )
+        next_migration = NativeMigration(legacy.module_name, "004_contact_domains.sql")
+        pending = await pending_native_migrations(db)
+        assert not pending.ready and next_migration in pending.pending
+        assert (
+            await db.fetch_value("SELECT to_regclass('aweb.contact_domains')") is None
+        )
+
+        applied = await apply_native_migrations(db)
+        assert next_migration in applied.applied
+        assert (await pending_native_migrations(db)).ready
+        assert (await apply_native_migrations(db)).applied == ()
+        assert (
+            await db.fetch_value("SELECT COUNT(*) FROM {{tables.contact_domains}}") == 0
+        )
+        assert (
+            await db.fetch_value(
+                "SELECT label FROM {{tables.contacts}} WHERE contact_address='example.test/old'"
+            )
+            == "retained"
+        )
+    finally:
+        await infra.close()

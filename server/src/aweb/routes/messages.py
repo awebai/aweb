@@ -385,7 +385,9 @@ async def send_message(
     if attachment_context is not None:
         with attachment_context:
             return await send_message(request, payload, db=db, auth=auth)
-    runtime = messaging_runtime(request.app.state)
+    runtime = messaging_runtime(
+        request.app.state, source_ip=request_client_address(request)
+    )
     sender = replace(
         auth, id_chain=getattr(getattr(request, "state", None), "id_chain", None)
     )

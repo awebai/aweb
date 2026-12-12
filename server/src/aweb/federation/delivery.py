@@ -46,10 +46,12 @@ from fastapi import HTTPException
 from aweb.application_state import RegistryClientUnavailable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from typing import Awaitable, Callable
 from uuid import UUID
 
 from awid.e2ee_keys import validate_encryption_key_assertion
+from awid.external_authority import RegistryAuthority
 from awid.federation_errors import FederationAuthorityError
 from pgdbm.errors import AsyncDBError
 from awid.signing import canonical_json_bytes
@@ -57,7 +59,10 @@ from awid.signing import canonical_json_bytes
 from aweb.inbound_modes import effective_inbound_mode
 from aweb.service_errors import ForbiddenError
 from aweb.e2ee_messages import encrypted_message_storage_metadata
-from aweb.federation.authority_state import AuthoritySecurityToken
+from aweb.federation.authority_state import (
+    AuthoritySecurityToken,
+    registry_authority_from_cohort,
+)
 from aweb.federation.envelope import FederationEnvelope
 from aweb.message_events import FederatedMessageSentContext
 from aweb.hooks import MutationDeliveryOutcome
@@ -110,7 +115,7 @@ async def _require_phase_a(
     tx,
     envelope: FederationEnvelope,
     token: AuthoritySecurityToken | None,
-) -> str | None:
+) -> RegistryAuthority | None:
     if envelope.sender_did_aw.startswith("did:key:"):
         if envelope.sender_current_did_key != envelope.sender_did_aw:
             raise FederationAuthorityError("local_sender_route_mismatch")
@@ -119,7 +124,7 @@ async def _require_phase_a(
         raise FederationAuthorityError("federation_authority_cas_conflict")
     row = await tx.fetch_one(
         """
-        SELECT c.controller_did
+        SELECT c.*
         FROM {{tables.federation_address_authority_cohorts}} c
         JOIN {{tables.federation_did_checkpoints}} d
           ON d.did_aw = c.bound_did_aw
@@ -145,7 +150,7 @@ async def _require_phase_a(
     )
     if row is None:
         raise FederationAuthorityError("federation_authority_cas_conflict")
-    return str(row["controller_did"])
+    return registry_authority_from_cohort(row)
 
 
 def _route_value(value: object) -> str:
@@ -500,12 +505,14 @@ async def _authorize_policy(
     recipient: Mapping,
     stored_route_continuation: bool,
     registry_client,
-) -> None:
+    domain_authority=None,
+) -> bool:
     try:
-        await authorize_delivery(
+        admitted = await authorize_delivery(
             TransactionInfra(None, tx),
             recipient=recipient,
             registry_client=registry_client,
+            domain_authority=domain_authority,
             sender=DeliverySender(
                 did=envelope.sender_did_aw,
                 address=envelope.sender_address,
@@ -515,6 +522,7 @@ async def _authorize_policy(
             if stored_route_continuation
             else DeliveryAttempt.FIRST_CONTACT,
         )
+        return admitted.domain_contact
     except DeliveryPolicyRefused as exc:
         raise FederationPolicyRefused(exc) from exc
     except (HTTPException, RegistryClientUnavailable) as exc:
@@ -929,6 +937,8 @@ async def _deliver_federated_phase_b(
     id_chain: dict | None = None,
     authority_token: AuthoritySecurityToken | None,
     registry_client,
+    domain_authority=None,
+    source_ip: str = "unknown",
     stored_route_continuation: bool = False,
     stored_route_snapshot: dict | None = None,
     before_commit: BeforeCommit | None = None,
@@ -944,7 +954,7 @@ async def _deliver_federated_phase_b(
     metadata = _metadata(envelope)
 
     async with manager.transaction() as tx:
-        controller_did = await _require_phase_a(tx, envelope, authority_token)
+        cohort_authority = await _require_phase_a(tx, envelope, authority_token)
         await tx.fetch_value(
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
             "federation-message:" + envelope.message_id,
@@ -1007,19 +1017,33 @@ async def _deliver_federated_phase_b(
             envelope=envelope,
             storage_agent_ids=locked_residence.storage_agent_ids,
         )
-        await _authorize_policy(
+        via_domain_contact = await _authorize_policy(
             tx,
             envelope=envelope,
             recipient=recipient,
             registry_client=registry_client,
+            domain_authority=(
+                partial(
+                    domain_authority.read_contact_domain,
+                    cohort_authority=cohort_authority,
+                    source_ip=source_ip,
+                )
+                if domain_authority is not None and cohort_authority is not None
+                else None
+            ),
             stored_route_continuation=stored_route_continuation,
         )
-        await _ensure_sender_contact(
-            tx,
-            envelope=envelope,
-            recipient=recipient,
-            controller_did=controller_did,
-        )
+        # A domain allowance is revocable as a domain and cannot become an
+        # independent exact-contact allowance merely by receiving the message.
+        if not via_domain_contact:
+            await _ensure_sender_contact(
+                tx,
+                envelope=envelope,
+                recipient=recipient,
+                controller_did=cohort_authority.controller_did
+                if cohort_authority
+                else None,
+            )
         existing_conversation = await tx.fetch_one(
             "SELECT 1 FROM {{tables.conversations}} WHERE conversation_id = $1",
             UUID(str(envelope.conversation_id)),
@@ -1132,6 +1156,8 @@ async def deliver_federated_phase_b(
     id_chain: dict | None = None,
     authority_token: AuthoritySecurityToken | None,
     registry_client,
+    domain_authority=None,
+    source_ip: str = "unknown",
     stored_route_continuation: bool = False,
     stored_route_snapshot: dict | None = None,
     before_commit: BeforeCommit | None = None,
@@ -1147,6 +1173,8 @@ async def deliver_federated_phase_b(
             id_chain=id_chain,
             authority_token=authority_token,
             registry_client=registry_client,
+            domain_authority=domain_authority,
+            source_ip=source_ip,
             stored_route_continuation=stored_route_continuation,
             stored_route_snapshot=stored_route_snapshot,
             before_commit=before_commit,

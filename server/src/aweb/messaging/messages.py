@@ -68,12 +68,14 @@ async def authorize_message_delivery(
     sender_verified_dids: list[str] | tuple[str, ...] | None = None,
     stored_route_continuation: bool = False,
     registry_client,
+    domain_authority=None,
 ) -> None:
     """Compatibility entry; current memberships come only from the shared owner."""
     await authorize_delivery(
         db,
         recipient=recipient_agent,
         registry_client=registry_client,
+        domain_authority=domain_authority,
         sender=DeliverySender(
             did=sender_did,
             address=sender_address,
@@ -96,6 +98,7 @@ async def admit_message_delivery(
     sender_verified_dids,
     stored_route_continuation: bool,
     registry_client,
+    domain_authority=None,
 ) -> None:
     """The recipient's delivery policy for this sender; raises when it refuses."""
     if recipient.get("external") and not (
@@ -120,6 +123,7 @@ async def admit_message_delivery(
             db,
             recipient_agent=policy_recipient,
             registry_client=registry_client,
+            domain_authority=domain_authority,
             sender_did=sender_did,
             sender_address=sender_address,
             sender_verified_dids=sender_verified_dids,
