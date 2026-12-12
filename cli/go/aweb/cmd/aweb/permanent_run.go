@@ -44,6 +44,7 @@ type permanentRunOwner struct {
 
 	foregroundCustody permanentForegroundCustody
 	confirmActor      func() error
+	retainActor       func(func() error) error
 }
 
 func (o permanentRunOwner) recheckActor() error {
@@ -51,6 +52,21 @@ func (o permanentRunOwner) recheckActor() error {
 		return nil
 	}
 	return o.confirmActor()
+}
+
+func (o permanentRunOwner) withRetainedActor(ctx context.Context, effect func() error) error {
+	if o.retainActor == nil {
+		return effect()
+	}
+	return o.retainActor(func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := o.recheckActor(); err != nil {
+			return err
+		}
+		return effect()
+	})
 }
 
 func (o permanentRunOwner) selected(binding permanentRunBinding) (permanentResidentSelection, error) {
