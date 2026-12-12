@@ -90,6 +90,9 @@ func readPermanentWakeRecord(home, name string, prelaunch, retiring bool) (perma
 	}
 	message, exists := members["aweb.messaging"]
 	if !exists {
+		if !prelaunch && permanentWakeFieldString(record, "repo") != "" && permanentWakeWorkMode(permanentWakeFieldString(record, "work")) {
+			return receipt, false, errors.New("the complete instance record does not contain its permanent wake receipt")
+		}
 		return receipt, false, nil
 	}
 	claims, err := wakeReceiptObject(message)
@@ -169,44 +172,88 @@ func validateRetainedWakeCleanup(record map[string]json.RawMessage) error {
 	if json.Unmarshal(record["createdAt"], &created) != nil || created.IsZero() {
 		return invalid
 	}
-	var cleanup struct {
-		Version           int     `json:"version"`
-		Repo              string  `json:"repo"`
-		Work              string  `json:"work"`
-		Branch            *string `json:"branch"`
-		CapabilityRuntime []struct {
-			ID string `json:"id"`
-		} `json:"capabilityRuntime"`
-		Outstanding struct {
-			Hooks []string `json:"hooks"`
-			Git   []string `json:"git"`
-		} `json:"outstanding"`
-	}
-	if json.Unmarshal(record["cleanup"], &cleanup) != nil || cleanup.Version != 1 || strings.TrimSpace(cleanup.Repo) == "" ||
-		!slices.Contains([]string{"worktree", "checkout", "attached", "workspace", "directory"}, cleanup.Work) ||
-		(cleanup.Work == "worktree" && cleanup.Branch == nil) || (cleanup.Branch != nil && strings.TrimSpace(*cleanup.Branch) == "") ||
-		cleanup.Outstanding.Git == nil || (len(cleanup.Outstanding.Git) != 0 && cleanup.Work != "worktree") ||
-		!slices.Contains(cleanup.Outstanding.Hooks, "aweb.messaging") {
+	cleanup, err := exactWakeFields(record["cleanup"], "version", "repo", "work", "branch", "capabilityMeta", "capabilityRuntime", "outstanding")
+	if err != nil {
 		return invalid
 	}
-	known := make(map[string]bool, len(cleanup.CapabilityRuntime))
-	for _, capability := range cleanup.CapabilityRuntime {
-		if strings.TrimSpace(capability.ID) == "" || known[capability.ID] {
+	work := permanentWakeFieldString(cleanup, "work")
+	var version int
+	branch := permanentWakeFieldString(cleanup, "branch")
+	if json.Unmarshal(cleanup["version"], &version) != nil || version != 1 ||
+		permanentWakeFieldString(cleanup, "repo") == "" || !permanentWakeWorkMode(work) ||
+		((work == "worktree" || cleanup["branch"] != nil) && branch == "") {
+		return invalid
+	}
+	outstanding, err := exactWakeFields(cleanup["outstanding"], "hooks", "git", "directory", "orphanedWork")
+	if err != nil {
+		return invalid
+	}
+	for field, mode := range map[string]string{"directory": "directory", "orphanedWork": "worktree"} {
+		if raw := outstanding[field]; raw != nil {
+			var value bool
+			if json.Unmarshal(raw, &value) != nil || !value || work != mode {
+				return invalid
+			}
+		}
+	}
+	var hooks, git []string
+	if json.Unmarshal(outstanding["hooks"], &hooks) != nil || !slices.Contains(hooks, "aweb.messaging") ||
+		json.Unmarshal(outstanding["git"], &git) != nil || git == nil || (len(git) != 0 && work != "worktree") {
+		return invalid
+	}
+	var runtime []json.RawMessage
+	if json.Unmarshal(cleanup["capabilityRuntime"], &runtime) != nil {
+		return invalid
+	}
+	known := make(map[string]bool, len(runtime))
+	for _, raw := range runtime {
+		capability, err := exactWakeFields(raw, "id")
+		id := permanentWakeFieldString(capability, "id")
+		if err != nil || id == "" || known[id] {
 			return invalid
 		}
-		known[capability.ID] = true
+		known[id] = true
 	}
-	for _, hook := range cleanup.Outstanding.Hooks {
+	for _, hook := range hooks {
 		if !known[hook] {
 			return invalid
 		}
 	}
-	for _, git := range cleanup.Outstanding.Git {
-		if git != "worktree" && git != "branch" {
+	for _, step := range git {
+		if step != "worktree" && step != "branch" {
 			return invalid
 		}
 	}
 	return nil
+}
+
+func permanentWakeWorkMode(work string) bool {
+	return slices.Contains([]string{"worktree", "checkout", "attached", "workspace", "directory"}, work)
+}
+
+func permanentWakeFieldString(fields map[string]json.RawMessage, key string) string {
+	var value string
+	if json.Unmarshal(fields[key], &value) != nil || strings.TrimSpace(value) == "" {
+		return ""
+	}
+	return value
+}
+
+// Preserve extension fields in the kernel record while refusing aliases or
+// duplicate spellings of fields this broker uses to qualify authority.
+func exactWakeFields(raw json.RawMessage, known ...string) (map[string]json.RawMessage, error) {
+	fields, err := wakeReceiptObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	for key := range fields {
+		for _, member := range known {
+			if key != member && strings.EqualFold(key, member) {
+				return nil, errors.New("the retained cleanup uses a noncanonical member")
+			}
+		}
+	}
+	return fields, nil
 }
 
 // Read one object at the claimed level, without imposing the private wake
