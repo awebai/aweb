@@ -36,6 +36,10 @@ func checkFreshPermanentAgentMail(t *testing.T, separate bool) {
 // standing readback. The create command selects its controller separately,
 // the person issues the parent chain, and the team admits its fixed subject.
 func createMailResident(t *testing.T, p permanentMailWorld) (standinghome.Home, string) {
+	return createMailResidentWithOwner(t, p, nil)
+}
+
+func createMailResidentWithOwner(t *testing.T, p permanentMailWorld, ownerCert **awid.TeamCertificate) (standinghome.Home, string) {
 	t.Helper()
 	w := p.w
 	pin, service, resolver := w.stack.RegistryURL, w.stack.ServerURL, w.stack.TXTResolver()
@@ -43,11 +47,23 @@ func createMailResident(t *testing.T, p permanentMailWorld) (standinghome.Home, 
 	team := resolvedHome(t, w.controllerHome(t))
 	owner := registeredPerson(t, p.ctx, w.stack, pin, w.domain, w.namespaceKey)
 	person := owner.personAtTerminal(true, nil)
-	if _, err := executeTeamAddMember(p.ctx, team, teamAddMemberRequest{
+	ownerMembership, err := executeTeamAddMember(p.ctx, team, teamAddMemberRequest{
 		Team: w.team, Namespace: w.domain, Registry: pin, Global: true,
 		DID: owner.Person.DIDKey, DIDAW: owner.Person.StableID, Name: "owner",
-	}, resolver); err != nil {
+	}, resolver)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if ownerCert != nil {
+		request, err := checkMembershipRequest(w.domain, w.team, ownerMembership.CertificateID, pin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof, err := fetchPersonCertificate(p.ctx, person.Person, request, "verify the permanent run's exact owner membership", resolver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		*ownerCert = proof.cert
 	}
 	delivery := strings.TrimSuffix(service, "/api")
 	if _, err := executeIDNamespaceSetDeliveryOrigin(p.ctx, controller, idNamespaceSetDeliveryOriginRequest{
