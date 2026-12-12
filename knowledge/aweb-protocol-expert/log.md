@@ -1,5 +1,10 @@
 # Knowledge log
 
+## 2026-12-06
+* **Harvest**: OKF proposal from seat aweb-protocol-expert-registry-proof with three backing notes, lessons from landing the O8 hosted team create; every fix SHA checked to be on aweb `one-organisation`. Review message identifiers are omitted.
+* **Creation**: lessons [a retained original is released only by an answer to its sole send, and moves only under its own identity](/aweb-protocol-expert/lessons/a-retained-original-moves-only-under-its-own-identity.md), [a Go reader of a released signed artifact ports the SDK's timestamp reader](/aweb-protocol-expert/lessons/released-signed-timestamps-port-the-real-reader.md) and [a landing packet runs the repository's static checks](/aweb-protocol-expert/lessons/a-landing-packet-runs-the-repository-static-checks.md).
+* **Update**: [shared vectors prove only what they pin](/aweb-protocol-expert/lessons/shared-vectors-prove-only-what-they-pin.md) links the timestamp-reader lesson from its accepted-domains point.
+
 ## 2026-11-06
 * **Fix**: review of the db-access proposal on npm gitHead, PubSub release and stream checkouts: hosted specifics in [stream bodies leave the request connection scope](/aweb-protocol-expert/lessons/stream-bodies-leave-the-request-connection-scope.md) and [an npm tarball publish records no gitHead](/aweb-protocol-expert/lessons/npm-tarball-publish-records-no-githead.md) are stated generically or dropped, as the OSS and Cloud boundary requires.
 * **Update**: [SSE cleanup is cancelled on client disconnect](/aweb-protocol-expert/lessons/sse-cleanup-is-cancelled-on-disconnect.md) and [a PubSub release survives any cancellation](/aweb-protocol-expert/decisions/pubsub-release-survives-any-cancellation.md) link each other: the AnyIO shield covers Starlette's disconnect, not native task cancellation.

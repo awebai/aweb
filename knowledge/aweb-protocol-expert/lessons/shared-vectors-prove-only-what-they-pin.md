@@ -18,7 +18,9 @@ ways they were found to prove less than assumed.
   on timestamp year 0000 while ordinary timestamps passed both; Python's
   `strptime` `%Y` also accepts non-ASCII digits that `fromisoformat` refuses. A
   language library's undocumented acceptance range can become part of the
-  protocol by accident.
+  protocol by accident. For an artifact that is already released and signed,
+  [port the released SDK's reader](/aweb-protocol-expert/lessons/released-signed-timestamps-port-the-real-reader.md)
+  rather than narrowing to the grammar the spec seems to imply.
 - **Consumer context.** A new manifest vector passed the Go interpreter and the
   Python reader, then failed other consumers' prerequisites (a reserved-id
   conflict, missing tool scopes), and an explicit policy input in the vectors
