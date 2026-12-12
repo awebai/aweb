@@ -1380,6 +1380,25 @@ grant home under the deployment's process isolation.
 
 See the [addressed create argument and refusal cases](../vectors/standing-addressed-create-delta-v1.json).
 
+#### The registered agent's membership handback
+
+An operator in the agent's protected owner context can run
+`aweb --identity-home H id team fetch-cert --namespace D --team N --cert-id C --subject-id DID --export F --json`.
+The agent's standing home must hold the exact global identity and
+installed membership. The command verifies its current address, immediate
+human owner, and delivery origin. It reads the exact certificate as that
+subject at the pinned team registry and requires the same current signed
+certificate. The subject's standing home and the output directory must
+belong to the acting operating-system user with owner-only permissions.
+The command writes the existing membership handback once, at mode 0600.
+
+The agent export takes no human selectors, grant home, guarded binding,
+registry override or install option. The recipient checks the handed-back
+agent and owner certificates against their distinct current identities and
+the exact team. The handback carries public signed evidence and no home
+selector, and does not itself establish the owner's consent to publish.
+The existing person export is the separate human-authorized operation.
+
 #### The guarded local create
 
 `aweb --identity-home H id create --local --expected-binding-file F --json`
