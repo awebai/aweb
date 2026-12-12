@@ -147,7 +147,23 @@ func Open(path string) (bool, error) {
 // its own stage, then checks the destination again. A stage left by a
 // stopped attempt is inert: never read, published or removed here.
 func Initialize(path string) error {
+	return initialize(path, nil)
+}
+
+// InitializeFixture provisions an unpublished disposable store and publishes
+// it with its initial history. A fixture cannot initialize an existing store.
+func InitializeFixture(path string, prepare func(string) error) error {
+	if prepare == nil {
+		return errors.New("the disposable wake store needs initialization data")
+	}
+	return initialize(path, prepare)
+}
+
+func initialize(path string, prepare func(string) error) error {
 	if exists, err := Open(path); err != nil || exists {
+		if err == nil && prepare != nil {
+			return fmt.Errorf("the disposable wake store already exists: %s", path)
+		}
 		return err
 	}
 	parent := filepath.Dir(path)
@@ -165,6 +181,12 @@ func Initialize(path string) error {
 		_ = os.RemoveAll(stage)
 		return err
 	}
+	if prepare != nil {
+		if err := prepare(stage); err != nil {
+			_ = os.RemoveAll(stage)
+			return err
+		}
+	}
 	if hook := beforePublish; hook != nil {
 		hook(stage, path)
 	}
@@ -178,6 +200,9 @@ func Initialize(path string) error {
 	}
 	if !errors.Is(err, fs.ErrExist) {
 		return err
+	}
+	if prepare != nil {
+		return fmt.Errorf("the disposable wake store already exists: %s", path)
 	}
 	// Another register published first, or something else appeared.
 	exists, openErr := Open(path)

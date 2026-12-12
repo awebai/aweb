@@ -161,7 +161,7 @@ func TestPermanentWakeStoreRequiresExistingPrivateSelection(t *testing.T) {
 func TestPermanentWakeStoreSurvivesOnlyExactBrokerRestart(t *testing.T) {
 	root := canonicalDir(t)
 	path := filepath.Join(root, "store")
-	if err := standingwake.Initialize(path); err != nil {
+	if err := wake.InitializePermanentHistory(path); err != nil {
 		t.Fatal(err)
 	}
 	store, err := os.Open(path)
@@ -189,6 +189,17 @@ func TestPermanentWakeStoreSurvivesOnlyExactBrokerRestart(t *testing.T) {
 	// when the launcher supplies the exact retained store.
 	run(exact, "owner descriptor must carry one protected regular file")
 	run(exact, "owner descriptor must carry one protected regular file")
+	history := filepath.Join(path, "permanent-receiver.d", "history.json")
+	if err := os.Rename(history, filepath.Join(root, "preserved-history.json")); err != nil {
+		t.Fatal(err)
+	}
+	run(exact, "the original permanent wake history is unavailable")
+	if _, err := os.Stat(history); !os.IsNotExist(err) {
+		t.Fatalf("broker startup recreated the lost history: %v", err)
+	}
+	if err := wake.InitializePermanentHistory(path); err == nil {
+		t.Fatal("the fixture initializer reopened a store with missing history")
+	}
 	if err := os.Rename(path, filepath.Join(root, "original")); err != nil {
 		t.Fatal(err)
 	}

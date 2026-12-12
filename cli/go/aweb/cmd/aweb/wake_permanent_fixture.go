@@ -39,6 +39,9 @@ func configurePermanentWakeFixture(cfg *wake.Config, stateDir string) error {
 	if err != nil {
 		return err
 	}
+	if err := wake.CheckPermanentHistory(stateDir); err != nil {
+		return err
+	}
 	file := os.NewFile(3, "permanent wake fixture owner")
 	if file == nil {
 		return fmt.Errorf("permanent wake fixture needs its verified owner descriptor on FD 3")
@@ -82,7 +85,7 @@ func configurePermanentWakeFixture(cfg *wake.Config, stateDir string) error {
 		if !os.SameFile(selectedStore, current) {
 			return fmt.Errorf("the selected private permanent wake store was replaced")
 		}
-		return nil
+		return wake.CheckPermanentHistory(stateDir)
 	}
 	check := func(ctx context.Context, reg wake.Registration, receipt permanentWakeReceipt) (standinghome.GrantSeat, error) {
 		if err := checkStore(); err != nil {

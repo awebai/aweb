@@ -3,17 +3,13 @@ package wake
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/awebai/aw/aweb/internal/atomicfile"
-	"github.com/awebai/aw/aweb/internal/pathpreflight"
 )
 
 const (
-	permanentReceiverDir = "permanent-receiver.d"
 	permanentAdmitting   = "admitting"
 	permanentStopping    = "stopping"
 	permanentJoined      = "joined"
@@ -30,16 +26,8 @@ type permanentStopRecord struct {
 	Joined       *ManagedStopReceipt `json:"joined,omitempty"`
 }
 
-func (s *Store) permanentStopPath(reg Registration) (string, error) {
-	if err := reg.ValidatePermanentReceiver(); err != nil {
-		return "", err
-	}
-	name := HomeKey(reg.Home) + "-" + reg.Permanent.RunID + "-" + reg.Permanent.GrantID
-	path := filepath.Join(s.Dir(), permanentReceiverDir, name+".json")
-	if err := pathpreflight.PreflightFile(path, "permanent wake lifecycle", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
-		return "", err
-	}
-	return path, nil
+func permanentStopKey(reg Registration) string {
+	return HomeKey(reg.Home) + "-" + reg.Permanent.RunID + "-" + reg.Permanent.GrantID
 }
 
 func (s *Store) syncPermanentOutcome() error {
@@ -50,30 +38,24 @@ func (s *Store) syncPermanentOutcome() error {
 }
 
 func (s *Store) loadPermanentStop(reg Registration) (*permanentStopRecord, error) {
-	path, err := s.permanentStopPath(reg)
+	if err := reg.ValidatePermanentReceiver(); err != nil {
+		return nil, err
+	}
+	history, err := s.readPermanentHistory()
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+	record, ok := history.Records[permanentStopKey(reg)]
+	if !ok {
 		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	var record permanentStopRecord
-	if ok, err := readJSON(path, &record); err != nil || !ok {
-		return nil, fmt.Errorf("read permanent wake lifecycle record: %v", err)
-	}
-	stored := record.Registration
-	if stored.Permanent == nil || *stored.Permanent != *reg.Permanent || stored.Home != reg.Home || len(record.Target) == 0 {
-		return nil, errors.New("permanent wake lifecycle record describes a different receiver")
-	}
-	if err := record.validate(); err != nil {
-		return nil, err
 	}
 	return &record, nil
 }
 
 func (r permanentStopRecord) validate() error {
+	if len(r.Target) == 0 {
+		return errors.New("permanent wake lifecycle record has no exact owner binding")
+	}
 	switch r.Phase {
 	case permanentAdmitting, permanentNotAdmitted:
 		if r.Receiver == nil && r.Joined == nil {
@@ -98,62 +80,45 @@ func (r permanentStopRecord) validate() error {
 }
 
 func (s *Store) savePermanentStop(record permanentStopRecord) error {
-	path, err := s.permanentStopPath(record.Registration)
-	if err != nil {
+	if err := record.Registration.ValidatePermanentReceiver(); err != nil {
 		return err
 	}
 	if err := record.validate(); err != nil {
 		return err
 	}
-	if err := writeJSONAtomic(path, record); err != nil {
-		return err
-	}
-	return atomicfile.SyncDir(s.Dir())
-}
-
-// A later run may reuse the home only once all earlier operations have a
-// positive terminal outcome.
-func (s *Store) permanentPredecessorPending(reg Registration) error {
-	dir := filepath.Join(s.Dir(), permanentReceiverDir)
-	exact := ""
-	if reg.IsPermanentReceiver() {
-		path, err := s.permanentStopPath(reg)
-		if err != nil {
-			return err
-		}
-		exact = filepath.Base(path)
-	} else if err := pathpreflight.RejectSymlinkedExistingComponents(dir, "permanent wake lifecycle", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	history, err := s.readPermanentHistory()
 	if err != nil {
 		return err
 	}
-	prefix := HomeKey(reg.Home) + "-"
-	hasPredecessor := false
-	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), prefix) || entry.Name() == exact {
-			continue
-		}
-		name := filepath.Join(dir, entry.Name())
-		key := strings.TrimSuffix(strings.TrimPrefix(entry.Name(), prefix), ".json")
-		if len(key) != 73 || key[36] != '-' || !strings.HasSuffix(entry.Name(), ".json") {
-			return errors.New("permanent wake has an unreadable lifecycle record for this home")
-		}
-		if err := pathpreflight.PreflightFile(name, "permanent wake lifecycle", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
+	history.Records[permanentStopKey(record.Registration)] = record
+	return s.writePermanentHistory(history)
+}
+
+// A later run may reuse the home only once all earlier operations have a
+// positive terminal outcome in the original complete history.
+func (s *Store) permanentPredecessorPending(reg Registration) error {
+	if !reg.IsPermanentReceiver() {
+		if _, err := os.Lstat(filepath.Join(s.Dir(), permanentReceiverDir)); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
 			return err
 		}
-		var record permanentStopRecord
-		if ok, err := readJSON(name, &record); !ok || err != nil {
-			return fmt.Errorf("read previous permanent wake outcome: %v", err)
-		}
+	}
+	history, err := s.readPermanentHistory()
+	if err != nil {
+		return err
+	}
+	hasPredecessor := false
+	for _, record := range history.Records {
 		previous := record.Registration
-		if previous.Home != reg.Home || previous.ValidatePermanentReceiver() != nil ||
-			previous.Permanent.RunID != key[:36] || previous.Permanent.GrantID != key[37:] || len(record.Target) == 0 || record.validate() != nil {
-			return errors.New("permanent wake has a mismatched lifecycle record for this home")
+		if previous.Home != reg.Home {
+			continue
+		}
+		if reg.Permanent != nil && previous.Permanent.RunID == reg.Permanent.RunID {
+			if previous.Permanent.GrantID != reg.Permanent.GrantID {
+				return errors.New("the same permanent run is already bound to a different grant")
+			}
+			continue
 		}
 		if record.Phase != permanentJoined && record.Phase != permanentNotAdmitted {
 			return errors.New("a previous permanent wake receiver at this home has an unconfirmed outcome")

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -51,8 +52,21 @@ func permanentBrokerFixture(t *testing.T, store *Store) Config {
 	}
 }
 
+func permanentTestStore(t *testing.T) *Store {
+	t.Helper()
+	path := filepath.Join(tempHome(t, "broker"), "wake")
+	if err := InitializePermanentHistory(path); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
 func TestPermanentBrokerFencesOnlyRetirement(t *testing.T) {
-	store := standingTempStore(t)
+	store := permanentTestStore(t)
 	b, _ := liveBroker(t, permanentBrokerFixture(t, store))
 	reg := permanentTestRegistration(tempHome(t, "permanent"), "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002")
 	if result, err := b.LookupPermanentReceiver(t.Context(), reg, false); err != nil || result.Status != "pending" {
@@ -72,13 +86,44 @@ func TestPermanentBrokerFencesOnlyRetirement(t *testing.T) {
 	}
 }
 
+func TestPermanentBrokerRejectsInvalidOrFullHistoryBeforeAdmission(t *testing.T) {
+	store := permanentTestStore(t)
+	cfg := permanentBrokerFixture(t, store)
+	reg := permanentTestRegistration(tempHome(t, "permanent"), "00000000-0000-0000-0000-000000000041", "00000000-0000-0000-0000-000000000042")
+	check := cfg.AuthorizePermanentReceive
+	cfg.AuthorizePermanentReceive = func(ctx context.Context, reg Registration, retiring bool) (PermanentReceive, error) {
+		proof, err := check(ctx, reg, retiring)
+		proof.Target = json.RawMessage(`"` + strings.Repeat("x", permanentHistoryMax) + `"`)
+		return proof, err
+	}
+	b, err := NewBroker(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.RegisterExclusive(reg); err == nil || !strings.Contains(err.Error(), "history is full") {
+		t.Fatalf("oversized admission was not refused: %v", err)
+	}
+	if history, err := store.readPermanentHistory(); err != nil || len(history.Records) != 0 {
+		t.Fatalf("exhausted capacity changed the stored history: %v", err)
+	}
+	if _, exists, err := store.LoadRegistration(reg.Home); err != nil || exists {
+		t.Fatalf("an admission without durable history published a receiver: %v %v", exists, err)
+	}
+	if err := os.WriteFile(store.permanentHistoryPath(), []byte(`{"version":1,"records":{`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := b.LookupPermanentReceiver(t.Context(), reg, true); err == nil || result.Status != "pending" {
+		t.Fatalf("truncated history authorized terminal no-admission: %+v %v", result, err)
+	}
+}
+
 func TestPermanentBrokerFenceSerializesRegister(t *testing.T) {
 	for _, order := range []struct {
 		name        string
 		lookupFirst bool
 	}{{"lookup-first", true}, {"register-first", false}} {
 		t.Run(order.name, func(t *testing.T) {
-			store := standingTempStore(t)
+			store := permanentTestStore(t)
 			cfg := permanentBrokerFixture(t, store)
 			entered, proceed := make(chan struct{}), make(chan struct{})
 			check := cfg.AuthorizePermanentReceive
@@ -125,7 +170,7 @@ func TestPermanentBrokerFenceSerializesRegister(t *testing.T) {
 }
 
 func TestPermanentBrokerRestoreChecksOriginalAdmission(t *testing.T) {
-	store := standingTempStore(t)
+	store := permanentTestStore(t)
 	cfg := permanentBrokerFixture(t, store)
 	reg := permanentTestRegistration(tempHome(t, "permanent"), "00000000-0000-0000-0000-000000000021", "00000000-0000-0000-0000-000000000022")
 	b, err := NewBroker(cfg)
@@ -177,9 +222,9 @@ func (c permanentCancelAtJoin) Deadline() (time.Time, bool) {
 }
 
 func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
-	for _, mode := range []string{"joined", "incomplete"} {
+	for _, mode := range []string{"joined", "incomplete", "history-lost"} {
 		t.Run(mode, func(t *testing.T) {
-			store := standingTempStore(t)
+			store := permanentTestStore(t)
 			cfg := permanentBrokerFixture(t, store)
 			b, stop := liveBroker(t, cfg)
 			reg := permanentTestRegistration(tempHome(t, "permanent"), "00000000-0000-0000-0000-000000000011", "00000000-0000-0000-0000-000000000012")
@@ -200,13 +245,13 @@ func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
 				return r.Status == "ready" && expected != nil
 			})
 			ctx := t.Context()
-			if mode == "incomplete" {
+			if mode != "joined" {
 				base, cancel := context.WithCancel(ctx)
 				defer cancel()
 				ctx = permanentCancelAtJoin{Context: base, cancel: cancel}
 			}
 			receipt, err := b.DeregisterManaged(ctx, *expected)
-			if mode == "incomplete" {
+			if mode != "joined" {
 				if err == nil || !strings.Contains(err.Error(), "E_WAKE_STOP_INCOMPLETE") || receipt != nil {
 					t.Fatalf("interrupted join: %+v %v", receipt, err)
 				}
@@ -217,6 +262,19 @@ func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
 				t.Fatalf("stop must remove the row before confirming join: %v %v", found, err)
 			}
 			stop()
+			if mode == "history-lost" {
+				before, err := os.Stat(store.Dir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(store.permanentHistoryPath(), filepath.Join(t.TempDir(), "original-history.json")); err != nil {
+					t.Fatal(err)
+				}
+				after, err := os.Stat(store.Dir())
+				if err != nil || !os.SameFile(before, after) || InitializePermanentHistory(store.Dir()) == nil {
+					t.Fatal("the same used store accepted initialization after history loss")
+				}
+			}
 			reopened, err := NewStore(store.Dir())
 			if err != nil {
 				t.Fatal(err)
@@ -224,6 +282,18 @@ func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
 			cfg.Store = reopened
 			b, _ = liveBroker(t, cfg)
 			result, err := b.LookupPermanentReceiver(t.Context(), reg, true)
+			if mode == "history-lost" {
+				if err == nil || result.Status != "pending" || result.Joined != nil {
+					t.Fatalf("lost history certified no admission after incomplete join: %+v %v", result, err)
+				}
+				if _, err := b.RegisterExclusive(reg); err == nil {
+					t.Fatal("a missing history allowed same-home reuse")
+				}
+				if _, err := os.Stat(reopened.permanentHistoryPath()); !os.IsNotExist(err) {
+					t.Fatalf("reopen recreated the missing history: %v", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
