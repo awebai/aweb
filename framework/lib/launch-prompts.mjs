@@ -121,10 +121,10 @@ export function createLaunchPromptController({ home, startId, channel, transport
     if (!(left > 0)) throw new Error("observation timeout");
     return Math.max(1, Math.ceil(left));
   }
-  function capture(t) {
+  function capture(t, options) {
     checkHome();
     if (!validTarget(t)) throw new Error("invalid target");
-    const screen = transport.snapshot(t, remaining());
+    const screen = transport.snapshot(t, remaining(), options);
     remaining();
     checkHome();
     if (!sameTarget(t, screen) || !Number.isInteger(screen.width) || screen.width < 1 || !Number.isInteger(screen.height) || screen.height < 1 || typeof screen.text !== "string") throw new Error("target or geometry changed");
@@ -200,7 +200,7 @@ export function createLaunchPromptController({ home, startId, channel, transport
           // A resize can reflow the *old* prompt into different bytes that still
           // normalize to an entry. Require a fresh process screen at the original geometry.
           if (screen.width !== before.width || screen.height !== before.height) return finish("blocked", "blocked: respawn geometry changed before fresh screen");
-          if (screen.text !== before.text) fresh = true;
+          if ((screen.respawnText ?? screen.text) !== before.text) fresh = true;
         }
         const reading = normalizeScreen(screen.text);
         if (!fresh || reading === "") {
@@ -308,7 +308,7 @@ export function createLaunchPromptController({ home, startId, channel, transport
     captureBeforeRespawn(t) {
       if (used) return Object.freeze({ ok: false, reason: "launch authority already used" });
       try {
-        const snapshot = capture({ ...t });
+        const snapshot = capture({ ...t }, { beforeRespawn: true });
         const token = Object.freeze({ ok: true });
         tokens.set(token, snapshot);
         return token;

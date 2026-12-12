@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { LAUNCH_PANE_FORMAT, launchPaneTarget, launchPromptTransport } from "../lib/launch-prompt-transport.mjs";
+import { antigravityTrustScreens, createLaunchPromptController } from "../lib/launch-prompts.mjs";
 
 const target = { socket: "/private/isolated.sock", windowId: "@12", paneId: "%34", pid: "567" };
 const fields = ["@12", "%34", "567", "110", "3", "1"];
@@ -36,6 +37,39 @@ test("snapshot uses explicit socket and visible unjoined capture, preserving spa
   assert.ok(!args.includes("-J"));
   assert.deepEqual(args.slice(args.indexOf("capture-pane"), args.lastIndexOf(";")), ["capture-pane", "-p", "-t", "%34"]);
   assert.deepEqual(options, { encoding: "utf8", timeout: 999, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+});
+
+test("printed trailing spaces alone do not make an unchanged Antigravity prompt fresh on respawn", t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "oats-lpt-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const screens = antigravityTrustScreens({ workspace: home });
+  const prior = ["Accessing workspace:", "", home, "", "Do you trust the contents of this project?",
+    "Antigravity CLI requires permission to read, edit, and execute files here.",
+    "> Yes, I trust this folder", "  No, exit", "  ↑/↓ Navigate · enter Confirm"];
+  const current = prior.with(-1, prior.at(-1) + " ");
+  assert.ok(screens.match(current.join("\n"), 110));
+  const oldTarget = { ...target, pid: "566" };
+  const keys = [];
+  let clock = 0, replaced = false;
+  const transport = launchPromptTransport({ exec(_command, args) {
+    if (args.includes("send-keys")) {
+      keys.push(args.at(-1));
+      return "";
+    }
+    const rows = replaced ? current : prior;
+    const pid = replaced ? target.pid : oldTarget.pid;
+    const line = [target.windowId, target.paneId, pid, "110", rows.length, "1"].join("\t");
+    return output(line, line, rows);
+  } }, { preserveTrailingSpaces: true });
+  const controller = createLaunchPromptController({ home, startId: "spacing-control", screens, transport,
+    audit: () => ({ ok: true }), now: () => clock, sleep: ms => { clock += ms; } });
+  const token = controller.captureBeforeRespawn(oldTarget);
+  assert.equal(token.ok, true);
+  replaced = true;
+  const result = controller.observeRespawn(target, token);
+  assert.equal(result.reason, "blocked: observation timeout");
+  assert.deepEqual(result.answers, []);
+  assert.deepEqual(keys, []);
 });
 
 test("every identity and geometry change during capture is rejected", () => {
@@ -116,10 +150,13 @@ test("private tmux: new-window and respawn direct identities bind changed PID an
   assert.ok(!after.text.includes("BEFORE-STUB"));
   assert.equal(after.text.split("\n")[0], "AFTER-STUB");
   const exactTransport = launchPromptTransport(undefined, { preserveTrailingSpaces: true });
-  assert.equal(exactTransport.snapshot(respawned, 1000).text.split("\n")[0], "AFTER-STUB ");
+  const exactAfter = exactTransport.snapshot(respawned, 1000);
+  assert.equal(exactAfter.text.split("\n")[0], "AFTER-STUB ");
+  assert.equal(exactAfter.respawnText, after.text);
 
   const softWrapped = launchPaneTarget(socket, run("respawn-pane", "-k", "-t", created.paneId, "/bin/sh", "-c", "printf '%0110dOVERFLOW\\n' 0; exec sleep 60", ";", "display-message", "-p", "-t", created.paneId, LAUNCH_PANE_FORMAT));
-  await screenWith(softWrapped, "OVERFLOW");
+  const wrapped = await screenWith(softWrapped, "OVERFLOW");
+  assert.deepEqual(exactTransport.snapshot(softWrapped, 1000, { beforeRespawn: true }), wrapped);
   assert.throws(() => exactTransport.snapshot(softWrapped, 1000), /incomplete visible capture/);
 
   run("split-window", "-d", "-t", softWrapped.paneId, "/bin/sh", "-c", "exec sleep 60");

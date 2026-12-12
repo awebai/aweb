@@ -11,9 +11,6 @@ export function launchPaneTarget(socket, output) {
   return { socket, windowId: fields[0], paneId: fields[1], pid: fields[2] };
 }
 export function launchPromptTransport(io, { preserveTrailingSpaces = false } = {}) {
-  // tmux's -J keeps printed trailing spaces. If it also joins soft wraps,
-  // the row count below rejects the capture. The trust prompt emits its own rows.
-  const captureFlags = preserveTrailingSpaces ? ['-p', '-J'] : ['-p'];
   const run = (target, args, timeout) => {
     if (!isAbsolute(target.socket || '') || !/^%\d+$/.test(target.paneId || '') || !Number.isFinite(timeout) || !(timeout > 0)) throw new Error('invalid launch target');
     return String((io?.exec || execFileSync)('tmux', ['-u', '-S', target.socket, ...args], {
@@ -25,7 +22,12 @@ export function launchPromptTransport(io, { preserveTrailingSpaces = false } = {
     identity(socket, paneId) {
       return launchPaneTarget(socket, run({socket, paneId}, ['display-message', '-p', '-t', paneId, LAUNCH_PANE_FORMAT], 1000));
     },
-    snapshot(target, timeout) {
+    snapshot(target, timeout, { beforeRespawn = false } = {}) {
+      // The prior screen can contain a soft-wrapped shell prompt. Observe its
+      // physical rows for freshness. On the current trust screen, -J keeps
+      // printed trailing spaces and the row count rejects joined soft wraps.
+      const keepSpaces = preserveTrailingSpaces && !beforeRespawn;
+      const captureFlags = keepSpaces ? ['-p', '-J'] : ['-p'];
       const out = run(target, ['display-message', '-p', '-t', target.paneId, SNAPSHOT_FORMAT, ';',
         'capture-pane', ...captureFlags, '-t', target.paneId, ';',
         'display-message', '-p', '-t', target.paneId, SNAPSHOT_FORMAT], timeout);
@@ -38,7 +40,11 @@ export function launchPromptTransport(io, { preserveTrailingSpaces = false } = {
       const actual = launchPaneTarget(target.socket, fields.slice(0, 3).join('\t'));
       if (actual.windowId !== target.windowId || actual.paneId !== target.paneId || actual.pid !== String(target.pid)) throw new Error('launch pane replaced');
       if (lines.length !== Number(fields[4])) throw new Error('incomplete visible capture');
-      return { ...actual, width: Number(fields[3]), height: Number(fields[4]), text: lines.join('\n') + '\n' };
+      const text = lines.join('\n') + '\n';
+      // Compare with the same per-row trimming as the prior capture. The
+      // current text stays exact for matching and recapture before Enter.
+      return { ...actual, width: Number(fields[3]), height: Number(fields[4]), text,
+        ...(keepSpaces ? { respawnText: text.replace(/ +\n/g, '\n') } : {}) };
     },
     send(target, key, timeout) {
       if (key !== 'Enter') throw new Error('invalid launch action');
