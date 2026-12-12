@@ -44,6 +44,18 @@ type exportedPerson struct {
 	HostedTeam  bool   `json:"hosted_team,omitempty"`
 }
 
+func bindPersonExportSelection(p *personSelection) (*exportedPerson, error) {
+	selection, err := personlocal.Selected()
+	if err != nil {
+		return nil, refuse("selected_person_mismatch", "Select the explicit owner before exporting their membership.")
+	}
+	if err := personlocal.CheckSelection(selection, strings.TrimSpace(p.ID), awconfig.NormalizeDomain(p.Domain)); err != nil {
+		return nil, err
+	}
+	p.retained = &selection
+	return &exportedPerson{ID: selection.ID, Domain: selection.Domain, RegistryURL: selection.Registry}, nil
+}
+
 // selectedExport makes p the retained selected person and answers them, with
 // the certificate of domain/team their record on this machine holds when
 // certificateID names none.
@@ -132,8 +144,19 @@ func executeTeamExportCert(ctx context.Context, p *personSelection, domain, team
 	if _, err := checkExportPath(path); err != nil {
 		return teamExportCertOutput{}, err
 	}
-	if err := write(path, raw); err != nil {
-		return teamExportCertOutput{}, exportWriteRefusal(path, raw, err)
+	writeChecked := func() error {
+		if err := write(path, raw); err != nil {
+			return exportWriteRefusal(path, raw, err)
+		}
+		return nil
+	}
+	if p.retained == nil {
+		err = writeChecked()
+	} else {
+		err = personlocal.WithRetainedSelection(*p.retained, writeChecked)
+	}
+	if err != nil {
+		return teamExportCertOutput{}, err
 	}
 	return teamExportCertOutput{Status: "exported", TeamID: request.teamID, CertificateID: request.certificateID, CertificateSHA256: handback.CertificateSHA256, ExportPath: path}, nil
 }

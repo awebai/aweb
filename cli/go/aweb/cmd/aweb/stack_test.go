@@ -229,6 +229,13 @@ func runAsClient(zone string) int {
 		}
 		foregroundFramework = func() (frameworkbundle.Framework, error) { return framework, nil }
 	}
+	if path := os.Getenv("AWEB_TEST_CONTROLLER_PID_FILE"); path != "" &&
+		len(os.Args) >= 3 && os.Args[1] == "org" && os.Args[2] == "apply" {
+		if err := os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+			fmt.Fprintln(os.Stderr, "could not record disposable controller process")
+			return 1
+		}
+	}
 	return run()
 }
 
