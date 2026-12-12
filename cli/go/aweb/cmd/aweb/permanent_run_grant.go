@@ -99,19 +99,30 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 		if err := o.recheckActor(); err != nil {
 			return permanentRunResult{}, err
 		}
+		const beforeMint = "permanent-run-before-mint"
+		if o.retainActor != nil {
+			crashtest.Checkpoint(beforeMint, intent.path)
+		}
 		// The phase is committed before dispatch. A retry in runPending can
 		// read back this effect, but can't create a second grant after a
-		// release has revoked the first one.
+		// release has revoked the first one. For the foreground owner this
+		// local transition authorizes dispatch under the retained selection.
 		if err := withHomeLock(selection.Home, func() error {
 			if err := requireSelectedResident(selection.Home, signed, "no grant was minted"); err != nil {
 				return err
 			}
-			intent.IssuerCertificateID = signed.Certificate.CertificateID
-			return intent.save(runPending, "")
+			return o.withRetainedActor(ctx, func() error {
+				intent.IssuerCertificateID = signed.Certificate.CertificateID
+				return intent.save(runPending, "")
+			})
 		}); err != nil {
 			return permanentRunResult{}, err
 		}
-		crashtest.Checkpoint("permanent-run-before-mint", intent.path)
+		// Untagged foreground calls have already passed their checkpoint.
+		// Keep the original pending-phase interruption for the other owners.
+		if o.retainActor == nil {
+			crashtest.Checkpoint(beforeMint, intent.path)
+		}
 		view, err = client.MintIdentityGrant(ctx, &aweb.IdentityGrantMintRequest{
 			GrantDIDKey: intent.SessionDID, Scopes: permanentWorkerScopes,
 			NeverExpires: true, Label: intent.RunID,
@@ -168,7 +179,9 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 		return permanentRunResult{}, permanentRunPending(err)
 	}
 	crashtest.Checkpoint("permanent-run-before-seat", intent.path)
-	if err := intent.completeSeat(key, signed.Registry, &state); err != nil {
+	if err := o.withRetainedActor(ctx, func() error {
+		return intent.completeSeat(key, signed.Registry, &state)
+	}); err != nil {
 		return permanentRunResult{}, permanentRunPending(err)
 	}
 	return permanentRunResult{
