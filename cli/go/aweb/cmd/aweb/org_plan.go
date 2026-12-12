@@ -37,6 +37,9 @@ func runOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, a
 	if err != nil {
 		return err
 	}
+	if len(plan.permanent) > 0 {
+		plan.uncompared = append(plan.uncompared, "permanent-agent and declared owner team membership (unverified)")
+	}
 	if len(plan.changes) == 0 {
 		return plan.write(out, asJSON, "unchanged", nothingToApply)
 	}
@@ -112,6 +115,7 @@ type orgPlan struct {
 	record map[string]any
 	// uncompared is what the definition declares that no record holds.
 	uncompared []string
+	permanent  []orgPermanentCheck
 	// changes are what applying the record would change, one line each, and
 	// removes those of them that remove a team or what a team holds.
 	changes, removes []string
@@ -174,9 +178,6 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 	hasAdmin := false
 	for _, team := range definition.Teams {
 		hasAdmin = hasAdmin || team.TeamID == current["admin_team_id"]
-		if len(team.PermanentAgents) > 0 {
-			return nil, refuse("permanent_agents_unsupported", "Permanent agents cannot be applied yet. Take %s out of team %s.", team.PermanentAgents[0].Name, team.Name)
-		}
 		if _, err := client.GetTeamKeyAct(ctx, registryURL, domain, team.Name); registryHasNo(err) && plan.hosted {
 			return nil, refuse("team_not_found", "The registry has no team %[1]s. Create it with aweb id team create --name %[1]s, or take it out of aweb-org.yaml.", team.Name)
 		} else if registryHasNo(err) {
@@ -195,7 +196,20 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 		for i, operation := range team.Operations {
 			operations[i] = operation
 		}
-		teams = append(teams, map[string]any{"team_id": team.TeamID, "machine_ids": machines, "permanent_agents": []any{}, "operations": operations})
+		permanent := make([]any, 0, len(team.PermanentAgents))
+		for _, agent := range team.PermanentAgents {
+			resolved, err := plan.resolvePermanentAgent(ctx, resolver, domain, agent)
+			if err != nil {
+				return nil, err
+			}
+			row := map[string]any{"did_aw": resolved.agent.ID}
+			if resolved.owner.ID != "" {
+				row["owner_did_aw"] = resolved.owner.ID
+			}
+			permanent = append(permanent, row)
+			plan.permanent = append(plan.permanent, orgPermanentCheck{teamID: team.TeamID, declaration: agent, identity: resolved})
+		}
+		teams = append(teams, map[string]any{"team_id": team.TeamID, "machine_ids": machines, "permanent_agents": permanent, "operations": operations})
 	}
 	if !hasAdmin {
 		return nil, refuse("admin_team_missing", "aweb-org.yaml must name the organization's admin team, %s.", current["admin_team_id"])
@@ -245,8 +259,30 @@ func orgChanges(current, next map[string]any) (changes, removes []string) {
 				}
 			}
 		}
-		for _, agent := range old["permanent_agents"].([]any) {
-			remove("remove permanent agent %v from team %s", agent.(map[string]any)["did_aw"], name)
+		oldAgents, agents := old["permanent_agents"].([]any), team["permanent_agents"].([]any)
+		for _, item := range agents {
+			agent := item.(map[string]any)
+			id := agent["did_aw"]
+			index := slices.IndexFunc(oldAgents, func(item any) bool { return item.(map[string]any)["did_aw"] == id })
+			if index < 0 {
+				changes = append(changes, fmt.Sprintf("add permanent agent %v to team %s", id, name))
+				continue
+			}
+			was := oldAgents[index].(map[string]any)["owner_did_aw"]
+			owner := agent["owner_did_aw"]
+			if was != owner {
+				if owner == nil {
+					changes = append(changes, fmt.Sprintf("clear the configured owner of permanent agent %v in team %s", id, name))
+				} else {
+					changes = append(changes, fmt.Sprintf("set owner %v of permanent agent %v in team %s", owner, id, name))
+				}
+			}
+		}
+		for _, item := range oldAgents {
+			id := item.(map[string]any)["did_aw"]
+			if !slices.ContainsFunc(agents, func(item any) bool { return item.(map[string]any)["did_aw"] == id }) {
+				remove("remove permanent agent %v from team %s", id, name)
+			}
 		}
 	}
 	const rule = "every_agent_answers_to_a_person"
