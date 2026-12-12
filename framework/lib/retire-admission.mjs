@@ -2,6 +2,7 @@
 // The record and cleanup readers live here; core re-exports only its existing API.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { directoryRollbackPath, isCapturedHome, readHomeRecord, unreadableRecordSaid } from "./instance-listing.mjs";
 import { isPlainObject } from "./session-inspect.mjs";
 import { recordsSessionProvider } from "./session-providers.mjs";
@@ -159,6 +160,13 @@ export function retireCleanupAdmission(home, name, { force = false } = {}, readW
   // rehearsal on 0.25.3). The descriptor is written FOR this retry; a live
   // record only wins when it is a complete spawn record (repo + work present).
   const liveIsSpawnRecord = !!liveMeta && nonEmptyString(liveMeta.repo) && WORK_MODES.includes(liveMeta.work);
+  const liveRun = liveMeta?.capabilityMeta?.["aweb.messaging"];
+  const retainedRun = rawMarker?.cleanup?.capabilityMeta?.["aweb.messaging"];
+  const hasWakeStore = (run) => run?.kind === "permanent-run" && Object.hasOwn(run, "wake_state_dir");
+  if ((hasWakeStore(liveRun) || hasWakeStore(retainedRun)) && (markerUnusable ||
+      (quarantine && liveIsSpawnRecord && !isDeepStrictEqual(liveRun, retainedRun)))) {
+    throw oatsError("E_UNIDENTIFIED_INSTANCE_HOME", `${name}: the disposable wake run receipts do not agree; the home and grant are kept for reconciliation.`);
+  }
   const meta = liveIsSpawnRecord || !quarantine ? (liveMeta || quarantine?.cleanup || {}) : { ...liveMeta, ...quarantine.cleanup };
   // Compensation metadata is the SPAWN's, from whichever record survived — never
   // a failed retry's report, which says nothing about what still needs undoing.
