@@ -480,10 +480,19 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 		if readErr != nil || len(records) > 64*1024 {
 			t.Fatal("read the bounded registry observations")
 		}
+		var ownerRetryAfter *int
 		for _, row := range bytes.Split(bytes.TrimSpace(records), []byte("\n")) {
-			var event struct{ Lane string }
+			var event struct {
+				Lane              string
+				Phase             string
+				HTTP              int
+				RetryAfterSeconds *int `json:"retry_after_seconds"`
+			}
 			if json.Unmarshal(row, &event) != nil || event.Lane == "namespace_write" {
 				t.Fatal("diagnostic refusal attempted publication or produced invalid observation")
+			}
+			if event.Phase == "after_revocation" && event.Lane == "identity_status" && event.HTTP == 429 {
+				ownerRetryAfter = event.RetryAfterSeconds
 			}
 			t.Logf("AEGI3_STATUS_DIAG %s", row)
 		}
@@ -491,8 +500,17 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 		case err == nil:
 			t.Fatal("diagnostic command did not refuse")
 		case strings.Contains(out, "verify the declared owner") &&
+			strings.Contains(out, "rate-limited the owner's current identity status read"):
+			if ownerRetryAfter == nil || !strings.Contains(out, "Retry after "+strconv.Itoa(*ownerRetryAfter)+" seconds.") {
+				t.Fatal("the owner refusal did not surface the exact observed Retry-After")
+			}
+			t.Log("AEGI3_STATUS_RESULT owner_identity_throttled retry_after_matches=true signed_record_equal=true publication_attempts=0")
+		case strings.Contains(out, "verify the declared owner") &&
 			strings.Contains(out, awid.ErrMalformedIDStatus.Error()):
 			t.Log("AEGI3_STATUS_RESULT owner_identity_status_refusal signed_record_equal=true publication_attempts=0")
+			if os.Getenv("AEGI3_REQUIRE_TYPED_OWNER_STATUS") == "1" {
+				t.Fatal("the command replaced the fetch refusal with a malformed-status error")
+			}
 		case strings.Contains(out, "verify current membership") && strings.Contains(out, "revoked"):
 			t.Log("AEGI3_STATUS_RESULT revoked_membership_refusal signed_record_equal=true publication_attempts=0")
 		default:
