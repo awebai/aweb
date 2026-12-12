@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 )
@@ -32,7 +33,7 @@ type permanentWakeReceipt struct {
 	} `json:"client"`
 }
 
-func readPermanentWakeReceipt(home string) (permanentWakeReceipt, error) {
+func readPermanentWakeReceipt(home string, retiring bool) (permanentWakeReceipt, error) {
 	if !filepath.IsAbs(home) || filepath.Clean(home) != home || home == string(filepath.Separator) {
 		return permanentWakeReceipt{}, errors.New("permanent wake needs the exact canonical runtime home")
 	}
@@ -42,11 +43,11 @@ func readPermanentWakeReceipt(home string) (permanentWakeReceipt, error) {
 
 	// The kernel publishes the final receipt before removing the marker.
 	// Read the marker first so that replacement does not look like absence.
-	pending, hasPending, err := readPermanentWakeRecord(home, ".oats-rollback-incomplete.json", true)
+	pending, hasPending, err := readPermanentWakeRecord(home, ".oats-rollback-incomplete.json", true, retiring)
 	if err != nil {
 		return permanentWakeReceipt{}, err
 	}
-	final, hasFinal, err := readPermanentWakeRecord(home, "instance.json", false)
+	final, hasFinal, err := readPermanentWakeRecord(home, "instance.json", false, retiring)
 	if err != nil {
 		return permanentWakeReceipt{}, err
 	}
@@ -62,7 +63,7 @@ func readPermanentWakeReceipt(home string) (permanentWakeReceipt, error) {
 	}
 }
 
-func readPermanentWakeRecord(home, name string, prelaunch bool) (permanentWakeReceipt, bool, error) {
+func readPermanentWakeRecord(home, name string, prelaunch, retiring bool) (permanentWakeReceipt, bool, error) {
 	var receipt permanentWakeReceipt
 	raw, err := readSeatBindingFileBytes(filepath.Join(home, name), permanentWakeRecordLimit)
 	if errors.Is(err, os.ErrNotExist) {
@@ -114,12 +115,21 @@ func readPermanentWakeRecord(home, name string, prelaunch bool) (permanentWakeRe
 			ProcessStart string `json:"processStart"`
 			StartedAt    string `json:"startedAt"`
 		}
-		if _, err := wakeReceiptObject(record["inProgress"]); err != nil {
-			return receipt, false, errors.New("the permanent wake marker has no spawn owner")
+		if json.Unmarshal(record["instance"], &instance) != nil || instance != filepath.Base(home) {
+			return receipt, false, errors.New("the permanent wake marker names another instance")
 		}
-		if json.Unmarshal(record["instance"], &instance) != nil || instance != filepath.Base(home) ||
-			json.Unmarshal(record["inProgress"], &owner) != nil || owner.PID <= 0 || owner.ProcessStart == "" || owner.StartedAt == "" {
-			return receipt, false, errors.New("the permanent wake marker has no matching in-progress spawn")
+		if record["inProgress"] == nil && retiring {
+			if err := validateRetainedWakeCleanup(record); err != nil {
+				return receipt, false, err
+			}
+		} else {
+			if _, err := wakeReceiptObject(record["inProgress"]); err != nil {
+				return receipt, false, errors.New("the permanent wake marker has no spawn owner")
+			}
+			if json.Unmarshal(record["inProgress"], &owner) != nil ||
+				owner.PID <= 0 || owner.ProcessStart == "" || owner.StartedAt == "" {
+				return receipt, false, errors.New("the permanent wake marker has no matching in-progress spawn")
+			}
 		}
 	}
 	binding, err := wakeReceiptObject(claims["binding"])
@@ -148,6 +158,55 @@ func readPermanentWakeRecord(home, name string, prelaunch bool) (permanentWakeRe
 		return receipt, false, errors.New("the permanent wake receipt does not bind the exact run, grant and native client")
 	}
 	return receipt, true, nil
+}
+
+// The kernel replaces an in-progress marker after failed compensation.
+// Qualify its cleanup obligation for retirement only, without granting that
+// marker authority to start or restore a wake receiver.
+func validateRetainedWakeCleanup(record map[string]json.RawMessage) error {
+	invalid := errors.New("the permanent wake marker has no valid retained messaging cleanup")
+	var created time.Time
+	if json.Unmarshal(record["createdAt"], &created) != nil || created.IsZero() {
+		return invalid
+	}
+	var cleanup struct {
+		Version           int     `json:"version"`
+		Repo              string  `json:"repo"`
+		Work              string  `json:"work"`
+		Branch            *string `json:"branch"`
+		CapabilityRuntime []struct {
+			ID string `json:"id"`
+		} `json:"capabilityRuntime"`
+		Outstanding struct {
+			Hooks []string `json:"hooks"`
+			Git   []string `json:"git"`
+		} `json:"outstanding"`
+	}
+	if json.Unmarshal(record["cleanup"], &cleanup) != nil || cleanup.Version != 1 || strings.TrimSpace(cleanup.Repo) == "" ||
+		!slices.Contains([]string{"worktree", "checkout", "attached", "workspace", "directory"}, cleanup.Work) ||
+		(cleanup.Work == "worktree" && cleanup.Branch == nil) || (cleanup.Branch != nil && strings.TrimSpace(*cleanup.Branch) == "") ||
+		cleanup.Outstanding.Git == nil || (len(cleanup.Outstanding.Git) != 0 && cleanup.Work != "worktree") ||
+		!slices.Contains(cleanup.Outstanding.Hooks, "aweb.messaging") {
+		return invalid
+	}
+	known := make(map[string]bool, len(cleanup.CapabilityRuntime))
+	for _, capability := range cleanup.CapabilityRuntime {
+		if strings.TrimSpace(capability.ID) == "" || known[capability.ID] {
+			return invalid
+		}
+		known[capability.ID] = true
+	}
+	for _, hook := range cleanup.Outstanding.Hooks {
+		if !known[hook] {
+			return invalid
+		}
+	}
+	for _, git := range cleanup.Outstanding.Git {
+		if git != "worktree" && git != "branch" {
+			return invalid
+		}
+	}
+	return nil
 }
 
 // Read one object at the claimed level, without imposing the private wake

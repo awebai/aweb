@@ -69,7 +69,7 @@ func (r Registration) ValidatePermanentReceiver() error {
 	return nil
 }
 
-func (b *Broker) authorizePermanent(ctx context.Context, reg *Registration) error {
+func (b *Broker) authorizePermanent(ctx context.Context, reg *Registration, retiring bool) error {
 	if !reg.IsPermanentReceiver() {
 		return nil
 	}
@@ -79,7 +79,7 @@ func (b *Broker) authorizePermanent(ctx context.Context, reg *Registration) erro
 	if b.cfg.AuthorizePermanentReceive == nil {
 		return errors.New("permanent wake has no verified resident owner in this broker")
 	}
-	checked, err := b.cfg.AuthorizePermanentReceive(ctx, *reg)
+	checked, err := b.cfg.AuthorizePermanentReceive(ctx, *reg, retiring)
 	if err != nil {
 		return err
 	}
@@ -171,7 +171,7 @@ func (b *Broker) LookupPermanentReceiver(ctx context.Context, reg Registration, 
 	if err := b.cfg.Store.permanentPredecessorPending(reg); err != nil {
 		return result, err
 	}
-	if err := b.authorizePermanent(ctx, &reg); err != nil {
+	if err := b.authorizePermanent(ctx, &reg, retire); err != nil {
 		return result, err
 	}
 	stored, exists, err := b.cfg.Store.LoadRegistration(reg.Home)

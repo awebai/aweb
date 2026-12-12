@@ -93,10 +93,10 @@ func configurePermanentWakeFixture(cfg *wake.Config, stateDir string) error {
 		}
 		return live(ctx, receipt.wakeTarget())
 	}
-	cfg.AuthorizePermanentReceive = func(ctx context.Context, reg wake.Registration) (wake.PermanentReceive, error) {
+	cfg.AuthorizePermanentReceive = func(ctx context.Context, reg wake.Registration, retiring bool) (wake.PermanentReceive, error) {
 		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
-		receipt, err := readPermanentWakeReceipt(reg.Home)
+		receipt, err := readPermanentWakeReceipt(reg.Home, retiring)
 		if err != nil {
 			return wake.PermanentReceive{}, err
 		}
@@ -114,7 +114,7 @@ func configurePermanentWakeFixture(cfg *wake.Config, stateDir string) error {
 			TXTZone: selection.Zone, GrantID: seat.Grant.GrantID, Target: original,
 		}
 		proof.Open = func(ctx context.Context, deadline time.Time) (awid.EventSource, error) {
-			current, err := readPermanentWakeReceipt(reg.Home)
+			current, err := readPermanentWakeReceipt(reg.Home, false)
 			if err != nil {
 				return nil, err
 			}
@@ -144,7 +144,7 @@ func configurePermanentWakeFixture(cfg *wake.Config, stateDir string) error {
 		if err := checkPermanentWakePair(reg, original, executable, digest, stateDir); err != nil {
 			return err
 		}
-		current, err := readPermanentWakeReceipt(reg.Home)
+		current, err := readPermanentWakeReceipt(reg.Home, true)
 		if err != nil {
 			return err
 		}
