@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, renameSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { admissionSettings } from "../lib/seat-settings.mjs";
 import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, FINISH_TIMEOUT_MS, KEY_HOLDER_TIMEOUT_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, ANSWER_POLL_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, PENDING_RETRY_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -30,7 +31,7 @@ const EFFECT_STEPS = ["create", "invite", "request", "receive", "approve", "impo
 const OPERATION = { certificate: "fetch" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-function world(t, { hosted = false, handoff = false, founder = false, keyHolder = false, personRead = false } = {}) {
+function world(t, { hosted = false, handoff = false, founder = false, keyHolder = false, personRead = false, organisationFounder = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aweb-seat-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "agents", "dev", "instances", "dev-1");
@@ -68,6 +69,10 @@ function world(t, { hosted = false, handoff = false, founder = false, keyHolder 
   if (keyHolder) {
     delete settings.team_admission_home;
     settings.team_key_holder = true;
+  }
+  if (organisationFounder) {
+    delete settings.team_admission_home;
+    Object.assign(settings, admissionSettings({ founder_home: join(root, "founder") }, root));
   }
   // With no reader home, the bound person reads the team.
   if (personRead) delete settings.team_reader_home;
@@ -1157,6 +1162,32 @@ test("a key holder that does not answer in time ends the start, saying whose com
   const admits = refused.calls.filter((a) => a.includes("add-member"));
   assert.equal(admits.length, 1);
   assert.ok(admits[0].includes("--key-holder") && !admits[0].includes("--founder-home"));
+});
+
+test("an own-domain founder's first organisation start needs a reachable holder", async (t) => {
+  await t.test("a holder's answer lets the new seat connect", (t) => {
+    const w = world(t, { organisationFounder: true, personRead: true });
+    completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));
+    assert.deepEqual(w.calls.map(subcommand), ORDER);
+    assert.ok(w.calls.find((argv) => argv.includes("add-member")).includes("--key-holder"));
+    assert.ok(w.calls.every((argv) => !argv.includes("--founder-home")));
+    assert.equal(w.frames.at(-1).steps.connect.state, "done");
+  });
+
+  await t.test("an absent holder leaves one admission pending and the seat disconnected", (t) => {
+    const w = world(t, { organisationFounder: true, personRead: true });
+    w.answers.admit = () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: "waiting for the founder's computer" } } });
+    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() });
+    assert.equal(answer.code, "key_holder_waiting");
+    const calls = w.calls.filter((argv) => argv.includes("add-member"));
+    assert.ok(calls.length > 1);
+    assert.ok(calls[0].includes("--key-holder"));
+    for (const argv of calls.slice(1)) assert.deepEqual(argv, calls[0]);
+    assert.ok(w.calls.every((argv) => !argv.includes("--founder-home")));
+    const { admit, certificate, connect, wake } = w.frames.at(-1).steps;
+    assert.equal(admit.state, "intended");
+    for (const step of [certificate, connect, wake]) assert.deepEqual(step, { state: "unstarted" });
+  });
 });
 
 test("only a hand-off's admit request carries evidence", (t) => {

@@ -234,6 +234,19 @@ machine requests admission for its seat. A refusal or unavailable holder ends
 the attempt through that route. The setting `team_founder_home` is for
 explicit host configuration.
 
+For the first own-domain start, founding must be complete and the ordinary
+team's service and organisation record must be published. The person running the
+agent must be a current member and enroll their launch machine with
+`aweb machine add`. The operator keeps the team's holder online where its
+current signing key is already held. On a supported custodian host,
+`aweb wake service install` starts the unit under the custodian account and
+`aweb wake service status` reports whether the unit is running. An existing
+standing wake store can also use the [foreground broker](../../docs/design/aweb-cli.md#28-the-wake-service)
+under the operator's supervisor. The team's published service carries the
+signed request and response. Custody isolation requires a host or OS
+account outside the agent runtime's access. A user-local wake unit and
+private files under the agent's own OS account provide no such isolation.
+
 With `team_key_holder` set, the key is on its founder's computer, where a key
 holder signs for the agents of the team's members. The binding and the intent
 are a hand-off's, and the start asks with

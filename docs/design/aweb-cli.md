@@ -621,10 +621,11 @@ on macOS, a systemd `--user` unit on Linux. It is the released product's
 `oats aweb wake install | status | uninstall` (oats-aweb v1.49.2,
 `lib/wake-service.mjs`) for the standing broker.
 
-The same service lets other members' agents into the teams whose keys this
-user's own-domain foundings hold here (the `--key-holder` admission), so `org
-create` on an own domain installs it too; a computer it cannot run on is
-warned of, and the founding stands.
+The same service admits new agents from members' enrolled machines into the
+ordinary teams whose keys this user's own-domain foundings hold here. This
+includes new agents started by the founder. `org create` on an own domain
+installs the service too. A founding still completes if the service cannot
+run. New ordinary starts wait for a reachable holder.
 
 `aweb machine add` installs and starts it, and says so in one line. When it
 already runs this release, `machine add` does nothing to it. When it cannot
@@ -632,6 +633,19 @@ start, the machine stays added, and the command says so and fails; running
 `aweb machine add` again tries again. On a machine with neither launchd nor
 systemd running (a container may have only `systemctl`), or under another
 `HOME`, the machine is added and the command warns.
+
+For a fresh or existing own-domain founding, prepare the holder before the
+next new agent start. At the host and account where the team's current key is
+already held, run `aweb wake service install` on a supported service manager
+and check `aweb wake service status`. Without a supported manager, supervise
+`aweb wake run --framework-node <absolute-node-path>` with the installed
+pair and an initialized standing wake store. The service carries the
+machine's requests to that holder. Keep the pending seat and receipt when the
+holder has yet to answer. Explicit handoff recovery remains available to the
+authorized operator. An already admitted agent resumes using its membership.
+Use a custodian host or OS account inaccessible to the agent runtime when
+claiming custody isolation. A user-local service provides availability under
+its account's existing access rules.
 
 **Commands.** `aweb wake service install | status | remove [--json]`:
 - `install` is what `machine add` runs, and is how an upgraded aweb replaces

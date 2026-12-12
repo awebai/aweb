@@ -1,0 +1,158 @@
+//go:build unix
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/wakeservice"
+)
+
+const founderFirstStartScript = `
+import { spawnSync } from "node:child_process";
+const [pair, module, team, home, name, shortenWait] = process.argv.slice(1);
+const { enterFrameworkPair } = await import("file://" + pair + "/lib/framework-pair.mjs");
+const { seatSettings } = await import("file://" + pair + "/lib/seat-settings.mjs");
+const { HOOK_BUDGET_MS, startSeat } = await import(module);
+enterFrameworkPair();
+const { settings } = seatSettings({ slots: { messaging: "aweb.messaging" }, defaultTeam: { team } });
+const env = {
+  OATS_SETTINGS: JSON.stringify(settings),
+  OATS_SETTINGS_ORIGINS: JSON.stringify(Object.fromEntries(Object.keys(settings).map((key) => ["/" + key, { kind: "host" }]))),
+  OATS_HARNESS: "claude", OATS_DEFAULT_TEAM_ID: team, OATS_INSTANCE: name, OATS_INSTANCE_HOME: home, OATS_SOUL_ID: "aweb/agent",
+};
+let elapsed = 0;
+const commands = [];
+let receipt;
+const result = startSeat({ env, now: () => Date.now() + elapsed, publish: (current) => { receipt = current; }, run: ([client, ...args], { timeoutMs }) => {
+  commands.push(args);
+  const done = spawnSync(client, args, { encoding: "utf8", timeout: timeoutMs });
+  if (done.error) throw done.error;
+  const json = JSON.parse(done.stdout);
+  // Check a genuine waiting response from the service, then exhaust the hook's budget without waiting out the clock.
+  if (shortenWait === "true" && json.error?.code === "key_holder_waiting") elapsed = HOOK_BUDGET_MS;
+  return { status: done.status, json, stdout: done.stdout };
+} });
+console.log(JSON.stringify({ result, receipt, commands }));
+`
+
+func TestFoundersFirstOrganisationStartUsesTheHolder(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	founder := newFoundedWorld(t, ctx)
+	resolver := founder.stack.TXTResolver()
+	selection, _ := selectedFounder(t, founder)
+	person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
+	person.Terminal = func() error { return nil }
+	confirmations := 0
+	person.Confirm = func(string) (bool, error) { confirmations++; return true, nil }
+	machine, err := executeMachineAdd(ctx, person, selection.Registry, resolver)
+	if err != nil || machine.Status != "added" || machine.HumanID != selection.ID || confirmations != 1 {
+		t.Fatalf("founder's enrollment: %+v, %v, %d confirmations", machine, err, confirmations)
+	}
+	team := awid.BuildTeamID(founder.domain, orgcreate.MainTeam)
+	authority := founderTeamAuthority(founder.home, resolver)
+	if _, err := registerTeamWithService(ctx, team, founder.stack.ServerURL, resolver, authority); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setTeamServer(ctx, orgcreate.MainTeam, founder.domain, founder.stack.ServerURL, resolver, authority); err != nil {
+		t.Fatal(err)
+	}
+	framework := filepath.Join(fixtureFrameworkPair(t), "framework")
+	module, err := filepath.Abs("../../../../../framework/oats-package/capabilities/aweb-messaging/lib/seat-start.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(name, shortenWait string) firstFounderStart {
+		t.Helper()
+		home := canonicalDir(t)
+		if err := os.WriteFile(filepath.Join(home, "instance.json"), []byte(`{"resolutionRevision":"rev-1"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		node := exec.CommandContext(ctx, "node", "--input-type=module", "-e", founderFirstStartScript,
+			framework, "file://"+module, team, home, name, shortenWait)
+		node.Dir = founder.directory
+		node.Env = append(os.Environ(), clientZoneEnv+"="+founder.stack.zoneAddress())
+		node.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		var stderr bytes.Buffer
+		node.Stderr = &stderr
+		raw, err := node.Output()
+		var answer firstFounderStart
+		if err != nil || json.Unmarshal(raw, &answer) != nil {
+			t.Fatalf("spawn %s: %v\n%s\n%s", name, err, raw, stderr.String())
+		}
+		for _, command := range answer.Commands {
+			if slices.Contains(command, "--founder-home") || (slices.Contains(command, "add-member") && !slices.Contains(command, "--key-holder")) {
+				t.Fatalf("unexpected admission route: %v", command)
+			}
+		}
+		return answer
+	}
+
+	// The holder signs through the published service. The fixture exercises the
+	// protocol with the founder, enrolled machine and holder under one test account.
+	holderCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); newTeamKeyHolder(resolver, t.Logf).run(holderCtx) }()
+	defer func() { stop(); <-done }()
+	first := start("founder-first", "false")
+	if !first.Result.OK || first.Receipt.Steps["connect"].State != "done" || first.Receipt.Binding["person"] != selection.ID {
+		t.Fatalf("first seat: %+v", first)
+	}
+	refused := start("founder-first", "false")
+	refused.requireUnconnected(t, nameTaken)
+	stop()
+	<-done
+	waiting := start("founder-next", "true")
+	waiting.requireUnconnected(t, codeKeyHolderWaiting)
+	if !strings.Contains(waiting.Result.Message, "Waiting for") {
+		t.Fatalf("waiting diagnostic: %s", waiting.Result.Message)
+	}
+}
+
+type firstFounderStart struct {
+	Result struct {
+		OK            bool
+		Code, Message string
+	}
+	Receipt struct {
+		Binding map[string]any
+		Steps   map[string]struct{ State string }
+	}
+	Commands [][]string
+}
+
+func (s firstFounderStart) requireUnconnected(t *testing.T, code string) {
+	t.Helper()
+	if s.Result.OK || s.Result.Code != code || s.Receipt.Steps["admit"].State != "intended" || s.Receipt.Steps["connect"].State != "unstarted" {
+		t.Fatalf("expected %s without connection: %+v", code, s)
+	}
+}
+
+func TestFounderHolderSetupDiagnostic(t *testing.T) {
+	for _, cannot := range []error{errors.New("the service could not start"), refuse(wakeservice.CodeUnsupported, "no service manager")} {
+		var said bytes.Buffer
+		startKeyHolder(context.Background(), func() (wakeservice.Service, error) { return wakeservice.Service{}, cannot }, &said)
+		for _, expected := range []string{"including yours", "aweb wake service install", "aweb machine add", "aweb wake run --framework-node"} {
+			if !strings.Contains(said.String(), expected) {
+				t.Fatalf("missing %q in %q", expected, said.String())
+			}
+		}
+	}
+}
