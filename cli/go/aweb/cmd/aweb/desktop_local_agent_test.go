@@ -3,14 +3,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -47,12 +52,27 @@ func TestDesktopLocalAgentBindingWithSelectedPeople(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	seatCertificate, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(seat.Root, team)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admissionFor := func(cert *awid.TeamCertificate) seatBindingAdmission {
+		t.Helper()
+		encoded, err := awid.EncodeTeamCertificateFile(cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seatBindingAdmission{
+			TeamID: team, RegistryURL: world.pin, MemberDIDKey: seatKey,
+			CertificateID: cert.CertificateID, CertificateSHA256: fmt.Sprintf("%x", sha256.Sum256(encoded)),
+		}
+	}
 	activity := "idle"
 	// The test supplies the visible runtime row. Its seat, chain and team
 	// admission were obtained from the real disposable registry.
 	launch := desktopLocalLaunch{
 		id: "visible-launch", seat: seatBindingSeat{DIDKey: seatKey},
-		certificate: certificate.CertificateID, chain: bundle, activity: &activity, threads: true,
+		admission: admissionFor(seatCertificate), certificate: seatCertificate, chain: bundle, activity: &activity, threads: true,
 		binding: seatBinding{
 			Person: founder.ID,
 			Issuer: seatBindingIssuer{ID: machineID, DIDKey: didKeyOfHome(t, machine), Domain: founder.Domain, RegistryURL: world.pin},
@@ -89,7 +109,7 @@ func TestDesktopLocalAgentBindingWithSelectedPeople(t *testing.T) {
 		// and matches their active certificate and the seat's to the roster.
 		return desktopAgentScope{
 			personID: s.ID, personKey: selected.record.DIDKey, personDomain: s.Domain, personRegistry: membership.identityRegistry,
-			organization: world.domain, teamID: team, registry: membership.pin, memberCertificate: membership.cert.CertificateID,
+			organization: world.domain, teamID: team, registry: membership.pin, teamKey: membership.cert.TeamDIDKey, memberCertificate: membership.cert.CertificateID,
 		}
 	}
 	read := func(s personlocal.Selection, wantThread bool) (desktopAgentScope, desktopLocalAgent) {
@@ -149,11 +169,11 @@ func TestDesktopLocalAgentBindingWithSelectedPeople(t *testing.T) {
 			case "machine as participant":
 				candidate.seat.DIDKey = machineID
 			case "other seat certificate":
-				candidate.certificate = scope.memberCertificate
+				candidate.admission.CertificateID = scope.memberCertificate
 			case "unavailable chain":
 				candidate.chain = nil
 			case "other caller certificate":
-				scope.memberCertificate = candidate.certificate
+				scope.memberCertificate = candidate.admission.CertificateID
 			case "other issuer registry":
 				scope.personRegistry = "https://another-registry.example"
 			}
@@ -201,4 +221,73 @@ func TestDesktopLocalAgentBindingWithSelectedPeople(t *testing.T) {
 	if bad.exit == 0 || !strings.Contains(string(bad.stdout), "no terminal in the Desktop fixture") {
 		t.Fatalf("wrong issuer domain did not refuse headlessly: %d %s", bad.exit, bad.stdout)
 	}
+
+	t.Run("rekey leaves the seat row unrevoked", func(t *testing.T) {
+		t.Chdir(processDirectory)
+		teamAuthority, err := orgcreate.OpenFounderTeamAuthority(world.home, team)
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldTeamKey := didOf(teamAuthority.Key)
+		teamAuthority.Close()
+		controller, err := orgcreate.LoadProtectedKey(filepath.Join(world.home, "controller.key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer clear(controller)
+		nextKey := newKey(t)
+		defer clear(nextKey)
+		rotateTeamKeyAtRegistry(t, stack, world.pin, world.domain, "admin", oldTeamKey, didOf(nextKey), controller)
+
+		registry := awid.NewAWIDRegistryClient(stack.RegistryHTTPClient(t), resolver)
+		if err := registry.Resolver.TrustRegistryOrigin(world.pin); err != nil {
+			t.Fatal(err)
+		}
+		// Reissue only the caller under the new key. A new alias avoids
+		// modifying any of the omitted rows and their revocation history.
+		renewed, err := awid.SignTeamCertificate(nextKey, awid.TeamCertificateFields{
+			Team: team, MemberDIDAW: founder.ID, MemberDIDKey: personRecord.DIDKey,
+			Alias: "renewed-founder", IdentityScope: awid.IdentityModeGlobal,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := registry.RegisterCertificate(ctx, world.pin, world.domain, "admin", renewed, nextKey); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := executePersonInstallCert(ctx, founderSelection, world.domain, "admin", renewed.CertificateID, world.pin, true, resolver); err != nil {
+			t.Fatal(err)
+		}
+		oldSeatStatus, err := registry.GetTeamCertificateStatus(ctx, world.pin, world.domain, "admin", certificate.CertificateID)
+		if err != nil || oldSeatStatus.Status != "active" || oldSeatStatus.RevokedAt != nil || oldSeatStatus.TeamDIDKey != didOf(nextKey) {
+			t.Fatalf("the omitted seat must still appear unrevoked under a different current key: %+v, %v", oldSeatStatus, err)
+		}
+		if err := registry.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: world.pin, Certificate: renewed}); err != nil {
+			t.Fatalf("the reissued caller must pass: %v", err)
+		}
+		newScope := scopeFor(founder)
+		bound, err := readDesktopLocalAgent(ctx, founderSelection, newScope, launch.id, launch, resolver)
+		var refused *refusal
+		if !errors.As(err, &refused) || refused.code != codeSeatBindingMismatch || bound.participant != "" ||
+			!strings.Contains(err.Error(), "does not match the registry's") {
+			t.Fatalf("a rotated-out seat was projected for the current caller: %+v, %v", bound, err)
+		}
+		t.Log("old seat remains active in status after rotation, but its signature is under the old key and the Desktop read refused")
+
+		renewedSeat, err := awid.SignTeamCertificate(nextKey, awid.TeamCertificateFields{
+			Team: team, MemberDIDKey: seatKey, Alias: "renewed-desktop-agent", IdentityScope: awid.IdentityModeLocal,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := registry.RegisterCertificate(ctx, world.pin, world.domain, "admin", renewedSeat, nextKey); err != nil {
+			t.Fatal(err)
+		}
+		updated := launch
+		updated.admission, updated.certificate = admissionFor(renewedSeat), renewedSeat
+		bound, err = readDesktopLocalAgent(ctx, founderSelection, newScope, launch.id, updated, resolver)
+		if err != nil || bound.participant != seatKey || bound.responsiblePerson != founder.ID {
+			t.Fatalf("a current seat certificate did not project the same local peer: %+v, %v", bound, err)
+		}
+	})
 }
