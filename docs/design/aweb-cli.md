@@ -1044,15 +1044,21 @@ Hosted sign-in inputs and custody:
   signature it checks the identity it retains on this machine; whoever accepts
   the signature checks that the identity is current. Existing explicit keychain-person
   selection retains its own terminal/unlock contract.
-- `aweb auth status` verifies the selected hosted session and current identity.
-  `aweb auth logout` revokes that session and retains the person's original
-  key and memberships. Either accepts ADDRESS to select a retained sign-in.
+- `aweb auth status` verifies the selected hosted session and current identity,
+  or the selected own-domain founder's retained custody and current registration.
+  `aweb auth logout` revokes a hosted session and retains the person's original
+  key and memberships. Either accepts ADDRESS to inspect or revoke a retained sign-in.
   The frozen `aw` device login and its status/logout remain unchanged.
-- A successful first login or founding selects that exact person only if no
-  different person is already selected. Another valid selection is retained
-  with a `selection.status: retained_other` advisory after successful
-  completion; the new identity and original issuance are still retained. `aweb auth select ADDRESS` explicitly selects a current hosted
-  identity from its original protected home. For an existing own-domain person,
+- On the invocation that starts the public writes for a new own-domain
+  founding, successful completion selects the verified founder in place of
+  the hosted login that was selected when the command started, provided that
+  exact login is still selected. Both profiles remain available. Pending or
+  refused creation leaves selection alone. A retry after public writes began
+  preserves a different selected person and reports `selection.status: retained_other`.
+  A successful registration or founding otherwise selects the exact person
+  when nobody else is selected. `aweb auth select ADDRESS` explicitly
+  selects a current hosted identity from its original protected home.
+  For an existing own-domain person,
   use `aweb auth select --founder-home DIR --root-domain DOMAIN`. Selection
   reports the exact did:aw and domain and grants neither registration nor team
   membership. Person-facing consumers require explicit `--human ID` and
@@ -1138,12 +1144,14 @@ Hosted organisation creation:
 
 Own-domain signer and result details:
 
-- A completed founding or registered login preserves another valid selected
-  person and still succeeds. Its public result carries
+- A completed founding or registered login that retains another valid person
+  still succeeds. Its public result carries
   `selection: {status: "retained_other", did_aw, domain, message}`, naming
   `aweb auth select` for an explicit switch. The message carries no custody
-  path. An invalid selection, custody failure or I/O error still refuses;
-  a retained default never weakens current identity or membership checks.
+  path. An invalid selection, custody failure or I/O error still refuses.
+  Own-domain create requires an environment without an acting agent identity
+  or recognised agent-runtime marker. A recognised agent runtime cannot
+  obtain team creation authority from an ambient selected founder.
 
 - `--home DIRECTORY` selects the protected local founder setup (default:
   `~/.config/aw/founder/DOMAIN`, outside the directory whose `aweb-org.yaml` is

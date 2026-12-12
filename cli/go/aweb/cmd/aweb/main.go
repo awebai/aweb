@@ -138,7 +138,7 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(newIDCommand())
 	root.AddCommand(newTeamCommand())
 	root.AddCommand(newOrgCommand())
-	root.AddCommand(foundercli.NewAuthCommand())
+	root.AddCommand(foundercli.NewAuthCommand(teamServiceResolver))
 	root.AddCommand(newInitCommand())
 	root.AddCommand(newChannelCommand())
 	root.AddCommand(newWakeCommand())

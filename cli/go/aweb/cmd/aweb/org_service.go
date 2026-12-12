@@ -13,12 +13,10 @@ import (
 )
 
 // serveFounding has a service serve the teams of the own-domain founding
-// out, as id team register and set-server do for one team, and connects the
-// founder to the first of them. Without service it is the hosted one where
-// the hosted registry records the organisation; another registry's needs
-// naming, and its teams are left as they are until it is.
-// out says which service serves them, if one does.
-func serveFounding(ctx context.Context, out *orgcreate.Result, service string, resolver awid.TXTResolver, errOut io.Writer) error {
+// out, as id team register and set-server do for one team. The hosted registry
+// defaults to the hosted service. With another registry and no named service,
+// the teams keep their existing state. The result records the published service.
+func serveFounding(ctx context.Context, out *orgcreate.Result, service string, resolver awid.TXTResolver) error {
 	named := service != ""
 	if !named && out.Registry == orgcreate.DefaultFounderRegistry {
 		service = foundercli.DefaultTeamService
@@ -47,13 +45,17 @@ func serveFounding(ctx context.Context, out *orgcreate.Result, service string, r
 		return err
 	}
 	out.Service = serving
-	if out.MainTeamID != "" {
-		person := &personSelection{ID: out.FounderID, Domain: out.Domain, Show: errOut}
-		personAt(person)
-		defer askPassphraseOnce(person)()
-		out.Connected = connectJoined(ctx, person, "", out.MainTeamID, resolver, errOut)
-	}
 	return nil
+}
+
+func connectFounding(ctx context.Context, out *orgcreate.Result, resolver awid.TXTResolver, errOut io.Writer) {
+	if out.Service == "" || out.MainTeamID == "" || out.Selection != nil {
+		return
+	}
+	person := &personSelection{ID: out.FounderID, Domain: out.Domain, Show: errOut}
+	personAt(person)
+	defer askPassphraseOnce(person)()
+	out.Connected = connectJoined(ctx, person, "", out.MainTeamID, resolver, errOut)
 }
 
 // serveFounderTeam has the service of the admin team of the founding at home,
