@@ -50,6 +50,8 @@ type orgApply struct {
 	// confirm asks whether to apply what removes something; nil asks the
 	// person at the terminal.
 	confirm awid.ConfirmPrompt
+	// Internal evidence input for the selected own-domain apply authority.
+	membership orgMembershipArtifact
 }
 
 // runOrgApply publishes the working directory's aweb-org.yaml as the
@@ -104,7 +106,10 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 			return refuse("organization_changed", "The organization changed meanwhile, so nothing was applied. See how aweb-org.yaml differs now with aweb org plan.")
 		}
 	}
-	if err := orgcreate.Apply(ctx, home, definition.Organization, plan.client, plan.record); err != nil {
+	check := func() error {
+		return plan.checkPermanentAgents(ctx, resolver, definition.Organization, request.membership)
+	}
+	if err := orgcreate.Apply(ctx, home, definition.Organization, plan.client, plan.record, check); err != nil {
 		var refused *orgcreate.Error
 		if errors.As(err, &refused) {
 			return refuse(refused.Code, "%s", refused.Message)
