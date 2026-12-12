@@ -17,7 +17,7 @@ from awid.external_authority import (
     canonical_registry_origin,
     discover_registry_authority,
 )
-from awid.external_registry import StrictExternalRegistry
+from awid.external_registry import ContactDomainEvidence, StrictExternalRegistry
 from awid.federation_errors import FederationAuthorityError
 
 from .authority import AuthorityClaim, FederationAuthorityCore
@@ -211,6 +211,17 @@ class FederationAuthorityActivation:
             raise FederationAuthorityError("sender_route_mismatch", did_aw=claim.did_aw)
         return AuthorizedFederationSender(
             resolved.token, resolved.canonical_address, resolved.delivery_origin
+        )
+
+    async def read_contact_domain(
+        self, domain: str, *, sender: tuple[str, str, str] | None = None
+    ) -> ContactDomainEvidence | None:
+        try:
+            authority = await self._discover_registry_authority(domain)
+        except FederationAuthorityError:
+            return None
+        return await self.resolver.fetch_contact_domain(
+            domain, authority=authority, sender=sender
         )
 
     async def resolve_contact(

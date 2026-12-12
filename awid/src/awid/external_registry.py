@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import socket
 import ssl
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
@@ -25,7 +26,12 @@ from awid.external_http import PinnedRegistryHTTP, escaped_path_component
 from awid.federation_errors import FederationAuthorityError
 from awid.log import canonical_server_origin
 from awid.did import validate_did, validate_stable_id
-from awid.id_certificates import namespace_authority_valid
+from awid.id_certificates import (
+    NamespaceEpochSnapshot,
+    NamespaceEpochsError,
+    decode_namespace_epoch_snapshot,
+    namespace_authority_valid,
+)
 from awid.identity_log_verify import (
     IdentityCheckpoint,
     VerifiedIdentityLog,
@@ -46,6 +52,8 @@ class RegistryHTTP(Protocol):
         bypass_cache: bool = False,
         not_found_reason: str = "sender_identity_not_found",
     ) -> Any: ...
+
+    async def read_namespace_status(self, domain: str) -> Any: ...
 
     async def aclose(self) -> None: ...
 
@@ -75,6 +83,13 @@ class SystemHostResolver:
             if address not in addresses:
                 addresses.append(address)
         return tuple(addresses)
+
+
+@dataclass(frozen=True)
+class ContactDomainEvidence:
+    origin: str
+    namespace_id: str
+    snapshot: NamespaceEpochSnapshot
 
 
 @dataclass(frozen=True)
@@ -187,6 +202,80 @@ class StrictExternalRegistry:
         except TimeoutError as exc:
             raise FederationAuthorityError("sender_registry_unavailable") from exc
 
+    async def fetch_contact_domain(
+        self,
+        domain: str,
+        *,
+        authority: RegistryAuthority,
+        sender: tuple[str, str, str] | None = None,
+    ) -> ContactDomainEvidence | None:
+        """Read exact namespace continuity and, for delivery, the concrete sender."""
+        try:
+            async with asyncio.timeout(self.deadline_seconds):
+                client, _ = await self._client(authority, 1)
+                namespace, controller = await self._verified_namespace(
+                    client,
+                    domain,
+                    authority,
+                    bypass_cache=True,
+                    not_found_reason="sender_identity_not_found",
+                )
+                namespace_id = namespace.get("namespace_id")
+                if (
+                    not isinstance(namespace_id, str)
+                    or not namespace_id
+                    or namespace.get("verification_status") != "verified"
+                    or authority.selection != "dns"
+                ):
+                    return None
+                if sender is not None:
+                    address, did_aw, did_key = sender
+                    if canonical_protocol_address(address).split("/", 1)[0] != domain:
+                        return None
+                    current = await self._fetch_evidence(
+                        address,
+                        authority_generation=1,
+                        checkpoint=None,
+                        bypass_cache=True,
+                        discovered_authority=authority,
+                        not_found_reason="sender_identity_not_found",
+                        require_delivery=False,
+                    )
+                    if (
+                        current.canonical_address != address
+                        or current.did_aw != did_aw
+                        or current.current_did_key != did_key
+                        or current.controller_did != controller
+                    ):
+                        return None
+                acquired_at = time.monotonic_ns()
+                snapshot = decode_namespace_epoch_snapshot(
+                    await client.read_namespace_status(domain),
+                    domain,
+                    acquired_monotonic_ns=acquired_at,
+                )
+                if (
+                    snapshot.age_seconds() > 5
+                    or not namespace_authority_valid(
+                        domain,
+                        {
+                            "domain": domain,
+                            "dns_name": authority.authority_name,
+                            "inherited": authority.inherited,
+                            "controller_key": authority.controller_did,
+                        },
+                        snapshot.open_epoch.did_key,
+                        snapshot.delegation,
+                    )
+                    or snapshot.open_epoch.did_key != controller
+                ):
+                    return None
+                return ContactDomainEvidence(
+                    authority.registry_origin, namespace_id, snapshot
+                )
+        except (FederationAuthorityError, NamespaceEpochsError, TimeoutError):
+            return None
+
     async def _fetch_evidence(
         self,
         address: str,
@@ -196,6 +285,7 @@ class StrictExternalRegistry:
         bypass_cache: bool,
         discovered_authority: RegistryAuthority | None,
         not_found_reason: str,
+        require_delivery: bool = True,
     ) -> ExternalAuthorityEvidence:
         canonical_address = canonical_protocol_address(address)
         domain, name = canonical_address.split("/", 1)
@@ -209,45 +299,13 @@ class StrictExternalRegistry:
                 origin_context=self.origin_context,
             )
         client, approved_ips = await self._client(authority, authority_generation)
-        namespace = await self._object(
+        _, controller_did = await self._verified_namespace(
             client,
-            f"/v1/namespaces/{escaped_path_component(domain)}",
+            domain,
+            authority,
             bypass_cache=bypass_cache,
             not_found_reason=not_found_reason,
         )
-        namespace_domain = namespace.get("domain")
-        namespace_controller = namespace.get("controller_did")
-        if not isinstance(namespace_domain, str) or not isinstance(
-            namespace_controller, str
-        ):
-            raise FederationAuthorityError("sender_address_did_mismatch")
-        try:
-            canonical_namespace_domain = canonical_protocol_domain(namespace_domain)
-        except FederationAuthorityError as exc:
-            raise FederationAuthorityError("sender_address_did_mismatch") from exc
-        if canonical_namespace_domain != domain:
-            raise FederationAuthorityError("sender_address_did_mismatch")
-        if not validate_did(namespace_controller):
-            raise FederationAuthorityError("sender_registry_protocol_invalid")
-        if (
-            authority.selection == "dns"
-            and namespace_controller != authority.controller_did
-        ):
-            # Preserve inherited same-key namespaces without a delegation witness.
-            if not authority.inherited or not namespace_authority_valid(
-                domain,
-                {
-                    "domain": domain,
-                    "dns_name": authority.authority_name,
-                    "inherited": authority.inherited,
-                    "controller_key": authority.controller_did,
-                },
-                namespace_controller,
-                namespace.get("delegation"),
-            ):
-                raise FederationAuthorityError("sender_address_did_mismatch")
-        controller_did = namespace_controller
-
         statement = authority_statement(
             authority_name=authority.authority_name,
             controller_did=controller_did,
@@ -290,12 +348,17 @@ class StrictExternalRegistry:
             else address_row.get("delivery_origin")
         )
         if not isinstance(delivery_origin, str) or not delivery_origin:
-            raise FederationAuthorityError("sender_route_missing", did_aw=did_aw)
-        try:
-            if canonical_server_origin(delivery_origin) != delivery_origin:
-                raise FederationAuthorityError("sender_registry_protocol_invalid")
-        except ValueError as exc:
-            raise FederationAuthorityError("sender_registry_protocol_invalid") from exc
+            if require_delivery:
+                raise FederationAuthorityError("sender_route_missing", did_aw=did_aw)
+            delivery_origin = ""
+        else:
+            try:
+                if canonical_server_origin(delivery_origin) != delivery_origin:
+                    raise FederationAuthorityError("sender_registry_protocol_invalid")
+            except ValueError as exc:
+                raise FederationAuthorityError(
+                    "sender_registry_protocol_invalid"
+                ) from exc
         address_id = address_row.get("address_id")
         if address_id is not None and not isinstance(address_id, str):
             raise FederationAuthorityError("sender_registry_protocol_invalid")
@@ -368,6 +431,54 @@ class StrictExternalRegistry:
             verified_log=verified,
             verified_checkpoint=checkpoint,
         )
+
+    async def _verified_namespace(
+        self,
+        client: RegistryHTTP,
+        domain: str,
+        authority: RegistryAuthority,
+        *,
+        bypass_cache: bool,
+        not_found_reason: str,
+    ) -> tuple[dict[str, Any], str]:
+        namespace = await self._object(
+            client,
+            f"/v1/namespaces/{escaped_path_component(domain)}",
+            bypass_cache=bypass_cache,
+            not_found_reason=not_found_reason,
+        )
+        namespace_domain = namespace.get("domain")
+        namespace_controller = namespace.get("controller_did")
+        if not isinstance(namespace_domain, str) or not isinstance(
+            namespace_controller, str
+        ):
+            raise FederationAuthorityError("sender_address_did_mismatch")
+        try:
+            canonical_namespace_domain = canonical_protocol_domain(namespace_domain)
+        except FederationAuthorityError as exc:
+            raise FederationAuthorityError("sender_address_did_mismatch") from exc
+        if canonical_namespace_domain != domain:
+            raise FederationAuthorityError("sender_address_did_mismatch")
+        if not validate_did(namespace_controller):
+            raise FederationAuthorityError("sender_registry_protocol_invalid")
+        if (
+            authority.selection == "dns"
+            and namespace_controller != authority.controller_did
+        ):
+            # Preserve inherited same-key namespaces without a delegation witness.
+            if not authority.inherited or not namespace_authority_valid(
+                domain,
+                {
+                    "domain": domain,
+                    "dns_name": authority.authority_name,
+                    "inherited": authority.inherited,
+                    "controller_key": authority.controller_did,
+                },
+                namespace_controller,
+                namespace.get("delegation"),
+            ):
+                raise FederationAuthorityError("sender_address_did_mismatch")
+        return namespace, namespace_controller
 
     async def _object(
         self,

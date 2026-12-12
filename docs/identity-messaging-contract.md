@@ -120,6 +120,28 @@ The modes are:
   and sender `did:aw`. Verified team membership does not authorize delivery.
   User-facing label: **Contacts only**.
 
+A global recipient may also opt in to a verified organization domain with
+`aweb contacts add --domain example.org`, inspect domain opt-ins with
+`aweb contacts list --domains`, or withdraw one with
+`aweb contacts remove --domain example.org`. The separate
+`/v1/contacts/domains` collection uses existing contacts read and write
+authority for the recipient's stable identity. Each opt-in records the
+registry, namespace and current controller epoch. Continuous verified
+rotation preserves that opt-in. Replacement, a different registry or
+namespace, or unavailable continuity evidence requires a new verified
+selection before that domain can admit a sender.
+
+Restricted inbound modes consider a domain only after the existing
+shared-team and exact-contact decisions. An active exact-address entry with
+a missing or different accepted binding prevents falling through to a domain
+opt-in for that address. Domain admission requires a message verified by the
+ordinary rules and a fresh authoritative binding of the concrete sender
+address, stable identity and current signing key. It matches the complete
+canonical domain. A subdomain, local alias, label or unavailable binding
+cannot supply this authorization. A domain-only delivery does not create an
+exact contact. `open` and the local participant rules retain their behavior.
+
+
 Rows without an explicit `inbound_mode` require migration and must fail with an
 explicit migration-required diagnostic rather than silently widening to open.
 

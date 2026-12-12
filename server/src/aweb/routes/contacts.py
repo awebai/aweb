@@ -2,13 +2,19 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from awid.external_authority import canonical_protocol_domain
 from awid.federation_errors import FederationAuthorityError
 from awid.signing import canonical_json_bytes, verify_did_key_signature
 
 from aweb.client_address import request_client_address
+from aweb.messaging.contact_domains import (
+    add_contact_domain,
+    list_contact_domains,
+    remove_contact_domain,
+)
 from aweb.messaging.handle_addresses import normalize_hosted_handle_reference
 from aweb.messaging.contacts import (
     CONTACT_ADDRESS_PATTERN,
@@ -187,6 +193,72 @@ async def list_contacts_route(
 ) -> ListContactsResponse:
     contacts = await list_contacts(db, owner_dids=_owner_dids(identity))
     return ListContactsResponse(contacts=[ContactView(**c) for c in contacts])
+
+
+class ContactDomain(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    domain: str = Field(min_length=1, max_length=254)
+
+
+class ContactDomainList(BaseModel):
+    domains: list[str]
+
+
+def _domain_for_contact(value: str) -> str:
+    try:
+        return canonical_protocol_domain(value)
+    except FederationAuthorityError as exc:
+        raise HTTPException(422, "Use an exact organization domain.") from exc
+
+
+def _domain_contact_owner(identity: MessagingAuth) -> str:
+    owner = (identity.did_aw or "").strip()
+    if not owner.startswith("did:aw:"):
+        raise HTTPException(403, "Domain contacts require a global recipient identity.")
+    return owner
+
+
+@router.post("/domains", response_model=ContactDomain)
+async def create_contact_domain(
+    request: Request,
+    payload: ContactDomain,
+    db=Depends(get_db),
+    identity: MessagingAuth = Depends(get_messaging_auth),
+) -> ContactDomain:
+    owner = _domain_contact_owner(identity)
+    domain = _domain_for_contact(payload.domain)
+    authority = getattr(request.app.state, "federation_authority", None)
+    evidence = await authority.read_contact_domain(domain) if authority else None
+    if evidence is None:
+        raise HTTPException(
+            503, "The organization's verified authority is unavailable."
+        )
+    await add_contact_domain(db, owner=owner, domain=domain, evidence=evidence)
+    return ContactDomain(domain=domain)
+
+
+@router.get("/domains", response_model=ContactDomainList)
+async def list_contact_domains_route(
+    db=Depends(get_db),
+    identity: MessagingAuth = Depends(get_messaging_auth),
+) -> ContactDomainList:
+    rows = await list_contact_domains(db, owner=_domain_contact_owner(identity))
+    return ContactDomainList(domains=rows)
+
+
+@router.delete("/domains/{domain}")
+async def delete_contact_domain(
+    domain: str,
+    db=Depends(get_db),
+    identity: MessagingAuth = Depends(get_messaging_auth),
+) -> dict:
+    removed = await remove_contact_domain(
+        db, owner=_domain_contact_owner(identity), domain=_domain_for_contact(domain)
+    )
+    if not removed:
+        raise HTTPException(404, "Domain contact not found.")
+    return {"deleted": True}
 
 
 @router.delete("/{contact_id}")

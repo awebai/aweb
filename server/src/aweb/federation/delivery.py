@@ -500,12 +500,14 @@ async def _authorize_policy(
     recipient: Mapping,
     stored_route_continuation: bool,
     registry_client,
-) -> None:
+    domain_authority=None,
+) -> bool:
     try:
-        await authorize_delivery(
+        admitted = await authorize_delivery(
             TransactionInfra(None, tx),
             recipient=recipient,
             registry_client=registry_client,
+            domain_authority=domain_authority,
             sender=DeliverySender(
                 did=envelope.sender_did_aw,
                 address=envelope.sender_address,
@@ -515,6 +517,7 @@ async def _authorize_policy(
             if stored_route_continuation
             else DeliveryAttempt.FIRST_CONTACT,
         )
+        return admitted.domain_contact
     except DeliveryPolicyRefused as exc:
         raise FederationPolicyRefused(exc) from exc
     except (HTTPException, RegistryClientUnavailable) as exc:
@@ -928,6 +931,7 @@ async def _deliver_federated_phase_b(
     id_chain: dict | None = None,
     authority_token: AuthoritySecurityToken | None,
     registry_client,
+    domain_authority=None,
     stored_route_continuation: bool = False,
     stored_route_snapshot: dict | None = None,
     before_commit: BeforeCommit | None = None,
@@ -1006,19 +1010,23 @@ async def _deliver_federated_phase_b(
             envelope=envelope,
             storage_agent_ids=locked_residence.storage_agent_ids,
         )
-        await _authorize_policy(
+        via_domain_contact = await _authorize_policy(
             tx,
             envelope=envelope,
             recipient=recipient,
             registry_client=registry_client,
+            domain_authority=domain_authority if authority_token is not None else None,
             stored_route_continuation=stored_route_continuation,
         )
-        await _ensure_sender_contact(
-            tx,
-            envelope=envelope,
-            recipient=recipient,
-            controller_did=controller_did,
-        )
+        # A domain allowance is revocable as a domain and cannot become an
+        # independent exact-contact allowance merely by receiving the message.
+        if not via_domain_contact:
+            await _ensure_sender_contact(
+                tx,
+                envelope=envelope,
+                recipient=recipient,
+                controller_did=controller_did,
+            )
         existing_conversation = await tx.fetch_one(
             "SELECT 1 FROM {{tables.conversations}} WHERE conversation_id = $1",
             UUID(str(envelope.conversation_id)),
@@ -1132,6 +1140,7 @@ async def deliver_federated_phase_b(
     id_chain: dict | None = None,
     authority_token: AuthoritySecurityToken | None,
     registry_client,
+    domain_authority=None,
     stored_route_continuation: bool = False,
     stored_route_snapshot: dict | None = None,
     before_commit: BeforeCommit | None = None,
@@ -1147,6 +1156,7 @@ async def deliver_federated_phase_b(
             id_chain=id_chain,
             authority_token=authority_token,
             registry_client=registry_client,
+            domain_authority=domain_authority,
             stored_route_continuation=stored_route_continuation,
             stored_route_snapshot=stored_route_snapshot,
             before_commit=before_commit,
