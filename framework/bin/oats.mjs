@@ -3030,6 +3030,10 @@ async function spawnCmd() {
   // --team <label>: the one team this start joins (aweb product spec §14), checked against the soul's teams here.
   const teamFlag = flag("team");
   if (teamFlag === true || (teamFlag !== undefined && !String(teamFlag).trim())) bail("E_BAD_ARGS", "--team needs a team label");
+  const { permanentForegroundFD } = await import("../lib/permanent-run-foreground.mjs");
+  if (permanentForegroundFD() !== null && flag("permanent") === undefined) {
+    bail("E_BAD_ARGS", "--identity-home before spawn requires an explicit permanent declaration");
+  }
   let root;
   // A spawn needs a workspace deployment (lead decision c3-1): no oats-local.yaml
   // in reach is E_LOCAL_MISSING, before anything else is read. The agents root is

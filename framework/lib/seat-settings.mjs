@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { isFrameworkPair } from "./framework-pair.mjs";
 import { MESSAGING } from "./organisation.mjs";
 import { permanentFixtureOwnerFD } from "./permanent-run-fixture-owner.mjs";
+import { permanentForegroundFD } from "./permanent-run-foreground.mjs";
 import { PKG_ROOT } from "./version.mjs";
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -51,7 +52,7 @@ export function preparePermanentAgent(declaration) {
     owner_did_aw: declaration.owner,
   };
   const { json } = ask(path, ["id", "permanent-run", "prepare", "--request-json", "-", "--json"],
-    JSON.stringify(request) + "\n", permanentFixtureOwnerFD());
+    JSON.stringify(request) + "\n", permanentForegroundFD() ?? permanentFixtureOwnerFD());
   const binding = json?.binding;
   if (!binding || Object.keys(json).length !== 1 || Object.keys(binding).length !== PERMANENT_BINDING_FIELDS.length ||
       !PERMANENT_BINDING_FIELDS.every((key) => Object.hasOwn(binding, key) && typeof binding[key] === "string" && binding[key] !== "") ||

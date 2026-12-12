@@ -45,6 +45,12 @@ func main() {
 }
 
 func run() int {
+	if len(os.Args) == 2 && os.Args[1] == foregroundOwnerChild {
+		if err := nativeForegroundOwner(os.Stdin); err != nil {
+			return 1
+		}
+		return 0
+	}
 	return runCLI(os.Args[1:], os.Stdout, os.Stderr)
 }
 
@@ -63,6 +69,12 @@ func runCLI(args []string, out, errOut io.Writer) int {
 	root.SetArgs(args)
 	// newRootCommand sets the root's output to its tracked stdout.
 	stdout := root.OutOrStdout().(*trackedWriter)
+	if attached, err := attachedPermanentForeground(args, stdout); attached {
+		if err != nil {
+			return reportCommandError(root, stdout, err, true)
+		}
+		return 0
+	}
 	if err := attachPermanentRunFixture(root, args); err != nil {
 		return reportCommandError(root, stdout, err, true)
 	}
