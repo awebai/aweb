@@ -1052,8 +1052,9 @@ Hosted sign-in inputs and custody:
 - On the invocation that starts the public writes for a new own-domain
   founding, successful completion selects the verified founder in place of
   the hosted login that was selected when the command started, provided that
-  exact login is still selected. Both profiles remain available. Pending or
-  refused creation leaves selection alone. A retry after public writes began
+  exact login is still selected. If the selection was cleared meanwhile, it
+  stays empty. Both profiles remain available. Pending or refused creation
+  leaves selection alone. A retry after public writes began
   preserves a different selected person and reports `selection.status: retained_other`.
   A successful registration or founding otherwise selects the exact person
   when nobody else is selected. `aweb auth select ADDRESS` explicitly
