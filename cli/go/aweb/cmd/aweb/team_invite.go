@@ -509,11 +509,13 @@ func resolveRegisteredPerson(ctx context.Context, resolver awid.TXTResolver, id,
 	}
 	chain, err := awid.RegisteredIDChain(evidence.Status, id)
 	if err != nil {
-		// A missing row in an invalid snapshot does not establish that
-		// the owner is unregistered.
-		if reportOwnerStatus && (errors.Is(err, awid.ErrMalformedIDStatus) ||
-			awid.CheckIDChain(nil, subject, evidence, domain).Diagnostic() != "") {
-			return invitedPerson{}, permanentOwnerStatusFailure(awid.ErrMalformedIDStatus)
+		if reportOwnerStatus {
+			if errors.Is(err, awid.ErrMalformedIDStatus) {
+				return invitedPerson{}, permanentOwnerStatusFailure(err)
+			}
+			// An absent row in the raw status can mean omission or an explicit
+			// missing assertion. Only the checked snapshot distinguishes them.
+			return invitedPerson{}, permanentOwnerChainRefusal(awid.CheckIDChain(nil, subject, evidence, domain), evidence, domain, id)
 		}
 		return invitedPerson{}, fmt.Errorf("%s is not a registered ID of %s at %s: %w", id, domain, registry, err)
 	}
@@ -523,18 +525,10 @@ func resolveRegisteredPerson(ctx context.Context, resolver awid.TXTResolver, id,
 	}
 	verdict := awid.CheckIDChain(chain, subject, evidence, domain)
 	if verdict.IdentityValid == nil || !*verdict.IdentityValid {
-		err := fmt.Errorf("%s is not a current ID of %s at %s: %s", id, domain, registry, verdict.Refusal)
 		if reportOwnerStatus {
-			switch {
-			case verdict.Diagnostic() != "":
-				return invitedPerson{}, permanentOwnerStatusFailure(awid.ErrMalformedIDStatus)
-			case verdict.Outcome == awid.IDChainOutcomeUnavailable:
-				return invitedPerson{}, permanentOwnerStatusFailure(err)
-			case verdict.Refusal == awid.IDRefusalSubjectMismatch:
-				return invitedPerson{}, withErrorCode("owner_identity_mismatch", err)
-			}
+			return invitedPerson{}, permanentOwnerChainRefusal(verdict, evidence, domain, id)
 		}
-		return invitedPerson{}, err
+		return invitedPerson{}, fmt.Errorf("%s is not a current ID of %s at %s: %s", id, domain, registry, verdict.Refusal)
 	}
 	if verdict.Kind == nil || *verdict.Kind != awid.IDCertificateKindHuman {
 		return invitedPerson{}, refuse("not_a_person", "%s is not a person's ID: a team invitation is for a person", id)

@@ -135,6 +135,28 @@ func permanentOwnerStatusFailure(cause error) error {
 	return result
 }
 
+func permanentOwnerChainRefusal(verdict awid.IDChainVerdict, evidence *awid.IDChainEvidence, domain, id string) error {
+	reason := fmt.Errorf("The owner's current identity could not be verified (%s).", verdict.Refusal)
+	switch {
+	case verdict.Diagnostic() != "":
+		return permanentOwnerStatusFailure(awid.ErrMalformedIDStatus)
+	case verdict.Outcome == awid.IDChainOutcomeUnavailable || verdict.Refusal == "":
+		return permanentOwnerStatusFailure(reason)
+	case verdict.Refusal == awid.IDRefusalUnregisteredIdentity:
+		// A chain verdict can report a missing ancestor. Require the checked
+		// missing assertion for the selected owner before naming them absent.
+		_, err := awid.RegisteredIDHead(evidence, domain, id)
+		if awid.IDRefusalCode(err) != awid.IDRefusalUnregisteredIdentity {
+			return permanentOwnerStatusFailure(reason)
+		}
+		return withErrorCode(string(verdict.Refusal), errors.New("The owner is unregistered at the verified issuer."))
+	case verdict.Refusal == awid.IDRefusalSubjectMismatch:
+		return withErrorCode("owner_identity_mismatch", reason)
+	default:
+		return reason
+	}
+}
+
 func (p *orgPlan) recheckPermanentAgent(ctx context.Context, resolver awid.TXTResolver, domain string, check orgPermanentCheck) error {
 	current, err := p.resolvePermanentAgent(ctx, resolver, domain, check.declaration)
 	if err != nil {
