@@ -30,7 +30,7 @@ func newMailThreadsCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := commandContext(cmd)
-			c, err := newMessagingClient(ctx, cmd, keysForReading)
+			c, err := newWorkerMailClient(ctx, cmd, keysForReading)
 			if err != nil {
 				return err
 			}

@@ -21,6 +21,11 @@ import (
 // publish-if-needed mode, and a send refused when no discovery target has the
 // key.
 func (c *messaging) prepareToEncrypt(ctx context.Context) error {
+	// A grant worker opens and creates envelopes through its resident's
+	// custody RPC. It never creates or renews a key in the grant home.
+	if c.Home.State == standinghome.StateGrantSeat {
+		return nil
+	}
 	if c.person != nil {
 		return personPlaintextOnly()
 	}

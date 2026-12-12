@@ -61,7 +61,7 @@ func newMailShowCmd() *cobra.Command {
 				return errors.New("--envelope exports one exact message: pass --message-id")
 			}
 			ctx := commandContext(cmd)
-			c, err := newMessagingClient(ctx, cmd, keysForReading)
+			c, err := newWorkerMailClient(ctx, cmd, keysForReading)
 			if err != nil {
 				return err
 			}
@@ -219,6 +219,21 @@ func newWorkerMailClient(ctx context.Context, cmd *cobra.Command, use keyUse) (m
 	return buildMessagingClient(ctx, cmd, use, newTeamClient, true)
 }
 
+func newWorkerMailSender(ctx context.Context, cmd *cobra.Command, use keyUse, continuation bool) (messaging, error) {
+	build := newTeamClient
+	if continuation {
+		build = continuationTeamClient
+	}
+	m, err := buildMessagingClient(ctx, cmd, use, build, true)
+	if err != nil {
+		return messaging{}, err
+	}
+	if m.Home.State == standinghome.StateGrantSeat && !m.grantCustody {
+		return messaging{}, refuse("custody_unavailable", "This run grant has no resident custody socket. Start resident custody and mint a new run grant with its socket.")
+	}
+	return m, nil
+}
+
 func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, build func(context.Context, standinghome.Home, string, ...localCheck) (*aweb.Client, standinghome.Service, error), allowGrant bool) (messaging, error) {
 	if p, err := actingPerson(cmd); err != nil {
 		return messaging{}, err
@@ -230,11 +245,15 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	if home.State == standinghome.StateGrantSeat {
-		client, service, err := grantSeatClient(home, selectedTeam(cmd))
+		client, seat, err := grantSeatClient(home, selectedTeam(cmd))
 		if err != nil {
 			return messaging{}, err
 		}
-		return messaging{Client: client, Service: service, Home: home}, nil
+		socket := strings.TrimSpace(seat.Grant.Custody.SocketPath)
+		if socket != "" {
+			client.SetPlainMessageSigner(&awid.UnixCustodyClient{SocketPath: socket, RequireNeverGrant: seat.Grant.ExpiresAt == "never"})
+		}
+		return messaging{Client: client, Service: seat.Service, Home: home, grantCustody: socket != ""}, nil
 	}
 	var keys *standinghome.EncryptionKey
 	keyring := false
@@ -266,11 +285,12 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 // client's member standing source, which signs through that session.
 type messaging struct {
 	*aweb.Client
-	Keys     *standinghome.EncryptionKey
-	Service  standinghome.Service
-	Home     standinghome.Home
-	person   *humanSigningSession
-	standing *teamStandingSource
+	Keys         *standinghome.EncryptionKey
+	Service      standinghome.Service
+	Home         standinghome.Home
+	person       *humanSigningSession
+	standing     *teamStandingSource
+	grantCustody bool
 }
 
 // Close ends a person's signing session, wiping their unlocked key; a

@@ -43,6 +43,7 @@ func formatWhoPerson(v any) string {
 
 func newWhoCmd() *cobra.Command {
 	var registry string
+	var session bool
 	cmd := &cobra.Command{
 		Use:   "who",
 		Short: "Show who an agent is and who answers for it, or who you are",
@@ -51,6 +52,12 @@ func newWhoCmd() *cobra.Command {
 			"somebody inviting you into a team on their own domain asks you for.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if session {
+				if cmd.Flags().Changed("registry") {
+					return usage("--session uses the run grant's recorded binding. Remove --registry and rerun.")
+				}
+				return runWhoSession(cmd)
+			}
 			if none, err := resolveHome(cmd); err == nil && noHome(none) && registry == "" {
 				if person, err := personlocal.Selected(); err == nil {
 					return printOutput(cmd, whoPerson{ID: person.ID, Domain: person.Domain, Address: person.Address}, formatWhoPerson)
@@ -68,6 +75,7 @@ func newWhoCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&registry, "registry", "", "Registry origin; it must equal the home's pinned registry")
+	cmd.Flags().BoolVar(&session, "session", false, "Show the run grant's recorded subject and local expiry")
 	return cmd
 }
 
