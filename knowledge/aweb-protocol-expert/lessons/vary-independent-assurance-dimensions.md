@@ -27,6 +27,9 @@ The [owner-binding decision](/aweb-protocol-expert/decisions/owner-binding-needs
 applies this separation to responsibility, membership, custody and consent.
 
 Related: [a harness must be shown to fail](/aweb-expert/lessons/a-harness-must-be-shown-to-fail.md).
+[Each field of a walked-file identity check needs its own red test](/aweb-protocol-expert/lessons/each-identity-field-needs-its-own-red.md)
+applies this to a file verifier: it varies how the file changes (in place or
+replaced) while the path stays the same.
 
 # Provenance
 

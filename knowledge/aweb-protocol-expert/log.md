@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-12-05
+* **Harvest**: OKF proposal from seat aweb-protocol-expert-bundle-review with one backing note; claims checked against f6d25b16, e037abf3 and the design document at 40654ff9.
+* **Creation**: lesson [each field of a walked-file identity check needs its own red test](/aweb-protocol-expert/lessons/each-identity-field-needs-its-own-red.md), linked from [vary independent assurance dimensions](/aweb-protocol-expert/lessons/vary-independent-assurance-dimensions.md), which it refines.
+
 ## 2026-11-06
 * **Fix**: review of the db-access proposal on npm gitHead, PubSub release and stream checkouts: hosted specifics in [stream bodies leave the request connection scope](/aweb-protocol-expert/lessons/stream-bodies-leave-the-request-connection-scope.md) and [an npm tarball publish records no gitHead](/aweb-protocol-expert/lessons/npm-tarball-publish-records-no-githead.md) are stated generically or dropped, as the OSS and Cloud boundary requires.
 * **Update**: [SSE cleanup is cancelled on client disconnect](/aweb-protocol-expert/lessons/sse-cleanup-is-cancelled-on-disconnect.md) and [a PubSub release survives any cancellation](/aweb-protocol-expert/decisions/pubsub-release-survives-any-cancellation.md) link each other: the AnyIO shield covers Starlette's disconnect, not native task cancellation.
