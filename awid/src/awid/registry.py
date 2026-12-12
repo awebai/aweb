@@ -8,6 +8,7 @@ import hashlib
 import inspect
 import json
 import logging
+import re
 import time
 from collections.abc import Mapping
 from contextlib import nullcontext
@@ -614,6 +615,14 @@ async def _stream_registry_request(
         )
 
 
+# The status response uses RFC 3339 §5.6. The zoned request parser also
+# accepts ISO 8601 forms that omit seconds or use a different offset syntax.
+_CERTIFICATE_REVOCATION_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
+
+
 def _validate_team_certificate_status(domain: str, name: str, status: Any) -> None:
     """Validate the budgeted response before it can become standing."""
     if not isinstance(status, dict):
@@ -631,7 +640,9 @@ def _validate_team_certificate_status(domain: str, name: str, status: Any) -> No
         raise RegistryError("Invalid AWID certificate status response", status_code=502)
     if revoked_at is not None:
         try:
-            parse_zoned_timestamp(revoked_at)
+            if not _CERTIFICATE_REVOCATION_TIMESTAMP.fullmatch(revoked_at):
+                raise ValueError("revocation timestamp does not match RFC 3339")
+            parse_zoned_timestamp(revoked_at.upper())
         except (ValueError, OverflowError) as exc:
             raise RegistryError(
                 "Invalid AWID certificate revocation timestamp", status_code=502

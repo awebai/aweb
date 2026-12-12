@@ -279,16 +279,22 @@ async def test_pinned_budgeted_status_preserves_response_and_one_lookup(
             assert revoked["status"] == "revoked"
             assert isinstance(revoked["revoked_at"], str)
 
-            def utc_designator(_request, response):
-                status = response.json()
-                status["revoked_at"] = status["revoked_at"].replace("+00:00", "Z")
-                return httpx.Response(200, json=status)
+            wire_timestamps = (
+                "2026-12-11T14:35:00Z",
+                "2026-12-11T20:05:00+05:30",
+                "2026-12-11T14:35:00.125Z",
+                "2026-12-11t14:35:00z",
+            )
+            responses = iter(wire_timestamps)
 
-            registry.transport.fault = utc_designator
-            assert await read("dropped") == {
-                **revoked,
-                "revoked_at": revoked["revoked_at"].removesuffix("+00:00") + "Z",
-            }
+            def with_timestamp(_request, response):
+                return httpx.Response(
+                    200, json={**response.json(), "revoked_at": next(responses)}
+                )
+
+            registry.transport.fault = with_timestamp
+            for timestamp in wire_timestamps:
+                assert await read("dropped") == {**revoked, "revoked_at": timestamp}
             registry.transport.fault = None
             assert await read("missing") is None
 
@@ -315,7 +321,7 @@ async def test_pinned_budgeted_status_preserves_response_and_one_lookup(
             for certificate_id in (
                 "kept",
                 "dropped",
-                "dropped",
+                *(("dropped",) * len(wire_timestamps)),
                 "missing",
                 "kept",
                 "kept",
@@ -337,6 +343,9 @@ async def test_pinned_budgeted_status_preserves_response_and_one_lookup(
         "invalid-did",
         "invalid-revoked-at",
         "unzoned-revoked-at",
+        "missing-seconds",
+        "invalid-offset-minutes",
+        "invalid-calendar-date",
         "missing-revoked-at",
         "wrong-team",
         "inconsistent",
@@ -389,6 +398,12 @@ async def test_unreadable_budgeted_status_is_unavailable_and_never_cached(
                 status.update(status="revoked", revoked_at="invalid")
             elif bad_answer == "unzoned-revoked-at":
                 status.update(status="revoked", revoked_at="2026-01-01T00:00:00")
+            elif bad_answer == "missing-seconds":
+                status.update(status="revoked", revoked_at="2026-12-11T14:35Z")
+            elif bad_answer == "invalid-offset-minutes":
+                status.update(status="revoked", revoked_at="2026-12-11T14:35:00+01:60")
+            elif bad_answer == "invalid-calendar-date":
+                status.update(status="revoked", revoked_at="2026-02-30T14:35:00Z")
             elif bad_answer == "missing-key":
                 del status["team_did_key"]
             elif bad_answer == "missing-revoked-at":
@@ -431,13 +446,15 @@ async def test_unreadable_budgeted_status_is_unavailable_and_never_cached(
                     503 if ambiguous_404 else 502
                 )
 
-            if ambiguous_404:
-                assert (
-                    await direct.get_team_certificate_status_fresh(
-                        domain, NAME, "kept", registry_url=REGISTRY_URL
-                    )
-                    is None
+            read_unbudgeted = ambiguous_404 or bad_answer == "missing-seconds"
+            if read_unbudgeted:
+                unbudgeted = await direct.get_team_certificate_status_fresh(
+                    domain, NAME, "kept", registry_url=REGISTRY_URL
                 )
+                if ambiguous_404:
+                    assert unbudgeted is None
+                else:
+                    assert unbudgeted["revoked_at"] == "2026-12-11T14:35Z"
             registry.transport.fault = None
             assert (
                 await cached.team_certificate_standing(domain, NAME, "kept")
@@ -445,5 +462,5 @@ async def test_unreadable_budgeted_status_is_unavailable_and_never_cached(
             )
 
         assert _paths(registry.transport.calls) == [["kept", "status"]] * (
-            5 if ambiguous_404 else 4
+            5 if read_unbudgeted else 4
         )
