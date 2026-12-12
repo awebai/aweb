@@ -44,12 +44,12 @@ type permanentRunIntent struct {
 // The run lock serializes dispatch and release for this UUID. It is separate
 // from the standing home's credential lock, which isn't held across I/O.
 func lockPermanentRun(home standinghome.Home, req permanentRunRequest, create bool) (*permanentRunIntent, error) {
-	dir := filepath.Join(home.Root, "permanent-runs")
+	dir := filepath.Join(home.Root, grantsDir, "permanent-runs")
 	if err := pathpreflight.RejectSymlinkedExistingComponents(dir, "permanent run intent directory", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
 		return nil, err
 	}
 	if create {
-		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		if err := os.MkdirAll(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
 	}
