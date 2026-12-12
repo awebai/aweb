@@ -123,13 +123,17 @@ test("wake-enabled launch commits its private store before mint and retirement u
     const client = process.execPath;
     const env = { OATS_INSTANCE_HOME: runtime, OATS_TEST_PERMANENT_WAKE_STATE_DIR: store };
     const receipts = [];
+    let registration;
     const grantId = "9d076508-4290-4b70-8e26-ff9018c18cb6";
-    const result = startPermanentRun({
+    const launch = {
       env,
       settings: { permanent_run: binding, client_path: client, client_sha256: createHash("sha256").update(readFileSync(client)).digest("hex") },
       origins: Object.fromEntries(Object.keys(binding).map((key) => [
         "/permanent_run/" + key, { kind: "host", at: "aweb spawn --permanent" },
       ])),
+    };
+    const result = startPermanentRun({
+      ...launch,
       publish: (receipt) => receipts.push(receipt),
       run(argv, options) {
         const input = JSON.parse(options.input);
@@ -147,6 +151,7 @@ test("wake-enabled launch commits its private store before mint and retirement u
         assert.equal(options.ownerFD, null);
         assert.equal(receipts.length, 2);
         assert.deepEqual(receipts[1], { ...receipts[0], grant_id: grantId });
+        registration = input;
         return { status: 0, json: { status: "ready", ...input.permanent_receiver,
           managed_receiver: { registration: { ...input, registered_at: "2026-12-12T19:20:00Z" },
             generation: 3, owner_id: "fixture-broker" } } };
@@ -170,6 +175,100 @@ test("wake-enabled launch commits its private store before mint and retirement u
     });
     assert.equal(retired.meta.retired, true);
     assert.deepEqual(steps, ["permanent-receiver", "permanent-run"]);
+
+    const interruptedReceipts = [];
+    const startVerbs = [];
+    const interrupted = startPermanentRun({
+      ...launch,
+      publish: (receipt) => interruptedReceipts.push(receipt),
+      run(argv) {
+        startVerbs.push(argv[3]);
+        return { status: 1 };
+      },
+    });
+    assert.equal(interrupted.ok, false);
+    assert.deepEqual(startVerbs, ["mint"]);
+    assert.equal(interruptedReceipts.length, 1);
+    const [original] = interruptedReceipts;
+    assert.equal(original.grant_id, undefined);
+    const expectedQuery = { home: runtime, run_id: original.run_id };
+    function retireInterrupted(broker, release, stopped) {
+      const calls = [];
+      const result = retirePermanentRun(retireEnv, original, (argv, options) => {
+        const verb = argv[2];
+        calls.push({ verb, args: argv.slice(1), input: JSON.parse(options.input), ownerFD: options.ownerFD });
+        if (verb === "permanent-receiver") return broker;
+        if (verb === "deregister") return stopped;
+        return release;
+      });
+      assert.deepEqual(calls[0], {
+        verb: "permanent-receiver",
+        args: ["wake", "permanent-receiver", "--registration-json", "-", "--state-dir", store, "--json"],
+        input: expectedQuery,
+        ownerFD: null,
+      });
+      assert.equal(original.grant_id, undefined);
+      return { result, calls };
+    }
+    const runId = original.run_id;
+    const fenced = { status: "not_admitted", run_id: runId, grant_id: grantId };
+    const sealed = { status: "sealed_not_admitted", run_id: runId };
+    const revoked = { status: "revoked", run_id: runId, grant_id: grantId };
+    const absent = { status: "absent", run_id: runId };
+    const reply = (json) => ({ status: 0, json });
+    for (const broker of [
+      { status: 1 }, reply({ status: "pending", run_id: runId }), reply({ ...sealed, grant_id: grantId }),
+      reply({ ...fenced, run_id: receipts[0].run_id }), reply({ ...fenced, grant_id: "malformed" }),
+    ]) {
+      const { result, calls } = retireInterrupted(broker, reply(revoked));
+      assert.equal(result.meta.retired, false);
+      assert.equal(calls.length, 1);
+    }
+    const releaseRequest = { binding, run_id: runId, runtime_home: runtime };
+    for (const [broker, owner, expected, grant] of [
+      [fenced, revoked, true, grantId],
+      [fenced, absent, false, grantId],
+      [fenced, { ...revoked, grant_id: receipts[0].run_id }, false, grantId],
+      [sealed, absent, true, undefined],
+      [sealed, revoked, false, undefined],
+    ]) {
+      const { result, calls } = retireInterrupted(reply(broker), reply(owner));
+      assert.equal(result.meta.retired, expected);
+      assert.deepEqual(calls[1], {
+        verb: "permanent-run",
+        args: ["id", "permanent-run", "release", "--request-json", "-", "--json"],
+        input: { ...releaseRequest, ...(grant ? { grant_id: grant } : {}) },
+        ownerFD: 5,
+      });
+      assert.equal(calls.length, 2);
+    }
+    assert.equal(retireInterrupted(reply(fenced), { status: 1 }).result.meta.retired, false);
+    assert.equal(retireInterrupted(reply(fenced), reply(revoked)).result.meta.retired, true);
+
+    const managed = {
+      registration: { ...registration, permanent_receiver: { run_id: runId, grant_id: grantId }, registered_at: "2026-12-12T19:20:00Z" },
+      generation: 9, owner_id: "captured-broker",
+    };
+    const stop = {
+      version: 1, scope: "captured-managed-worker", receiver: managed, managed_joined: true,
+      completed_at: "2026-12-12T19:21:00Z", accepted_input_disposition: "not_certified",
+    };
+    const found = reply({ ...fenced, status: "ready", managed_receiver: managed });
+    const joined = retireInterrupted(found, reply(revoked), reply(stop));
+    assert.equal(joined.result.meta.retired, true);
+    assert.deepEqual(joined.calls.map(({ verb }) => verb), ["permanent-receiver", "deregister", "permanent-run"]);
+    assert.deepEqual(joined.calls[1], {
+      verb: "deregister",
+      args: ["wake", "deregister", "--home", runtime, "--require-managed-stop", "--expect-registration", "-", "--state-dir", store, "--json"],
+      input: managed,
+      ownerFD: null,
+    });
+    const crossedStop = retireInterrupted(found, reply(revoked), reply({ ...stop, receiver: { ...managed, generation: 10 } }));
+    assert.equal(crossedStop.result.meta.retired, false);
+    assert.deepEqual(crossedStop.calls.map(({ verb }) => verb), ["permanent-receiver", "deregister"]);
+    const replay = retireInterrupted(reply({ ...fenced, status: "joined", managed_stop: stop }), reply(revoked));
+    assert.equal(replay.result.meta.retired, true);
+    assert.deepEqual(replay.calls.map(({ verb }) => verb), ["permanent-receiver", "permanent-run"]);
     chmodSync(store, 0o755);
     let effects = 0;
     const refused = retirePermanentRun(retireEnv, receipts[1], () => { effects++; });
