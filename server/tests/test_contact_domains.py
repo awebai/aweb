@@ -2,6 +2,7 @@
 
 import base64
 import json
+from uuid import uuid4
 
 import pytest
 
@@ -257,3 +258,106 @@ async def test_verified_domain_contact_federation(route_pair):
     assert removed.json() == {"deleted": True}
     refused = await send()
     assert refused.status_code == 403, refused.text
+
+
+@pytest.mark.asyncio
+async def test_federated_domain_consent_reuses_sender_authority(
+    route_pair, monkeypatch
+):
+    world = await _registered_routing_pair(route_pair)
+    sender, recipient = world.source.actor, world.target.actor
+    env = world.target.env
+    domain = sender.address.split("/", 1)[0]
+    await set_messaging_inbound_mode(env, recipient, "contacts_only")
+    await _opt_in(env, recipient, domain)
+    activation = world.target.node.server.app.state.federation_authority
+    discoveries = []
+    reads = []
+    discover = activation._discover_registry_authority
+    read = activation.resolver._fetch_evidence
+
+    async def observed_discovery(name):
+        discoveries.append(name)
+        return await discover(name)
+
+    async def observed_read(address, **kwargs):
+        reads.append(address)
+        return await read(address, **kwargs)
+
+    monkeypatch.setattr(activation, "_discover_registry_authority", observed_discovery)
+    monkeypatch.setattr(activation.resolver, "_fetch_evidence", observed_read)
+
+    async def send():
+        payload = _federated_mail_payload(
+            sender_sk=sender.signing_key,
+            sender_did_key=sender.did_key,
+            sender_did_aw=sender.stable_id,
+            sender_address=sender.address,
+            sender_delivery_origin=world.source.node.origin,
+            target_address=recipient.address,
+            target_did_aw=recipient.stable_id,
+            target_did_key=recipient.did_key,
+            target_delivery_origin=world.target.node.origin,
+        )
+        return await env.client.post("/v1/federation/messages", json=payload)
+
+    first = await send()
+    assert first.status_code == 200, first.text
+    assert discoveries.count(domain) == 1
+    assert reads == [sender.address]
+    repeated = await send()
+    assert repeated.status_code == 200, repeated.text
+    assert discoveries.count(domain) == 1
+    assert reads == [sender.address]
+
+    # The reusable sender cohort remains valid while new domain work cannot
+    # acquire a permit. The policy must not retry via an uncoordinated reader.
+    permits = uuid4()
+    await activation.work.acquire_permits(
+        owner_id=permits,
+        scopes=(("domain", domain, 2), ("domain", domain, 2)),
+        ttl_seconds=10,
+    )
+    try:
+        refused = await send()
+        assert refused.status_code == 403, refused.text
+        assert reads == [sender.address]
+        opts = await _request(
+            env, recipient, "POST", "/v1/contacts/domains", {"domain": domain}
+        )
+        assert opts.status_code == 503, opts.text
+    finally:
+        await activation.work.release_permits(owner_id=permits)
+    exact = await _request(env, recipient, "GET", "/v1/contacts")
+    assert exact.status_code == 200, exact.text
+    assert all(
+        row.get("contact_address") != sender.address for row in exact.json()["contacts"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_native_domain_consent_refuses_without_work_permit(route_pair):
+    world = await _registered_routing_pair(route_pair)
+    recipient, env = world.target.actor, world.target.env
+    domain = "sender.test"
+    await _offer_namespace(route_pair, world.target, domain)
+    await register_messaging_team(env, team_id=f"agents:{domain}")
+    sender = await admit_messaging_actor(
+        env, alias="first", address=f"{domain}/first", team_id=f"agents:{domain}"
+    )
+    await set_messaging_inbound_mode(env, recipient, "contacts_only")
+    await _opt_in(env, recipient, domain)
+    permits = uuid4()
+    work = world.target.node.server.app.state.federation_authority.work
+    await work.acquire_permits(
+        owner_id=permits,
+        scopes=(("domain", domain, 2), ("domain", domain, 2)),
+        ttl_seconds=10,
+    )
+    try:
+        response = await _request(
+            env, sender, "POST", "/v1/messages", _actor_mail(sender, recipient)
+        )
+        assert response.status_code == 403, response.text
+    finally:
+        await work.release_permits(owner_id=permits)
