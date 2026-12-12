@@ -86,7 +86,7 @@ const { disabledEntriesUnmatched, qualifiedSoulName, soulCandidates, soulsOffere
 const { parseConfigData } = await kernelImport("config-data", () => import("../lib/config-data.mjs"));
 const remoteModule = await kernelImport("remote", () => import("../lib/remote.mjs"));
 const { sameRepo } = await kernelImport("repo-moves", () => import("../lib/repo-moves.mjs"));
-const { OATS_PACKAGE_NAME } = await kernelImport("version", () => import("../lib/version.mjs"));
+const { OATS_PACKAGE_NAME, PKG_ROOT } = await kernelImport("version", () => import("../lib/version.mjs"));
 const { activateLocalInputs, localRevision } = await kernelImport("local-inputs", () => import("../lib/local-inputs.mjs"));
 const { default: YAML } = await kernelImport("yaml", () => import("yaml"));
 const { attachArgv, checkRemote, connectServer, forgetSnapshot, getServer, inspectRemote, startRemote, restartRemote, launchConfigRemote, scheduleRemote, listSnapshots, learnWorkspaceKey, readServers, readServerOperatorRoutes, redactArgv, reportedWorkspaceKey, rosterGroups, routeCapability, routeCommand, runRemote, serverFlagOf, targetOf, updateServers, validateServer, validateOperatorSshHost, workspaceKeyOfStatus, workspaceMismatch, SERVERS_FILE } = await kernelImport("servers", () => import("../lib/servers.mjs"));
@@ -132,6 +132,7 @@ const AWEB_USAGE = {
     '  aweb spawn <soul> --team <team> ["<task>"]',
     "      Start an agent in a team. The team's souls are in aweb-org.yaml.",
     "      --team <team>       the team it joins",
+    "      --permanent <name>  run a declared permanent agent in this team (requires --team; no --name)",
     "      --harness <name>    what runs it: claude, codex or pi",
     "      --model <model>     the model it uses",
     "      --name <name>       what it is called; otherwise the soul's name and a number",
@@ -139,7 +140,7 @@ const AWEB_USAGE = {
   status: ["  aweb status", "      Your agents here, and whether each is running.", "      --json --watch      the same as JSON, a line now and one at each change"],
   stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone"],
   start: ["  aweb start <agent>", "      Start a stopped agent again.", "      --resume            carry on from where it was, after a crash or a restart"],
-  retire: ["  aweb retire <agent>", "      End an agent: its id stops being valid, and its files are removed."],
+  retire: ["  aweb retire <agent>", "      Retire an ordinary agent and end its identity.", "      For a permanent agent, end this run and revoke its grant. Its identity, team and mail stay."],
 };
 /** The one usage line a command's refusal gives: aweb's under aweb, else `line`. */
 const usageOf = (line) => (isFrameworkPair() ? `usage: ${AWEB_USAGE[cmd][0].trim()}` : line);
@@ -3038,6 +3039,32 @@ async function spawnCmd() {
       bail("E_TEAM_ADMIN", `agents do not start in the admin team: ${there ? `start this one with aweb spawn ${name} --team ${there}` : `list ${name} under another team in ${ORG_FILE}, and start it there`}`);
     }
   }
+  let permanent;
+  if (flag("permanent") !== undefined) {
+    if (!isFrameworkPair() || basename(found.path) !== ORG_FILE) bail("E_BAD_ARGS", "--permanent requires aweb spawn from an organization's directory");
+    if (args.includes("--no-launch") && !args.includes("--preview")) bail("E_BAD_ARGS", "a permanent grant belongs to a launched run; --no-launch cannot mint it");
+    if (args.filter((arg) => arg === "--permanent").length !== 1) bail("E_BAD_ARGS", "select exactly one --permanent agent");
+    try {
+      const { locatePermanentAgent, permanentSelection, verifyPermanentAgentDefinition } = await import("../lib/permanent-agent-definition.mjs");
+      const { permanentClient, preparePermanentRun, PERMANENT_SELECTION_SOURCE } = await import("../oats-package/capabilities/aweb-messaging/lib/permanent-run.mjs");
+      const selection = permanentSelection({ name: flag("permanent"), team: teamFlag, soul: name, runtimeName: nameFlag });
+      const declaration = locatePermanentAgent(found.path, selection);
+      const client = permanentClient(join(PKG_ROOT, "..", "aweb"));
+      const binding = preparePermanentRun(client, declaration);
+      if (!binding) bail("E_PERMANENT_AGENT_UNAVAILABLE", "the bound aweb client could not verify this permanent declaration and resident custody");
+      const primary = dirname(canonicalDeploymentPath(join(dirname(found.path), "agents")));
+      const recheck = () => {
+        verifyPermanentAgentDefinition(found.path, selection, binding);
+        const canonicalFile = join(primary, ORG_FILE);
+        if (canonicalFile !== found.path) verifyPermanentAgentDefinition(canonicalFile, selection, binding);
+      };
+      recheck();
+      permanent = { binding, client, recheck, origin: PERMANENT_SELECTION_SOURCE };
+    } catch (e) {
+      if (e.code?.startsWith?.("E_")) bail(e.code, e.message);
+      bail("E_PERMANENT_AGENT_UNAVAILABLE", "the exact permanent declaration or bound native client could not be read");
+    }
+  }
   // An organisation's directory needs no sync of its own: the start that needs its packages' lock and its
   // agents/ makes them.
   const isPreview = args.includes("--preview");
@@ -3074,7 +3101,23 @@ async function spawnCmd() {
       const spawnChoices = { providers: parseProviderFlags(providerPairs), ...(teamFlag === undefined ? {} : { team: String(teamFlag) }) };
       wsPrepared = await prepareInstance(dirFlag(), name, { spawn: spawnChoices, remoteOptions, discovery });
       // In an organisation's directory the start gathers what its messaging needs: the person sets nothing by hand.
-      if (local.organisation && !isPreview) {
+      if (permanent) {
+        const { MESSAGING } = await import("../lib/organisation.mjs");
+        if (wsPrepared.resolution.slots.messaging !== MESSAGING ||
+            wsPrepared.resolution.defaultTeam?.team !== permanent.binding.team_id) {
+          bail("E_PERMANENT_AGENT_UNAVAILABLE", "the resolved soul must use aweb messaging in the permanent agent's exact team");
+        }
+        const settings = { permanent_run: permanent.binding, client_path: permanent.client.path, client_sha256: permanent.client.sha256 };
+        wsPrepared = await prepareInstance(dirname(localPath), name, {
+          spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: settings } },
+        });
+        // The hook distinguishes the explicit CLI selection from any
+        // operator-authored provider settings in a legacy deployment.
+        for (const [path, origin] of Object.entries(wsPrepared.resolution.payloadOrigins[MESSAGING])) {
+          if (path.startsWith("/permanent_run/") && origin.kind === "host") origin.at = permanent.origin;
+        }
+        permanent.recheck();
+      } else if (local.organisation && !isPreview) {
         const [{ namesIn, ownTeam, seatSettings }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);
         let member;
         if (spawnChoices.team === undefined && isFrameworkPair() && wsPrepared.resolution.slots.messaging === MESSAGING && wsPrepared.resolution.teams.length > 1) {
@@ -3281,6 +3324,11 @@ async function spawnCmd() {
       // A workspace preview may have fetched the soul's SOURCE to a temporary copy
       // (the deployment's cache had no entry for its commit): the result says so.
       if (prepared) r.soulFetched = soulFetched;
+      if (permanent) {
+        const { MESSAGING } = await import("../lib/organisation.mjs");
+        delete r.settings?.[MESSAGING];
+        delete r.settingsOrigins?.[MESSAGING];
+      }
       if (JSON_MODE) { jsonOk(withObservation(r)); return; }
       printSpawnPreview(r, { soulFetched });
       return;
