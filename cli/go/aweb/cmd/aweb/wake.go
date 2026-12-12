@@ -513,6 +513,9 @@ func newWakeCommand() *cobra.Command {
 				return err
 			}
 			_, err = wakeCallOrFallback(store, wake.ControlRequest{Op: wake.OpDeregister, Home: home}, func() error {
+				if err := store.CheckStandingMutation(home); err != nil {
+					return err
+				}
 				_, delErr := store.DeleteRegistration(home)
 				return delErr
 			})

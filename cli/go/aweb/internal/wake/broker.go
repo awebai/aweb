@@ -310,15 +310,14 @@ func (b *Broker) Reconcile() {
 		reg.Home = canonical
 		seen[canonical] = true
 		validationErr := reg.Validate()
+		var stop *permanentStopRecord
+		if validationErr == nil {
+			validationErr = b.cfg.Store.permanentPredecessorPending(reg)
+		}
 		if validationErr == nil && reg.IsPermanentReceiver() {
-			if err := b.cfg.Store.permanentPredecessorPending(reg); err != nil {
-				validationErr = err
-			} else if stop, err := b.cfg.Store.loadPermanentStop(reg); err != nil {
-				validationErr = err
-			} else if stop == nil || stop.Phase != permanentAdmitting {
-				validationErr = errors.New("the stored permanent wake receiver has no open broker admission")
-			} else if !sameDocumentRegistration(stop.Registration, reg) {
-				validationErr = errors.New("the stored permanent wake receiver differs from its broker admission")
+			stop, validationErr = b.cfg.Store.loadPermanentStop(reg)
+			if validationErr == nil && (stop == nil || stop.Phase != permanentAdmitting || !sameDocumentRegistration(stop.Registration, reg)) {
+				validationErr = errors.New("the stored permanent wake receiver differs from its open broker admission")
 			}
 		}
 		if validationErr == nil && reg.IsPermanentReceiver() {
@@ -331,6 +330,9 @@ func (b *Broker) Reconcile() {
 				}
 			} else {
 				validationErr = b.authorizePermanent(b.brokerContext(), &reg)
+			}
+			if validationErr == nil && (reg.permanentReceive == nil || !sameJSONValue(stop.Target, reg.permanentReceive.Target)) {
+				validationErr = errors.New("the permanent wake owner proof differs from the saved admission")
 			}
 		}
 		b.reconcileMu.Lock()
@@ -736,6 +738,9 @@ func (b *Broker) register(reg Registration, exclusive bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if reg.IsPermanentReceiver() && canonical != reg.Home {
+		return false, errors.New("permanent wake requires the exact canonical runtime home")
+	}
 	reg.Home = canonical
 	reg, err = reg.Normalized()
 	if err != nil {
@@ -743,10 +748,10 @@ func (b *Broker) register(reg Registration, exclusive bool) (bool, error) {
 	}
 	b.reconcileMu.Lock()
 	defer b.reconcileMu.Unlock()
+	if err := b.cfg.Store.permanentPredecessorPending(reg); err != nil {
+		return false, err
+	}
 	if reg.IsPermanentReceiver() {
-		if err := b.cfg.Store.permanentPredecessorPending(reg); err != nil {
-			return false, err
-		}
 		if !exclusive {
 			return false, errors.New("permanent wake requires exclusive broker registration")
 		}
@@ -932,6 +937,9 @@ func (b *Broker) Deregister(home string) (bool, error) {
 	}
 	b.reconcileMu.Lock()
 	defer b.reconcileMu.Unlock()
+	if err := b.cfg.Store.permanentPredecessorPending(Registration{Home: canonical}); err != nil {
+		return false, err
+	}
 	b.registrationChangedLocked(canonical)
 	key := HomeKey(canonical)
 	b.mu.Lock()
