@@ -58,7 +58,7 @@ func newMailReplyCmd() *cobra.Command {
 			if choice == awid.E2EERequired {
 				use = keysForSending
 			}
-			c, err := newContinuationClient(ctx, cmd, use)
+			c, err := newWorkerMailSender(ctx, cmd, use, true)
 			if err != nil {
 				return err
 			}

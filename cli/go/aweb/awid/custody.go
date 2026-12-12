@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -121,18 +122,25 @@ func (c *Client) SetPlainMessageSigner(signer PlainMessageSigner) {
 }
 
 // UnixCustodyClient calls a local resident custody service over a Unix socket.
-type UnixCustodyClient struct{ SocketPath string }
+type UnixCustodyClient struct {
+	SocketPath        string
+	RequireNeverGrant bool
+}
 
 // ServiceAudience reads the resident service ID and returns its custody audience binding.
 func (c *UnixCustodyClient) ServiceAudience(ctx context.Context) (string, error) {
 	var status struct {
-		ServiceID string `json:"service_id"`
+		ServiceID string   `json:"service_id"`
+		Ops       []string `json:"ops"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/status", nil, &status); err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(status.ServiceID) == "" {
 		return "", fmt.Errorf("custody_unavailable")
+	}
+	if c.RequireNeverGrant && !slices.Contains(status.Ops, "grant_never_ttl.v1") {
+		return "", fmt.Errorf("the custody host does not support grant_never_ttl.v1; upgrade and restart resident custody")
 	}
 	return "local-resident-custody:" + strings.TrimSpace(status.ServiceID), nil
 }
