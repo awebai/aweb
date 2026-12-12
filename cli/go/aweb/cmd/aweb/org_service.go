@@ -52,6 +52,9 @@ func connectFounding(ctx context.Context, out *orgcreate.Result, resolver awid.T
 	if out.Service == "" || out.MainTeamID == "" || out.Selection != nil {
 		return
 	}
+	if named, err := selectionNames(out.FounderID, out.Domain); err != nil || !named {
+		return
+	}
 	person := &personSelection{ID: out.FounderID, Domain: out.Domain, Show: errOut}
 	personAt(person)
 	defer askPassphraseOnce(person)()

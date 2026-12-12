@@ -159,35 +159,29 @@ func selectPerson(ctx context.Context, s Selection, replace bool, priorLogin *Se
 		return err
 	}
 	defer lock.Close()
-	selectedPath, err := store.Path()
-	if err != nil {
-		return err
-	}
-	if _, err := os.Lstat(selectedPath); err == nil {
-		if err := localcustody.Check(selectedPath, false); err != nil {
+	current, err := Selected()
+	switch {
+	case errors.Is(err, ErrNoSelection):
+		if priorLogin != nil {
+			// The founding began with a selected login. Its removal is a
+			// change of selection, so leave the slot empty.
+			return nil
+		}
+	case err != nil:
+		var invalid *SelectionError
+		if !replace || !errors.As(err, &invalid) || invalid.Code != "selected_person_invalid" {
 			return err
 		}
-		current, err := Selected()
-		if err != nil {
-			var invalid *SelectionError
-			if !replace || !errors.As(err, &invalid) || invalid.Code != "selected_person_invalid" {
-				return err
-			}
-			// Explicit Choose already verified its named original. Only a
-			// protected malformed reference is replaceable; I/O and custody
-			// errors still refuse. No key, journal or issued record is reset.
-		} else {
-			if current == s {
-				return nil
-			}
-			sameLogin := priorLogin != nil && current == *priorLogin && current.Kind == "hosted"
-			if !replace && !(s.Kind == "founder" && sameLogin) {
-				message := fmt.Sprintf("The selected person remains %s in %s. Use aweb auth select with the new person's ADDRESS or original founder home to switch explicitly.", current.ID, current.Domain)
-				return &SelectionError{Code: "selected_person_conflict", Message: message, Retained: &SelectionAdvisory{Status: "retained_other", ID: current.ID, Domain: current.Domain, Message: message}}
-			}
+		// Explicit Choose may replace a protected malformed reference after
+		// verifying the named original. Custody and I/O errors still refuse.
+	case current == s:
+		return nil
+	default:
+		sameLogin := priorLogin != nil && current == *priorLogin && current.Kind == "hosted"
+		if !replace && !(s.Kind == "founder" && sameLogin) {
+			message := fmt.Sprintf("The selected person remains %s in %s. Use aweb auth select with the new person's ADDRESS or original founder home to switch explicitly.", current.ID, current.Domain)
+			return &SelectionError{Code: "selected_person_conflict", Message: message, Retained: &SelectionAdvisory{Status: "retained_other", ID: current.ID, Domain: current.Domain, Message: message}}
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
 	raw, err := json.Marshal(s)
 	if err != nil {
