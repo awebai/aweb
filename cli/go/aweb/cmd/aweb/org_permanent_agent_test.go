@@ -256,14 +256,16 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 	if out, err := applyCommand(nil); err != nil || !strings.Contains(out, nothingToApply) {
 		t.Fatalf("unchanged reapply: %q, %v", out, err)
 	}
+	if out, err := applyCommand(handbacks); err != nil || !strings.Contains(out, nothingToApply) {
+		t.Fatalf("unchanged reapply with current handbacks: %q, %v", out, err)
+	}
 	assertUnchanged(t, readback.current)
 
 	if err := client.RevokeCertificate(ctx, org.pin, org.domain, "crew", ownerCert.CertificateID, teamKey); err != nil {
 		t.Fatal(err)
 	}
-	git("commit", "--allow-empty", "-qm", "new provenance requires publication")
 	if out, err := applyCommand(handbacks); err == nil || out != "" {
-		t.Fatalf("apply after the owner's certificate was revoked: %q, %v", out, err)
+		t.Fatalf("unchanged reapply with a revoked owner handback: %q, %v", out, err)
 	} else {
 		var standing *awid.CurrentTeamCertificateError
 		if !errors.As(err, &standing) || standing.Code != awid.CurrentCertificateRevoked {
