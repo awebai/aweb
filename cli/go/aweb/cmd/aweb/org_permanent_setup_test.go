@@ -147,6 +147,32 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder bool)
 	if err := personlocal.Choose(owner); err != nil {
 		t.Fatal(err)
 	}
+	request, err := checkMembershipRequest(org.domain, "crew", invited.CertificateID, org.pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedBefore = len(receipts.since(t, 0))
+	fetched, err := fetchPersonCertificate(ctx, retained, request, "read before switching the selected owner", resolver)
+	if err != nil || !slices.ContainsFunc(receipts.since(t, signedBefore), func(request string) bool {
+		return strings.HasPrefix(request, "GET ") && strings.Contains(request, "/certificates/")
+	}) {
+		t.Fatalf("the late switch control needs a successful signed registry read: %v", err)
+	}
+	if err := personlocal.Choose(other); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(canonicalDir(t), "late-switch.json")
+	_, err = writePersonMembershipHandback(retained, request, fetched, path, func(string, []byte) error {
+		writes++
+		return nil
+	})
+	if err == nil || writes != 0 {
+		t.Fatalf("a switch after the signed read reached the writer: %v, writes %d", err, writes)
+	}
+	requireNoFile(t, path)
+	if err := personlocal.Choose(owner); err != nil {
+		t.Fatal(err)
+	}
 	before := org.published(t)
 	recordTeams(before)["admin:"+org.domain]["machine_ids"] = []any{"remove-me"}
 	if err := orgcreate.Apply(ctx, org.home, org.domain, registry, before, nil); err != nil {

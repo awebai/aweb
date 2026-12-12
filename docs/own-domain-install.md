@@ -107,8 +107,10 @@ Use the canonical origin for delivery and the full mounted service URL for
 `aweb workspace connect`. Replacing an existing default affects every
 address that inherits it.
 
-For a same-machine setup from this checkout, run the setup helper with Python 3 from your
-organization directory. Use the exact IDs from the two admission receipts
+For a same-machine setup from this checkout, run the helper from your
+organization directory using Python 3.9 or newer and an `aweb` build with
+`id team fetch-cert --require-selected-person` and
+`org apply --membership-evidence -`. Use the exact IDs from the two admission receipts
 and the two existing protected homes. The controller uses its own founder
 home. Select the owner with `aweb auth select` before running the helper.
 The person export requires that exact retained selection. The resident operator
