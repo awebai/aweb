@@ -222,7 +222,7 @@ func (c permanentCancelAtJoin) Deadline() (time.Time, bool) {
 }
 
 func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
-	for _, mode := range []string{"joined", "incomplete", "history-lost", "history-directory-lost", "history-ambiguous"} {
+	for _, mode := range []string{"joined", "incomplete", "history-lost", "history-directory-lost", "history-ambiguous", "joined-target-ambiguous"} {
 		t.Run(mode, func(t *testing.T) {
 			store := permanentTestStore(t)
 			cfg := permanentBrokerFixture(t, store)
@@ -245,13 +245,14 @@ func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
 				return r.Status == "ready" && expected != nil
 			})
 			ctx := t.Context()
-			if mode != "joined" {
+			join := mode == "joined" || mode == "joined-target-ambiguous"
+			if !join {
 				base, cancel := context.WithCancel(ctx)
 				defer cancel()
 				ctx = permanentCancelAtJoin{Context: base, cancel: cancel}
 			}
 			receipt, err := b.DeregisterManaged(ctx, *expected)
-			if mode != "joined" {
+			if !join {
 				if err == nil || !strings.Contains(err.Error(), "E_WAKE_STOP_INCOMPLETE") || receipt != nil {
 					t.Fatalf("interrupted join: %+v %v", receipt, err)
 				}
@@ -263,6 +264,24 @@ func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
 			}
 			stop()
 			var ambiguous string
+			if mode == "joined-target-ambiguous" {
+				journal, err := store.readPermanentHistory()
+				if err != nil {
+					t.Fatal(err)
+				}
+				key := permanentStopKey(reg)
+				record := journal.Records[key]
+				record.Target = json.RawMessage(`{"run_id":"crossed",` + strings.TrimPrefix(string(record.Target), "{"))
+				journal.Records[key] = record
+				if err := store.writePermanentHistory(journal); err != nil {
+					t.Fatal(err)
+				}
+				raw, err := os.ReadFile(store.permanentHistoryPath())
+				if err != nil {
+					t.Fatal(err)
+				}
+				ambiguous = string(raw)
+			}
 			if mode == "history-ambiguous" {
 				raw, err := os.ReadFile(store.permanentHistoryPath())
 				if err != nil {
@@ -298,8 +317,8 @@ func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
 			cfg.Store = reopened
 			b, _ = liveBroker(t, cfg)
 			result, err := b.LookupPermanentReceiver(t.Context(), reg, true)
-			if mode == "history-ambiguous" {
-				if err == nil || !strings.Contains(err.Error(), "ambiguous or noncanonical") || result.Status != "pending" || result.Joined != nil {
+			if ambiguous != "" {
+				if err == nil || result.Status != "pending" || result.Joined != nil {
 					t.Fatalf("ambiguous history certified no admission after incomplete join: %+v %v", result, err)
 				}
 				if raw, err := os.ReadFile(reopened.permanentHistoryPath()); err != nil || string(raw) != ambiguous {

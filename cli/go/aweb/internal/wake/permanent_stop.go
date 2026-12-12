@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/standingwake"
 )
@@ -54,8 +56,11 @@ func (s *Store) loadPermanentStop(reg Registration) (*permanentStopRecord, error
 }
 
 func (r permanentStopRecord) validate() error {
-	if len(r.Target) == 0 {
-		return errors.New("permanent wake lifecycle record has no exact owner binding")
+	if r.Registration.Permanent == nil {
+		return errors.New("permanent wake lifecycle record has no run and grant")
+	}
+	if err := validatePermanentOutcomeTarget(r.Target, r.Registration.Permanent.RunID, r.Registration.Permanent.GrantID); err != nil {
+		return err
 	}
 	switch r.Phase {
 	case permanentAdmitting, permanentNotAdmitted:
@@ -78,6 +83,32 @@ func (r permanentStopRecord) validate() error {
 		}
 	}
 	return errors.New("permanent wake lifecycle record has no recognized outcome")
+}
+
+func validatePermanentOutcomeTarget(raw json.RawMessage, runID, grantID string) error {
+	target, err := awid.DecodeJSONObject(raw)
+	if err != nil || target["run_id"] != runID || target["grant_id"] != grantID || !canonicalPermanentTargetMembers(target) {
+		return errors.New("the retained permanent wake target has ambiguous or mismatched authority")
+	}
+	return nil
+}
+
+func canonicalPermanentTargetMembers(value any) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, child := range v {
+			if key != strings.ToLower(key) || !canonicalPermanentTargetMembers(child) {
+				return false
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if !canonicalPermanentTargetMembers(child) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (s *Store) savePermanentStop(record permanentStopRecord) error {
