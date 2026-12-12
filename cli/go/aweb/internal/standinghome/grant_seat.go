@@ -81,23 +81,10 @@ func LoadGrantSeat(home Home, team string) (GrantSeat, error) {
 	if base != grant.AwebURL {
 		return GrantSeat{}, fmt.Errorf("the service binding of %s: grant.yaml aweb_url is not stored exactly as its canonical base", filepath.ToSlash(home.Root))
 	}
-	data, err := readRecord(filepath.Join(home.Root, GrantRegistryFile), maxGrantRegistryBytes)
+	registry, err := ReadGrantRegistry(home.Root, grantTeam)
 	if errors.Is(err, fs.ErrNotExist) {
 		return GrantSeat{}, fmt.Errorf("%s has no %s; mint a new grant from the resident's standing home", filepath.ToSlash(home.Root), GrantRegistryFile)
 	}
-	if err != nil {
-		return GrantSeat{}, fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(home.Root), GrantRegistryFile, err)
-	}
-	var pin grantRegistry
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&pin); err != nil {
-		return GrantSeat{}, fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(home.Root), GrantRegistryFile, err)
-	}
-	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
-		return GrantSeat{}, fmt.Errorf("%s must hold one registry pin record; mint a new grant from the resident's standing home", GrantRegistryFile)
-	}
-	registry, err := pinnedRegistry(home, grantTeam, pin.RegistryURL)
 	if err != nil {
 		return GrantSeat{}, err
 	}
@@ -106,4 +93,23 @@ func LoadGrantSeat(home Home, team string) (GrantSeat, error) {
 		SessionKey: sessionKey,
 		Service:    Service{Base: base, Audience: audience, Registry: registry, IdentityRegistry: registry, Team: grantTeam, Alias: grant.Subject.Alias},
 	}, nil
+}
+
+// ReadGrantRegistry reads the registry pin of a worker home before or after
+// grant.yaml was published. The caller holds that home's lock.
+func ReadGrantRegistry(root, team string) (string, error) {
+	data, err := readRecord(filepath.Join(root, GrantRegistryFile), maxGrantRegistryBytes)
+	if err != nil {
+		return "", fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(root), GrantRegistryFile, err)
+	}
+	var pin grantRegistry
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&pin); err != nil {
+		return "", fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(root), GrantRegistryFile, err)
+	}
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		return "", fmt.Errorf("%s must hold one registry pin record; mint a new grant from the resident's standing home", GrantRegistryFile)
+	}
+	return pinnedRegistry(Home{Root: root}, team, pin.RegistryURL)
 }

@@ -15,6 +15,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/crashtest"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -173,10 +174,21 @@ func (i *permanentRunIntent) sessionKey() (ed25519.PrivateKey, error) {
 	}
 	for _, entry := range entries {
 		switch entry.Name() {
-		case standinghome.MarkerFile, standinghome.GrantSigningKeyFile, standinghome.GrantFile:
+		case standinghome.MarkerFile, standinghome.GrantSigningKeyFile, standinghome.GrantFile, standinghome.GrantRegistryFile:
 		default:
 			return nil, refuse("permanent_grant_home_conflict", "The fixed grant home contains unrelated material.")
 		}
+	}
+	pin, err := standinghome.ReadGrantRegistry(seat, i.Binding.TeamID)
+	if err == nil {
+		if i.Phase != runMinted {
+			return nil, refuse("permanent_grant_home_conflict", "The fixed grant home already contains another mint’s registry pin.")
+		}
+		if pin != i.Binding.RegistryURL {
+			return nil, refuse("permanent_grant_registry_mismatch", "The grant home holds a registry pin that does not match this minted run.")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 	path := awconfig.GrantHomeSigningKeyPath(seat)
 	key, err := awid.LoadSigningKey(path)
@@ -209,7 +221,7 @@ func (i *permanentRunIntent) sessionKey() (ed25519.PrivateKey, error) {
 	return private, nil
 }
 
-func (i *permanentRunIntent) completeSeat(key ed25519.PrivateKey, state *awconfig.GrantHome) error {
+func (i *permanentRunIntent) completeSeat(key ed25519.PrivateKey, registry string, state *awconfig.GrantHome) error {
 	seat := i.grantHome()
 	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(seat, standinghome.MarkerFile))
 	if err != nil {
@@ -223,16 +235,29 @@ func (i *permanentRunIntent) completeSeat(key ed25519.PrivateKey, state *awconfi
 	if !current.Equal(key) {
 		return refuse("permanent_grant_home_conflict", "The run's staged session key changed.")
 	}
+	pin, pinErr := standinghome.ReadGrantRegistry(seat, state.TeamID)
+	if pinErr == nil && pin != registry {
+		return refuse("permanent_grant_registry_mismatch", "The grant home's registry pin differs from the resident's verified registry.")
+	}
+	if pinErr != nil && !errors.Is(pinErr, os.ErrNotExist) {
+		return pinErr
+	}
 	existing, err := awconfig.LoadGrantHome(seat)
 	if err == nil {
-		if !reflect.DeepEqual(existing, state) {
-			return refuse("permanent_grant_home_conflict", "The grant home holds different grant state.")
+		if pinErr != nil || !reflect.DeepEqual(existing, state) {
+			return refuse("permanent_grant_home_conflict", "The published grant home differs from the run's grant or registry.")
 		}
 		return nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	if pinErr != nil {
+		if err := standinghome.WriteGrantRegistry(seat, registry); err != nil {
+			return err
+		}
+	}
+	crashtest.Checkpoint("permanent-run-pin-written", i.path)
 	return awconfig.SaveGrantHomeTo(awconfig.GrantHomeStatePath(seat), state)
 }
 

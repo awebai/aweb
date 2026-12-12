@@ -152,7 +152,7 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 		return permanentRunResult{}, permanentRunPending(err)
 	}
 	crashtest.Checkpoint("permanent-run-before-seat", intent.path)
-	if err := intent.completeSeat(key, &state); err != nil {
+	if err := intent.completeSeat(key, signed.Registry, &state); err != nil {
 		return permanentRunResult{}, permanentRunPending(err)
 	}
 	return permanentRunResult{
