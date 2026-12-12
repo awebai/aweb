@@ -110,10 +110,11 @@ def observe_post_run_status(app, role: str):
     destination = Path(configured)
     marker = destination.with_suffix(".phase")
     identity_requests = 0
+    post_revocation_identity_requests = 0
     observed = 0
 
     async def observe(scope, receive, send):
-        nonlocal identity_requests, observed
+        nonlocal identity_requests, observed, post_revocation_identity_requests
         if scope["type"] != "http":
             return await app(scope, receive, send)
         path, method = scope["path"], scope["method"]
@@ -144,6 +145,15 @@ def observe_post_run_status(app, role: str):
         }
         if lane == "identity_status":
             event["request_number"] = identity_requests
+            if phase == "after_revocation":
+                post_revocation_identity_requests += 1
+        incomplete_control = (
+            os.environ.get("AEGI3_POST_RUN_STATUS_INCOMPLETE") == "1"
+            and lane == "identity_status"
+            and phase == "after_revocation"
+            and post_revocation_identity_requests == 2
+        )
+        incomplete_reply = b'{"identities":[]}'
         contents = bytearray()
         capture_limit = 256 * 1024
 
@@ -153,7 +163,22 @@ def observe_post_run_status(app, role: str):
                 for name, value in message.get("headers", ()):
                     if name == b"retry-after" and len(value) <= 3 and value.isdigit():
                         event["retry_after_seconds"] = int(value)
+                if incomplete_control and event["http"] == 200:
+                    event["incomplete_control"] = True
+                    message = {
+                        **message,
+                        "headers": [
+                            (name, value)
+                            for name, value in message.get("headers", ())
+                            if name not in (b"content-length", b"content-encoding")
+                        ]
+                        + [(b"content-length", str(len(incomplete_reply)).encode())],
+                    }
             elif message["type"] == "http.response.body":
+                if event.get("incomplete_control"):
+                    if message.get("more_body", False):
+                        return
+                    message = {**message, "body": incomplete_reply}
                 if lane == "identity_status" and 200 <= event["http"] < 300:
                     chunk = message.get("body", b"")
                     if len(contents) + len(chunk) <= capture_limit:

@@ -481,12 +481,14 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 			t.Fatal("read the bounded registry observations")
 		}
 		var ownerRetryAfter *int
+		var observedIncompleteControl bool
 		for _, row := range bytes.Split(bytes.TrimSpace(records), []byte("\n")) {
 			var event struct {
 				Lane              string
 				Phase             string
 				HTTP              int
 				RetryAfterSeconds *int `json:"retry_after_seconds"`
+				IncompleteControl bool `json:"incomplete_control"`
 			}
 			if json.Unmarshal(row, &event) != nil || event.Lane == "namespace_write" {
 				t.Fatal("diagnostic refusal attempted publication or produced invalid observation")
@@ -494,7 +496,22 @@ func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder, host
 			if event.Phase == "after_revocation" && event.Lane == "identity_status" && event.HTTP == 429 {
 				ownerRetryAfter = event.RetryAfterSeconds
 			}
+			if event.IncompleteControl {
+				observedIncompleteControl = true
+			}
 			t.Logf("AEGI3_STATUS_DIAG %s", row)
+		}
+		if os.Getenv("AEGI3_POST_RUN_STATUS_INCOMPLETE") == "1" {
+			if !observedIncompleteControl || err == nil ||
+				!strings.Contains(out, "verify the declared owner") {
+				t.Fatal("incomplete success control did not reach owner verification")
+			}
+			if !strings.Contains(out, "The registry returned invalid identity status for the owner.") {
+				t.Log("AEGI3_STATUS_RESULT incomplete_owner_status_misclassified signed_record_equal=true publication_attempts=0")
+				t.Fatal("incomplete successful owner status was misclassified")
+			}
+			t.Log("AEGI3_STATUS_RESULT owner_identity_invalid_status signed_record_equal=true publication_attempts=0")
+			return
 		}
 		switch {
 		case err == nil:
