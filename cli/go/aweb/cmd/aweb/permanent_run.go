@@ -29,10 +29,12 @@ type permanentRunBinding struct {
 // This selection comes from the protected native owner context. It is a
 // locator whose identity, membership and service must be checked at use.
 type permanentResidentSelection struct {
-	Home             standinghome.Home
-	OwnerDID         string
-	CustodySocket    string
-	OwnerCertificate *awid.TeamCertificate
+	Home              standinghome.Home
+	OwnerDID          string
+	CustodySocket     string
+	CustodyServiceID  string
+	CustodyServiceURL string
+	OwnerCertificate  *awid.TeamCertificate
 }
 
 type permanentRunOwner struct {

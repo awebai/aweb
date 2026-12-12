@@ -11,7 +11,6 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/internal/crashtest"
-	"github.com/awebai/aw/aweb/internal/custodypath"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -67,13 +66,8 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 	if err != nil {
 		return permanentRunResult{}, err
 	}
-	if selection.CustodySocket != "" {
-		if selection.CustodySocket != awconfig.CustodySocketPath(selection.Home.Root) {
-			return permanentRunResult{}, refuse("permanent_custody_mismatch", "The custody socket is not the protected resident's default.")
-		}
-		if err := custodypath.Check(selection.CustodySocket); err != nil {
-			return permanentRunResult{}, fmt.Errorf("preflight resident custody: %w", err)
-		}
+	if err := checkPermanentCustody(ctx, selection, signed); err != nil {
+		return permanentRunResult{}, err
 	}
 
 	key, err := intent.sessionKey()
@@ -131,6 +125,9 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 	}
 	if err := o.requireApplied(ctx, req.Binding); err != nil {
 		return permanentRunResult{}, err
+	}
+	if err := provePermanentCustody(ctx, selection, signed, intent, key, checked.GrantID); err != nil {
+		return permanentRunResult{}, permanentRunPending(err)
 	}
 	binding := req.Binding
 	state := awconfig.GrantHome{
