@@ -163,8 +163,11 @@ export function retireCleanupAdmission(home, name, { force = false } = {}, readW
   const liveRun = liveMeta?.capabilityMeta?.["aweb.messaging"];
   const retainedRun = rawMarker?.cleanup?.capabilityMeta?.["aweb.messaging"];
   const hasWakeStore = (run) => run?.kind === "permanent-run" && Object.hasOwn(run, "wake_state_dir");
+  // A materialization stub may lack a receipt. A receipt in a partial live
+  // record still has to agree with the rollback marker.
+  const hasLiveRunEvidence = liveIsSpawnRecord || liveRun !== undefined;
   if ((hasWakeStore(liveRun) || hasWakeStore(retainedRun)) && (markerUnusable ||
-      (quarantine && liveIsSpawnRecord && !isDeepStrictEqual(liveRun, retainedRun)))) {
+      (quarantine && hasLiveRunEvidence && !isDeepStrictEqual(liveRun, retainedRun)))) {
     throw oatsError("E_UNIDENTIFIED_INSTANCE_HOME", `${name}: the disposable wake run receipts do not agree; the home and grant are kept for reconciliation.`);
   }
   const meta = liveIsSpawnRecord || !quarantine ? (liveMeta || quarantine?.cleanup || {}) : { ...liveMeta, ...quarantine.cleanup };
