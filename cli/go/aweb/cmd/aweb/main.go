@@ -56,6 +56,9 @@ func runCLI(args []string, out, errOut io.Writer) int {
 	root.SetArgs(args)
 	// newRootCommand sets the root's output to its tracked stdout.
 	stdout := root.OutOrStdout().(*trackedWriter)
+	if err := attachPermanentRunFixture(root, args); err != nil {
+		return reportCommandError(root, stdout, err, true)
+	}
 	if code, dispatched, err := dispatchFrameworkCommand(root, args); dispatched {
 		if err == nil {
 			return code
