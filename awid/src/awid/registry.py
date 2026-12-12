@@ -609,12 +609,8 @@ async def _stream_registry_request(
         )
 
 
-def _team_certificate_standing_from_status(
-    domain: str, name: str, status: Any
-) -> TeamCertificateStanding:
-    """Standing from an exact status answer; None is an unregistered certificate."""
-    if status is None:
-        return evaluate_team_certificate_standing(revoked=False, registered=False)
+def _validate_team_certificate_status(domain: str, name: str, status: Any) -> None:
+    """Validate the budgeted response before it can become standing."""
     if not isinstance(status, dict):
         raise RegistryError("Invalid AWID certificate status response", status_code=502)
     state, revoked_at = status.get("status"), status.get("revoked_at")
@@ -623,12 +619,19 @@ def _team_certificate_standing_from_status(
         status.get("team_id") != build_team_id(domain, name)
         or not isinstance(reported_team_key, str)
         or not reported_team_key
+        or "revoked_at" not in status
         or (state, revoked_at is None) not in (("active", True), ("revoked", False))
         or (revoked_at is not None and not isinstance(revoked_at, str))
     ):
         raise RegistryError("Invalid AWID certificate status response", status_code=502)
+
+
+def _team_certificate_standing_from_status(
+    status: dict[str, Any] | None,
+) -> TeamCertificateStanding:
     return evaluate_team_certificate_standing(
-        revoked=state == "revoked", registered=True
+        revoked=status is not None and status["status"] == "revoked",
+        registered=status is not None,
     )
 
 
@@ -2252,15 +2255,19 @@ class RegistryClient:
         registry_url: str | None = None,
         budgeted: bool = False,
     ) -> dict[str, Any] | None:
-        """Uncached public exact-certificate status, including private teams."""
+        """Uncached public exact-certificate status, including private teams.
+
+        A budgeted read returns None only for confirmed certificate absence.
+        """
         path = f"/v1/namespaces/{quote(domain, safe='')}/teams/{quote(name, safe='')}/certificates/{quote(certificate_id, safe='')}/status"
         try:
-            return await self._request_json(
+            status = await self._request_json(
                 "GET",
                 path,
                 registry_url=registry_url
                 or await self._registry_url_for_domain(domain),
                 retry_throttled=not budgeted,
+                reject_duplicate_members=budgeted,
             )
         except RegistryError as exc:
             if exc.status_code == 404 and (
@@ -2268,6 +2275,16 @@ class RegistryClient:
             ):
                 return None
             raise
+        except ValueError as exc:
+            if not budgeted:
+                raise
+            raise RegistryError(
+                "Invalid AWID certificate status response", status_code=502
+            ) from exc
+
+        if budgeted:
+            _validate_team_certificate_status(domain, name, status)
+        return status
 
     async def _exact_team_certificate_status(
         self, domain: str, name: str, certificate_id: str, *, registry_url: str
@@ -2287,10 +2304,6 @@ class RegistryClient:
                     "AWID certificate status unavailable", status_code=503
                 ) from exc
             raise
-        except ValueError as exc:
-            raise RegistryError(
-                "Invalid AWID certificate status response", status_code=502
-            ) from exc
 
     async def team_certificate_standing(
         self, domain: str, name: str, certificate_id: str
@@ -2307,7 +2320,7 @@ class RegistryClient:
             certificate_id,
             registry_url=await self._registry_url_for_domain(domain),
         )
-        return _team_certificate_standing_from_status(domain, name, status)
+        return _team_certificate_standing_from_status(status)
 
     async def list_team_certificates(
         self,
@@ -3977,7 +3990,7 @@ class CachedRegistryClient(RegistryClient):
         status = await self._exact_team_certificate_status(
             domain, name, certificate_id, registry_url=registry_url
         )
-        standing = _team_certificate_standing_from_status(domain, name, status)
+        standing = _team_certificate_standing_from_status(status)
         ttl = (
             _TEAM_CERTIFICATES_NEGATIVE_TTL_SECONDS
             if status is None
