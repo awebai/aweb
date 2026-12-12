@@ -95,6 +95,18 @@ using the owner's registered `did:aw`. Check the declaration with
 The plan can show the verified owner DID without access to the team's
 private membership evidence.
 
+If the namespace delivery default needs configuration, the controller
+operator runs the existing delivery command as a separate step:
+
+```sh
+aweb id namespace set-delivery-origin --domain "$DOMAIN" \
+  --origin "$DELIVERY_ORIGIN" --founder-home "$FOUNDER_HOME"
+```
+
+Use the canonical origin for delivery and the full mounted service URL for
+`aweb workspace connect`. Replacing an existing default affects every
+address that inherits it.
+
 For a same-machine setup from this checkout, run the setup helper with Python 3 from your
 organization directory. Use the exact IDs from the two admission receipts
 and the two existing protected homes. The controller uses its own founder

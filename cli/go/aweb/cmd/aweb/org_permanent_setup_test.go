@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,13 +28,33 @@ import (
 )
 
 func TestOwnDomainPermanentAgentSetupLauncher(t *testing.T) {
+	testOwnDomainPermanentAgentSetupLauncher(t, false)
+}
+
+func TestOwnDomainDefaultFounderSetupLauncher(t *testing.T) {
+	testOwnDomainPermanentAgentSetupLauncher(t, true)
+}
+
+func testOwnDomainPermanentAgentSetupLauncher(t *testing.T, defaultFounder bool) {
+	t.Helper()
 	script, err := filepath.Abs("../../../../../scripts/apply-own-domain-permanent-agent.py")
 	if err != nil {
 		t.Fatal(err)
 	}
 	receipts := registryRequests{receipts: filepath.Join(canonicalDir(t), "requests.jsonl")}
 	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", receipts.receipts)
-	org, controller, teamID := prepareOwnDomainPermanentTeam(t)
+	var org foundedOrg
+	var controller standinghome.Home
+	var teamID string
+	if defaultFounder {
+		// This disposable command runs as the human at the terminal.
+		for _, marker := range agentRuntimeMarkers {
+			t.Setenv(marker, "")
+		}
+		org, teamID = prepareOwnDomainPermanentTeamService(t)
+	} else {
+		org, controller, teamID = prepareOwnDomainPermanentTeam(t)
+	}
 	ctx, resolver, registry := t.Context(), org.stack.TXTResolver(), org.client(t)
 	founderUserHome := os.Getenv("HOME")
 	other, _ := selectedFounder(t, org.foundedWorld)
@@ -51,11 +72,15 @@ func TestOwnDomainPermanentAgentSetupLauncher(t *testing.T) {
 	ownerUserHome := canonicalDir(t)
 	t.Setenv("HOME", ownerUserHome)
 	issuer := org.person.Domain
-	root := controllerFixtureHome(t, issuer, org.pin, org.person.NamespaceKey)
-	controllerKey, err := standinghome.ControllerKeyPath(root.Root, issuer)
-	if err != nil {
+	issuerKeys := filepath.Join(canonicalDir(t), "issuer-original")
+	if err := os.Mkdir(issuerKeys, 0700); err != nil {
 		t.Fatal(err)
 	}
+	controllerKey := filepath.Join(issuerKeys, "controller.key")
+	if err := awid.SaveSigningKey(controllerKey, org.person.NamespaceKey); err != nil {
+		t.Fatal(err)
+	}
+
 	options := orgcreate.Options{Domain: issuer, Name: "owner-org", Directory: canonicalDir(t), Registry: org.pin,
 		ControllerKey: controllerKey, Resolver: resolver, Client: registry}
 	if _, err := orgcreate.Prepare(options); err != nil {
@@ -76,7 +101,26 @@ func TestOwnDomainPermanentAgentSetupLauncher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, created, member := admitOwnDomainPermanentResident(t, org, controller, teamID, person)
+	var agent standinghome.Home
+	var created idCreateOutput
+	var member teamAddMemberOutput
+	if defaultFounder {
+		oldResolver := net.DefaultResolver
+		net.DefaultResolver = zoneResolver(org.stack.zoneAddress())
+		t.Cleanup(func() { net.DefaultResolver = oldResolver })
+		agent, created, member = admitOwnDomainPermanentResidentWithCreate(t, org, teamID, person, func(destination standinghome.Home) (idCreateOutput, error) {
+			var out, diagnostic bytes.Buffer
+			if exit := runCLI([]string{"--identity-home", destination.Root, "id", "create", "--domain", org.domain,
+				"--name", "keeper", "--founder-home", org.home, "--json"}, &out, &diagnostic); exit != 0 {
+				t.Fatalf("create through the original default founder custody: %s %s", out.String(), diagnostic.String())
+			}
+			var created idCreateOutput
+			err := json.Unmarshal(out.Bytes(), &created)
+			return created, err
+		})
+	} else {
+		agent, created, member = admitOwnDomainPermanentResident(t, org, controller, teamID, person)
+	}
 	retained := &personSelection{ID: owner.ID, Domain: issuer, Show: &bytes.Buffer{}, Terminal: func() error {
 		t.Fatal("retained-person export attempted to open an interactive fallback")
 		return nil
@@ -201,6 +245,46 @@ func TestOwnDomainPermanentAgentSetupLauncher(t *testing.T) {
 			t.Fatalf("the launcher retained temporary evidence: %d directories (%v)", len(files), err)
 		}
 	}
+	origin := strings.TrimSuffix(org.stack.ServerURL, "/api")
+	assertDelivery := func() {
+		t.Helper()
+		namespace, _, err := registry.GetNamespaceAt(ctx, org.pin, org.domain)
+		if err != nil || namespace.DefaultDeliveryOrigin != origin {
+			t.Fatalf("default delivery readback: %v", err)
+		}
+		address, _, err := registry.GetNamespaceAddressAt(ctx, org.pin, org.domain, "keeper")
+		if err != nil || address.Delivery == nil || address.Delivery.Origin != origin || address.Delivery.Source != "namespace" {
+			t.Fatalf("resident did not inherit the exact configured origin: %v", err)
+		}
+	}
+	if defaultFounder {
+		namespace, _, err := registry.GetNamespaceAt(ctx, org.pin, org.domain)
+		if err != nil || namespace.DefaultDeliveryOrigin != "" {
+			t.Fatalf("the default founding should not set a namespace delivery origin: %v", err)
+		}
+		protection := filepath.Join(canonicalDir(t), "protected-export")
+		if err := os.Mkdir(protection, 0700); err != nil {
+			t.Fatal(err)
+		}
+		var export, exportDiagnostic bytes.Buffer
+		artifact := filepath.Join(protection, "resident.json")
+		if exit := runCLI([]string{"--identity-home", agent.Root, "id", "team", "fetch-cert", "--namespace", org.domain, "--team", "crew",
+			"--cert-id", member.CertificateID, "--subject-id", created.DIDAW, "--export", artifact, "--json"}, &export, &exportDiagnostic); exit == 0 ||
+			!strings.Contains(export.String()+exportDiagnostic.String(), "current address, subject key and delivery") {
+			t.Fatalf("native resident export should refuse missing delivery: %q %q", export.String(), exportDiagnostic.String())
+		}
+		requireNoFile(t, artifact)
+		if out, err := run(ownerUserHome, 0, nil); err == nil || strings.Contains(out, "Applied.") {
+			t.Fatalf("missing delivery refused by the resident export: %q (%v)", out, err)
+		}
+		assertClean(before)
+		var out, diagnostic bytes.Buffer
+		if exit := runCLI([]string{"id", "namespace", "set-delivery-origin", "--domain", org.domain,
+			"--origin", origin, "--founder-home", org.home, "--json"}, &out, &diagnostic); exit != 0 {
+			t.Fatalf("explicit founder delivery command: %s %s", out.String(), diagnostic.String())
+		}
+		assertDelivery()
+	}
 	requestCount := len(receipts.since(t, 0))
 	if out, err := run(founderUserHome, 0, nil, func(args []string) { args[5] = otherCertificate.CertificateID }); err == nil || strings.Contains(out, "Applied.") {
 		t.Fatalf("a switched owner selection reached publication: %q (%v)", out, err)
@@ -258,6 +342,7 @@ func TestOwnDomainPermanentAgentSetupLauncher(t *testing.T) {
 		t.Fatalf("unchanged repeat with verified evidence: %q (%v)", out, err)
 	}
 	assertClean(applied.current)
+	assertDelivery()
 
 	restored := org.published(t)
 	recordTeams(restored)["admin:"+org.domain]["machine_ids"] = []any{"remove-me"}
