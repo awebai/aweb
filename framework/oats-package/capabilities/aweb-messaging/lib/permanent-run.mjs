@@ -5,7 +5,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { runNative } from "./native.mjs";
 
-export const PERMANENT_SELECTION_SOURCE = "aweb spawn --permanent";
+const PERMANENT_SELECTION_SOURCE = "aweb spawn --permanent";
 export const PERMANENT_GRANT_HOME = ".aweb-permanent-grant";
 const RUN_KIND = "permanent-run";
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -22,7 +22,7 @@ function hasBinding(value) {
   return closed(value, BINDING_KEYS) && BINDING_KEYS.every((key) => typeof value[key] === "string" && value[key] !== "");
 }
 
-export function permanentClient(path) {
+function permanentClient(path) {
   const canonical = realpathSync(path);
   return { path: canonical, sha256: createHash("sha256").update(readFileSync(canonical)).digest("hex") };
 }
@@ -37,17 +37,6 @@ function call(client, verb, request, run) {
   } catch {
     return null;
   }
-}
-
-export function preparePermanentRun(client, declaration, run = runNative) {
-  const result = call(client, "prepare", {
-    organization: declaration.organization,
-    team_id: declaration.teamID,
-    name: declaration.name,
-    soul: declaration.soul,
-    owner_did_aw: declaration.owner,
-  }, run);
-  return closed(result, ["binding"]) && hasBinding(result.binding) ? result.binding : null;
 }
 
 export function hasPermanentReceipt(receipt) {

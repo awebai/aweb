@@ -86,7 +86,7 @@ const { disabledEntriesUnmatched, qualifiedSoulName, soulCandidates, soulsOffere
 const { parseConfigData } = await kernelImport("config-data", () => import("../lib/config-data.mjs"));
 const remoteModule = await kernelImport("remote", () => import("../lib/remote.mjs"));
 const { sameRepo } = await kernelImport("repo-moves", () => import("../lib/repo-moves.mjs"));
-const { OATS_PACKAGE_NAME, PKG_ROOT } = await kernelImport("version", () => import("../lib/version.mjs"));
+const { OATS_PACKAGE_NAME } = await kernelImport("version", () => import("../lib/version.mjs"));
 const { activateLocalInputs, localRevision } = await kernelImport("local-inputs", () => import("../lib/local-inputs.mjs"));
 const { default: YAML } = await kernelImport("yaml", () => import("yaml"));
 const { attachArgv, checkRemote, connectServer, forgetSnapshot, getServer, inspectRemote, startRemote, restartRemote, launchConfigRemote, scheduleRemote, listSnapshots, learnWorkspaceKey, readServers, readServerOperatorRoutes, redactArgv, reportedWorkspaceKey, rosterGroups, routeCapability, routeCommand, runRemote, serverFlagOf, targetOf, updateServers, validateServer, validateOperatorSshHost, workspaceKeyOfStatus, workspaceMismatch, SERVERS_FILE } = await kernelImport("servers", () => import("../lib/servers.mjs"));
@@ -3046,12 +3046,12 @@ async function spawnCmd() {
     if (args.filter((arg) => arg === "--permanent").length !== 1) bail("E_BAD_ARGS", "select exactly one --permanent agent");
     try {
       const { locatePermanentAgent, permanentSelection, verifyPermanentAgentDefinition } = await import("../lib/permanent-agent-definition.mjs");
-      const { permanentClient, preparePermanentRun, PERMANENT_SELECTION_SOURCE } = await import("../oats-package/capabilities/aweb-messaging/lib/permanent-run.mjs");
+      const { preparePermanentAgent } = await import("../lib/seat-settings.mjs");
       const selection = permanentSelection({ name: flag("permanent"), team: teamFlag, soul: name, runtimeName: nameFlag });
       const declaration = locatePermanentAgent(found.path, selection);
-      const client = permanentClient(join(PKG_ROOT, "..", "aweb"));
-      const binding = preparePermanentRun(client, declaration);
-      if (!binding) bail("E_PERMANENT_AGENT_UNAVAILABLE", "the bound aweb client could not verify this permanent declaration and resident custody");
+      const prepared = preparePermanentAgent(declaration);
+      if (!prepared) bail("E_PERMANENT_AGENT_UNAVAILABLE", "the bound aweb client could not verify this permanent declaration and resident custody");
+      const { binding, client } = prepared;
       const primary = dirname(canonicalDeploymentPath(join(dirname(found.path), "agents")));
       const recheck = () => {
         verifyPermanentAgentDefinition(found.path, selection, binding);
@@ -3059,7 +3059,7 @@ async function spawnCmd() {
         if (canonicalFile !== found.path) verifyPermanentAgentDefinition(canonicalFile, selection, binding);
       };
       recheck();
-      permanent = { binding, client, recheck, origin: PERMANENT_SELECTION_SOURCE };
+      permanent = { binding, client, recheck, origin: "aweb spawn --permanent" };
     } catch (e) {
       if (e.code?.startsWith?.("E_")) bail(e.code, e.message);
       bail("E_PERMANENT_AGENT_UNAVAILABLE", "the exact permanent declaration or bound native client could not be read");
