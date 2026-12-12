@@ -23,6 +23,7 @@ type permanentWakeReceipt struct {
 	permanentRunRequest
 	GrantHome string `json:"grant_home"`
 	GrantID   string `json:"grant_id"`
+	StateDir  string `json:"wake_state_dir"`
 	Kind      string `json:"kind"`
 	Version   int    `json:"v"`
 	Client    struct {
@@ -94,7 +95,7 @@ func readPermanentWakeRecord(home, name string, prelaunch bool) (permanentWakeRe
 	if err != nil {
 		return receipt, false, err
 	}
-	receiptFields := []string{"kind", "v", "binding", "run_id", "runtime_home", "grant_home", "grant_id", "client"}
+	receiptFields := []string{"kind", "v", "binding", "run_id", "runtime_home", "grant_home", "grant_id", "wake_state_dir", "client"}
 	for key := range claims {
 		if slices.Contains(receiptFields, strings.ToLower(key)) && !slices.Contains(receiptFields, key) {
 			return receipt, false, errors.New("the permanent wake receipt uses a noncanonical member")
@@ -141,6 +142,7 @@ func readPermanentWakeRecord(home, name string, prelaunch bool) (permanentWakeRe
 	digest, err := hex.DecodeString(receipt.Client.SHA256)
 	if receipt.Version != 1 || receipt.RuntimeHome != home || receipt.GrantHome != receipt.grantHome() ||
 		!permanentRunUUID.MatchString(receipt.GrantID) || receipt.validate() != nil ||
+		!filepath.IsAbs(receipt.StateDir) || filepath.Clean(receipt.StateDir) != receipt.StateDir ||
 		!filepath.IsAbs(receipt.Client.Path) || filepath.Clean(receipt.Client.Path) != receipt.Client.Path ||
 		err != nil || len(digest) != 32 || strings.ToLower(receipt.Client.SHA256) != receipt.Client.SHA256 {
 		return receipt, false, errors.New("the permanent wake receipt does not bind the exact run, grant and native client")

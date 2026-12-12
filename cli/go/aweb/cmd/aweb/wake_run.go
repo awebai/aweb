@@ -39,11 +39,11 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 				if *stateDir == "" {
 					return usage("the permanent wake fixture requires its own explicit --state-dir")
 				}
-				if err := configurePermanentWakeFixture(&cfg); err != nil {
+				if err := configurePermanentWakeFixture(&cfg, *stateDir); err != nil {
 					return err
 				}
 			}
-			store, err := wakeStore(*stateDir, *permanentFixture)
+			store, err := wakeStore(*stateDir, false)
 			if err != nil {
 				return err
 			}

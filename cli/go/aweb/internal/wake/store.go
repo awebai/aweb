@@ -185,6 +185,16 @@ func (r Registration) Normalized() (Registration, error) { return r.normalized()
 
 func (r Registration) normalized() (Registration, error) {
 	r = r.clone()
+	if r.Permanent != nil {
+		// The owner checks the live seat for admission. Historical completion
+		// must remain readable after the worker's grant material is gone.
+		if err := r.ValidatePermanentReceiver(); err != nil {
+			return Registration{}, err
+		}
+		r.IdentityHome = r.PrimaryIdentityHome
+		r.bindingsNormalized = true
+		return r, nil
+	}
 	if strings.TrimSpace(r.Home) == "" || !filepath.IsAbs(strings.TrimSpace(r.Home)) {
 		return Registration{}, fmt.Errorf("--home must be an absolute instance home path")
 	}

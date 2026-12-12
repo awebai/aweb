@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/awebai/aw/aweb/run"
 )
@@ -26,7 +27,7 @@ type PermanentReceive struct {
 	Address    string                `json:"address"`
 	SessionKey string                `json:"session_did_key"`
 	Service    string                `json:"service"`
-	Registry   string                `json:"registry"`
+	TXTZone    string                `json:"fixture_txt_zone"`
 	GrantID    string                `json:"grant_id"`
 	Open       run.EventStreamOpener `json:"-"`
 	Target     json.RawMessage       `json:"-"`
@@ -51,14 +52,17 @@ func (r Registration) IsPermanentReceiver() bool {
 }
 
 func (r Registration) ValidatePermanentReceiver() error {
+	canonical, err := CanonicalHome(r.Home)
 	fixed := filepath.Join(r.Home, permanentGrantHome)
-	if r.Permanent == nil || !permanentReceiverID.MatchString(r.Permanent.RunID) || !permanentReceiverID.MatchString(r.Permanent.GrantID) ||
+	if err != nil || canonical != r.Home || r.Home == string(filepath.Separator) ||
+		r.Permanent == nil || !permanentReceiverID.MatchString(r.Permanent.RunID) || !permanentReceiverID.MatchString(r.Permanent.GrantID) ||
 		r.Delivery != DeliverySession || r.RuntimeDelivery != RuntimeDeliveryExternalSession || r.PrimaryIdentityHome != fixed ||
-		(r.IdentityHome != "" && r.IdentityHome != fixed) || len(r.ReceiveIdentities) != 1 || len(r.PresenceIdentities) != 0 {
+		(r.IdentityHome != "" && r.IdentityHome != fixed) || len(r.ReceiveIdentities) != 1 || len(r.PresenceIdentities) != 0 ||
+		(r.Backend != "" && r.Backend != "tmux" && r.Backend != "herdr") {
 		return errors.New("permanent wake requires the exact run and grant and one external-session receiver at the fixed grant home")
 	}
 	b := r.ReceiveIdentities[0]
-	if b.IdentityHome != fixed || b.TeamID == "" || b.DeliveryOwner != ReceiveOwnerSessionHints ||
+	if b.IdentityHome != fixed || b.TeamID == "" || strings.TrimSpace(b.TeamID) != b.TeamID || b.DeliveryOwner != ReceiveOwnerSessionHints ||
 		b.Controls || !slices.Equal(b.EventClasses, []string{EventClassMail}) {
 		return errors.New("permanent wake requires one exact-team, mail-only session receiver")
 	}
@@ -229,7 +233,10 @@ func (b *Broker) authorizePermanentOutcome(ctx context.Context, reg Registration
 	if !sameDocumentRegistration(normalized, stored) {
 		return errors.New("permanent wake result belongs to a different registration")
 	}
-	return b.cfg.AuthorizePermanentOutcome(ctx, reg, record.Target)
+	if err := b.cfg.AuthorizePermanentOutcome(ctx, reg, record.Target); err != nil {
+		return err
+	}
+	return b.cfg.Store.syncPermanentOutcome()
 }
 
 func sameJSONValue(a, b json.RawMessage) bool {

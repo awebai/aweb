@@ -1,0 +1,259 @@
+//go:build !windows
+
+package wake
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/wake/session"
+)
+
+func permanentTestRegistration(home, runID, grantID string) Registration {
+	seat := filepath.Join(home, permanentGrantHome)
+	return Registration{
+		Home: home, PrimaryIdentityHome: seat, Delivery: DeliverySession,
+		RuntimeDelivery: RuntimeDeliveryExternalSession,
+		Permanent:       &PermanentReceiverKey{RunID: runID, GrantID: grantID},
+		ReceiveIdentities: []ReceiveIdentity{{
+			IdentityHome: seat, TeamID: "fixture", DeliveryOwner: ReceiveOwnerSessionHints, EventClasses: []string{EventClassMail},
+		}},
+	}
+}
+
+func permanentBrokerFixture(t *testing.T, store *Store) Config {
+	t.Helper()
+	return Config{
+		Store: store, Session: session.NewFake(session.Inspection{}),
+		Framework:   writeFakeNode(t, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do :; done\n"),
+		ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t),
+		AcceptRegistration: func([]byte) error { return nil },
+		AuthorizePermanentReceive: func(_ context.Context, reg Registration) (PermanentReceive, error) {
+			raw, err := json.Marshal(reg.Permanent)
+			return PermanentReceive{
+				SubjectID: "fixture-resident", GrantID: reg.Permanent.GrantID, Target: raw,
+				Open: func(context.Context, time.Time) (awid.EventSource, error) { return &oneEventSource{}, nil },
+			}, err
+		},
+		AuthorizePermanentOutcome: func(_ context.Context, reg Registration, target json.RawMessage) error {
+			if !sameDocument(target, reg.Permanent) {
+				return errors.New("wrong historical target")
+			}
+			return nil
+		},
+	}
+}
+
+func TestPermanentBrokerFencesOnlyRetirement(t *testing.T) {
+	store := standingTempStore(t)
+	b, _ := liveBroker(t, permanentBrokerFixture(t, store))
+	reg := permanentTestRegistration(tempHome(t, "permanent"), "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002")
+	if result, err := b.LookupPermanentReceiver(t.Context(), reg, false); err != nil || result.Status != "pending" {
+		t.Fatalf("readiness without admission: %+v %v", result, err)
+	}
+	if record, err := store.loadPermanentStop(reg); err != nil || record != nil {
+		t.Fatalf("readiness lookup wrote a fence: %+v %v", record, err)
+	}
+	if result, err := b.LookupPermanentReceiver(t.Context(), reg, true); err != nil || result.Status != permanentNotAdmitted {
+		t.Fatalf("retirement did not positively fence admission: %+v %v", result, err)
+	}
+	if _, err := b.RegisterExclusive(reg); err == nil {
+		t.Fatal("late registration crossed the retirement fence")
+	}
+	if _, exists, err := store.LoadRegistration(reg.Home); err != nil || exists {
+		t.Fatalf("the fenced registration created a receiver: %v %v", exists, err)
+	}
+}
+
+func TestPermanentBrokerFenceSerializesRegister(t *testing.T) {
+	for _, order := range []struct {
+		name        string
+		lookupFirst bool
+	}{{"lookup-first", true}, {"register-first", false}} {
+		t.Run(order.name, func(t *testing.T) {
+			store := standingTempStore(t)
+			cfg := permanentBrokerFixture(t, store)
+			entered, proceed := make(chan struct{}), make(chan struct{})
+			check := cfg.AuthorizePermanentReceive
+			var once sync.Once
+			cfg.AuthorizePermanentReceive = func(ctx context.Context, reg Registration) (PermanentReceive, error) {
+				once.Do(func() {
+					close(entered)
+					<-proceed
+				})
+				return check(ctx, reg)
+			}
+			b, _ := liveBroker(t, cfg)
+			reg := permanentTestRegistration(tempHome(t, "permanent"), "00000000-0000-0000-0000-000000000031", "00000000-0000-0000-0000-000000000032")
+			registered, lookedUp := make(chan error, 1), make(chan error, 1)
+			register := func() {
+				_, err := b.RegisterExclusive(reg)
+				registered <- err
+			}
+			lookup := func() {
+				result, err := b.LookupPermanentReceiver(t.Context(), reg, true)
+				if err == nil && (result.Status == permanentNotAdmitted) != order.lookupFirst {
+					err = errors.New("registration order disagreed with the broker's fence")
+				}
+				lookedUp <- err
+			}
+			if order.lookupFirst {
+				go lookup()
+				<-entered
+				go register()
+			} else {
+				go register()
+				<-entered
+				go lookup()
+			}
+			close(proceed)
+			if err := <-lookedUp; err != nil {
+				t.Fatal(err)
+			}
+			if err := <-registered; (err != nil) != order.lookupFirst {
+				t.Fatalf("late registration took effect or first registration refused: %v", err)
+			}
+		})
+	}
+}
+
+func TestPermanentBrokerRestoreChecksOriginalAdmission(t *testing.T) {
+	store := standingTempStore(t)
+	cfg := permanentBrokerFixture(t, store)
+	reg := permanentTestRegistration(tempHome(t, "permanent"), "00000000-0000-0000-0000-000000000021", "00000000-0000-0000-0000-000000000022")
+	b, err := NewBroker(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.RegisterExclusive(reg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { b.stopUnverifiedPermanent(reg.Home) })
+	for _, check := range []struct {
+		name string
+		auth func(context.Context, Registration) (PermanentReceive, error)
+		open bool
+	}{
+		{name: "absent owner"},
+		{name: "changed owner target", auth: func(ctx context.Context, reg Registration) (PermanentReceive, error) {
+			checked, err := cfg.AuthorizePermanentReceive(ctx, reg)
+			checked.Target = json.RawMessage(`{"wrong":"target"}`)
+			return checked, err
+		}},
+		{name: "matching owner target", auth: cfg.AuthorizePermanentReceive, open: true},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			options := cfg
+			options.AuthorizePermanentReceive = check.auth
+			fresh, err := NewBroker(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fresh.Reconcile()
+			defer fresh.stopUnverifiedPermanent(reg.Home)
+			if _, found := fresh.instanceRunner(reg.Home); found != check.open {
+				t.Fatalf("stored receiver open=%t, want %t", found, check.open)
+			}
+		})
+	}
+}
+
+// Timeout starts only after the broker removes the captured worker and row.
+type permanentCancelAtJoin struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+func (c permanentCancelAtJoin) Deadline() (time.Time, bool) {
+	c.cancel()
+	return c.Context.Deadline()
+}
+
+func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
+	for _, mode := range []string{"joined", "incomplete"} {
+		t.Run(mode, func(t *testing.T) {
+			store := standingTempStore(t)
+			cfg := permanentBrokerFixture(t, store)
+			b, stop := liveBroker(t, cfg)
+			reg := permanentTestRegistration(tempHome(t, "permanent"), "00000000-0000-0000-0000-000000000011", "00000000-0000-0000-0000-000000000012")
+			if _, err := b.RegisterExclusive(reg); err != nil {
+				t.Fatal(err)
+			}
+			waitForInstance(t, b, reg.Home, func(s InstanceStatus) bool { return s.ChannelCore.Running })
+			var expected *ManagedReceiver
+			waitFor(t, "ready permanent receiver", func() bool {
+				r, err := b.LookupPermanentReceiver(t.Context(), reg, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r.Status == permanentNotAdmitted {
+					t.Fatal("registration won but retirement fenced it as absent")
+				}
+				expected = r.Receiver
+				return r.Status == "ready" && expected != nil
+			})
+			ctx := t.Context()
+			if mode == "incomplete" {
+				base, cancel := context.WithCancel(ctx)
+				defer cancel()
+				ctx = permanentCancelAtJoin{Context: base, cancel: cancel}
+			}
+			receipt, err := b.DeregisterManaged(ctx, *expected)
+			if mode == "incomplete" {
+				if err == nil || !strings.Contains(err.Error(), "E_WAKE_STOP_INCOMPLETE") || receipt != nil {
+					t.Fatalf("interrupted join: %+v %v", receipt, err)
+				}
+			} else if err != nil || receipt == nil || !receipt.ManagedJoined {
+				t.Fatalf("managed join: %+v %v", receipt, err)
+			}
+			if _, found, err := store.LoadRegistration(reg.Home); err != nil || found {
+				t.Fatalf("stop must remove the row before confirming join: %v %v", found, err)
+			}
+			stop()
+			reopened, err := NewStore(store.Dir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Store = reopened
+			b, _ = liveBroker(t, cfg)
+			result, err := b.LookupPermanentReceiver(t.Context(), reg, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := permanentTestRegistration(reg.Home, "00000000-0000-0000-0000-000000000013", "00000000-0000-0000-0000-000000000014")
+			if mode == "incomplete" {
+				if result.Status != "pending" || result.Joined != nil {
+					t.Fatalf("missing row was treated as completion: %+v", result)
+				}
+				if _, err := b.RegisterExclusive(next); err == nil {
+					t.Fatal("successor reused a home with unresolved stop")
+				}
+				if err := reopened.CheckStandingMutation(reg.Home); err == nil {
+					t.Fatal("ordinary offline mutation bypasses unresolved stop")
+				}
+				return
+			}
+			if result.Status != permanentJoined || result.Joined == nil || !sameManagedReceiver(result.Joined.Receiver, *expected) ||
+				!result.Joined.CompletedAt.Equal(receipt.CompletedAt) {
+				t.Fatalf("lost reply did not replay the original joined proof: %+v", result)
+			}
+			if _, err := b.RegisterExclusive(next); err != nil {
+				t.Fatalf("exactly joined run blocks its successor: %v", err)
+			}
+			replayed, err := b.DeregisterManaged(t.Context(), *expected)
+			if err != nil || replayed == nil || !replayed.CompletedAt.Equal(receipt.CompletedAt) {
+				t.Fatalf("original captured receipt did not replay: %+v %v", replayed, err)
+			}
+			if saved, found, err := reopened.LoadRegistration(reg.Home); err != nil || !found || *saved.Permanent != *next.Permanent {
+				t.Fatalf("replaying the original join changed its successor: %+v %v %v", saved, found, err)
+			}
+		})
+	}
+}

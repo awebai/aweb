@@ -1,5 +1,6 @@
 import { runOATS } from "./oats_command.js";
 import { createInterface } from "node:readline";
+import { Resolver } from "node:dns/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   consumeAgentEvents,
@@ -12,6 +13,7 @@ import {
   normalizeTerminalReadiness,
   DeliveryStore,
   loadPinStore,
+  RegistryResolver,
   SenderTrustManager,
   type AgentEvent,
   type TerminalInspection,
@@ -40,7 +42,7 @@ interface BindingConfig {
     address: string;
     session_did_key: string;
     service: string;
-    registry: string;
+    fixture_txt_zone: string;
     grant_id: string;
   };
 }
@@ -240,15 +242,22 @@ async function start(init: InitLine): Promise<void> {
         || grantScopes.size !== 3 || !["mail.read", "mail.send", "events.read"].every(scope => grantScopes.has(scope))) {
         throw new Error("the worker seat changed since the broker checked the permanent wake receiver");
       }
-      config.registryURL = expected.registry;
-    } else if (config.authMode === "grant") {
-      throw new Error("permanent wake needs a checked broker receiver");
     }
 
     bindingCapabilities.set(binding.binding_id, { grant: config.authMode === "grant", scopes: grantScopes });
     const client = createChannelClient(config, createLocalAWStandingSource({ workdir: init.home, awCommand, identityHome: binding.identity_home, teamID: config.teamID }));
     const pinStore = await loadPinStore(binding.pin_store_path);
-    const trust = new SenderTrustManager(client, createRegistryResolver(config), config.teamID, config.did, config.stableID);
+    let registry: RegistryResolver;
+    if (binding.permanent) {
+      // The verified owner furnished the disposable TXT zone. The team's
+      // grant pin is not a registry fallback for a sender's identity.
+      const dns = new Resolver();
+      dns.setServers([binding.permanent.fixture_txt_zone]);
+      registry = new RegistryResolver(fetch, (hostname) => dns.resolveTxt(hostname));
+    } else {
+      registry = createRegistryResolver(config);
+    }
+    const trust = new SenderTrustManager(client, registry, config.teamID, config.did, config.stableID);
     const deliveryStore = await DeliveryStore.load(binding.delivery_store_path);
     consumers.push(consumeAgentEvents({
       client,
