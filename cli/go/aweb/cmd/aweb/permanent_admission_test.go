@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -207,6 +208,57 @@ func TestOwnDomainPermanentAgentAdmission(t *testing.T) {
 	if _, err := world.registry.CheckAgentMembershipHandback(ctx, handback, expected); err != nil {
 		t.Fatal(err)
 	}
+	locatorPath := filepath.Join(exportDir, "owner-locator.json")
+	start := disposableResidentStartup{
+		File: locatorPath, Zone: world.stack.zoneAddress(), Subject: created.DIDAW,
+		Team: world.teamID, Owner: owner.Person.StableID, AdoptHome: agent.Root,
+	}
+	wantSelection := "owner selected " + created.DIDAW + " " + world.teamID + " " + cert.CertificateID
+	if output, err := runDisposableOwner(t, ctx, start); err != nil || !strings.Contains(output, wantSelection) {
+		t.Fatalf("initialize owner process: %v\n%s", err, output)
+	}
+	originalLocator := mustRead(t, locatorPath)
+	locatorInfo, err := os.Stat(locatorPath)
+	if err != nil || locatorInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("owner locator is not private: %v (%v)", locatorInfo, err)
+	}
+	if output, err := runDisposableOwner(t, ctx, start); err != nil || !strings.Contains(output, wantSelection) {
+		t.Fatalf("identical adoption in a new process: %v\n%s", err, output)
+	}
+	conflict := start
+	conflict.AdoptHome = teamHome.Root
+	if output, err := runDisposableOwner(t, ctx, conflict); err == nil || !strings.Contains(output, "different resident selection is already retained") {
+		t.Fatalf("controller home conflicts with the original locator: %v\n%s", err, output)
+	}
+	start.AdoptHome = ""
+	if output, err := runDisposableOwner(t, ctx, start); err != nil || !strings.Contains(output, wantSelection) {
+		t.Fatalf("restart selects original resident: %v\n%s", err, output)
+	}
+	for _, cross := range []disposableResidentStartup{
+		{File: start.File, Zone: start.Zone, Subject: start.Subject, Team: "other:" + world.domain, Owner: start.Owner},
+		{File: start.File, Zone: start.Zone, Subject: start.Subject, Team: start.Team, Owner: created.DIDAW},
+	} {
+		if output, err := runDisposableOwner(t, ctx, cross); err == nil || !strings.Contains(output, "different resident, team or owner") {
+			t.Fatalf("restart with crossed selection: %v\n%s", err, output)
+		}
+	}
+	crossedHome := start
+	crossedHome.File = filepath.Join(exportDir, "crossed-owner-locator.json")
+	crossedRecord, err := json.Marshal(disposableResidentLocator{
+		Version: 1, Subject: start.Subject, Team: start.Team, Owner: start.Owner, Home: teamHome.Root,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicfile.WriteExclusive(crossedHome.File, crossedRecord, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := runDisposableOwner(t, ctx, crossedHome); err == nil || strings.Contains(output, "owner selected") {
+		t.Fatalf("restart trusted a crossed home: %v\n%s", err, output)
+	}
+	if string(mustRead(t, locatorPath)) != string(originalLocator) {
+		t.Fatal("repeat adoption or a conflict changed the protected owner locator")
+	}
 	if err := world.registry.RevokeCertificate(ctx, pin, world.domain, world.team, cert.CertificateID, world.teamKey); err != nil {
 		t.Fatal(err)
 	}
@@ -218,4 +270,7 @@ func TestOwnDomainPermanentAgentAdmission(t *testing.T) {
 		t.Fatalf("export succeeded after membership revocation: %s", run.stdout)
 	}
 	requireNoFile(t, revokedExport)
+	if output, err := runDisposableOwner(t, ctx, start); err == nil || !strings.Contains(output, "revoked") {
+		t.Fatalf("restart with revoked membership: %v\n%s", err, output)
+	}
 }
