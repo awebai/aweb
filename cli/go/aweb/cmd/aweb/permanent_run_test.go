@@ -207,15 +207,51 @@ func testPermanentRun(t *testing.T, wakeOnly bool) {
 			t.Fatal(err)
 		}
 
-		// Revoke remotely while the local intent still says minted.
-		if err := resident.RevokeIdentityGrant(ctx, first.GrantID); err != nil {
-			t.Fatal(err)
+		// Lose the exact release reply after the service confirms revocation
+		// and before the owner records that outcome locally.
+		releaseFirst := permanentRunRelease{permanentRunRequest: first.permanentRunRequest, GrantID: first.GrantID}
+		permanentRunCrashAt(t, w, selection, "release", "permanent-run-revoke-confirmed", releaseFirst)
+		commit, err := resident.IdentityGrantStatus(ctx, first.GrantID)
+		if err != nil || commit.RevokedAt == "" {
+			t.Fatalf("the exact grant was not revoked before the lost reply: %+v (%v)", commit, err)
 		}
 		_, err = reopened.checkWakeTarget(ctx, first)
 		assertRefuses(t, err, "permanent_grant_inactive")
-		released, err := reopened.release(ctx, permanentRunRelease{permanentRunRequest: first.permanentRunRequest, GrantID: first.GrantID})
-		if err != nil || released.Status != "revoked" || released.GrantID != first.GrantID {
-			t.Fatalf("exact release of the checked run: %+v (%v)", released, err)
+
+		// Unmount the disposable worker seat. Outcome replay uses the
+		// retained resident authority regardless of this path's contents.
+		if err := os.Rename(first.GrantHome, filepath.Join(canonicalDir(t), "released-worker")); err != nil {
+			t.Fatal(err)
+		}
+		ownerAfterRevoke := permanentRunOwner{resolver: resolver, actorDID: owner.id, lookup: lifecycle.lookup}
+		if err := ownerAfterRevoke.checkWakeOutcomeReplay(first); err != nil {
+			t.Fatalf("authorize replay after remote revocation: %v", err)
+		}
+		crossed = first
+		crossed.GrantID = neighbor.GrantID
+		assertRefuses(t, ownerAfterRevoke.checkWakeOutcomeReplay(crossed), "permanent_grant_mismatch")
+		crossed = first
+		crossed.RunID = neighbor.RunID
+		assertRefuses(t, ownerAfterRevoke.checkWakeOutcomeReplay(crossed), "permanent_run_mismatch")
+		crossed = first
+		crossed.Binding.OwnerDID = other.id
+		assertRefuses(t, ownerAfterRevoke.checkWakeOutcomeReplay(crossed), "permanent_owner_mismatch")
+		crossed = first
+		crossed.GrantHome = neighbor.GrantHome
+		assertRefuses(t, ownerAfterRevoke.checkWakeOutcomeReplay(crossed), "permanent_wake_target_mismatch")
+		assertRefuses(t, (permanentRunOwner{}).checkWakeOutcomeReplay(first), "permanent_owner_unavailable")
+		for range 2 {
+			released, err := ownerAfterRevoke.release(ctx, releaseFirst)
+			if err != nil || released.Status != "revoked" || released.RunID != first.RunID || released.GrantID != first.GrantID {
+				t.Fatalf("replay exact release: %+v (%v)", released, err)
+			}
+			if err := ownerAfterRevoke.checkWakeOutcomeReplay(first); err != nil {
+				t.Fatalf("authorize replay of the locally closed run: %v", err)
+			}
+		}
+		after, err := resident.IdentityGrantStatus(ctx, first.GrantID)
+		if err != nil || after.RevokedAt != commit.RevokedAt {
+			t.Fatalf("release replay changed the service revocation: %+v (%v)", after, err)
 		}
 		_, err = reopened.checkWakeTarget(ctx, first)
 		assertRefuses(t, err, "permanent_wake_run_unavailable")
