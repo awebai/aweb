@@ -489,7 +489,7 @@ type grantMintRequest struct {
 // service. The seat's aweb_url and team_did_key are that verified reading,
 // in aw's format; the seat never reconfirms them itself (Antares a5514eeb).
 // The seat is written only after the server minted the grant: the marker,
-// then the session key, then grant.yaml, so a directory is a grant seat only
+// then the session key and registry pin, then grant.yaml, so a directory is a grant seat only
 // once its credential is on disk.
 func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector string, req grantMintRequest, resolver awid.TXTResolver) (grantMintOutput, error) {
 	scopes := parseGrantScopes(req.Scopes)
@@ -600,7 +600,7 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 			return grantMintOutput{}, revokeUnrecordedGrant(ctx, client, home.Root, state.GrantID, teamID, err)
 		}
 	}
-	if err := writeGrantSeat(out, sessionKey, state); err != nil {
+	if err := writeGrantSeat(out, sessionKey, signed.Registry, state); err != nil {
 		return grantMintOutput{}, fmt.Errorf("write the grant seat for grant %s: %w; revoke it with `%s` and mint again", state.GrantID, err, grantRevokeRetry(home.Root, state.GrantID, teamID, ""))
 	}
 
@@ -698,10 +698,10 @@ func custodySocketPathLimit() int {
 // writeGrantSeat writes the seat in its local write phase, after the mint
 // request: it creates the marker, takes the marker's exclusive lock (a busy
 // lock refuses), and under it rechecks that the output still holds nothing
-// but the marker before writing the session key, then grant.yaml
+// but the marker before writing the session key and registry pin, then grant.yaml
 // (docs/design/aweb-cli.md section 3.1, one writer at a time). A refused
 // output keeps whatever another writer put there.
-func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, state *awconfig.GrantHome) error {
+func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, registry string, state *awconfig.GrantHome) error {
 	if err := standinghome.WriteMarker(out); err != nil {
 		return err
 	}
@@ -720,6 +720,9 @@ func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, state *awconfig.G
 		}
 	}
 	if err := awid.SaveSigningKeyExclusive(filepath.Join(out, standinghome.GrantSigningKeyFile), sessionKey); err != nil {
+		return err
+	}
+	if err := standinghome.WriteGrantRegistry(out, registry); err != nil {
 		return err
 	}
 	return awconfig.SaveGrantHomeTo(filepath.Join(out, standinghome.GrantFile), state)

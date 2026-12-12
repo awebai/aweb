@@ -205,25 +205,36 @@ const (
 // and their assertion is checked among the client's local checks, so every
 // local credential check runs before the team-key reconfirmation.
 func newMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse) (messaging, error) {
-	return buildMessagingClient(ctx, cmd, use, newTeamClient)
+	return buildMessagingClient(ctx, cmd, use, newTeamClient, false)
 }
 
 // newContinuationClient is newMessagingClient for a command that continues
 // an existing conversation, which a rotated global identity may continue
 // signed by its current key alone (continuationTeamClient).
 func newContinuationClient(ctx context.Context, cmd *cobra.Command, use keyUse) (messaging, error) {
-	return buildMessagingClient(ctx, cmd, use, continuationTeamClient)
+	return buildMessagingClient(ctx, cmd, use, continuationTeamClient, false)
 }
 
-func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, build func(context.Context, standinghome.Home, string, ...localCheck) (*aweb.Client, standinghome.Service, error)) (messaging, error) {
+func newWorkerMailClient(ctx context.Context, cmd *cobra.Command, use keyUse) (messaging, error) {
+	return buildMessagingClient(ctx, cmd, use, newTeamClient, true)
+}
+
+func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, build func(context.Context, standinghome.Home, string, ...localCheck) (*aweb.Client, standinghome.Service, error), allowGrant bool) (messaging, error) {
 	if p, err := actingPerson(cmd); err != nil {
 		return messaging{}, err
 	} else if p != nil {
 		return newPersonMessaging(ctx, cmd, p, use)
 	}
-	home, err := selectedHome(cmd)
+	home, err := selectedWorkerHome(cmd, allowGrant)
 	if err != nil {
 		return messaging{}, err
+	}
+	if home.State == standinghome.StateGrantSeat {
+		client, service, err := grantSeatClient(home, selectedTeam(cmd))
+		if err != nil {
+			return messaging{}, err
+		}
+		return messaging{Client: client, Service: service, Home: home}, nil
 	}
 	var keys *standinghome.EncryptionKey
 	keyring := false

@@ -97,13 +97,13 @@ var identityPinResolver awid.TXTResolver = &awid.NetTXTResolver{}
 // home's pinned registry: no command-line or environment registry is trusted.
 // An addressed identity pins its own domain to the registry; an addressless
 // one keeps aw's hard pin.
-func pinnedRegistryResolver(c *aweb.Client, registryURL, address string) (*awid.RegistryResolver, error) {
+func pinnedRegistryResolver(c *aweb.Client, registryURL, domain string) (*awid.RegistryResolver, error) {
 	resolver := awid.NewRegistryResolver(c.Client.HTTPClient(), nil)
 	if err := resolver.TrustRegistryOrigin(registryURL); err != nil {
 		return nil, err
 	}
 	var err error
-	if domain, _, ok := awconfig.CutIdentityAddress(address); ok {
+	if domain != "" {
 		err = resolver.SetIdentityRegistryURL(registryURL, domain)
 	} else {
 		err = resolver.SetFallbackRegistryURL(registryURL)
@@ -221,10 +221,15 @@ func configureStandingClient(c *aweb.Client, signed standinghome.SignedService, 
 		}
 	}
 
+	domain, _, _ := awconfig.CutIdentityAddress(identity.Address)
+	return configureSenderResolution(c, pins, pinPath, service, domain)
+}
+
+func configureSenderResolution(c *aweb.Client, pins *awid.PinStore, pinPath string, service standinghome.Service, domain string) error {
 	c.SetPinStore(pins, pinPath)
 	c.SetPinStorePersister(compareAndSetPinStore)
 
-	registry, err := pinnedRegistryResolver(c, service.IdentityRegistry, identity.Address)
+	registry, err := pinnedRegistryResolver(c, service.IdentityRegistry, domain)
 	if err != nil {
 		return err
 	}
