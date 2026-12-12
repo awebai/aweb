@@ -26,6 +26,15 @@ import (
 )
 
 func TestPermanentRunLifecycle(t *testing.T) {
+	testPermanentRun(t, false)
+}
+
+func TestPermanentRunWake(t *testing.T) {
+	testPermanentRun(t, true)
+}
+
+// Each top-level test leases a fresh real registry rate limit allowance.
+func testPermanentRun(t *testing.T, wakeOnly bool) {
 	t.Setenv("HOME", canonicalDir(t))
 	ctx := t.Context()
 	w := newPermanentTestTeam(t)
@@ -131,6 +140,113 @@ func TestPermanentRunLifecycle(t *testing.T) {
 		if got := refusalCode(err); got != code {
 			t.Fatalf("want %s, got %q (%v)", code, got, err)
 		}
+	}
+
+	if wakeOnly {
+		targetFor := func(n int) permanentRunWakeTarget {
+			run := makeRun(t, n)
+			return permanentRunWakeTarget{
+				permanentRunRequest: run.permanentRunRequest, GrantHome: run.grantHome(),
+				GrantID: mint(t, run).GrantID,
+			}
+		}
+		first, neighbor := targetFor(11), targetFor(12)
+		// Reconstruct the protected owner from its original selection. The
+		// checker must read the run again without mint-time memory.
+		reopened := permanentRunOwner{resolver: resolver, actorDID: owner.id, lookup: lifecycle.lookup}
+		checkSeat := func(target permanentRunWakeTarget) standinghome.GrantSeat {
+			t.Helper()
+			seat, err := reopened.checkWakeTarget(ctx, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seat.Grant.GrantID != target.GrantID || seat.Service.Base != binding.ServiceURL ||
+				seat.Service.Registry != binding.RegistryURL || seat.Grant.Subject.DIDAW != binding.ResidentDID {
+				t.Fatal("the checked seat differs from its run")
+			}
+			return seat
+		}
+		firstSeat, neighborSeat := checkSeat(first), checkSeat(neighbor)
+		if firstSeat.SessionKey.Equal(neighborSeat.SessionKey) {
+			t.Fatal("independent runs share a worker key")
+		}
+		before := len(grants(t))
+		_, err := (permanentRunOwner{}).checkWakeTarget(ctx, first)
+		assertRefuses(t, err, "permanent_owner_unavailable")
+
+		crossed := first
+		crossed.GrantHome = neighbor.GrantHome
+		_, err = reopened.checkWakeTarget(ctx, crossed)
+		assertRefuses(t, err, "permanent_wake_target_mismatch")
+		crossed = first
+		crossed.GrantID = neighbor.GrantID
+		_, err = reopened.checkWakeTarget(ctx, crossed)
+		assertRefuses(t, err, "permanent_grant_mismatch")
+		crossed = first
+		crossed.RunID = neighbor.RunID
+		_, err = reopened.checkWakeTarget(ctx, crossed)
+		assertRefuses(t, err, "permanent_run_mismatch")
+		crossed = first
+		crossed.Binding.OwnerDID = other.id
+		_, err = reopened.checkWakeTarget(ctx, crossed)
+		assertRefuses(t, err, "permanent_owner_mismatch")
+		crossed = first
+		crossed.Binding.ServiceURL += "/other"
+		_, err = reopened.checkWakeTarget(ctx, crossed)
+		assertRefuses(t, err, "permanent_run_mismatch")
+
+		// Replace only the disposable first worker's key. A genuine neighbor
+		// key cannot authorize the recorded grant on its own.
+		keyPath := awconfig.GrantHomeSigningKeyPath(first.GrantHome)
+		if err := awid.SaveSigningKey(keyPath, neighborSeat.SessionKey); err != nil {
+			t.Fatal(err)
+		}
+		_, err = reopened.checkWakeTarget(ctx, first)
+		assertRefuses(t, err, "permanent_grant_mismatch")
+		if err := awid.SaveSigningKey(keyPath, firstSeat.SessionKey); err != nil {
+			t.Fatal(err)
+		}
+
+		// Revoke remotely while the local intent still says minted.
+		if err := resident.RevokeIdentityGrant(ctx, first.GrantID); err != nil {
+			t.Fatal(err)
+		}
+		_, err = reopened.checkWakeTarget(ctx, first)
+		assertRefuses(t, err, "permanent_grant_inactive")
+		released, err := reopened.release(ctx, permanentRunRelease{permanentRunRequest: first.permanentRunRequest, GrantID: first.GrantID})
+		if err != nil || released.Status != "revoked" || released.GrantID != first.GrantID {
+			t.Fatalf("exact release of the checked run: %+v (%v)", released, err)
+		}
+		_, err = reopened.checkWakeTarget(ctx, first)
+		assertRefuses(t, err, "permanent_wake_run_unavailable")
+		checkSeat(neighbor)
+		if got := len(grants(t)); got != before {
+			t.Fatalf("wake checks changed the number of grants: %d to %d", before, got)
+		}
+
+		// Retain the old disposable seat and reuse its runtime directory.
+		// The old grant stays active to model an unconfirmed broker stop.
+		// Neither that grant nor the path may let an old receiver use the
+		// successor's session.
+		if err := os.Rename(neighbor.GrantHome, filepath.Join(canonicalDir(t), "previous-worker")); err != nil {
+			t.Fatal(err)
+		}
+		next := makeRun(t, 13)
+		next.RuntimeHome = neighbor.RuntimeHome
+		successor := permanentRunWakeTarget{
+			permanentRunRequest: next.permanentRunRequest, GrantHome: next.grantHome(),
+			GrantID: mint(t, next).GrantID,
+		}
+		if successor.GrantHome != neighbor.GrantHome || successor.GrantID == neighbor.GrantID {
+			t.Fatal("reuse did not create a distinct grant at the same fixed home")
+		}
+		_, err = reopened.checkWakeTarget(ctx, neighbor)
+		assertRefuses(t, err, "permanent_grant_mismatch")
+		if live, err := resident.IdentityGrantStatus(ctx, neighbor.GrantID); err != nil || live.EffectiveStatus != "active" {
+			t.Fatalf("checking the reused home changed the previous grant: %+v (%v)", live, err)
+		}
+		checkSeat(successor)
+		return
 	}
 
 	t.Run("declared and selected authority cannot be swapped", func(t *testing.T) {
@@ -343,89 +459,6 @@ func TestPermanentRunLifecycle(t *testing.T) {
 		}
 		if result, err := release(run, ""); err != nil || result.Status != "revoked" {
 			t.Fatalf("release with a crossed worker pin %+v: %v", result, err)
-		}
-	})
-
-	t.Run("wake requires the exact committed live run", func(t *testing.T) {
-		targetFor := func(n int) permanentRunWakeTarget {
-			run := makeRun(t, n)
-			return permanentRunWakeTarget{
-				permanentRunRequest: run.permanentRunRequest, GrantHome: run.grantHome(),
-				GrantID: mint(t, run).GrantID,
-			}
-		}
-		first, neighbor := targetFor(11), targetFor(12)
-		// Reconstruct the protected owner from its original selection. The
-		// checker must read the run again without mint-time memory.
-		reopened := permanentRunOwner{resolver: resolver, actorDID: owner.id, lookup: lifecycle.lookup}
-		checkSeat := func(target permanentRunWakeTarget) standinghome.GrantSeat {
-			t.Helper()
-			seat, err := reopened.checkWakeTarget(ctx, target)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if seat.Grant.GrantID != target.GrantID || seat.Service.Base != binding.ServiceURL ||
-				seat.Service.Registry != binding.RegistryURL || seat.Grant.Subject.DIDAW != binding.ResidentDID {
-				t.Fatal("the checked seat differs from its run")
-			}
-			return seat
-		}
-		firstSeat, neighborSeat := checkSeat(first), checkSeat(neighbor)
-		if firstSeat.SessionKey.Equal(neighborSeat.SessionKey) {
-			t.Fatal("independent runs share a worker key")
-		}
-		before := len(grants(t))
-		_, err := (permanentRunOwner{}).checkWakeTarget(ctx, first)
-		assertRefuses(t, err, "permanent_owner_unavailable")
-
-		crossed := first
-		crossed.GrantHome = neighbor.GrantHome
-		_, err = reopened.checkWakeTarget(ctx, crossed)
-		assertRefuses(t, err, "permanent_wake_target_mismatch")
-		crossed = first
-		crossed.GrantID = neighbor.GrantID
-		_, err = reopened.checkWakeTarget(ctx, crossed)
-		assertRefuses(t, err, "permanent_grant_mismatch")
-		crossed = first
-		crossed.RunID = neighbor.RunID
-		_, err = reopened.checkWakeTarget(ctx, crossed)
-		assertRefuses(t, err, "permanent_run_mismatch")
-		crossed = first
-		crossed.Binding.OwnerDID = other.id
-		_, err = reopened.checkWakeTarget(ctx, crossed)
-		assertRefuses(t, err, "permanent_owner_mismatch")
-		crossed = first
-		crossed.Binding.ServiceURL += "/other"
-		_, err = reopened.checkWakeTarget(ctx, crossed)
-		assertRefuses(t, err, "permanent_run_mismatch")
-
-		// Replace only the disposable first worker's key. A genuine neighbor
-		// key cannot authorize the recorded grant on its own.
-		keyPath := awconfig.GrantHomeSigningKeyPath(first.GrantHome)
-		if err := awid.SaveSigningKey(keyPath, neighborSeat.SessionKey); err != nil {
-			t.Fatal(err)
-		}
-		_, err = reopened.checkWakeTarget(ctx, first)
-		assertRefuses(t, err, "permanent_grant_mismatch")
-		if err := awid.SaveSigningKey(keyPath, firstSeat.SessionKey); err != nil {
-			t.Fatal(err)
-		}
-
-		// Revoke remotely while the local intent still says minted.
-		if err := resident.RevokeIdentityGrant(ctx, first.GrantID); err != nil {
-			t.Fatal(err)
-		}
-		_, err = reopened.checkWakeTarget(ctx, first)
-		assertRefuses(t, err, "permanent_grant_inactive")
-		released, err := reopened.release(ctx, permanentRunRelease{permanentRunRequest: first.permanentRunRequest, GrantID: first.GrantID})
-		if err != nil || released.Status != "revoked" || released.GrantID != first.GrantID {
-			t.Fatalf("exact release of the checked run: %+v (%v)", released, err)
-		}
-		_, err = reopened.checkWakeTarget(ctx, first)
-		assertRefuses(t, err, "permanent_wake_run_unavailable")
-		checkSeat(neighbor)
-		if got := len(grants(t)); got != before {
-			t.Fatalf("wake checks changed the number of grants: %d to %d", before, got)
 		}
 	})
 
