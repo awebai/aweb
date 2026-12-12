@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/testhome"
 )
 
@@ -220,6 +221,21 @@ const clientZoneEnv = "AWEB_TEST_CLIENT_ZONE"
 
 func runAsClient(zone string) int {
 	net.DefaultResolver = zoneResolver(zone)
+	if raw := os.Getenv("AWEB_TEST_CLIENT_FRAMEWORK"); raw != "" {
+		var framework frameworkbundle.Framework
+		if err := json.Unmarshal([]byte(raw), &framework); err != nil {
+			fmt.Fprintln(os.Stderr, "invalid disposable framework binding")
+			return 1
+		}
+		foregroundFramework = func() (frameworkbundle.Framework, error) { return framework, nil }
+	}
+	if path := os.Getenv("AWEB_TEST_CONTROLLER_PID_FILE"); path != "" &&
+		len(os.Args) >= 3 && os.Args[1] == "org" && os.Args[2] == "apply" {
+		if err := os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+			fmt.Fprintln(os.Stderr, "could not record disposable controller process")
+			return 1
+		}
+	}
 	return run()
 }
 
