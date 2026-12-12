@@ -110,6 +110,25 @@ func TestOwnDomainPermanentAgentAdmission(t *testing.T) {
 		cert.MemberAddress != created.Address || cert.IdentityScope != awid.IdentityModeGlobal {
 		t.Fatalf("wrong permanent agent standing: service=%s registry=%s cert=%+v", binding.Base, binding.Registry, cert)
 	}
+	locatorKey := permanentResidentKey{identity: created.DIDAW, team: world.teamID}
+	locators := map[permanentResidentKey]permanentResidentLocator{
+		locatorKey: {home: agent, owner: owner.Person.StableID},
+	}
+	lookup := func(key permanentResidentKey) (permanentResidentLocator, bool) {
+		locator, ok := locators[key]
+		return locator, ok
+	}
+	located, err := resolvePermanentResident(ctx, lookup, locatorKey, owner.Person.StableID, resolver)
+	if err != nil || located.Certificate.CertificateID != cert.CertificateID || located.Base != service {
+		t.Fatalf("protected selection did not read back the exact standing: %v", err)
+	}
+	if _, err := resolvePermanentResident(ctx, lookup, locatorKey, created.DIDAW, resolver); err == nil {
+		t.Fatal("protected selection accepted another owner")
+	}
+	locators[locatorKey] = permanentResidentLocator{home: teamHome, owner: owner.Person.StableID}
+	if _, err := resolvePermanentResident(ctx, lookup, locatorKey, owner.Person.StableID, resolver); err == nil {
+		t.Fatal("protected selection accepted an unrelated standing home")
+	}
 	t.Logf("organization=%s team=%s service=%s delivery=%s agent=%s key=%s address=%s owner=%s issuer=%s owner_certificate=%s owner_certificate_sha256=%s agent_certificate=%s",
 		world.domain, world.teamID, service, deliveryOrigin, created.DIDAW, created.DIDKey, created.Address,
 		owner.Person.StableID, invite.Domain, ownerExport.CertificateID, ownerExport.CertificateSHA256, cert.CertificateID)
@@ -141,4 +160,59 @@ func TestOwnDomainPermanentAgentAdmission(t *testing.T) {
 	if status, ok := awid.HTTPStatusCode(err); !ok || status != http.StatusNotFound {
 		t.Fatalf("worker refusal readback should be an exact 404: %v", err)
 	}
+
+	exportDir := filepath.Join(canonicalDir(t), "protected-output")
+	if err := os.Mkdir(exportDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	export := func(subject, certID, path string, extra ...string) awebRun {
+		t.Helper()
+		args := []string{"id", "team", "fetch-cert", "--namespace", world.domain, "--team", world.team,
+			"--cert-id", certID, "--subject-id", subject, "--export", path, "--json"}
+		return runAweb(t, ctx, client, canonicalDir(t), service,
+			[]string{clientZoneEnv + "=" + world.stack.zoneAddress(), standinghome.EnvVar + "=" + agent.Root}, append(args, extra...)...)
+	}
+	agentExport := filepath.Join(exportDir, "agent.json")
+	for _, attempt := range []struct {
+		subject, certificate, diagnostic string
+		flags                            []string
+	}{
+		{created.DIDAW, cert.CertificateID, "explicit --identity-home", nil},
+		{owner.Person.StableID, cert.CertificateID, "does not hold the exact agent", []string{"--identity-home", agent.Root}},
+		{created.DIDAW, ownerMember.CertificateID, "does not hold the exact agent", []string{"--identity-home", agent.Root}},
+	} {
+		run := export(attempt.subject, attempt.certificate, agentExport, attempt.flags...)
+		if run.exit == 0 || !strings.Contains(string(run.stdout)+string(run.stderr), attempt.diagnostic) {
+			t.Fatalf("agent export refusal exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
+		}
+		requireNoFile(t, agentExport)
+	}
+	run := export(created.DIDAW, cert.CertificateID, agentExport, "--identity-home", agent.Root)
+	if run.exit != 0 {
+		t.Fatalf("agent export exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
+	}
+	info, err := os.Stat(agentExport)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("agent export is not private: %v (%v)", info, err)
+	}
+	handback, err := parseMembershipHandback(mustRead(t, agentExport))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := awid.ExpectedAgentMembership{RegistryURL: pin, TeamID: world.teamID, CertificateID: cert.CertificateID,
+		AgentDIDAW: created.DIDAW, AgentDIDKey: created.DIDKey}
+	if _, err := world.registry.CheckAgentMembershipHandback(ctx, handback, expected); err != nil {
+		t.Fatal(err)
+	}
+	if err := world.registry.RevokeCertificate(ctx, pin, world.domain, world.team, cert.CertificateID, world.teamKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := world.registry.CheckAgentMembershipHandback(ctx, handback, expected); err == nil {
+		t.Fatal("a revoked artifact was accepted")
+	}
+	revokedExport := filepath.Join(exportDir, "revoked.json")
+	if run := export(created.DIDAW, cert.CertificateID, revokedExport, "--identity-home", agent.Root); run.exit == 0 {
+		t.Fatalf("export succeeded after membership revocation: %s", run.stdout)
+	}
+	requireNoFile(t, revokedExport)
 }

@@ -116,7 +116,7 @@ func newTeamInstallCertCmd() *cobra.Command {
 }
 
 func newTeamFetchCertCmd() *cobra.Command {
-	var namespace, team, certificateID, registry, human, humanDomain, export, fetchBinding string
+	var namespace, team, certificateID, registry, human, humanDomain, export, fetchBinding, subjectID string
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "fetch-cert",
@@ -130,6 +130,25 @@ func newTeamFetchCertCmd() *cobra.Command {
 			"person, and without --cert-id takes the certificate they hold here for the team." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("subject-id") {
+				for _, flag := range []string{"expected-binding-file", "human", "human-domain", "force", "registry"} {
+					if cmd.Flags().Changed(flag) {
+						return usage("--subject-id with --export does not take --%s", flag)
+					}
+				}
+				if !cmd.Flags().Changed("identity-home") || !cmd.Flags().Changed("export") || !awid.RegisteredIDValid(subjectID) {
+					return usage("--subject-id requires an exact registered agent DID, explicit --identity-home and private --export file")
+				}
+				home, err := selectedHome(cmd)
+				if err != nil {
+					return err
+				}
+				out, err := executeAgentTeamExportCert(cmd.Context(), home, namespace, team, certificateID, subjectID, export, &awid.NetTXTResolver{})
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatTeamExportCert)
+			}
 			if cmd.Flags().Changed("expected-binding-file") {
 				for _, name := range []string{"export", "human", "human-domain"} {
 					if cmd.Flags().Changed(name) {
@@ -190,6 +209,7 @@ func newTeamFetchCertCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing local certificate for the team")
 	addPersonFlags(cmd, &human, &humanDomain, "Fetch")
 	cmd.Flags().StringVar(&export, "export", "", "Write the person's membership to this new file instead of installing it")
+	cmd.Flags().StringVar(&subjectID, "subject-id", "", "With --export and explicit --identity-home, export this exact registered agent's own current membership")
 	return cmd
 }
 
