@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	aweb "github.com/awebai/aw/aweb"
@@ -29,12 +30,24 @@ func permanentWakeFixtureOptions(cmd *cobra.Command) *bool {
 	return selected
 }
 
-func configurePermanentWakeFixture(cfg *wake.Config) error {
+func configurePermanentWakeFixture(cfg *wake.Config, stateDir string) error {
+	storeFile := os.NewFile(4, "permanent wake fixture store")
+	if storeFile != nil {
+		defer storeFile.Close()
+	}
+	selectedStore, err := retainedPermanentWakeStore(stateDir, storeFile)
+	if err != nil {
+		return err
+	}
 	file := os.NewFile(3, "permanent wake fixture owner")
 	if file == nil {
 		return fmt.Errorf("permanent wake fixture needs its verified owner descriptor on FD 3")
 	}
 	defer file.Close()
+	selection, err := readPermanentFixtureOwner(file)
+	if err != nil {
+		return err
+	}
 	live, err := newPermanentFixtureWakeCheck(file)
 	if err != nil {
 		return err
@@ -61,8 +74,21 @@ func configurePermanentWakeFixture(cfg *wake.Config) error {
 		return err
 	}
 	digest := hex.EncodeToString(hash.Sum(nil))
+	checkStore := func() error {
+		current, err := privatePermanentWakeStore(stateDir)
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(selectedStore, current) {
+			return fmt.Errorf("the selected private permanent wake store was replaced")
+		}
+		return nil
+	}
 	check := func(ctx context.Context, reg wake.Registration, receipt permanentWakeReceipt) (standinghome.GrantSeat, error) {
-		if err := checkPermanentWakePair(reg, receipt, executable, digest); err != nil {
+		if err := checkStore(); err != nil {
+			return standinghome.GrantSeat{}, err
+		}
+		if err := checkPermanentWakePair(reg, receipt, executable, digest, stateDir); err != nil {
 			return standinghome.GrantSeat{}, err
 		}
 		return live(ctx, receipt.wakeTarget())
@@ -85,7 +111,7 @@ func configurePermanentWakeFixture(cfg *wake.Config) error {
 		proof := wake.PermanentReceive{
 			SubjectID: seat.Grant.Subject.DIDAW, SubjectKey: seat.Grant.Subject.DIDKey, Address: seat.Grant.Subject.Address,
 			SessionKey: awid.ComputeDIDKey(seat.SessionKey.Public().(ed25519.PublicKey)), Service: seat.Service.Base,
-			Registry: seat.Service.Registry, GrantID: seat.Grant.GrantID, Target: original,
+			TXTZone: selection.Zone, GrantID: seat.Grant.GrantID, Target: original,
 		}
 		proof.Open = func(ctx context.Context, deadline time.Time) (awid.EventSource, error) {
 			current, err := readPermanentWakeReceipt(reg.Home)
@@ -112,8 +138,18 @@ func configurePermanentWakeFixture(cfg *wake.Config) error {
 		if err := json.Unmarshal(target, &original); err != nil {
 			return err
 		}
-		if err := checkPermanentWakePair(reg, original, executable, digest); err != nil {
+		if err := checkStore(); err != nil {
 			return err
+		}
+		if err := checkPermanentWakePair(reg, original, executable, digest, stateDir); err != nil {
+			return err
+		}
+		current, err := readPermanentWakeReceipt(reg.Home)
+		if err != nil {
+			return err
+		}
+		if current != original {
+			return fmt.Errorf("the retained permanent wake receipt changed since this receiver completed")
 		}
 		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
@@ -126,14 +162,51 @@ func (r permanentWakeReceipt) wakeTarget() permanentRunWakeTarget {
 	return permanentRunWakeTarget{permanentRunRequest: r.permanentRunRequest, GrantHome: r.GrantHome, GrantID: r.GrantID}
 }
 
-func checkPermanentWakePair(reg wake.Registration, receipt permanentWakeReceipt, executable, digest string) error {
+func checkPermanentWakePair(reg wake.Registration, receipt permanentWakeReceipt, executable, digest, stateDir string) error {
 	if err := reg.ValidatePermanentReceiver(); err != nil {
 		return err
 	}
-	if receipt.Client.Path != executable || receipt.Client.SHA256 != digest ||
+	if receipt.Client.Path != executable || receipt.Client.SHA256 != digest || receipt.StateDir != stateDir ||
 		receipt.RuntimeHome != reg.Home || receipt.RunID != reg.Permanent.RunID || receipt.GrantID != reg.Permanent.GrantID ||
 		receipt.GrantHome != reg.PrimaryIdentityHome || receipt.Binding.TeamID != reg.ReceiveIdentities[0].TeamID {
 		return fmt.Errorf("permanent wake receiver does not match the exact committed run and paired native client")
 	}
 	return nil
+}
+
+func retainedPermanentWakeStore(path string, file *os.File) (os.FileInfo, error) {
+	if file == nil {
+		return nil, fmt.Errorf("permanent wake needs the original private store descriptor on FD 4")
+	}
+	retained, err := file.Stat()
+	if err != nil || !retained.IsDir() {
+		return nil, fmt.Errorf("permanent wake needs the original private store directory on FD 4")
+	}
+	current, err := privatePermanentWakeStore(path)
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(retained, current) {
+		return nil, fmt.Errorf("the selected permanent wake store is not the original retained directory")
+	}
+	return retained, nil
+}
+
+func privatePermanentWakeStore(path string) (os.FileInfo, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, fmt.Errorf("permanent wake needs its existing canonical private store")
+	}
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil || canonical != path {
+		return nil, fmt.Errorf("permanent wake needs its existing canonical private store")
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.IsDir() || info.Mode().Perm()&0o077 != 0 || st.Uid != uint32(os.Geteuid()) {
+		return nil, fmt.Errorf("the selected permanent wake store must be an owner-only directory")
+	}
+	return info, nil
 }

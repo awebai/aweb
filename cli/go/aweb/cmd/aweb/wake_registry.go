@@ -224,6 +224,9 @@ func refusalCode(err error) string {
 // standing loader: only an accepted registration owns a binding, and a
 // rejected one is never normalized.
 func registerInStandingStore(store *wake.Store, reg wake.Registration) error {
+	if err := store.CheckStandingMutation(reg.Home); err != nil {
+		return err
+	}
 	saved, err := loadStandingRegistrations(store)
 	if err != nil {
 		return err
@@ -255,6 +258,9 @@ func registerInStandingStore(store *wake.Store, reg wake.Registration) error {
 // written; one registered otherwise is refused with wake.ErrHomeRegistered
 // and kept.
 func registerExclusiveInStandingStore(store *wake.Store, reg wake.Registration) (bool, error) {
+	if err := store.CheckStandingMutation(reg.Home); err != nil {
+		return false, err
+	}
 	held, err := store.HoldsRegistration(reg, acceptStandingRegistration)
 	if err != nil || held {
 		return held, err

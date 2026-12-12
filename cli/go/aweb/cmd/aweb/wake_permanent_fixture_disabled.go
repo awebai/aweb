@@ -13,6 +13,6 @@ const permanentWakeFixtureEnabled = false
 
 func permanentWakeFixtureOptions(*cobra.Command) *bool { return new(bool) }
 
-func configurePermanentWakeFixture(*wake.Config) error {
+func configurePermanentWakeFixture(*wake.Config, string) error {
 	return fmt.Errorf("permanent wake fixture owner is unavailable")
 }
