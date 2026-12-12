@@ -16,21 +16,48 @@ import (
 // What it signs with is checked against this machine's records only: whoever
 // accepts the signature checks that the person is current.
 func OpenFounderPerson(ctx context.Context, home, domain string) (personlocal.PersonSigner, error) {
+	person, _, err := openFounderPerson(ctx, home, domain)
+	return person, err
+}
+
+// FounderStatus checks the selected local subject and its current registered
+// identity. An own-domain founder has no hosted session to check.
+func FounderStatus(ctx context.Context, selection personlocal.Selection, resolver awid.TXTResolver) (string, error) {
+	person, op, err := openFounderPerson(ctx, selection.Home, selection.Domain)
+	if err != nil {
+		return "", err
+	}
+	defer person.Close()
+	if selection.ID != person.ID || selection.Domain != person.Domain || selection.Registry != person.Registry {
+		return "", &personlocal.SelectionError{Code: "selected_person_mismatch", Message: "The selected founder does not match the retained original. Select the original founder explicitly."}
+	}
+	registry := awid.NewAWIDRegistryClient(nil, resolver)
+	if err := registry.TrustRegistryOrigin(person.Registry); err != nil {
+		return "", err
+	}
+	op.options.Resolver = resolver
+	if err := op.currentFounder(ctx, registry); err != nil {
+		return "", err
+	}
+	return person.DIDKey, nil
+}
+
+func openFounderPerson(ctx context.Context, home, domain string) (personlocal.PersonSigner, *operation, error) {
 	var none personlocal.PersonSigner
 	if err := protected(home, true); err != nil {
-		return none, err
+		return none, nil, err
 	}
 	if err := protected(filepath.Join(home, "founder.json"), false); err != nil {
-		return none, err
+		return none, nil, err
 	}
 	op, done, err := beginUnder(Options{Home: home, Domain: domain}, false, true)
 	if err != nil {
-		return none, err
+		return none, nil, err
 	}
 	key, err := loadKey(op.state.FounderKey)
 	if err != nil {
 		done()
-		return none, err
+		return none, nil, err
 	}
 	var keyMu sync.Mutex
 	closed := false
@@ -43,7 +70,10 @@ func OpenFounderPerson(ctx context.Context, home, domain string) (personlocal.Pe
 			done()
 		}
 	}
-	fail := func(err error) (personlocal.PersonSigner, error) { close(); return none, err }
+	fail := func(err error) (personlocal.PersonSigner, *operation, error) {
+		close()
+		return none, nil, err
+	}
 	s := op.state
 	if !s.Completed || s.Chain == nil || did(key) != s.FounderDID || awid.ComputeStableID(key.Public().(ed25519.PublicKey)) != s.FounderID {
 		return fail(fmt.Errorf("the original founder identity is incomplete or its key changed; resume the original founding"))
@@ -77,5 +107,5 @@ func OpenFounderPerson(ctx context.Context, home, domain string) (personlocal.Pe
 		}
 		return awid.KeySigner(key)(raw)
 	}
-	return out, nil
+	return out, op, nil
 }
