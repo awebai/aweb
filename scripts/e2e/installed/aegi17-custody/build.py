@@ -76,12 +76,12 @@ def main():
     }
     # Both executables compile the same native standing implementation.
     native_command = module / "aweb/cmd/aweb"
-    for source in (
+    for filename in (
         "member_standing.go",
         "member_standing_binding.go",
         "id_standing.go",
     ):
-        replacements[str(private / source)] = str(native_command / source)
+        replacements[str(private / filename)] = str(native_command / filename)
     replacements[str(private / "main.go")] = str(
         Path(__file__).with_name("entry.go").resolve()
     )
