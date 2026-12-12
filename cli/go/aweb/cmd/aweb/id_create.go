@@ -32,8 +32,8 @@ import (
 // sets up and publishes its encryption key, with aw's retained plan carrying
 // a retry across each step. What the standing home changes (aweb 5c24f103 and
 // 4c7ce846):
-//   - the namespace controller must already be in the home's controllers/
-//     (prepare-controller); create never makes one;
+//   - the namespace controller must already be in the selected controller
+//     home's controllers/ (prepare-controller); create never makes one;
 //   - the registry is the pin prepare-controller recorded with that
 //     controller, --registry accepted only for the same origin, never from
 //     the environment, and carried into identity.yaml;
@@ -60,6 +60,7 @@ type idCreateOutput struct {
 
 type idCreateRequest struct {
 	Name, Domain, Registry string
+	ControllerHome         string
 	Resolver               awid.TXTResolver
 	PromptIn               io.Reader
 	PromptOut              io.Writer
@@ -87,6 +88,7 @@ type retainedIDCreate struct {
 	Version        int
 	Plan           *idCreatePlan
 	RegistryChoice string
+	ControllerHome string            `json:",omitempty"`
 	Progress       *idCreateProgress `json:",omitempty"`
 }
 
@@ -115,19 +117,27 @@ const (
 var afterIDCreateClaim func() error
 
 func newIDCreateCmd() *cobra.Command {
-	var name, domain, registry, expectedBindingFile string
+	var name, domain, registry, expectedBindingFile, controllerHome string
 	var local, noAddress bool
 	cmd := &cobra.Command{
 		Use:   "create",
-		Short: "Create a global identity by claiming an address in a namespace this home controls",
+		Short: "Create a global identity with an authorized namespace address",
 		Long: "Create a self-custodial global identity in --identity-home by claiming\n" +
-			"DOMAIN/NAME in a namespace whose controller this home holds (prepared with\n" +
-			"`aweb id namespace prepare-controller`). This registers the namespace when it\n" +
-			"is not yet registered, mints a did:aw, stores the signing key, and claims\n" +
-			"the address atomically at the home's pinned registry. Retry with the same\n" +
+			"DOMAIN/NAME with the controller held by the destination or --controller-home.\n" +
+			"Prepare the controller first with `aweb id namespace prepare-controller`.\n" +
+			"This registers the namespace if needed, mints a did:aw, stores the signing\n" +
+			"key, and claims the address atomically at the controller's pinned registry. Retry with the same\n" +
 			"home and parameters after an interruption.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("controller-home") {
+				if local || noAddress || cmd.Flags().Changed("expected-binding-file") {
+					return usage("--controller-home is only for an own-domain addressed create")
+				}
+				if strings.TrimSpace(controllerHome) == "" {
+					return usage("--controller-home must name the prepared controller's absolute standing home")
+				}
+			}
 			// aw's dispatch (cmd/aw/id_create.go:135-138): an unaddressed
 			// creation is the --local or --no-address path.
 			if cmd.Flags().Changed("expected-binding-file") {
@@ -150,7 +160,7 @@ func newIDCreateCmd() *cobra.Command {
 				return err
 			}
 			out, err := executeIDCreate(cmd.Context(), home, idCreateRequest{
-				Name: name, Domain: domain, Registry: registry, Resolver: &awid.NetTXTResolver{},
+				Name: name, Domain: domain, Registry: registry, ControllerHome: controllerHome, Resolver: &awid.NetTXTResolver{},
 				PromptIn: cmd.InOrStdin(), PromptOut: cmd.ErrOrStderr(),
 			})
 			if err != nil {
@@ -160,7 +170,8 @@ func newIDCreateCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "Global identity name (address name under --domain)")
-	cmd.Flags().StringVar(&domain, "domain", "", "Namespace domain whose controller this home holds")
+	cmd.Flags().StringVar(&domain, "domain", "", "Namespace domain whose prepared controller authorizes the address")
+	cmd.Flags().StringVar(&controllerHome, "controller-home", "", "For addressed creation, the separate absolute standing home already holding the namespace controller")
 	cmd.Flags().StringVar(&registry, "registry", "", "The controller's pinned registry origin, when you name it; with --no-address, the registry its did:aw is registered at")
 	cmd.Flags().BoolVar(&local, "local", false, "Create a key-only local identity (a did:key registered nowhere) in an explicit fresh --identity-home; resumable, and a rerun returns it")
 	cmd.Flags().StringVar(&expectedBindingFile, "expected-binding-file", "", "With --local, create only the seat this expected-binding file names, for its attempt, after before_create's checks (answers as JSON)")
@@ -182,16 +193,31 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 	signingKeyPath := filepath.Join(home.Root, "signing.key")
 	workspacePath := filepath.Join(home.Root, "workspace.yaml")
 
-	// Read-only first: the home's controller and its pin, and that the
+	controllerHome := home
+	if req.ControllerHome != "" {
+		controllerHome, err = standinghome.Resolve("", &req.ControllerHome)
+		if err != nil {
+			return idCreateOutput{}, fmt.Errorf("--controller-home: %w", err)
+		}
+		if controllerHome.State != standinghome.StateStanding {
+			return idCreateOutput{}, usage("--controller-home must be a separate standing home holding the prepared namespace controller")
+		}
+		if err := checkSeparateIDCreateHomes(home.Root, controllerHome.Root); err != nil {
+			return idCreateOutput{}, err
+		}
+		req.ControllerHome = controllerHome.Root
+	}
+
+	// Read-only first: the selected controller and its pin, and that the
 	// namespace's record names them, before anything is written or sent.
-	controllerKey, err := standinghome.LoadControllerKey(home.Root, domain)
+	controllerKey, err := standinghome.LoadControllerKey(controllerHome.Root, domain)
 	if errors.Is(err, os.ErrNotExist) {
-		return idCreateOutput{}, fmt.Errorf("this home holds no controller for %s; run `aweb --identity-home %s id namespace prepare-controller --domain %s` and publish its record first", domain, home.Root, domain)
+		return idCreateOutput{}, fmt.Errorf("this home holds no controller for %s; run `aweb --identity-home %s id namespace prepare-controller --domain %s` and publish its record first", domain, controllerHome.Root, domain)
 	} else if err != nil {
 		return idCreateOutput{}, err
 	}
 	controllerDID := awid.ComputeDIDKey(controllerKey.Public().(ed25519.PublicKey))
-	pin, err := idCreatePin(home, domain, req.Registry)
+	pin, err := idCreatePin(controllerHome, domain, req.Registry)
 	if err != nil {
 		return idCreateOutput{}, err
 	}
@@ -207,6 +233,11 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 	}
 	if err := confirmIDCreateRecord(ctx, req, domain, controllerDID, pin); err != nil {
 		return idCreateOutput{}, err
+	}
+	if home.State == standinghome.StateFresh {
+		if err := standinghome.WriteMarker(home.Root); err != nil {
+			return idCreateOutput{}, err
+		}
 	}
 
 	lockPath, err := (awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: home.Root}, Name: idCreateLockFile}).Path()
@@ -230,7 +261,7 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 	var prepared *preparedIDCreate
 	if err := withHomeLock(home, func() error {
 		var err error
-		if prepared, err = loadRetainedIDCreate(home.Root, name, domain, pin, req.Registry, identityPath, signingKeyPath, workspacePath, controllerKey); err != nil {
+		if prepared, err = loadRetainedIDCreate(home.Root, name, domain, pin, req, identityPath, signingKeyPath, workspacePath, controllerKey); err != nil {
 			return err
 		}
 		if prepared == nil {
@@ -241,7 +272,7 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 				return err
 			}
 		}
-		return persistIDCreate(home.Root, prepared, req.Registry)
+		return persistIDCreate(home.Root, prepared, req)
 	}); err != nil {
 		return idCreateOutput{}, err
 	}
@@ -249,6 +280,11 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 
 	if err := prepared.register(ctx, home, registry); err != nil {
 		return idCreateOutput{}, err
+	}
+	if req.ControllerHome != "" {
+		if err := validateMemberAddressForCertificate(ctx, registry, pin, plan.Address, plan.DIDAW, plan.DIDKey, controllerKey); err != nil {
+			return idCreateOutput{}, fmt.Errorf("read back the exact address claim: %w. %s", err, prepared.Retained.retryAdvice())
+		}
 	}
 
 	// The identity and its encryption key, under the home lock again, once
@@ -266,7 +302,7 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 	var assertion *awid.EncryptionKeyAssertion
 	var published bool
 	if err := withHomeLock(home, func() error {
-		if err := prepared.recheck(home.Root); err != nil {
+		if err := prepared.recheck(home.Root, controllerHome.Root); err != nil {
 			return fmt.Errorf("%w. %s", err, prepared.Retained.retryAdvice())
 		}
 		if err := standinghome.WriteIdentity(home, &awconfig.WorktreeIdentity{
@@ -324,6 +360,24 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 		RegistryURL:     plan.RegistryURL,
 		RegistryError:   registryErr,
 	}, nil
+}
+
+func checkSeparateIDCreateHomes(destination, controller string) error {
+	for _, pair := range [][2]string{{destination, controller}, {controller, destination}} {
+		for path := pair[0]; ; path = filepath.Dir(path) {
+			same, err := sameDestination(path, pair[1])
+			if err != nil {
+				return err
+			}
+			if same {
+				return usage("--identity-home and --controller-home must be separate, non-overlapping standing homes")
+			}
+			if filepath.Dir(path) == path {
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // idCreatePin is the registry the controller was prepared with: the pin its
@@ -470,7 +524,7 @@ func newIDCreatePlan(name, domain, pin, identityPath, signingKeyPath string, con
 // (id_create_recovery.go:69-136): absent state is nil; a retained plan is
 // reused only for the exact same selection, key and controller; a create
 // the registry definitively refused is cleaned up so a new one can start.
-func loadRetainedIDCreate(root, name, domain, pin, registry, identityPath, keyPath, workspacePath string, controller ed25519.PrivateKey) (*preparedIDCreate, error) {
+func loadRetainedIDCreate(root, name, domain, pin string, req idCreateRequest, identityPath, keyPath, workspacePath string, controller ed25519.PrivateKey) (*preparedIDCreate, error) {
 	record := idCreateRecord(root)
 	path, _ := record.Path()
 	raw, err := record.ReadBounded(maxIDCreateRecordBytes)
@@ -500,11 +554,14 @@ func loadRetainedIDCreate(root, name, domain, pin, registry, identityPath, keyPa
 		{"--domain", p.Domain != domain},
 		{"--identity-home", p.IdentityPath != identityPath || p.SigningKeyPath != keyPath},
 		{"the registry pin", p.RegistryURL != pin},
-		{"--registry", saved.RegistryChoice != strings.TrimSpace(registry)},
+		{"--registry", saved.RegistryChoice != strings.TrimSpace(req.Registry)},
 	} {
 		if field.changed {
 			changed = append(changed, field.name)
 		}
+	}
+	if saved.ControllerHome != req.ControllerHome {
+		return nil, fmt.Errorf("ID creation retry changed --controller-home. %s", saved.retryAdvice())
 	}
 	if saved.Progress != nil && saved.Progress.Refused {
 		if p.IdentityPath != identityPath || p.SigningKeyPath != keyPath {
@@ -562,7 +619,7 @@ func (saved *retainedIDCreate) save(home standinghome.Home) error {
 // holds the signing key the registry accepted, this attempt's retained plan
 // with the claim recorded, the controller and pin it was claimed with, and
 // no other identity or any workspace.
-func (p *preparedIDCreate) recheck(root string) error {
+func (p *preparedIDCreate) recheck(root, controllerRoot string) error {
 	plan := p.Plan
 	key, err := awid.LoadSigningKey(plan.SigningKeyPath)
 	if err != nil {
@@ -579,21 +636,22 @@ func (p *preparedIDCreate) recheck(root string) error {
 	if err := json.Unmarshal(raw, &saved); err != nil {
 		return fmt.Errorf("read the retained ID creation after the registry accepted %s: %w", plan.Address, err)
 	}
-	if saved.Plan == nil || *saved.Plan != *plan || saved.Progress == nil || !saved.Progress.AddressClaimed {
+	if saved.Plan == nil || *saved.Plan != *plan || saved.ControllerHome != p.Retained.ControllerHome ||
+		saved.Progress == nil || !saved.Progress.AddressClaimed {
 		return fmt.Errorf("the retained ID creation changed after the registry accepted %s", plan.Address)
 	}
-	controller, err := standinghome.LoadControllerKey(root, plan.Domain)
+	controller, err := standinghome.LoadControllerKey(controllerRoot, plan.Domain)
 	if err != nil {
 		return fmt.Errorf("read the controller for %s after the registry accepted %s: %w", plan.Domain, plan.Address, err)
 	}
 	if awid.ComputeDIDKey(controller.Public().(ed25519.PublicKey)) != plan.ControllerDID {
 		return fmt.Errorf("the controller for %s changed after the registry accepted %s", plan.Domain, plan.Address)
 	}
-	meta, err := standinghome.LoadControllerMeta(root, plan.Domain)
+	meta, err := standinghome.LoadControllerMeta(controllerRoot, plan.Domain)
 	if err != nil {
 		return fmt.Errorf("read the controller metadata for %s after the registry accepted %s: %w", plan.Domain, plan.Address, err)
 	}
-	if pin, err := recordedControllerPin(root, plan.Domain, meta.RegistryURL); err != nil {
+	if pin, err := recordedControllerPin(controllerRoot, plan.Domain, meta.RegistryURL); err != nil {
 		return err
 	} else if pin != plan.RegistryURL {
 		return fmt.Errorf("the controller for %s is pinned to %s, not %s, which accepted %s", plan.Domain, pin, plan.RegistryURL, plan.Address)
@@ -628,6 +686,9 @@ func (saved *retainedIDCreate) retryAdvice() string {
 		}
 	}
 	args := []string{"aweb", "--identity-home", filepath.Dir(p.IdentityPath), "id", "create", "--domain", p.Domain, "--name", p.Name}
+	if saved.ControllerHome != "" {
+		args = append(args, "--controller-home", saved.ControllerHome)
+	}
 	if saved.RegistryChoice != "" {
 		args = append(args, "--registry", saved.RegistryChoice)
 	}
@@ -647,7 +708,7 @@ func (saved *retainedIDCreate) retryAdvice() string {
 
 // persistIDCreate is aw's persistStandaloneCreate: the key, written
 // exclusively, then the plan beside it, before any registry write.
-func persistIDCreate(root string, prepared *preparedIDCreate, registry string) error {
+func persistIDCreate(root string, prepared *preparedIDCreate, req idCreateRequest) error {
 	if prepared.Retained != nil {
 		return nil
 	}
@@ -655,7 +716,7 @@ func persistIDCreate(root string, prepared *preparedIDCreate, registry string) e
 	if err := awid.SaveSigningKeyExclusive(p.SigningKeyPath, prepared.IdentityKey); err != nil {
 		return err
 	}
-	saved := &retainedIDCreate{Version: 1, Plan: p, RegistryChoice: strings.TrimSpace(registry), Progress: &idCreateProgress{}}
+	saved := &retainedIDCreate{Version: 1, Plan: p, RegistryChoice: strings.TrimSpace(req.Registry), ControllerHome: req.ControllerHome, Progress: &idCreateProgress{}}
 	if err := saved.write(root); err != nil {
 		return fmt.Errorf("private key retained at %s; no registry write attempted; save the creation plan: %w", p.SigningKeyPath, err)
 	}
