@@ -74,36 +74,7 @@ func TestFoundersFirstOrganisationStartUsesTheHolder(t *testing.T) {
 	if _, err := setTeamServer(ctx, orgcreate.MainTeam, founder.domain, founder.stack.ServerURL, resolver, authority); err != nil {
 		t.Fatal(err)
 	}
-	framework := filepath.Join(fixtureFrameworkPair(t), "framework")
-	module, err := filepath.Abs("../../../../../framework/oats-package/capabilities/aweb-messaging/lib/seat-start.mjs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := func(name, shortenWait string) firstFounderStart {
-		t.Helper()
-		home := canonicalDir(t)
-		if err := os.WriteFile(filepath.Join(home, "instance.json"), []byte(`{"resolutionRevision":"rev-1"}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		node := exec.CommandContext(ctx, "node", "--input-type=module", "-e", founderFirstStartScript,
-			framework, "file://"+module, team, home, name, shortenWait)
-		node.Dir = founder.directory
-		node.Env = append(os.Environ(), clientZoneEnv+"="+founder.stack.zoneAddress())
-		node.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		var stderr bytes.Buffer
-		node.Stderr = &stderr
-		raw, err := node.Output()
-		var answer firstFounderStart
-		if err != nil || json.Unmarshal(raw, &answer) != nil {
-			t.Fatalf("spawn %s: %v\n%s\n%s", name, err, raw, stderr.String())
-		}
-		for _, command := range answer.Commands {
-			if slices.Contains(command, "--founder-home") || (slices.Contains(command, "add-member") && !slices.Contains(command, "--key-holder")) {
-				t.Fatalf("unexpected admission route: %v", command)
-			}
-		}
-		return answer
-	}
+	start := founderSeatStart(t, ctx, founder, team, nil)
 
 	// The holder signs through the published service. The fixture exercises the
 	// protocol with the founder, enrolled machine and holder under one test account.
@@ -124,6 +95,44 @@ func TestFoundersFirstOrganisationStartUsesTheHolder(t *testing.T) {
 	if !strings.Contains(waiting.Result.Message, "Waiting for") {
 		t.Fatalf("waiting diagnostic: %s", waiting.Result.Message)
 	}
+}
+
+func founderSeatStart(t *testing.T, ctx context.Context, founder foundedWorld, team string, prepare func(*exec.Cmd, ...string)) func(string, string) firstFounderStart {
+	t.Helper()
+	framework := filepath.Join(fixtureFrameworkPair(t), "framework")
+	module, err := filepath.Abs("../../../../../framework/oats-package/capabilities/aweb-messaging/lib/seat-start.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(name, shortenWait string) firstFounderStart {
+		t.Helper()
+		home := canonicalDir(t)
+		if err := os.WriteFile(filepath.Join(home, "instance.json"), []byte(`{"resolutionRevision":"rev-1"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		node := exec.CommandContext(ctx, "node", "--input-type=module", "-e", founderFirstStartScript,
+			framework, "file://"+module, team, home, name, shortenWait)
+		node.Dir = founder.directory
+		node.Env = append(os.Environ(), clientZoneEnv+"="+founder.stack.zoneAddress())
+		node.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if prepare != nil {
+			prepare(node, framework, founder.directory, home)
+		}
+		var stderr bytes.Buffer
+		node.Stderr = &stderr
+		raw, err := node.Output()
+		var answer firstFounderStart
+		if err != nil || json.Unmarshal(raw, &answer) != nil {
+			t.Fatalf("spawn %s: %v\n%s\n%s", name, err, raw, stderr.String())
+		}
+		for _, command := range answer.Commands {
+			if slices.Contains(command, "--founder-home") || (slices.Contains(command, "add-member") && !slices.Contains(command, "--key-holder")) {
+				t.Fatalf("unexpected admission route: %v", command)
+			}
+		}
+		return answer
+	}
+
 }
 
 type firstFounderStart struct {
