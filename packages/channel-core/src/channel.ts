@@ -15,7 +15,7 @@ import { fetchRoomMessage, ackRoomNotice } from "./api/room.js";
 import { terminalInputSafeText } from "./terminal.js";
 import { messageTrustMetadata, presentMessageAwakening } from "./message_presentation.js";
 import { PinStore, type PinStoreWriter } from "./identity/pinstore.js";
-import { RegistryResolver, type ResolveTxt } from "./identity/registry.js";
+import { RegistryResolver, type EarlyReceivedKeyRead, type ResolveTxt } from "./identity/registry.js";
 import { SenderTrustManager, type SenderMembership } from "./identity/trust.js";
 import { isEncryptedMessage, verifyDecryptedMessage } from "./identity/encrypted.js";
 import { isTrustedVerificationStatus, type VerificationStatus } from "./identity/signing.js";
@@ -628,6 +628,29 @@ function announceMailEvent(
   }
 }
 
+// What the mail's event says of its sender starts that sender's registry
+// reads. A mail that was delivered before, or the seat's own mail, starts none.
+function startEarlySenderReads(
+  options: Pick<ChannelLoopOptions, "trust" | "deliveryStore" | "self">,
+  dispatched: Set<string>,
+  event: AgentEvent,
+): EarlyReceivedKeyRead | undefined {
+  const start = options.trust.startEarlySenderReads;
+  if (typeof start !== "function") return undefined;
+  const messageID = typeof event.message_id === "string" ? event.message_id.trim() : "";
+  const stableID = typeof event.from_stable_id === "string" ? event.from_stable_id.trim() : "";
+  if (!messageID || !stableID || stableID === options.self.stableID.trim()) return undefined;
+  const conversationID = typeof event.conversation_id === "string" ? event.conversation_id.trim() : "";
+  const key = dispatchKey("mail", conversationID, messageID);
+  if (dispatched.has(key) || options.deliveryStore?.has(key)) return undefined;
+  try {
+    return start.call(options.trust, stableID, typeof event.from_address === "string" ? event.from_address : "");
+  } catch {
+    // The reads are only begun sooner here: the mail's checks make their own.
+    return undefined;
+  }
+}
+
 function eventDeliveryIntent(event: AgentEvent): ChannelDeliveryIntent {
   switch (event.type) {
     case "mail_message":
@@ -801,6 +824,9 @@ async function dispatchMailEvent(
   event: AgentEvent,
   log: (message: string) => void,
 ): Promise<void> {
+  // The registry reads of this mail's sender begin here, beside the inbox
+  // read: before, they began one after the other when the inbox read was done.
+  const earlyKeyRead = startEarlySenderReads(options, dispatched, event);
   emitTrace(options, "exact_fetch_started", event, "mail");
   const messages = await fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self);
   emitTrace(options, "exact_fetch_completed", event, "mail");
@@ -863,6 +889,7 @@ async function dispatchMailEvent(
       msg.to_stable_id,
       messageEvent,
       "mail",
+      msg.message_id === event.message_id ? earlyKeyRead : undefined,
     );
     emitTrace(options, "trust_completed", messageEvent, "mail");
     msg.verification_status = trust.status as InboxMessage["verification_status"];
@@ -1039,6 +1066,7 @@ async function normalizeAndPersistMessageTrust(
   toStableID: string | undefined,
   event: AgentEvent,
   lane: string,
+  earlyKeyRead?: EarlyReceivedKeyRead,
 ) {
   const trustAddress = senderTrustAddress(fromAlias, fromAddress);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
@@ -1063,6 +1091,8 @@ async function normalizeAndPersistMessageTrust(
           pinStore: options.pinStore,
           fromDID: msg.from_did,
           verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
+          // One check takes it: a second attempt reads again.
+          earlyKeyRead,
         },
       )
       : undefined;
