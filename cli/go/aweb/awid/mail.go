@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type MessagePriority string
@@ -1070,8 +1072,14 @@ func signedMailPriority(priority MessagePriority) string {
 //   - "model_thinking": the thinking of the author's model so far, as the
 //     model's service gives it. It is never part of the mail;
 //   - "received" and "thinking_started": marks. The author has the mail that
-//     the draft answers; the author's model started to think. A mark has no
-//     text and is never final.
+//     the draft answers; the author's model thinks, at the start or about
+//     the result of a step. A mark has no text and is never final;
+//   - "step": the author started one step of work with a tool. Its text is
+//     the author's own description of the step, one line of at most
+//     MaxMessageDraftStepChars characters, or empty. It is never final.
+//
+// A draft of kind "text" is the mail so far. Every other kind is a status: it
+// says what happens now, and leaves the mail so far as it is.
 type MessageDraft struct {
 	ConversationID string `json:"-"`
 	MessageID      string `json:"message_id"`
@@ -1091,6 +1099,24 @@ func IsMessageDraftMark(kind string) bool {
 // MaxMessageDraftTextBytes is the server's bound on a draft's text.
 const MaxMessageDraftTextBytes = 32 * 1024
 
+// MaxMessageDraftStepChars is the bound on a step draft's text, in
+// characters.
+const MaxMessageDraftStepChars = 120
+
+// checkStepText refuses a step's text that is not one short line of plain
+// text: a reader shows it as it is, beside the mail so far.
+func checkStepText(text string) error {
+	if utf8.RuneCountInString(text) > MaxMessageDraftStepChars {
+		return fmt.Errorf("aweb: a step draft's text is at most %d characters", MaxMessageDraftStepChars)
+	}
+	for _, r := range text {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return errors.New("aweb: a step draft's text is one line, with no control character")
+		}
+	}
+	return nil
+}
+
 // Validate refuses a draft that no reader would take, and sets the default
 // kind. It asks nothing of a server.
 func (d *MessageDraft) Validate() error {
@@ -1108,8 +1134,15 @@ func (d *MessageDraft) Validate() error {
 		if d.Text != "" || d.Final {
 			return fmt.Errorf("aweb: a %s draft is a mark: it has no text and is never final", d.Kind)
 		}
+	case "step":
+		if d.Final {
+			return errors.New("aweb: a step draft is never final")
+		}
+		if err := checkStepText(d.Text); err != nil {
+			return err
+		}
 	default:
-		return fmt.Errorf("aweb: a draft's kind is text, thinking, model_thinking, received or thinking_started, not %q", d.Kind)
+		return fmt.Errorf("aweb: a draft's kind is text, thinking, model_thinking, step, received or thinking_started, not %q", d.Kind)
 	}
 	if len(d.Text) > MaxMessageDraftTextBytes {
 		return fmt.Errorf("aweb: a draft's text is at most %d bytes", MaxMessageDraftTextBytes)

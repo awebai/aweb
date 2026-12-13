@@ -16,12 +16,17 @@ import (
 
 func draftJSON(t *testing.T, messageID string, seq int, text string, final bool) string {
 	t.Helper()
+	return draftKindJSON(t, messageID, seq, "text", text, final)
+}
+
+func draftKindJSON(t *testing.T, messageID string, seq int, kind, text string, final bool) string {
+	t.Helper()
 	line, err := json.Marshal(draftLine{
 		ConversationID: "0b7a6f0e-3c0b-4c8e-9a53-0d2f4c1e8a10",
 		MessageID:      messageID,
 		InReplyTo:      "9f8e7d6c-5b4a-4f3e-8d2c-1b0a9f8e7d6c",
 		Seq:            seq,
-		Kind:           "text",
+		Kind:           kind,
 		Text:           text,
 		Final:          final,
 	})
@@ -113,6 +118,68 @@ func TestSendDraftLinesKeepsOnlyTheNewestWaitingDraftOfEachMail(t *testing.T) {
 	}
 }
 
+// A status says what happens now and carries no answer. While the server is
+// slow it replaces an older status that waits, and never the answer's newest
+// text: the reader keeps the text, and gets what waits in the order of its
+// lines.
+func TestSendDraftLinesAStatusThatWaitsNeverReplacesTheAnswersText(t *testing.T) {
+	t.Parallel()
+	reader, writer := io.Pipe()
+	firstStarted := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var sent []awid.MessageDraft
+	var once sync.Once
+	done := make(chan error, 1)
+	go func() {
+		done <- sendDraftLines(context.Background(), reader, io.Discard, func(_ context.Context, draft awid.MessageDraft) error {
+			once.Do(func() {
+				close(firstStarted)
+				<-release
+			})
+			mu.Lock()
+			sent = append(sent, draft)
+			mu.Unlock()
+			return nil
+		})
+	}()
+	_, _ = writer.Write([]byte(draftKindJSON(t, "m-1", 1, "received", "", false)))
+	<-firstStarted
+	for _, line := range []string{
+		draftKindJSON(t, "m-1", 2, "text", "I look at", false),
+		draftKindJSON(t, "m-1", 3, "text", "I look at the file.", false),
+		draftKindJSON(t, "m-1", 4, "step", "Read the file", false),
+		draftKindJSON(t, "m-1", 5, "thinking_started", "", false),
+		draftKindJSON(t, "m-2", 1, "step", "Another mail's step", false),
+		draftKindJSON(t, "m-1", 6, "step", "Run the tests", false),
+	} {
+		_, _ = writer.Write([]byte(line))
+	}
+	writer.Close()
+	// The lines above are read while the first send is still held.
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	got := make([][3]any, 0, len(sent))
+	for _, draft := range sent {
+		got = append(got, [3]any{draft.MessageID, draft.Seq, draft.Kind})
+	}
+	want := [][3]any{{"m-1", 1, "received"}, {"m-1", 3, "text"}, {"m-2", 1, "step"}, {"m-1", 6, "step"}}
+	if len(got) != len(want) {
+		t.Fatalf("sent %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("sent %v, want %v", got, want)
+		}
+	}
+	if sent[1].Text != "I look at the file." {
+		t.Fatalf("the answer's newest text was not sent: %q", sent[1].Text)
+	}
+}
+
 func TestSendDraftLinesReportsABadLineAndAFailedSendAndGoesOn(t *testing.T) {
 	t.Parallel()
 	reader, writer := io.Pipe()
@@ -161,6 +228,13 @@ func TestAMarkNeedsNoBody(t *testing.T) {
 		if text, err := draftBody(kind, "x", ""); err != nil || text != "x" {
 			t.Errorf("%s with a body: text %q, err %v", kind, text, err)
 		}
+	}
+	// A step may have no text: a tool with no description.
+	if text, err := draftBody("step", "", ""); err != nil || text != "" {
+		t.Errorf("step with no body: text %q, err %v", text, err)
+	}
+	if text, err := draftBody("step", "List agents", ""); err != nil || text != "List agents" {
+		t.Errorf("step with a body: text %q, err %v", text, err)
 	}
 	for _, kind := range []string{"", "text", "thinking", "model_thinking"} {
 		if _, err := draftBody(kind, "", ""); err == nil {

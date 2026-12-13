@@ -13,7 +13,7 @@ import pytest_asyncio
 
 import aweb.routes.events as events_module
 from aweb.agent_wake import AgentWakeHub
-from aweb.message_draft import MAX_DRAFT_TEXT_BYTES
+from aweb.message_draft import MAX_DRAFT_STEP_CHARS, MAX_DRAFT_TEXT_BYTES
 from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401  (fixture)
 from test_messages_http import _signed_team_headers
@@ -268,6 +268,12 @@ async def test_a_reader_knows_what_a_draft_is_from_its_kind(draft_app):
         ("model_thinking", "The question is about the plan."),
         ("thinking", "Reading the plan"),
         ("text", "The plan is"),
+        # A step of work with a tool, in the author's words, or with none; the
+        # mark that follows says that the model thinks about its result.
+        ("step", "List the agents and their status"),
+        ("thinking_started", ""),
+        ("step", ""),
+        ("step", "é" * MAX_DRAFT_STEP_CHARS),
     ]
     async with _events(env, "bob") as bob_next:
         for seq, (kind, text) in enumerate(steps, start=1):
@@ -299,6 +305,13 @@ async def test_a_reader_knows_what_a_draft_is_from_its_kind(draft_app):
         {"kind": "tool"},
         {"kind": "received"},
         {"kind": "thinking_started", "text": "", "final": True},
+        {"kind": "step", "text": "List the agents", "final": True},
+        {"kind": "step", "text": "", "final": True},
+        {"kind": "step", "text": "é" * (MAX_DRAFT_STEP_CHARS + 1)},
+        {"kind": "step", "text": "List the agents\nand more"},
+        {"kind": "step", "text": "List\tthe agents"},
+        {"kind": "step", "text": "List \x1b[31mthe agents"},
+        {"kind": "step", "text": "List\u2028the agents"},
         {"text": "x" * (MAX_DRAFT_TEXT_BYTES + 1)},
         {"message_id": "not-a-uuid"},
         {"in_reply_to": None},
