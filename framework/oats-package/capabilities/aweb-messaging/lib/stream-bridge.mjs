@@ -11,7 +11,12 @@
 //   AWEB_STREAM_DRAFTS=local the drafts go to the event streams of the same user on this machine
 //   and not to the service (a stopgap: docs/mail-and-chat.md, "The local path, a stopgap");
 // - a line that starts with `thinking: ` is a thinking line: a `thinking` draft at once, and a mail
-//   of its own when the line is whole.
+//   of its own when the line is whole;
+// - before the first word there are two marks, drafts with no text, each sent the moment it
+//   happens: `received` when the seat's client has the mail's event, before it fetches the mail,
+//   and `thinking_started` when Claude's stream says that the model started to think;
+// - with AWEB_STREAM_MODEL_THINKING=on, the model's own thinking text is a `model_thinking` draft
+//   while the stream gives it. It is never part of the reply and never a mail.
 //
 // What it can show early is what Claude's API streams: the text of an answer. The text after a
 // tool call arrives in one piece. (docs/aweb-messaging.md, "The stream form".)
@@ -45,6 +50,11 @@ export const NO_REPLY = "[no reply]";
 export const MAX_DRAFT_TEXT_BYTES = 32 * 1024;
 /** The shortest time between two drafts of one mail. */
 export const DRAFT_INTERVAL_MS = 100;
+/** How long a `received` mark waits for its mail. After that the mark is ended: the mail was not
+ *  presented (the seat's client could not fetch it or refused it). */
+export const RECEIVED_WAIT_MS = 60_000;
+/** How many mail events the bridge remembers, so that an event that comes two times is one mark. */
+const REMEMBERED_MAIL_EVENTS = 500;
 /** Lines typed into the bridge's terminal within this time are one turn (a paste). */
 const TYPED_SETTLE_MS = 150;
 const CLIENT_TIMEOUT_MS = 60_000;
@@ -120,6 +130,33 @@ export function draftFlags(env) {
   if (path === "" || path === "service") return [];
   if (path === "local") return ["--local"];
   throw new Error(`AWEB_STREAM_DRAFTS is "local" or unset, not ${JSON.stringify(path)}`);
+}
+
+/** Whether Claude is asked for its model's thinking text: AWEB_STREAM_MODEL_THINKING. `on`: the
+ *  model's service writes a summary of the thinking into the stream, and the bridge shows it as
+ *  `model_thinking` drafts. It costs time: the service holds the answer's first words until that
+ *  summary is written (about one second, measured). Unset or `off`: the stream carries no thinking
+ *  text. The options to add to Claude's own, `args`. */
+export function modelThinkingOptions(env, args = []) {
+  const value = env.AWEB_STREAM_MODEL_THINKING || "";
+  if (value === "" || value === "off") return [];
+  if (value !== "on") throw new Error(`AWEB_STREAM_MODEL_THINKING is "on", "off" or unset, not ${JSON.stringify(value)}`);
+  if (args.some((arg) => arg === "--settings" || arg.startsWith("--settings="))) {
+    throw new Error("AWEB_STREAM_MODEL_THINKING=on adds --settings to Claude's options, and the launch has its own: set showThinkingSummaries there, and leave the variable unset");
+  }
+  return ["--settings", JSON.stringify({ showThinkingSummaries: true })];
+}
+
+/** One mail-event line of `aweb channel stdio`, or null: the seat's client has a mail's event and
+ *  has not fetched the mail yet (packages/channel-core stdio_wire.ts, mailEventLine). Only a plain
+ *  mail conversation takes drafts, so an encrypted mail's event is not one. */
+export function readMailEvent(line) {
+  let value;
+  try { value = JSON.parse(line); } catch { return null; }
+  if (!value || typeof value !== "object" || Array.isArray(value) || value.type !== "mail_event") return null;
+  if (typeof value.message_id !== "string" || typeof value.conversation_id !== "string" || value.encrypted !== false) return null;
+  if (!UUID.test(value.message_id) || !UUID.test(value.conversation_id)) return null;
+  return { messageId: value.message_id, conversationId: value.conversation_id };
 }
 
 /** One awakening line of `aweb channel stdio`, or null (packages/channel-core stdio_wire.ts: a
@@ -208,12 +245,22 @@ export class ReplyText {
   }
 }
 
+/** The agent's own thinking line that a turn's text shows now, or "". */
+const lineOf = ({ thinking, writing }) => writing || thinking.at(-1) || "";
+
 /** The draft that shows `text` now, or null when there is nothing to show: the answer so far once
- *  it has text, before that the newest thinking line. A tag that is not closed yet is not shown. */
-export function draftOf({ thinking, writing, answer }) {
+ *  it has text. Before that, the newest of the agent's own thinking line and `sign`, what the
+ *  model's stream said last: `{ kind: "thinking_started" }` or `{ kind: "model_thinking", text }`,
+ *  each with `line`, the agent's thinking line at that moment. A thinking line that came after
+ *  the sign is newer than it. A tag that is not closed yet is not shown. The draft's kind says
+ *  what it is, so a reader never guesses it from the order of the drafts. */
+export function draftOf({ thinking, writing, answer }, sign = null) {
   const shown = utf8Head(answer.replace(/<\/?[A-Za-z][^>]*$/u, "").trimEnd(), MAX_DRAFT_TEXT_BYTES);
   if (shown) return { kind: "text", text: shown };
-  const line = writing || thinking.at(-1) || "";
+  const line = lineOf({ thinking, writing });
+  if (sign && (!line || line === sign.line)) {
+    return sign.kind === "model_thinking" ? { kind: "model_thinking", text: utf8Head(sign.text.trimEnd(), MAX_DRAFT_TEXT_BYTES) } : { kind: "thinking_started", text: "" };
+  }
   return line ? { kind: "thinking", text: utf8Head(line, MAX_DRAFT_TEXT_BYTES) } : null;
 }
 
@@ -225,11 +272,11 @@ const oneLine = (text, max = 300) => { const line = String(text).replace(/\s+/g,
  * `io`: `{ stdin, stdout, stderr }` of the bridge's terminal. `spawnChild` and `timers` are
  * injected by tests.
  */
-export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process }) {
+export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process, receivedWaitMs = RECEIVED_WAIT_MS }) {
   const launch = readBridgeArgs(argv);
   const say = (text) => io.stdout.write(`[${clock()}] ${text}\n`);
-  let seat, claudePath, draftArgs;
-  try { seat = readSeat(env); claudePath = findClaude(env); draftArgs = ["mail", "draft", "--stdin", ...draftFlags(env)]; } catch (error) {
+  let seat, claudePath, draftArgs, thinkingOptions;
+  try { seat = readSeat(env); claudePath = findClaude(env); draftArgs = ["mail", "draft", "--stdin", ...draftFlags(env)]; thinkingOptions = modelThinkingOptions(env, launch.args); } catch (error) {
     io.stderr.write(`aweb stream bridge: ${error.message}\n`);
     return Promise.resolve(2);
   }
@@ -243,7 +290,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     let current = null, messages = 0;
 
     // ---- Claude, warm ----
-    const claude = spawnChild(claudePath, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose", ...launch.args],
+    const claude = spawnChild(claudePath, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose", ...launch.args, ...thinkingOptions],
       { cwd, env, stdio: ["pipe", "pipe", "inherit"] });
     const toClaude = (text) => claude.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`);
 
@@ -281,7 +328,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // ---- one turn ----
     const startNext = () => {
       if (current || ended || turns.length === 0) return;
-      current = { ...turns.shift(), text: new ReplyText(), seq: 0, shown: null, mailed: 0, draftId: randomUUID(), lastDraft: 0, timer: null };
+      const turn = turns.shift();
+      // The turn's drafts go on under the ID of the mail's `received` mark, when it has one.
+      current = { ...turn, text: new ReplyText(), seq: turn.mark?.seq ?? 0, shown: turn.mark ? { kind: "received", text: "" } : null, mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "" };
       messages = 0;
       say(current.label);
       if (current.read) runClient(current.read, "marking it read");
@@ -301,7 +350,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       const read = turn.text.read(final);
       mailThinking(turn, read.thinking);
       if (!turn.target.conversationId) return read;
-      const draft = final ? { kind: "text", text: utf8Head(read.answer, MAX_DRAFT_TEXT_BYTES) } : draftOf(read);
+      const draft = final ? { kind: "text", text: utf8Head(read.answer, MAX_DRAFT_TEXT_BYTES) } : draftOf(read, turn.sign);
       if (!draft || (final && turn.seq === 0 && !draft.text)) return read;
       if (!final && turn.shown && turn.shown.kind === draft.kind && turn.shown.text === draft.text) return read;
       turn.shown = draft;
@@ -361,7 +410,21 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       const event = message.event;
       if (event.type === "message_start") messages++;
       else if (event.type === "content_block_start" && event.content_block?.type === "tool_use") say(`tool: ${oneLine(event.content_block.name ?? "", 80)}`);
-      else if (event.type === "content_block_delta" && event.delta?.type === "text_delta" && typeof event.delta.text === "string") {
+      else if (event.type === "content_block_start" && event.content_block?.type === "thinking") {
+        // The model started to think. It is the turn's sign only while nothing but `received` was
+        // shown: later, the agent's own line stays until the model's thinking text or a new line.
+        turn.model = "";
+        if (turn.target && (!turn.shown || turn.shown.kind === "received")) {
+          turn.sign = { kind: "thinking_started", line: lineOf(turn.text.read()) };
+          showDraft(turn);
+        }
+      } else if (event.type === "content_block_delta" && event.delta?.type === "thinking_delta" && typeof event.delta.thinking === "string" && event.delta.thinking) {
+        // The model's own thinking text: the stream gives it only where Claude was asked for it.
+        turn.model += event.delta.thinking;
+        if (!turn.model.trim()) return;
+        turn.sign = { kind: "model_thinking", text: turn.model, line: lineOf(turn.text.read()) };
+        textChanged(turn);
+      } else if (event.type === "content_block_delta" && event.delta?.type === "text_delta" && typeof event.delta.text === "string") {
         io.stdout.write(event.delta.text);
         turn.text.piece(`${messages}:${event.index}`, event.delta.text);
         textChanged(turn);
@@ -371,12 +434,40 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       }
     });
 
+    // ---- a mail's event: the `received` mark, before the mail itself ----
+    const received = new Map(), announced = new Set();
+    const endMark = (messageId, mark) => {
+      clearTimer(mark.timer);
+      sendDraft({ conversation_id: mark.conversationId, message_id: mark.draftId, in_reply_to: messageId, seq: ++mark.seq, kind: "text", text: "", final: true });
+    };
+    const markReceived = ({ messageId, conversationId }) => {
+      if (announced.has(messageId)) return;
+      announced.add(messageId);
+      if (announced.size > REMEMBERED_MAIL_EVENTS) announced.delete(announced.values().next().value);
+      const mark = { draftId: randomUUID(), seq: 1, conversationId, timer: null };
+      // The mail did not follow: the mark is ended, so that no reader waits for an answer to it.
+      mark.timer = setTimer(() => { if (received.get(messageId) === mark) { received.delete(messageId); endMark(messageId, mark); } }, receivedWaitMs);
+      received.set(messageId, mark);
+      sendDraft({ conversation_id: conversationId, message_id: mark.draftId, in_reply_to: messageId, seq: 1, kind: "received", text: "", final: false });
+    };
+    /** The mark of the mail that `target` answers, for its turn to go on with. A mark whose mail
+     *  takes no drafts after all is ended. */
+    const takeMark = (messageId, target) => {
+      const mark = received.get(messageId);
+      if (!mark) return null;
+      received.delete(messageId);
+      clearTimer(mark.timer);
+      if (target?.conversationId === mark.conversationId) return mark;
+      endMark(messageId, mark);
+      return null;
+    };
+
     // ---- the seat's awakenings ----
     let channel = null, channelBackoff = 1000, channelTimer = null;
     const startChannel = () => {
       channelTimer = null;
       if (ended) return;
-      const child = spawnChild(seat.client, clientArgs(["channel", "stdio"]), { cwd, env: { ...env, AWEB_CHANNEL_CHAT_READ: "manual" }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawnChild(seat.client, clientArgs(["channel", "stdio"]), { cwd, env: { ...env, AWEB_CHANNEL_CHAT_READ: "manual", AWEB_CHANNEL_MAIL_EVENTS: "1" }, stdio: ["pipe", "pipe", "pipe"] });
       channel = child;
       let diagnostic = "";
       const started = now();
@@ -384,14 +475,17 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       createInterface({ input: child.stdout }).on("line", (line) => {
         const awakening = readAwakening(line);
         if (!awakening) {
+          const mailEvent = readMailEvent(line);
+          if (mailEvent) { if (!ended) markReceived(mailEvent); return; }
           let state; try { state = JSON.parse(line); } catch { /* not a line of the wire */ }
           if (state?.type === "stream_state") say(`mail stream: ${oneLine(state.state ?? "")}${state.detail ? ` (${oneLine(state.detail)})` : ""}`);
           return;
         }
         const target = replyTarget(awakening);
+        const mark = awakening.kind === "mail" && awakening.meta.message_id ? takeMark(awakening.meta.message_id, target) : null;
         const from = awakening.meta.from ? ` from ${oneLine(awakening.meta.from, 80)}` : "";
         enqueue({ label: `${awakening.kind}${from}${awakening.meta.message_id ? ` (${awakening.meta.message_id})` : ""}${target ? "" : ": its text reaches nobody"}`,
-          target, read: markReadArgs(awakening), input: awakeningTurn(awakening) });
+          target, mark, read: markReadArgs(awakening), input: awakeningTurn(awakening) });
       });
       child.once("error", (error) => { diagnostic = error.message; });
       child.once("close", (code, signal) => {
@@ -429,7 +523,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const finish = (status) => {
       if (ended) return;
       ended = true;
-      for (const timer of [channelTimer, typedTimer, current?.timer]) if (timer) clearTimer(timer);
+      for (const timer of [channelTimer, typedTimer, current?.timer, ...[...received.values()].map((mark) => mark.timer)]) if (timer) clearTimer(timer);
       typedLines.close();
       stopChild(channel);
       for (const [name, handler] of handlers) signals.removeListener(name, handler);

@@ -360,6 +360,17 @@ What the bridge does with each thing that arrives:
 - **A line that starts with `thinking: `** is a thinking line. It is a draft
   of the kind `thinking` at once, and a mail of its own when the line is
   whole. It is not part of the reply.
+- **Before the first word, two marks,** each a draft with no text, sent the
+  moment the thing happens. `received`: the seat's client has the mail's
+  event, before it fetches the mail (the bridge asks the client for that line
+  with `AWEB_CHANNEL_MAIL_EVENTS=1`). `thinking_started`: Claude's stream says
+  that the model started to think. The turn's drafts and its reply go on under
+  the `received` mark's message ID. A mark whose mail takes no drafts after
+  all (it does not arrive within 60 s, it cannot be read, or it needs no
+  reply) is ended with a final draft with no text.
+- **The model's thinking text,** only with `AWEB_STREAM_MODEL_THINKING: on`
+  (below): a draft of the kind `model_thinking` while the stream gives it, in
+  every step of the turn. It is never part of the reply and never a mail.
 - **`[no reply]`**, alone, sends nothing.
 - **Anything else** (a chat, a control signal, a notice, the first task, a
   line typed into the terminal, which is also what `session input` types) is
@@ -373,6 +384,10 @@ Its limits:
 
 - The reader sees early what Claude's API streams: an answer's text. The text
   after a tool call arrives in one piece.
+- Before an answer has text, the reader sees the newest of the agent's own
+  thinking line and the model's sign (`thinking_started`, or the model's
+  thinking text). `thinking_started` is the turn's first sign only: it never
+  replaces a thinking line.
 - An encrypted conversation has no drafts: its reply is sent as one mail.
 - A reply that the client could not send is kept in the home
   (`.aweb-stream/unsent/<message id>.md`), and the agent is told to send it.
@@ -398,6 +413,19 @@ launch-configs:
     env:
       AWEB_STREAM_DRAFTS: local
 ```
+
+**The model's thinking text.** By default Claude's stream says that the model
+thinks, and gives no text of the thinking. With
+`AWEB_STREAM_MODEL_THINKING: on` in the launch configuration's `env`, the
+bridge starts Claude with `--settings '{"showThinkingSummaries":true}'`, and
+the stream then carries a summary of the thinking, which the bridge shows as
+`model_thinking` drafts. It has a cost: the model's service holds an answer's
+first words until that summary is written, about one second in our
+measurements, and the summary arrives close to the words. It gives the reader
+something early only where the model thinks for seconds, and in the steps
+after a tool call. `off` or unset: no thinking text. Any other value, or `on`
+with a `--settings` of the launch's own, is refused before Claude starts
+(set `showThinkingSummaries` in that `--settings` instead).
 
 ## Retire
 
