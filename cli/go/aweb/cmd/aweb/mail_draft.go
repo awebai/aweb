@@ -1,0 +1,200 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/spf13/cobra"
+)
+
+// maxDraftLineBytes bounds one line of `mail draft --stdin`: a draft's text
+// at its limit, JSON-escaped, and its other fields.
+const maxDraftLineBytes = 8 * awid.MaxMessageDraftTextBytes
+
+// draftLine is one line of `mail draft --stdin`.
+type draftLine struct {
+	ConversationID string `json:"conversation_id"`
+	MessageID      string `json:"message_id"`
+	InReplyTo      string `json:"in_reply_to"`
+	Seq            int    `json:"seq"`
+	Kind           string `json:"kind"`
+	Text           string `json:"text"`
+	Final          bool   `json:"final"`
+}
+
+func (l draftLine) draft() awid.MessageDraft {
+	return awid.MessageDraft{
+		ConversationID: strings.TrimSpace(l.ConversationID),
+		MessageID:      strings.TrimSpace(l.MessageID),
+		InReplyTo:      strings.TrimSpace(l.InReplyTo),
+		Seq:            l.Seq,
+		Kind:           strings.TrimSpace(l.Kind),
+		Text:           l.Text,
+		Final:          l.Final,
+	}
+}
+
+// newMailDraftCmd shows the readers of a mail conversation a mail while it is
+// written (docs/mail-and-chat.md, "Live drafts of a mail"). A draft is
+// unsigned and never stored; the mail sent with the same message ID replaces
+// it (`aweb mail reply --draft-message-id`).
+func newMailDraftCmd() *cobra.Command {
+	var conversationID, messageID, inReplyTo, kind, body, bodyFile string
+	var seq int
+	var final, stdin bool
+	cmd := &cobra.Command{
+		Use:   "draft",
+		Short: "Show a mail to its readers while you write it",
+		Long: "Show a mail to its readers while you write it.\n\n" +
+			"A draft is the whole text so far of a mail that is not sent yet. Nothing is\n" +
+			"stored and nothing is signed: a reader with an open event stream sees it, and\n" +
+			"the mail sent with the same message ID replaces it\n" +
+			"(aweb mail reply <message-id> --draft-message-id <id>).\n\n" +
+			"With --stdin, read one draft for each line, as a JSON object with the fields\n" +
+			"conversation_id, message_id, in_reply_to, seq, kind, text and final, until the\n" +
+			"input ends. When drafts arrive faster than the server takes them, only the\n" +
+			"newest draft of each mail is sent. A draft that fails is reported on standard\n" +
+			"error and not sent again.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			single := conversationID != "" || messageID != "" || inReplyTo != "" || seq != 0 ||
+				body != "" || bodyFile != "" || final || cmd.Flags().Changed("kind")
+			if stdin && single {
+				return errors.New("--stdin reads every field from its lines; it takes no other draft flag")
+			}
+			ctx := commandContext(cmd)
+			if stdin {
+				c, err := newMessagingClient(ctx, cmd, keysUnused)
+				if err != nil {
+					return err
+				}
+				defer c.Close()
+				return sendDraftLines(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), c.Client.SendMessageDraft)
+			}
+			text, err := resolveMailBody(body, bodyFile)
+			if err != nil {
+				return err
+			}
+			draft := awid.MessageDraft{
+				ConversationID: strings.TrimSpace(conversationID),
+				MessageID:      strings.TrimSpace(messageID),
+				InReplyTo:      strings.TrimSpace(inReplyTo),
+				Seq:            seq,
+				Kind:           kind,
+				Text:           text,
+				Final:          final,
+			}
+			c, err := newMessagingClient(ctx, cmd, keysUnused)
+			if err != nil {
+				return err
+			}
+			defer c.Close()
+			if err := c.Client.SendMessageDraft(ctx, draft); err != nil {
+				return err
+			}
+			return printOutput(cmd, map[string]any{"status": "accepted", "message_id": draft.MessageID, "seq": draft.Seq}, func(any) string {
+				return fmt.Sprintf("Draft %d of message %s accepted\n", draft.Seq, draft.MessageID)
+			})
+		},
+	}
+	cmd.Flags().StringVar(&conversationID, "conversation-id", "", "The mail conversation of the draft")
+	cmd.Flags().StringVar(&messageID, "message-id", "", "The message ID that the final mail will have")
+	cmd.Flags().StringVar(&inReplyTo, "in-reply-to", "", "The mail of the conversation that the draft answers")
+	cmd.Flags().IntVar(&seq, "seq", 0, "1 for the first draft of a message ID, then one more for each")
+	cmd.Flags().StringVar(&kind, "kind", "text", "text: the whole mail so far. thinking: one line that says what you do now")
+	cmd.Flags().BoolVar(&final, "final", false, "This is the last draft of the message ID")
+	cmd.Flags().StringVar(&body, "body", "", "The whole text so far (inline; prefer --body-file)")
+	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the whole text so far from this file")
+	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read drafts from standard input, one JSON object for each line")
+	return cmd
+}
+
+// sendDraftLines sends the drafts read from in, one JSON object for each
+// line, until in ends. A line is replaced by a newer line of the same mail
+// that arrives before it is sent, so a slow server gets the newest text and
+// not a queue. A line or a send that fails is reported on errOut and
+// dropped: a draft is worth nothing later.
+func sendDraftLines(ctx context.Context, in io.Reader, errOut io.Writer, send func(context.Context, awid.MessageDraft) error) error {
+	var mu sync.Mutex
+	waiting := map[string]awid.MessageDraft{}
+	var order []string
+	wake := make(chan struct{}, 1)
+	var readErr error
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		scanner := bufio.NewScanner(in)
+		scanner.Buffer(make([]byte, 0, 64*1024), maxDraftLineBytes)
+		for scanner.Scan() {
+			raw := strings.TrimSpace(scanner.Text())
+			if raw == "" {
+				continue
+			}
+			var line draftLine
+			decoder := json.NewDecoder(strings.NewReader(raw))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&line); err != nil {
+				fmt.Fprintf(errOut, "aweb mail draft: a line is not a draft: %v\n", err)
+				continue
+			}
+			draft := line.draft()
+			mu.Lock()
+			if _, held := waiting[draft.MessageID]; !held {
+				order = append(order, draft.MessageID)
+			}
+			waiting[draft.MessageID] = draft
+			mu.Unlock()
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+		readErr = scanner.Err()
+	}()
+
+	next := func() (awid.MessageDraft, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(order) == 0 {
+			return awid.MessageDraft{}, false
+		}
+		id := order[0]
+		order = order[1:]
+		draft := waiting[id]
+		delete(waiting, id)
+		return draft, true
+	}
+	flush := func() {
+		for {
+			draft, ok := next()
+			if !ok {
+				return
+			}
+			if err := send(ctx, draft); err != nil && ctx.Err() == nil {
+				fmt.Fprintf(errOut, "aweb mail draft: draft %d of message %s: %v\n", draft.Seq, draft.MessageID, err)
+			}
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-wake:
+			flush()
+		case <-done:
+			flush()
+			if readErr != nil {
+				return fmt.Errorf("read drafts: %w", readErr)
+			}
+			return nil
+		}
+	}
+}
