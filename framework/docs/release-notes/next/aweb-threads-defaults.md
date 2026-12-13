@@ -13,8 +13,8 @@
   once, and linked. No agent stands between the person and the owners. An
   agent answers at once, with a thinking line first. The reference page
   [aweb-threads.md](../aweb-threads.md) holds what an app parses, the
-  archive rules, and the contract of a decision step for routing and archive
-  (not built). Nothing changes for an organisation that does not list it, except
+  archive rules, the contract of a decision step for routing and archive, and
+  the `message_draft` event of a live draft (both not built). Nothing changes for an organisation that does not list it, except
   for `aweb-agent`.
 - **The look loop, and `look-check`.** The skill `/aweb-look-loop` of
   `aweb.threads` is the loop for UI work: the person sees each change live,

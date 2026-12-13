@@ -41,6 +41,10 @@ of the line).
 
 ## The thinking line
 
+**Made to change.** This section, and the agents' rule "Answer at once" that
+it serves, are the rule for today's aweb, where an agent's words reach an app
+only as mail. Both go when aweb carries a live draft: "The live draft", below.
+
 A thinking line is a mail of the agent in the conversation of the person's
 message: a reply to that message. Its body, after any white space at its
 start, begins with the ten characters `thinking: ` (lowercase, a colon, one
@@ -193,12 +197,34 @@ a check of about 10 s can run before every look, and an agent that must be
 started cannot. The judge is still a second pair of eyes, because it sees
 only the words and the pictures.
 
+## The live draft
+
+Not built yet. With a live draft, an agent's words in its own session are its
+answer: a bridge sends them to the app as the agent writes them, and the
+final mail takes the draft's place on the screen. Then two things of today
+go: the thinking line as a mail, and the agents' rule that their words go by
+mail and not in their session.
+
+The event is `message_draft`:
+
+| Field | What it holds |
+|---|---|
+| `conversation_id` | The thread. |
+| `message_id` | The message that is being written. The final mail reuses this ID, so an app puts the mail where the draft was. |
+| `in_reply_to` | The message of the person that it answers. |
+| `seq` | A number that grows with each event of one message. |
+| `kind` | `text` for the answer, `thinking` for a thinking line. |
+| `text` | The words so far. |
+| `final` | True on the last event of the message. |
+
+A draft is never stored and is never a message of the thread: the mail is.
+
 ## What is made to change
 
 - **The view** has the shape of a work item on purpose: a goal, steps with a
   state, done. A later version fills it from the organisation's tasks
   capability, and the agent then keeps the task true and writes no view.
 - **The thinking line,** and the rule that an agent's words go by mail and
-  not in its session, go when an app shows an agent's words live as it writes
-  them.
+  not in its session, go with the live draft, above. Until then "Answer at
+  once" in the rules is how an agent answers.
 - **The decision step** moves into aweb when it is built.
