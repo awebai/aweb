@@ -104,27 +104,64 @@ and it is not the agent's act: an agent says that a goal is met, and resolves.
   that its agent knows that it is closed.
 - **A thread with an open question is never archived** by the app.
 
-## The small decision model
+## The decision step
 
-Two decisions about threads are made by one call each of a small, fast model,
-so that no full agent turn stands before them. Each call gets a fixed prompt
-and a few facts, and answers in JSON. What it may decide alone is what the
-person can undo with one key; what costs or stays, it only proposes.
+Two decisions about threads need no full agent turn: where a new thread goes,
+and whether a thread's goal is met. Each is one call of the decision step: a
+few facts in, a structured decision out. The step decides alone only what the
+person can undo with one key. What costs or stays, it only proposes.
+
+**The contract.** One JSON object in, one out. Every answer says how sure it
+is; an answer that is not sure is never acted on.
+
+```json
+{ "decide": "route",
+  "message": "<the person's first message>",
+  "souls": [ { "soul": "<name>", "for": "<its one line>",
+               "agents": [ { "name": "<an agent that runs>", "goals": ["<the goal of an open thread>"] } ] } ] }
+```
+
+```json
+{ "to": "<an agent that runs, or null>", "new_agent_of": "<a soul, or null>", "sure": true, "why": "<one line>" }
+```
+
+```json
+{ "decide": "archive",
+  "goal": "<the thread's goal>", "open_question": false,
+  "messages": [ { "from": "person", "text": "<one of the last ten messages>" } ] }
+```
+
+```json
+{ "archive": true, "sure": true, "why": "<one line>" }
+```
 
 | | Where a new thread goes | Whether a thread's goal is met |
 |---|---|---|
 | **When** | The person writes a new thread and picks no agent. | A thread that is not resolved has been quiet for a day, with no open question and the agent's message last. |
-| **It reads** | The person's first message. Each soul's name and its one line (`aweb status`). The agents that run, each with the goals of its open threads. | The thread's goal, its last ten messages, and whether a question is open. |
-| **It decides alone** | The thread goes to an agent that runs. The app shows the choice, and the person changes it with one key. A receiver that does not own the matter passes it on once. | The thread is archived, when the goal is clearly met or the matter is clearly closed. A new message brings it back. |
-| **It only proposes** | A new agent of a soul, when the owning soul has none that runs: the person confirms, because an agent costs and stays. | Nothing. In doubt it does nothing, and the 7 days decide. |
-| **It never** | Answers the person, or does the work. When it is not sure, the thread goes to `aweb-agent`, which asks the person one question. | Resolves a thread: that is the owner's word. Archives a thread where the person wrote last, or where a question is open. |
+| **It decides alone** | `to`: the thread goes to that agent. The app shows the choice, and the person changes it with one key. A receiver that does not own the matter passes it on once. | `archive`: the thread is archived. A new message brings it back. |
+| **It only proposes** | `new_agent_of`: a new agent of that soul. The person confirms, because an agent costs and stays. | Nothing. |
+| **Not sure** | The thread goes to `aweb-agent`, which asks the person one question. | Nothing happens, and the 7 days decide. |
+| **It never** | Answers the person, or does the work. | Resolves a thread: that is the owner's word. Archives a thread where the person wrote last, or where a question is open. |
 
-A soul's one line is what the model routes by. Write it so that a stranger
+**What stands behind it.** The contract names no model, so that a person with
+any harness has one. One of these answers it:
+
+- **The small model of the person's own subscription,** through their
+  harness's print mode: a small Claude, Gemini or OpenAI model. It needs no
+  key. `look-check` calls its judge this way.
+- **A decision model by API key:** a model made for this shape, context in
+  and a structured decision out. It needs a key, and it is never required.
+- **Rules only, with no model.** A new thread with no agent picked goes to
+  `aweb-agent`, which applies the same routing rule in a full turn. A thread
+  is archived only by the two fixed rules above.
+
+So the step makes the two decisions faster and never carries them alone: with
+no model, every thread still finds its owner and still closes.
+
+A soul's one line is what the step routes by. Write it so that a stranger
 could send work by it: what the soul owns, in the words a person would use.
 
-The model runs through a harness's print mode on its small model, the way
-`look-check` calls its judge, so it needs no key of its own. Version 1 ships
-the rule and this contract; the two calls are not built yet.
+Version 1 ships the rule and this contract. The step is not built yet.
 
 ## The look check
 
@@ -156,4 +193,4 @@ only the words and the pictures.
 - **The thinking line,** and the rule that an agent's words go by mail and
   not in its session, go when an app shows an agent's words live as it writes
   them.
-- **The decision model's two calls** move into aweb when they are built.
+- **The decision step** moves into aweb when it is built.
