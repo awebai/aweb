@@ -94,6 +94,26 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 		}
 		defer listener.Close()
 	}
+	return followEvents(ctx, eventsFollow{source: source, lines: lines, asJSON: asJSON, keepalive: keepalive, out: out, errOut: errOut, name: "aweb events stream"})
+}
+
+// eventsFollow is one subscription: where its streams come from, and where
+// and how its events are printed.
+type eventsFollow struct {
+	source            eventsSource
+	lines             *eventOutput
+	asJSON, keepalive bool
+	out, errOut       io.Writer
+	// name is the command's, for what it says on errOut.
+	name string
+	// printed, when set, is told each event whose line was written.
+	printed func(*awid.AgentEvent)
+}
+
+// followEvents prints f's events until ctx ends, the source says that the
+// subscription is over, or a failure that another stream cannot fix.
+func followEvents(ctx context.Context, f eventsFollow) error {
+	source, lines := f.source, f.lines
 	printed := newPrintedEvents(printedEventsLimit)
 	// A subscription is made of several streams: the server closes every
 	// stream at its duration cap (MAX_STREAM_DURATION,
@@ -121,11 +141,11 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 		}
 
 		streamStartedAt := time.Now()
-		if keepalive {
+		if f.keepalive {
 			// Every read is the server heard: an event, or its idle heartbeat.
 			stream.OnRead(lines.keepalive)
 		}
-		delivered, endErr, outputErr := drainEventStream(ctx, stream, lines, printed, asJSON, out, errOut)
+		delivered, endErr, outputErr := drainEventStream(ctx, stream, lines, printed, f)
 		streamLasted := time.Since(streamStartedAt)
 		closeStream()
 
@@ -142,7 +162,7 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 		if retryable != nil {
 			// The server asked to be retried; say why, and back off as
 			// for a stream that was not served.
-			fmt.Fprintf(errOut, "aweb events stream: %v; reconnecting\n", retryable)
+			fmt.Fprintf(f.errOut, "%s: %v; reconnecting\n", f.name, retryable)
 			delivered = false
 			streamLasted = 0
 		}
@@ -217,6 +237,8 @@ type personEvents struct {
 	// opened is whether a stream has been, in what team from then on team
 	// says; asks is whether their key asks them for its passphrase each time.
 	opened, asks bool
+	// prepare, when set, is given each stream's client before it opens.
+	prepare func(*awid.Client)
 }
 
 func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func(), error) {
@@ -230,6 +252,9 @@ func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func()
 	defer m.Close()
 	m.person.told = s.opened
 	asks := m.person.release == nil
+	if s.prepare != nil {
+		s.prepare(m.Client.Client)
+	}
 	stream, closeStream, err := openEventStream(ctx, m.Client.Client)
 	if err == nil {
 		s.opened, s.asks, s.team = true, asks, m.Service.Team
@@ -377,6 +402,17 @@ func (l *eventOutput) event(ev *awid.AgentEvent) error {
 	return l.enc.Encode(ev)
 }
 
+// line writes v as one line: a line of the subscription that is no event.
+func (l *eventOutput) line(v any) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.writeErr != nil {
+		return l.writeErr
+	}
+	l.last = time.Now()
+	return l.enc.Encode(v)
+}
+
 // keepalive writes a keepalive line when none was written for
 // eventsKeepaliveEvery. It runs on the goroutine that reads the stream.
 func (l *eventOutput) keepalive() {
@@ -457,7 +493,7 @@ func (p *printedEvents) firstTime(ev *awid.AgentEvent) bool {
 // drainEventStream prints events until the stream ends. It reports whether the
 // stream did real work, why it ended, and, separately, an output failure, which
 // is fatal. The connected preamble and error frames are lifecycle, not work.
-func drainEventStream(ctx context.Context, stream *awid.AgentEventStream, lines *eventOutput, printed *printedEvents, asJSON bool, out, errOut io.Writer) (delivered bool, endErr error, outputErr error) {
+func drainEventStream(ctx context.Context, stream *awid.AgentEventStream, lines *eventOutput, printed *printedEvents, f eventsFollow) (delivered bool, endErr error, outputErr error) {
 	for {
 		ev, err := stream.Next(ctx)
 		if failed := lines.failed(); failed != nil {
@@ -472,14 +508,17 @@ func drainEventStream(ctx context.Context, stream *awid.AgentEventStream, lines 
 		if !printed.firstTime(ev) {
 			continue
 		}
-		if asJSON {
+		if f.asJSON {
 			// Reconnecting cannot fix an output failure, and carrying on would
 			// drop the event without a trace.
 			if err := lines.event(ev); err != nil {
 				return delivered, nil, err
 			}
 		} else {
-			writeEventText(out, errOut, ev)
+			writeEventText(f.out, f.errOut, ev)
+		}
+		if f.printed != nil {
+			f.printed(ev)
 		}
 	}
 }

@@ -16,6 +16,12 @@
   each `message_draft` event as the server's object, and with `--keepalive`
   prints `{"type":"keepalive"}` when the stream is quiet, so that a reader
   can tell a dead stream from a quiet one.
+- `aweb mail sync --json` keeps a program's copy of a person's mail with one
+  process (this fork): a catch-up of every thread, a cursor for the next
+  start, each mail's row as it comes in, and the person's own sends as lines
+  on stdin, all on the event stream's connection. A later start with the
+  cursor asks the service 3 times; a send into a known thread is one request.
+  See `docs/mail-and-chat.md`, "A program's copy of a person's mail".
 - A stopgap for a service that has no live drafts: `aweb mail draft --local`
   hands each draft to the event streams that the same user runs on the same
   machine with `aweb events stream --json --local-drafts`, over a socket in

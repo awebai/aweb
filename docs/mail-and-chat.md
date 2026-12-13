@@ -458,6 +458,87 @@ Its limits:
 - A stream prints the local drafts of every agent of the user, whatever the
   stream's own identity. It filters nothing: the reader does.
 
+### A program's copy of a person's mail
+
+An app that shows a person their mail keeps a copy of it, and shows that
+copy. `aweb mail sync` keeps the copy current with one process, in the place
+of one command for each read and each send:
+
+```text
+aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--keepalive] [--local-drafts]
+```
+
+It prints JSON lines on stdout and reads JSON lines on stdin. What it says to a
+person goes to stderr, in words. It needs a person who is signed in on the
+machine with a selected custody: it never asks for a passphrase. It ends when
+its stdin closes (exit 0, after it answered every send that it took), on
+SIGTERM, and with the process that started it. It marks nothing read, and it
+sends plaintext only, as a person does.
+
+**The lines out, in their order:**
+
+1. `{"type":"ready","v":1,"team":"T"}`.
+2. A catch-up. For each thread that it reads, the newest activity first:
+   `{"type":"thread","thread":{…}}`, the row of `aweb mail threads --json`, and
+   then `{"type":"mail","mail":{…}}` for each of its mails, the oldest first:
+   the row of `aweb mail show --json` without `signed_payload`, `signature`
+   and `encrypted_envelope`. `conversation_id` is always set; a mail of before
+   conversations is not printed. Without `--since` it reads every thread
+   whole. With `--since` it prints a thread line for each row of the list
+   that it reads, and the mail lines only of what is newer.
+3. `{"type":"synced","cursor":"…"}`: the copy is whole up to here. The cursor
+   is at most 200 characters, and means something only to this command, for
+   this person in this team. A start with the newest cursor reads again from
+   2 minutes before it, so a mail line can come two times.
+4. Then it goes on: every line of `aweb events stream --json` as that command
+   prints it (`connected`, `actionable_mail`, `message_draft`, `keepalive`,
+   …), and after a mail's event the mail's own `mail` line, read with one
+   request. The `thread` line comes first when the mail starts a thread that
+   was not printed yet. A catch-up comes again after the service was not
+   reached, and each one ends with a new `synced` line.
+
+A program takes a `mail` line as "this is the mail now", by `message_id`, and a
+`thread` line the same way by `conversation_id`. It never removes a mail or a
+thread because a catch-up did not print it.
+
+**The lines in:**
+
+- `{"op":"send","id":"ID","to":"NAME","subject":"TEXT","body":"TEXT"}` starts
+  a thread with NAME, as `aweb mail send --to`.
+- `{"op":"send","id":"ID","conversation_id":"C","body":"TEXT"}` continues a
+  thread. For a thread that was printed, the send is one request.
+- `{"op":"sync"}` asks for a catch-up now, at most one in 10 seconds.
+
+`id` is the program's own name for the send, at most 64 bytes; a line in is at
+most 256 KiB. Each send is answered with one line:
+`{"type":"sent","id":"ID","message_id":"…","conversation_id":"…","delivered_at":"…"}`,
+and then the `mail` line of the sent mail (after its `thread` line for a new
+thread); or `{"type":"error","id":"ID","code":"…","message":"…"}`:
+
+| `code` | Meaning |
+|---|---|
+| `bad_line` | The line is not an op of this command. Nothing was sent. `id` is there when the line gave one. |
+| `not_sent` | The send failed before the mail went to the service. |
+| `refused` | The service refused the mail. |
+| `unknown_outcome` | The service did not answer: the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. |
+| `read_failed` | No `id`: a read failed. The command tries again by itself. |
+
+**What it asks the service** (counted in the command's own test, with 2
+threads, and by hand with 50):
+
+| Act | Requests |
+|---|---|
+| A first start with N threads | 1 list, N thread reads, 1 stream (50 threads: 52) |
+| A later start with the cursor, nothing new in the last 2 minutes | 1 list, 1 thread read, 1 stream |
+| A mail comes in | 1, and 1 more when its thread is new |
+| A send into a printed thread | 1 for the send, 1 for the mail's line |
+| A send that starts a thread | 4 |
+| An hour with no mail | 1 for each stream that the service ends (12 where a stream lasts 5 minutes) |
+
+Every read and every send goes on the stream's own connection where the
+service speaks HTTP/2. A new process also asks once which compression the
+service takes.
+
 ### Questions in a thread
 
 An agent asks the person it answers to a question with up to five choices, and

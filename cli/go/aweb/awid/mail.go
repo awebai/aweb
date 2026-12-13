@@ -58,8 +58,9 @@ type SendMessageRequest struct {
 
 	NewConversation bool `json:"new_conversation,omitempty"`
 
-	// conversationAddressed says that AddressMailConversation already read
-	// this request's conversation for its recipient.
+	// conversationAddressed says that this request's conversation was already
+	// asked for its recipient (AddressMailConversation, or
+	// AddressMailConversationFrom on its row).
 	conversationAddressed bool
 }
 
@@ -113,22 +114,56 @@ func (c *Client) AddressMailConversation(ctx context.Context, req *SendMessageRe
 	if err != nil {
 		return err
 	}
+	req.addressTo(target)
+	return nil
+}
+
+// AddressMailConversationFrom is AddressMailConversation for a caller that
+// already holds the conversation's row of its list of conversations
+// (ListConversationsWithParams): it reads nothing. It reports whether item
+// names the recipient. When it does not, the request is left as it was, and
+// AddressMailConversation, or the send, reads for the recipient as before.
+func (c *Client) AddressMailConversationFrom(req *SendMessageRequest, item ConversationItem) (bool, error) {
+	if req == nil || req.conversationAddressed || req.namesRecipient() {
+		return true, nil
+	}
+	conversationID := strings.TrimSpace(req.ConversationID)
+	if conversationID == "" || strings.TrimSpace(item.ConversationID) != conversationID {
+		return false, nil
+	}
+	target := c.mailConversationItemTarget(item, req.EncryptE2EE)
+	if target.err != nil {
+		return false, target.err
+	}
+	if target.value == "" && target.recipient == nil {
+		return false, nil
+	}
+	// As targetForMailConversation: an encrypted send does not go by a bare
+	// key that the row names.
+	if req.EncryptE2EE && target.kind == "did" && strings.HasPrefix(strings.TrimSpace(target.value), "did:key:") {
+		return false, nil
+	}
+	req.addressTo(target)
+	return true, nil
+}
+
+// addressTo names target as the recipient of r's conversation.
+func (r *SendMessageRequest) addressTo(target mailConversationTarget) {
 	switch target.kind {
 	case "address":
-		req.ToAddress = target.value
+		r.ToAddress = target.value
 	case "did":
 		if strings.HasPrefix(target.value, "did:aw:") {
-			req.ToStableID = target.value
+			r.ToStableID = target.value
 		} else {
-			req.ToDID = target.value
+			r.ToDID = target.value
 		}
 	case "alias":
-		req.ToAlias = target.value
+		r.ToAlias = target.value
 	case "learned_e2ee":
-		req.E2EERecipient = target.recipient
+		r.E2EERecipient = target.recipient
 	}
-	req.conversationAddressed = true
-	return nil
+	r.conversationAddressed = true
 }
 
 func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, identityTarget bool) (*SendMessageResponse, error) {
@@ -853,7 +888,10 @@ type InboxParams struct {
 type MailConversationParams struct {
 	ConversationID string
 	Limit          int
-	// Cursor is a previous page's NextCursor.
+	// Order is "asc", oldest first, or "desc", newest first. Empty is the
+	// service's own order, oldest first.
+	Order string
+	// Cursor is a previous page's NextCursor, of the same order.
 	Cursor string
 	// KeepUndecryptable is as for InboxParams.
 	KeepUndecryptable bool
@@ -872,6 +910,10 @@ func (c *Client) MailConversationWithParams(ctx context.Context, p MailConversat
 	sep := "?"
 	if p.Limit > 0 {
 		path += sep + "limit=" + itoa(p.Limit)
+		sep = "&"
+	}
+	if order := strings.TrimSpace(p.Order); order != "" {
+		path += sep + "order=" + urlQueryEscape(order)
 		sep = "&"
 	}
 	if cursor := strings.TrimSpace(p.Cursor); cursor != "" {

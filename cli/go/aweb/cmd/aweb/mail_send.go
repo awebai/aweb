@@ -131,30 +131,10 @@ func newMailSendCmd() *cobra.Command {
 				if addressErr != nil {
 					return addressErr
 				}
-			case "alias":
-				confirmed, err := confirmTeamAlias(ctx, c, targetValue, !encrypt)
-				if err != nil {
+			default:
+				if targetKind, targetValue, err = nameMailRecipient(ctx, c, req, targetKind, targetValue, !encrypt); err != nil {
 					return err
 				}
-				req.ToAlias = targetValue
-				switch confirmed.source {
-				case teamAliasFromAgentList:
-					// The agent list confirms the member: the signature binds
-					// it, and the server routes by the alias.
-					req.ConfirmedRecipient = confirmed.recipient
-				case teamAliasFromLiveRoster:
-					kind, value := confirmed.live.identityTarget()
-					req.ToAlias = ""
-					applyMailRecipientTarget(req, kind, value)
-					// The live team roster already binds the member's current
-					// key; keep it with the stable ID.
-					req.ToDID = strings.TrimSpace(confirmed.live.DIDKey)
-					targetKind, targetValue = kind, value
-				}
-			case "did":
-				req.ToDID = targetValue
-			case "address":
-				req.ToAddress = targetValue
 			}
 			if encrypt {
 				if err := c.prepareToEncrypt(ctx); err != nil {
@@ -197,6 +177,41 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
+}
+
+// nameMailRecipient gives req, a new thread's mail, the recipient that kind and
+// value name: a DID, an address, or a bare alias, which is first confirmed in
+// the selected team (confirmTeamAlias). It returns the kind and the value that
+// the mail is sent by: another identity than the alias when only the team's
+// live roster names the member.
+func nameMailRecipient(ctx context.Context, c messaging, req *awid.SendMessageRequest, kind, value string, useLiveRoster bool) (string, string, error) {
+	switch kind {
+	case "alias":
+		confirmed, err := confirmTeamAlias(ctx, c, value, useLiveRoster)
+		if err != nil {
+			return kind, value, err
+		}
+		req.ToAlias = value
+		switch confirmed.source {
+		case teamAliasFromAgentList:
+			// The agent list confirms the member: the signature binds
+			// it, and the server routes by the alias.
+			req.ConfirmedRecipient = confirmed.recipient
+		case teamAliasFromLiveRoster:
+			liveKind, liveValue := confirmed.live.identityTarget()
+			req.ToAlias = ""
+			applyMailRecipientTarget(req, liveKind, liveValue)
+			// The live team roster already binds the member's current
+			// key; keep it with the stable ID.
+			req.ToDID = strings.TrimSpace(confirmed.live.DIDKey)
+			kind, value = liveKind, liveValue
+		}
+	case "did":
+		req.ToDID = value
+	case "address":
+		req.ToAddress = value
+	}
+	return kind, value, nil
 }
 
 // resolveMailTarget is aw's (cli/go/cmd/aw/mail.go:518-556): exactly one of
