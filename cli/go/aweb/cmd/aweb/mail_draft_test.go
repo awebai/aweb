@@ -149,6 +149,29 @@ func TestSendDraftLinesReportsABadLineAndAFailedSendAndGoesOn(t *testing.T) {
 	}
 }
 
+// A mark has no text, so the one-draft form asks no body for it; every
+// other draft still needs one.
+func TestAMarkNeedsNoBody(t *testing.T) {
+	for _, kind := range []string{"received", "thinking_started"} {
+		text, err := draftBody(kind, "", "")
+		if err != nil || text != "" {
+			t.Errorf("%s: text %q, err %v", kind, text, err)
+		}
+		// A body given to a mark is passed on, and the draft's check refuses it.
+		if text, err := draftBody(kind, "x", ""); err != nil || text != "x" {
+			t.Errorf("%s with a body: text %q, err %v", kind, text, err)
+		}
+	}
+	for _, kind := range []string{"", "text", "thinking", "model_thinking"} {
+		if _, err := draftBody(kind, "", ""); err == nil {
+			t.Errorf("a %q draft with no body was accepted", kind)
+		}
+		if text, err := draftBody(kind, "so far", ""); err != nil || text != "so far" {
+			t.Errorf("%q: text %q, err %v", kind, text, err)
+		}
+	}
+}
+
 func TestEventOutputPrintsADraftAsTheServersEvent(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer

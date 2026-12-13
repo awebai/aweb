@@ -39,6 +39,7 @@ from pydantic import (
     Field,
     field_validator,
     model_serializer,
+    model_validator,
 )
 
 from awid.pagination import decode_cursor, encode_cursor, validate_pagination_params
@@ -373,11 +374,18 @@ async def get_mail_conversation(
     raise HTTPException(status_code=404, detail=RESOURCE_NOT_FOUND_DETAIL)
 
 
+# The draft kinds that are marks: the author has the mail that the draft
+# answers; the author's model started to think.
+DRAFT_MARK_KINDS = frozenset({"received", "thinking_started"})
+
+
 class MessageDraftRequest(BaseModel):
     """One live draft of a mail that its author is still writing.
 
     ``text`` is the whole text so far, never a delta. ``message_id`` is the ID
     the final mail will have, and ``in_reply_to`` the mail that it answers.
+    ``kind`` says what the draft is, so that a reader never guesses it from
+    the order or the time of the drafts (docs/mail-and-chat.md).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -385,7 +393,9 @@ class MessageDraftRequest(BaseModel):
     message_id: UUID
     in_reply_to: UUID
     seq: int = Field(ge=1)
-    kind: Literal["text", "thinking"] = "text"
+    kind: Literal[
+        "text", "thinking", "model_thinking", "received", "thinking_started"
+    ] = "text"
     text: str = ""
     final: bool = False
 
@@ -395,6 +405,13 @@ class MessageDraftRequest(BaseModel):
         if len(value.encode("utf-8")) > MAX_DRAFT_TEXT_BYTES:
             raise ValueError(f"text is larger than {MAX_DRAFT_TEXT_BYTES} bytes")
         return value
+
+    @model_validator(mode="after")
+    def _mark_has_no_text(self) -> "MessageDraftRequest":
+        # A mark says only that a thing happened.
+        if self.kind in DRAFT_MARK_KINDS and (self.text or self.final):
+            raise ValueError(f"a {self.kind} draft has no text and is never final")
+        return self
 
 
 class MessageDraftResponse(BaseModel):

@@ -136,6 +136,43 @@ func TestSendMessageDraftRefusesAMalformedDraftBeforeAnyRequest(t *testing.T) {
 	}
 }
 
+// A reader knows what a draft is from its kind alone, so the kinds are a
+// closed list, and a mark carries nothing but its kind.
+func TestADraftsKindSaysWhatItIsAndAMarkHasNoText(t *testing.T) {
+	t.Parallel()
+	draft := func(kind, text string, final bool) MessageDraft {
+		return MessageDraft{ConversationID: draftConversation, MessageID: draftMessage, InReplyTo: draftAnswered, Seq: 1, Kind: kind, Text: text, Final: final}
+	}
+	for _, kind := range []string{"text", "thinking", "model_thinking"} {
+		for _, d := range []MessageDraft{draft(kind, "so far", false), draft(kind, "", true)} {
+			if err := d.Validate(); err != nil {
+				t.Errorf("%s (final %v): %v", kind, d.Final, err)
+			}
+		}
+		if IsMessageDraftMark(kind) {
+			t.Errorf("%s is not a mark", kind)
+		}
+	}
+	for _, kind := range []string{"received", "thinking_started"} {
+		if !IsMessageDraftMark(kind) {
+			t.Errorf("%s is a mark", kind)
+		}
+		mark := draft(kind, "", false)
+		if err := mark.Validate(); err != nil {
+			t.Errorf("%s: %v", kind, err)
+		}
+		for name, d := range map[string]MessageDraft{"with text": draft(kind, "x", false), "final": draft(kind, "", true)} {
+			if err := d.Validate(); err == nil || !strings.Contains(err.Error(), "is a mark") {
+				t.Errorf("a %s draft %s was accepted: %v", kind, name, err)
+			}
+		}
+	}
+	unset := draft("", "x", false)
+	if err := unset.Validate(); err != nil || unset.Kind != "text" {
+		t.Errorf("a draft with no kind is a text draft: %q, %v", unset.Kind, err)
+	}
+}
+
 // The mail that replaces its live drafts is sent, and signed, under the
 // message ID that the drafts carried.
 func TestSendMessageSignsAndSendsTheChosenMessageID(t *testing.T) {

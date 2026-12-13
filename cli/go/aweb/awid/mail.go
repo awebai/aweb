@@ -1044,6 +1044,16 @@ func signedMailPriority(priority MessagePriority) string {
 // (docs/mail-and-chat.md, "Live drafts of a mail"). Text is the whole text
 // so far. The server stores nothing; the mail sent with the same MessageID
 // replaces the draft.
+//
+// Kind says what the draft is, so that a reader never guesses it from the
+// order or the time of the drafts:
+//   - "text": the mail so far;
+//   - "thinking": one line that the author wrote about what it does now;
+//   - "model_thinking": the thinking of the author's model so far, as the
+//     model's service gives it. It is never part of the mail;
+//   - "received" and "thinking_started": marks. The author has the mail that
+//     the draft answers; the author's model started to think. A mark has no
+//     text and is never final.
 type MessageDraft struct {
 	ConversationID string `json:"-"`
 	MessageID      string `json:"message_id"`
@@ -1052,6 +1062,12 @@ type MessageDraft struct {
 	Kind           string `json:"kind"`
 	Text           string `json:"text"`
 	Final          bool   `json:"final"`
+}
+
+// IsMessageDraftMark reports whether kind is a mark: a draft that says only
+// that a thing happened, with no text.
+func IsMessageDraftMark(kind string) bool {
+	return kind == "received" || kind == "thinking_started"
 }
 
 // MaxMessageDraftTextBytes is the server's bound on a draft's text.
@@ -1069,9 +1085,13 @@ func (d *MessageDraft) Validate() error {
 	switch d.Kind {
 	case "":
 		d.Kind = "text"
-	case "text", "thinking":
+	case "text", "thinking", "model_thinking":
+	case "received", "thinking_started":
+		if d.Text != "" || d.Final {
+			return fmt.Errorf("aweb: a %s draft is a mark: it has no text and is never final", d.Kind)
+		}
 	default:
-		return fmt.Errorf("aweb: a draft's kind is text or thinking, not %q", d.Kind)
+		return fmt.Errorf("aweb: a draft's kind is text, thinking, model_thinking, received or thinking_started, not %q", d.Kind)
 	}
 	if len(d.Text) > MaxMessageDraftTextBytes {
 		return fmt.Errorf("aweb: a draft's text is at most %d bytes", MaxMessageDraftTextBytes)
