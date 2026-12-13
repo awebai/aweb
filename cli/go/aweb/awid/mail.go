@@ -179,6 +179,18 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 	if payload.ThreadAct != nil && (!payload.ThreadAct.Valid() || payload.EncryptE2EE || !c.canSignMessages()) {
 		return nil, errors.New("aweb: a thread act is sent only in a plain mail this identity signs; nothing was sent")
 	}
+	// A chosen message ID is for a mail that replaces its live drafts: a
+	// plain mail that this identity signs. Anything else would send the mail
+	// under another ID, and the drafts would stay.
+	chosenMessageID := strings.TrimSpace(req.MessageID)
+	if chosenMessageID != "" {
+		if !IsUUID(chosenMessageID) {
+			return nil, errors.New("aweb: the chosen message ID is not a UUID; nothing was sent")
+		}
+		if payload.EncryptE2EE || !c.canAttachPlainMessageSignature() {
+			return nil, errors.New("aweb: a message ID is chosen only for a plain mail this identity signs; nothing was sent")
+		}
+	}
 	if payload.EncryptE2EE {
 		if err := c.prepareE2EEMail(ctx, &payload, identityTarget, initialConversationID, hasRecipient); err != nil {
 			return nil, err
@@ -204,6 +216,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		Body:                          payload.Body,
 		ConversationID:                strings.TrimSpace(payload.ConversationID),
 		ThreadAct:                     payload.ThreadAct,
+		ChosenMessageID:               chosenMessageID,
 		RequireRecipientBinding:       strings.TrimSpace(payload.ToAddress) != "" && c.requireRecipientBinding,
 		AllowStoredRouteGlobalBinding: initialConversationID != "" && !payload.NewConversation,
 	})
@@ -1025,6 +1038,49 @@ func signedMailPriority(priority MessagePriority) string {
 	default:
 		return string(priority)
 	}
+}
+
+// MessageDraft is one live draft of a mail that is not sent yet
+// (docs/mail-and-chat.md, "Live drafts of a mail"). Text is the whole text
+// so far. The server stores nothing; the mail sent with the same MessageID
+// replaces the draft.
+type MessageDraft struct {
+	ConversationID string `json:"-"`
+	MessageID      string `json:"message_id"`
+	InReplyTo      string `json:"in_reply_to"`
+	Seq            int    `json:"seq"`
+	Kind           string `json:"kind"`
+	Text           string `json:"text"`
+	Final          bool   `json:"final"`
+}
+
+// MaxMessageDraftTextBytes is the server's bound on a draft's text.
+const MaxMessageDraftTextBytes = 32 * 1024
+
+// SendMessageDraft shows the other participants of a mail conversation a
+// mail while it is written. It is unsigned and best effort: a draft that
+// fails is not retried, the next one replaces it.
+func (c *Client) SendMessageDraft(ctx context.Context, draft MessageDraft) error {
+	if !IsUUID(draft.ConversationID) || !IsUUID(draft.MessageID) || !IsUUID(draft.InReplyTo) {
+		return errors.New("aweb: a draft needs the UUIDs of its conversation, its message and the mail it answers")
+	}
+	if draft.Seq < 1 {
+		return errors.New("aweb: a draft's seq starts at 1")
+	}
+	switch draft.Kind {
+	case "":
+		draft.Kind = "text"
+	case "text", "thinking":
+	default:
+		return fmt.Errorf("aweb: a draft's kind is text or thinking, not %q", draft.Kind)
+	}
+	if len(draft.Text) > MaxMessageDraftTextBytes {
+		return fmt.Errorf("aweb: a draft's text is at most %d bytes", MaxMessageDraftTextBytes)
+	}
+	var out struct {
+		Status string `json:"status"`
+	}
+	return c.Post(ctx, "/v1/messages/conversations/"+urlPathEscape(draft.ConversationID)+"/draft", &draft, &out)
 }
 
 type AckResponse struct {

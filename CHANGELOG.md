@@ -9,6 +9,13 @@
   far. A draft is not stored, not signed and not replayed; the mail sent with
   the same `message_id` replaces it. The wake path is unchanged. See
   `docs/mail-and-chat.md`, "Live drafts of a mail".
+- `aweb mail draft` sends a live draft (`--stdin`: one JSON line for each
+  draft, the newest waiting draft of each mail wins). `aweb mail reply
+  <message-id> --draft-message-id <id>` sends the mail that replaces its
+  drafts, signed under their message ID. `aweb events stream --json` prints
+  each `message_draft` event as the server's object, and with `--keepalive`
+  prints `{"type":"keepalive"}` when the stream is quiet, so that a reader
+  can tell a dead stream from a quiet one.
 - Native `aweb org prepare --root-domain DOMAIN` saves protected founder
   custody offline and prints the exact DNS record and finish command.
   `aweb org create --root-domain DOMAIN NAME` resumes the same original or
