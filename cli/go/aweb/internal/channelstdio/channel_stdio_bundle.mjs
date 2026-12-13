@@ -11394,6 +11394,7 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
   for await (const event of events) {
     const lane = eventDispatchLane(event);
     emitTrace(options, "event_enqueued", event, lane);
+    announceMailEvent(options, dispatched, event);
     const previous = lane ? lanes.get(lane) : void 0;
     const job = (previous || Promise.resolve()).then(async () => {
       emitTrace(options, "lane_job_started", event, lane);
@@ -11416,6 +11417,20 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
     });
   }
   await Promise.all([...pending]);
+}
+function announceMailEvent(options, dispatched, event) {
+  if (!options.onMailEvent || event.type !== "mail_message") return;
+  const messageID = typeof event.message_id === "string" ? event.message_id.trim() : "";
+  const conversationID = typeof event.conversation_id === "string" ? event.conversation_id.trim() : "";
+  if (!messageID || !conversationID) return;
+  const key = dispatchKey("mail", conversationID, messageID);
+  if (dispatched.has(key) || options.deliveryStore?.has(key)) return;
+  const alias = typeof event.from_alias === "string" ? event.from_alias.trim() : "";
+  if (alias && alias === options.self.alias.trim()) return;
+  try {
+    options.onMailEvent({ messageID, conversationID, encrypted: event.encrypted === true });
+  } catch {
+  }
 }
 function eventDeliveryIntent(event) {
   switch (event.type) {
@@ -11987,6 +12002,9 @@ function streamStateLine(state) {
   if (state.startsEpisode) line.starts_episode = true;
   return line;
 }
+function mailEventLine(event) {
+  return { type: "mail_event", message_id: event.messageID, conversation_id: event.conversationID, encrypted: event.encrypted };
+}
 function stdioAwakening(awakening, seat) {
   const client = quotedAbsolutePath(seat.client);
   const home = quotedAbsolutePath(seat.identityHome);
@@ -12049,6 +12067,13 @@ async function main() {
 `);
       if (state.state !== "connected") console.error(formatEventStreamState(state));
     },
+    // A reader that asked for it is told of a mail's event before the mail
+    // is fetched, so that it can show the sender that the mail arrived
+    // (packages/channel-core/src/stdio_wire.ts). The awakening follows.
+    onMailEvent: process.env.AWEB_CHANNEL_MAIL_EVENTS === "1" ? (event) => {
+      process.stdout.write(`${JSON.stringify(mailEventLine(event))}
+`);
+    } : void 0,
     // Writing the line is the presentation: the reader owns the agent. A
     // command the awakening teaches names this seat's client and home.
     onAwakening: (awakening) => new Promise((resolve2, reject) => {

@@ -10836,6 +10836,7 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
   for await (const event of events) {
     const lane = eventDispatchLane(event);
     emitTrace(options, "event_enqueued", event, lane);
+    announceMailEvent(options, dispatched, event);
     const previous = lane ? lanes.get(lane) : void 0;
     const job = (previous || Promise.resolve()).then(async () => {
       emitTrace(options, "lane_job_started", event, lane);
@@ -10858,6 +10859,20 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
     });
   }
   await Promise.all([...pending]);
+}
+function announceMailEvent(options, dispatched, event) {
+  if (!options.onMailEvent || event.type !== "mail_message") return;
+  const messageID = typeof event.message_id === "string" ? event.message_id.trim() : "";
+  const conversationID = typeof event.conversation_id === "string" ? event.conversation_id.trim() : "";
+  if (!messageID || !conversationID) return;
+  const key = dispatchKey("mail", conversationID, messageID);
+  if (dispatched.has(key) || options.deliveryStore?.has(key)) return;
+  const alias = typeof event.from_alias === "string" ? event.from_alias.trim() : "";
+  if (alias && alias === options.self.alias.trim()) return;
+  try {
+    options.onMailEvent({ messageID, conversationID, encrypted: event.encrypted === true });
+  } catch {
+  }
 }
 function eventDeliveryIntent(event) {
   switch (event.type) {

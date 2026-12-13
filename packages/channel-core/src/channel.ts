@@ -70,6 +70,13 @@ export interface ChannelTraceEntry {
   session_id?: string;
 }
 
+export interface MailEventNotice {
+  messageID: string;
+  conversationID: string;
+  /** The event says that the mail is end-to-end encrypted. */
+  encrypted: boolean;
+}
+
 export interface ChannelLoopOptions {
   client: APIClient;
   pinStore: PinStore;
@@ -78,6 +85,15 @@ export interface ChannelLoopOptions {
   self: SelfIdentity;
   signal: AbortSignal;
   onAwakening: (awakening: ChannelAwakening) => Promise<void> | void;
+  /**
+   * A mail's event, the moment it arrives and before the mail is fetched. It
+   * says only that this seat has the event: the mail is not read, not
+   * verified and not presented yet, and it may never be presented. It is told
+   * once for an event that names its mail and its conversation, and not for
+   * a mail that this loop already presented. It is never the mail: it
+   * presents nothing and acknowledges nothing, and what it throws is ignored.
+   */
+  onMailEvent?: (event: MailEventNotice) => void;
   mailAcknowledgment?: "delivery" | "manual";
   /** "manual": the integration marks each chat message read itself. */
   chatAcknowledgment?: "delivery" | "manual";
@@ -562,6 +578,7 @@ export async function consumeAgentEvents(
   for await (const event of events) {
     const lane = eventDispatchLane(event);
     emitTrace(options, "event_enqueued", event, lane);
+    announceMailEvent(options, dispatched, event);
     const previous = lane ? lanes.get(lane) : undefined;
     const job = (previous || Promise.resolve())
       .then(async () => {
@@ -587,6 +604,28 @@ export async function consumeAgentEvents(
   }
 
   await Promise.all([...pending]);
+}
+
+// The mail's event is told before its lane runs, so a mail that waits behind
+// another one is still known to have arrived.
+function announceMailEvent(
+  options: Pick<ChannelLoopOptions, "onMailEvent" | "deliveryStore" | "self">,
+  dispatched: Set<string>,
+  event: AgentEvent,
+): void {
+  if (!options.onMailEvent || event.type !== "mail_message") return;
+  const messageID = typeof event.message_id === "string" ? event.message_id.trim() : "";
+  const conversationID = typeof event.conversation_id === "string" ? event.conversation_id.trim() : "";
+  if (!messageID || !conversationID) return;
+  const key = dispatchKey("mail", conversationID, messageID);
+  if (dispatched.has(key) || options.deliveryStore?.has(key)) return;
+  const alias = typeof event.from_alias === "string" ? event.from_alias.trim() : "";
+  if (alias && alias === options.self.alias.trim()) return;
+  try {
+    options.onMailEvent({ messageID, conversationID, encrypted: event.encrypted === true });
+  } catch {
+    // The notice is worth nothing later, and it must never stop the mail.
+  }
 }
 
 function eventDeliveryIntent(event: AgentEvent): ChannelDeliveryIntent {
