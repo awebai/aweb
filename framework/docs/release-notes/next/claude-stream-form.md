@@ -1,8 +1,9 @@
 ## Added
 
 - **An aweb agent on Claude can show its reply while it writes it (the stream
-  form).** A launch configuration with harness `claude` and aweb.messaging's
-  `bin/claude-stream.mjs` as its `executable` runs Claude behind a bridge: a
+  form).** A launch configuration with harness `claude` and the machine's copy
+  of aweb.messaging's launcher, `bin/claude-stream`, as its `executable` runs
+  Claude behind the bridge that the agent's own home holds: a
   mail is one turn, the turn's text reaches the mail's reader as live drafts
   while it is written, and it is sent as one signed mail when the turn ends. A
   line that starts with `thinking: ` is a thinking line, sent at once. Such a
