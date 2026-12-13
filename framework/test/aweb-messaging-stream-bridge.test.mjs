@@ -5,16 +5,18 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BRIDGE_MARKER, BRIDGE_RULES, MAX_DRAFT_TEXT_BYTES, ReplyText, awakeningTurn, draftOf, isStreamBridge, markReadArgs, readAwakening, readBridgeArgs,
   replyTarget,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 
-const BRIDGE = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging/bin/claude-stream.mjs", import.meta.url));
+const CAPABILITY = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging", import.meta.url));
+const BRIDGE = join(CAPABILITY, "bin", "claude-stream.mjs");
+const LAUNCHER = join(CAPABILITY, "bin", "claude-stream");
 const MAIL = "11111111-1111-4111-8111-111111111111";
 const THREAD = "22222222-2222-4222-8222-222222222222";
 
@@ -143,4 +145,38 @@ test("without a launch the bridge is Claude's own command, and without a seat it
   const noSeat = spawnSync(process.execPath, [BRIDGE, "--", "go"], { env: { PATH: dir, STAND_IN_DIR: dir }, encoding: "utf8", input: "" });
   assert.equal(noSeat.status, 2);
   assert.match(noSeat.stderr, /AWEB_STANDING_CLIENT is not set/);
+});
+
+test("the launcher, copied to a fixed path, runs the bridge that the agent's home holds; outside a home it is Claude's own command", { skip: process.platform === "win32" }, (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-launcher-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // The machine's copy, which a launch configuration names: the seat's start knows it as it knows the bridge.
+  const copy = join(dir, "fixed", "claude-stream");
+  mkdirSync(join(dir, "fixed"));
+  copyFileSync(LAUNCHER, copy);
+  chmodSync(copy, 0o755);
+  assert.ok(isStreamBridge(LAUNCHER) && isStreamBridge(copy));
+  mkdirSync(join(dir, "bin"));
+  writeFileSync(join(dir, "bin", "claude"), CLAUDE);
+  chmodSync(join(dir, "bin", "claude"), 0o755);
+  const env = { PATH: `${join(dir, "bin")}:${dirname(process.execPath)}:/usr/bin:/bin`, STAND_IN_DIR: dir };
+  const run = (args, more = {}) => spawnSync(copy, args, { env: { ...env, ...more }, encoding: "utf8", input: "" });
+
+  // A home holds its capability, copied whole. A launch there reaches the home's own bridge: with
+  // no seat in the environment, the bridge is what refuses.
+  const home = join(dir, "home");
+  cpSync(CAPABILITY, join(home, ".oats", "modules", "aweb.messaging"), { recursive: true });
+  const launch = run(["--model", "opus", "--", "go"], { OATS_INSTANCE_HOME: home });
+  assert.equal(launch.status, 2, launch.stderr);
+  assert.match(launch.stderr, /aweb stream bridge: AWEB_STANDING_CLIENT is not set/);
+
+  // A version check, in a home or outside one, is Claude's own answer.
+  for (const more of [{}, { OATS_INSTANCE_HOME: home }]) assert.deepEqual([run(["--version"], more).status, run(["--version"], more).stdout], [0, "stand-in claude --version\n"]);
+
+  // A home whose capability has no bridge: the launch is refused, and Claude is not started deaf.
+  mkdirSync(join(dir, "old-home"));
+  const none = run(["--model", "opus", "--", "go"], { OATS_INSTANCE_HOME: join(dir, "old-home") });
+  assert.equal(none.status, 2);
+  assert.match(none.stderr, /no stream bridge at .*old-home\/\.oats\/modules\/aweb\.messaging\/bin\/claude-stream\.mjs/);
+  assert.equal(existsSync(join(dir, "claude-args.jsonl")), false, "Claude was started");
 });
