@@ -258,11 +258,47 @@ async def test_a_sent_mail_has_no_more_drafts(draft_app):
 
 
 @pytest.mark.asyncio
+async def test_a_reader_knows_what_a_draft_is_from_its_kind(draft_app):
+    env = draft_app
+    asked = await _mail(env, sender="bob", to="alice")
+    conversation_id, message_id = asked["conversation_id"], str(uuid4())
+    steps = [
+        ("received", ""),
+        ("thinking_started", ""),
+        ("model_thinking", "The question is about the plan."),
+        ("thinking", "Reading the plan"),
+        ("text", "The plan is"),
+    ]
+    async with _events(env, "bob") as bob_next:
+        for seq, (kind, text) in enumerate(steps, start=1):
+            response = await _draft(
+                env,
+                sender="alice",
+                conversation_id=conversation_id,
+                message_id=message_id,
+                in_reply_to=asked["message_id"],
+                seq=seq,
+                kind=kind,
+                text=text,
+            )
+            assert response.status_code == 202, response.text
+            event = await bob_next("message_draft")
+            assert (event["seq"], event["kind"], event["text"], event["final"]) == (
+                seq,
+                kind,
+                text,
+                False,
+            )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "fields",
     [
         {"seq": 0},
         {"kind": "tool"},
+        {"kind": "received"},
+        {"kind": "thinking_started", "text": "", "final": True},
         {"text": "x" * (MAX_DRAFT_TEXT_BYTES + 1)},
         {"message_id": "not-a-uuid"},
         {"in_reply_to": None},

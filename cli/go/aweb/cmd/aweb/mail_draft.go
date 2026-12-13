@@ -87,7 +87,7 @@ func newMailDraftCmd() *cobra.Command {
 						return err
 					})
 				}
-				text, err := resolveMailBody(body, bodyFile)
+				text, err := draftBody(kind, body, bodyFile)
 				if err != nil {
 					return err
 				}
@@ -116,7 +116,7 @@ func newMailDraftCmd() *cobra.Command {
 				defer c.Close()
 				return sendDraftLines(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), c.Client.SendMessageDraft)
 			}
-			text, err := resolveMailBody(body, bodyFile)
+			text, err := draftBody(kind, body, bodyFile)
 			if err != nil {
 				return err
 			}
@@ -146,13 +146,22 @@ func newMailDraftCmd() *cobra.Command {
 	cmd.Flags().StringVar(&messageID, "message-id", "", "The message ID that the final mail will have")
 	cmd.Flags().StringVar(&inReplyTo, "in-reply-to", "", "The mail of the conversation that the draft answers")
 	cmd.Flags().IntVar(&seq, "seq", 0, "1 for the first draft of a message ID, then one more for each")
-	cmd.Flags().StringVar(&kind, "kind", "text", "text: the whole mail so far. thinking: one line that says what you do now")
+	cmd.Flags().StringVar(&kind, "kind", "text", "text: the whole mail so far. thinking: one line that says what you do now. model_thinking: your model's thinking so far. received, thinking_started: a mark with no text")
 	cmd.Flags().BoolVar(&final, "final", false, "This is the last draft of the message ID")
 	cmd.Flags().StringVar(&body, "body", "", "The whole text so far (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the whole text so far from this file")
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read drafts from standard input, one JSON object for each line")
 	cmd.Flags().BoolVar(&local, "local", false, "A stopgap: hand the drafts to this user's event streams on this machine (events stream --local-drafts), and send nothing to the server")
 	return cmd
+}
+
+// draftBody is the text of the one draft that the flags describe. A mark has
+// no text, so it takes no body.
+func draftBody(kind, body, bodyFile string) (string, error) {
+	if awid.IsMessageDraftMark(strings.TrimSpace(kind)) && body == "" && bodyFile == "" {
+		return "", nil
+	}
+	return resolveMailBody(body, bodyFile)
 }
 
 // sendDraftLines sends the drafts read from in, one JSON object for each

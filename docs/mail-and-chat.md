@@ -334,9 +334,24 @@ is authenticated like a mail send (a grant needs `mail.send`).
 | `message_id` | The ID that the final mail will have. The author chooses it before the first draft and sends the mail with the same `message_id`. |
 | `in_reply_to` | The mail of this conversation that the draft answers. Required. |
 | `seq` | 1 for the first draft of a `message_id`, then one more for each draft. |
-| `kind` | `text` (default): the whole text of the mail so far. `thinking`: one line that says what the author does now; a new line replaces the one before. |
-| `text` | The whole text so far, never a delta. At most 32 KiB. |
+| `kind` | What the draft is: see the table below. Default `text`. |
+| `text` | The whole text so far, never a delta. At most 32 KiB. Empty for a mark. |
 | `final` | `true` on the last draft of a `message_id`. Default `false`. |
+
+A reader knows what a draft is from its `kind`, never from the order or the
+time of the drafts. All the drafts of one `message_id` share one place on the
+reader's screen: the newest draft replaces the one before.
+
+| `kind` | What it is | `text` |
+| --- | --- | --- |
+| `text` | The mail so far. | The whole text of the mail so far. |
+| `thinking` | One line that the author wrote about what it does now. | The line. A new line replaces the one before. |
+| `model_thinking` | The thinking of the author's model, as the model's service gives it. It is never part of the mail. | The whole thinking text so far of the model's present step. |
+| `received` | A mark: the author has the mail that the draft answers. The author has not read it yet. | Empty. |
+| `thinking_started` | A mark: the author's model started to think about the mail. | Empty. |
+
+A mark says only that a thing happened. It has no text and is never `final`
+(`422`). The words that a reader shows for a mark are the reader's own.
 
 The answer is `202` with `{"status": "accepted"}`. It means that the server took
 the draft, not that a reader got it.
