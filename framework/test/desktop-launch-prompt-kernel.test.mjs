@@ -49,7 +49,7 @@ function launch(t, { screen, afterEnter = () => "", retained = true }) {
     snapshot: (target) => ({ ...target, width: 194, height: 50, text: io.show(++io.captures) }),
     send: (_target, key) => { io.sends.push(key); io.show = afterEnter; return { status: "submitted" }; },
   };
-  const controller = createLaunchPromptController({ home, startId: "start-desktop-test", claudeVersion: "2.1.296", claudeVersionSource: "executable-path", transport,
+  const controller = createLaunchPromptController({ home, startId: "start-desktop-test", channel: "plugin:aweb-channel@awebai-marketplace", claudeVersion: "2.1.296", claudeVersionSource: "executable-path", transport,
     audit: (data) => { io.audits.push(data); return { ok: true, row: { at: "2026-10-11T00:00:00.000Z", kind: "launch-prompt", incarnation: "test-incarnation", data: { ...data } },
       results: [{ path: join(home, ".oats-events.jsonl"), ok: true }] }; },
     retainFrame: () => ({ ok: retained }), now: () => io.time, sleep: (ms) => { io.time += ms; } });

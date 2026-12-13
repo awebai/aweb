@@ -14,6 +14,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -54,6 +55,7 @@ type personSelection struct {
 	Terminal func() error
 	Confirm  awid.ConfirmPrompt
 	Show     io.Writer
+	retained *personlocal.Selection
 }
 
 // childIssuer is aw's issuer (cmd/aw/id_child.go:155-288) for the three

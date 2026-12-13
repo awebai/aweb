@@ -70,12 +70,16 @@ process.on('message', async name => {
   // bytes in the stream's queue. A synchronous pipe delivers each write
   // before it returns, so it queues nothing.
   let backpressured = 0, queued = 0, bytes = 0;
-  await Promise.all(queue.entries.map(args => new Promise((resolve, reject) => {
+  const completed = queue.entries.map(args => new Promise((resolve, reject) => {
     const callback = typeof args.at(-1) === 'function' ? args.pop() : null;
     bytes += Buffer.byteLength(args[0]);
     if (!queue.write(...args, error => { callback?.(error); error ? reject(error) : resolve(); })) backpressured++;
     if (process[name].writableLength > 0) queued++;
-  })));
+  }));
+  // Report after replay has measured real writes, before awaiting callbacks
+  // that may need the parent to start reading.
+  if (name === 'stdout') process.send({ type: 'stdout-replayed' });
+  await Promise.all(completed);
   process.send({ type: name + '-drained', writes: queue.entries.length, backpressured, queued, bytes });
   if (released.size === 2) process.disconnect();
 });
@@ -86,7 +90,7 @@ process.send({ type: 'ready', stdout: queues.stdout.entries.length, stderr: queu
   return { home, root, driver, hint, watchEvidence, env: { HOME: home, TMPDIR: home, XDG_CACHE_HOME: home, NODE_NO_WARNINGS: "1" } };
 }
 
-async function command(f, args, gated = false) {
+async function command(f, args, gated = false, { stressStdout = false } = {}) {
   const child = spawn(process.execPath, [
     ...process.execArgv.filter(arg => arg === "--experimental-sqlite"),
     ...(gated ? [f.driver] : []), bin, "--root", f.root, ...args,
@@ -117,7 +121,20 @@ async function command(f, args, gated = false) {
   try {
     if (gated) {
       await message("ready"); assert.equal(stdout, ""); assert.equal(stderr, "");
-      child.send("stdout"); await message("stdout-drained");
+      // Node writes to POSIX pipes asynchronously. A synchronous Windows pipe
+      // needs its reader throughout for the child to reach the IPC send.
+      const holdStdout = stressStdout && process.platform !== "win32";
+      if (holdStdout) {
+        child.stdout.pause();
+        child.once("exit", () => child.stdout.resume());
+      }
+      child.send("stdout");
+      if (holdStdout) {
+        await message("stdout-replayed");
+        assert.equal(stdout, "", "stdout reader must stay paused during replay");
+        child.stdout.resume();
+      }
+      await message("stdout-drained");
       assert.equal(stderr, "", "stdout completion cannot release stderr");
       child.send("stderr"); await message("stderr-drained");
     }
@@ -126,6 +143,7 @@ async function command(f, args, gated = false) {
     return { ...exit, stdout, stderr, messages };
   } finally {
     clearTimeout(deadline);
+    child.stdout.resume();
     if (child.exitCode === null && child.signalCode === null) stopOwnedGroup();
     await closed.catch(() => {});
   }
@@ -163,28 +181,32 @@ test("large piped health output delivers both complete samples, banners and JSON
     "showing first 100 set-aside inputs",
     ...health.backlog.failed.map(row => `${row.stream}: unit starting at byte ${row.offset} (failing frame unknown): ${row.reason}; attempts ${row.attempts}; next retry ${row.nextRetryAt}`),
     "showing first 100 failed stream units", ""].join("\n");
-  assert.ok(Buffer.byteLength(expected) > 512 * 1024, "stress prerequisite, not the delivery oracle");
+  assert.ok(Buffer.byteLength(expected) >= 800_000, "stress prerequisite, not the delivery oracle");
+  const expectedJson = JSON.stringify(health, null, 2) + "\n";
+  const assertStress = (label, result, output, minimumWrites) => {
+    const drained = result.messages.find(row => row.type === "stdout-drained");
+    t.diagnostic(label + ": " + JSON.stringify(drained));
+    assert.ok(drained.writes >= minimumWrites, JSON.stringify(drained));
+    assert.equal(drained.bytes, Buffer.byteLength(output));
+    if (process.platform === "win32") {
+      assert.equal(drained.queued, 0, JSON.stringify(drained));
+    } else {
+      assert.ok(drained.backpressured > 0 && drained.queued > 0, JSON.stringify(drained));
+    }
+  };
   for (const gated of [false, true]) {
-    const text = await command(f, ["--health"], gated);
+    const text = await command(f, ["--health"], gated, { stressStdout: true });
     assert.equal(text.code, 0); assert.equal(text.stdout, expected); assert.equal(text.stderr, "");
     assert.equal(text.stdout.split("\n").filter(line => line.includes("unit starting at byte")).length, 100);
     assert.match(text.stdout, /unit starting at byte 0 \(failing frame unknown\)/);
     assert.match(text.stdout, /showing first 100 set-aside inputs/); assert.match(text.stdout, /showing first 100 failed stream units\n$/);
     assert.doesNotMatch(text.stdout, /PRIVATE/);
-    if (gated) {
-      // The stress prerequisite, from the stream's measured behaviour: either
-      // the replayed writes queued past the high-water mark (as on Linux CI),
-      // or none of 200+ writes of 800 KB+ left anything queued (as on macOS),
-      // so nothing was queued at exit and the drain path had nothing to lose.
-      // Writes that queued without crossing the mark satisfy neither.
-      const drained = text.messages.find(row => row.type === "stdout-drained");
-      const nothingQueued = drained.queued === 0 && drained.writes >= 200 && drained.bytes >= 800_000;
-      assert.ok(drained.backpressured > 0 || nothingQueued, JSON.stringify(drained));
-    }
-    const json = await command(f, ["--health", "--json"], gated);
+    if (gated) assertStress("gated text", text, expected, 200);
+    const json = await command(f, ["--health", "--json"], gated, { stressStdout: true });
     assert.equal(json.code, 0); assert.equal(json.stderr, "");
-    assert.equal(json.stdout, JSON.stringify(health, null, 2) + "\n");
+    assert.equal(json.stdout, expectedJson);
     assert.deepEqual(JSON.parse(json.stdout), health); assert.doesNotMatch(json.stdout, /PRIVATE/);
+    if (gated) assertStress("gated JSON", json, expectedJson, 1);
     assert.deepEqual(tree(f.root), before, "health must not capture, create a store, or publish status");
   }
 });

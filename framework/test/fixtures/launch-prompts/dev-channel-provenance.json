@@ -162,5 +162,27 @@
     "capture": "tmux capture-pane -p on a private socket, no key sent: the confirmation captures' command, with DISABLE_TELEMETRY=1 and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 so that no other notice hides this one; the banner's account and folder are replaced",
     "bytes": 906,
     "sha256": "aa910d1e95b33148a788d4877e179a7fb49a0fa0ba4995bc8df45a2c584edf8a"
+  },
+  "claude-2.1.346-linux-x64-standing-110x35.txt": {
+    "claudeVersion": "2.1.346",
+    "platform": "linux-x64",
+    "capturedAt": "2026-12-12T12:01:25Z",
+    "width": 110,
+    "height": 35,
+    "source": "awebai/aweb pull request from the reyero organisation's trial (Arch Linux x64, tmux 3.8, aweb 0.0.0-dev.479e51bc)",
+    "capture": "unedited tmux capture-pane -p of the window `aweb start` made for a Claude agent of aweb-agent, before any key: claude --plugin-dir DIR --dangerously-load-development-channels plugin:aweb-channel-standing@inline; the window was resized to this geometry before the capture",
+    "bytes": 760,
+    "sha256": "d8bfeb36818493637abd26ccbf0a7a21aecc84305c029b258b6a973ee3473d9f"
+  },
+  "claude-2.1.346-linux-x64-standing-80x35.txt": {
+    "claudeVersion": "2.1.346",
+    "platform": "linux-x64",
+    "capturedAt": "2026-12-12T12:01:29Z",
+    "width": 80,
+    "height": 35,
+    "source": "awebai/aweb pull request from the reyero organisation's trial (Arch Linux x64, tmux 3.8, aweb 0.0.0-dev.479e51bc)",
+    "capture": "unedited tmux capture-pane -p of the window `aweb start` made for a Claude agent of aweb-agent, before any key: claude --plugin-dir DIR --dangerously-load-development-channels plugin:aweb-channel-standing@inline; the window was resized to this geometry before the capture",
+    "bytes": 671,
+    "sha256": "431425fe16184d430369c4491b45e00a89af34711fd3d8aa50db0cfbdbf1153c"
   }
 }

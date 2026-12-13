@@ -35,7 +35,7 @@ import { herdrSettingRemoved } from "./errors.mjs";
 import { withDirLock as withSharedDirLock } from "./dir-lock.mjs";
 import { pollSourced, tickTriggers } from "./triggers.mjs";
 import { SCHEDULE_NAME_RE, HOST_NAME_RE, readSnapshot, hostOf, trusted, parseOwner, MODEL_RE, automationError, baseRow, localEntry, localId, soulOriginOf, splitId, validateDescription } from "./automations.mjs";
-import { SESSION_PROVIDER_NAME_RE } from "./kernel-features.mjs";
+import { LAUNCH_HARNESSES, SESSION_PROVIDER_NAME_RE } from "./kernel-features.mjs";
 import { MAX_INSTANCE_NAME, shq, shellWord, findAgent, findInstanceHomes, inspectInstanceSession, inputInstanceSession, sessionServerGone, startInstanceSession, retirePendingMarkerPath } from "./core.mjs";
 import { writeThroughPrivateFile } from "./write-through-private-file.mjs";
 import { readStartExited } from "./session-end.mjs";
@@ -48,7 +48,6 @@ export { childEnv, scopeAutomations } from "./automation-scope.mjs";
 
 export const SCHEDULE_FILE = "oats-schedules.json";
 const ID_RE = SCHEDULE_NAME_RE;
-const HARNESSES = new Set(["pi", "claude", "codex"]);
 const MESSAGE_MAX = 256 * 1024;
 const OATS_BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "oats.mjs");
 const COMMAND_TIMEOUT_MS = 5 * 60 * 1000;
@@ -506,7 +505,7 @@ export function validateDefinition(ws, def, { checkAgent = true, backendSource, 
       def = { ...def, harness: def.runtime };
     }
     if (def.launchConfig !== undefined) { if (typeof def.launchConfig !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(def.launchConfig)) throw scheduleError("E_SCHEDULE_INVALID", "launchConfig: the name of a launch configuration on the running host (oats-local.yaml launch-configs)", { field: "launchConfig" }); out.launchConfig = def.launchConfig; }
-    if (def.harness !== undefined) { if (!HARNESSES.has(def.harness)) throw scheduleError("E_SCHEDULE_INVALID", "harness: pi, claude or codex", { field: "harness" }); out.harness = def.harness; }
+    if (def.harness !== undefined) { if (!LAUNCH_HARNESSES.includes(def.harness)) throw scheduleError("E_SCHEDULE_INVALID", `harness must be one of ${LAUNCH_HARNESSES.join(", ")}`, { field: "harness" }); out.harness = def.harness; }
     if (def.model !== undefined) { if (typeof def.model !== "string" || !MODEL_RE.test(def.model)) throw scheduleError("E_SCHEDULE_INVALID", "model: a model id: a letter or digit, then letters, digits and . _ : / @ + - [ ] (at most 128 characters)", { field: "model" }); out.model = def.model; }
     if (def.yolo !== undefined) { if (typeof def.yolo !== "boolean") throw scheduleError("E_SCHEDULE_INVALID", "yolo: boolean", { field: "yolo" }); out.yolo = def.yolo; }
     if (def.wake !== undefined) {
@@ -974,7 +973,20 @@ function performWake(def, io, { startIfStopped = true, canStart = true, reserve,
     // Delivery custody: name the instance ONLY when the input result names it; the home's current incarnation at record time.
     return { kind: "wake", action: "delivered", pending: false, ...(typeof r?.instance === "string" ? { instance: r.instance } : {}), home: def.home, incarnation: incarnationOfHome(def.home) };
   }
-  catch (e) { return { kind: "wake", action: "skipped", reason: `input refused: ${e.message}`, ...(seen.provider && typeof e?.code === "string" ? { errorCode: e.code } : {}), pending: true }; }
+  catch (e) {
+    // An agy home's screen holds the wake as a claim does (wakeHold `on-screen`): the input's own
+    // check, under its lock (lib/core.mjs antigravityScreenRefusal), found a dialog, a draft or no
+    // input line, and sent no Enter. Pending, with no expiry, until agy's input line is empty again:
+    // it is typed at the first tick that finds it so, once (one pending wake stands for every later
+    // due minute of the job).
+    const screen = !seen.provider && e?.code === "E_SESSION_PROMPT_OPEN" ? e.details?.screen : undefined;
+    // `unsubmitted` confirms that the wake's text is still visible in agy's input line.
+    // That ends the wake: its text stays in the line for the person's Enter, and it is never typed
+    // again, since the person may send that line (never the same wake twice).
+    if (typeof screen === "string" && e.details?.unsubmitted === true) return { kind: "wake", action: "skipped", reason: "typed into agy's input line, not submitted: it stays there for the person's Enter, and is not typed again", pending: false, held: { claimReason: null, producer: null, screen, unsubmitted: true } };
+    if (typeof screen === "string") return { kind: "wake", action: "skipped", reason: "waiting-on-you", pending: true, held: { claimReason: null, producer: null, screen } };
+    return { kind: "wake", action: "skipped", reason: `input refused: ${e.message}`, ...(seen.provider && typeof e?.code === "string" ? { errorCode: e.code } : {}), pending: true };
+  }
 }
 
 /** A wake's start of a provider home (performWake): `oats session start --home <home> --json`, run

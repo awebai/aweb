@@ -115,6 +115,28 @@ func Select(s Selection) error {
 // independently verified the named original person.
 func Choose(s Selection) error { return selectPerson(context.Background(), s, true, nil) }
 
+// WithRetainedSelection holds the existing selection lock across a local
+// effect for the expected selection. The caller finishes network work first.
+func WithRetainedSelection(expected Selection, effect func() error) error {
+	store, err := selectionStore()
+	if err != nil {
+		return err
+	}
+	if err := localcustody.Check(store.Home.Root, true); err != nil {
+		return err
+	}
+	lock, err := awconfig.LockExclusive(filepath.Join(store.Home.Root, "selection.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	current, err := Selected()
+	if err != nil || current != expected {
+		return &SelectionError{Code: "selected_person_mismatch", Message: "The retained person changed before the export could be written."}
+	}
+	return effect()
+}
+
 func selectPerson(ctx context.Context, s Selection, replace bool, priorLogin *Selection) error {
 	if !s.valid() {
 		return fmt.Errorf("invalid selected-person reference")
