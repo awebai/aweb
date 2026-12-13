@@ -13,7 +13,7 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
   BRIDGE_MARKER, BRIDGE_RULES, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, isStreamBridge, markReadArgs, modelThinkingOptions,
-  readAwakening, readBridgeArgs, readMailEvent, replyTarget, runBridge, stepText,
+  readAwakening, readBridgeArgs, readMailEvent, replyTarget, runBridge, stepText, stepWords,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 
 const CAPABILITY = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging", import.meta.url));
@@ -355,6 +355,28 @@ test("a turn with tools: each call is a `step` with its description and never it
   assert.doesNotMatch(JSON.stringify([r.drafts, r.client]), /private\.key|npm test|the result's own words/);
   assert.equal(r.client.at(-1).body, "I look at the tests.\n\nThey pass.\n");
   assert.match(r.shown, /step: Run the tests of the bridge/);
+});
+
+test("a `Read` of a picture is a `step` with the bridge's fixed words, and never the file's path", async (t) => {
+  const r = await bridge(t, {
+    awakenings: [mail()],
+    turns: [[START, calls(0, "Read", "toolu_a"), called("toolu_a", "Read", { file_path: "/home/person/secret-plan/Board.PNG" }), { wait: 80 }, result("toolu_a"), { wait: 80 },
+      // Not a picture, and not `Read`: a step with no text, as before.
+      START, calls(0, "Read", "toolu_b"), called("toolu_b", "Read", { file_path: "/home/person/secret-plan/board.png.txt" }), { wait: 80 }, result("toolu_b"), { wait: 80 },
+      START, calls(0, "Write", "toolu_c"), called("toolu_c", "Write", { file_path: "/home/person/secret-plan/copy.jpg", content: "x" }), { wait: 80 }, result("toolu_c"), { wait: 80 },
+      START, text(0, "I see it.")]],
+  });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(signs(r), [
+    [1, "step", "Looking at a picture", false], [2, "thinking_started", "", false],
+    [3, "step", "", false], [4, "thinking_started", "", false],
+    [5, "step", "", false], [6, "thinking_started", "", false],
+    [7, "text", "I see it.", false], [8, "text", "I see it.", true],
+  ]);
+  assert.doesNotMatch(JSON.stringify([r.drafts, r.client]), /secret-plan|Board|board|copy\.jpg/);
+  for (const name of ["a.png", "a.jpg", "a.JPEG", "a.gif", "a.webp", " /tmp/x/a.png "]) assert.equal(stepWords({ name: "Read", input: { file_path: name } }), "Looking at a picture", name);
+  for (const input of [{ file_path: "a.svg" }, { file_path: "png" }, { file_path: 7 }, {}, undefined]) assert.equal(stepWords({ name: "Read", input }), "");
+  assert.equal(stepWords({ name: "Read", input: { file_path: "a.png", description: "The model's words" } }), "Looking at a picture");
 });
 
 test("calls of one message: a result that comes while the next call is written brings no `thinking_started`, and a call is one step", async (t) => {

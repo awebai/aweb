@@ -61,6 +61,10 @@ export const MAX_STEP_CHARS = 120;
  *  reader: a command, and a subagent's task. Another tool's `description` is a part of its input
  *  (an issue's text, a record's field), and a step never shows a call's input. */
 export const DESCRIBED_TOOLS = new Set(["Bash", "Agent", "Task"]);
+/** A file that Claude Code's `Read` gives the model as a picture. A step for it has the bridge's
+ *  own fixed words, because the call has no description: never the file's path or its name. */
+const PICTURE_FILE = /\.(?:png|jpe?g|gif|webp)$/i;
+export const PICTURE_STEP_TEXT = "Looking at a picture";
 /** How long a `received` mark waits for its mail. After that the mark is ended: the mail was not
  *  presented (the seat's client could not fetch it or refused it). */
 export const RECEIVED_WAIT_MS = 60_000;
@@ -286,6 +290,14 @@ export function stepText(description) {
   return chars.length > MAX_STEP_CHARS ? `${chars.slice(0, MAX_STEP_CHARS - 1).join("").trimEnd()}…` : chars.join("");
 }
 
+/** The text of a call's `step`: the description that Claude gives a call of DESCRIBED_TOOLS, the
+ *  fixed words for a `Read` of a picture, and "" for every other call. */
+export function stepWords(call) {
+  if (DESCRIBED_TOOLS.has(call?.name)) return stepText(call.input?.description);
+  const path = call?.name === "Read" ? call.input?.file_path : undefined;
+  return typeof path === "string" && PICTURE_FILE.test(path.trim()) ? PICTURE_STEP_TEXT : "";
+}
+
 const clock = () => new Date().toTimeString().slice(0, 8);
 const oneLine = (text, max = 300) => { const line = String(text).replace(/\s+/g, " ").trim(); return line.length > max ? `${line.slice(0, max)}…` : line; };
 
@@ -401,7 +413,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       turn.calling = Math.max(0, turn.calling - 1);
       turn.calls.add(call.id);
       turn.running.add(call.id);
-      const text = DESCRIBED_TOOLS.has(call.name) ? stepText(call.input?.description) : "";
+      const text = stepWords(call);
       if (text) say(`step: ${text}`);
       showStatus(turn, "step", text);
     };

@@ -375,10 +375,13 @@ What the bridge does with each thing that arrives:
   bridge sends a draft of the kind `step`. Its text is the description that
   Claude gives the call, for a command (`Bash`) and for a subagent's task
   (`Agent`): one line, at most 120 characters. It is never the command, the
-  call's input or its result. A call of every other tool is a step with no
-  text. When the calls that run have their results, the bridge sends
-  `thinking_started` again: the model thinks about them. A step leaves the
-  answer so far as it is. A subagent's own calls are not steps.
+  call's input or its result. A `Read` of a picture (a file whose name ends
+  in `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`) is a step with the bridge's
+  own fixed text, `Looking at a picture`, and never the file's path. A call
+  of every other tool is a step with no text. When the calls that run have
+  their results, the bridge sends `thinking_started` again: the model thinks
+  about them. A step leaves the answer so far as it is. A subagent's own
+  calls are not steps.
 - **`[no reply]`**, alone, sends nothing.
 - **Anything else** (a chat, a control signal, a notice, the first task, a
   line typed into the terminal, which is also what `session input` types) is
