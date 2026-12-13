@@ -15,4 +15,10 @@
   ([aweb.messaging](../aweb-messaging.md#the-stream-form)). Where the service
   has no live drafts, `AWEB_STREAM_DRAFTS: local` in the launch
   configuration's `env` hands the drafts to the event streams of the same user
-  on the same machine: a stopgap, with no server check.
+  on the same machine: a stopgap, with no server check. Before the first word
+  the reader gets two marks, drafts with no text: `received` when the seat's
+  client has the mail's event, and `thinking_started` when the model starts
+  to think. `AWEB_STREAM_MODEL_THINKING: on` in the same `env` also shows the
+  model's thinking text, as `model_thinking` drafts; it is off by default,
+  because the model's service then holds the answer's first words for about
+  one second.
