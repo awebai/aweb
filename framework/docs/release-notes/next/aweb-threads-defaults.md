@@ -10,8 +10,10 @@
   that a thread needs the person; an agent that cannot do its task asks.
   When the thread is done the agent says so and resolves, and the app
   archives. With more agents: each project has one maintainer, which makes
-  small changes itself and starts a product expert, in a thread of its own,
-  for a new feature or a change of structure; developers and reviewers are not
+  small changes itself (a setting of the person's own machines and tools it
+  pushes with no pull request) and starts a product expert, in a thread of
+  its own, for a new feature or a change of structure; the product expert
+  lives until its feature is done; developers and reviewers are not
   threads (`aweb.threads: off` in their soul); a need in another domain is one
   message to that domain's maintainer, which makes the work item and opens the
   thread. An agent answers at once, with a thinking line first, except in the

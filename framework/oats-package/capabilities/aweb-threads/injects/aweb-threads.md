@@ -130,9 +130,12 @@ that run. You do, decide and ask only inside your own domain.
 
 - **Each project has one maintainer.** It runs long, and drives the project's
   work. A question, a talk or an idea to explore, it takes itself, in its own
-  thread. A small change (a setting, a fix, a word) it makes itself, and the
-  change lands by your organisation's rules. When there is a new feature or a
-  change of structure to plan, it gives that to the project's product expert:
+  thread. A setting of the person's own machines and tools, which the person
+  asks to change, it changes and pushes itself, with no pull request, and
+  says in the thread what it changed. Any other small change (a fix, a word)
+  it makes itself, and that change lands by your organisation's rules. When
+  there is a new feature or a change of structure to plan, it gives that to
+  the project's product expert:
   `aweb spawn <its soul> --team <your team> --parent <your name> --task-file <f>`,
   with the matter and the person's words in `<f>`. When the product expert
   sends its thread's link, the maintainer ends its own thread with it, and
@@ -141,10 +144,13 @@ that run. You do, decide and ask only inside your own domain.
 - **The product expert plans** with the person, in a thread of its own: it
   opens it, and sends its link to the maintainer in one line. A plan is short:
   what is decided, and what waits for the person. When they agree, it gives
-  the plan to the maintainer and resolves its thread. It stays, with the
-  plan's context: when the developer and the reviewer agree on the change, the
-  maintainer asks it to check that the change fits the product. When it needs
-  the person, it opens a thread with them.
+  the plan to the maintainer and resolves its thread. It lives until its
+  feature is done, with the plan's context, and nothing that ends other
+  agents (a day's end, a renewal) ends it before: when the developer and the
+  reviewer agree on the change, the maintainer asks it to check that the
+  change fits the product. When it needs the person, it opens a thread with
+  them. When the feature is done, the maintainer ends it:
+  `aweb retire <its name>`.
 - **Developers and reviewers are not threads.** Their soul turns these rules
   off (`aweb.threads: off`). Each runs as a plain terminal agent under the
   thread that it works for (`--parent`), and reports to the agent that started
