@@ -768,7 +768,8 @@ func (s *invalidUntilRenewed) Renew() {
 // person's registry through their one signing session, once for the
 // command, and an unusable one is renewed through the same session after
 // the service's refusal. Without a statement the service refuses the
-// person's request standing_required.
+// person's request standing_required. The statement is kept with the
+// person's membership for their next commands.
 func TestPersonRequestsCarryTheirMemberStanding(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -811,6 +812,66 @@ func TestPersonRequestsCarryTheirMemberStanding(t *testing.T) {
 		err := read(t, c)
 		if status, ok := awid.HTTPStatusCode(err); !ok || status != http.StatusUnauthorized || !strings.Contains(err.Error(), "member standing statement") {
 			t.Fatalf("no statement: %v, want 401 standing_required", err)
+		}
+	})
+
+	// The statement is kept with the person's membership, as a home keeps
+	// its own. So the person's next command within the statement's life asks
+	// the registry nothing, and a kept statement that does not verify is
+	// fetched again, through that command's session, and kept.
+	next := func(t *testing.T, operation string) int {
+		t.Helper()
+		before := strings.Count(shown.String(), fetch)
+		c, err := personMessaging(ctx, w.atTerminal(&prompts, &shown), "", operation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := read(t, c); err != nil {
+			t.Fatalf("%s: %v", operation, err)
+		}
+		return strings.Count(shown.String(), fetch) - before
+	}
+	kept := func(t *testing.T) (*awconfig.TeamState, *awid.CachedMemberStanding) {
+		t.Helper()
+		state, err := awconfig.LoadTeamStateFromIdentityHome(w.recordDir(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		membership := state.Membership(w.op.teamID)
+		if membership == nil || membership.Standing == nil {
+			t.Fatalf("no statement is kept with the person's membership: %+v", membership)
+		}
+		return state, membership.Standing
+	}
+	t.Run("the person's next command presents the kept statement", func(t *testing.T) {
+		if fetches := next(t, "read the team again"); fetches != 0 {
+			t.Fatalf("the next command fetched %d statements; want the kept one", fetches)
+		}
+	})
+	t.Run("a kept statement that does not verify is fetched again and kept", func(t *testing.T) {
+		state, standing := kept(t)
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(standing.Statement), &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["signature"] = json.RawMessage(`"` + strings.Repeat("A", 86) + `"`)
+		tampered, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		standing.Statement = string(tampered)
+		if err := awconfig.SaveTeamStateToIdentityHome(w.recordDir(t), state); err != nil {
+			t.Fatal(err)
+		}
+		if fetches := next(t, "read the team with a statement that does not verify"); fetches != 1 {
+			t.Fatalf("a kept statement that does not verify: %d fetches, want 1", fetches)
+		}
+		if _, standing := kept(t); standing.Statement == string(tampered) {
+			t.Fatal("the fetched statement did not replace the one that does not verify")
+		}
+		if fetches := next(t, "read the team after the renewal"); fetches != 0 {
+			t.Fatalf("after the renewal the next command fetched %d statements; want the kept one", fetches)
 		}
 	})
 }
