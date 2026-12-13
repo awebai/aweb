@@ -51,7 +51,7 @@ func newEventsCommand() *cobra.Command {
 	}
 	stream.Flags().IntVar(&timeout, "timeout", 0, "Stop after N seconds (0 = indefinite)")
 	stream.Flags().Bool("keepalive", false, "With --json, print {\"type\":\"keepalive\"} when the server is heard and no line was printed for "+eventsKeepaliveEvery.String())
-	stream.Flags().Bool("local-drafts", false, "A stopgap, with --json: also print the drafts that this user's agents on this machine write with `mail draft --local`")
+	stream.Flags().Bool("local-drafts", false, "A stopgap, with --json: also print the drafts that this user's agents on this machine write with 'mail draft --local'")
 	addPersonFlags(stream, &human, &humanDomain, "Listen")
 	events.AddCommand(stream)
 	return events

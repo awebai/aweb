@@ -336,27 +336,39 @@ broker's.
 
 In the stream form, the reader of an agent's reply sees it while it is
 written. A [launch configuration](configuration.md#launch-configurations) starts it: harness
-`claude`, with the capability's `bin/claude-stream.mjs` as its `executable`
-(an absolute path on the machine), and `yolo: true` or the permissions that
-the agent's work needs. Claude runs headless there, so it can ask nobody for
-a permission.
+`claude`, the machine's copy of the capability's launcher as its `executable`,
+and `yolo: true` or the permissions that the agent's work needs. Claude runs
+headless there, so it can ask nobody for a permission.
 
 ```yaml
 launch-configs:
   claude-stream:
     harness: claude
-    executable: /abs/path/to/aweb-messaging/bin/claude-stream.mjs
+    executable: /abs/path/on/this/machine/claude-stream
     yolo: true
 ```
 
-The launcher then runs the bridge in the agent's terminal in place of Claude,
-and the bridge runs Claude itself (`claude -p`, with its stream as JSON; the
-`claude` on `PATH`, or `AWEB_STREAM_CLAUDE`). A spawn on such a launch:
+**The launcher.** A capability's files are in each agent's home, so no path
+on the machine holds them before an agent exists. The machine therefore keeps
+one copy of the capability's `bin/claude-stream` (a shell script) at a fixed
+path, and the launch configuration names that copy. The launcher runs the
+bridge that the agent's own home holds
+(`.oats/modules/aweb.messaging/bin/claude-stream.mjs`), so an agent always
+runs the bridge of the capability that it was started with. In a home whose
+capability has no bridge, the launcher refuses the launch. Outside a home, for
+a version check, it is Claude's own command. It needs `node` and `claude` on
+the `PATH` of the agent's terminal.
+
+The launcher then runs in the agent's terminal in place of Claude, and the
+bridge runs Claude itself (`claude -p`, with its stream as JSON; the `claude`
+on `PATH`, or `AWEB_STREAM_CLAUDE`). A spawn on such a launch:
 
 - binds the seat as on every Claude start, and registers no wake;
 - passes Claude no channel, and sets `AWEB_DELIVERY=stream`: the bridge holds
-  the seat's own stream (`aweb channel stdio`), so the launcher waits for no
-  prompt about development channels.
+  the seat's own stream (`aweb channel stdio`), so the kernel waits for no
+  prompt about development channels. The seat's start knows a stream launch by
+  a mark in the head of the launch's executable, which the launcher and the
+  bridge carry.
 
 What the bridge does with each thing that arrives:
 
@@ -402,7 +414,7 @@ It is a stopgap for one machine and one user, with no server check
 launch-configs:
   claude-stream:
     harness: claude
-    executable: /abs/path/to/aweb-messaging/bin/claude-stream.mjs
+    executable: /abs/path/on/this/machine/claude-stream
     yolo: true
     env:
       AWEB_STREAM_DRAFTS: local
