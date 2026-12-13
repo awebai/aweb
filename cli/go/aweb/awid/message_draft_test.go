@@ -173,6 +173,39 @@ func TestADraftsKindSaysWhatItIsAndAMarkHasNoText(t *testing.T) {
 	}
 }
 
+// A step is a status that a reader shows as it is, beside the mail so far:
+// one short line of plain text, or nothing, and never the last draft.
+func TestAStepDraftIsOneShortLineOrEmptyAndNeverFinal(t *testing.T) {
+	t.Parallel()
+	draft := func(text string, final bool) MessageDraft {
+		return MessageDraft{ConversationID: draftConversation, MessageID: draftMessage, InReplyTo: draftAnswered, Seq: 2, Kind: "step", Text: text, Final: final}
+	}
+	if IsMessageDraftMark("step") {
+		t.Error("a step is not a mark: it may have text")
+	}
+	longest := strings.Repeat("é", MaxMessageDraftStepChars)
+	for name, text := range map[string]string{"a description": "List agents and their status", "no text": "", "the longest": longest} {
+		d := draft(text, false)
+		if err := d.Validate(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, d := range map[string]MessageDraft{
+		"final":              draft("List agents", true),
+		"final with no text": draft("", true),
+		"too long":           draft(longest+"é", false),
+		"a line break":       draft("List agents\nand more", false),
+		"a carriage return":  draft("List agents\r", false),
+		"a tab":              draft("List\tagents", false),
+		"an escape":          draft("List \x1b[31magents", false),
+		"a line separator":   draft("List\u2028agents", false),
+	} {
+		if err := d.Validate(); err == nil || !strings.Contains(err.Error(), "step draft") {
+			t.Errorf("a step draft with %s was accepted: %v", name, err)
+		}
+	}
+}
+
 // The mail that replaces its live drafts is sent, and signed, under the
 // message ID that the drafts carried.
 func TestSendMessageSignsAndSendsTheChosenMessageID(t *testing.T) {

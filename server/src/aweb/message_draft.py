@@ -22,6 +22,8 @@ MESSAGE_DRAFT_EVENT = "message_draft"
 DRAFT_CHANNEL_PREFIX = "message-draft:"
 # The whole text so far, in every event: bound it like a small mail.
 MAX_DRAFT_TEXT_BYTES = 32 * 1024
+# A step draft's text is one short line that a reader shows as it is.
+MAX_DRAFT_STEP_CHARS = 120
 # Mails one stream holds a pending draft of between two reads.
 MAX_PENDING_DRAFTS = 16
 

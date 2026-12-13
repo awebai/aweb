@@ -8,6 +8,7 @@ from aweb.messaging.mail_models import SendMessageRequest as SendMessageRequest
 from aweb.client_address import request_client_address
 from aweb.agent_wake import agent_wake_publisher, did_wake_key
 from aweb.message_draft import (
+    MAX_DRAFT_STEP_CHARS,
     MAX_DRAFT_TEXT_BYTES,
     MESSAGE_DRAFT_EVENT,
     publish_message_draft,
@@ -27,6 +28,7 @@ from aweb.attachment_service import (
 )
 
 import json
+import unicodedata
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from typing import Annotated, Literal, Optional
@@ -375,8 +377,10 @@ async def get_mail_conversation(
 
 
 # The draft kinds that are marks: the author has the mail that the draft
-# answers; the author's model started to think.
+# answers; the author's model thinks, at the start or about a step's result.
 DRAFT_MARK_KINDS = frozenset({"received", "thinking_started"})
+# The Unicode classes that end or control a line: a step's text has none.
+_STEP_TEXT_REFUSED = frozenset({"Cc", "Zl", "Zp"})
 
 
 class MessageDraftRequest(BaseModel):
@@ -394,7 +398,7 @@ class MessageDraftRequest(BaseModel):
     in_reply_to: UUID
     seq: int = Field(ge=1)
     kind: Literal[
-        "text", "thinking", "model_thinking", "received", "thinking_started"
+        "text", "thinking", "model_thinking", "step", "received", "thinking_started"
     ] = "text"
     text: str = ""
     final: bool = False
@@ -411,6 +415,24 @@ class MessageDraftRequest(BaseModel):
         # A mark says only that a thing happened.
         if self.kind in DRAFT_MARK_KINDS and (self.text or self.final):
             raise ValueError(f"a {self.kind} draft has no text and is never final")
+        return self
+
+    @model_validator(mode="after")
+    def _step_is_one_short_line(self) -> "MessageDraftRequest":
+        # A step says what the author does now, in the author's own words: a
+        # reader shows it as it is, beside the mail so far.
+        if self.kind != "step":
+            return self
+        if self.final:
+            raise ValueError("a step draft is never final")
+        if len(self.text) > MAX_DRAFT_STEP_CHARS:
+            raise ValueError(
+                f"a step draft's text is at most {MAX_DRAFT_STEP_CHARS} characters"
+            )
+        if any(unicodedata.category(ch) in _STEP_TEXT_REFUSED for ch in self.text):
+            raise ValueError(
+                "a step draft's text is one line, with no control character"
+            )
         return self
 
 
