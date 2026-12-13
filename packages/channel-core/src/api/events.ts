@@ -62,6 +62,8 @@ export interface AgentEvent {
   room_id?: string;
   conversation_id?: string;
   from_alias?: string;
+  /** A mail's event: the mail is end-to-end encrypted. */
+  encrypted?: boolean;
   session_id?: string;
   subject?: string;
   signal_id?: string;
