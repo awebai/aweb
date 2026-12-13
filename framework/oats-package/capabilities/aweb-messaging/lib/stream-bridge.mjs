@@ -16,7 +16,12 @@
 //   happens: `received` when the seat's client has the mail's event, before it fetches the mail,
 //   and `thinking_started` when Claude's stream says that the model started to think;
 // - with AWEB_STREAM_MODEL_THINKING=on, the model's own thinking text is a `model_thinking` draft
-//   while the stream gives it. It is never part of the reply and never a mail.
+//   while the stream gives it. It is never part of the reply and never a mail;
+// - while Claude works with a tool, each call is a `step` draft when the call is whole: its text
+//   is the description that Claude gives a command or a subagent's task, one line, and never the
+//   command, the call's input or its result; a call of another tool is a step with no text.
+//   When the calls that run have their results, a `thinking_started` mark follows: the model
+//   thinks about them.
 //
 // What it can show early is what Claude's API streams: the text of an answer. The text after a
 // tool call arrives in one piece. (docs/aweb-messaging.md, "The stream form".)
@@ -50,6 +55,12 @@ export const NO_REPLY = "[no reply]";
 export const MAX_DRAFT_TEXT_BYTES = 32 * 1024;
 /** The shortest time between two drafts of one mail. */
 export const DRAFT_INTERVAL_MS = 100;
+/** The longest text of a `step` draft, in characters (docs/mail-and-chat.md). */
+export const MAX_STEP_CHARS = 120;
+/** Claude Code's own tools whose `description` input says what the call does, in words for a
+ *  reader: a command, and a subagent's task. Another tool's `description` is a part of its input
+ *  (an issue's text, a record's field), and a step never shows a call's input. */
+export const DESCRIBED_TOOLS = new Set(["Bash", "Agent", "Task"]);
 /** How long a `received` mark waits for its mail. After that the mark is ended: the mail was not
  *  presented (the seat's client could not fetch it or refused it). */
 export const RECEIVED_WAIT_MS = 60_000;
@@ -68,6 +79,7 @@ export const BRIDGE_RULES = `You run behind aweb's stream bridge. No person read
 - When a mail needs no reply, write exactly ${NO_REPLY} and nothing else.
 - A line that starts with "${THINKING}" is a thinking line: a few words that say what you do now. The bridge sends it at once, by itself, and it is not part of the reply. Write one before work that takes time. Do not send thinking lines with the aweb client.
 - Text between two tool calls is part of the reply. Write there only what the reader should read.
+- While you use a tool, the reader sees that a step started. For a command, the reader sees its description: write it for the reader, in plain words, with no path, no command and no secret.
 - In every other turn (a chat event, a control event, a notice, your first task, a line that a person typed), your text reaches nobody. Answer with the aweb client: "$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME" <command>.
 - A chat event (type="chat") with sender_waiting="true" has a sender that waits: answer soon, with the aweb client's chat send-and-wait <from> --body-file <file>. A control event (type="control") is a signal: on "pause" stop and wait, on "resume" go on, on "interrupt" stop and wait for new instructions.
 - To write to another agent or person, to start a thread, or to do another act of a thread, use the aweb client as always. Write each body to a new file that only you can read (file=$(mktemp)).
@@ -264,6 +276,16 @@ export function draftOf({ thinking, writing, answer }, sign = null) {
   return line ? { kind: "thinking", text: utf8Head(line, MAX_DRAFT_TEXT_BYTES) } : null;
 }
 
+/** The text of a `step` draft: a tool call's own description as one line of plain text, cut at
+ *  MAX_STEP_CHARS; "" when the call has none. Control characters, line breaks and the characters
+ *  that turn the direction of a text become a space: the description is the model's words about
+ *  a command, and a reader shows it as it is. */
+export function stepText(description) {
+  if (typeof description !== "string") return "";
+  const chars = Array.from(description.replace(/[\p{Cc}\p{Zl}\p{Zp}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\s]+/gu, " ").trim());
+  return chars.length > MAX_STEP_CHARS ? `${chars.slice(0, MAX_STEP_CHARS - 1).join("").trimEnd()}…` : chars.join("");
+}
+
 const clock = () => new Date().toTimeString().slice(0, 8);
 const oneLine = (text, max = 300) => { const line = String(text).replace(/\s+/g, " ").trim(); return line.length > max ? `${line.slice(0, max)}…` : line; };
 
@@ -330,7 +352,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (current || ended || turns.length === 0) return;
       const turn = turns.shift();
       // The turn's drafts go on under the ID of the mail's `received` mark, when it has one.
-      current = { ...turn, text: new ReplyText(), seq: turn.mark?.seq ?? 0, shown: turn.mark ? { kind: "received", text: "" } : null, mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "" };
+      current = { ...turn, text: new ReplyText(), seq: turn.mark?.seq ?? 0, shown: turn.mark ? { kind: "received", text: "" } : null, mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
       messages = 0;
       say(current.label);
       if (current.read) runClient(current.read, "marking it read");
@@ -360,6 +382,33 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       turn.lastDraft = now();
       sendDraft({ conversation_id: turn.target.conversationId, message_id: turn.draftId, in_reply_to: turn.target.messageId, seq: ++turn.seq, kind: draft.kind, text: draft.text, final });
       return read;
+    };
+    // A status draft says what happens now and leaves the answer so far as it is: a reader keeps
+    // the text that it has. It is sent at once, also after the answer was shown.
+    const showStatus = (turn, kind, text) => {
+      if (!turn.target?.conversationId) return;
+      // The answer so far goes first: a text draft that waits would come after the status, and a
+      // reader takes a newer text as the status's end.
+      if (turn.timer) showDraft(turn);
+      // As the turn's first sign it is also what the model's stream would say next.
+      if (kind === "thinking_started" && (!turn.shown || turn.shown.kind === "received")) turn.shown = { kind, text };
+      sendDraft({ conversation_id: turn.target.conversationId, message_id: turn.draftId, in_reply_to: turn.target.messageId, seq: ++turn.seq, kind, text, final: false });
+    };
+    // A tool call that is whole is one step, shown by its own description. Claude runs a call
+    // when its block is whole, so a result can come while the next call is still written.
+    const stepStarted = (turn, call) => {
+      if (typeof call.id !== "string" || !call.id || turn.calls.has(call.id)) return;
+      turn.calling = Math.max(0, turn.calling - 1);
+      turn.calls.add(call.id);
+      turn.running.add(call.id);
+      const text = DESCRIBED_TOOLS.has(call.name) ? stepText(call.input?.description) : "";
+      if (text) say(`step: ${text}`);
+      showStatus(turn, "step", text);
+    };
+    // The step's result: when no call runs and none is written, the model thinks about it.
+    const stepEnded = (turn, id) => {
+      if (!turn.running.delete(id)) return;
+      if (turn.running.size === 0 && turn.calling === 0) showStatus(turn, "thinking_started", "");
     };
     const textChanged = (turn) => {
       if (!turn.target || turn.timer) return;
@@ -408,11 +457,20 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       const turn = current;
       if (!turn || !message || typeof message !== "object") return;
       if (message.type === "result") { finishTurn(message); return; }
-      // A subagent's text is not the agent's reply.
-      if (message.type !== "stream_event" || message.parent_tool_use_id || !message.event) return;
+      // A subagent's text is not the agent's reply, and its calls are not the agent's steps.
+      if (message.parent_tool_use_id) return;
+      if (message.type === "assistant" || message.type === "user") {
+        // A whole line of the agent's own message: a tool call with its input, or a call's result.
+        for (const block of Array.isArray(message.message?.content) ? message.message.content : []) {
+          if (message.type === "assistant" && block?.type === "tool_use") stepStarted(turn, block);
+          else if (message.type === "user" && block?.type === "tool_result") stepEnded(turn, block.tool_use_id);
+        }
+        return;
+      }
+      if (message.type !== "stream_event" || !message.event) return;
       const event = message.event;
-      if (event.type === "message_start") messages++;
-      else if (event.type === "content_block_start" && event.content_block?.type === "tool_use") say(`tool: ${oneLine(event.content_block.name ?? "", 80)}`);
+      if (event.type === "message_start") { messages++; turn.calling = 0; }
+      else if (event.type === "content_block_start" && event.content_block?.type === "tool_use") { turn.calling++; say(`tool: ${oneLine(event.content_block.name ?? "", 80)}`); }
       else if (event.type === "content_block_start" && event.content_block?.type === "thinking") {
         // The model started to think. It is the turn's sign only while nothing but `received` was
         // shown: later, the agent's own line stays until the model's thinking text or a new line.

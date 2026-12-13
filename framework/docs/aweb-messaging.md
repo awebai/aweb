@@ -371,6 +371,14 @@ What the bridge does with each thing that arrives:
 - **The model's thinking text,** only with `AWEB_STREAM_MODEL_THINKING: on`
   (below): a draft of the kind `model_thinking` while the stream gives it, in
   every step of the turn. It is never part of the reply and never a mail.
+- **Each tool call is a step.** When a call of the agent's own is whole, the
+  bridge sends a draft of the kind `step`. Its text is the description that
+  Claude gives the call, for a command (`Bash`) and for a subagent's task
+  (`Agent`): one line, at most 120 characters. It is never the command, the
+  call's input or its result. A call of every other tool is a step with no
+  text. When the calls that run have their results, the bridge sends
+  `thinking_started` again: the model thinks about them. A step leaves the
+  answer so far as it is. A subagent's own calls are not steps.
 - **`[no reply]`**, alone, sends nothing.
 - **Anything else** (a chat, a control signal, a notice, the first task, a
   line typed into the terminal, which is also what `session input` types) is
@@ -383,12 +391,19 @@ turn, the text as Claude writes it, and each mail that was sent.
 Its limits:
 
 - The reader sees early what Claude's API streams: an answer's text. The text
-  after a tool call arrives in one piece.
+  after a tool call arrives in one piece. Until then the reader has the
+  step, and then `thinking_started`.
 - Before an answer has text, the reader sees the newest of the agent's own
   thinking line and the model's sign (`thinking_started`, or the model's
-  thinking text). `thinking_started` is the turn's first sign only: it never
-  replaces a thinking line. Once a draft showed the answer, every later draft
-  of that mail is the answer.
+  thinking text). The model's thinking block is a sign only as the turn's
+  first: it never replaces a thinking line. Once a draft showed the answer,
+  no thinking line and no thinking text follows: every later draft of that
+  mail is the answer, a step, or the `thinking_started` after a step.
+- A step's text is the model's own words about a command. The agent is told
+  to write them for the reader, with no path, no command and no secret, and
+  the bridge makes them one line. Nothing checks what the words say.
+- Drafts that come faster than the client sends them are not queued: a step
+  that ends at once can give way to the `thinking_started` after it.
 - An encrypted conversation has no drafts: its reply is sent as one mail.
 - A reply that the client could not send is kept in the home
   (`.aweb-stream/unsent/<message id>.md`), and the agent is told to send it.

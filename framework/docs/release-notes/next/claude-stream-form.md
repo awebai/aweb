@@ -18,7 +18,11 @@
   on the same machine: a stopgap, with no server check. Before the first word
   the reader gets two marks, drafts with no text: `received` when the seat's
   client has the mail's event, and `thinking_started` when the model starts
-  to think. `AWEB_STREAM_MODEL_THINKING: on` in the same `env` also shows the
-  model's thinking text, as `model_thinking` drafts; it is off by default,
-  because the model's service then holds the answer's first words for about
-  one second.
+  to think. While the agent works with a tool, each call is a `step` draft:
+  for a command and for a subagent's task its text is the description that
+  Claude gives the call, one line of at most 120 characters, and never the
+  command, its input or its result; when the calls have their results,
+  `thinking_started` follows. `AWEB_STREAM_MODEL_THINKING: on` in the same
+  `env` also shows the model's thinking text, as `model_thinking` drafts; it
+  is off by default, because the model's service then holds the answer's
+  first words for about one second.
