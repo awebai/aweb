@@ -408,7 +408,8 @@ Its limits:
 - Before an answer has text, the reader sees the newest of the agent's own
   thinking line and the model's sign (`thinking_started`, or the model's
   thinking text). `thinking_started` is the turn's first sign only: it never
-  replaces a thinking line.
+  replaces a thinking line. Once a draft showed the answer, every later draft
+  of that mail is the answer.
 - An encrypted conversation has no drafts: its reply is sent as one mail.
 - A reply that the client could not send is kept in the home
   (`.aweb-stream/unsent/<message id>.md`), and the agent is told to send it.

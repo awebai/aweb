@@ -287,6 +287,22 @@ test("`thinking_started` is the first sign only: after the agent's own line, the
   assert.deepEqual(r.drafts.map((d) => [d.seq, d.kind, d.text, d.final]), [[1, "thinking_started", "", false], [2, "thinking", "I look", false], [3, "text", "Done.", false], [4, "text", "Done.", true]]);
 });
 
+test("once the answer was shown, every later draft is the answer: an open tag does not bring a sign or a thinking line back", async (t) => {
+  const r = await bridge(t, {
+    awakenings: [EVENT, mail()],
+    turns: [[START, THINKS, thought(""), THOUGHT, { wait: 150 }, text(1, "thinking: I draw it\n"), { wait: 150 }, text(1, "<"), { wait: 150 }, text(1, "kit-note tone=\"go"), { wait: 150 }, text(1, "od\">Yes.</kit-note>")]],
+  });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(r.drafts.map((d) => [d.seq, d.kind, d.text, d.final]), [
+    [1, "received", "", false],
+    [2, "thinking_started", "", false],
+    [3, "thinking", "I draw it", false],
+    [4, "text", "<", false],
+    [5, "text", "<kit-note tone=\"good\">Yes.</kit-note>", false],
+    [6, "text", "<kit-note tone=\"good\">Yes.</kit-note>", true],
+  ]);
+});
+
 test("with AWEB_STREAM_MODEL_THINKING=on the model's thinking text is a draft of its own kind, in every round, and never a mail", async (t) => {
   const r = await bridge(t, {
     awakenings: [mail()],
