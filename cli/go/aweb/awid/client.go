@@ -349,6 +349,12 @@ type Client struct {
 	latestClientVersion     atomic.Value // last seen X-Latest-Client-Version header (string)
 }
 
+// WarmRequestCompression asks this client's server now, without waiting,
+// whether it takes gzip (WarmServerCompression).
+func (c *Client) WarmRequestCompression(ctx context.Context) {
+	WarmServerCompression(ctx, c.httpClient, c.baseURL)
+}
+
 // New creates a new client.
 func New(baseURL string) (*Client, error) {
 	if _, err := url.Parse(baseURL); err != nil {

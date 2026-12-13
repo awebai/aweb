@@ -96,6 +96,9 @@ func newMailSendCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
+			// The send is a write that comes after reads: the question whether
+			// the service takes gzip is asked beside them, not after them.
+			c.WarmRequestCompression(ctx)
 			c.describeMail(targetValue, f.subject, text)
 			req := &awid.SendMessageRequest{
 				Subject:        f.subject,
@@ -111,12 +114,27 @@ func newMailSendCmd() *cobra.Command {
 			encrypt, inherited := choice == awid.E2EERequired, false
 			switch targetKind {
 			case "conversation":
+				// With --plaintext the conversation's encryption changes one
+				// notice and nothing about how the mail is sent. So the send's
+				// own first read, who the conversation is with, does not wait
+				// for that reading: the two are made side by side, and both
+				// end before the mail is sent.
+				addressed := make(chan error, 1)
+				if choice == awid.E2EEPlaintext {
+					go func() { addressed <- c.AddressMailConversation(ctx, req) }()
+				} else {
+					addressed <- nil
+				}
 				conversation, err := c.MailConversationEncryption(ctx, req.ConversationID)
+				addressErr := <-addressed
 				if err != nil {
 					return fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
 				}
 				decision := mailContinuation(cmd, c.Client, conversation, choice)
 				encrypt, inherited = decision.Encrypt, decision.Inherited
+				if addressErr != nil {
+					return addressErr
+				}
 			case "alias":
 				confirmed, err := confirmTeamAlias(ctx, c, targetValue, !encrypt)
 				if err != nil {

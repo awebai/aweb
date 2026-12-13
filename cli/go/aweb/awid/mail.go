@@ -55,6 +55,10 @@ type SendMessageRequest struct {
 	ThreadAct *ThreadAct `json:"-"`
 
 	NewConversation bool `json:"new_conversation,omitempty"`
+
+	// conversationAddressed says that AddressMailConversation already read
+	// this request's conversation for its recipient.
+	conversationAddressed bool
 }
 
 // ConfirmedRecipient is the identity the sender's team roster names for the
@@ -85,41 +89,55 @@ func (c *Client) SendMessageByIdentity(ctx context.Context, req *SendMessageRequ
 	return c.sendMessage(ctx, req, true)
 }
 
+func (r *SendMessageRequest) namesRecipient() bool {
+	return strings.TrimSpace(r.ToAlias) != "" ||
+		strings.TrimSpace(r.ToAgentID) != "" ||
+		strings.TrimSpace(r.ToDID) != "" ||
+		strings.TrimSpace(r.ToStableID) != "" ||
+		strings.TrimSpace(r.ToAddress) != ""
+}
+
+// AddressMailConversation gives a request that continues a conversation and
+// names no recipient the recipient that its conversation has, read from the
+// service. Sending the request does this first, once. A caller that has
+// another read to make before the send calls it beside that read; the send
+// then reads nothing again. req.EncryptE2EE must already be what the send
+// will use: it chooses how the recipient is named.
+func (c *Client) AddressMailConversation(ctx context.Context, req *SendMessageRequest) error {
+	if req == nil || req.conversationAddressed || req.namesRecipient() || strings.TrimSpace(req.ConversationID) == "" {
+		return nil
+	}
+	target, err := c.targetForMailConversation(ctx, strings.TrimSpace(req.ConversationID), req.EncryptE2EE)
+	if err != nil {
+		return err
+	}
+	switch target.kind {
+	case "address":
+		req.ToAddress = target.value
+	case "did":
+		if strings.HasPrefix(target.value, "did:aw:") {
+			req.ToStableID = target.value
+		} else {
+			req.ToDID = target.value
+		}
+	case "alias":
+		req.ToAlias = target.value
+	case "learned_e2ee":
+		req.E2EERecipient = target.recipient
+	}
+	req.conversationAddressed = true
+	return nil
+}
+
 func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, identityTarget bool) (*SendMessageResponse, error) {
 	if req == nil {
 		return nil, errors.New("aweb: request is required")
 	}
 	payload := *req
-	hasRecipient := strings.TrimSpace(payload.ToAlias) != "" ||
-		strings.TrimSpace(payload.ToAgentID) != "" ||
-		strings.TrimSpace(payload.ToDID) != "" ||
-		strings.TrimSpace(payload.ToStableID) != "" ||
-		strings.TrimSpace(payload.ToAddress) != ""
-	if !hasRecipient && strings.TrimSpace(payload.ConversationID) != "" {
-		target, err := c.targetForMailConversation(ctx, strings.TrimSpace(payload.ConversationID), payload.EncryptE2EE)
-		if err != nil {
-			return nil, err
-		}
-		switch target.kind {
-		case "address":
-			payload.ToAddress = target.value
-		case "did":
-			if strings.HasPrefix(target.value, "did:aw:") {
-				payload.ToStableID = target.value
-			} else {
-				payload.ToDID = target.value
-			}
-		case "alias":
-			payload.ToAlias = target.value
-		case "learned_e2ee":
-			payload.E2EERecipient = target.recipient
-		}
-		hasRecipient = strings.TrimSpace(payload.ToAlias) != "" ||
-			strings.TrimSpace(payload.ToAgentID) != "" ||
-			strings.TrimSpace(payload.ToDID) != "" ||
-			strings.TrimSpace(payload.ToStableID) != "" ||
-			strings.TrimSpace(payload.ToAddress) != ""
+	if err := c.AddressMailConversation(ctx, &payload); err != nil {
+		return nil, err
 	}
+	hasRecipient := payload.namesRecipient()
 	if payload.EncryptE2EE && payload.E2EEInherited {
 		// Inherited encryption is not a request for end to end: to a recipient
 		// whose verified key says aweb's hosted service holds it, send the
