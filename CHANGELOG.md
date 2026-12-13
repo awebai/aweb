@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Live drafts of a mail (this fork). `POST
+  /v1/messages/conversations/{conversation_id}/draft` shows the other
+  participants of a mail conversation a mail while its author writes it: the
+  SSE event `message_draft` on `GET /v1/events/stream`, with the whole text so
+  far. A draft is not stored, not signed and not replayed; the mail sent with
+  the same `message_id` replaces it. The wake path is unchanged. See
+  `docs/mail-and-chat.md`, "Live drafts of a mail".
 - Native `aweb org prepare --root-domain DOMAIN` saves protected founder
   custody offline and prints the exact DNS record and finish command.
   `aweb org create --root-domain DOMAIN NAME` resumes the same original or

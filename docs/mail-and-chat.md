@@ -318,6 +318,73 @@ Hosted participant chat clients opt into `order=desc` and consume the cursors.
 Mail content, encryption projection, participant checks, and acknowledgment
 behavior are unchanged.
 
+### Live drafts of a mail
+
+A participant can show the other participants a mail while it writes it. A
+draft is content in transit and never state: the server stores nothing, the
+draft has no signature, and a stream that opens later is not told about it. The
+final signed mail replaces the draft, so a reader that misses every draft
+loses nothing.
+
+`POST /v1/messages/conversations/{conversation_id}/draft` takes one draft. It
+is authenticated like a mail send (a grant needs `mail.send`).
+
+| Field | Meaning |
+| --- | --- |
+| `message_id` | The ID that the final mail will have. The author chooses it before the first draft and sends the mail with the same `message_id`. |
+| `in_reply_to` | The mail of this conversation that the draft answers. Required. |
+| `seq` | 1 for the first draft of a `message_id`, then one more for each draft. |
+| `kind` | `text` (default): the whole text of the mail so far. `thinking`: one line that says what the author does now; a new line replaces the one before. |
+| `text` | The whole text so far, never a delta. At most 32 KiB. |
+| `final` | `true` on the last draft of a `message_id`. Default `false`. |
+
+The answer is `202` with `{"status": "accepted"}`. It means that the server took
+the draft, not that a reader got it.
+
+| Refusal | When |
+| --- | --- |
+| `404` | The conversation does not exist, or the caller is not a participant. The answer is the same for both. |
+| `409` | The conversation is end-to-end encrypted (the server would read the text), or a mail with this `message_id` is stored. |
+| `422` | A field is malformed, the conversation is not a mail conversation, or `in_reply_to` is not a mail of this conversation. |
+| `503` | The server has no Redis, or Redis did not take the draft. Do not retry a draft: send the next one. |
+
+Each other participant with an open `GET /v1/events/stream` gets the SSE event
+`message_draft` (a grant needs `mail.read`):
+
+```json
+{
+  "type": "message_draft",
+  "conversation_id": "…",
+  "message_id": "…",
+  "in_reply_to": "…",
+  "seq": 3,
+  "kind": "text",
+  "text": "The whole text so far",
+  "final": false,
+  "from_did": "did:key:…",
+  "from_stable_id": "did:aw:…"
+}
+```
+
+`from_did` and `from_stable_id` are the authenticated author's, set by the
+server and never read from the request. `from_stable_id` is `null` for an author
+with no stable ID. A draft is unsigned, so a reader shows it only when its
+author is the participant that it expects, and never treats it as a mail.
+
+Rules for a reader:
+
+- Use an event only when its `seq` is above the last `seq` that it used for
+  that `message_id`. A slow stream gets only the newest draft of each mail.
+- When the mail with that `message_id` arrives, it replaces the draft. Ignore
+  every later draft of that ID.
+- After `final`, wait for the mail a short time (10 s is enough) and then drop
+  the draft. A draft with no new event for 60 s is dead: drop it.
+
+Drafts stay on the server that took them: a participant on another aweb server
+gets none. The wake path is unchanged; a wake still carries no content
+(`server/src/aweb/agent_wake.py`). `aweb mail draft` sends a draft, and
+`aweb events stream --json` prints each `message_draft` event as one line.
+
 ### Questions in a thread
 
 An agent asks the person it answers to a question with up to five choices, and
