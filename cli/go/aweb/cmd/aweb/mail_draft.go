@@ -48,7 +48,7 @@ func (l draftLine) draft() awid.MessageDraft {
 func newMailDraftCmd() *cobra.Command {
 	var conversationID, messageID, inReplyTo, kind, body, bodyFile string
 	var seq int
-	var final, stdin bool
+	var final, stdin, local bool
 	cmd := &cobra.Command{
 		Use:   "draft",
 		Short: "Show a mail to its readers while you write it",
@@ -61,7 +61,12 @@ func newMailDraftCmd() *cobra.Command {
 			"conversation_id, message_id, in_reply_to, seq, kind, text and final, until the\n" +
 			"input ends. When drafts arrive faster than the server takes them, only the\n" +
 			"newest draft of each mail is sent. A draft that fails is reported on standard\n" +
-			"error and not sent again.",
+			"error and not sent again.\n\n" +
+			"With --local, send nothing to the server: hand each draft to the event streams\n" +
+			"that this user runs on this machine with --local-drafts. It is a stopgap for a\n" +
+			"server that has no live drafts, for one machine and one user. The draft's\n" +
+			"author is this home's member; no server checks the conversation, and with no\n" +
+			"stream the draft is lost.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			single := conversationID != "" || messageID != "" || inReplyTo != "" || seq != 0 ||
@@ -70,6 +75,39 @@ func newMailDraftCmd() *cobra.Command {
 				return errors.New("--stdin reads every field from its lines; it takes no other draft flag")
 			}
 			ctx := commandContext(cmd)
+			if local {
+				send, done, err := newLocalDraftSend(cmd)
+				if err != nil {
+					return err
+				}
+				defer done()
+				if stdin {
+					return sendDraftLines(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), func(ctx context.Context, draft awid.MessageDraft) error {
+						_, err := send(ctx, draft)
+						return err
+					})
+				}
+				text, err := resolveMailBody(body, bodyFile)
+				if err != nil {
+					return err
+				}
+				draft := awid.MessageDraft{
+					ConversationID: strings.TrimSpace(conversationID),
+					MessageID:      strings.TrimSpace(messageID),
+					InReplyTo:      strings.TrimSpace(inReplyTo),
+					Seq:            seq,
+					Kind:           kind,
+					Text:           text,
+					Final:          final,
+				}
+				streams, err := send(ctx, draft)
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, map[string]any{"status": "local", "streams": streams, "message_id": draft.MessageID, "seq": draft.Seq}, func(any) string {
+					return fmt.Sprintf("Draft %d of message %s handed to %d local event stream(s)\n", draft.Seq, draft.MessageID, streams)
+				})
+			}
 			if stdin {
 				c, err := newMessagingClient(ctx, cmd, keysUnused)
 				if err != nil {
@@ -113,6 +151,7 @@ func newMailDraftCmd() *cobra.Command {
 	cmd.Flags().StringVar(&body, "body", "", "The whole text so far (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the whole text so far from this file")
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read drafts from standard input, one JSON object for each line")
+	cmd.Flags().BoolVar(&local, "local", false, "A stopgap: hand the drafts to this user's event streams on this machine (events stream --local-drafts), and send nothing to the server")
 	return cmd
 }
 

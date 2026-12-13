@@ -385,6 +385,47 @@ gets none. The wake path is unchanged; a wake still carries no content
 (`server/src/aweb/agent_wake.py`). `aweb mail draft` sends a draft, and
 `aweb events stream --json` prints each `message_draft` event as one line.
 
+#### The local path, a stopgap
+
+A service that has no draft route refuses every draft. Until it has one, the
+client can carry drafts on one machine, for one user. This is a stopgap: it is
+off by default, it is not part of the protocol, and it goes when the service
+takes drafts.
+
+- `aweb mail draft --local` sends nothing to the service. It writes each draft
+  as a `message_draft` event, with the same fields, to the event streams that
+  listen on this machine.
+- `aweb events stream --json --local-drafts` listens for them and prints each
+  one as a `message_draft` line. A reader cannot tell it from a line of the
+  service, and follows the same rules.
+
+A listening stream has a socket of its own in `aweb/drafts` under the user's
+runtime folder (`XDG_RUNTIME_DIR`, else `/run/user/<uid>`). The folders have
+the mode `0700` and each socket `0600`, and the client refuses a folder that
+another user can enter. With no stream that listens, a local draft is lost,
+and that is no error. Unix only.
+
+Its limits:
+
+- **One machine, one user.** The agent that writes and the stream that reads
+  run on the same machine as the same user. A reader on another machine, or
+  another user, gets nothing.
+- **No server checks a local draft.** `aweb mail draft --local` takes the
+  author (`from_did`, `from_stable_id`) from its own home's team certificate,
+  never from a flag or an input line, and the stream sets no field: it prints
+  a line only when it is a whole, well-formed draft. But nobody checks that
+  the author is a participant of the conversation, that `in_reply_to` is a
+  mail of it, that the conversation is not encrypted, or that the mail is not
+  sent yet.
+- **A local draft is from some process of the user, and the stream cannot say
+  which.** Every process of the user can write to the socket, and can also
+  read the agent's key. So a local draft proves no more than its socket: this
+  user wrote it. The reader's rules cover that: a draft is never a mail, a
+  reader shows it only from the author that it expects in the conversation
+  that is open, and the signed mail replaces it.
+- A stream prints the local drafts of every agent of the user, whatever the
+  stream's own identity. It filters nothing: the reader does.
+
 ### Questions in a thread
 
 An agent asks the person it answers to a question with up to five choices, and

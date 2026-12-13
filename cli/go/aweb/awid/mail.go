@@ -1057,25 +1057,34 @@ type MessageDraft struct {
 // MaxMessageDraftTextBytes is the server's bound on a draft's text.
 const MaxMessageDraftTextBytes = 32 * 1024
 
+// Validate refuses a draft that no reader would take, and sets the default
+// kind. It asks nothing of a server.
+func (d *MessageDraft) Validate() error {
+	if !IsUUID(d.ConversationID) || !IsUUID(d.MessageID) || !IsUUID(d.InReplyTo) {
+		return errors.New("aweb: a draft needs the UUIDs of its conversation, its message and the mail it answers")
+	}
+	if d.Seq < 1 {
+		return errors.New("aweb: a draft's seq starts at 1")
+	}
+	switch d.Kind {
+	case "":
+		d.Kind = "text"
+	case "text", "thinking":
+	default:
+		return fmt.Errorf("aweb: a draft's kind is text or thinking, not %q", d.Kind)
+	}
+	if len(d.Text) > MaxMessageDraftTextBytes {
+		return fmt.Errorf("aweb: a draft's text is at most %d bytes", MaxMessageDraftTextBytes)
+	}
+	return nil
+}
+
 // SendMessageDraft shows the other participants of a mail conversation a
 // mail while it is written. It is unsigned and best effort: a draft that
 // fails is not retried, the next one replaces it.
 func (c *Client) SendMessageDraft(ctx context.Context, draft MessageDraft) error {
-	if !IsUUID(draft.ConversationID) || !IsUUID(draft.MessageID) || !IsUUID(draft.InReplyTo) {
-		return errors.New("aweb: a draft needs the UUIDs of its conversation, its message and the mail it answers")
-	}
-	if draft.Seq < 1 {
-		return errors.New("aweb: a draft's seq starts at 1")
-	}
-	switch draft.Kind {
-	case "":
-		draft.Kind = "text"
-	case "text", "thinking":
-	default:
-		return fmt.Errorf("aweb: a draft's kind is text or thinking, not %q", draft.Kind)
-	}
-	if len(draft.Text) > MaxMessageDraftTextBytes {
-		return fmt.Errorf("aweb: a draft's text is at most %d bytes", MaxMessageDraftTextBytes)
+	if err := draft.Validate(); err != nil {
+		return err
 	}
 	var out struct {
 		Status string `json:"status"`
