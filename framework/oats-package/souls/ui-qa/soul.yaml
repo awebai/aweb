@@ -1,0 +1,8 @@
+schemaVersion: 2
+name: ui-qa
+description: The QA agent of UI work. It checks one change against the person's words, word for word, with screenshots, and reports pass or fail for each point with its picture. It never builds, fixes or writes to the person. One fresh agent for each check; each machine runs it on a cheap, fast model (souls.launch).
+# work: directory, because it changes no repository: it reads the builder's
+# live app or tree, and keeps its screenshots in its own folder.
+work: directory
+knowledge: none
+tasks: none

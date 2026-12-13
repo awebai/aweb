@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const CAPABILITY_PATH = "capabilities/oats-knowledge-theory";
 export const DISTRIBUTION_PACKAGE_ID = "oats.framework";
-export const DISTRIBUTION_CAPABILITIES = [CAPABILITY_PATH, "capabilities/oats-core", "capabilities/oats-setup", "capabilities/oats-support", "capabilities/oats-onboarding", "capabilities/oats-coordination-setup", "capabilities/aweb-messaging"];
+export const DISTRIBUTION_CAPABILITIES = [CAPABILITY_PATH, "capabilities/oats-core", "capabilities/oats-setup", "capabilities/oats-support", "capabilities/oats-onboarding", "capabilities/oats-coordination-setup", "capabilities/aweb-messaging", "capabilities/aweb-threads"];
 // Dev-only validators load lazily so syntax-only checks (release lane, --syntax-only)
 // work in a checkout without node_modules; a missing dependency then fails only
 // the manifest/frontmatter checks that actually need it.
@@ -37,6 +37,8 @@ const PACKAGE_SOULS = [
   { path: SETUP_EXPERT_PATH, name: "oats-setup-expert", work: "directory", capabilities: { "oats.setup": { from: "here" }, "oats.onboarding": { from: "here" }, "oats.coordination-setup": { from: "here" } }, why: "the setup expert reads oats.setup, oats.onboarding and oats.coordination-setup from its own package" },
   // work: workspace, because the organisation's directory is where the file it edits is.
   { path: "souls/aweb-agent", name: "aweb-agent", work: "workspace", capabilities: undefined, why: "it needs nothing but what every agent of aweb's has" },
+  // work: directory, because it changes no repository; the machine picks its cheap, fast model.
+  { path: "souls/ui-qa", name: "ui-qa", work: "directory", capabilities: undefined, why: "it looks and reports; its instructions are its own" },
 ];
 
 function inside(root, path) {
