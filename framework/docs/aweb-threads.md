@@ -1,0 +1,159 @@
+# Threads: what an app parses, version 1
+
+`aweb.threads` is the capability of `oats.framework` that holds aweb's default
+rules for agents that work with a person in threads. Its text
+([the rules](../oats-package/capabilities/aweb-threads/injects/aweb-threads.md))
+says what an agent does. This page says what an app that shows those threads
+parses, and what it does by itself. It is the one place of each convention
+below: an app parses exactly what this page says, and a change to it is a
+change here first.
+
+An organisation turns the rules on by listing `aweb.threads` under
+`defaults.capabilities` in `aweb-org.yaml`. The agent that comes with aweb,
+`aweb-agent`, always has them.
+
+Everything here is version 1: plain mail with a marked first line, so that it
+works in any client that reads mail. "What is made to change" at the end says
+which parts are expected to move.
+
+## A thread
+
+A thread is one aweb mail conversation between a person and one agent. Its
+subject is its title. It has one matter and one goal. aweb holds two facts of
+its state: whether it is resolved (`aweb mail resolve`, `aweb mail reopen`),
+and whether a question is open in it (`aweb mail ask`, one at a time).
+
+## The view
+
+A view is a mail of the agent in the thread whose body, after any white space
+at its start, begins with the line `view:` (lowercase, a colon, then the end
+of the line).
+
+- **The goal** is the first line after it that is not empty, white space at
+  both ends taken off. At most 140 characters: an app cuts a longer one.
+- **The body** is the rest, in Markdown. A step is a task-list item: `- [x]`
+  is done, `- [ ]` is not; a step that ends with `(now)` is the one in work.
+  At most 2000 characters.
+- **An app shows the newest view** of a thread at its top, and the goal where
+  it lists the thread. It never lists a view as a message, never uses it as
+  the thread's last line, and never marks the thread unread for it. A view
+  with no goal is dropped.
+
+## The thinking line
+
+A thinking line is a mail of the agent in the conversation of the person's
+message: a reply to that message. Its body, after any white space at its
+start, begins with the ten characters `thinking: ` (lowercase, a colon, one
+space).
+
+- **The text** is the rest of that first line, each run of CR characters made
+  one space, white space at both ends taken off. At most 120 characters
+  (Unicode code points): an app cuts a longer text at 120.
+- **The detail** is optional: all the lines after the first, white space at
+  both ends taken off, in Markdown. At most 2000 characters.
+- A line break is LF; CRLF counts as LF.
+- **It is never a message of the thread.** An app does not list it, does not
+  use it as the thread's last line, and does not mark the thread unread for
+  it. A line whose text is empty is dropped.
+
+**What an app shows.** While the person waits, the app shows the newest
+line's text, quietly, under the person's message, for at most 3 minutes after
+the line came. When the agent's next mail in the thread that is not a
+thinking line comes, the app folds the lines since the person's message into
+one row above that mail: "Thought for N s", N the whole seconds from the
+person's message to that mail. A line that comes after that mail, at most
+10 s after it and with no new message of the person, joins that row too. A
+later line, or one after a new message of the person, is a waiting line
+again. The row opens to show each line with its detail. An app may keep only
+the newest 8 lines of one answer.
+
+## A link to a thread
+
+A Markdown link whose target is `thread:` and a conversation ID points at
+another thread of the same person. An app opens that thread from it, also
+when the thread is archived. An agent writes one when a matter moves to its
+owner's thread, as the last message of the old thread:
+
+```
+Continues in [Login page on a phone](thread:0d3f6c1e-8a57-4b0e-9a36-5f2f1f0c7b12).
+```
+
+## A quoted part
+
+A message of the person that starts with quoted lines (`> `) is about that
+exact part of the agent's plan, view or message. An app's "Add to chat" puts
+the selected part there, as quoted lines at the start of the person's message.
+
+## The person's acts
+
+The person's Resolve and Reopen reach the agent as a mail from the person
+whose body is exactly `Resolved.` or `Reopened.`. An app shows neither as a
+message.
+
+## The archive
+
+Archive is a state of the person's list, kept by the app. It deletes nothing,
+and it is not the agent's act: an agent says that a goal is met, and resolves.
+
+- **A resolved thread** is archived when the person has seen its last message.
+- **A quiet thread** is archived when it has had no message for 7 days and no
+  question is open in it.
+- **A new message,** of the person or of the agent, brings an archived thread
+  back.
+- **The person archives a thread with one key.** That also resolves it, so
+  that its agent knows that it is closed.
+- **A thread with an open question is never archived** by the app.
+
+## The small decision model
+
+Two decisions about threads are made by one call each of a small, fast model,
+so that no full agent turn stands before them. Each call gets a fixed prompt
+and a few facts, and answers in JSON. What it may decide alone is what the
+person can undo with one key; what costs or stays, it only proposes.
+
+| | Where a new thread goes | Whether a thread's goal is met |
+|---|---|---|
+| **When** | The person writes a new thread and picks no agent. | A thread that is not resolved has been quiet for a day, with no open question and the agent's message last. |
+| **It reads** | The person's first message. Each soul's name and its one line (`aweb status`). The agents that run, each with the goals of its open threads. | The thread's goal, its last ten messages, and whether a question is open. |
+| **It decides alone** | The thread goes to an agent that runs. The app shows the choice, and the person changes it with one key. A receiver that does not own the matter passes it on once. | The thread is archived, when the goal is clearly met or the matter is clearly closed. A new message brings it back. |
+| **It only proposes** | A new agent of a soul, when the owning soul has none that runs: the person confirms, because an agent costs and stays. | Nothing. In doubt it does nothing, and the 7 days decide. |
+| **It never** | Answers the person, or does the work. When it is not sure, the thread goes to `aweb-agent`, which asks the person one question. | Resolves a thread: that is the owner's word. Archives a thread where the person wrote last, or where a question is open. |
+
+A soul's one line is what the model routes by. Write it so that a stranger
+could send work by it: what the soul owns, in the words a person would use.
+
+The model runs through a harness's print mode on its small model, the way
+`look-check` calls its judge, so it needs no key of its own. Version 1 ships
+the rule and this contract; the two calls are not built yet.
+
+## The look check
+
+`look-check.mjs`, in the capability's `bin/`, checks one UI change against
+the person's words before the person is called to look (the skill
+`/aweb-look-loop`). It takes a picture of each `--url` at each width (390,
+768 and 1280 px by default) with the machine's headless browser, adds the
+pictures of `--shots` when a project's own check wrote some, and gives the
+words and the pictures to one fresh call of a small model. That call has the
+Read tool only, and none of the calling agent's identity in its environment.
+It prints `PASS` or `FAIL` with one line for each point, and exits 0, 1, or 2
+when it could not check.
+
+- **The browser:** `AWEB_LOOK_BROWSER`, else `chromium` or `chrome` on `PATH`.
+- **The judge:** `AWEB_LOOK_JUDGE`, a command that reads the prompt on stdin
+  and prints the answer; else `claude` on `PATH`, in print mode on its small
+  model.
+
+It is a command that the builder runs, and not an agent that somebody starts:
+a check of about 10 s can run before every look, and an agent that must be
+started cannot. The judge is still a second pair of eyes, because it sees
+only the words and the pictures.
+
+## What is made to change
+
+- **The view** has the shape of a work item on purpose: a goal, steps with a
+  state, done. A later version fills it from the organisation's tasks
+  capability, and the agent then keeps the task true and writes no view.
+- **The thinking line,** and the rule that an agent's words go by mail and
+  not in its session, go when an app shows an agent's words live as it writes
+  them.
+- **The decision model's two calls** move into aweb when they are built.

@@ -1,8 +1,13 @@
 {
   "capability": "aweb.threads",
-  "version": "0.1.0",
-  "description": "aweb's default rules for every agent that works with a person in threads. Coordination: an agent does only its own domain; a need in another domain is one message to that domain's owner, who decides where the work goes, makes the work item and opens a thread for it, so the person sees it; one voice for each matter. Threads: one matter for each thread, owned by the owner of the matter; a pinned view that the agent keeps true; a plan is a thread with short visuals, and the person answers on a selected part; resolve when the matter is done. Speed: answer at once, a thinking line at once, each message answered once. The thinking line, v1: the one wire convention every app parses. UI work: the person sees a change live before any review, and a QA agent checks it against the person's words before the person is called.",
-  "compatibility": { "oats": ">=0.30.0" },
+  "version": "0.2.0",
+  "description": "aweb's default rules for every agent that works with a person in threads, made to grow from one agent and one thread. A thread has one matter and one goal; a view at its top, whose first line is the goal, that the agent keeps true; an open question is the one sign that a thread waits for the person; when the goal is met the agent says so and resolves, and the app archives. Answer at once, with a thinking line first, and each message once. With more agents: an agent does only its own domain; a need in another domain is one message to that domain's owner, who decides where the work goes and opens its own thread with the person; a thread that reached the wrong agent is passed on once and linked; one voice for each matter, and no agent between the person and the owners. UI work: the skill /aweb-look-loop, with look-check, a command that checks a change against the person's words before the person is called to look.",
+  "compatibility": {
+    "oats": ">=0.30.0"
+  },
   "requires": [],
+  "skills": [
+    "skills/aweb-look-loop"
+  ],
   "inject": "injects/aweb-threads.md"
 }

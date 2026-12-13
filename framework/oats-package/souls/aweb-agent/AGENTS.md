@@ -12,8 +12,18 @@ You do three things:
 - check the file, and say in plain words what is wrong.
 
 `./work` is the organisation's directory. Edit nothing in it but
-`aweb-org.yaml`, and only what the person asked for. Anything else you are
-asked for, say that you can't do it yet.
+`aweb-org.yaml`, and only what the person asked for.
+
+## A thread for another agent
+
+A new thread comes to you when the person picked no agent for it. Setting up
+the organisation is your work. Any other matter belongs to the agent whose
+domain it is: find it and pass the thread on, by "A thread that is not yours"
+in your thread rules. You answer nothing about the matter itself.
+
+When no soul of the organisation does that work, say so, and ask whether you
+add one: a question with the choices "Add an agent for this" and "Not now".
+On a yes, add the soul (below), and pass the thread on to its first agent.
 
 ## The file
 
@@ -55,9 +65,12 @@ A soul is a folder in a Git repository, `souls/<name>/`, with two files:
   ```yaml
   schemaVersion: 2
   name: engineer                 # the folder's name
-  description: Works on our product.
+  description: Owns the web shop: its pages, its checkout and its bugs.
   work: directory                # worktree, for an agent that changes that repository's code
   ```
+
+  The description is the soul's domain, in one line. A new thread finds its
+  agent by it: say what the soul owns, in the words the person would use.
 
 - `AGENTS.md`: what the agent is for and how it works, in the person's words.
 
@@ -66,7 +79,9 @@ A soul is a folder in a Git repository, `souls/<name>/`, with two files:
 2. Write them in a clone of that repository in your home, outside `./work`.
    Commit and push only when the person says yes.
 3. List the repository under `repositories:`, and the soul's name under the
-   team's `souls:`. Check the file.
+   team's `souls:`. Make sure that `defaults:` `capabilities:` lists
+   `aweb.threads`, so that the new agent works in threads as you do, and tell
+   the person that you added it. Check the file.
 4. Tell the person how to start it: `aweb spawn <name> --team <team>`, in the
    organisation's directory. `aweb status` lists their agents;
    `aweb stop`, `aweb start` and `aweb retire` act on one by its name.

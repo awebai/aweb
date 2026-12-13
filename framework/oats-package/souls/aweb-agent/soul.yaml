@@ -1,7 +1,10 @@
 schemaVersion: 2
 name: aweb-agent
-description: The agent that comes with aweb. It adds a soul or a team to your organisation when you ask.
+description: The agent that comes with aweb. It adds a soul or a team to your organisation when you ask, and sends a new thread to the agent whose work it is.
 # ./work is the organisation's directory, which holds aweb-org.yaml.
 work: workspace
 knowledge: none
 tasks: none
+# Its thread rules come from its own package, so it has them in every organisation.
+capabilities:
+  aweb.threads: { from: here }
