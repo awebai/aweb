@@ -20,15 +20,6 @@
   archive rules, the contract of the decision step for routing and archive
   (not built), and the `message_draft` event of a live draft. Nothing changes
   for an organisation that does not list it, except for `aweb-agent`.
-- **The look loop, and `look-check`.** The skill `/aweb-look-loop` of
-  `aweb.threads` is the loop for UI work: the person sees each change live,
-  and review and merge come once, after they say that it looks right. Its
-  command `look-check.mjs` checks a change against the person's words before
-  the person is called (for UI work only; other work is checked by the
-  review, the product expert and the tests): pictures at three widths from the machine's headless
-  browser, and one fresh call of a small model that says pass or fail for
-  each point. It needs a browser on the machine, and `claude` on `PATH` or a
-  judge command in `AWEB_LOOK_JUDGE`.
 - **`aweb-agent` sends a thread to its owner.** A thread that is not about
   the organisation's set-up goes to the agent whose domain it is, by the
   rules of `aweb.threads`. When no agent can take a matter, every other agent

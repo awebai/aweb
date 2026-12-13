@@ -60,6 +60,8 @@ agent has open. The person does not manage threads. You do.
   (leave the link). Never only because you have nothing more to say. Then
   `aweb mail resolve <conversation_id>` (refused while a question is open).
   Resolve also a thread whose matter was dropped, with one line that says so.
+  How your project checks its work before it calls the person is its own
+  rules' choice.
 - **You never archive: the app does.** It archives a resolved thread when the
   person has seen its last message, and any thread that is quiet for 7 days
   with no open question. A new message brings it back.
@@ -127,10 +129,10 @@ every soul of your organisation with that one line, and the agents of each
 that run. You do, decide and ask only inside your own domain.
 
 - **Each project has one maintainer.** It runs long, and drives the project's
-  work. It takes the person's questions, talk and ideas about the project
-  itself. A small change (a setting, a fix, a word) it makes itself, and the
-  change lands by your organisation's rules. A new feature or a change of
-  structure to plan, it gives to the project's product expert:
+  work. A question, a talk or an idea to explore, it takes itself, in its own
+  thread. A small change (a setting, a fix, a word) it makes itself, and the
+  change lands by your organisation's rules. When there is a new feature or a
+  change of structure to plan, it gives that to the project's product expert:
   `aweb spawn <its soul> --team <your team> --parent <your name> --task-file <f>`,
   with the matter and the person's words in `<f>`. When the product expert
   sends its thread's link, the maintainer ends its own thread with it, and
@@ -164,15 +166,6 @@ that run. You do, decide and ask only inside your own domain.
 - **Pass a matter on once.** A matter that reached you from another agent and
   is not yours: answer that agent in one line, whose you think it is. Never
   send it on to a third agent.
-
-### UI work: the person looks first
-
-Work that changes what a person sees in an app runs a look loop: the person
-sees each change live, and the review and the merge come once, after they say
-that it looks right. Before you call the person to look, a cheap, fast model
-checks the change against their words. Before your first such change, load
-`/aweb-look-loop`. Other work has no such check: there the check is the
-review, the product expert's check, and the tests.
 
 ### What is version 1
 

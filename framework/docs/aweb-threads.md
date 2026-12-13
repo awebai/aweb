@@ -181,7 +181,7 @@ harness has one. One of these answers it:
 
 - **The small model of the person's own subscription,** through their
   harness's print mode: a small Claude, Gemini or OpenAI model. It needs no
-  key. `look-check` calls its judge this way.
+  key.
 - **A decision model by API key:** a model made for this shape, context in
   and a structured decision out. It needs a key, and it is never required.
 - **Rules only, with no model.** A new thread with no agent picked goes to
@@ -195,28 +195,6 @@ A soul's one line is what the step routes by. Write it so that a stranger
 could send work by it: what the soul owns, in the words a person would use.
 
 Version 1 ships the rule and this contract. The step is not built yet.
-
-## The look check
-
-`look-check.mjs`, in the capability's `bin/`, checks one UI change against
-the person's words before the person is called to look (the skill
-`/aweb-look-loop`). It takes a picture of each `--url` at each width (390,
-768 and 1280 px by default) with the machine's headless browser, adds the
-pictures of `--shots` when a project's own check wrote some, and gives the
-words and the pictures to one fresh call of a small model. That call has the
-Read tool only, and none of the calling agent's identity in its environment.
-It prints `PASS` or `FAIL` with one line for each point, and exits 0, 1, or 2
-when it could not check.
-
-- **The browser:** `AWEB_LOOK_BROWSER`, else `chromium` or `chrome` on `PATH`.
-- **The judge:** `AWEB_LOOK_JUDGE`, a command that reads the prompt on stdin
-  and prints the answer; else `claude` on `PATH`, in print mode on its small
-  model.
-
-It is a command that the builder runs, and not an agent that somebody starts:
-a check of about 10 s can run before every look, and an agent that must be
-started cannot. The judge is still a second pair of eyes, because it sees
-only the words and the pictures.
 
 ## Agents that are not threads
 
