@@ -143,6 +143,7 @@ if (args[0] === "channel") {
   process.on("SIGTERM", () => process.exit(0));
   setInterval(() => {}, 1000);
 } else if (args[0] === "mail" && args[1] === "draft") {
+  appendFileSync(dir + "/draft-args.jsonl", JSON.stringify(args) + "\\n");
   require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => appendFileSync(dir + "/drafts.jsonl", line + "\\n"));
 } else {
   const file = args.indexOf("--body-file");
@@ -157,7 +158,7 @@ const text = (index, piece) => ({ type: "content_block_delta", index, delta: { t
 const START = { type: "message_start", message: {} };
 const mail = (meta = {}, content = "What is 2 + 2?") => ({ kind: "mail", content, deliveryIntent: "wake", meta: { from: "acme.com/joan", message_id: MAIL, conversation_id: THREAD, trust_status: "verified", ...meta } });
 
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "" }) {
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {} }) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
@@ -171,10 +172,10 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   stdout.on("data", (chunk) => { shown += chunk; });
   stderr.on("data", (chunk) => { shown += chunk; });
   if (typed) stdin.write(typed);
-  const env = { PATH: bin, STAND_IN_DIR: dir, AWEB_STANDING_CLIENT: join(bin, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(home, ".aweb-standing-seat") };
+  const env = { PATH: bin, STAND_IN_DIR: dir, AWEB_STANDING_CLIENT: join(bin, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(home, ".aweb-standing-seat"), ...more };
   const status = await runBridge({ argv: ["--model", "opus", "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals: new EventEmitter() });
   const lines = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
-  return { status, home, shown, drafts: lines("drafts.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
+  return { status, home, shown, drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
 }
 
 test("a mail is answered by the turn's text: drafts while it is written, the thinking line as a mail, then one reply under the drafts' ID", async (t) => {
@@ -209,6 +210,28 @@ test("a mail is answered by the turn's text: drafts while it is written, the thi
   assert.equal(r.client[2].body, "The answer is 4.\n");
   assert.equal(r.client[2].args[r.client[2].args.indexOf("--draft-message-id") + 1], id);
   assert.doesNotMatch(JSON.stringify([r.drafts, r.client]), /subagent/, "a subagent's text is not the agent's reply");
+});
+
+test("AWEB_STREAM_DRAFTS=local hands the drafts to the local event streams; the reply is still a mail of the service", async (t) => {
+  const turns = [[START, text(0, "Four.")]];
+  const service = await bridge(t, { awakenings: [mail()], turns });
+  assert.deepEqual(service.draftArgs, [["mail", "draft", "--stdin"]]);
+
+  const local = await bridge(t, { awakenings: [mail()], turns, env: { AWEB_STREAM_DRAFTS: "local" } });
+  assert.equal(local.status, 0, local.shown);
+  assert.deepEqual(local.draftArgs, [["mail", "draft", "--stdin", "--local"]]);
+  const last = local.drafts.at(-1);
+  assert.deepEqual([last.text, last.final, last.conversation_id, last.in_reply_to], ["Four.", true, THREAD, MAIL]);
+  const reply = local.client.at(-1);
+  assert.deepEqual(reply.args.slice(0, 3), ["mail", "reply", MAIL]);
+  assert.equal(reply.args[reply.args.indexOf("--draft-message-id") + 1], last.message_id);
+  assert.ok(!reply.args.includes("--local"));
+
+  // Another value is a mistake in the launch configuration: the bridge says so and starts nothing.
+  const other = await bridge(t, { awakenings: [mail()], turns, env: { AWEB_STREAM_DRAFTS: "socket" } });
+  assert.equal(other.status, 2);
+  assert.match(other.shown, /AWEB_STREAM_DRAFTS is "local" or unset, not "socket"/);
+  assert.deepEqual([other.draftArgs, other.client, other.claudeArgs], [[], [], []]);
 });
 
 test("a mail that needs no reply gets none: no mail, and a draft that was shown is ended", async (t) => {

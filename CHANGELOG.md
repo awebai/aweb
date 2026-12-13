@@ -16,6 +16,12 @@
   each `message_draft` event as the server's object, and with `--keepalive`
   prints `{"type":"keepalive"}` when the stream is quiet, so that a reader
   can tell a dead stream from a quiet one.
+- A stopgap for a service that has no live drafts: `aweb mail draft --local`
+  hands each draft to the event streams that the same user runs on the same
+  machine with `aweb events stream --json --local-drafts`, over a socket in
+  the user's runtime folder, and sends nothing to the service. Off by default;
+  one machine, one user, and no server check. See `docs/mail-and-chat.md`,
+  "The local path, a stopgap".
 - Native `aweb org prepare --root-domain DOMAIN` saves protected founder
   custody offline and prints the exact DNS record and finish command.
   `aweb org create --root-domain DOMAIN NAME` resumes the same original or

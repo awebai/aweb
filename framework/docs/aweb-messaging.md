@@ -390,6 +390,24 @@ Its limits:
 - The service must know live drafts. Where it does not, each draft is
   refused, and the reply still arrives as one mail.
 
+**A service with no live drafts: the local path.** With
+`AWEB_STREAM_DRAFTS: local` in the launch configuration's `env`, the bridge
+hands its drafts to the event streams that the same user runs on the same
+machine with `aweb events stream --json --local-drafts`, and sends none to the
+service. The reply and the thinking lines are mails of the service as before.
+It is a stopgap for one machine and one user, with no server check
+([The local path, a stopgap](../../docs/mail-and-chat.md)).
+
+```yaml
+launch-configs:
+  claude-stream:
+    harness: claude
+    executable: /abs/path/to/aweb-messaging/bin/claude-stream.mjs
+    yolo: true
+    env:
+      AWEB_STREAM_DRAFTS: local
+```
+
 ## Retire
 
 Explicit retirement of a local seat ends its membership and releases its

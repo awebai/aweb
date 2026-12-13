@@ -7,7 +7,9 @@
 //   channel plugin does, and hands each to Claude as one turn;
 // - for a mail, the text Claude writes in that turn is the reply: the bridge sends it as live
 //   drafts while it is written (`aweb mail draft --stdin`) and as one signed mail under the drafts'
-//   message ID when the turn ends (`aweb mail reply --draft-message-id`);
+//   message ID when the turn ends (`aweb mail reply --draft-message-id`). With
+//   AWEB_STREAM_DRAFTS=local the drafts go to the event streams of the same user on this machine
+//   and not to the service (a stopgap: docs/mail-and-chat.md, "The local path, a stopgap");
 // - a line that starts with `thinking: ` is a thinking line: a `thinking` draft at once, and a mail
 //   of its own when the line is whole.
 //
@@ -108,6 +110,16 @@ export function readSeat(env) {
     if (!isAbsolute(value)) throw new Error(`${name} must be an absolute path`);
   }
   return { client, identityHome };
+}
+
+/** Where the bridge's drafts go: AWEB_STREAM_DRAFTS. Unset, to the seat's service
+ *  (`aweb mail draft --stdin`). `local`, to the event streams of the same user on this machine
+ *  (`--local`), a stopgap for a service that has no live drafts. The flags to add. */
+export function draftFlags(env) {
+  const path = env.AWEB_STREAM_DRAFTS || "";
+  if (path === "" || path === "service") return [];
+  if (path === "local") return ["--local"];
+  throw new Error(`AWEB_STREAM_DRAFTS is "local" or unset, not ${JSON.stringify(path)}`);
 }
 
 /** One awakening line of `aweb channel stdio`, or null (packages/channel-core stdio_wire.ts: a
@@ -216,8 +228,8 @@ const oneLine = (text, max = 300) => { const line = String(text).replace(/\s+/g,
 export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process }) {
   const launch = readBridgeArgs(argv);
   const say = (text) => io.stdout.write(`[${clock()}] ${text}\n`);
-  let seat, claudePath;
-  try { seat = readSeat(env); claudePath = findClaude(env); } catch (error) {
+  let seat, claudePath, draftArgs;
+  try { seat = readSeat(env); claudePath = findClaude(env); draftArgs = ["mail", "draft", "--stdin", ...draftFlags(env)]; } catch (error) {
     io.stderr.write(`aweb stream bridge: ${error.message}\n`);
     return Promise.resolve(2);
   }
@@ -256,7 +268,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const sendDraft = (draft) => {
       if (!drafter && now() - drafterStarted >= 1000) {
         drafterStarted = now();
-        const child = spawnChild(seat.client, clientArgs(["mail", "draft", "--stdin"]), { cwd, env, stdio: ["pipe", "ignore", "pipe"] });
+        const child = spawnChild(seat.client, clientArgs(draftArgs), { cwd, env, stdio: ["pipe", "ignore", "pipe"] });
         createInterface({ input: child.stderr }).on("line", (line) => { if (line.trim()) say(`draft: ${oneLine(line)}`); });
         child.stdin.on("error", () => {});
         child.once("error", (error) => { say(`drafts are off: ${error.message}`); if (drafter === child) drafter = null; });
