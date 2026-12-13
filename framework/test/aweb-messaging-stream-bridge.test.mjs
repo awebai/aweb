@@ -12,8 +12,8 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
-  BRIDGE_MARKER, BRIDGE_RULES, MAX_DRAFT_TEXT_BYTES, ReplyText, awakeningTurn, draftOf, isStreamBridge, markReadArgs, modelThinkingOptions,
-  readAwakening, readBridgeArgs, readMailEvent, replyTarget, runBridge,
+  BRIDGE_MARKER, BRIDGE_RULES, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, isStreamBridge, markReadArgs, modelThinkingOptions,
+  readAwakening, readBridgeArgs, readMailEvent, replyTarget, runBridge, stepText,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 
 const CAPABILITY = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging", import.meta.url));
@@ -99,6 +99,21 @@ test("before the answer, the newest of the agent's thinking line and the model's
   assert.equal(Buffer.byteLength(long.text), MAX_DRAFT_TEXT_BYTES);
 });
 
+test("a step's text is the call's description as one short line of plain text, and nothing where there is none", () => {
+  assert.equal(stepText(undefined), "");
+  assert.equal(stepText({ text: "Run the tests" }), "", "only a string is a description");
+  assert.equal(stepText("   "), "");
+  assert.equal(stepText("Run the tests"), "Run the tests");
+  // A line break, a tab, a control character and a character that turns the text's direction
+  // are a space: the description cannot make a second line or hide its words.
+  assert.equal(stepText("  Run the\ttests\r\nof the\u2028bridge\u0007 \u202Enow\u2066 "), "Run the tests of the bridge now");
+  assert.equal(stepText("é".repeat(MAX_STEP_CHARS)), "é".repeat(MAX_STEP_CHARS), "at the limit it is whole");
+  const long = stepText("😀".repeat(MAX_STEP_CHARS + 1));
+  assert.equal(long, `${"😀".repeat(MAX_STEP_CHARS - 1)}…`, "cut on a whole character, and the mark says so");
+  assert.equal(Array.from(long).length, MAX_STEP_CHARS, "the limit counts characters, the mark with them");
+  assert.equal(stepText(`${"😀".repeat(MAX_STEP_CHARS - 2)} and more words`), `${"😀".repeat(MAX_STEP_CHARS - 2)}…`, "no space before the mark");
+});
+
 test("a mail's event is read only as what the seat's client writes for a plain mail", () => {
   const line = (more) => JSON.stringify({ type: "mail_event", message_id: MAIL, conversation_id: THREAD, encrypted: false, ...more });
   assert.deepEqual(readMailEvent(line({})), { messageId: MAIL, conversationId: THREAD });
@@ -147,8 +162,9 @@ test("the turn's text answers a mail that was read; drafts need a plain conversa
 
 // ---- the bridge, with stand-ins ----
 
-// Claude: answers each user turn with the next scripted one (lines of its stream, and waits), then
-// a result; it ends after the last. It records its arguments and each turn it was given.
+// Claude: answers each user turn with the next scripted one (lines of its stream, whole lines of
+// its own, and waits), then a result; it ends after the last. It records its arguments and each
+// turn it was given.
 const CLAUDE = `#!${process.execPath}
 const { appendFileSync, readFileSync } = require("node:fs");
 const dir = process.env.STAND_IN_DIR;
@@ -163,6 +179,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   chain = chain.then(async () => {
     for (const step of steps) {
       if (step.wait) await new Promise((r) => setTimeout(r, step.wait));
+      else if (step.line) out(step.line);
       else out(step.sub ? { type: "stream_event", parent_tool_use_id: "toolu_1", event: step.sub } : { type: "stream_event", parent_tool_use_id: null, event: step });
     }
     out({ type: "result", subtype: "success", is_error: false });
@@ -202,6 +219,12 @@ const START = { type: "message_start", message: {} };
 const THINKS = { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } };
 const thought = (piece) => ({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: piece, estimated_tokens: 12 } });
 const THOUGHT = { type: "content_block_stop", index: 0 };
+// A tool call, as Claude gives it: the block's start in the stream while the call is written;
+// when the block is whole, a line of the agent's own message with the call and its input; and
+// the call's result, a line of the user's side. A subagent's lines name the call that runs it.
+const calls = (index, name, id) => ({ type: "content_block_start", index, content_block: { type: "tool_use", id, name, input: {} } });
+const called = (id, name, input, parent = null) => ({ line: { type: "assistant", parent_tool_use_id: parent, message: { role: "assistant", content: [{ type: "tool_use", id, name, input }] } } });
+const result = (id, parent = null) => ({ line: { type: "user", parent_tool_use_id: parent, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "the result's own words" }] } } });
 const EVENT = { type: "mail_event", message_id: MAIL, conversation_id: THREAD, encrypted: false };
 const mail = (meta = {}, content = "What is 2 + 2?") => ({ kind: "mail", content, deliveryIntent: "wake", meta: { from: "acme.com/joan", message_id: MAIL, conversation_id: THREAD, trust_status: "verified", ...meta } });
 
@@ -278,7 +301,7 @@ test("the first signs are two marks: `received` at the mail's event, `thinking_s
   assert.ok(!r.claudeArgs[0].includes("--settings"));
 });
 
-test("`thinking_started` is the first sign only: after the agent's own line, the model's thinking of a later round does not replace it", async (t) => {
+test("the model's thinking block is a sign only as the turn's first: after the agent's own line, the model's thinking of a later round does not replace it", async (t) => {
   const r = await bridge(t, {
     awakenings: [mail()],
     turns: [[START, THINKS, thought(""), THOUGHT, { wait: 150 }, text(1, "thinking: I look\n"), { wait: 150 }, START, THINKS, thought(""), { wait: 150 }, THOUGHT, text(1, "Done.")]],
@@ -301,6 +324,97 @@ test("once the answer was shown, every later draft is the answer: an open tag do
     [5, "text", "<kit-note tone=\"good\">Yes.</kit-note>", false],
     [6, "text", "<kit-note tone=\"good\">Yes.</kit-note>", true],
   ]);
+});
+
+const signs = (r) => r.drafts.map((d) => [d.seq, d.kind, d.text, d.final]);
+
+test("a turn with tools: each call is a `step` with its description and never its input, `thinking_started` follows its result, and the answer so far stays", async (t) => {
+  const r = await bridge(t, {
+    awakenings: [EVENT, mail()],
+    turns: [[START, THINKS, thought(""), THOUGHT, { wait: 150 }, text(1, "I look at the tests.\n"), { type: "content_block_stop", index: 1 }, { wait: 150 },
+      calls(2, "Bash", "toolu_a"), called("toolu_a", "Bash", { command: "cat /srv/private.key && npm test", description: "Run the  tests\nof the bridge" }), { wait: 150 }, result("toolu_a"), { wait: 150 },
+      // A tool that has no description of its call is a step with no text.
+      START, calls(0, "Read", "toolu_b"), called("toolu_b", "Read", { file_path: "/srv/private.key" }), { wait: 150 }, result("toolu_b"), { wait: 150 },
+      START, text(0, "They pass.")]],
+  });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(signs(r), [
+    [1, "received", "", false],
+    [2, "thinking_started", "", false],
+    [3, "text", "I look at the tests.", false],
+    [4, "step", "Run the tests of the bridge", false],
+    [5, "thinking_started", "", false],
+    [6, "step", "", false],
+    [7, "thinking_started", "", false],
+    [8, "text", "I look at the tests.\n\nThey pass.", false],
+    [9, "text", "I look at the tests.\n\nThey pass.", true],
+  ]);
+  const id = r.drafts[0].message_id;
+  for (const d of r.drafts) assert.deepEqual([d.conversation_id, d.message_id, d.in_reply_to], [THREAD, id, MAIL]);
+  // Never the command, the call's input or its result: not in a draft, and not in a mail.
+  assert.doesNotMatch(JSON.stringify([r.drafts, r.client]), /private\.key|npm test|the result's own words/);
+  assert.equal(r.client.at(-1).body, "I look at the tests.\n\nThey pass.\n");
+  assert.match(r.shown, /step: Run the tests of the bridge/);
+});
+
+test("calls of one message: a result that comes while the next call is written brings no `thinking_started`, and a call is one step", async (t) => {
+  const r = await bridge(t, {
+    awakenings: [mail()],
+    // Claude runs a call when its block is whole: the first result comes before the second
+    // call's line. A call's line that comes again is the same step.
+    turns: [[START, calls(0, "Bash", "toolu_a"), called("toolu_a", "Bash", { command: "a", description: "First" }), calls(1, "Bash", "toolu_b"), { wait: 80 }, result("toolu_a"), { wait: 80 },
+      called("toolu_b", "Bash", { command: "b", description: "Second" }), called("toolu_a", "Bash", { command: "a", description: "First" }), { wait: 80 }, result("toolu_b"), result("toolu_b"), { wait: 80 },
+      START, text(0, "Done.")]],
+  });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(signs(r), [[1, "step", "First", false], [2, "step", "Second", false], [3, "thinking_started", "", false], [4, "text", "Done.", false], [5, "text", "Done.", true]]);
+});
+
+test("a subagent's calls are not the agent's steps, and only Claude's own described tools give a step its text", async (t) => {
+  const r = await bridge(t, {
+    awakenings: [mail()],
+    turns: [[START, calls(0, "Agent", "toolu_a"), called("toolu_a", "Agent", { description: "Search the docs", prompt: "the prompt's own words" }),
+      called("toolu_sub", "Bash", { command: "ls", description: "A subagent's command" }, "toolu_a"), result("toolu_sub", "toolu_a"), { wait: 80 }, result("toolu_a"), { wait: 80 },
+      // Another tool's `description` is a part of its input.
+      START, calls(0, "mcp__tracker__create_issue", "toolu_c"), called("toolu_c", "mcp__tracker__create_issue", { description: "The customer's own words" }), { wait: 80 }, result("toolu_c"), { wait: 80 },
+      START, text(0, "Filed.")]],
+  });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(signs(r), [[1, "step", "Search the docs", false], [2, "thinking_started", "", false], [3, "step", "", false], [4, "thinking_started", "", false], [5, "text", "Filed.", false], [6, "text", "Filed.", true]]);
+  assert.doesNotMatch(JSON.stringify(r.drafts), /subagent|customer|prompt's own/);
+});
+
+test("the answer so far is sent before a step: a text draft that waits never comes after the status", async (t) => {
+  const r = await bridge(t, {
+    awakenings: [mail()],
+    // The second piece comes at once after the first draft, so its draft waits for the interval.
+    turns: [[START, text(0, "I check.\n"), text(0, "More words.\n"), calls(1, "Bash", "toolu_a"), called("toolu_a", "Bash", { command: "a", description: "Check it" }), { wait: 250 }, result("toolu_a"), { wait: 80 },
+      START, text(0, "Fine.")]],
+  });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(signs(r), [
+    [1, "text", "I check.", false],
+    [2, "text", "I check.\nMore words.", false],
+    [3, "step", "Check it", false],
+    [4, "thinking_started", "", false],
+    [5, "text", "I check.\nMore words.\n\nFine.", false],
+    [6, "text", "I check.\nMore words.\n\nFine.", true],
+  ]);
+});
+
+test("a step is a draft: a mail that takes no drafts and a turn that answers no mail show none", async (t) => {
+  const work = [START, calls(0, "Bash", "toolu_a"), called("toolu_a", "Bash", { command: "a", description: "Check it" }), { wait: 80 }, result("toolu_a"), START, text(0, "Yes.")];
+  const encrypted = await bridge(t, { awakenings: [mail({ encrypted: "true", decrypted: "true" })], turns: [work] });
+  assert.equal(encrypted.status, 0, encrypted.shown);
+  assert.deepEqual(encrypted.drafts, []);
+  assert.equal(encrypted.client.at(-1).body, "Yes.\n");
+  const task = await bridge(t, { prompt: "Your first task.", turns: [work] });
+  assert.equal(task.status, 0, task.shown);
+  assert.deepEqual(task.drafts, []);
+  // A mail that needs no reply: the step that was shown is ended.
+  const silent = await bridge(t, { awakenings: [mail()], turns: [[...work.slice(0, -1), text(0, "[no reply]")]] });
+  assert.equal(silent.status, 0, silent.shown);
+  assert.deepEqual(signs(silent), [[1, "step", "Check it", false], [2, "thinking_started", "", false], [3, "text", "", true]]);
 });
 
 test("with AWEB_STREAM_MODEL_THINKING=on the model's thinking text is a draft of its own kind, in every round, and never a mail", async (t) => {
