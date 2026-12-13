@@ -26,5 +26,6 @@
   judge command in `AWEB_LOOK_JUDGE`.
 - **`aweb-agent` sends a thread to its owner.** A thread that is not about
   the organisation's set-up goes to the agent whose domain it is, by the
-  rules of `aweb.threads`. When no agent does that work, it offers to add a
-  soul for it.
+  rules of `aweb.threads`. When no agent can take a matter, every other agent
+  passes the thread to `aweb-agent`, and it asks the person one question: to
+  start an agent of the soul that does that work, or to add a soul for it.

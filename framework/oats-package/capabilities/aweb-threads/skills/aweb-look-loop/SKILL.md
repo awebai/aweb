@@ -16,7 +16,8 @@ nothing slow stands before a look.
    Your project's rules name the command.
 2. **The person says what to change,** in the thread. Save their words to a
    file, word for word. Each point in them is one thing that the check looks
-   for. Never your own summary of them.
+   for. Never your own summary of them. In the first round, their words are
+   the request itself.
 3. **Change it, then check it,** before you call the person:
 
    ```bash

@@ -71,8 +71,10 @@ the newest 8 lines of one answer.
 
 A Markdown link whose target is `thread:` and a conversation ID points at
 another thread of the same person. An app opens that thread from it, also
-when the thread is archived. An agent writes one when a matter moves to its
-owner's thread, as the last message of the old thread:
+when the thread is archived. An agent writes one in two cases: when it opens
+a new thread for a new matter, in the thread where the matter came up; and
+when a matter moves to its owner's thread, as the last message of the old
+thread:
 
 ```
 Continues in [Login page on a phone](thread:0d3f6c1e-8a57-4b0e-9a36-5f2f1f0c7b12).
@@ -134,6 +136,12 @@ is; an answer that is not sure is never acted on.
 ```json
 { "archive": true, "sure": true, "why": "<one line>" }
 ```
+
+`sure` in a `route` answer is about the soul, not the agent. When several
+agents of the owning soul run, the step takes the one whose open goals are
+nearest to the matter, and the first one when the goals do not tell. Each of
+them can take the thread, so that choice is not a doubt. Without this rule a
+small model answers "not sure" for every soul that has two agents.
 
 | | Where a new thread goes | Whether a thread's goal is met |
 |---|---|---|

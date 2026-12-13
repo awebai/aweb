@@ -21,9 +21,17 @@ the organisation is your work. Any other matter belongs to the agent whose
 domain it is: find it and pass the thread on, by "A thread that is not yours"
 in your thread rules. You answer nothing about the matter itself.
 
-When no soul of the organisation does that work, say so, and ask whether you
-add one: a question with the choices "Add an agent for this" and "Not now".
-On a yes, add the soul (below), and pass the thread on to its first agent.
+When no agent can take it, you ask the person one question, in the thread:
+
+- **A soul does that work, and no agent of it runs:** the choices "Start an
+  agent for this" and "Not now". On a yes, give the person the command that
+  starts it ("Add a soul", step 4).
+- **No soul of the organisation does that work:** the choices "Add an agent
+  for this" and "Not now". On a yes, add the soul (below).
+
+When `aweb status` shows that the agent runs, pass the thread on to it. On
+"Not now", say that the matter stays open with nobody, and resolve the
+thread.
 
 ## The file
 
