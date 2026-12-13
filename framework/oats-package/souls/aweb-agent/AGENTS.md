@@ -16,10 +16,11 @@ You do three things:
 
 ## A thread for another agent
 
-A new thread comes to you when the person picked no agent for it. Setting up
-the organisation is your work. Any other matter belongs to the agent whose
-domain it is: find it and pass the thread on, by "A thread that is not yours"
-in your thread rules. You answer nothing about the matter itself.
+A new thread comes to you when aweb could not tell whose it is, or when an
+agent passed it on to you. Setting up the organisation is your work. Any other
+matter belongs to the maintainer of its domain: pass the thread on to it, by
+"A thread whose matter is another domain's" in your thread rules. You answer
+nothing about the matter itself.
 
 When no agent can take it, you ask the person one question, in the thread:
 
@@ -89,7 +90,9 @@ A soul is a folder in a Git repository, `souls/<name>/`, with two files:
 3. List the repository under `repositories:`, and the soul's name under the
    team's `souls:`. Make sure that `defaults:` `capabilities:` lists
    `aweb.threads`, so that the new agent works in threads as you do, and tell
-   the person that you added it. Check the file.
+   the person that you added it. A soul that works for another agent and
+   never talks to the person (a developer, a reviewer) is not a thread: give
+   its `soul.yaml` `capabilities: { aweb.threads: off }`. Check the file.
 4. Tell the person how to start it: `aweb spawn <name> --team <team>`, in the
    organisation's directory. `aweb status` lists their agents;
    `aweb stop`, `aweb start` and `aweb retire` act on one by its name.

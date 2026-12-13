@@ -19,31 +19,43 @@ which parts are expected to move.
 ## A thread
 
 A thread is one aweb mail conversation between a person and one agent. Its
-subject is its title. It has one matter and one goal. aweb holds two facts of
-its state: whether it is resolved (`aweb mail resolve`, `aweb mail reopen`),
-and whether a question is open in it (`aweb mail ask`, one at a time).
+subject is its title. It has one matter, and a goal only when the person wants
+a result. aweb holds two facts of its state: whether it is resolved
+(`aweb mail resolve`, `aweb mail reopen`), and whether a question is open in
+it (`aweb mail ask`, one at a time).
+
+**What needs the person.** An app's list of threads marks only the threads
+that need the person: an open question. Inside a thread, the question says
+what to do. An agent that could not do its task asks; "failed" is the state of
+an agent that broke (its process ended in an error), never of a task.
 
 ## The view
 
 A view is a mail of the agent in the thread whose body, after any white space
 at its start, begins with the line `view:` (lowercase, a colon, then the end
-of the line).
+of the line). It shows where the thread stands. What it holds comes from the
+agent's capabilities and its task: there is no fixed form and no list of
+stages, and a capability that gives an agent a view says what it holds.
 
-- **The goal** is the first line after it that is not empty, white space at
-  both ends taken off. At most 140 characters: an app cuts a longer one.
-- **The body** is the rest, in Markdown. A step is a task-list item: `- [x]`
-  is done, `- [ ]` is not; a step that ends with `(now)` is the one in work.
-  At most 2000 characters.
-- **An app shows the newest view** of a thread at its top, and the goal where
-  it lists the thread. It never lists a view as a message, never uses it as
-  the thread's last line, and never marks the thread unread for it. A view
-  with no goal is dropped.
+- **The goal** is optional: the first line after `view:` that is not empty,
+  when it starts with `goal: `. Its text is the rest of that line, white
+  space at both ends taken off; at most 140 characters, and an app cuts a
+  longer one.
+- **The body** is the rest, after the goal line when there is one: a reply
+  like any other, in Markdown, or the app's visual parts where the app draws
+  them. At most 2000 characters.
+- **An app shows the newest view** of a thread at its top. It never lists a
+  view as a message, never uses it as the thread's last line, and never marks
+  the thread unread for it. A view with no goal and no body takes the view
+  away.
 
 ## The thinking line
 
 **Made to change.** This section, and the agents' rule "Answer at once" that
-it serves, are the rule for today's aweb, where an agent's words reach an app
-only as mail. Both go when aweb carries a live draft: "The live draft", below.
+it serves, are the rule for an agent whose words reach an app only as mail.
+An agent in the stream form sends neither by hand: its bridge sends its words
+as a live draft, and each of its thinking lines as a draft and then as this
+mail ("The live draft", below).
 
 A thinking line is a mail of the agent in the conversation of the person's
 message: a reply to that message. Its body, after any white space at its
@@ -99,7 +111,7 @@ message.
 ## The archive
 
 Archive is a state of the person's list, kept by the app. It deletes nothing,
-and it is not the agent's act: an agent says that a goal is met, and resolves.
+and it is not the agent's act: an agent says that a thread is done, and resolves.
 
 - **A resolved thread** is archived when the person has seen its last message.
 - **A quiet thread** is archived when it has had no message for 7 days and no
@@ -113,7 +125,7 @@ and it is not the agent's act: an agent says that a goal is met, and resolves.
 ## The decision step
 
 Two decisions about threads need no full agent turn: where a new thread goes,
-and whether a thread's goal is met. Each is one call of the decision step: a
+and whether a thread is done. Each is one call of the decision step: a
 few facts in, a structured decision out. The step decides alone only what the
 person can undo with one key. What costs or stays, it only proposes.
 
@@ -124,39 +136,48 @@ is; an answer that is not sure is never acted on.
 { "decide": "route",
   "message": "<the person's first message>",
   "souls": [ { "soul": "<name>", "for": "<its one line>",
-               "agents": [ { "name": "<an agent that runs>", "goals": ["<the goal of an open thread>"] } ] } ] }
+               "agents": [ { "name": "<an agent that runs>",
+                             "threads": [ { "conversation_id": "<an open thread>", "title": "<its subject>", "goal": "<its goal, or null>" } ] } ] } ] }
 ```
 
 ```json
-{ "to": "<an agent that runs, or null>", "new_agent_of": "<a soul, or null>", "sure": true, "why": "<one line>" }
+{ "to": "<an agent that runs, or null>", "into": "<one of its open threads, or null>", "new_agent_of": "<a soul, or null>", "sure": true, "why": "<one line>" }
 ```
 
 ```json
 { "decide": "archive",
-  "goal": "<the thread's goal>", "open_question": false,
+  "title": "<the thread's subject>", "goal": "<its goal, or null>", "open_question": false,
   "messages": [ { "from": "person", "text": "<one of the last ten messages>" } ] }
 ```
+
+**The routing rule.** A new feature or an idea for a project that has a
+maintainer goes to that maintainer: `into` one of its open threads when the
+message continues it, else a new thread with it. A matter that is completely
+new, or of another domain, gets a new thread: with the agent that owns that
+domain, or `new_agent_of` the soul that would.
 
 ```json
 { "archive": true, "sure": true, "why": "<one line>" }
 ```
 
 `sure` in a `route` answer is about the soul, not the agent. When several
-agents of the owning soul run, the step takes the one whose open goals are
-nearest to the matter, and the first one when the goals do not tell. Each of
+agents of the owning soul run, the step takes the one whose open threads are
+nearest to the matter, and the first one when the threads do not tell. Each of
 them can take the thread, so that choice is not a doubt. Without this rule a
 small model answers "not sure" for every soul that has two agents.
 
-| | Where a new thread goes | Whether a thread's goal is met |
+| | Where a new thread goes | Whether a thread is done |
 |---|---|---|
 | **When** | The person writes a new thread and picks no agent. | A thread that is not resolved has been quiet for a day, with no open question and the agent's message last. |
-| **It decides alone** | `to`: the thread goes to that agent. The app shows the choice, and the person changes it with one key. A receiver that does not own the matter passes it on once. | `archive`: the thread is archived. A new message brings it back. |
+| **It decides alone** | `to`, and `into`: the message goes to that agent, as a new thread or into that open thread. The app shows the choice, and the person changes it with one key. A receiver that does not own the matter passes it on once. | `archive`: the thread is archived. A new message brings it back. |
 | **It only proposes** | `new_agent_of`: a new agent of that soul. The person confirms, because an agent costs and stays. | Nothing. |
 | **Not sure** | The thread goes to `aweb-agent`, which asks the person one question. | Nothing happens, and the 7 days decide. |
 | **It never** | Answers the person, or does the work. | Resolves a thread: that is the owner's word. Archives a thread where the person wrote last, or where a question is open. |
 
-**What stands behind it.** The contract names no model, so that a person with
-any harness has one. One of these answers it:
+**What stands behind it.** aweb picks the model by itself, and it has no
+setting and no screen: a person who wants another asks the organisation's own
+agent (`aweb-agent`). The contract names no model, so that a person with any
+harness has one. One of these answers it:
 
 - **The small model of the person's own subscription,** through their
   harness's print mode: a small Claude, Gemini or OpenAI model. It needs no
@@ -197,13 +218,24 @@ a check of about 10 s can run before every look, and an agent that must be
 started cannot. The judge is still a second pair of eyes, because it sees
 only the words and the pictures.
 
+## Agents that are not threads
+
+A soul says whether its agents work in threads: one with `aweb.threads: off`
+under `capabilities` in its `soul.yaml` (a developer, a reviewer) gets none of
+these rules. It runs as a plain terminal agent under the thread that it works
+for, and never writes to the person. An app lists no thread for it: it shows
+it in the agents panel of that thread, and opens its terminal from there.
+How aweb records which thread an agent works for is not built yet.
+
 ## The live draft
 
-Not built yet. With a live draft, an agent's words in its own session are its
-answer: a bridge sends them to the app as the agent writes them, and the
-final mail takes the draft's place on the screen. Then two things of today
-go: the thinking line as a mail, and the agents' rule that their words go by
-mail and not in their session.
+Built in this fork, on the branch `agents/elderwand-aweb-defaults-stream`
+(the server's route and events, the client's `aweb mail draft`, and Claude's
+stream form in `aweb.messaging`); it lands with these rules. With a live
+draft, an agent's words in its own session are its answer: a bridge sends
+them to the app as the agent writes them, and the final mail takes the
+draft's place on the screen. An agent in that form (`AWEB_DELIVERY=stream`)
+sends no thinking line and no reply with the client.
 
 The event is `message_draft`:
 
@@ -221,10 +253,14 @@ A draft is never stored and is never a message of the thread: the mail is.
 
 ## What is made to change
 
-- **The view** has the shape of a work item on purpose: a goal, steps with a
-  state, done. A later version fills it from the organisation's tasks
-  capability, and the agent then keeps the task true and writes no view.
+- **The view** is one mail that the agent writes. A capability that keeps
+  work in a tracker may later fill it from there, so that the agent keeps the
+  tracker true and writes no view.
 - **The thinking line,** and the rule that an agent's words go by mail and
-  not in its session, go with the live draft, above. Until then "Answer at
-  once" in the rules is how an agent answers.
+  not in its session, go for every agent when every harness has a stream
+  form. Until then "Answer at once" in the rules is how such an agent answers.
 - **The decision step** moves into aweb when it is built.
+- **Open: an organisation of several people.** Is the maintainer one agent
+  for each project, or each person's own agent, which the others' agents ask
+  for an approval? The rules say one maintainer for each project, and nothing
+  more, until this is decided.

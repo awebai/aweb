@@ -17,7 +17,9 @@ nothing slow stands before a look.
 2. **The person says what to change,** in the thread. Save their words to a
    file, word for word. Each point in them is one thing that the check looks
    for. Never your own summary of them. In the first round, their words are
-   the request itself.
+   the request itself. Each point is also an item of the thread's view.
+   After a look, an item is solved when the person says so, or when their
+   answer does not name it again; a point that they name is open, or new.
 3. **Change it, then check it,** before you call the person:
 
    ```bash
@@ -41,7 +43,10 @@ nothing slow stands before a look.
 4. **Call the person with a question,** in the thread:
    `aweb mail ask --conversation-id <conversation_id> --choice "It looks right" --choice "Change it" --body-file <f>`.
    The body: the link, what to try, and the check's first line. Their words
-   in the answer are the next round.
+   in the answer are the next round. A builder that is not a thread (a
+   developer) gives the link and the check's first line to the agent of the
+   thread that it works for: that agent asks, and gives the person's answer
+   back to it, word for word.
 5. **The same builder makes every round.** It has the context, so it changes
    fast. During the rounds: no review, no wait for CI, no merge and no
    release. The person needs none of them to look.
