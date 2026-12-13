@@ -353,6 +353,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       const draft = final ? { kind: "text", text: utf8Head(read.answer, MAX_DRAFT_TEXT_BYTES) } : draftOf(read, turn.sign);
       if (!draft || (final && turn.seq === 0 && !draft.text)) return read;
       if (!final && turn.shown && turn.shown.kind === draft.kind && turn.shown.text === draft.text) return read;
+      // Once the answer was shown, nothing but the answer follows: where its text so far shows
+      // nothing for a moment (an open tag), the reader keeps what it has.
+      if (!final && turn.shown?.kind === "text" && draft.kind !== "text") return read;
       turn.shown = draft;
       turn.lastDraft = now();
       sendDraft({ conversation_id: turn.target.conversationId, message_id: turn.draftId, in_reply_to: turn.target.messageId, seq: ++turn.seq, kind: draft.kind, text: draft.text, final });
