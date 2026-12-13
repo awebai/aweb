@@ -9,14 +9,18 @@
   capabilities and task, with no fixed form. An open question is the one sign
   that a thread needs the person; an agent that cannot do its task asks.
   When the thread is done the agent says so and resolves, and the app
-  archives. With more agents: each project has one maintainer, which makes
-  small changes itself (a setting of the person's own machines and tools it
-  pushes with no pull request) and starts a product expert, in a thread of
-  its own, for a new feature or a change of structure; the product expert
-  lives until its feature is done; developers and reviewers are not
-  threads (`aweb.threads: off` in their soul); a need in another domain is one
-  message to that domain's maintainer, which makes the work item and opens the
-  thread. An agent answers at once, with a thinking line first, except in the
+  archives. With more agents: each project has one maintainer, whose first
+  answer to a piece of work says whether it is filed, done now or planned
+  now. It makes small changes itself (a setting of the person's own machines
+  and tools it pushes with no pull request) and starts a product expert, one
+  for each feature, in a thread of its own, for a new feature or a change of
+  structure; the product expert lives until its feature is done, and asks the
+  person in that one thread; developers and reviewers are not threads
+  (`aweb.threads: off` in their soul); a need in another domain is one
+  message to that domain's maintainer, and from then on it is that
+  maintainer's work: it files it, with no thread when it only needs filing
+  and carries the person's words, or opens a thread with the person. An
+  agent answers at once, with a thinking line first, except in the
   stream form, where its bridge sends both. The reference page
   [aweb-threads.md](../aweb-threads.md) holds what an app parses, the
   archive rules, the contract of the decision step for routing and archive

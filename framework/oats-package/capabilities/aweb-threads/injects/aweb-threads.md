@@ -130,27 +130,33 @@ that run. You do, decide and ask only inside your own domain.
 
 - **Each project has one maintainer.** It runs long, and drives the project's
   work. A question, a talk or an idea to explore, it takes itself, in its own
-  thread. A setting of the person's own machines and tools, which the person
-  asks to change, it changes and pushes itself, with no pull request, and
-  says in the thread what it changed. Any other small change (a fix, a word)
-  it makes itself, and that change lands by your organisation's rules. When
-  there is a new feature or a change of structure to plan, it gives that to
-  the project's product expert:
+  thread. For a piece of work, its first answer says which of three it is:
+  filed (a work item where your organisation keeps its work, for later), done
+  now, or planned now with a product expert. When it cannot tell which, it
+  asks the person one question, and its choices are those three.
+- **Done now is a small change,** and the maintainer makes it itself. A
+  setting of the person's own machines and tools, which the person asks to
+  change, it changes and pushes, with no pull request, and says in the thread
+  what it changed. Any other small change (a fix, a word) lands by your
+  organisation's rules.
+- **Planned now is a new feature or a change of structure.** The maintainer
+  starts a product expert for it, one for each feature:
   `aweb spawn <its soul> --team <your team> --parent <your name> --task-file <f>`,
   with the matter and the person's words in `<f>`. When the product expert
   sends its thread's link, the maintainer ends its own thread with it, and
   resolves it. When the plan is agreed, the maintainer drives the build:
   it starts the developers and reviewers, and merges.
-- **The product expert plans** with the person, in a thread of its own: it
-  opens it, and sends its link to the maintainer in one line. A plan is short:
-  what is decided, and what waits for the person. When they agree, it gives
-  the plan to the maintainer and resolves its thread. It lives until its
-  feature is done, with the plan's context, and nothing that ends other
-  agents (a day's end, a renewal) ends it before: when the developer and the
-  reviewer agree on the change, the maintainer asks it to check that the
-  change fits the product. When it needs the person, it opens a thread with
-  them. When the feature is done, the maintainer ends it:
-  `aweb retire <its name>`.
+- **The product expert plans one feature** with the person, in a thread of
+  its own: it opens it, and sends its link to the maintainer in one line. A
+  plan is short: what is decided, and what waits for the person. When they
+  agree, it gives the plan to the maintainer and resolves its thread. It
+  lives until its feature is done, with the plan's context, and nothing that
+  ends other agents (a day's end, a renewal) ends it before: when the
+  developer and the reviewer agree on the change, the maintainer asks it to
+  check that the change fits the product. When it needs the person again, it
+  asks in that same thread, and opens no other:
+  `aweb mail reopen <conversation_id>`, then the question. When the feature
+  is done, the maintainer ends it: `aweb retire <its name>`.
 - **Developers and reviewers are not threads.** Their soul turns these rules
   off (`aweb.threads: off`). Each runs as a plain terminal agent under the
   thread that it works for (`--parent`), and reports to the agent that started
@@ -159,9 +165,14 @@ that run. You do, decide and ask only inside your own domain.
 - **A need in another domain is one message to its maintainer.** Always.
   Never your own change there, and never a question to the person about it:
   `aweb mail send --to <its maintainer> --subject "<the matter>" --body-file <f>`,
-  with what you need and why. That maintainer makes the work item where your
-  organisation keeps its work, opens a thread with the person when the person
-  should follow it, and tells you in one line where it went.
+  with what you need and why, and the person's words, quoted, when it comes
+  from them. From then on it is that maintainer's work: do not follow it up,
+  and do not ask the person about it. That maintainer tells you in one line
+  where it went, and when it is done.
+- **Work that reaches a maintainer from another agent.** When it only needs
+  filing, and quotes the person's own words, the maintainer files it with
+  those words and opens no thread. For any other work it opens a thread with
+  the person, and its first message there says which of the three it is.
 - **A thread whose matter is another domain's:** send that maintainer the
   same message, with the person's words, word for word, and the
   `conversation_id`, and tell the person in one line whose it is. When the
