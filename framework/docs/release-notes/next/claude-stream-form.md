@@ -1,0 +1,14 @@
+## Added
+
+- **An aweb agent on Claude can show its reply while it writes it (the stream
+  form).** A launch configuration with harness `claude` and aweb.messaging's
+  `bin/claude-stream.mjs` as its `executable` runs Claude behind a bridge: a
+  mail is one turn, the turn's text reaches the mail's reader as live drafts
+  while it is written, and it is sent as one signed mail when the turn ends. A
+  line that starts with `thinking: ` is a thinking line, sent at once. Such a
+  launch loads no channel plugin, so its start waits for no prompt about
+  development channels. Claude runs headless there: give the configuration
+  `yolo: true` or the permissions the agent needs. The reader sees early only
+  what Claude's API streams: the text after a tool call arrives in one piece.
+  Every other launch is unchanged
+  ([aweb.messaging](../aweb-messaging.md#the-stream-form)).
