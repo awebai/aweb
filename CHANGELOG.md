@@ -35,6 +35,17 @@
   the question as `dropped`, a state of its own, and resolves the thread. The
   mail is the same as any resolve. The agent that asked is still refused
   `question_open` and withdraws its question first.
+- A command that opens a team's key from a founder home waits for a home
+  that another run holds (this fork): `aweb team invite`, and `aweb id team
+  add-member`, `remove-member`, `register` and `set-server`, each with
+  `--founder-home`; the guarded admission of a seat, also the key holder's;
+  and the service step of `aweb org create` and of `aweb id team create
+  --founder-home`. It asks again every 20 milliseconds for up to 15 seconds,
+  and never past the command's own time. Before, one try refused
+  (`founding_in_progress`, or `seat_binding_unavailable` for a seat), so a
+  person's signed read (`aweb mail threads --human`), which holds the home
+  for moments, could fail the start of an agent. The refusal after the wait
+  has the same code. See `docs/design/aweb-cli.md`.
 - A stopgap for a service that has no live drafts: `aweb mail draft --local`
   hands each draft to the event streams that the same user runs on the same
   machine with `aweb events stream --json --local-drafts`, over a socket in

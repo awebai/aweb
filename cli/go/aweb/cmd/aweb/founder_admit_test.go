@@ -465,7 +465,13 @@ func TestFounderHomeAdmitsAHandedOffSeat(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Rename(adminKey+".away", adminKey) })
+		// A run that holds the home when the recovery marks its record is
+		// waited for.
+		found := releasedWhenFound(t, heldFounderHome(t, f.home), 2)
 		recovered := admitAnswer(t, w.founderAdmit(t, f.home, key, file))
+		if *found < 2 {
+			t.Fatalf("the recovery found the home held %d times; want it to ask again", *found)
+		}
 		if recovered["status"] != admissionStatusRecovered || recovered["registration"] != registrationCurrent ||
 			recovered["admission"].(map[string]any)["certificate_id"] != record.CertificateID {
 			t.Fatalf("recovery %v", recovered)

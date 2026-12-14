@@ -225,8 +225,11 @@ its kept record, and writes the answer when that run settles.
 With `team_founder_home` set instead, the key is in a founder home on this
 computer. The binding and the intent are a hand-off's, and the start runs the
 founder's guarded admission of that intent itself
-(`id team add-member --founder-home`), once: a founder home another run holds
-stops it with `seat_binding_unavailable`, admit `intended`.
+(`id team add-member --founder-home`), once. That command waits up to 15
+seconds for a founder home another run holds: a person's signed read, as the
+app makes, holds it for moments. A home still held then stops the start with
+`seat_binding_unavailable`, admit `intended`, and [retire](#retire) settles
+that admission.
 
 With `team_key_holder` set, the key is on its founder's computer, where a key
 holder signs for the agents of the team's members. The binding and the intent
@@ -462,13 +465,28 @@ home out.
 - A start that asked a key holder and ended unanswered is asked again: an
   admitted seat leaves, `key_holder_unanswered` leaves nothing to remove, and
   any other answer keeps the home (`seat_admission_unsettled`).
+- A start whose admission by a founder home did not end (admit `intended`) is
+  settled the same way. Only the founder home's own record of that attempt
+  says how far it went, so retire runs the start's own request again
+  (`aweb id team add-member --founder-home`), which answers from that record.
+  The founder home signs for what the request names, so retire first checks
+  that the request is the bytes that the receipt pins: one that changed, or
+  that cannot be read, runs nothing and keeps the home. The key holder's
+  request is checked the same way.
+  The member that the answer names is then removed. Where the start had
+  admitted nothing, this run admits the seat, and the same retire removes it.
+  A certificate that the team's registry shows revoked, from an earlier
+  retire, leaves nothing to remove. Any other answer keeps the home
+  (`seat_admission_unsettled`), and the next retire asks again: a `pending`
+  answer, another registration that is not current, an answer that is not
+  this attempt's, a refusal, or a request that cannot be read.
 - A step that fails keeps the home, and the next retire goes on:
   `seat_wake_registered`, `seat_member`. `seat_member` is also the answer for
   a team no founder home on this computer holds the key of; it names the
   certificate for whoever holds the key to remove.
-- So does an admission whose outcome is not known (`seat_admission_unsettled`),
-  or whose result is not the one the receipt pins
-  (`seat_admission_unreadable`).
+- So does an admission that did not end with no founder home and no key
+  holder to ask (`seat_admission_unsettled`), or whose result is not the one
+  the receipt pins (`seat_admission_unreadable`).
 - With no step started and no seat home, there is `nothing-to-delete`.
 - An incomplete cleanup that keeps the home is also a seat home the receipt does not account for
   (`seat_home_unaccounted`), a home moved since its binding
