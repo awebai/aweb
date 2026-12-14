@@ -22,6 +22,14 @@
   on stdin, all on the event stream's connection. A later start with the
   cursor asks the service 3 times; a send into a known thread is one request.
   See `docs/mail-and-chat.md`, "A program's copy of a person's mail".
+- A person's words answer an agent's question (this fork). While a question
+  is open, the next plain mail in its thread that the person asked signed
+  closes it: `answered`, with no `choice`, and `closed_by` names the mail.
+  Before, only `aweb mail answer` with a choice's number closed it, so a
+  person who answered in words could not resolve the thread until the agent
+  withdrew the question. No new verb and nothing new on the wire: each reader
+  works it out from the same signed mail. A choice after the words is refused
+  `question_closed`. See `docs/mail-and-chat.md`, "Questions in a thread".
 - A stopgap for a service that has no live drafts: `aweb mail draft --local`
   hands each draft to the event streams that the same user runs on the same
   machine with `aweb events stream --json --local-drafts`, over a socket in

@@ -33,7 +33,8 @@ type threadState struct {
 }
 
 // threadQuestion is one question of a thread. ClosedBy is the message that
-// answered or withdrew it.
+// answered or withdrew it. An answered question with no Choice was answered
+// in words: ClosedBy is the person's mail that says them.
 type threadQuestion struct {
 	MessageID string   `json:"message_id"`
 	To        string   `json:"to"`
@@ -105,6 +106,26 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage, binding 
 					}
 				}
 			}
+			if open := state.open(); open != nil {
+				// The person's own words answer the question asked of them.
+				switch message.VerificationStatus {
+				case awid.Verified, awid.VerifiedCustodial:
+					if sender, _ := message.SignedMailParties(); sender == open.person.stableID {
+						open.State, open.ClosedBy = questionAnswered, id
+					}
+				case awid.Failed, awid.VerifiedLegacy:
+				default:
+					if message.FromStableID == open.person.stableID {
+						// It may be their answer: what comes after it waits for it.
+						state.Unknown = fmt.Sprintf("message %s cannot be checked (%s)", id, message.VerificationStatus)
+					}
+				}
+				if state.Unknown != "" {
+					break
+				}
+			}
+			// A mail the server repeats after a later question is no answer to it.
+			counted[id] = true
 			continue
 		}
 		if message.VerificationStatus == awid.Failed || message.VerificationStatus == awid.VerifiedLegacy {
@@ -398,7 +419,8 @@ func newMailAskCmd() *cobra.Command {
 		Long: "Ask the person you answer to a question, with up to five choices.\n\n" +
 			"It starts a thread titled by --subject, or asks in the thread --conversation-id\n" +
 			"names, which has one open question at a time. The person answers with a choice,\n" +
-			"or replies; their answer arrives as mail.",
+			"or in words: their next mail in the thread closes the question. Either way the\n" +
+			"answer arrives as mail. If their words did not answer it, ask again.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			text, err := resolveMailBody(body, bodyFile)
@@ -523,7 +545,10 @@ func questionThread(ctx context.Context, c messaging, questionID string) (string
 // closedRefusal says how a question was closed, to who would close it
 // otherwise.
 func closedRefusal(question *threadQuestion) error {
-	if question.State == questionAnswered {
+	switch {
+	case question.State == questionAnswered && question.Choice == 0:
+		return refuse("question_closed", "this question is answered already, in words: message %s", question.ClosedBy)
+	case question.State == questionAnswered:
 		return refuse("question_closed", "this question is answered already: %d. %s", question.Choice, question.Choices[question.Choice-1])
 	}
 	return refuse("question_closed", "this question was withdrawn")
@@ -537,7 +562,10 @@ func newMailAnswerCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "answer <message-id> <choice>",
 		Short: "Answer a question sent to you, by the number of a choice",
-		Args:  cobra.ExactArgs(2),
+		Long: "Answer a question sent to you, by the number of a choice.\n\n" +
+			"To answer in words, write in its thread (aweb mail reply, or aweb mail send\n" +
+			"--conversation-id): your next mail there closes the question.",
+		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := commandContext(cmd)
 			c, err := newContinuationClient(ctx, cmd, keysUnused)
@@ -716,6 +744,10 @@ func formatThreadState(state threadState) string {
 		case questionOpen:
 			fmt.Fprintf(&sb, "Open question %s\n%sAnswer it with: aweb mail answer %s <number>\n", id, numberedChoices(question.Choices), id)
 		case questionAnswered:
+			if question.Choice == 0 {
+				fmt.Fprintf(&sb, "Question %s was answered in words: message %s\n", id, termtext.Line(question.ClosedBy))
+				continue
+			}
 			fmt.Fprintf(&sb, "Question %s was answered: %d. %s\n", id, question.Choice, question.Choices[question.Choice-1])
 		case questionWithdrawn:
 			fmt.Fprintf(&sb, "Question %s was withdrawn.\n", id)

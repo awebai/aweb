@@ -90,10 +90,10 @@ func TestAgentAsksItsPerson(t *testing.T) {
 	agent("resolve", conversation).refused(t, "question_open")
 	agent("answer", asked.MessageID, "1").refused(t, "not_asked")
 
-	// Words, even a number, are no answer.
-	reply := person("reply", asked.MessageID, "--body", "2").thread(t)
-	if reply.MessageID == "" || reply.ConversationID != conversation {
-		t.Fatalf("the plain reply: %+v, want a message in %s", reply, conversation)
+	// The asker's own words leave its question open.
+	note := agent("send", "--conversation-id", conversation, "--body", "Take your time.").thread(t)
+	if note.MessageID == "" || note.ConversationID != conversation {
+		t.Fatalf("the asker's plain mail: %+v, want a message in %s", note, conversation)
 	}
 	both(conversation, "", question)
 
@@ -138,12 +138,38 @@ func TestAgentAsksItsPerson(t *testing.T) {
 	both(conversation, "", question, closed)
 	person("answer", second.MessageID, "1").refused(t, "question_closed")
 
+	// The person's words answer a question too: their next mail in its thread
+	// closes it and takes no choice, even a typed number. The agent receives
+	// the words as mail, and the thread can be resolved.
+	thirdText := "And the shape?"
+	third := agent("ask", "--conversation-id", conversation, "--body", thirdText, "--choice", "Round", "--choice", "Square").thread(t)
+	person("resolve", conversation).refused(t, "question_open")
+	words := person("reply", third.MessageID, "--body", "2").thread(t)
+	if words.MessageID == "" || words.ConversationID != conversation {
+		t.Fatalf("the reply in words: %+v, want a message in %s", words, conversation)
+	}
+	inWords := threadQuestion{MessageID: third.MessageID, To: w.person.Person.StableID, Text: &thirdText, Choices: []string{"Round", "Square"}, State: questionAnswered, ClosedBy: words.MessageID}
+	both(conversation, "", question, closed, inWords)
+	if got := message(t, agent("inbox").inbox(t), words.MessageID); got.Body != "2" || got.FromStableID != w.person.Person.StableID {
+		t.Fatalf("the agent received %+v", got)
+	}
+	person("answer", third.MessageID, "2").refused(t, "question_closed")
+	agent("withdraw", third.MessageID).refused(t, "question_closed")
+	if shown := person("show", "--conversation-id", conversation); !strings.Contains(string(shown.stdout), words.MessageID) {
+		t.Fatalf("the person's thread does not name the words' mail: %s", shown.stdout)
+	}
+	afterWords := person("resolve", conversation).thread(t)
+	if afterWords.MessageID == "" || afterWords.Thread.ResolvedBy != afterWords.MessageID {
+		t.Fatalf("resolved after an answer in words: %+v", afterWords)
+	}
+	both(conversation, afterWords.MessageID, question, closed, inWords)
+
 	var listed struct {
 		Conversations []threadRun `json:"conversations"`
 	}
 	run := person("threads", "--state")
 	if err := json.Unmarshal(run.stdout, &listed); err != nil || run.exit != 0 || len(listed.Conversations) != 1 ||
-		listed.Conversations[0].ConversationID != conversation || len(listed.Conversations[0].Thread.Questions) != 2 {
+		listed.Conversations[0].ConversationID != conversation || len(listed.Conversations[0].Thread.Questions) != 3 {
 		t.Fatalf("the person's threads: %v %s", err, run.stdout)
 	}
 
@@ -175,6 +201,8 @@ func TestAgentAsksItsPerson(t *testing.T) {
 	both(started.ConversationID, ordinary.MessageID)
 	agent("reopen", started.ConversationID).thread(t)
 	both(started.ConversationID, "")
+	// A new list each time: a decode into the old one keeps what a row leaves out.
+	listed.Conversations = nil
 	run = person("threads", "--state")
 	if err := json.Unmarshal(run.stdout, &listed); err != nil || run.exit != 0 || len(listed.Conversations) != 2 {
 		t.Fatalf("the person's threads after the ordinary send: %v %s", err, run.stdout)
@@ -195,6 +223,7 @@ func TestAgentAsksItsPerson(t *testing.T) {
 	// The signed mail still reads if its conversation binding is ambiguous.
 	before := person("show", "--conversation-id", started.ConversationID).thread(t)
 	addFixtureThreadParticipant(t, ctx, w.op.stack, started.ConversationID, didOf(newKey(t)))
+	listed.Conversations = nil
 	run = person("threads", "--state")
 	if err := json.Unmarshal(run.stdout, &listed); err != nil || run.exit != 0 {
 		t.Fatalf("list with an ambiguous participant binding: %v %s", err, run.stdout)
@@ -348,6 +377,15 @@ func TestThreadState(t *testing.T) {
 	}
 	resolve := threadMailOf("r", person, agent, awid.ThreadAct{Act: awid.ThreadResolve})
 	reopen := threadMailOf("o", person, agent, awid.ThreadAct{Act: awid.ThreadReopen})
+	// words is a plain mail: it signs no act.
+	words := func(id string, from, to threadIdentity) awid.InboxMessage {
+		payload := awid.CanonicalJSON(&awid.MessageEnvelope{FromDID: from.did, FromStableID: from.stableID, ToDID: to.did, ToStableID: to.stableID,
+			Type: "mail", MessageID: id, ConversationID: "thread", Body: "Neither."})
+		return awid.InboxMessage{MessageID: id, ConversationID: "thread", FromDID: from.did, FromStableID: from.stableID, SignedPayload: payload, VerificationStatus: awid.Verified}
+	}
+	theirs, asker := words("m", person, agent), words("n", agent, person)
+	// An answer that is no act (a field nobody knows, a name twice or in
+	// capitals) is the person's plain mail: their words, and no choice.
 	for name, c := range map[string]struct {
 		messages []awid.InboxMessage
 		want     string
@@ -368,9 +406,9 @@ func TestThreadState(t *testing.T) {
 		"a choice it lacks":            {[]awid.InboxMessage{ask, raw(answer, `"choice":2`, `"choice":3`)}, "q open"},
 		"another thread's answer":      {[]awid.InboxMessage{ask, raw(answer, `"conversation_id":"thread"`, `"conversation_id":"other"`)}, "q open"},
 		"an old answer, sent again":    {[]awid.InboxMessage{ask, raw(answer, `"message_id":"a"`, `"message_id":"b"`)}, "q open"},
-		"a field nobody knows":         {[]awid.InboxMessage{ask, raw(answer, `"act":"answer"`, `"act":"answer","also":"x"`)}, "q open"},
-		"a name twice":                 {[]awid.InboxMessage{ask, raw(answer, `"choice":2`, `"choice":1,"choice":2`)}, "q open"},
-		"a name in capitals":           {[]awid.InboxMessage{ask, raw(answer, `"choice"`, `"Choice"`)}, "q open"},
+		"a field nobody knows":         {[]awid.InboxMessage{ask, raw(answer, `"act":"answer"`, `"act":"answer","also":"x"`)}, "q answered 0 a"},
+		"a name twice":                 {[]awid.InboxMessage{ask, raw(answer, `"choice":2`, `"choice":1,"choice":2`)}, "q answered 0 a"},
+		"a name in capitals":           {[]awid.InboxMessage{ask, raw(answer, `"choice"`, `"Choice"`)}, "q answered 0 a"},
 		"two acts in one":              {[]awid.InboxMessage{ask, raw(answer, `"thread_act":`, `"thread_act":{"act":"resolve"},"thread_act":`)}, "q open"},
 		"a failed answer":              {[]awid.InboxMessage{ask, as(answer, awid.Failed)}, "q open"},
 		"an answer of any thread":      {[]awid.InboxMessage{ask, as(answer, awid.VerifiedLegacy)}, "q open"},
@@ -382,6 +420,23 @@ func TestThreadState(t *testing.T) {
 		"resolved while open":          {[]awid.InboxMessage{ask, threadMailOf("r", person, agent, awid.ThreadAct{Act: awid.ThreadResolve})}, "q open"},
 		"resolved by another":          {[]awid.InboxMessage{ask, answer, threadMailOf("r", other, agent, awid.ThreadAct{Act: awid.ThreadResolve})}, "q answered 2 a"},
 		"asked once resolved":          {[]awid.InboxMessage{ask, answer, threadMailOf("r", agent, person, awid.ThreadAct{Act: awid.ThreadResolve}), named("q2", ask)}, "q answered 2 a resolved"},
+		"the person's words":           {[]awid.InboxMessage{ask, theirs}, "q answered 0 m"},
+		"their words by a hosted key":  {[]awid.InboxMessage{ask, as(theirs, awid.VerifiedCustodial)}, "q answered 0 m"},
+		"their words, then a choice":   {[]awid.InboxMessage{ask, theirs, answer}, "q answered 0 m"},
+		"their words, then withdrawn":  {[]awid.InboxMessage{ask, theirs, withdraw}, "q answered 0 m"},
+		"their words, then resolved":   {[]awid.InboxMessage{ask, theirs, resolve}, "q answered 0 m resolved"},
+		"their words, then the next":   {[]awid.InboxMessage{ask, theirs, named("q2", ask)}, "q answered 0 m q2 open"},
+		"their words before it":        {[]awid.InboxMessage{theirs, ask}, "q open"},
+		"old words shown again":        {[]awid.InboxMessage{theirs, ask, theirs}, "q open"},
+		"withdrawn, then their words":  {[]awid.InboxMessage{ask, withdraw, theirs}, "q withdrawn 0 w"},
+		"the asker's words":            {[]awid.InboxMessage{ask, asker}, "q open"},
+		"another's words":              {[]awid.InboxMessage{ask, words("m", other, agent)}, "q open"},
+		"another thread's words":       {[]awid.InboxMessage{ask, elsewhere(theirs)}, "q open"},
+		"their failed words":           {[]awid.InboxMessage{ask, as(theirs, awid.Failed)}, "q open"},
+		"their words of any thread":    {[]awid.InboxMessage{ask, as(theirs, awid.VerifiedLegacy)}, "q open"},
+		"their words not checked yet":  {[]awid.InboxMessage{ask, as(theirs, awid.VerificationStale), withdraw}, "q open unknown"},
+		"their words by an old key":    {[]awid.InboxMessage{ask, as(theirs, awid.IdentityMismatch)}, "q open unknown"},
+		"the asker's, not checked yet": {[]awid.InboxMessage{ask, as(asker, awid.VerificationStale), answer}, "q answered 2 a"},
 	} {
 		if state := threadStateOf("thread", c.messages, [2]string{}); said(state) != c.want {
 			t.Errorf("%s: %q, want %q", name, said(state), c.want)
