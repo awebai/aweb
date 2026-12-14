@@ -133,7 +133,8 @@ and it is not the agent's act: an agent says that a thread is done, and resolves
 Two decisions about threads need no full agent turn: where a new thread goes,
 and whether a thread is done. Each is one call of the decision step: a
 few facts in, a structured decision out. The step decides alone only what the
-person can undo with one key. What costs or stays, it only proposes.
+person can undo with one key. What costs, what stays, and what would reach
+people that the person did not pick, it only proposes.
 
 **The contract.** One JSON object in, one out. Every answer says how sure it
 is; an answer that is not sure is never acted on.
@@ -175,10 +176,27 @@ small model answers "not sure" for every soul that has two agents.
 | | Where a new thread goes | Whether a thread is done |
 |---|---|---|
 | **When** | The person writes a new thread and picks no agent. | A thread that is not resolved has been quiet for a day, with no open question and the agent's message last. |
-| **It decides alone** | `to`, and `into`: the message goes to that agent, as a new thread or into that open thread. The app shows the choice, and the person changes it with one key. A receiver that does not own the matter passes it on once. | `archive`: the thread is archived. A new message brings it back. |
-| **It only proposes** | `new_agent_of`: a new agent of that soul. The person confirms, because an agent costs and stays. | Nothing. |
+| **It decides alone** | `to`, with `into` null: the message goes to that agent, as a new thread. The app shows the choice, and the person changes it with one key. A receiver that does not own the matter passes it on once. | `archive`: the thread is archived. A new message brings it back. |
+| **It only proposes** | `into`: the client opens that thread with the message in its composer, not sent, and the person's own send sends it. `new_agent_of`: a new agent of that soul. The person confirms, because an agent costs and stays. | Nothing. |
 | **Not sure** | The thread goes to [the organisation's aweb agent](#the-organisations-aweb-agent), which asks the person one question. | Nothing happens, and the 7 days decide. |
-| **It never** | Answers the person, or does the work. | Resolves a thread: that is the owner's word. Archives a thread where the person wrote last, or where a question is open. |
+| **It never** | Answers the person, or does the work. Sends a message into a thread that exists. | Resolves a thread: that is the owner's word. Archives a thread where the person wrote last, or where a question is open. |
+
+**Why `into` is only a proposal.** A thread's title and its goal are text
+that anyone in the thread can set, and they are in the step's input: they can
+steer its answer. A message that is sent into a thread reaches everyone in
+that thread, also people that the person did not pick. So a client never
+sends the person's message into a thread that exists on the step's word. It
+opens that thread with the text in the composer, not sent, and the person's
+own send does it. A new thread with an agent of the organisation (`to`, with
+`into` null) still goes by itself: it reaches that one agent, and the person
+sees the choice and changes it with one key.
+
+**What the person is told is the client's own words.** The line that says
+why a message goes where it goes is made by the client, from facts that it
+knows: the agent's name, its soul's line, a thread's title shown as that
+thread's title. It is never the step's `why`: the text that can steer the
+answer can steer that line too, and it would read as aweb's own reason. `why`
+is for the log.
 
 **What stands behind it.** aweb picks the model by itself, and it has no
 setting and no screen. The contract names no model and no vendor, so that a

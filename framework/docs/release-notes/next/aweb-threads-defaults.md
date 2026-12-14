@@ -32,7 +32,8 @@
   [aweb-threads.md](../aweb-threads.md) holds what an app parses, the
   archive rules, the contract of the decision step for routing and archive
   (not built; it names no model and no vendor, and a decision model is added
-  on request through the organisation's aweb agent), how an organisation
+  on request through the organisation's aweb agent; it sends a new thread to
+  an agent by itself, and only proposes a message into a thread that exists), how an organisation
   names its aweb agent (a permanent agent of the soul `aweb-agent` in
   `aweb-org.yaml`), the two rules that aweb recommends and does not make
   defaults ("A small change takes the small path" and "Agree once"), and the
