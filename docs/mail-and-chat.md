@@ -413,6 +413,7 @@ field, `thread_act`:
 | none: a plain mail | the person asked | a question to them is open: their words answer it |
 | `{"act":"withdraw","question":"MESSAGE_ID"}` | the agent that asked | that question is open |
 | `{"act":"resolve"}`, `{"act":"reopen"}` | either participant | no question is open and the requested state differs |
+| `{"act":"resolve"}` | the person asked | a question to them is open: it drops the question and resolves the thread |
 
 Choices are numbered from 1. There are one to five, all different, each one
 line of at most 200 printable characters. The field is canonical JSON, as the
@@ -430,6 +431,16 @@ the question, it asks again. The asker's own plain mail leaves its question
 open, and so does a plain mail that came before the question. A choice after
 the words is refused `question_closed`. A client that does not know this rule
 still reads the question as open until the agent withdraws it.
+
+**A dropped question (this fork).** The person asked may resolve the thread
+while the question to them is open, with no answer: no act of the person ends
+in a refusal for a question that an agent asked. Their resolve is the same
+mail as any resolve (`{"act":"resolve"}`, the body `Resolved.`). It closes the
+question as `dropped`, and `closed_by` and the thread's `resolved_by` both
+name that mail. `dropped` is not `answered`: the agent has no answer and goes
+on without one. The asker is still refused `question_open`: it withdraws its
+question before it resolves. A reopen leaves the question dropped, and the
+agent may ask again.
 
 The server retains the original signed mail in thread history. It classifies
 verified resolve and reopen notices with the exact state-only body and the
@@ -472,8 +483,9 @@ nothing that needs a person's own confirmation.
 that set the current resolution. Read that mail for its author and timestamp.
 Reopening clears `resolved_by`. Each question has its `message_id`, `to`
 (the addressee's stable ID), `text`, `choices`, and `state` (`open`,
-`answered` or `withdrawn`). `closed_by` names the answer or withdrawal and
-`choice` gives the selected number on an answer. An answered question with no
+`answered`, `withdrawn` or `dropped`). `closed_by` names the answer, the
+withdrawal or the resolve that dropped it, and `choice` gives the selected
+number on an answer. An answered question with no
 `choice` was answered in words: read the mail that `closed_by` names.
 
 `text` comes from the signed body with the exact numbered suffix for its

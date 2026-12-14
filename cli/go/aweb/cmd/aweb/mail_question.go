@@ -18,6 +18,8 @@ const (
 	questionOpen      = "open"
 	questionAnswered  = "answered"
 	questionWithdrawn = "withdrawn"
+	// The person asked resolved the thread and gave no answer.
+	questionDropped = "dropped"
 )
 
 // threadState is what a thread's signed mail says of its questions, read the
@@ -33,8 +35,9 @@ type threadState struct {
 }
 
 // threadQuestion is one question of a thread. ClosedBy is the message that
-// answered or withdrew it. An answered question with no Choice was answered
-// in words: ClosedBy is the person's mail that says them.
+// answered, withdrew or dropped it. An answered question with no Choice was
+// answered in words: ClosedBy is the person's mail that says them. A dropped
+// question's ClosedBy is the person's resolution of the thread.
 type threadQuestion struct {
 	MessageID string   `json:"message_id"`
 	To        string   `json:"to"`
@@ -197,12 +200,17 @@ func (s *threadState) apply(id string, act *awid.SignedThreadAct) bool {
 		open.State, open.ClosedBy = questionWithdrawn, id
 	case awid.ThreadResolve, awid.ThreadReopen:
 		resolved := act.Act == awid.ThreadResolve
-		if open != nil || s.Resolved == resolved {
+		// The person asked may resolve over their open question: that drops it.
+		drops := open != nil && resolved && open.person.is(sender)
+		if (open != nil && !drops) || s.Resolved == resolved {
 			return false
 		}
 		peer := s.resolutionPeer(sender.id())
 		if peer == "" || (len(s.Questions) == 0 && peer != (threadIdentity{act.ToDID, act.ToStableID}).id()) {
 			return false
+		}
+		if drops {
+			open.State, open.ClosedBy = questionDropped, id
 		}
 		s.Resolved = resolved
 		if resolved {
@@ -550,6 +558,8 @@ func closedRefusal(question *threadQuestion) error {
 		return refuse("question_closed", "this question is answered already, in words: message %s", question.ClosedBy)
 	case question.State == questionAnswered:
 		return refuse("question_closed", "this question is answered already: %d. %s", question.Choice, question.Choices[question.Choice-1])
+	case question.State == questionDropped:
+		return refuse("question_closed", "this question was dropped: its thread was resolved without an answer")
 	}
 	return refuse("question_closed", "this question was withdrawn")
 }
@@ -665,13 +675,18 @@ func newMailWithdrawCmd() *cobra.Command {
 // newMailResolveCmd marks a thread resolved, or, with reopen, no longer.
 func newMailResolveCmd(reopen bool) *cobra.Command {
 	var human, humanDomain string
-	use, short, act, body := "resolve", "Mark a thread resolved when it has no open question", awid.ThreadResolve, "Resolved."
+	use, short, act, body := "resolve", "Mark a thread resolved", awid.ThreadResolve, "Resolved."
+	long := "Mark a thread resolved.\n\n" +
+		"An agent's open question keeps the agent from it: the agent withdraws the\n" +
+		"question first. The person asked may resolve over it: that drops the question,\n" +
+		"which then reads as dropped, not as answered."
 	if reopen {
-		use, short, act, body = "reopen", "Reopen a resolved thread", awid.ThreadReopen, "Reopened."
+		use, short, long, act, body = "reopen", "Reopen a resolved thread", "", awid.ThreadReopen, "Reopened."
 	}
 	cmd := &cobra.Command{
 		Use:   use + " <conversation-id>",
 		Short: short,
+		Long:  long,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := commandContext(cmd)
@@ -689,8 +704,10 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 			if err := unknownThread(state); err != nil {
 				return err
 			}
-			if state.open() != nil {
-				return refuse("question_open", "this thread has an open question: %s", state.open().MessageID)
+			// The person asked is never refused for their own open question: their
+			// resolve drops it, and their reopen finds the thread open already.
+			if open := state.open(); open != nil && !open.person.is(c.identity()) {
+				return refuse("question_open", "this thread has an open question: %s", open.MessageID)
 			}
 			req, err := threadMail(conversationID, messages, awid.ThreadAct{Act: act}, body)
 			if err != nil {
@@ -751,6 +768,8 @@ func formatThreadState(state threadState) string {
 			fmt.Fprintf(&sb, "Question %s was answered: %d. %s\n", id, question.Choice, question.Choices[question.Choice-1])
 		case questionWithdrawn:
 			fmt.Fprintf(&sb, "Question %s was withdrawn.\n", id)
+		case questionDropped:
+			fmt.Fprintf(&sb, "Question %s was dropped: the thread was resolved without an answer.\n", id)
 		}
 	}
 	if state.Resolved {
