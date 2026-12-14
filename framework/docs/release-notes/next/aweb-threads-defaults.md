@@ -8,23 +8,35 @@
   line), shows where the thread stands; what it holds comes from the agent's
   capabilities and task, with no fixed form. An open question is the one sign
   that a thread needs the person; an agent that cannot do its task asks.
+  An agent checks its own work before it calls the person, when it can.
   When the thread is done the agent says so and resolves, and the app
-  archives. With more agents: each project has one maintainer, whose first
+  archives. With more agents, four roles are the starter, which each
+  organisation makes its own: each project has one maintainer, whose first
   answer to a piece of work says whether it is filed, done now or planned
-  now. It makes small changes itself (a setting of the person's own machines
-  and tools it pushes with no pull request) and starts a product expert, one
+  now. It makes small changes itself and starts a product expert, one
   for each feature, in a thread of its own, for a new feature or a change of
   structure; the product expert lives until its feature is done, and asks the
   person in that one thread; developers and reviewers are not threads
   (`aweb.threads: off` in their soul); a need in another domain is one
   message to that domain's maintainer, and from then on it is that
   maintainer's work: it files it, with no thread when it only needs filing
-  and carries the person's words, or opens a thread with the person. An
+  and carries the person's words, or opens a thread with the person, so the
+  work is not lost on the way. A change is not done until it has landed.
+  How it lands is the organisation's
+  choice; where its rules say nothing, the person says yes before a change
+  takes effect. With more than one person, a maintainer belongs to one person, and
+  a person signs off by hand on each message that goes to another person's
+  maintainer. An
   agent answers at once, with a thinking line first, except in the
   stream form, where its bridge sends both. The reference page
   [aweb-threads.md](../aweb-threads.md) holds what an app parses, the
   archive rules, the contract of the decision step for routing and archive
-  (not built), and the `message_draft` event of a live draft. Nothing changes
+  (not built; it names no model and no vendor, and a decision model is added
+  on request through the organisation's aweb agent), how an organisation
+  names its aweb agent (a permanent agent of the soul `aweb-agent` in
+  `aweb-org.yaml`), the two rules that aweb recommends and does not make
+  defaults ("A small change takes the small path" and "Agree once"), and the
+  `message_draft` event of a live draft. Nothing changes
   for an organisation that does not list it, except for `aweb-agent`.
 - **`aweb-agent` sends a thread to its owner.** A thread that is not about
   the organisation's set-up goes to the agent whose domain it is, by the

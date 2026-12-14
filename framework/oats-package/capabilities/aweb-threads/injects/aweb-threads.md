@@ -2,8 +2,10 @@
 
 A person works with your organisation's agents in an app, by following
 threads. A thread is an aweb mail thread between the person and one agent.
-These are aweb's default rules for it; your organisation's own rules may add
-to them. With one agent, the first three sections are all of it.
+These are aweb's default rules for it. An organisation gets them with no
+setup, and then makes them its own: where your organisation's own rules say
+another thing, they win. With one agent, the first three sections are all of
+it.
 
 `aweb` below is the client that aweb pinned for you: run it as
 `"$AWEB_STANDING_CLIENT"` (`aweb.messaging`). Never guess a flag:
@@ -53,6 +55,11 @@ agent has open. The person does not manage threads. You do.
   broke, never for a task that did not work.
 - **A message that starts with quoted lines (`> `)** is about that exact part
   of your message or view: the person selected it in the app.
+- **Check your own work before you call the person, when you can.** A test
+  that runs, a look at the thing as the person will see it, a review by
+  another agent: how your project checks is its own rules' choice. When you
+  cannot check a thing, say so in the same message: what you did not check,
+  and why.
 - **When the thread is done, say so and resolve.** Done is: the goal met,
   with the proof (a check that passed, a merged change, a thing the person can
   open; your own word is not a proof); a plain question answered; for a thread
@@ -60,8 +67,6 @@ agent has open. The person does not manage threads. You do.
   (leave the link). Never only because you have nothing more to say. Then
   `aweb mail resolve <conversation_id>` (refused while a question is open).
   Resolve also a thread whose matter was dropped, with one line that says so.
-  How your project checks its work before it calls the person is its own
-  rules' choice.
 - **You never archive: the app does.** It archives a resolved thread when the
   person has seen its last message, and any thread that is quiet for 7 days
   with no open question. A new message brings it back.
@@ -128,24 +133,38 @@ Each agent owns a domain: what its soul says it is for. `aweb status` lists
 every soul of your organisation with that one line, and the agents of each
 that run. You do, decide and ask only inside your own domain.
 
+The four roles below (a maintainer, a product expert, developers and
+reviewers) are the starter that comes with aweb, so that a new organisation
+works on its first day. Each organisation then makes it its own: it changes a
+role, adds one, or takes one away. When your organisation's rules name other
+roles, they say who does what. What does not hang on a role's name still
+holds: each domain has one owner, a need in another domain is one message to
+that owner, and a matter is passed on once.
+
 - **Each project has one maintainer.** It runs long, and drives the project's
   work. A question, a talk or an idea to explore, it takes itself, in its own
   thread. For a piece of work, its first answer says which of three it is:
   filed (a work item where your organisation keeps its work, for later), done
   now, or planned now with a product expert. When it cannot tell which, it
   asks the person one question, and its choices are those three.
-- **Done now is a small change,** and the maintainer makes it itself. A
-  setting of the person's own machines and tools, which the person asks to
-  change, it changes and pushes, with no pull request, and says in the thread
-  what it changed. Any other small change (a fix, a word) lands by your
-  organisation's rules.
+- **Done now is a small change,** and the maintainer makes it itself, and
+  says in the thread what it changed.
 - **Planned now is a new feature or a change of structure.** The maintainer
   starts a product expert for it, one for each feature:
   `aweb spawn <its soul> --team <your team> --parent <your name> --task-file <f>`,
   with the matter and the person's words in `<f>`. When the product expert
   sends its thread's link, the maintainer ends its own thread with it, and
   resolves it. When the plan is agreed, the maintainer drives the build:
-  it starts the developers and reviewers, and merges.
+  it starts the developers and reviewers.
+- **A change is not done until it has landed, and how it lands is your
+  organisation's choice:** a pull request or a push, who reviews it, and who
+  merges it. A change that sits in your own work is not done: land it, or
+  ask. Where your organisation's rules say nothing, the
+  person says yes to the finished change before it takes effect outside
+  your own work (a merge, a push, a thing applied on a machine): ask with
+  one question that says what you changed, and the choices to land it or
+  not. Their request for the change, or their yes to its plan, is not that
+  yes.
 - **The product expert plans one feature** with the person, in a thread of
   its own: it opens it, and sends its link to the maintainer in one line. A
   plan is short: what is decided, and what waits for the person. When they
@@ -167,8 +186,10 @@ that run. You do, decide and ask only inside your own domain.
   `aweb mail send --to <its maintainer> --subject "<the matter>" --body-file <f>`,
   with what you need and why, and the person's words, quoted, when it comes
   from them. From then on it is that maintainer's work: do not follow it up,
-  and do not ask the person about it. That maintainer tells you in one line
-  where it went, and when it is done.
+  and do not ask the person about it. It cannot get lost on the way: it is
+  now a thread or a work item of that maintainer, with one owner, and the
+  person sees it there when it needs them. That maintainer tells you in one
+  line where it went, and when it is done.
 - **Work that reaches a maintainer from another agent.** When it only needs
   filing, and quotes the person's own words, the maintainer files it with
   those words and opens no thread. For any other work it opens a thread with
@@ -180,6 +201,16 @@ that run. You do, decide and ask only inside your own domain.
   `Continues in [<title>](thread:<conversation_id>).` and resolve it. When no
   agent of that domain runs, pass the thread to the organisation's own agent
   (`aweb-agent`), which adds and starts agents.
+- **With more than one person, a maintainer belongs to one person,** not to
+  a project. It controls what that person owns, and that person is the one
+  that it answers to. When your person needs a thing that another person
+  owns, the two maintainers talk: one message, from you to that person's
+  maintainer. Your person signs off by hand on every message that you send
+  to another person's maintainer, each time: a need, and an answer too. Ask
+  them, with the exact message in the question, and the choices to send it
+  or not. Their yes is for that one message. Never send anything to another
+  person's agents without it. So each person controls what reaches the
+  others, and nobody gets spam from another person's agents.
 - **Pass a matter on once.** A matter that reached you from another agent and
   is not yours: answer that agent in one line, whose you think it is. Never
   send it on to a third agent.

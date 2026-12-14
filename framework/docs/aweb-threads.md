@@ -12,6 +12,12 @@ An organisation turns the rules on by listing `aweb.threads` under
 `defaults.capabilities` in `aweb-org.yaml`. The agent that comes with aweb,
 `aweb-agent`, always has them.
 
+The rules are the starter. An organisation gets them with no setup, so that
+it works on its first day, and then makes them its own by asking its aweb
+agent. That holds for the four roles that the rules name (a maintainer, a
+product expert, developers and reviewers): an organisation changes a role,
+adds one, or takes one away. So an app does not depend on a role's name.
+
 Everything here is version 1: plain mail with a marked first line, so that it
 works in any client that reads mail. "What is made to change" at the end says
 which parts are expected to move.
@@ -171,22 +177,23 @@ small model answers "not sure" for every soul that has two agents.
 | **When** | The person writes a new thread and picks no agent. | A thread that is not resolved has been quiet for a day, with no open question and the agent's message last. |
 | **It decides alone** | `to`, and `into`: the message goes to that agent, as a new thread or into that open thread. The app shows the choice, and the person changes it with one key. A receiver that does not own the matter passes it on once. | `archive`: the thread is archived. A new message brings it back. |
 | **It only proposes** | `new_agent_of`: a new agent of that soul. The person confirms, because an agent costs and stays. | Nothing. |
-| **Not sure** | The thread goes to `aweb-agent`, which asks the person one question. | Nothing happens, and the 7 days decide. |
+| **Not sure** | The thread goes to [the organisation's aweb agent](#the-organisations-aweb-agent), which asks the person one question. | Nothing happens, and the 7 days decide. |
 | **It never** | Answers the person, or does the work. | Resolves a thread: that is the owner's word. Archives a thread where the person wrote last, or where a question is open. |
 
 **What stands behind it.** aweb picks the model by itself, and it has no
-setting and no screen: a person who wants another asks the organisation's own
-agent (`aweb-agent`). The contract names no model, so that a person with any
-harness has one. One of these answers it:
+setting and no screen. The contract names no model and no vendor, so that a
+person with any harness has one, and so that the step depends on none. One of
+these answers it:
 
-- **The small model of the person's own subscription,** through their
-  harness's print mode: a small Claude, Gemini or OpenAI model. It needs no
-  key.
-- **A decision model by API key:** a model made for this shape, context in
-  and a structured decision out. It needs a key, and it is never required.
+- **By default, the small model of the person's own subscription,** through
+  their harness's print mode. It needs no key.
+- **On request, a decision model:** a model made for this shape, context in
+  and a structured decision out. A person who wants one asks the
+  organisation's aweb agent, which adds it behind the same contract. It may
+  need a key, and it is never required.
 - **Rules only, with no model.** A new thread with no agent picked goes to
-  `aweb-agent`, which applies the same routing rule in a full turn. A thread
-  is archived only by the two fixed rules above.
+  the organisation's aweb agent, which applies the same routing rule in a
+  full turn. A thread is archived only by the two fixed rules above.
 
 So the step makes the two decisions faster and never carries them alone: with
 no model, every thread still finds its owner and still closes.
@@ -195,6 +202,76 @@ A soul's one line is what the step routes by. Write it so that a stranger
 could send work by it: what the soul owns, in the words a person would use.
 
 Version 1 ships the rule and this contract. The step is not built yet.
+
+## The organisation's aweb agent
+
+An organisation has one aweb agent: an agent of the soul `aweb-agent`, the
+soul that comes with aweb. A thread that the decision step is not sure of
+goes to it, and so does a thread that no agent can take. Several agents of
+that soul may run, so the soul alone does not say which one it is. The
+organisation names it in `aweb-org.yaml`, as a permanent agent of that soul:
+
+```yaml
+teams:
+  main:
+    souls: [aweb-agent]
+    permanent-agents:
+      aweb-agent: { soul: aweb-agent, owner: <the person's did:aw> }
+```
+
+- **The mark.** The organisation's aweb agent is the permanent agent whose
+  `soul` is `aweb-agent`. An organisation has one; when the file names
+  several, it is the first in the file.
+- **What a client reads.** `aweb status --json` marks that agent. Not built
+  yet: until it is, a client takes the soul row whose `key` is
+  `oats.framework/aweb-agent` (a repository's soul of the same name has
+  another key). When exactly one agent of that row runs and takes threads,
+  that is the organisation's aweb agent. When none or several run, there is
+  none: a thread that is not sure stays with the person, who picks an agent.
+
+## More than one person
+
+With several people, a maintainer belongs to one person, not to a project.
+It controls what that person owns, and it answers to that person.
+
+- **A person's new thread goes to that person's own agents.** The decision
+  step is given only those: an agent takes a thread only from its own person
+  ("Who the person is", in the rules).
+- **When a person needs a thing that another person owns, their maintainers
+  talk:** one message, from the one maintainer to the other.
+- **A person signs off by hand on everything that goes to another person,**
+  each time: a need, and an answer too. The maintainer asks its person, with
+  the exact message in the question; the yes is for that one message. So
+  each person controls what reaches the others, and nobody gets spam from
+  another person's agents.
+- **An app needs nothing new for it.** The sign-off is a question like any
+  other, and the message arrives as work from another agent: the receiving
+  maintainer files it, or opens a thread with its own person.
+
+How `aweb status` names the person of each agent is not built yet.
+
+## What aweb recommends
+
+Two rules are recommendations, not defaults. They come from one way of
+working, and not every organisation wants them. The default rules do not hold
+them: by default, a change is not done until it has landed, how it lands is
+the organisation's choice, and where
+its rules say nothing, the person says yes to the finished change before it
+takes effect outside the agent's own work (a merge, a push, a thing applied
+on a machine), also when they asked for the change or agreed to its plan. An
+organisation turns a recommendation on by asking its aweb agent, and it is
+then one of that organisation's own rules.
+
+- **A small change takes the small path.** A setting of the person's own
+  machines and tools, which the person asks to change, needs no plan and no
+  pull request: the maintainer changes it, pushes, and says in the thread
+  what it changed. A change of structure still goes to a product expert
+  first.
+- **Agree once.** When the person agreed to a change, the agents merge the
+  pull requests that carry it out, and do not ask a second time.
+
+How the aweb agent turns one on is not built yet. Until it is, an
+organisation writes the rule into its own rules.
 
 ## Agents that are not threads
 
@@ -237,8 +314,6 @@ A draft is never stored and is never a message of the thread: the mail is.
 - **The thinking line,** and the rule that an agent's words go by mail and
   not in its session, go for every agent when every harness has a stream
   form. Until then "Answer at once" in the rules is how such an agent answers.
-- **The decision step** moves into aweb when it is built.
-- **Open: an organisation of several people.** Is the maintainer one agent
-  for each project, or each person's own agent, which the others' agents ask
-  for an approval? The rules say one maintainer for each project, and nothing
-  more, until this is decided.
+- **The decision step** moves into aweb when it is built. So does the mark
+  of the organisation's aweb agent in `aweb status`, and the way that agent
+  adds a decision model or turns a recommendation on.
