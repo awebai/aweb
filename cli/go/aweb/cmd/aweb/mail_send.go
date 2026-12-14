@@ -166,7 +166,7 @@ func newMailSendCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&f.to, "to", "", "Recipient name within the active team, or a routable address")
-	cmd.Flags().StringVar(&f.toDID, "to-did", "", "Recipient stable identity (did:aw:...)")
+	cmd.Flags().StringVar(&f.toDID, "to-did", "", "Recipient stable identity (did:aw:...); a new thread reaches a member of your team by it, such as the person you answer to")
 	cmd.Flags().StringVar(&f.toAddress, "to-address", "", "Recipient address (domain/name)")
 	cmd.Flags().StringVar(&f.subject, "subject", "", "Title of the new thread (required with a recipient)")
 	cmd.Flags().StringVar(&f.body, "body", "", "Body (inline; prefer --body-file)")
@@ -207,6 +207,20 @@ func nameMailRecipient(ctx context.Context, c messaging, req *awid.SendMessageRe
 			kind, value = liveKind, liveValue
 		}
 	case "did":
+		// A member of the team, such as the person the home answers to, is
+		// named by its stable ID (did:aw) with the key the team's list gives
+		// it, as `mail ask` names the person (teamMemberKey). The resolver
+		// takes no bare did:aw for a new thread.
+		if strings.HasPrefix(value, "did:aw:") {
+			key, err := teamMemberKey(ctx, c, value)
+			if err != nil {
+				return kind, value, err
+			}
+			if key != "" {
+				req.ToStableID, req.ToDID = value, key
+				return kind, value, nil
+			}
+		}
 		req.ToDID = value
 	case "address":
 		req.ToAddress = value

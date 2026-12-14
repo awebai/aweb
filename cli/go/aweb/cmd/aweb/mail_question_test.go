@@ -70,6 +70,21 @@ func personAndHelper(t *testing.T, ctx context.Context) (w personTeamWorld, agen
 	return w, agent, person, both
 }
 
+// An agent starts a thread with its person by the person's stable ID, on the
+// real service, as it asks them: the key comes from the team's list, so no
+// bare did:aw goes to the resolver, and the person reads the mail verified.
+func TestAgentStartsAThreadWithItsPerson(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w, agent, person, _ := personAndHelper(t, ctx)
+
+	sent := agent("send", "--to-did", w.person.Person.StableID, "--subject", "Here", "--body", "We are here.").thread(t)
+	got := message(t, person("inbox").inbox(t), sent.MessageID)
+	if got.Body != "We are here." || got.Subject != "Here" || got.ConversationID != sent.ConversationID || got.VerificationStatus != awid.Verified {
+		t.Fatalf("the person received %+v", got)
+	}
+}
+
 // An agent asks its person, on the real service: both read the same of the
 // question, from its asking to its answer, and of one withdrawn.
 func TestAgentAsksItsPerson(t *testing.T) {
