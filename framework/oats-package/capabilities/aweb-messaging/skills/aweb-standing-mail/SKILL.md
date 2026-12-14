@@ -50,6 +50,11 @@ answer what they wrote and ask again. If you no longer need the answer before
 they wrote, withdraw it: `mail withdraw <message-id>`. When the matter is
 finished: `mail resolve <conversation-id>`.
 
+The person may also resolve the thread while your question is open. Then the
+question is dropped: they gave no answer, and the thread's state says
+`dropped`, not `answered`. Send no reply, do not take a choice for them, and
+do not ask it again unless they write to you again.
+
 ## Read
 
 ```sh

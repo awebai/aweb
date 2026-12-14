@@ -41,25 +41,24 @@ func (r commandRun) refused(t *testing.T, code string) {
 	}
 }
 
-// An agent asks its person, on the real service: both read the same of the
-// question, from its asking to its answer, and of one withdrawn.
-func TestAgentAsksItsPerson(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
-	defer cancel()
-	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
-	prompts := 0
-	w.asPerson(t, &prompts)
+// personAndHelper is a person and their agent "helper" on the real service:
+// the mail command of each, and the check that both read the same of a thread.
+func personAndHelper(t *testing.T, ctx context.Context) (w personTeamWorld, agent, person func(...string) commandRun, both func(conversation, resolvedBy string, questions ...threadQuestion)) {
+	t.Helper()
+	w = newPersonTeamWorld(t, ctx).connected(t, ctx)
+	prompts := new(int)
+	w.asPerson(t, prompts)
 	t.Chdir(canonicalDir(t))
 	machine, machineID, _ := w.person.machineUnderPerson(t, ctx)
 	seat := w.person.seatUnderMachine(t, ctx, machine, machineID)
 	joined(t, ctx, w.op, seat, "helper")
-	agent := func(args ...string) commandRun {
+	agent = func(args ...string) commandRun {
 		return runCommandLine(t, w.op.stack.TXTResolver(), seat.Root, append([]string{"mail"}, args...)...)
 	}
-	person := func(args ...string) commandRun {
-		return w.personRun(t, &prompts, append([]string{"mail"}, args...)...)
+	person = func(args ...string) commandRun {
+		return w.personRun(t, prompts, append([]string{"mail"}, args...)...)
 	}
-	both := func(conversation, resolvedBy string, questions ...threadQuestion) {
+	both = func(conversation, resolvedBy string, questions ...threadQuestion) {
 		t.Helper()
 		want := threadState{Resolved: resolvedBy != "", ResolvedBy: resolvedBy, Questions: append([]threadQuestion{}, questions...)}
 		for who, run := range map[string]commandRun{"agent": agent("show", "--conversation-id", conversation, "--limit", "1"), "person": person("show", "--conversation-id", conversation)} {
@@ -68,6 +67,15 @@ func TestAgentAsksItsPerson(t *testing.T) {
 			}
 		}
 	}
+	return w, agent, person, both
+}
+
+// An agent asks its person, on the real service: both read the same of the
+// question, from its asking to its answer, and of one withdrawn.
+func TestAgentAsksItsPerson(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w, agent, person, both := personAndHelper(t, ctx)
 
 	// An agent with no person leaves its question unsent.
 	w.agentRun(t, "mail", "ask", "--subject", "Colour", "--body", "Which?", "--choice", "Red").refused(t, "no_person")
@@ -138,38 +146,12 @@ func TestAgentAsksItsPerson(t *testing.T) {
 	both(conversation, "", question, closed)
 	person("answer", second.MessageID, "1").refused(t, "question_closed")
 
-	// The person's words answer a question too: their next mail in its thread
-	// closes it and takes no choice, even a typed number. The agent receives
-	// the words as mail, and the thread can be resolved.
-	thirdText := "And the shape?"
-	third := agent("ask", "--conversation-id", conversation, "--body", thirdText, "--choice", "Round", "--choice", "Square").thread(t)
-	person("resolve", conversation).refused(t, "question_open")
-	words := person("reply", third.MessageID, "--body", "2").thread(t)
-	if words.MessageID == "" || words.ConversationID != conversation {
-		t.Fatalf("the reply in words: %+v, want a message in %s", words, conversation)
-	}
-	inWords := threadQuestion{MessageID: third.MessageID, To: w.person.Person.StableID, Text: &thirdText, Choices: []string{"Round", "Square"}, State: questionAnswered, ClosedBy: words.MessageID}
-	both(conversation, "", question, closed, inWords)
-	if got := message(t, agent("inbox").inbox(t), words.MessageID); got.Body != "2" || got.FromStableID != w.person.Person.StableID {
-		t.Fatalf("the agent received %+v", got)
-	}
-	person("answer", third.MessageID, "2").refused(t, "question_closed")
-	agent("withdraw", third.MessageID).refused(t, "question_closed")
-	if shown := person("show", "--conversation-id", conversation); !strings.Contains(string(shown.stdout), words.MessageID) {
-		t.Fatalf("the person's thread does not name the words' mail: %s", shown.stdout)
-	}
-	afterWords := person("resolve", conversation).thread(t)
-	if afterWords.MessageID == "" || afterWords.Thread.ResolvedBy != afterWords.MessageID {
-		t.Fatalf("resolved after an answer in words: %+v", afterWords)
-	}
-	both(conversation, afterWords.MessageID, question, closed, inWords)
-
 	var listed struct {
 		Conversations []threadRun `json:"conversations"`
 	}
 	run := person("threads", "--state")
 	if err := json.Unmarshal(run.stdout, &listed); err != nil || run.exit != 0 || len(listed.Conversations) != 1 ||
-		listed.Conversations[0].ConversationID != conversation || len(listed.Conversations[0].Thread.Questions) != 3 {
+		listed.Conversations[0].ConversationID != conversation || len(listed.Conversations[0].Thread.Questions) != 2 {
 		t.Fatalf("the person's threads: %v %s", err, run.stdout)
 	}
 
@@ -246,6 +228,86 @@ func TestAgentAsksItsPerson(t *testing.T) {
 			t.Fatalf("the ambiguous thread should keep its mail and refuse changes: %+v", shown)
 		}
 	}
+}
+
+// The person's words answer a question too: their next mail in its thread
+// closes it and takes no choice, even a typed number. The agent receives the
+// words as mail, and the thread can be resolved.
+func TestPersonAnswersInWords(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w, agent, person, both := personAndHelper(t, ctx)
+
+	text := "Which shape?"
+	asked := agent("ask", "--subject", "Shape", "--body", text, "--choice", "Round", "--choice", "Square").thread(t)
+	conversation := asked.ConversationID
+	words := person("reply", asked.MessageID, "--body", "2").thread(t)
+	if words.MessageID == "" || words.ConversationID != conversation {
+		t.Fatalf("the reply in words: %+v, want a message in %s", words, conversation)
+	}
+	inWords := threadQuestion{MessageID: asked.MessageID, To: w.person.Person.StableID, Text: &text, Choices: []string{"Round", "Square"}, State: questionAnswered, ClosedBy: words.MessageID}
+	both(conversation, "", inWords)
+	if got := message(t, agent("inbox").inbox(t), words.MessageID); got.Body != "2" || got.FromStableID != w.person.Person.StableID {
+		t.Fatalf("the agent received %+v", got)
+	}
+	person("answer", asked.MessageID, "2").refused(t, "question_closed")
+	agent("withdraw", asked.MessageID).refused(t, "question_closed")
+	if shown := person("show", "--conversation-id", conversation); !strings.Contains(string(shown.stdout), words.MessageID) {
+		t.Fatalf("the person's thread does not name the words' mail: %s", shown.stdout)
+	}
+	afterWords := person("resolve", conversation).thread(t)
+	if afterWords.MessageID == "" || afterWords.Thread.ResolvedBy != afterWords.MessageID {
+		t.Fatalf("resolved after an answer in words: %+v", afterWords)
+	}
+	both(conversation, afterWords.MessageID, inWords)
+}
+
+// The person asked may resolve over their open question: it is dropped, which
+// no reader takes for an answer. The asker is still kept from it.
+func TestPersonDropsTheirQuestion(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w, agent, person, both := personAndHelper(t, ctx)
+
+	text := "Which font?"
+	asked := agent("ask", "--subject", "Font", "--body", text, "--choice", "Serif").thread(t)
+	conversation := asked.ConversationID
+	open := threadQuestion{MessageID: asked.MessageID, To: w.person.Person.StableID, Text: &text, Choices: []string{"Serif"}, State: questionOpen}
+	agent("resolve", conversation).refused(t, "question_open")
+	agent("reopen", conversation).refused(t, "question_open")
+	if again := person("reopen", conversation).thread(t); again.MessageID != "" || again.Thread.Resolved || again.Thread.open() == nil {
+		t.Fatalf("the person's reopen of an open thread: %+v", again)
+	}
+	both(conversation, "", open)
+
+	over := person("resolve", conversation).thread(t)
+	if over.MessageID == "" || over.Thread.ResolvedBy != over.MessageID {
+		t.Fatalf("the person's resolve over their open question: %+v", over)
+	}
+	dropped := open
+	dropped.State, dropped.ClosedBy = questionDropped, over.MessageID
+	both(conversation, over.MessageID, dropped)
+	if got := message(t, agent("show", "--message-id", over.MessageID).inbox(t), over.MessageID); got.Body != "Resolved." || got.FromStableID != w.person.Person.StableID {
+		t.Fatalf("the agent reads the resolution as %+v", got)
+	}
+	person("answer", asked.MessageID, "1").refused(t, "question_closed")
+	agent("withdraw", asked.MessageID).refused(t, "question_closed")
+	var listed struct {
+		Conversations []threadRun `json:"conversations"`
+	}
+	run := person("threads", "--state")
+	if err := json.Unmarshal(run.stdout, &listed); err != nil || run.exit != 0 || len(listed.Conversations) != 1 ||
+		!reflect.DeepEqual(listed.Conversations[0].Thread, threadState{Resolved: true, ResolvedBy: over.MessageID, Questions: []threadQuestion{dropped}}) {
+		t.Fatalf("the person's threads: %v %s", err, run.stdout)
+	}
+
+	// A dropped question stays dropped: the thread reopens with none open,
+	// and the agent may ask again.
+	agent("reopen", conversation).thread(t)
+	both(conversation, "", dropped)
+	againText := "Serif or sans?"
+	again := agent("ask", "--conversation-id", conversation, "--body", againText, "--choice", "Serif", "--choice", "Sans").thread(t)
+	both(conversation, "", dropped, threadQuestion{MessageID: again.MessageID, To: w.person.Person.StableID, Text: &againText, Choices: []string{"Serif", "Sans"}, State: questionOpen})
 }
 
 // Add a third participant to the fixture-owned database so list, show and
@@ -417,7 +479,17 @@ func TestThreadState(t *testing.T) {
 		"a question not checked yet":   {[]awid.InboxMessage{as(ask, awid.Unverified), answer}, "unknown"},
 		"a question with a hosted key": {[]awid.InboxMessage{as(ask, awid.VerifiedCustodial)}, "q open"},
 		"resolved":                     {[]awid.InboxMessage{ask, answer, threadMailOf("r", person, agent, awid.ThreadAct{Act: awid.ThreadResolve})}, "q answered 2 a resolved"},
-		"resolved while open":          {[]awid.InboxMessage{ask, threadMailOf("r", person, agent, awid.ThreadAct{Act: awid.ThreadResolve})}, "q open"},
+		"resolved while open":          {[]awid.InboxMessage{ask, resolve}, "q dropped 0 r resolved"},
+		"dropped with a hosted key":    {[]awid.InboxMessage{ask, as(resolve, awid.VerifiedCustodial)}, "q dropped 0 r resolved"},
+		"dropped, then a choice":       {[]awid.InboxMessage{ask, resolve, answer}, "q dropped 0 r resolved"},
+		"dropped, then withdrawn":      {[]awid.InboxMessage{ask, resolve, withdraw}, "q dropped 0 r resolved"},
+		"dropped, then their words":    {[]awid.InboxMessage{ask, resolve, theirs}, "q dropped 0 r resolved"},
+		"dropped, reopened, asked":     {[]awid.InboxMessage{ask, resolve, reopen, named("q2", ask)}, "q dropped 0 r q2 open"},
+		"the asker resolves over it":   {[]awid.InboxMessage{ask, threadMailOf("r", agent, person, awid.ThreadAct{Act: awid.ThreadResolve})}, "q open"},
+		"another resolves over it":     {[]awid.InboxMessage{ask, threadMailOf("r", other, agent, awid.ThreadAct{Act: awid.ThreadResolve})}, "q open"},
+		"reopened while open":          {[]awid.InboxMessage{ask, reopen}, "q open"},
+		"a failed drop":                {[]awid.InboxMessage{ask, as(resolve, awid.Failed)}, "q open"},
+		"a drop not checked yet":       {[]awid.InboxMessage{ask, as(resolve, awid.VerificationStale), answer}, "q open unknown"},
 		"resolved by another":          {[]awid.InboxMessage{ask, answer, threadMailOf("r", other, agent, awid.ThreadAct{Act: awid.ThreadResolve})}, "q answered 2 a"},
 		"asked once resolved":          {[]awid.InboxMessage{ask, answer, threadMailOf("r", agent, person, awid.ThreadAct{Act: awid.ThreadResolve}), named("q2", ask)}, "q answered 2 a resolved"},
 		"the person's words":           {[]awid.InboxMessage{ask, theirs}, "q answered 0 m"},

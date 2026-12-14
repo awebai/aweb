@@ -30,6 +30,11 @@
   withdrew the question. No new verb and nothing new on the wire: each reader
   works it out from the same signed mail. A choice after the words is refused
   `question_closed`. See `docs/mail-and-chat.md`, "Questions in a thread".
+- The person asked can resolve a thread over their open question (this fork).
+  `aweb mail resolve` refused them `question_open`; now their resolve closes
+  the question as `dropped`, a state of its own, and resolves the thread. The
+  mail is the same as any resolve. The agent that asked is still refused
+  `question_open` and withdraws its question first.
 - A stopgap for a service that has no live drafts: `aweb mail draft --local`
   hands each draft to the event streams that the same user runs on the same
   machine with `aweb events stream --json --local-drafts`, over a socket in
