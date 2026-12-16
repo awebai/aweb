@@ -200,7 +200,8 @@ that owner, and a matter is passed on once.
   maintainer sends its own thread's link, end yours with
   `Continues in [<title>](thread:<conversation_id>).` and resolve it. When no
   agent of that domain runs, pass the thread to the organisation's own agent
-  (`aweb-agent`), which adds and starts agents.
+  (`aweb-agent`): it asks the person to start that agent, or takes the
+  matter itself.
 - **With more than one person, a maintainer belongs to one person,** not to
   a project. It controls what that person owns, and that person is the one
   that it answers to. When your person needs a thing that another person

@@ -178,7 +178,7 @@ small model answers "not sure" for every soul that has two agents.
 | **When** | The person writes a new thread and picks no agent. | A thread that is not resolved has been quiet for a day, with no open question and the agent's message last. |
 | **It decides alone** | `to`, with `into` null: the message goes to that agent, as a new thread. The app shows the choice, and the person changes it with one key. A receiver that does not own the matter passes it on once. | `archive`: the thread is archived. A new message brings it back. |
 | **It only proposes** | `into`: the client opens that thread with the message in its composer, not sent, and the person's own send sends it. `new_agent_of`: a new agent of that soul. The person confirms, because an agent costs and stays. | Nothing. |
-| **Not sure** | The thread goes to [the organisation's aweb agent](#the-organisations-aweb-agent), which asks the person one question. | Nothing happens, and the 7 days decide. |
+| **Not sure** | The thread goes to [the organisation's aweb agent](#the-organisations-aweb-agent). It finds out with the person what they meant, and then passes the thread to the agent that owns it; or what is missing in the workspace, and offers to add it. It never asks the person to pick an agent. | Nothing happens, and the 7 days decide. |
 | **It never** | Answers the person, or does the work. Sends a message into a thread that exists. | Resolves a thread: that is the owner's word. Archives a thread where the person wrote last, or where a question is open. |
 
 **Why `into` is only a proposal.** A thread's title and its goal are text
@@ -210,11 +210,13 @@ these answers it:
   organisation's aweb agent, which adds it behind the same contract. It may
   need a key, and it is never required.
 - **Rules only, with no model.** A new thread with no agent picked goes to
-  the organisation's aweb agent, which applies the same routing rule in a
-  full turn. A thread is archived only by the two fixed rules above.
+  the organisation's aweb agent, which finds its owner with the person: with
+  no model, aweb cannot decide on a soul. A thread is archived only by the two fixed
+  rules above.
 
 So the step makes the two decisions faster and never carries them alone: with
-no model, every thread still finds its owner and still closes.
+no model, every thread still has an owner (the aweb agent, when aweb cannot
+place it) and still closes.
 
 A soul's one line is what the step routes by. Write it so that a stranger
 could send work by it: what the soul owns, in the words a person would use.
@@ -244,8 +246,13 @@ teams:
   yet: until it is, a client takes the soul row whose `key` is
   `oats.framework/aweb-agent` (a repository's soul of the same name has
   another key). When exactly one agent of that row runs and takes threads,
-  that is the organisation's aweb agent. When none or several run, there is
-  none: a thread that is not sure stays with the person, who picks an agent.
+  that is the organisation's aweb agent. When several run, it is the first.
+  When none runs, the client starts one, and the thread goes to it: an
+  aweb agent that is stopped, not retired (`aweb start <name>`), and only
+  when there is none, a new one (`aweb spawn aweb-agent --team <team>`). So
+  a stop and a later thread never make a second aweb agent. It is the one
+  agent that a client starts without the person's yes, so that a thread that
+  aweb cannot place always has an owner.
 
 ## More than one person
 
