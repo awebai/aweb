@@ -144,7 +144,7 @@ const AWEB_USAGE = {
     "  aweb start <agent>",
     "      Start a stopped agent again with its recorded launch settings.",
     "      --launch-config <name>  select a named launch configuration for this start",
-    "      --no-yolo           record interactive permission behavior",
+    "      --no-yolo           record this launch with yolo disabled",
     "      --resume            carry on from where it was, after a crash or a restart",
   ],
   retire: ["  aweb retire <agent>", "      End an agent: its id stops being valid, and its files are removed."],

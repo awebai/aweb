@@ -264,9 +264,10 @@ select Antigravity without naming a configuration.
 For a stopped agent, `aweb start <agent> --launch-config agy-unattended`
 records the selected recipe. Ordinary `aweb start` and
 `oats session restart --home <home>` reuse the recorded executable and policy.
-To restore interactive permission behavior for a stopped agent, run
-`aweb start <agent> --no-yolo`. To also drop the recorded configuration and
-use the pane's `agy`, run `aweb start <agent> --launch-config none --no-yolo`.
+To clear the recorded `yolo` setting for a stopped agent while keeping the
+rest of its recipe, run `aweb start <agent> --no-yolo`. To also drop the
+recorded configuration and use the pane's `agy`, run
+`aweb start <agent> --launch-config none --no-yolo`.
 The machine file stays outside the organisation. Without an explicit policy,
 Antigravity keeps its interactive permission behavior.
 
