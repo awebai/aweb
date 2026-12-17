@@ -1,4 +1,4 @@
-## Features
+## Added
 
 - **`aweb.threads`: default rules for agents that work with a person in
   threads.** A new capability of `oats.framework`. An organisation lists it in

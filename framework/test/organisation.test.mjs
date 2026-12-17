@@ -150,7 +150,7 @@ test("the agent that comes with aweb starts in an organisation that has only the
     assert.equal(result.home, join(org.dir, "agents", "aweb-agent", "instances", "aweb-agent-1"));
     assert.equal(result.work, "workspace");
     assert.equal(result.defaultTeam.label, "main");
-    assert.deepEqual(result.modules.map((m) => m.capability ?? m.id ?? m.name), ["aweb.messaging"]);
+    assert.deepEqual(result.modules.map((m) => m.capability ?? m.id ?? m.name), ["aweb.messaging", "aweb.threads"]);
   }
 });
 
