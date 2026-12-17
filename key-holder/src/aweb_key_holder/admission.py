@@ -9,7 +9,8 @@ import base64
 import re
 import signal
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from uuid import uuid4
 
 from approval_service.canonical import InvalidJSON, canonical, parse
@@ -28,8 +29,32 @@ from awid.team_server_record import canonical_team_server_url
 from .keys import Refused, _private
 
 
+def utc_now():
+    return datetime.now(UTC)
+
+
 def timestamp():
-    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return utc_now().isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+class AdmissionDeadline:
+    def __init__(self, value):
+        if not isinstance(value, str):
+            raise Refused("request_invalid")
+        try:
+            self.expires = datetime.fromisoformat(value)
+        except ValueError as error:
+            raise Refused("request_invalid") from error
+        if self.expires.utcoffset() != timedelta(0):
+            raise Refused("request_invalid")
+        self.loop = asyncio.get_running_loop()
+        self.cutoff = self.loop.time() + (self.expires - utc_now()).total_seconds()
+
+    def check(self):
+        # The original wall-clock expiry cannot move forward. A backwards
+        # clock adjustment cannot refill the elapsed monotonic budget either.
+        if utc_now() >= self.expires or self.loop.time() >= self.cutoff:
+            raise Refused("request_expired")
 
 
 class Admission:
@@ -43,7 +68,7 @@ class Admission:
         self.base, self.origin = canonical_team_server_url(service)
         self.holder = holder
 
-    async def registry_call(self, operation, **params):
+    async def registry_call(self, operation, *, check_deadline=None, **params):
         request = parse_controller_request(
             {
                 "operation": operation,
@@ -53,13 +78,18 @@ class Admission:
             }
         )
         return await self.registry.controller_request(
-            request, controllers={"controller": self.controller}, signer=self.signer
+            request,
+            controllers={"controller": self.controller},
+            signer=partial(self.signer, check_deadline=check_deadline),
+            before_send=check_deadline,
         )
 
-    def signer(self, context):
-        return self.store.sign_controller(context, actor="admission-worker")
+    def signer(self, context, *, check_deadline=None):
+        return self.store.sign_controller(
+            context, actor="admission-worker", before_sign=check_deadline
+        )
 
-    def _queue_signature(self, kind, text, *, actor):
+    def _queue_signature(self, kind, text, *, actor, check_deadline):
         with self.store._connection() as db, db:
             db.execute("BEGIN IMMEDIATE")
             signature = self.store._sign(
@@ -68,18 +98,22 @@ class Admission:
                 f"aweb.team-admission-{kind}/1\n{text}".encode(),
                 operation=f"team_admission_{kind}",
                 actor=actor,
+                before_sign=check_deadline,
             )
         return base64.b64encode(signature).decode().rstrip("=")
 
-    async def call(self, operation, params):
+    async def call(self, operation, params, *, check_deadline):
         if operation == "team_read" and params is None:
-            return await self.registry_call(operation)
+            return await self.registry_call(operation, check_deadline=check_deadline)
         if operation == "certificate_list" and params is None:
             cursor = None
             certificates = []
             for _ in range(500):
                 page = await self.registry_call(
-                    operation, limit=200, **({"cursor": cursor} if cursor else {})
+                    operation,
+                    check_deadline=check_deadline,
+                    limit=200,
+                    **({"cursor": cursor} if cursor else {}),
                 )
                 certificates.extend(page["certificates"])
                 if not page["has_more"]:
@@ -101,7 +135,10 @@ class Admission:
             return {
                 "statement": statement,
                 "signature": self._queue_signature(
-                    "list", statement, actor="admission-worker"
+                    "list",
+                    statement,
+                    actor="admission-worker",
+                    check_deadline=check_deadline,
                 ),
             }
         if not isinstance(params, dict):
@@ -127,19 +164,25 @@ class Admission:
                 }
             )
             return await sign_controller_object(
-                request, controller=self.controller, signer=self.signer
+                request,
+                controller=self.controller,
+                signer=partial(self.signer, check_deadline=check_deadline),
             )
         if operation == "certificate_register" and set(params) == {
             "encoded_certificate"
         }:
             header = params["encoded_certificate"]
             self.local_certificate(header)
-            return await self.registry_call(operation, certificate=header)
+            return await self.registry_call(
+                operation, check_deadline=check_deadline, certificate=header
+            )
         if operation == "certificate_revoke" and set(params) == {"certificate"}:
             cert = self.local_certificate(params["certificate"])
             try:
                 return await self.registry_call(
-                    operation, certificate_id=cert["certificate_id"]
+                    operation,
+                    check_deadline=check_deadline,
+                    certificate_id=cert["certificate_id"],
                 )
             except RegistryError as error:
                 if (
@@ -149,7 +192,7 @@ class Admission:
                     return {"status": "already_revoked"}
                 raise
         if operation == "admission_answer" and set(params) == {"answer", "requester"}:
-            return self.answer(params["answer"], params["requester"])
+            return self.answer(params["answer"], params["requester"], check_deadline)
         raise Refused("operation_not_served")
 
     def local_certificate(self, header):
@@ -169,7 +212,7 @@ class Admission:
         )
         return certificate
 
-    def answer(self, text, requester):
+    def answer(self, text, requester, check_deadline):
         if not isinstance(text, str) or len(text.encode()) > 65536:
             raise Refused("request_invalid")
         public_key_from_did(requester)
@@ -195,8 +238,33 @@ class Admission:
             raise Refused("request_invalid")
         return {
             "answer": text,
-            "signature": self._queue_signature("answer", text, actor=requester),
+            "signature": self._queue_signature(
+                "answer", text, actor=requester, check_deadline=check_deadline
+            ),
         }
+
+    async def dispatch(self, request, check_policy):
+        if not isinstance(request, dict) or set(request) != {
+            "operation",
+            "parameters",
+            "deadline",
+        }:
+            raise Refused("request_invalid")
+        deadline = AdmissionDeadline(request["deadline"])
+        deadline.check()
+        try:
+            async with asyncio.timeout_at(deadline.cutoff):
+                check_policy()
+                deadline.check()
+                result = await self.call(
+                    request["operation"],
+                    request["parameters"],
+                    check_deadline=deadline.check,
+                )
+                deadline.check()
+                return result
+        except TimeoutError as error:
+            raise Refused("request_expired") from error
 
     async def run(self, aweb, journal, check_policy):
         if not aweb.is_absolute():
@@ -226,16 +294,7 @@ class Admission:
         try:
             while line := await worker.stdout.readline():
                 try:
-                    request = parse(line)
-                    if not isinstance(request, dict) or set(request) != {
-                        "operation",
-                        "parameters",
-                    }:
-                        raise Refused("request_invalid")
-                    check_policy()
-                    result = await self.call(
-                        request["operation"], request["parameters"]
-                    )
+                    result = await self.dispatch(parse(line), check_policy)
                     reply = {"result": result}
                 except (ApprovalRefused, ControllerSigningError) as error:
                     reply = {"error": error.code}

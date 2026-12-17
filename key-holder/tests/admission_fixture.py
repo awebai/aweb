@@ -13,8 +13,9 @@ import httpx
 from aweb_key_holder.admission import Admission, timestamp
 from aweb_key_holder.keys import KeyStore
 from awid.controller_signing import parse_controller_object, sign_controller_object
-from awid.registry import RegistryClient
+from awid.registry import RegistryClient, RegistryError
 from awid.signing import canonical_json_bytes
+from awid.team_certificate import decode_team_certificate
 
 
 async def publish(store, pin, service, person_id, person_key, team_name):
@@ -90,6 +91,32 @@ async def publish(store, pin, service, person_id, person_key, team_name):
         return certificate["encoded_certificate"]
 
 
+def run_with_one_lost_registration_reply(state, args):
+    from aweb_key_holder.cli import main
+
+    registry_call = Admission.registry_call
+    lost = False
+
+    async def withhold_reply(self, operation, **params):
+        nonlocal lost
+        result = await registry_call(self, operation, **params)
+        if operation == "certificate_register" and not lost:
+            certificate = decode_team_certificate(params["certificate"])
+            if certificate["alias"] == "protected-recovered":
+                lost = True
+                (state / "fixture-lost-registration").write_text(
+                    certificate["certificate_id"]
+                )
+                raise RegistryError(
+                    "fixture withheld the committed reply", status_code=503
+                )
+        return result
+
+    Admission.registry_call = withhold_reply
+    sys.argv = [sys.argv[0], "--state", str(state), *args]
+    main()
+
+
 mode, directory, *args = sys.argv[1:]
 if mode == "init":
     domain, name = args
@@ -99,5 +126,19 @@ if mode == "init":
     print(json.dumps(asdict(descriptor)))
 elif mode == "publish":
     print(json.dumps(asyncio.run(publish(KeyStore.open(Path(directory)), *args))))
+elif mode == "worker":
+    run_with_one_lost_registration_reply(Path(directory), args)
+elif mode == "effects":
+    effects = [
+        {
+            "operation": row["operation"],
+            "certificate_id": json.loads(base64.b64decode(row["payload"]))[
+                "certificate_id"
+            ],
+        }
+        for row in KeyStore.open(Path(directory)).audit()
+        if row["operation"] in ("team_certificate_issue", "certificate_register")
+    ]
+    print(json.dumps(effects))
 else:
     raise SystemExit("unknown fixture command")

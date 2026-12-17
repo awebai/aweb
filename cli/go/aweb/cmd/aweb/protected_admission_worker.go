@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,7 +36,7 @@ func newProtectedAdmissionWorker() *cobra.Command {
 			worker := protectedAdmission{
 				held:     heldTeam{home: root, id: teamID, didKey: teamKey, registryURL: pin},
 				service:  heldService{base: base, origin: origin},
-				requests: json.NewEncoder(cmd.OutOrStdout()), replies: json.NewDecoder(os.Stdin),
+				bridge:   newProtectedAdmissionBridge(cmd.Context(), cmd.OutOrStdout(), os.Stdin),
 				resolver: net.DefaultResolver,
 			}
 			return worker.run(cmd.Context(), func(err error) { fmt.Fprintln(cmd.ErrOrStderr(), err) })
@@ -54,29 +53,8 @@ func newProtectedAdmissionWorker() *cobra.Command {
 type protectedAdmission struct {
 	held     heldTeam
 	service  heldService
-	requests *json.Encoder
-	replies  *json.Decoder
+	bridge   *protectedAdmissionBridge
 	resolver awid.TXTResolver
-}
-
-func (p protectedAdmission) call(operation string, params any, out any) error {
-	if err := p.requests.Encode(map[string]any{"operation": operation, "parameters": params}); err != nil {
-		return err
-	}
-	var reply struct {
-		Result json.RawMessage
-		Error  string
-	}
-	if err := p.replies.Decode(&reply); err != nil {
-		return err
-	}
-	if reply.Error != "" {
-		return fmt.Errorf("protected admission %s: %s", operation, reply.Error)
-	}
-	if out != nil {
-		return json.Unmarshal(reply.Result, out)
-	}
-	return nil
 }
 
 func (p protectedAdmission) run(ctx context.Context, log func(error)) error {
@@ -94,6 +72,11 @@ func (p protectedAdmission) run(ctx context.Context, log func(error)) error {
 	defer lock.Close()
 	for {
 		if err := p.poll(ctx, domain, name, log); err != nil {
+			select {
+			case <-p.bridge.closed:
+				return p.bridge.err
+			default:
+			}
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, syscall.EPIPE) {
 				return err
 			}
@@ -112,9 +95,9 @@ func (p protectedAdmission) verifyService(ctx context.Context, domain, name stri
 		return err
 	}
 	verified, err := readTeamServerWith(ctx, p.resolver, p.held.registryURL, domain, name, p.held.id,
-		func(context.Context, *awid.RegistryClient, string) (*awid.RegistryTeam, error) {
+		func(ctx context.Context, _ *awid.RegistryClient, _ string) (*awid.RegistryTeam, error) {
 			var team awid.RegistryTeam
-			err := p.call("team_read", nil, &team)
+			err := p.bridge.call(ctx, "team_read", nil, &team)
 			if err == nil && team.TeamDIDKey != p.held.didKey {
 				err = fmt.Errorf("protected admission controller is no longer current for %s", p.held.id)
 			}
@@ -159,7 +142,7 @@ func (p protectedAdmission) queue(ctx context.Context, answers ...signedAnswer) 
 		Statement string
 		Signature string
 	}
-	if err := p.call("admission_list", nil, &listed); err != nil {
+	if err := p.bridge.call(ctx, "admission_list", nil, &listed); err != nil {
 		return nil, err
 	}
 	return postHolderQueue(ctx, p.service, listed.Statement, listed.Signature, answers)
@@ -183,12 +166,15 @@ func (p protectedAdmission) decide(ctx context.Context, signed string) (signedAn
 			if routeErr != nil || base != p.service.base {
 				return signedAnswer{}, seatBindingMismatch("the leave names another team service")
 			}
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, leave.ends)
+			defer cancel()
 			requester = leave.cert.MemberDIDKey
 			header, encodeErr := awid.EncodeTeamCertificateHeader(leave.cert)
 			if encodeErr != nil {
 				return signedAnswer{}, encodeErr
 			}
-			err = p.call("certificate_revoke", map[string]string{"certificate": header}, nil)
+			err = p.bridge.call(ctx, "certificate_revoke", map[string]string{"certificate": header}, nil)
 		}
 	} else {
 		var request *teamAdmissionRequest
@@ -198,6 +184,9 @@ func (p protectedAdmission) decide(ctx context.Context, signed string) (signedAn
 			if routeErr != nil || base != p.service.base {
 				return signedAnswer{}, seatBindingMismatch("the admission names another team service")
 			}
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, request.ends)
+			defer cancel()
 			requester = request.effect.binding.Issuer.DIDKey
 			result, err = answerTeamAdmissionWith(ctx, p.held, request, p.resolver, p.keeper())
 		}
@@ -210,7 +199,7 @@ func (p protectedAdmission) decide(ctx context.Context, signed string) (signedAn
 		return signedAnswer{}, err
 	}
 	var answer signedAnswer
-	err = p.call("admission_answer", map[string]string{"answer": text, "requester": requester}, &answer)
+	err = p.bridge.call(ctx, "admission_answer", map[string]string{"answer": text, "requester": requester}, &answer)
 	return answer, err
 }
 
@@ -231,7 +220,7 @@ func (p protectedAdmission) keeper() admissionKeeper {
 					var reply struct {
 						EncodedCertificate string `json:"encoded_certificate"`
 					}
-					if err := p.call("certificate_issue", map[string]string{"member_did_key": member.MemberDIDKey, "alias": member.Alias}, &reply); err != nil {
+					if err := p.bridge.call(ctx, "certificate_issue", map[string]string{"member_did_key": member.MemberDIDKey, "alias": member.Alias}, &reply); err != nil {
 						return nil, err
 					}
 					cert, err := awid.DecodeTeamCertificateHeader(reply.EncodedCertificate)
@@ -243,16 +232,16 @@ func (p protectedAdmission) keeper() admissionKeeper {
 					}
 					return cert, awid.CheckDecodedTeamCertificate(cert, p.held.didKey)
 				},
-				registerMember: func(_ context.Context, cert *awid.TeamCertificate) error {
+				registerMember: func(ctx context.Context, cert *awid.TeamCertificate) error {
 					header, err := awid.EncodeTeamCertificateHeader(cert)
 					if err != nil {
 						return err
 					}
-					return p.call("certificate_register", map[string]string{"encoded_certificate": header}, nil)
+					return p.bridge.call(ctx, "certificate_register", map[string]string{"encoded_certificate": header}, nil)
 				},
-				listMembers: func(context.Context) ([]awid.RegistryCertificate, error) {
+				listMembers: func(ctx context.Context) ([]awid.RegistryCertificate, error) {
 					var members []awid.RegistryCertificate
-					err := p.call("certificate_list", nil, &members)
+					err := p.bridge.call(ctx, "certificate_list", nil, &members)
 					return members, err
 				},
 			}

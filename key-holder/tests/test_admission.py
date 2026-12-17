@@ -2,6 +2,7 @@
 
 import base64
 import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from aweb_key_holder.admission import Admission
@@ -22,7 +23,18 @@ async def test_protected_admission_signs_only_the_typed_team_messages(tmp_path):
     )
     verify = VerifyKey(public_key_from_did(team.did_key))
 
-    listed = await worker.call("admission_list", None)
+    async def call(operation, parameters):
+        expires = datetime.now(UTC) + timedelta(seconds=30)
+        return await worker.dispatch(
+            {
+                "operation": operation,
+                "parameters": parameters,
+                "deadline": expires.isoformat(),
+            },
+            lambda: None,
+        )
+
+    listed = await call("admission_list", None)
     assert json.loads(listed["statement"]) == {
         "team_id": "main:example.test",
         "service_url": "https://service.example",
@@ -36,7 +48,7 @@ async def test_protected_admission_signs_only_the_typed_team_messages(tmp_path):
 
     _, public = generate_keypair()
     member = did_from_public_key(public)
-    issued = await worker.call(
+    issued = await call(
         "certificate_issue", {"member_did_key": member, "alias": "agent"}
     )
     header = issued["encoded_certificate"]
@@ -51,16 +63,14 @@ async def test_protected_admission_signs_only_the_typed_team_messages(tmp_path):
         "certificate": header,
     }
     text = json.dumps(response, separators=(",", ":"))
-    answered = await worker.call(
-        "admission_answer", {"answer": text, "requester": member}
-    )
+    answered = await call("admission_answer", {"answer": text, "requester": member})
     assert answered["answer"] == text
     verify.verify(
         b"aweb.team-admission-answer/1\n" + text.encode(),
         base64.b64decode(answered["signature"] + "=="),
     )
     with pytest.raises(Refused, match="request_invalid"):
-        await worker.call(
+        await call(
             "admission_answer",
             {
                 "answer": json.dumps({**response, "team_id": "admin:example.test"}),
@@ -68,7 +78,7 @@ async def test_protected_admission_signs_only_the_typed_team_messages(tmp_path):
             },
         )
     with pytest.raises(Refused, match="request_invalid"):
-        await worker.call(
+        await call(
             "admission_answer",
             {
                 "answer": json.dumps(
@@ -78,9 +88,9 @@ async def test_protected_admission_signs_only_the_typed_team_messages(tmp_path):
             },
         )
     with pytest.raises(Refused, match="operation_not_served"):
-        await worker.call("organisation_record_sign", {})
+        await call("organisation_record_sign", {})
     with pytest.raises(Refused, match="operation_not_served"):
-        await worker.call("sign", {"payload": text})
+        await call("sign", {"payload": text})
     audit = list(reversed(store.audit()))
     assert sorted(item["operation"] for item in audit) == [
         "team_admission_answer",

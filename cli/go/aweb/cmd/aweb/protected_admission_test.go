@@ -136,8 +136,8 @@ func TestPublishedTeamFirstStartWithProtectedHolder(t *testing.T) {
 	}
 	childContext, stop := context.WithCancel(ctx)
 	defer stop()
-	holder := exec.CommandContext(childContext, python, "-c", "from aweb_key_holder.cli import main; main()",
-		"--state", state, "--registry-origin", world.pin, "--origin", "https://holder.example.test",
+	holder := exec.CommandContext(childContext, python, fixture, "worker", state,
+		"--registry-origin", world.pin, "--origin", "https://holder.example.test",
 		"admission", "--team", team, "--service", world.stack.ServerURL, "--holder", "protected fixture", "--aweb", client)
 	holder.Env = append(os.Environ(), clientZoneEnv+"="+world.stack.zoneAddress())
 	runAs(holder, holderUID)
@@ -208,6 +208,20 @@ print("launcher UID 22002: protected storage refused read and write")
 	if !first.Result.OK || first.Receipt.Steps["connect"].State != "done" || first.Receipt.Binding["person"] != selected.ID {
 		t.Fatalf("protected first seat: %+v", first)
 	}
+	t.Log("first ordinary seat connected within the verified request lifetime")
+	recovered := start("protected-recovered", "false")
+	if !recovered.Result.OK || recovered.Receipt.Steps["connect"].State != "done" {
+		t.Fatalf("protected seat recovery: %+v", recovered)
+	}
+	recoveredHome, _ := recovered.Receipt.Binding["seat_home"].(string)
+	recoveredCert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(recoveredHome, teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lost, err := os.ReadFile(filepath.Join(state, "fixture-lost-registration"))
+	if err != nil || string(lost) != recoveredCert.CertificateID {
+		t.Fatalf("recovered certificate %q did not match the withheld reply %q: %v", recoveredCert.CertificateID, lost, err)
+	}
 	duplicate := start("protected-first", "false")
 	duplicate.requireUnconnected(t, nameTaken)
 	seatHome, _ := first.Receipt.Binding["seat_home"].(string)
@@ -215,6 +229,29 @@ print("launcher UID 22002: protected storage refused read and write")
 	if err != nil {
 		t.Fatal(err)
 	}
+	var effects []struct {
+		Operation     string `json:"operation"`
+		CertificateID string `json:"certificate_id"`
+	}
+	if err := json.Unmarshal(operator("effects", state), &effects); err != nil {
+		t.Fatal(err)
+	}
+	counts := make(map[string]map[string]int)
+	for _, effect := range effects {
+		if counts[effect.CertificateID] == nil {
+			counts[effect.CertificateID] = make(map[string]int)
+		}
+		counts[effect.CertificateID][effect.Operation]++
+	}
+	if len(effects) != 6 {
+		t.Fatalf("want one issue and registration per certificate, including the founder: %+v", effects)
+	}
+	for _, id := range []string{certificate.CertificateID, seatCert.CertificateID, recoveredCert.CertificateID} {
+		if counts[id]["team_certificate_issue"] != 1 || counts[id]["certificate_register"] != 1 {
+			t.Fatalf("certificate %s did not have exactly one issue and registration: %+v", id, counts[id])
+		}
+	}
+	t.Log("recovered the same retained certificate after the committed registration reply was withheld, with one issue and one registration")
 	for range 2 {
 		leave := exec.CommandContext(ctx, client, "--identity-home", seatHome,
 			"id", "team", "leave", "--key-holder", "--team", team, "--namespace", world.domain,

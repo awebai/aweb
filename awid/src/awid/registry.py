@@ -1105,7 +1105,7 @@ class RegistryClient:
         return await self._request_json("GET", "/health")
 
     async def controller_request(
-        self, request, *, controllers, signer
+        self, request, *, controllers, signer, before_send=None
     ) -> dict[str, Any]:
         """Execute one typed controller operation inside the custody owner.
 
@@ -1114,6 +1114,8 @@ class RegistryClient:
         A write without a parsed success or a registry 4xx refusal raises
         ControllerRequestUncertain, including a gateway error or late success;
         the holder reconciles it through current reads and its durable journal.
+        The optional local before_send guard runs after signing and before
+        dispatch, including after any awaited cache invalidation.
         """
 
         if type(request) is not ControllerRequest:
@@ -1171,6 +1173,8 @@ class RegistryClient:
         mutation = plan.method != "GET"
         if mutation:
             await self._invalidate_controller_request(request, pin)
+        if before_send is not None:
+            before_send()
         try:
             return await self._request_json(
                 plan.method, plan.path, headers=headers, content=body, registry_url=pin
