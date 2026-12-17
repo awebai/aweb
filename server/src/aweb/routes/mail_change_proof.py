@@ -124,6 +124,8 @@ async def _changes(request: Request, db, identity: TeamIdentity, ends_at: dateti
             if reason:
                 yield grant_terminal_sse(reason)
                 return
+            if reconnect or datetime.now(timezone.utc) >= ends_at:
+                return
             yield "event: ready\ndata: {}\n\n"
             while not reconnect:
                 remaining = (ends_at - datetime.now(timezone.utc)).total_seconds()
