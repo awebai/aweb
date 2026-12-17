@@ -312,6 +312,15 @@ func TestKeyHolderAdmitsAMachinesAgent(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(again.certificate, first.certificate) {
 		t.Fatalf("asked again, answered %+v, %v", again, err)
 	}
+	t.Run("recovery requires the responsible person", func(t *testing.T) {
+		signed := resigned(t, w.asks(t, effect, time.Now()), w.machineKey, func(r map[string]any) {
+			r["person"] = w.binding.Issuer.ID
+		})
+		answer, err := w.answer(t, ctx, signed)
+		if err != nil || answer.certificate != nil || answer.refused == nil || answer.refused.code != codeSeatBindingMismatch {
+			t.Fatalf("recovery for another person: answered %s, certificate %t, error %v", answer.refused, answer.certificate != nil, err)
+		}
+	})
 	// Idle, it leaves the founder's own commands their lock.
 	opened, err := orgcreate.OpenFounderTeamAuthority(w.founded.home, w.binding.Team.ID)
 	if err != nil {

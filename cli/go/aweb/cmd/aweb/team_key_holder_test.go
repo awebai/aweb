@@ -99,6 +99,21 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 	holder.answerAll(ctx)
 	admitted(w.askHolder(t, key, file), key)
 	admitted(w.askHolder(t, key, file), key)
+	t.Run("retained request names this responsible person", func(t *testing.T) {
+		wrong := resigned(t, asked, w.machineKey, func(r map[string]any) { r["person"] = w.binding.Issuer.ID })
+		if err := os.WriteFile(file+".request", wrong, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.WriteFile(file+".request", asked, 0o600); err != nil {
+				t.Error(err)
+			}
+		})
+		run := w.askHolder(t, key, file)
+		if out := run.refusal(t); run.exit != 2 || out["code"] != codeSeatBindingMismatch || !strings.Contains(out["message"].(string), "retained request does not match") {
+			t.Fatalf("recovery accepted another request: exit %d, %v", run.exit, out)
+		}
+	})
 
 	namesake, file := w.newAgent(t, "2c3d4e5f-6a7b-4c8d-9e8f-1a2b3c4d5e6f")
 	refused(w.askHolder(t, namesake, file), 1, codeKeyHolderWaiting, "")
@@ -155,12 +170,49 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 			defer func() { seatEvidenceNow = time.Now }()
 			return w.askHolder(t, late, file)
 		}
-		refused(over(), 2, codeKeyHolderUnanswered, "No answer from founder's computer")
-		// The holder admitted it, and its answer never came.
-		if answer, err := w.answer(t, ctx, signed); err != nil || answer.certificate == nil {
+		pending := func(run commandRun) {
+			t.Helper()
+			if run.exit != 1 {
+				t.Errorf("without a signed answer: exit %d, %s%s", run.exit, run.stdout, run.stderr)
+				return
+			}
+			if out := run.refusal(t); out["code"] != codeSeatBindingUnavailable || !strings.Contains(out["message"].(string), file) {
+				t.Errorf("without a signed answer: %v", out)
+			}
+		}
+		pending(over())
+		// The registry has the admission, but the client has no signed answer.
+		answer, err := w.answer(t, ctx, signed)
+		if err != nil || answer.certificate == nil {
 			t.Fatalf("answered %+v, %v", answer, err)
 		}
-		admitted(over(), late)
+		pending(over())
+		// Once the holder's signed answer arrives, that same request can finish.
+		holder.answerAll(ctx)
+		for range 2 {
+			run := over()
+			admitted(run, late)
+			var out guardedAdmitOutput
+			if err := json.Unmarshal(run.stdout, &out); err != nil || out.Admission.CertificateID != answer.certificate.CertificateID {
+				t.Fatalf("retry did not return the original admission: %s, %v", run.stdout, err)
+			}
+		}
+		if again, err := os.ReadFile(file + ".request"); err != nil || !bytes.Equal(again, signed) {
+			t.Fatalf("deadline retry changed the request: %v", err)
+		}
+		listed, err := registry.ListCertificates(ctx, w.founded.pin, w.founded.domain, orgcreate.MainTeam, false, teamKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, cert := range listed {
+			if cert.MemberDIDKey == late {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("registry has %d certificates for the seat after retry, want 1", count)
+		}
 		leaves(late)
 	})
 
@@ -174,11 +226,11 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 		if err := os.WriteFile(file+".request", w.asks(t, effect, time.Now().Add(-2*teamAdmissionRequestLife)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		refused(w.askHolder(t, gone, file), 2, codeKeyHolderUnanswered, "No answer from")
+		refused(w.askHolder(t, gone, file), 1, codeSeatBindingUnavailable, "Retry the same admission")
 		if answer, err := w.answer(t, ctx, w.asks(t, effect, time.Now())); err != nil || answer.certificate == nil {
 			t.Fatalf("answered %+v, %v", answer, err)
 		}
-		admitted(w.askHolder(t, gone, file), gone)
+		refused(w.askHolder(t, gone, file), 1, codeSeatBindingUnavailable, "Retry the same admission")
 		leaves(gone)
 	})
 
@@ -201,7 +253,7 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 			t.Fatal(err)
 		}
 		holder.answerAll(ctx)
-		admitted(w.askHolder(t, both, file), both)
+		refused(w.askHolder(t, both, file), 2, codeAgentAdmittedAlready, "")
 		leaves(both)
 		refused(w.askHolder(t, both, file), 2, codeAgentAdmittedAlready, "")
 	})
@@ -315,8 +367,15 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 		team["api_base"], team["service_origin"] = "http://localhost:1/api", "http://localhost:1"
 		file := w.admitEffect(t, binding, other, admitAttempt)
 		refused(w.askHolder(t, other, file), 1, codeSeatBindingUnavailable, "")
-		if _, err := os.Stat(file + ".request"); !os.IsNotExist(err) {
-			t.Fatalf("it kept a request nobody has: %v", err)
+		original, err := os.ReadFile(file + ".request")
+		if err != nil {
+			t.Fatalf("request was lost once the service failed: %v", err)
+		}
+		seatEvidenceNow = func() time.Time { return time.Now().Add(2 * time.Second) }
+		defer func() { seatEvidenceNow = time.Now }()
+		refused(w.askHolder(t, other, file), 1, codeSeatBindingUnavailable, "")
+		if again, err := os.ReadFile(file + ".request"); err != nil || !bytes.Equal(again, original) {
+			t.Fatalf("retry changed the request: %v", err)
 		}
 	})
 
