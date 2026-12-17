@@ -140,11 +140,18 @@ const AWEB_USAGE = {
   stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone"],
   start: ["  aweb start <agent>", "      Start a stopped agent again.", "      --resume            carry on from where it was, after a crash or a restart"],
   retire: ["  aweb retire <agent>", "      End an agent: its id stops being valid, and its files are removed."],
+  session: [
+    "  aweb session input --home <home> --text-file <file>",
+    "      Type the file's text into an agent's session, as one line that it reads as a turn.",
+    "  aweb session inspect --home <home>",
+    "      Whether an agent's session is there, and runs.",
+    "      --home <home>       the agent's own folder, in an organisation's directory",
+  ],
 };
 /** The one usage line a command's refusal gives: aweb's under aweb, else `line`. */
 const usageOf = (line) => (isFrameworkPair() ? `usage: ${AWEB_USAGE[cmd][0].trim()}` : line);
 /** The commands aweb hands its framework (requireOrganisation). */
-const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "retire"]);
+const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "retire", "session"]);
 /** Commands `--server <id>` runs on a registered server. */
 const ROUTED_COMMANDS = new Set(["spawn", "retire", "status", "session", "okf", "schedule", "inspect", "operation", "launch-config", "readiness", "instance"]);
 const flag = (name) => flagValue(args, inlineValues, name);
@@ -3905,7 +3912,7 @@ async function sessionCmd() {
       const file = flag("file");
       if (!file || file === true) throw Object.assign(new Error("session upload needs --file <local path>"), { code: "E_BAD_ARGS" });
       result = uploadAttachment({ file, home: home === true ? undefined : home });
-    } else throw Object.assign(new Error("usage: oats session inspect|input|attach|start|restart|receive|upload --home /absolute/home [--text-file path] [--detach-key key] [--no-status-line] [--model id] [--launch-config name|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--yolo|--no-yolo] [--stop-grace seconds] [--name file] [--file path] [--json]"), { code: "E_BAD_ARGS" });
+    } else throw Object.assign(new Error(usageOf("usage: oats session inspect|input|attach|start|restart|receive|upload --home /absolute/home [--text-file path] [--detach-key key] [--no-status-line] [--model id] [--launch-config name|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--yolo|--no-yolo] [--stop-grace seconds] [--name file] [--file path] [--json]")), { code: "E_BAD_ARGS" });
     if (JSON_MODE) jsonOk(result);
     else {
       console.log(cmd === "start" ? `${result.instance}: started` : JSON.stringify(result, null, 2));
@@ -3934,14 +3941,39 @@ function namedInstance(name) {
  *  directory held before its aweb-org.yaml does. A home with no record is a start cut short, and may be retired. */
 function refuseOthersAgents(root, name) {
   if (!existsSync(join(dirname(root), ORG_FILE))) return;
-  for (const { home } of [...findInstanceHomes(root, name), ...descendantsOf(root, name)]) {
-    const record = readHomeRecord(home);
-    if (record.state === "absent") continue;
-    // A spawn that failed wrote no more of its record than its modules: its marker says whose it is.
-    const from = record.meta?.workspace ?? readRetireFacts(home).rollbackIncomplete?.cleanup?.workspace;
-    if (from?.commit === null && from.standalone === false) continue;
-    throw Object.assign(new Error(`${home} is not an agent of this organisation${record.state === "unreadable" ? `: its record cannot be read (${record.reason})` : ", so aweb leaves it alone"}`), { code: "E_HOME_MISMATCH" });
-  }
+  for (const { home } of [...findInstanceHomes(root, name), ...descendantsOf(root, name)]) refuseOthersHome(home);
+}
+
+/** Refuses `home`, a home in an organisation's directory, when it is not the organisation's (refuseOthersAgents). */
+function refuseOthersHome(home) {
+  const record = readHomeRecord(home);
+  if (record.state === "absent") return;
+  // A spawn that failed wrote no more of its record than its modules: its marker says whose it is.
+  const from = record.meta?.workspace ?? readRetireFacts(home).rollbackIncomplete?.cleanup?.workspace;
+  if (from?.commit === null && from.standalone === false) return;
+  throw Object.assign(new Error(`${home} is not an agent of this organisation${record.state === "unreadable" ? `: its record cannot be read (${record.reason})` : ", so aweb leaves it alone"}`), { code: "E_HOME_MISMATCH" });
+}
+
+/** `aweb session ... --home <home>` acts on an agent of an organisation, on this machine, and on no other
+ *  (requireOrganisation): the home is at <an organisation's directory>/agents/<soul>/instances/<name>, and
+ *  its record is the organisation's. The organisation is the home's own, whatever directory the command
+ *  runs in: aweb's wake service runs this command from its own. A missing or relative --home is the
+ *  session command's own refusal. */
+function requireOrganisationsHome() {
+  if (flag("server") !== undefined) return cmdFail("E_BAD_ARGS", "--server names a machine's OATS deployment: aweb runs the agents of an organisation, on this machine");
+  const home = flag("home");
+  if (typeof home !== "string" || !isAbsolute(home)) return;
+  const directory = dirname(dirname(dirname(dirname(realOrResolved(home)))));
+  if (!existsSync(join(directory, ORG_FILE))) return cmdFail("E_HOME_MISMATCH", `${home} is not an agent of an organisation: ${directory} has no ${ORG_FILE}, so aweb leaves it alone`);
+  // refuseOthersHome's test, read with node:fs alone: `session inspect` is a hot read (lib/hot-reads.mjs), and
+  // a wake runs it for every mail, so it must not load the module that reads a whole status row.
+  const read = (name) => { try { return JSON.parse(readFileSync(join(home, name), "utf8")); } catch (e) { return e?.code === "ENOENT" ? undefined : null; } };
+  const record = read("instance.json");
+  if (record === undefined && !existsSync(join(home, ".oats-rollback-incomplete.json"))) return;
+  // A spawn that failed wrote no more of its record than its modules: its marker says whose it is.
+  const from = record?.workspace ?? read(".oats-rollback-incomplete.json")?.cleanup?.workspace;
+  if (from?.commit === null && from.standalone === false) return;
+  cmdFail("E_HOME_MISMATCH", `${home} is not an agent of this organisation${record === null ? ": its record cannot be read" : ", so aweb leaves it alone"}`);
 }
 
 /** The commands aweb hands its framework (cli/go/aweb/cmd/aweb/spawn.go) act on the agents of the organisation
@@ -5263,7 +5295,9 @@ if (cmd === "spawn") { const task = spawnTaskAsFlag(args); if (task.problem) cmd
 { const deprecated = sameWorkDeprecation(rawArgs); if (deprecated) process.stderr.write(`oats: ${deprecated}\n`); }
 // Session resume is local only (#1559, D1): a server resumes its own instances.
 if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && args.includes("--resume")) cmdFail("E_BAD_ARGS", RESUME_LOCAL_ONLY);
-if (AWEB_COMMANDS.has(cmd) && isFrameworkPair()) requireOrganisation();
+// `session` names its agent by --home, and aweb's wake service runs it from its own directory: its
+// organisation is the home's, never the working directory's (requireOrganisationsHome).
+if (AWEB_COMMANDS.has(cmd) && isFrameworkPair()) { if (cmd === "session") requireOrganisationsHome(); else requireOrganisation(); }
 if (cmd === "status" && flag("server") !== undefined && args.includes("--watch")) cmdFail("E_BAD_ARGS", "--watch is of this machine's instances: it takes no --server");
 if (flag("server") !== undefined && ROUTED_COMMANDS.has(cmd)) await serverRouteCmd();
 else if (cmd === "server") await serverCmd();
