@@ -120,7 +120,8 @@ for (const file of publicMarkdown) {
   const text = readFileSync(file, "utf8");
   for (const match of text.matchAll(/!?\[[^\]]*\]\(([^)]+)\)/g)) {
     let href = match[1].trim().replace(/^<|>$/g, "");
-    if (!href || /^(?:https?:|mailto:|#)/.test(href)) {
+    // `thread:` is the link to a mail thread that docs/aweb-threads.md defines: no file to resolve.
+    if (!href || /^(?:https?:|mailto:|thread:|#)/.test(href)) {
       if (href.startsWith("#") && !headings(file).has(decodeURIComponent(href.slice(1)))) fail(`${relative(root, file)}: missing anchor ${href}`);
       continue;
     }
