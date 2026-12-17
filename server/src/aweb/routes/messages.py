@@ -48,12 +48,14 @@ from aweb.messaging.kinds import MessagePriority
 from aweb.messaging.verification import (
     message_verification_status,
 )
+from aweb.routes.mail_change_proof import router as mail_change_proof_router
 from aweb.service_errors import RESOURCE_NOT_FOUND_DETAIL
 
 from aweb.member_team_key import current_team_key_sql
 from aweb.messaging.sender_membership import SenderMembership, sender_memberships
 
 router = APIRouter(prefix="/v1/messages", tags=["aweb-mail"])
+router.include_router(mail_change_proof_router)
 
 
 class SendMessageResponse(BaseModel):
