@@ -258,7 +258,7 @@ func homeTeamAuthority(home standinghome.Home, resolver awid.TXTResolver) teamAu
 
 // founderHomeWait is how long a command that needs a founder home alone waits
 // for the runs that hold it, and founderHomePoll is how often it asks again.
-// A person's signed read holds the home for moments, shared
+// A person's signer holds the home only while it opens, shared
 // (orgcreate.OpenFounderPerson), and another team command holds it for its
 // few registry requests; one try would refuse a command that met either. The
 // wait is half of what a guarded admission's live read may decide for

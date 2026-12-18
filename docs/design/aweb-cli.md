@@ -2139,7 +2139,13 @@ holder's admission (the wake service on the founder's computer, section
 2.8). It asks every 20 milliseconds for
 up to 15 seconds (`aloneInFounderHome`): a person's signed read (`aweb mail
 threads --human`, the opening of `aweb events stream --human`) holds the lock
-shared for moments, and one try refused every command that met one. Nothing
+shared for moments, and one try refused every command that met one. A
+person's signer holds the lock only while it opens
+(`orgcreate.OpenFounderPerson`): it reads the founding's state and the key
+under the lock, releases it, and signs from what it read, with its check of
+the person's record at each signature. So a command that signs for a long
+time (`aweb mail sync`, a read that a slow service or a slow reader of its
+output keeps open) does not hold the home, and the wait is enough. Nothing
 is read or kept between two tries. A lock still held after the wait is the
 refusal it was before, `founding_in_progress`, or the guarded admission's
 `seat_binding_unavailable`. The wait is half of the 30 seconds for which a
