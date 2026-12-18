@@ -93,6 +93,7 @@ func newMailShowCmd() *cobra.Command {
 				fmt.Fprintln(cmd.ErrOrStderr(), strings.TrimSpace(notice))
 			}
 			state := threadState{Questions: []threadQuestion{}}
+			personID := ""
 			if len(resp.Messages) > 0 {
 				// The window may leave out what closed a question.
 				if _, read, err := readThread(ctx, c, conversationID, nil); err != nil {
@@ -100,9 +101,14 @@ func newMailShowCmd() *cobra.Command {
 				} else {
 					state = read
 				}
+				if hasAnyParentLine(resp.Messages) {
+					personID = c.threadPersonID(ctx)
+				}
 			}
 			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
-				return formatMailShowResponse(resp, notice) + formatThreadState(state)
+				visible := *resp
+				visible.Messages = filterVisibleMessages(resp.Messages, personID)
+				return formatMailShowResponse(&visible, notice) + formatThreadState(state)
 			})
 		},
 	}
@@ -245,7 +251,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keyring, keys)
-	m := messaging{Client: c, Keys: keys, Service: service, Home: home}
+	m := messaging{Client: c, Keys: keys, Service: service, Home: home, personCache: &personIDCache{}}
 	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
 	return m, nil
 }
@@ -257,11 +263,12 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 // client's member standing source, which signs through that session.
 type messaging struct {
 	*aweb.Client
-	Keys     *standinghome.EncryptionKey
-	Service  standinghome.Service
-	Home     standinghome.Home
-	person   *humanSigningSession
-	standing *teamStandingSource
+	Keys        *standinghome.EncryptionKey
+	Service     standinghome.Service
+	Home        standinghome.Home
+	person      *humanSigningSession
+	standing    *teamStandingSource
+	personCache *personIDCache
 }
 
 // Close ends a person's signing session, wiping their unlocked key; a

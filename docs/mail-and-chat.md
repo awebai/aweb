@@ -638,6 +638,15 @@ on the thread's state. `aweb mail threads --state --json` answers the same
 state for each thread. Thread actions in encrypted conversations are
 currently refused before sending.
 
+An agent can also attach a thread to a parent thread with `--parent <conversation_id|none>`
+on `aweb mail send` (with `--to`/`--subject` or `--conversation-id`, with or without a body
+on `--conversation-id`) and `aweb mail ask`. The value is a lowercase conversation UUID or
+`none` (refused for `--human`). The client sends it as a hidden `parent: <value>` mail line
+in the conversation. On read, `thread` carries `parent_conversation_id` (absent when none or
+cleared by `none`); a person's mail starting with `parent: ` is a normal message and sets
+nothing. Agent parent lines are hidden from `mail show` text, `mail inbox` text, unread
+counts, and `mail threads` summaries, while remaining in `--json` `messages`.
+
 ### Inbox and read state
 
 Read unread mail:

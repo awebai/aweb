@@ -85,6 +85,77 @@ func TestAgentStartsAThreadWithItsPerson(t *testing.T) {
 	}
 }
 
+// An agent sets, clears, and updates a thread's parent on the real service via
+// mail send --parent (new thread, conversation-id only, conversation-id with
+// body) and mail ask --parent; both participants read parent_conversation_id
+// and hidden unread counts consistently.
+func TestAgentThreadParentSendAndAsk(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w, agent, person, _ := personAndHelper(t, ctx)
+
+	parent1 := agent("send", "--to-did", w.person.Person.StableID, "--subject", "Parent 1", "--body", "Top thread 1.").thread(t).ConversationID
+	parent2 := agent("send", "--to-did", w.person.Person.StableID, "--subject", "Parent 2", "--body", "Top thread 2.").thread(t).ConversationID
+	// Drain initial unread mail for the person.
+	_ = person("inbox").inbox(t)
+
+	// 1. New thread with --parent sends the message and then "parent: <id>".
+	child := agent("send", "--to-did", w.person.Person.StableID, "--subject", "Child", "--body", "Work starts.", "--parent", parent1).thread(t)
+	shown := person("show", "--conversation-id", child.ConversationID).thread(t)
+	if len(shown.Messages) != 2 || shown.Messages[0].Body != "Work starts." || shown.Messages[1].Body != "parent: "+parent1 {
+		t.Fatalf("child messages: %+v", shown.Messages)
+	}
+	if shown.Thread.ParentConversationID != parent1 {
+		t.Fatalf("person reads parent %q, want %q", shown.Thread.ParentConversationID, parent1)
+	}
+	if got := agent("show", "--conversation-id", child.ConversationID).thread(t).Thread.ParentConversationID; got != parent1 {
+		t.Fatalf("agent reads parent %q, want %q", got, parent1)
+	}
+	// Plain `mail threads` (no --state) and `mail inbox --count-only` exclude the hidden parent line.
+	var countOut struct {
+		UnreadCount int `json:"unread_count"`
+	}
+	if r := person("inbox", "--count-only"); r.exit != 0 || json.Unmarshal(r.stdout, &countOut) != nil || countOut.UnreadCount != 1 {
+		t.Fatalf("person inbox --count-only: exit=%d stdout=%s (want 1)", r.exit, r.stdout)
+	}
+	var plainThreads awid.ConversationsResponse
+	if r := person("threads"); r.exit != 0 || json.Unmarshal(r.stdout, &plainThreads) != nil {
+		t.Fatalf("person plain threads: exit=%d stdout=%s", r.exit, r.stdout)
+	}
+	for _, item := range plainThreads.Conversations {
+		if item.ConversationID == child.ConversationID {
+			if item.UnreadCount != 1 || item.LastMessagePreview != "Work starts." {
+				t.Fatalf("plain threads child summary: unread=%d preview=%q, want (1, %q)", item.UnreadCount, item.LastMessagePreview, "Work starts.")
+			}
+		}
+	}
+
+	// 2. --conversation-id with --parent none and no body sends only the parent line and clears parent_conversation_id.
+	cleared := agent("send", "--conversation-id", child.ConversationID, "--parent", "none").thread(t)
+	if cleared.ConversationID != child.ConversationID {
+		t.Fatalf("cleared conversation_id=%q, want %q", cleared.ConversationID, child.ConversationID)
+	}
+	if got := person("show", "--conversation-id", child.ConversationID).thread(t).Thread.ParentConversationID; got != "" {
+		t.Fatalf("parent after none: %q, want empty", got)
+	}
+
+	// 3. --conversation-id with body and --parent sends the message and then the parent line.
+	_ = agent("send", "--conversation-id", child.ConversationID, "--body", "Re-parented.", "--parent", parent2).thread(t)
+	reparented := person("show", "--conversation-id", child.ConversationID).thread(t)
+	if reparented.Thread.ParentConversationID != parent2 {
+		t.Fatalf("parent after re-parent: %q, want %q", reparented.Thread.ParentConversationID, parent2)
+	}
+
+	// 4. mail ask --subject ... --parent sends the question and then the parent line; question stays open.
+	asked := agent("ask", "--subject", "Approve", "--body", "Sign off?", "--choice", "Yes", "--choice", "No", "--parent", parent1).thread(t)
+	if asked.Thread.ParentConversationID != parent1 {
+		t.Fatalf("ask thread parent %q, want %q", asked.Thread.ParentConversationID, parent1)
+	}
+	if len(asked.Thread.Questions) != 1 || asked.Thread.Questions[0].State != questionOpen {
+		t.Fatalf("ask question state: %+v, want open", asked.Thread.Questions)
+	}
+}
+
 // An agent asks its person, on the real service: both read the same of the
 // question, from its asking to its answer, and of one withdrawn.
 func TestAgentAsksItsPerson(t *testing.T) {

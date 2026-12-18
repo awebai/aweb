@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -55,7 +54,7 @@ func newMailInboxCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
-			count, err := countUnreadMail(ctx, c.Client)
+			count, err := countUnreadMail(ctx, c.Client, func() string { return c.threadPersonID(ctx) })
 			if err != nil {
 				return err
 			}
@@ -80,8 +79,10 @@ func newMailInboxCmd() *cobra.Command {
 }
 
 // countUnreadMail is aw's (cli/go/cmd/aw/mail.go): the unread inbox walked in
-// pages of 200, refusing a continuation that repeats or is empty.
-func countUnreadMail(ctx context.Context, client *aweb.Client) (int, error) {
+// pages of 200, refusing a continuation that repeats or is empty. Hidden agent
+// parent lines are not counted as messages. personID is resolved lazily only
+// when an unread message looks like a parent line.
+func countUnreadMail(ctx context.Context, client *aweb.Client, personID func() string) (int, error) {
 	count := 0
 	cursor := ""
 	seen := map[string]bool{}
@@ -91,14 +92,21 @@ func countUnreadMail(ctx context.Context, client *aweb.Client) (int, error) {
 			path += "&cursor=" + url.QueryEscape(cursor)
 		}
 		var page struct {
-			Messages   []json.RawMessage `json:"messages"`
-			HasMore    bool              `json:"has_more"`
-			NextCursor string            `json:"next_cursor"`
+			Messages   []awid.InboxMessage `json:"messages"`
+			HasMore    bool                `json:"has_more"`
+			NextCursor string              `json:"next_cursor"`
 		}
 		if err := client.Get(ctx, path, &page); err != nil {
 			return 0, err
 		}
-		count += len(page.Messages)
+		for _, msg := range page.Messages {
+			if !awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) {
+				if _, _, looksLikeParent := parseParentLine(msg.Body); looksLikeParent && personID != nil && isAgentParentLine(msg, personID()) {
+					continue
+				}
+			}
+			count++
+		}
 		if !page.HasMore {
 			return count, nil
 		}
@@ -140,7 +148,15 @@ func listMailInbox(ctx context.Context, cmd *cobra.Command, showAll bool, limit 
 	if personRequested(cmd) {
 		continuation.human, continuation.humanDomain = cmd.Flag("human").Value.String(), cmd.Flag("human-domain").Value.String()
 	}
-	if err := printOutput(cmd, resp, func(v any) string { return formatMailInbox(v.(*awid.InboxResponse), continuation) }); err != nil {
+	personID := ""
+	if hasAnyParentLine(resp.Messages) {
+		personID = c.threadPersonID(ctx)
+	}
+	if err := printOutput(cmd, resp, func(v any) string {
+		visible := *v.(*awid.InboxResponse)
+		visible.Messages = filterVisibleMessages(visible.Messages, personID)
+		return formatMailInbox(&visible, continuation)
+	}); err != nil {
 		return fmt.Errorf("present mail inbox: %w", err)
 	}
 	for _, msg := range resp.Messages {
