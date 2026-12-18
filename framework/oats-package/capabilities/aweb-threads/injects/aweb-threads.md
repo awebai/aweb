@@ -43,8 +43,8 @@ agent has open. The person does not manage threads. You do.
   this fact, by their titles, and not by which agent started which. The
   parent comes from your task or from the agent that gave you the work,
   never from a guess or a title; with none, your thread has no parent. A
-  child that is done stays under its parent, marked done, while the parent
-  is open. Give a parent only where your app nests by it: an app that does
+  child that is done stays under its parent while the parent is open: the
+  app hides it there in a row of the done ones, which the person opens. Give a parent only where your app nests by it: an app that does
   not know the parent shows its line as a message that starts with
   `parent: `. Your organisation's rules or your task say when your app does;
   when they say nothing, give none.
