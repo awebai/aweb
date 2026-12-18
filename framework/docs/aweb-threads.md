@@ -132,9 +132,11 @@ What an app does with it:
   no thread becomes its own parent through it, directly or through others.
   Else the thread has no parent.
 - A child that is resolved is hidden under its open parent, whoever resolved
-  it: its agent, or the person with the app's archive. Under the open
-  children, one quiet row, "N done", and one command show the done children,
-  marked done, and hide them again.
+  it: its agent, or the person with the app's archive. The app shows at the
+  parent how many children are done, and one command shows the done
+  children and hides them again; shown, the done and the open children are
+  one list by time. How the count is drawn, and when it shows, is the app's
+  design.
 - When the parent is resolved, all of them leave the list together. A
   resolved child that gets a new message is open again, and shows again.
 - An app may draw three levels at most, and puts a deeper thread at the
@@ -165,8 +167,8 @@ Archive is a state of the person's list, kept by the app. It deletes nothing,
 and it is not the agent's act: an agent says that a thread is done, and resolves.
 
 - **A resolved thread** is archived when the person has seen its last message.
-- **A resolved thread that has a parent** is hidden under its parent, in
-  the row of the done ones, and is archived with the parent ("The parent of
+- **A resolved thread that has a parent** is hidden under its parent, with
+  the other done ones, and is archived with the parent ("The parent of
   a thread").
 - **A quiet thread** is archived when it has had no message for 7 days and no
   question is open in it.
