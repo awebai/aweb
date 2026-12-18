@@ -102,6 +102,50 @@ thread:
 Continues in [Login page on a phone](thread:0d3f6c1e-8a57-4b0e-9a36-5f2f1f0c7b12).
 ```
 
+## The parent of a thread
+
+A thread can work for another thread: its parent. It is a fact of the work,
+which the agents give, and not which agent started which. The client gives it
+to an app: the `thread` object of `aweb mail show --json` has
+`parent_conversation_id` when the thread has a parent
+(`aweb mail threads --state --json` too). An agent sets it with `--parent` on
+`aweb mail send` and `aweb mail ask`; `docs/mail-and-chat.md` says how.
+
+Under it, the parent travels as a mail of the agent in the child thread, like
+the thinking line. Its body, after any white space at its start, begins with
+the eight characters `parent: ` (lowercase, a colon, one space). The rest of
+that first line, with the white space at both ends taken off, is the parent's
+conversation ID, or the word `none`; later lines are dropped. A value that is
+neither sets nothing, and the mail is still not a message. Only an agent's
+mail whose signature is verified is a parent line: a person's mail that
+starts with `parent: ` is a message, and so is an unverified one. The
+conversation ID is a UUID in lowercase, as aweb prints it. The newest parent line of a thread holds, and `none` takes the
+parent away. The mail stays in `messages` of the `--json` output, so an app
+that lists messages leaves it out itself: it is never a message of the
+thread, never its last line, and it never marks the thread unread.
+
+What an app does with it:
+
+- It shows a thread under its parent, by the titles. A thread with no parent
+  is a top thread, and an app nests nothing by which agent started which.
+- The parent counts only when it is another thread of the same person, and
+  no thread becomes its own parent through it, directly or through others.
+  Else the thread has no parent.
+- A child that is resolved stays under its parent while the parent is open,
+  marked done. When the parent is resolved, all of them leave the list
+  together. A resolved child that gets a new message is open again.
+- When a parent has more than 5 children, the list shows every open one, and
+  the resolved ones fold into one row, "N done", which opens.
+- An app may draw three levels at most, and puts a deeper thread at the
+  third.
+- An app that does not draw the parent shows the line as a message. So an
+  agent gives a parent only where its app nests by it (the rules, "A
+  thread").
+
+Which thread is on top is the organisation's choice, and the fact carries
+each of them: one thread of a maintainer for a feature, with the plan's
+thread and the others under it, or the plan's thread on top.
+
 ## A quoted part
 
 A message of the person that starts with quoted lines (`> `) is about that
@@ -120,6 +164,9 @@ Archive is a state of the person's list, kept by the app. It deletes nothing,
 and it is not the agent's act: an agent says that a thread is done, and resolves.
 
 - **A resolved thread** is archived when the person has seen its last message.
+- **A resolved thread that has a parent** stays in the list under its
+  parent, marked done, and is archived with the parent ("The parent of a
+  thread").
 - **A quiet thread** is archived when it has had no message for 7 days and no
   question is open in it.
 - **A new message,** of the person or of the agent, brings an archived thread
@@ -339,6 +386,9 @@ A draft is never stored and is never a message of the thread: the mail is.
 - **The thinking line,** and the rule that an agent's words go by mail and
   not in its session, go for every agent when every harness has a stream
   form. Until then "Answer at once" in the rules is how such an agent answers.
+- **The parent line** goes when aweb holds the parent of a thread itself, for
+  example as a signed act of the thread. The option and the field of the
+  client stay.
 - **The decision step** moves into aweb when it is built. So does the mark
   of the organisation's aweb agent in `aweb status`, and the way that agent
   adds a decision model or turns a recommendation on.

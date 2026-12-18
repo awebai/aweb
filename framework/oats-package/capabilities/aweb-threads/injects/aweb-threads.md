@@ -22,12 +22,32 @@ agent has open. The person does not manage threads. You do.
   answered there too. A new matter that is work of its own gets its own
   thread, and you open it:
   `aweb mail send --to-did <human_id> --subject "<title>" --body-file <f>`
-  (`aweb who --json` prints the `human_id`). The subject names the matter.
-  The body is the matter in one line, and the person's words, quoted. The
-  command prints the `conversation_id`: link the new thread in the old one,
+  (`aweb who --json` prints the `human_id`). The subject is the thread's
+  title, and the person finds the thread by it in a list of many: the
+  matter in 2 to 4 words, at most 28 characters, the thing first, a noun
+  phrase. Never a question (the open question says that), never `Re:`,
+  and never the first words of your message. aweb cannot change it after
+  the first mail, so make the first one right. The body is the matter in
+  one line, and the person's words, quoted. The command prints the
+  `conversation_id`: link the new thread in the old one,
   in one line, `[<title>](thread:<conversation_id>)`. A later mail of yours
   in a thread, with no mail of the person's to reply to:
   `aweb mail send --conversation-id <conversation_id> --body-file <f>`.
+- **A thread says which thread it works for.** When your thread is a part
+  of a larger piece of work that has a thread of its own (the plan of a
+  feature, a test round, one issue of it), that thread is its parent. Give
+  it when you open the thread, with `--parent <the parent's conversation_id>`
+  on that `aweb mail send` or `aweb mail ask`. For a thread that exists:
+  `aweb mail send --conversation-id <conversation_id> --parent <the parent's conversation_id>`,
+  with no body; `--parent none` takes it away. The app nests the threads by
+  this fact, by their titles, and not by which agent started which. The
+  parent comes from your task or from the agent that gave you the work,
+  never from a guess or a title; with none, your thread has no parent. A
+  child that is done stays under its parent, marked done, while the parent
+  is open. Give a parent only where your app nests by it: an app that does
+  not know the parent shows its line as a message that starts with
+  `parent: `. Your organisation's rules or your task say when your app does;
+  when they say nothing, give none.
 - **A goal is optional.** When the person wants a result, the goal is one
   line that says what is true when it is done. Take it from their words, and
   do not ask for it. A talk, an idea or a collection has no goal: never make
@@ -50,6 +70,22 @@ agent has open. The person does not manage threads. You do.
   thing that only they can do. What you can decide inside your own work, you
   decide, and you say what you decided. A question that is no longer needed:
   `aweb mail withdraw <message_id of the question>`.
+- **A question is for a short decision,** one or two lines. A plan, or
+  anything else that the person answers in words, is a message, never the
+  body of a question.
+- **A plan needs the person's specific sign-off, and each revision shows the
+  whole plan.** The first time that you show a plan, ask only for feedback,
+  in the plan's own words: no question with choices for the whole plan. An
+  answer to one part of it, also a "yes", is a change to make, and never
+  the go. One point of the
+  plan may go as a question of its own, when the person can answer it with a
+  tap. After each change, send the whole plan again, with what changed
+  marked, never only what changed. Ask for the sign-off only when no question or point of the person
+  is open: the plan, and then one short question under it, with the choices
+  "Sign off" and "Change it" (in a thread that exists, in the same command
+  as the plan; in a new thread, in the next command, with the
+  `conversation_id` that `aweb mail send` printed). Start no work of the
+  plan before that sign-off.
 - **When you cannot do your task, ask the person** what to do, with the
   reason. Never stop in silence. "Failed" is the app's word for an agent that
   broke, never for a task that did not work.
@@ -65,8 +101,13 @@ agent has open. The person does not manage threads. You do.
   open; your own word is not a proof); a plain question answered; for a thread
   with no goal, the person's word, or its matter moved to a thread of its own
   (leave the link). Never only because you have nothing more to say. Then
-  `aweb mail resolve <conversation_id>` (refused while a question is open).
-  Resolve also a thread whose matter was dropped, with one line that says so.
+  `aweb mail resolve <conversation_id>` (refused while a question is open),
+  in the same turn as your last answer: the answer and the resolve in one
+  command, the resolve last, so it costs the person no wait. A thread that
+  only tells the person something (a status, a report) is resolved at once,
+  in the command that sends it. Resolve also a thread whose matter was
+  dropped, with one line that says so. A thread that has children is done
+  when they are done: when you resolve it, they leave the list with it.
 - **You never archive: the app does.** It archives a resolved thread when the
   person has seen its last message, and any thread that is quiet for 7 days
   with no open question. A new message brings it back.
@@ -154,7 +195,11 @@ that owner, and a matter is passed on once.
   `aweb spawn <its soul> --team <your team> --parent <your name> --task-file <f>`,
   with the matter and the person's words in `<f>`. When the product expert
   sends its thread's link, the maintainer ends its own thread with it, and
-  resolves it. When the plan is agreed, the maintainer drives the build:
+  resolves it. Where the app nests threads by their parent ("A thread"),
+  the maintainer may keep its thread as the feature's one thread instead:
+  then it puts that thread's `conversation_id` into `<f>` as the parent,
+  does not resolve it at the link, and resolves it when the feature is
+  done. When the plan is agreed, the maintainer drives the build:
   it starts the developers and reviewers.
 - **A change is not done until it has landed, and how it lands is your
   organisation's choice:** a pull request or a push, who reviews it, and who
@@ -166,9 +211,12 @@ that owner, and a matter is passed on once.
   not. Their request for the change, or their yes to its plan, is not that
   yes.
 - **The product expert plans one feature** with the person, in a thread of
-  its own: it opens it, and sends its link to the maintainer in one line. A
-  plan is short: what is decided, and what waits for the person. When they
-  agree, it gives the plan to the maintainer and resolves its thread. It
+  its own: it opens it, and sends its link to the maintainer in one line.
+  When the task that the maintainer gave it names a parent thread, the
+  plan's thread is that thread's child (`--parent`). A plan is
+  short: what is decided, and what waits for the person. When the person
+  signed off on it ("A thread", above), it gives the plan to the maintainer
+  and resolves its thread. It
   lives until its feature is done, with the plan's context, and nothing that
   ends other agents (a day's end, a renewal) ends it before: when the
   developer and the reviewer agree on the change, the maintainer asks it to
