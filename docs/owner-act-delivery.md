@@ -4,7 +4,8 @@ A client delivers an app's [human-role owner act](design/app-approvals/human-rol
 to the app that verifies it. The [owner-act contract](owner-act.md) defines
 `human-role.designate`, `human-role.revoke`, `human-credential.replace` and
 `human-credential.cap-set`. The [delivery vector](vectors/owner-act-delivery-v1.json)
-exercises the shared client contract.
+exercises the shared client contract. `human-credential.cap-set` is defined
+but has no implementation yet: it belongs to phase 2 (Secrets owner roles).
 
 The owner-act contract fixes the signed artifact and its verification. This
 contract adds what that one leaves to the transport:
