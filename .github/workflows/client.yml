@@ -20,6 +20,8 @@ on:
       - "test-vectors/**"
       - "deploy/team/**"
       - ".github/workflows/client.yml"
+  pull_request:
+    branches: [one-organisation]
   workflow_dispatch:
 
 permissions:
@@ -41,8 +43,9 @@ env:
   REDIS_URL: redis://localhost:6379/0
 
 jobs:
-  # one-organisation runs every suite. A branch runs the suites its own change touches, which is
-  # none for a plain merge of one-organisation. Two things a branch's run leaves to
+  # one-organisation pushes and PRs into it run every suite. Other pushes run
+  # only the suites they touch. A plain merge of one-organisation touches none.
+  # Two things a branch's run leaves to
   # one-organisation's: the client suite runs the framework, and the server suite runs the aw and
   # aweb binaries, but a branch that changes only the framework runs neither suite, and one that
   # changes only the client does not run the server's.
