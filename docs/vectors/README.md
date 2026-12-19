@@ -160,6 +160,14 @@ the code list by digest. See [the clean client](../design/aweb-cli.md#1-framewor
 They have no consumer yet: the test that checks every listed answer from a
 real run lands with the client.
 
+### `standing-addressed-create-delta-v1.json`
+
+The standing CLI contract delta for addressed creation through a separate
+controller home or an existing founder home, and explicit founder updates
+to a namespace’s delivery origin. It pins the source contract by digest
+and lists the argument, authority, refusal and retry cases. See
+[addressed create with a separate controller home](../design/aweb-cli.md#addressed-create-with-a-separate-controller-home).
+
 ### `standing-wake-delta-v1.json`
 
 A proposed delta to the standing edition for the wake surface (aweb-adyx.25
@@ -1054,6 +1062,7 @@ reference duplication are mutation-tested failures.
 | `cli-integration-codes-v1.json` | Go CLI `team_invite_issuance_test.go` |
 | `standing-integration-contract-v1.json` | none yet (requirements; its shape test lands with the clean client) |
 | `standing-integration-codes-v1.json` | none yet (requirements; its shape test lands with the clean client) |
+| `standing-addressed-create-delta-v1.json` | No direct consumer. Go CLI covers the command cases in `id_create_controller_home_test.go`, `id_create_founder_home_test.go` and `id_namespace_delivery_origin_test.go`. |
 | `standing-wake-delta-v1.json` | none yet (a proposed delta; its fixtures land with the client's wake step 1) |
 | `atomic-address-claim-conflict-codes-v1.json` | Python AWID `test_atomic_claim_route.py`; Go AWID `atomic_address_claim_test.go` |
 | `atomic-address-claim-v1.json` | Python AWID `test_atomic_claim.py`; Go AWID `atomic_address_claim_test.go` |

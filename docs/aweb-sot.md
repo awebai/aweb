@@ -754,6 +754,7 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `teams`
 - `workspaces`
 - `team_admission_requests`
+- `contact_domains`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 `maintenance_leases` holds one row per periodic
