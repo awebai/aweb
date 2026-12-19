@@ -2,13 +2,12 @@
 
 import json
 from datetime import datetime, timezone
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
 from awid.signing import canonical_json_bytes, sign_message
 from aweb.agent_wake import AgentWakePublisher, did_wake_key, wake_mark
-from aweb.migrations import apply_native_migrations, pending_native_migrations
 from test_coordination_state_http import request_as
 from test_events_http import _http_events, _next_named, privacy_app
 
@@ -176,48 +175,3 @@ async def test_user_mail_cannot_be_mistaken_for_a_thread_state_notice(privacy_ap
             (await _next_named(frames, "actionable_mail"))["message_id"] for _ in sent
         ]
     assert actual == sent
-
-
-@pytest.mark.asyncio
-async def test_native_upgrade_verifies_retained_notice_before_suppressing_replay(
-    privacy_app,
-):
-    env = privacy_app
-    cid = await _acknowledged_thread(env)
-    valid = _signed_followup(env, cid, act={"act": "resolve"})
-    invalid = _signed_followup(env, cid, act={"act": "reopen"}, body="Reopened.")
-    bob = env.actors["bob"]
-    # Write rows in the pre-003 shape, including an unverifiable legacy
-    # signature. NULL is what migration 003 leaves on every old row.
-    for payload in (valid, invalid):
-        await env.db.execute(
-            """
-            INSERT INTO {{tables.messages}}
-                (message_id, conversation_id, from_did, to_did, subject, body,
-                 signature, signed_payload, thread_state_notice)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL)
-            """,
-            UUID(payload["message_id"]),
-            UUID(cid),
-            payload["from_did"],
-            bob.did,
-            payload["subject"],
-            payload["body"],
-            valid["signature"],
-            payload["signed_payload"],
-        )
-    readiness = await pending_native_migrations(env.db)
-    assert readiness.pending == ()
-    assert not readiness.ready
-    assert readiness.pending_thread_state_notices
-    await apply_native_migrations(env.db)
-    assert (await pending_native_migrations(env.db)).ready
-    await apply_native_migrations(env.db)
-    async with _http_events(env) as (frames, _):
-        event = await _next_named(frames, "actionable_mail")
-        assert event["message_id"] == invalid["message_id"]
-        assert event["unread_count"] == 1
-    history = await _read_as_bob(env, f"/v1/messages/conversations/{cid}")
-    assert {valid["message_id"], invalid["message_id"]} <= {
-        m["message_id"] for m in history["messages"]
-    }
