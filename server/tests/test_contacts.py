@@ -346,6 +346,12 @@ async def test_handle_contact_default_agent_resolution_uses_recent_activity(
 
     assert resolved is not None
     assert resolved["address"] == f"{namespace}/recent"
+    assert (
+        await resolve_handle_contact_agent(
+            db_shim, handle_namespace=namespace.replace("m", "_", 1)
+        )
+        is None
+    )
     [(query, args)] = queries
     assert args == (f"{namespace}/",)
     assert "starts_with(a.address, $1)" in query
