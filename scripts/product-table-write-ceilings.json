@@ -148,7 +148,7 @@
   "marked_files": {
     "awid/tests/test_standing_feed_migration.py": 3,
     "key-holder/tests/attestation_inventory_migration.py": 2,
-    "server/tests/test_native_migrations.py": 2
+    "server/tests/test_native_migrations.py": 4
   },
   "nonliteral_files": {
     "awid/tests/test_id_enrollment_resolution.py": 1,

@@ -4,7 +4,9 @@ Status: implemented here are human aliases in ordinary mail and chat, and
 participant/key discovery at `GET /v1/messaging/participants/{alias}`. Not
 implemented: a transactional native-send service. The `NativeMessagingService`
 embedding, its provider protocol and the tables only it wrote were removed
-(finding 1.14; migration `005_drop_native_send_tables.sql`). Nothing configured
+(finding 1.14; migration `005_drop_native_send_tables.sql`, which refuses
+to run while any of those tables holds a row, so nothing is deleted unseen;
+an operator inspects and empties them first). Nothing configured
 the service, so its routes `POST /v1/messaging/resolve`,
 `POST /v1/messaging/prepare` and
 `GET /v1/messaging/ingress-results/{namespace}/{key}` answer
