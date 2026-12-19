@@ -184,5 +184,27 @@
     "capture": "unedited tmux capture-pane -p of the window `aweb start` made for a Claude agent of aweb-agent, before any key: claude --plugin-dir DIR --dangerously-load-development-channels plugin:aweb-channel-standing@inline; the window was resized to this geometry before the capture",
     "bytes": 671,
     "sha256": "431425fe16184d430369c4491b45e00a89af34711fd3d8aa50db0cfbdbf1153c"
+  },
+  "claude-2.1.345-darwin-arm64-110x35.txt": {
+    "claudeVersion": "2.1.345",
+    "platform": "darwin-arm64",
+    "capturedAt": "2026-12-19T19:34:55Z",
+    "width": 110,
+    "height": 35,
+    "source": "aweb-adzj.30 private throwaway capture on the reporting macOS host (tmux 3.8a), after a knowledge-harvester start blocked with \"blocked: unexpected prompt\"",
+    "capture": "unedited tmux capture-pane -p in a private tmux socket of: claude --dangerously-load-development-channels plugin:aweb-channel@awebai-marketplace, in an empty throwaway directory, environment reduced to HOME, PATH, TERM, LANG, USER and SHELL; the folder-trust prompt for that empty directory was answered first, the channel confirmation was never answered; the window was resized to this geometry before the capture",
+    "bytes": 763,
+    "sha256": "1251f029ccfc29433d3e2ab328e1b26ac086bb5b9698258b53bf262e2859d47b"
+  },
+  "claude-2.1.345-darwin-arm64-80x35.txt": {
+    "claudeVersion": "2.1.345",
+    "platform": "darwin-arm64",
+    "capturedAt": "2026-12-19T19:34:58Z",
+    "width": 80,
+    "height": 35,
+    "source": "aweb-adzj.30 private throwaway capture on the reporting macOS host (tmux 3.8a), after a knowledge-harvester start blocked with \"blocked: unexpected prompt\"",
+    "capture": "unedited tmux capture-pane -p in a private tmux socket of: claude --dangerously-load-development-channels plugin:aweb-channel@awebai-marketplace, in an empty throwaway directory, environment reduced to HOME, PATH, TERM, LANG, USER and SHELL; the folder-trust prompt for that empty directory was answered first, the channel confirmation was never answered; the window was resized to this geometry before the capture",
+    "bytes": 674,
+    "sha256": "0373c37c293e92fecb34d79192ab5d10a1c40ab4bc8ab67fddf091a07293b0b3"
   }
 }
