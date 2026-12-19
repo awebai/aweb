@@ -57,15 +57,18 @@ import {
 import {
   toCapabilityRows,
   discoverOrStandalone,
+  soulCandidates,
 } from "./instance-resolution.mjs";
 import {
   lockedPackageCapabilities,
   lockedCapability,
   revisionOf,
   kernelCompatibility,
+  resolveSoul,
 } from "./resolve.mjs";
 import { fetchLockedPackage, readLock, writeFileAtomic } from "./packages.mjs";
-import { loadLocal, memberSoulPath } from "./workspace.mjs";
+import { loadLocal, memberSoulPath, memberRowByKey } from "./workspace.mjs";
+import { sameRepo } from "./repo-moves.mjs";
 import { copyTreeSafe, treeDisagreement } from "./tree-copy.mjs";
 import { appendEvent, readEvents } from "./instance-events.mjs";
 import {
@@ -307,10 +310,50 @@ function runHook(phase, { home, meta, module, dir, to, root, moduleDir = join(ho
     );
   return answer;
 }
+function lifecycleHooksOf(manifest) {
+  const hooks = manifest?.hooks;
+  if (!object(hooks)) return [];
+  return Object.entries(hooks)
+    .filter(([, value]) => Boolean(value))
+    .map(([name]) => name)
+    .sort();
+}
+function assertMemberAddRemoveAllowed(name, manifest, action, meta = null) {
+  const hooks = lifecycleHooksOf(manifest);
+  const layer = typeof manifest?.layer === "string" && manifest.layer ? manifest.layer : null;
+  const hasProviderMeta = action === "remove" && meta && Object.hasOwn(meta.capabilityMeta || {}, name);
+  if (!hooks.length && !layer && !hasProviderMeta) return;
+  const reasons = [];
+  if (hooks.length) reasons.push(`declares lifecycle hook(s) (${hooks.join(", ")})`);
+  if (layer) reasons.push(`fills provider slot ${layer}`);
+  if (hasProviderMeta) reasons.push("holds provider metadata");
+  throw fail(
+    "E_UPGRADE_REFUSED",
+    `${name}: cannot be ${action === "add" ? "added" : "removed"} by upgrade because it ${reasons.join(" and ")}; a new spawn is required`,
+    { capability: name, action, hooks, layer },
+  );
+}
 function adoption(home, meta, module, dir, to, root, undo, oldManifest) {
+  const oldLayer = typeof oldManifest?.layer === "string" && oldManifest.layer ? oldManifest.layer : null;
+  const newLayer = typeof module.manifest?.layer === "string" && module.manifest.layer ? module.manifest.layer : null;
+  if (module.from?.kind === "member" && oldLayer !== newLayer) {
+    return {
+      decision: "refuse",
+      reason: `${module.name} changes provider slot (${oldLayer || "none"} → ${newLayer || "none"}); respawn the instance to change it`,
+    };
+  }
   if (!hookCommand(module.manifest)) {
+    const memberHasAnyHook =
+      module.from?.kind === "member" &&
+      (lifecycleHooksOf(oldManifest).length > 0 || lifecycleHooksOf(module.manifest).length > 0);
+    const memberStatelessUndo =
+      undo &&
+      module.from?.kind === "member" &&
+      !memberHasAnyHook &&
+      !Object.hasOwn(meta.capabilityMeta || {}, module.name);
     if (
-      undo ||
+      (undo && !memberStatelessUndo) ||
+      memberHasAnyHook ||
       Object.hasOwn(meta.capabilityMeta || {}, module.name) ||
       module.manifest.hooks?.spawn ||
       module.manifest.hooks?.launch ||
@@ -363,30 +406,18 @@ function injectBytes(manifest, dir) {
     return readFileSync(abs, "utf8");
   });
 }
-function verifyPrevious(home, record, name) {
+function verifyPreviousHome(home, receiptId, label) {
   try {
-    if (!record || !/^[a-f0-9]{24}$/.test(record.receipt))
+    if (!receiptId || !/^[a-f0-9]{24}$/.test(receiptId))
       throw fail(
         "E_UPGRADE_UNDO",
-        `${name} has no latest verified previous state; respawn the instance`,
+        `${label} has no latest verified previous state; respawn the instance`,
       );
-    const base = join(home, ".oats/previous", record.receipt);
+    const base = join(home, ".oats/previous", receiptId);
     realDir(base);
-    realDir(join(base, "modules"));
-    const dir = join(base, "modules", name);
-    realDir(dir);
-    if (
-      remote.contentDigest(dir, {
-        allowSymlinks: remote.OATS_ALIAS_SYMLINK,
-      }) !== record.digest
-    )
-      throw fail(
-        "E_UPGRADE_UNDO",
-        `${name}'s previous copy no longer verifies; respawn the instance`,
-      );
     const receipt = readUpgradeReceipts(home)
       .map((row) => row.receipt)
-      .find((r) => r.receipt === record.receipt && r.status === "complete");
+      .find((r) => r.receipt === receiptId && r.status === "complete");
     for (const file of ["instance.json", "AGENTS.md"])
       if (
         !receipt?.previousDigests?.[file] ||
@@ -394,9 +425,51 @@ function verifyPrevious(home, record, name) {
       )
         throw fail(
           "E_UPGRADE_UNDO",
-          `${name}'s previous ${file} no longer verifies; respawn the instance`,
+          `${label}'s previous ${file} no longer verifies; respawn the instance`,
         );
-    const meta = readJson(join(base, "instance.json"));
+    return { base, receipt, meta: readJson(join(base, "instance.json")) };
+  } catch (error) {
+    if (error.code === "E_UPGRADE_UNDO") throw error;
+    throw fail(
+      "E_UPGRADE_UNDO",
+      `${label}'s previous copy is missing or cannot be verified; respawn the instance`,
+    );
+  }
+}
+function verifyPreviousModuleDir(home, receiptId, name, expectedDigest) {
+  try {
+    const base = join(home, ".oats/previous", receiptId);
+    realDir(base);
+    realDir(join(base, "modules"));
+    const dir = join(base, "modules", name);
+    realDir(dir);
+    if (
+      remote.contentDigest(dir, {
+        allowSymlinks: remote.OATS_ALIAS_SYMLINK,
+      }) !== expectedDigest
+    )
+      throw fail(
+        "E_UPGRADE_UNDO",
+        `${name}'s previous copy no longer verifies; respawn the instance`,
+      );
+    return dir;
+  } catch (error) {
+    if (error.code === "E_UPGRADE_UNDO") throw error;
+    throw fail(
+      "E_UPGRADE_UNDO",
+      `${name}'s previous copy is missing or cannot be verified; respawn the instance`,
+    );
+  }
+}
+function verifyPrevious(home, record, name) {
+  try {
+    if (!record || !/^[a-f0-9]{24}$/.test(record.receipt))
+      throw fail(
+        "E_UPGRADE_UNDO",
+        `${name} has no latest verified previous state; respawn the instance`,
+      );
+    const dir = verifyPreviousModuleDir(home, record.receipt, name, record.digest);
+    const { meta } = verifyPreviousHome(home, record.receipt, name);
     const { previous, ...saved } = meta.modules?.[name] || {};
     const { receipt: previousReceipt, ...expected } = record;
     if (hash(saved) !== hash(expected))
@@ -479,7 +552,7 @@ function finishCleanup(home, path, receipt) {
   }
 }
 /** Build the exact frozen composition, leaving unchanged modules at their recorded bytes. */
-async function prepare(ctx, root, name, opts, { own = false } = {}) {
+async function prepare(ctx, root, name, opts, { own = false, planOnly = false } = {}) {
   const { home, meta, trust } = target(ctx, root, name, opts);
   unclaimed(home, name, own);
   assertNoPartialUpgrade(home);
@@ -488,7 +561,11 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
   if (existsSync(previous)) for (const entry of readdirSync(previous)) {
     if (!/^[a-f0-9]{24}$/.test(entry)) throw fail("E_UPGRADE_INTEGRITY", `unexpected previous-state entry ${entry}; inspect it before retrying`);
   }
-  stopped(home, name, opts);
+  const members = !!opts.members;
+  // Planning with --members is read-only and allowed on a running home so callers
+  // (such as `aweb refresh`) can detect "already current" without stopping it.
+  // Applying (and non-`--members` plans) still requires a stopped home.
+  if (!(planOnly && members && !opts.undo)) stopped(home, name, opts);
   const homeChangedSinceSpawn = retirementHomeChanged(home, { transientHomePaths: own ? [".oats-start.lock"] : [] });
   const deployment = dirname(root),
     lock = readLock(deployment);
@@ -498,35 +575,124 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
       existingModules = {},
       hookTargets = {},
       moving = [],
+      added = [],
+      removed = [],
       kept = [],
       packages = new Map(),
       restored = {},
       hookDirs = {},
       undoTargets = {};
-    const previousReceipts = [
-      ...new Set(
-        Object.values(meta.modules)
-          .map((m) => m.previous?.receipt)
-          .filter(
-            (id) =>
-              typeof id === "string" &&
-              /^[a-f0-9]{24}$/.test(id) &&
-              existsSync(join(home, ".oats/previous", id)),
-          ),
+    const completeReceipts = readUpgradeReceipts(home)
+      .map((row) => row.receipt)
+      .filter((r) => r.action === "upgrade" && r.status === "complete");
+    const previousReceiptSet = new Set(
+      [
+        ...Object.values(meta.modules).map((m) => m.previous?.receipt),
+        meta.workspace?.soul?.previous?.receipt,
+        ...(existsSync(previous)
+          ? readdirSync(previous).filter((id) =>
+              completeReceipts.some((r) => r.receipt === id),
+            )
+          : []),
+      ].filter(
+        (id) =>
+          typeof id === "string" &&
+          /^[a-f0-9]{24}$/.test(id) &&
+          existsSync(join(home, ".oats/previous", id)),
       ),
-    ];
+    );
+    const previousReceipts = [...previousReceiptSet];
     if (opts.undo && previousReceipts.length > 1)
       throw fail(
         "E_UPGRADE_UNDO",
         "more than one previous move remains; finish the pending upgrade or respawn",
       );
     const latestPrevious = previousReceipts[0];
+    let prevHome = null;
+    if (opts.undo && latestPrevious) {
+      prevHome = verifyPreviousHome(home, latestPrevious, name);
+    }
+    let discovery = null,
+      freshResolution = null,
+      soulPlan = null;
+    if (members && !opts.undo) {
+      const local = loadLocal(deployment).local;
+      discovery = await discoverOrStandalone(local, {
+        deployment,
+        lock,
+        remoteOptions: opts.remoteOptions,
+      });
+      const soulMeta = meta.workspace.soul;
+      if (!soulMeta.package) {
+        const member = memberRowByKey(discovery.members || [], soulMeta.repoKey);
+        const standaloneOwn =
+          discovery?.standalone === true &&
+          member &&
+          member.key === discovery.key &&
+          typeof member.commit === "string";
+        if (!member || (!member.confirmed && !standaloneOwn) || typeof member.commit !== "string") {
+          throw fail(
+            "E_UPGRADE_SOUL",
+            `${name}'s soul member ${soulMeta.repoKey} cannot be read (${member?.reason || "unconfirmed"}); restore access or respawn`,
+          );
+        }
+        const soulEntry = soulCandidates(discovery)
+          .map((c) => c.entry)
+          .find(
+            (e) =>
+              e.name === meta.agent && sameRepo(e.repoKey, soulMeta.repoKey),
+          );
+        if (!soulEntry) {
+          throw fail(
+            "E_UPGRADE_SOUL",
+            `${name}'s soul ${meta.agent} is no longer present in ${soulMeta.repoKey}@${member.commit.slice(0, 12)}; respawn the instance`,
+          );
+        }
+        freshResolution = await resolveSoul(discovery, soulEntry, {
+          local,
+          lock,
+          spawn: {},
+          catalog: opts.catalog ?? officialPackageCatalog(),
+          remoteOptions: opts.remoteOptions,
+        });
+        soulPlan = {
+          name: meta.agent,
+          repoKey: soulEntry.repoKey,
+          from: { commit: soulMeta.commit },
+          to: { commit: soulEntry.commit },
+          moved: soulEntry.commit !== soulMeta.commit,
+        };
+      }
+    }
     const ids = [
       ...new Set([
         ...(meta.capabilityRuntime || []).map((c) => c.id),
         ...Object.keys(meta.modules),
       ]),
     ];
+    // Pre-check all member additions and removals before running any plan-phase
+    // adoption hooks, so a refused plan invokes no hooks at all.
+    if (members && !opts.undo && freshResolution) {
+      for (const id of ids) {
+        if (!CAP.test(id) || !Object.hasOwn(meta.modules, id)) continue;
+        const recorded = meta.modules[id];
+        if (recorded.from?.kind !== "member") continue;
+        const freshMod = freshResolution.modules.find(
+          (m) => m.name === id && m.from?.kind === "member",
+        );
+        if (!freshMod) {
+          const oldDir = join(home, ".oats/modules", id);
+          realDir(oldDir);
+          const oldManifest = readJson(join(trust ? kernelModuleDir(home, id, trust) : oldDir, "oats.json"));
+          assertMemberAddRemoveAllowed(id, oldManifest, "remove", meta);
+        }
+      }
+      for (const freshMod of freshResolution.modules) {
+        if (freshMod.from?.kind !== "member") continue;
+        if (Object.hasOwn(meta.modules, freshMod.name)) continue;
+        assertMemberAddRemoveAllowed(freshMod.name, freshMod.manifest, "add");
+      }
+    }
     for (const id of ids) {
       if (!CAP.test(id) || !Object.hasOwn(meta.modules, id))
         throw fail(
@@ -550,7 +716,29 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
         to = null;
       const entry = lock.packages[recorded.from?.package];
       if (
-        recorded.from?.kind === "package" &&
+        opts.undo &&
+        latestPrevious &&
+        prevHome &&
+        !Object.hasOwn(prevHome.meta.modules || {}, id)
+      ) {
+        assertMemberAddRemoveAllowed(id, oldManifest, "remove", meta);
+        removed.push({
+          capability: id,
+          from: {
+            kind: recorded.from?.kind || "member",
+            repoKey: recorded.from?.repoKey ?? null,
+            version: oldManifest.version ?? null,
+            commit: recorded.commit,
+            digest: recorded.digest,
+          },
+          to: null,
+          skills: moduleSkills({}, { name: id, manifest: oldManifest }, oldDir)
+            .map((s) => s.name)
+            .sort(),
+        });
+        continue;
+      } else if (
+        (recorded.from?.kind === "package" || recorded.from?.kind === "member") &&
         opts.undo &&
         recorded.previous &&
         (!latestPrevious || recorded.previous.receipt === latestPrevious)
@@ -624,6 +812,65 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
         };
         dir = join(pkg.tree, relative(entry.path, cap.dir));
         to = clone(entry);
+      } else if (
+        recorded.from?.kind === "member" &&
+        members &&
+        !opts.undo &&
+        freshResolution
+      ) {
+        const freshMod = freshResolution.modules.find(
+          (m) => m.name === id && m.from?.kind === "member",
+        );
+        if (!freshMod) {
+          assertMemberAddRemoveAllowed(id, oldManifest, "remove", meta);
+          removed.push({
+            capability: id,
+            from: {
+              kind: "member",
+              repoKey: recorded.from.repoKey,
+              version: oldManifest.version ?? null,
+              commit: recorded.commit,
+              digest: recorded.digest,
+            },
+            to: null,
+            skills: moduleSkills({}, { name: id, manifest: oldManifest }, oldDir)
+              .map((s) => s.name)
+              .sort(),
+          });
+          continue;
+        }
+        if (
+          freshMod.from.commit !== recorded.commit ||
+          !sameRepo(freshMod.from.repoKey, recorded.from.repoKey)
+        ) {
+          dir = join(scratch, `member-${id}`);
+          await remote.fetchRemoteTree(
+            refForKey(freshMod.from.repoKey),
+            freshMod.from.commit,
+            freshMod.dir,
+            dir,
+            {
+              ...(opts.remoteOptions || {}),
+              allowSymlinks: remote.OATS_ALIAS_SYMLINK,
+            },
+          );
+          next = {
+            name: id,
+            from: {
+              kind: "member",
+              repoKey: freshMod.from.repoKey,
+              commit: freshMod.from.commit,
+            },
+            dir: freshMod.dir,
+            manifest: freshMod.manifest,
+          };
+          to = {
+            kind: "member",
+            repoKey: freshMod.from.repoKey,
+            commit: freshMod.from.commit,
+            version: freshMod.manifest.version ?? null,
+          };
+        }
       }
       if (!next) {
         modules.push(base);
@@ -632,7 +879,13 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
           capability: id,
           reason:
             recorded.from?.kind === "member"
-              ? "member module"
+              ? opts.undo
+                ? "not part of the latest previous move"
+                : members
+                  ? freshResolution
+                    ? "current"
+                    : "not checked (package soul)"
+                  : "member module"
               : !entry
                 ? "package no longer locked"
                 : opts.undo
@@ -658,16 +911,33 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
       hookTargets[id] = to;
       moving.push({
         capability: id,
-        from: {
-          version: recorded.from.version,
-          commit: recorded.commit,
-          digest: recorded.digest,
-        },
-        to: {
-          version: next.from.version,
-          commit: next.from.commit,
-          integrity: next.from.integrity,
-        },
+        from:
+          recorded.from?.kind === "member"
+            ? {
+                kind: "member",
+                repoKey: recorded.from.repoKey,
+                version: oldManifest.version ?? null,
+                commit: recorded.commit,
+                digest: recorded.digest,
+              }
+            : {
+                version: recorded.from.version,
+                commit: recorded.commit,
+                digest: recorded.digest,
+              },
+        to:
+          next.from?.kind === "member"
+            ? {
+                kind: "member",
+                repoKey: next.from.repoKey,
+                version: next.manifest.version ?? null,
+                commit: next.from.commit,
+              }
+            : {
+                version: next.from.version,
+                commit: next.from.commit,
+                integrity: next.from.integrity,
+              },
         skills: skillDiff(oldDir, dir, id, oldManifest, next.manifest),
         inject:
           JSON.stringify(injectBytes(oldManifest, oldDir)) !==
@@ -678,7 +948,111 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
         provider,
       });
     }
-    if (opts.undo && !moving.length)
+    if (members && !opts.undo && freshResolution) {
+      for (const freshMod of freshResolution.modules) {
+        if (freshMod.from?.kind !== "member") continue;
+        if (Object.hasOwn(meta.modules, freshMod.name)) continue;
+        assertMemberAddRemoveAllowed(freshMod.name, freshMod.manifest, "add");
+        const compatibility = kernelCompatibility(freshMod.manifest);
+        if (compatibility && compatibility.ok === false)
+          throw fail(
+            "E_UPGRADE_REFUSED",
+            `${freshMod.name} is incompatible with this kernel; upgrade the kernel before its modules`,
+          );
+        const dir = join(scratch, `member-add-${freshMod.name}`);
+        await remote.fetchRemoteTree(
+          refForKey(freshMod.from.repoKey),
+          freshMod.from.commit,
+          freshMod.dir,
+          dir,
+          {
+            ...(opts.remoteOptions || {}),
+            allowSymlinks: remote.OATS_ALIAS_SYMLINK,
+          },
+        );
+        const digest = remote.contentDigest(dir, {
+          allowSymlinks: remote.OATS_ALIAS_SYMLINK,
+        });
+        modules.push({
+          name: freshMod.name,
+          from: {
+            kind: "member",
+            repoKey: freshMod.from.repoKey,
+            commit: freshMod.from.commit,
+          },
+          dir: freshMod.dir,
+          manifest: freshMod.manifest,
+          digest,
+        });
+        existingModules[freshMod.name] = dir;
+        added.push({
+          capability: freshMod.name,
+          from: null,
+          to: {
+            kind: "member",
+            repoKey: freshMod.from.repoKey,
+            version: freshMod.manifest.version ?? null,
+            commit: freshMod.from.commit,
+          },
+          skills: moduleSkills({}, { name: freshMod.name, manifest: freshMod.manifest }, dir)
+            .map((s) => s.name)
+            .sort(),
+          inject: typeof freshMod.manifest.inject === "string" && freshMod.manifest.inject.length > 0,
+        });
+      }
+    }
+    if (opts.undo && latestPrevious && prevHome) {
+      for (const [id, prevRec] of Object.entries(prevHome.meta.modules || {})) {
+        if (Object.hasOwn(meta.modules, id)) continue;
+        const prevDir = verifyPreviousModuleDir(home, latestPrevious, id, prevRec.digest);
+        const prevManifest = readJson(join(prevDir, "oats.json"));
+        const compatibility = kernelCompatibility(prevManifest);
+        if (compatibility && compatibility.ok === false)
+          throw fail(
+            "E_UPGRADE_REFUSED",
+            `${id} is incompatible with this kernel; upgrade the kernel before its modules`,
+          );
+        modules.push({
+          name: id,
+          from: prevRec.from,
+          digest: prevRec.digest,
+          manifest: prevManifest,
+        });
+        existingModules[id] = prevDir;
+        added.push({
+          capability: id,
+          from: null,
+          to: {
+            kind: prevRec.from?.kind || "member",
+            repoKey: prevRec.from?.repoKey ?? null,
+            version: prevManifest.version ?? null,
+            commit: prevRec.commit,
+          },
+          skills: moduleSkills({}, { name: id, manifest: prevManifest }, prevDir)
+            .map((s) => s.name)
+            .sort(),
+          inject: typeof prevManifest.inject === "string" && prevManifest.inject.length > 0,
+        });
+      }
+      if (
+        prevHome.meta.workspace?.soul?.commit &&
+        prevHome.meta.workspace.soul.commit !== meta.workspace.soul.commit
+      ) {
+        soulPlan = {
+          name: meta.agent,
+          repoKey: prevHome.meta.workspace.soul.repoKey,
+          from: { commit: meta.workspace.soul.commit },
+          to: { commit: prevHome.meta.workspace.soul.commit },
+          moved: true,
+        };
+      }
+    }
+    const hasChanges =
+      moving.length > 0 ||
+      added.length > 0 ||
+      removed.length > 0 ||
+      soulPlan?.moved === true;
+    if (opts.undo && !hasChanges)
       throw fail(
         "E_UPGRADE_UNDO",
         `${name} has no previous move to undo; respawn the instance`,
@@ -690,12 +1064,18 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
       const now = trust.composition.modules, earlier = previousComposition(trust).modules;
       const differs = (id) => JSON.stringify([earlier[id]?.from ?? null, earlier[id]?.commit ?? null]) !== JSON.stringify([now[id]?.from ?? null, now[id]?.commit ?? null]);
       const byReceipt = [...new Set([...Object.keys(now), ...Object.keys(earlier)])].filter(differs).sort();
-      const byRecord = moving.map((m) => m.capability).sort();
+      const byRecord = [
+        ...moving.map((m) => m.capability),
+        ...added.map((a) => a.capability),
+        ...removed.map((r) => r.capability),
+      ].sort();
       if (JSON.stringify(byReceipt) !== JSON.stringify(byRecord))
         throw fail("E_UPGRADE_UNDO", `${name}'s own record of its last move (${byRecord.join(", ") || "none"}) is not the kernel's (${byReceipt.join(", ") || "none"}): nothing was undone; retire the instance and spawn it again`);
     }
-    const soul = meta.workspace.soul,
-      path = soul.package?.path || memberSoulPath(meta.agent);
+    const soul = soulPlan?.moved
+      ? { ...meta.workspace.soul, repoKey: soulPlan.repoKey, commit: soulPlan.to.commit }
+      : meta.workspace.soul;
+    const path = soul.package?.path || memberSoulPath(meta.agent);
     let body;
     try {
       body = (
@@ -709,20 +1089,37 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
     } catch {
       throw fail(
         "E_UPGRADE_SOUL",
-        `${name}'s soul body cannot be read at recorded commit ${soul.commit}; restore access to that commit or respawn`,
+        `${name}'s soul body cannot be read at ${soulPlan?.moved ? "commit" : "recorded commit"} ${soul.commit}; restore access to that commit or respawn`,
       );
+    }
+    const removedSet = new Set(removed.map((r) => r.capability));
+    const payloads = Object.fromEntries(
+      Object.entries(meta.providers || {}).filter(([k]) => !removedSet.has(k)),
+    );
+    const payloadOrigins = Object.fromEntries(
+      (meta.capabilityRuntime || [])
+        .filter((c) => !removedSet.has(c.id))
+        .map((c) => [c.id, c.settingsOrigins || {}]),
+    );
+    for (const row of added) {
+      if (freshResolution?.payloads && Object.hasOwn(freshResolution.payloads, row.capability)) {
+        payloads[row.capability] = clone(freshResolution.payloads[row.capability]);
+      } else if (prevHome?.meta?.providers && Object.hasOwn(prevHome.meta.providers, row.capability)) {
+        payloads[row.capability] = clone(prevHome.meta.providers[row.capability]);
+      }
+      if (freshResolution?.payloadOrigins && Object.hasOwn(freshResolution.payloadOrigins, row.capability)) {
+        payloadOrigins[row.capability] = clone(freshResolution.payloadOrigins[row.capability]);
+      } else if (prevHome?.meta?.capabilityRuntime) {
+        const prevRow = prevHome.meta.capabilityRuntime.find((c) => c.id === row.capability);
+        if (prevRow?.settingsOrigins) payloadOrigins[row.capability] = clone(prevRow.settingsOrigins);
+      }
     }
     const resolution = {
       resolutionApi: 1,
       modules,
       instructionOrder: recordedInstructionOrder(meta, modules),
-      payloads: meta.providers || {},
-      payloadOrigins: Object.fromEntries(
-        (meta.capabilityRuntime || []).map((c) => [
-          c.id,
-          c.settingsOrigins || {},
-        ]),
-      ),
+      payloads,
+      payloadOrigins,
     };
     resolution.revision = revisionOf({
       modules: modules.map((m) => ({ name: m.name, from: m.from })),
@@ -743,21 +1140,23 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
     // (composeInstanceAgentsMd refused the plan when the core carries none: E_CORE_BRIEFING_MISSING).
     const workBriefing = composition.workBriefing;
     let memberDrift = [];
-    if (Object.values(meta.modules).some((m) => m.from.kind === "member")) {
+    if ((!members || !freshResolution) && Object.values(meta.modules).some((m) => m.from.kind === "member")) {
       const local = loadLocal(deployment).local;
-      const discovery = await discoverOrStandalone(local, {
+      const d = discovery ?? await discoverOrStandalone(local, {
         deployment,
         lock,
         remoteOptions: opts.remoteOptions,
       });
-      memberDrift = driftOf(meta, discovery, { lock }).filter(
+      memberDrift = driftOf(meta, d, { lock }).filter(
         (r) => r.from?.kind === "member" && r.status !== "current",
       );
     }
+    const includeMemberFields = members || added.length > 0 || removed.length > 0 || soulPlan?.moved === true;
     const facts = {
       instance: meta.instance,
       createdAt: meta.createdAt,
       undo: !!opts.undo,
+      ...(members ? { members: true } : {}),
       modules: meta.modules,
       capabilityMeta: meta.capabilityMeta || {},
       providers: meta.providers || {},
@@ -766,6 +1165,7 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
       blocks,
       workBriefing,
       moving,
+      ...(includeMemberFields ? { added, removed, soul: soulPlan } : {}),
       kept,
       lock,
     };
@@ -775,7 +1175,9 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
       instance: name,
       home,
       undo: !!opts.undo,
+      ...(members ? { members: true } : {}),
       modules: moving,
+      ...(includeMemberFields ? { added, removed, soul: soulPlan } : {}),
       kept,
       memberDrift,
       homeChangedSinceSpawn,
@@ -789,6 +1191,8 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
       existingModules,
       hookTargets,
       soulAgentsMd: body,
+      targetSoul: soulPlan?.moved ? soul : null,
+      prevHomeSoul: opts.undo && soulPlan?.moved ? prevHome?.meta?.workspace?.soul ?? null : null,
       blocks,
       workBriefing,
       lock,
@@ -801,7 +1205,7 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
   }
 }
 export async function planUpgrade(ctx, root, name, opts = {}) {
-  const p = await prepare(ctx, root, name, opts);
+  const p = await prepare(ctx, root, name, opts, { planOnly: true });
   try {
     return p.plan;
   } finally {
@@ -813,6 +1217,7 @@ function derivedMetadata(p, tx, receipt) {
   const { meta, resolution, home } = p,
     outcome = tx.outcome;
   const moving = new Set(receipt.modules.map((m) => m.capability));
+  const removed = new Set((receipt.removed || []).map((r) => r.capability));
   const rows = toCapabilityRows(resolution, home, {
     moduleDirs: Object.fromEntries(
       resolution.modules.map((m) => [
@@ -839,6 +1244,7 @@ function derivedMetadata(p, tx, receipt) {
   }
   const modules = clone(outcome.instanceJson.modules);
   for (const [id, old] of Object.entries(meta.modules)) {
+    if (removed.has(id)) continue;
     if (!moving.has(id)) modules[id] = clone(old);
     else {
       const { previous, ...from } = old;
@@ -1014,9 +1420,27 @@ function derivedMetadata(p, tx, receipt) {
       hooks: { ...launch.hooks, launch: args, env, contributions },
     };
   }
+  const workspace = p.targetSoul
+    ? {
+        ...meta.workspace,
+        soul: p.prevHomeSoul
+          ? clone(p.prevHomeSoul)
+          : {
+              ...meta.workspace.soul,
+              repoKey: p.targetSoul.repoKey,
+              commit: p.targetSoul.commit,
+              previous: {
+                commit: meta.workspace.soul.commit,
+                receipt: receipt.receipt,
+              },
+            },
+      }
+    : meta.workspace;
   return {
     ...meta,
+    workspace,
     modules,
+    providers: clone(resolution.payloads ?? meta.providers ?? {}),
     capabilities,
     capabilityRuntime,
     skills,
@@ -1044,7 +1468,12 @@ function kernelMove(home, receipt, tx) {
   const before = trust.composition;
   // (An undo: target() refused it already when the receipt keeps no previous pair.)
   if (receipt.undo) return { before, next: previousComposition(trust) };
-  const meta = receipt.nextMeta, moved = new Set(receipt.modules.map((m) => m.capability)), modules = {};
+  const meta = receipt.nextMeta,
+    moved = new Set([
+      ...receipt.modules.map((m) => m.capability),
+      ...(receipt.added || []).map((a) => a.capability),
+    ]),
+    modules = {};
   for (const id of Object.keys(meta.modules).sort()) {
     if (!moved.has(id)) {
       // Not moved: as the receipt recorded it, and nothing the receipt did not record.
@@ -1097,20 +1526,24 @@ function keepPrevious(home, receipt, meta) {
   else mkdirSync(root, { mode: 0o700 });
   const dest = join(root, receipt.receipt);
   mkdirSync(join(dest, "modules"), { recursive: true, mode: 0o700 });
-  for (const row of receipt.modules) {
-    const src = join(home, ".oats/modules", row.capability),
-      to = join(dest, "modules", row.capability);
+  const toSave = [
+    ...receipt.modules.map((r) => r.capability),
+    ...(receipt.removed || []).map((r) => r.capability),
+  ];
+  for (const cap of new Set(toSave)) {
+    const src = join(home, ".oats/modules", cap),
+      to = join(dest, "modules", cap);
     copyTreeSafe(src, to);
     const comparison = treeDisagreement(src, to);
     if (
       remote.contentDigest(to, { allowSymlinks: remote.OATS_ALIAS_SYMLINK }) !==
-        meta.modules[row.capability].digest ||
+        meta.modules[cap].digest ||
       !comparison.complete ||
       comparison.entries.length
     )
       throw fail(
         "E_UPGRADE_INTEGRITY",
-        `previous copy of ${row.capability} does not verify`,
+        `previous copy of ${cap} does not verify`,
       );
   }
   receipt.previousDigests = {};
@@ -1297,6 +1730,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         stored.home !== home ||
         !/^[a-f0-9]{24}$/.test(stored.receipt) ||
         stored.undo !== !!opts.undo ||
+        Boolean(stored.members) !== Boolean(opts.members) ||
         stored.planRevision !== opts.planRevision)
     )
       throw fail(
@@ -1500,7 +1934,18 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         key: opts.idempotencyKey,
         revision: opts.planRevision,
       });
-      if (!p.plan.modules.length) {
+      const hasChanges =
+        p.plan.modules.length > 0 ||
+        (p.plan.added?.length > 0) ||
+        (p.plan.removed?.length > 0) ||
+        p.plan.soul?.moved === true;
+      const memberFields = {
+        ...(p.plan.members ? { members: true } : {}),
+        ...(p.plan.added !== undefined ? { added: p.plan.added } : {}),
+        ...(p.plan.removed !== undefined ? { removed: p.plan.removed } : {}),
+        ...(p.plan.soul !== undefined ? { soul: p.plan.soul } : {}),
+      };
+      if (!hasChanges) {
         const complete = {
           lifecycleApi: 1,
           action: "upgrade",
@@ -1508,6 +1953,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
           instance: name,
           home,
           undo: !!opts.undo,
+          ...memberFields,
           idempotencyKey: opts.idempotencyKey,
           planRevision: opts.planRevision,
           receipt: id,
@@ -1534,6 +1980,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         instance: name,
         home,
         undo: !!opts.undo,
+        ...memberFields,
         idempotencyKey: opts.idempotencyKey,
         planRevision: opts.planRevision,
         receipt: id,
