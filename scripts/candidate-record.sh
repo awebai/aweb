@@ -2,7 +2,7 @@
 # Sourced by the tree-lock holder. Only this invocation's completed proof is reusable.
 candidate_recorded=0
 mark_gate() {
-  python3 "$ROOT/scripts/candidate_timing.py" "$LOG_DIR/gate-timing.tsv" "$@" ||
+  python3 "${TOOLS_ROOT:-$ROOT}/scripts/candidate_timing.py" "$LOG_DIR/gate-timing.tsv" "$@" ||
     printf 'candidate timing unavailable for %s\n' "$LOG_DIR" >&2
 }
 

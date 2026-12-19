@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 from aweb.agent_wake import record_did_wakes
 from aweb.attachment_service import attachment_transaction
 from aweb.messaging.kinds import ContentMode, MessagePriorityValue, MessageKind
+from aweb.messaging.mail_changes import record_mail_change
 from aweb.messaging.message_replay import (
     StoredMessageClaim,
     read_stored_message,
@@ -260,6 +261,13 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
     if not row:
         raise ServiceError("Failed to create message")
 
+    if conversation_id is not None:
+        record_mail_change(
+            message_id,
+            message.local_team_id,
+            sender=(message.sender.agent_id, message.sender.did),
+            recipient=(message.recipient.agent_id, to_did),
+        )
     if not notice:
         record_did_wakes((did for did in message.recipient.wake_dids if did), "mail")
     return StoredMail(UUID(str(row["message_id"])), row["created_at"])

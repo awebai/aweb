@@ -2,9 +2,28 @@
 # Complete local Docker gate for one exact OSS candidate commit.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-SOURCE_SHA="${CANDIDATE_SOURCE_SHA:-$(git -C "$ROOT" rev-parse HEAD)}"
+TOOLS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+ROOT="$TOOLS_ROOT"
 refuse() { printf 'candidate gate refused: %s\n' "$*" >&2; exit 2; }
+server_image_out=""
+if [[ "${1:-}" == --export-server-image ]]; then
+  [[ "$#" == 8 && "$3" == --source-root && "$5" == --source-sha && "$7" == --source-tree ]] \
+    || refuse 'export requires OUT --source-root REPO --source-sha SHA --source-tree TREE'
+  [[ "$2" == /* && ! -e "$2" && ! -L "$2" && -d "$(dirname "$2")" ]] \
+    || refuse 'export OUT must be a fresh absolute path with an existing parent'
+  server_image_out="$2"
+  ROOT="$(cd "$4" && pwd -P)" || refuse 'export source root is unreadable'
+  SOURCE_SHA="$6"
+  expected_tree="$8"
+  [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$expected_tree" =~ ^[0-9a-f]{40}$ ]] \
+    || refuse 'export source coordinates must be full lowercase object IDs'
+  python3 "$TOOLS_ROOT/scripts/candidate_server_image.py" --check-source-only \
+    --repo "$ROOT" --sha "$SOURCE_SHA" --tree "$expected_tree" \
+    || refuse 'export source could not be verified'
+  shift 8
+else
+  SOURCE_SHA="${CANDIDATE_SOURCE_SHA:-$(git -C "$ROOT" rev-parse HEAD)}"
+fi
 
 # Probe the backing host filesystem without pulling an image or starting a
 # container. Desktop's Linux DockerRootDir lives inside its sparse disk image.
@@ -82,6 +101,7 @@ run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 log_root="${AWEB_GATE_RUN_LOG_ROOT:-/tmp}"
 [[ "$log_root" == /* && -d "$log_root" ]] || refuse "AWEB_GATE_RUN_LOG_ROOT must be an existing absolute directory"
 LOG_DIR="${log_root%/}/aweb-candidate-gate-$SOURCE_SHA-$run_id"
+[[ -z "$server_image_out" ]] || LOG_DIR="$server_image_out"
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || refuse "CANDIDATE_SOURCE_SHA must be a full lowercase SHA"
 [[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=all)" ]] \
   || refuse "source checkout is dirty or has untracked files"
@@ -93,6 +113,7 @@ CANDIDATE_STAGES="static checks user-paths unit artifacts integration"
 # Runs only when it is named: it needs a delivered release pair.
 NAMED_STAGES="installed-journeys"
 STAGES="${AWEB_CANDIDATE_STAGES:-}"
+[[ -z "$server_image_out" ]] || STAGES=artifacts
 REQUESTED="${STAGES:-$CANDIDATE_STAGES}"
 if [[ -z "$STAGES" ]]; then
   git -C "$ROOT" fetch --quiet origin main
@@ -103,6 +124,13 @@ fi
 # supply this ref during preparation.
 SYNCHRONIZED_MAIN_SHA="$(git -C "$ROOT" rev-parse --verify 'refs/remotes/origin/main^{commit}')" \
   || refuse "synchronized origin/main is missing. Synchronize main and start a new gate invocation."
+if [[ -n "$server_image_out" ]]; then
+  TREE="$expected_tree"
+  LEDGER="${AWEB_GATE_LEDGER:-$HOME/.cache/aweb-oss/candidate-gate-ledger.tsv}"
+  external_inputs=""
+  RELEASE_FILES=""
+  release_listing=""
+else
 CLI_VERSION="${CLI_VERSION:-$(python3 "$ROOT/scripts/next_tag_version.py" aw-v)}"
 A2A_GATEWAY_VERSION="${A2A_GATEWAY_VERSION:-$(python3 "$ROOT/scripts/next_tag_version.py" a2a-gw-v)}"
 
@@ -143,6 +171,7 @@ if [[ -n "${AWEB_GATE_PAIR_DIR:-}" ]]; then
   external_inputs+="INSTALLED_PAIR=$installed_pair_identity"$'\n'
 elif [[ " $REQUESTED " == *" installed-journeys "* ]]; then
   refuse "installed-journeys needs a release pair: set AWEB_GATE_PAIR_DIR and its pins"
+fi
 fi
 gate_setting() {
   local name="$1" default="$2" value
@@ -198,6 +227,11 @@ if [[ -z "$OWNER" ]]; then
   # attempt separately so that failed stdout cannot enter the ledger field.
   OWNER="$(id -un 2>/dev/null)" || OWNER="$(id -u)"
 fi
+if [[ -n "$server_image_out" ]]; then
+  # Export is an artifact diagnostic, never a reusable candidate-stage pass.
+  pending=artifacts
+  reused=""
+else
 mkdir -p "$(dirname "$LEDGER")/gate-locks" "$LEDGER_LOGS"
 touch "$LEDGER"
 # Hold through cleanup and recording, including concurrent direct/RC calls.
@@ -238,6 +272,8 @@ done
 if [[ -z "$pending" ]]; then
   printf 'gate: tree %s passed %s; no stages run%s\n' "$TREE" "$REQUESTED" "${stage_note:+ ($stage_note)}"
   exit 0
+fi
+
 fi
 
 run_candidate() {
@@ -284,6 +320,9 @@ suite_projects=(
 # Install cleanup before the first Docker allocation. Logs outlive the run.
 : > "$LOG_DIR/owned-resources.tsv"
 printf '%s\n' "$run_id" > "$LOG_DIR/run-id"
+if [[ -n "$server_image_out" && -n "${AWEB_GATE_RUN_REGISTRY:-}" ]]; then
+  printf '%s\t%s\tserver-image-export\n' "$run_id" "$LOG_DIR" >> "$AWEB_GATE_RUN_REGISTRY"
+fi
 printf '%s\n' "$SYNCHRONIZED_MAIN_SHA" > "$LOG_DIR/synchronized-main-sha"
 # The run's plan: every lane after static runs at once, its containers
 # weighted by its measured CPU-seconds (candidate-gate/measured-work.json);
@@ -357,6 +396,14 @@ builder_container="buildx_buildkit_${builder_name}0"
 docker update --memory "$builder_memory" --memory-swap "$builder_memory_swap" --pids-limit "$builder_pids" \
   "$builder_container" >/dev/null \
   || refuse "could not apply candidate builder resource limits"
+
+if [[ -n "$server_image_out" ]]; then
+  # Same candidate-owned worker and cleanup, exact product checkout, release recipe.
+  BUILDX_CONFIG="$buildx_config" BUILDX_BUILDER="$builder_name" \
+    python3 "$TOOLS_ROOT/scripts/candidate_server_image.py" \
+      --repo "$checkout" --sha "$SOURCE_SHA" --tree "$expected_tree" --out "$LOG_DIR"
+  return
+fi
 
 BUILDX_CONFIG="$buildx_config" docker buildx build --builder "$builder_name" --load --pull \
   --build-arg USER_PATHS_SOURCE_TREE="$TREE" \
@@ -683,10 +730,62 @@ printf 'candidate gate PASSED at %s; logs: %s%s\n' \
 
 }
 
+source "$TOOLS_ROOT/scripts/candidate-record.sh"
+if [[ -n "$server_image_out" ]]; then
+  mkdir -- "$LOG_DIR" || refuse 'could not allocate export logs'
+  wait_for_disk check
+  server_export_joined=0
+  server_export_child_status=unobserved
+  server_export_join() {
+    if [[ "$server_export_joined" == 0 && -n "${server_export_job:-}" ]]; then
+      server_export_child_status=0
+      wait "$server_export_job" || server_export_child_status=$?
+      [[ "$server_export_child_status" == 127 ]] || server_export_joined=1
+    fi
+  }
+  server_export_interrupted() {
+    local status="$1" stop_signal="$2" cleanup=absent
+    trap '' INT TERM
+    if [[ "$server_export_joined" == 0 && -n "${server_export_job:-}" ]]; then
+      kill -s "$stop_signal" "$server_export_job" 2>/dev/null || true
+      server_export_join
+    fi
+    if grep -qx 'candidate gate cleanup PASSED' "$LOG_DIR/wrapper-verdict.log" 2>/dev/null; then
+      cleanup=passed
+    fi
+    # Export has no asynchronous stage writer. Its own contract attests the joined
+    # export child and the existing worker cleanup, never invented writer credit.
+    python3 - "$LOG_DIR" "$run_id" "$status" "$stop_signal" \
+      "$server_export_child_status" "$server_export_joined" "$cleanup" <<'PYEXPORT'
+import json, pathlib, sys
+root, run, status, signal, child, joined, cleanup = sys.argv[1:]
+proof = dict(kind="server-image-export", run_id=run, exit=int(status), signal=signal,
+             child_exit=int(child) if child.isdecimal() else None,
+             child_joined=joined == "1", cleanup=cleanup)
+path = pathlib.Path(root) / "export-interruption.json"
+temporary = path.with_suffix(".json.tmp")
+temporary.write_text(json.dumps(proof, sort_keys=True) + "\n")
+temporary.replace(path)
+PYEXPORT
+    printf '%s\n' "$status" > "$LOG_DIR/export.exit"
+    exit "$status"
+  }
+  trap 'server_export_interrupted 130 INT' INT
+  trap 'server_export_interrupted 143 TERM' TERM
+  set +e
+  run_candidate > "$LOG_DIR/export.log" 2>&1 &
+  server_export_job=$!
+  server_export_join
+  status=$server_export_child_status
+  trap '' INT TERM
+  printf '%s\n' "$status" > "$LOG_DIR/export.exit"
+  printf 'SERVER IMAGE EXPORT EXIT %s; evidence: %s\n' "$status" "$LOG_DIR"
+  exit "$status"
+fi
+
 # The child owns Docker cleanup. Its output reader survives group signals and
 # records each stage as it passes; the lock holder waits for cleanup before
 # recording the rest of the run's verdict.
-source "$ROOT/scripts/candidate-record.sh"
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 run_log="$LEDGER_LOGS/${KEY:0:12}-run-$run_id.log"
 mkdir -- "$LOG_DIR" || refuse "could not allocate run logs: $LOG_DIR"
