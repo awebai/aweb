@@ -109,6 +109,23 @@ async def test_native_initialization_satisfies_same_readiness_inventory(
 
 
 @pytest.mark.asyncio
+async def test_migrated_schema_holds_no_native_send_outbox(aweb_cloud_db):
+    """Finding 1.14: nothing serves the native prepared-send outbox, so a
+    migrated database holds none of its tables, and the module that wrote
+    them is gone."""
+    import importlib.util
+
+    db = aweb_cloud_db.aweb_db
+    remaining = await db.fetch_one(
+        "SELECT to_regclass('{{tables.human_channel_mutations}}') AS mutations, "
+        "to_regclass('{{tables.human_channel_ingress}}') AS ingress, "
+        "to_regclass('{{tables.human_channel_sends}}') AS sends"
+    )
+    assert dict(remaining) == {"mutations": None, "ingress": None, "sends": None}
+    assert importlib.util.find_spec("aweb.human_channels.native") is None
+
+
+@pytest.mark.asyncio
 async def test_changed_migration_receipt_fails_readiness_actionably(aweb_cloud_db):
     from aweb.migrations import NativeMigrationError, pending_native_migrations
 
