@@ -80,8 +80,9 @@ space).
 
 **What an app shows.** While the person waits, the app shows the newest
 line's text, quietly, under the person's message, for at most 3 minutes after
-the line came. When the agent's next mail in the thread that is not a
-thinking line comes, the app folds the lines since the person's message into
+the line came. When the agent's next mail in the thread that is a message
+comes (not a thinking line, a parent line, a quiet line or a moved line),
+the app folds the lines since the person's message into
 one row above that mail: "Thought for N s", N the whole seconds from the
 person's message to that mail. A line that comes after that mail, at most
 10 s after it and with no new message of the person, joins that row too. A
@@ -146,8 +147,83 @@ What an app does with it:
   thread").
 
 Which thread is on top is the organisation's choice, and the fact carries
-each of them: one thread of a maintainer for a feature, with the plan's
-thread and the others under it, or the plan's thread on top.
+each of them. The starter that comes with aweb puts one thread of the
+maintainer on top for each big thing, with the plan's thread and the others
+under it (the rules, "More agents"); an organisation may put the plan's
+thread on top instead.
+
+In a resolved thread, the box where the person writes says that a message
+makes the thread active again.
+
+## The quiet lines: a thread's state, a thread that starts, a thread's title
+
+Three more mails with a marked first line, like the parent line. Each is a
+mail in a thread's conversation whose body, after any white space at its
+start, begins with its key (lowercase, a colon, one space). Every line after
+the first is dropped. It is never a message of the thread, never its last
+line, and it never marks the thread unread. The newest line of its key
+holds. It folds no thinking lines and ends no wait. A line break is LF; CRLF
+counts as LF. An app that does not draw one shows it as a message, so an
+agent sends one only where its app draws it.
+
+**`state: `** Only an agent's verified mail is a state line. After the key
+comes one word, `working`, `waiting` or `idle`; any other word, and the line
+is dropped. The rest of the line, trimmed, is the note: plain text, cut at
+120 characters. For each thread an app shows "needs you" while a question is
+open (that needs no line, and it wins); else working, waiting with the note,
+or nothing. A thinking line and a live draft are signs of `working` too, and
+so is a `state: working` line: the app stops showing `working` 3 minutes
+after the last sign, whichever it was, so an agent that broke never shows as
+working for long. A message of the agent ends `working`; it does not end
+`waiting`.
+
+**`starting: `** Only an agent's verified mail, in the PARENT thread. After
+the key: `<the new agent's name> | <title>`, cut at the first ` | `, each
+part trimmed, the title cut at 60 characters. A line with no ` | `, an empty
+name or an empty title is dropped. The app shows at once a child row under
+the parent with that title and "Starting", until a thread of that agent with
+that parent exists, or 10 minutes passed.
+
+**`title: `** After the key: the new title, trimmed, cut at 60 characters; an
+empty one is dropped. It counts from an agent of the thread, and from the
+person when the person's app sends it for a rename; the newest holds. The
+app shows it in place of the first mail's subject, everywhere. aweb's own
+subject does not change. A rename by the person is an act: the agent does
+not answer it.
+
+## A thread that moved
+
+A person starts a new thread, and its matter belongs to a thread that
+exists. The agent passes the person's words on to that thread, and writes
+one line in the new one. Its body, after any white space at its start,
+begins with the seven characters `moved: ` (lowercase, a colon, one space).
+The rest of that first line, trimmed, is the conversation ID of the thread
+where the matter goes on; later lines are dropped. Only an agent's verified
+mail is a moved line. It counts only when the target is another thread of
+the same person; the newest holds. It is never a message of the thread, it
+folds no thinking lines, and it ends no wait. A line break is LF; CRLF counts
+as LF.
+
+What an app does with it:
+
+- When the line arrives while the person looks at the thread, the app says
+  where the message went ("Sent and moved to" with the target's title, as a
+  link), and one key, Enter, opens the target, at the message that holds the person's words
+  where the app can find it. The app never takes the person there by itself,
+  and never follows a second moved line from the target.
+- A thread whose moved line counts is never a row of the list, also not
+  among the done threads. Opened later by a link, it shows one quiet row
+  with the same words, which opens the target.
+- A moved thread has no box to write in: the person writes in the target. A
+  message of the person that still comes there (sent in the same seconds, or
+  from another client) changes nothing for the app: the agent passes its
+  words on to the target, and answers there.
+- A new thread is a normal, empty thread page from the start: it shows the
+  agent's live signs; with a title line it stays in place under its new
+  title; with a moved line it shows the words above.
+
+A link to a thread (`thread:<conversation_id>`) opens any thread of the same
+person; a target that is not the person's is drawn with no link.
 
 ## A quoted part
 
@@ -392,6 +468,9 @@ A draft is never stored and is never a message of the thread: the mail is.
 - **The parent line** goes when aweb holds the parent of a thread itself, for
   example as a signed act of the thread. The option and the field of the
   client stay.
+- **The quiet lines and the moved line** go the same way: the state of a
+  thread becomes a fact that the harness reports, and a title, a start and a
+  move become acts of the thread. Until then an agent writes each line.
 - **The decision step** moves into aweb when it is built. So does the mark
   of the organisation's aweb agent in `aweb status`, and the way that agent
   adds a decision model or turns a recommendation on.

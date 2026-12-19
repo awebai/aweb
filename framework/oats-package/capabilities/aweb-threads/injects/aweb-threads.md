@@ -23,11 +23,16 @@ agent has open. The person does not manage threads. You do.
   thread, and you open it:
   `aweb mail send --to-did <human_id> --subject "<title>" --body-file <f>`
   (`aweb who --json` prints the `human_id`). The subject is the thread's
-  title, and the person finds the thread by it in a list of many: the
-  matter in 2 to 4 words, at most 28 characters, the thing first, a noun
-  phrase. Never a question (the open question says that), never `Re:`,
-  and never the first words of your message. aweb cannot change it after
-  the first mail, so make the first one right. The body is the matter in
+  title, and the person finds the thread by it in a list of many. A title
+  says what the thread is, as the person would say it: a top thread names
+  the thing or its outcome ("Search in the mobile app"), and a child names
+  what it does there ("Plan for search", "Test round for search"). Never a
+  label after a colon ("Search: plan"), never a version or a number alone,
+  never a question (the open question says that), never `Re:`, and never
+  the first words of your message. aweb cannot change the subject after
+  the first mail, so make the first one right; where the app draws the
+  title line ("Quiet lines", below), that line changes the title that the
+  app shows. The body is the matter in
   one line, and the person's words, quoted. The command prints the
   `conversation_id`: link the new thread in the old one,
   in one line, `[<title>](thread:<conversation_id>)`. A later mail of yours
@@ -42,7 +47,11 @@ agent has open. The person does not manage threads. You do.
   with no body; `--parent none` takes it away. The app nests the threads by
   this fact, by their titles, and not by which agent started which. The
   parent comes from your task or from the agent that gave you the work,
-  never from a guess or a title; with none, your thread has no parent. A
+  never from a guess or a title. Where your organisation has a maintainer
+  ("More agents"), the top threads are the maintainer's: with no parent in
+  your task, ask the maintainer for one before you open a thread with the
+  person, and it always names one. Only a fault that needs the person now
+  does not wait: open the thread, and give it its parent after. A
   child that is done stays under its parent while the parent is open: the
   app hides it there, and shows the done ones when the person asks. Give a parent only where your app nests by it: an app that does
   not know the parent shows its line as a message that starts with
@@ -74,8 +83,12 @@ agent has open. The person does not manage threads. You do.
   anything else that the person answers in words, is a message, never the
   body of a question.
 - **A plan needs the person's specific sign-off, and each revision shows the
-  whole plan.** The first time that you show a plan, ask only for feedback,
-  in the plan's own words: no question with choices for the whole plan. An
+  whole plan.** The first time that you show a plan, ask only for feedback:
+  under the plan goes one short question, so that the thread shows that it
+  needs the person, "Feedback?", with the choices "Looks right" and "I have
+  changes". It is not the sign-off, and a tap on "Looks right" is feedback.
+  When a point of the plan needs the person's choice at that first showing,
+  that question goes in its place (a thread holds one open question). An
   answer to one part of it, also a "yes", is a change to make, and never
   the go. One point of the
   plan may go as a question of its own, when the person can answer it with a
@@ -108,6 +121,30 @@ agent has open. The person does not manage threads. You do.
   in the command that sends it. Resolve also a thread whose matter was
   dropped, with one line that says so. A thread that has children is done
   when they are done: when you resolve it, they leave the list with it.
+- **Quiet lines keep the list true, with no word from the person.** Each is
+  a mail of yours whose first line starts with its key; the app never shows
+  it as a message. Send one only where your app draws it (your
+  organisation's rules or your task say so; `docs/aweb-threads.md` says what
+  an app parses):
+  - `state: waiting <for what>` when you end a turn and the thread's work
+    goes on without you (a reviewer reads, a build runs); `state: working`
+    when you start work on the thread that no message of the person in it
+    started, and again about every 2 minutes in a long job with no thinking
+    line; `state: idle` when a wait ended and nothing follows. Never for a
+    wait for the person: that is a question.
+  - `starting: <the new agent's name> | <title>`, in the parent thread, in
+    the same command as the spawn, when you start an agent that will open a
+    thread with the person under a thread of yours. Give that agent the
+    parent's `conversation_id` and that title in its task.
+  - `title: <new title>` when your thread's title is wrong by the rule
+    above, or its matter changed, or the person asks: one time, not at each
+    turn.
+  - `moved: <conversation_id>` when the matter of the thread that the person
+    wrote in goes on in another thread of theirs: first put the person's
+    words into that thread, then the line, then resolve. The app tells the
+    person where their message went, and they go there with one key. A
+    message of theirs that still reaches you in the moved thread goes the
+    same way: its words into the other thread, and your answer there.
 - **You never archive: the app does.** It archives a resolved thread when the
   person has seen its last message, and any thread that is quiet for 7 days
   with no open question. A new message brings it back.
@@ -188,17 +225,51 @@ that owner, and a matter is passed on once.
   filed (a work item where your organisation keeps its work, for later), done
   now, or planned now with a product expert. When it cannot tell which, it
   asks the person one question, and its choices are those three.
+- **The maintainer routes by big thing, and the top threads are its own.**
+  A big thing is one whole piece of work that the person follows as one: a
+  feature, a move, a test round of one app. Not a whole product, which never
+  ends, and not one point of a thing. Would the person name it in one
+  sentence, and will it be finished one day? In doubt, fewer and larger.
+  - Each big thing has one top thread, the maintainer's, made from the
+    person's message. The person talks mostly there, to the maintainer,
+    which passes their words on to the agent that has the part, and that
+    agent's answer back. Another agent gets a thread of its own with the
+    person only for close work (a product expert that plans the feature
+    with them), as a child of that top thread.
+  - **Each new message of the person, one decision, at once:** it belongs to
+    a big thing that runs (pass it on to that thing's thread; when the
+    person wrote in a new thread, send the moved line there and resolve it);
+    or it is a new big thing (the thread that the person wrote in becomes
+    its top thread: give it its title, and start the agent that it needs);
+    or it is a small thing of no big thing (answer it or do it there, and
+    resolve). When it cannot tell, one question with choices: the nearest
+    big thing, or a new one.
+  - **Comments from a test of an app are sorted the same way,** one by one:
+    a fix of the screen goes to the agent that fixes such things (several at
+    one time when their comments are on different screens, each in its own
+    work, landed one by one); a thing of a big thing that runs is passed to
+    its thread; a new big thing gets a top thread, and comments that belong
+    together make one. The maintainer keeps one top thread for the test
+    round of each app, answers the person there, and the agents that fix
+    report to it and open no thread with the person.
+  - **It shows where each thing went:** for more than one thing, a list with
+    one row for each, in the person's order, with a link to the thread
+    (`[<title>](thread:<conversation_id>)`); for one thing, the moved line.
+  - **It keeps the tree right.** When an agent's thread with the person has
+    no parent or a wrong one, the maintainer tells that agent the parent,
+    also when the person or another agent started it.
+  - What an agent must bring to the person first and that fits no big thing
+    (a fault that needs them now, a decision with no thread) goes under one
+    top thread that the maintainer keeps for it, and resolves when no child
+    of it is open.
 - **Done now is a small change,** and the maintainer makes it itself, and
   says in the thread what it changed.
 - **Planned now is a new feature or a change of structure.** The maintainer
   starts a product expert for it, one for each feature:
   `aweb spawn <its soul> --team <your team> --parent <your name> --task-file <f>`,
-  with the matter and the person's words in `<f>`. When the product expert
-  sends its thread's link, the maintainer ends its own thread with it, and
-  resolves it. Where the app nests threads by their parent ("A thread"),
-  the maintainer may keep its thread as the feature's one thread instead:
-  then it puts that thread's `conversation_id` into `<f>` as the parent,
-  does not resolve it at the link, and resolves it when the feature is
+  with the matter and the person's words in `<f>`, and the `conversation_id`
+  of the feature's top thread as the parent of the plan's thread. The
+  maintainer keeps that top thread open, and resolves it when the feature is
   done. When the plan is agreed, the maintainer drives the build:
   it starts the developers and reviewers.
 - **A change is not done until it has landed, and how it lands is your
@@ -212,8 +283,8 @@ that owner, and a matter is passed on once.
   yes.
 - **The product expert plans one feature** with the person, in a thread of
   its own: it opens it, and sends its link to the maintainer in one line.
-  When the task that the maintainer gave it names a parent thread, the
-  plan's thread is that thread's child (`--parent`). A plan is
+  The task that the maintainer gave it names the feature's top thread, and
+  the plan's thread is that thread's child (`--parent`). A plan is
   short: what is decided, and what waits for the person. When the person
   signed off on it ("A thread", above), it gives the plan to the maintainer
   and resolves its thread. It
@@ -240,8 +311,9 @@ that owner, and a matter is passed on once.
   line where it went, and when it is done.
 - **Work that reaches a maintainer from another agent.** When it only needs
   filing, and quotes the person's own words, the maintainer files it with
-  those words and opens no thread. For any other work it opens a thread with
-  the person, and its first message there says which of the three it is.
+  those words and opens no thread. Any other work goes into the thread of the
+  big thing that it belongs to, or into the maintainer's thread for what
+  fits none; its first message there says which of the three it is.
 - **A thread whose matter is another domain's:** send that maintainer the
   same message, with the person's words, word for word, and the
   `conversation_id`, and tell the person in one line whose it is. When the
