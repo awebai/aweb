@@ -29,6 +29,10 @@ MAX_PENDING_DRAFTS = 16
 # publish; a client paces itself by it (awid.MessageDraftMinInterval).
 MIN_DRAFT_INTERVAL_MS = 100
 DRAFT_RATE_PREFIX = "message-draft-rate:"
+# The drafts one sender may send across all its mails in one window: two mails
+# written at once at the interval above, with room to spare.
+MAX_SENDER_DRAFTS_PER_WINDOW = 30
+SENDER_DRAFT_WINDOW_SECONDS = 1
 
 
 def draft_rate_key(sender_did: str, message_id: str) -> str:

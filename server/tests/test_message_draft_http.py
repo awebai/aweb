@@ -351,3 +351,26 @@ async def test_a_mail_outside_the_conversation_does_not_decide_a_draft(draft_app
     # Whether a message ID exists in a conversation Alice cannot read is not
     # hers to learn: the draft is decided by her own conversation only.
     assert response.status_code == 202, response.text
+
+
+@pytest.mark.asyncio
+async def test_a_sender_is_bounded_across_its_mails(draft_app, monkeypatch):
+    env = draft_app
+    # One window for the whole test: no window boundary can fall between drafts.
+    monkeypatch.setattr(messages_module, "MAX_SENDER_DRAFTS_PER_WINDOW", 2)
+    monkeypatch.setattr(messages_module, "SENDER_DRAFT_WINDOW_SECONDS", 60)
+    asked = await _mail(env, sender="bob", to="alice")
+    payload = dict(
+        conversation_id=asked["conversation_id"],
+        in_reply_to=asked["message_id"],
+        seq=1,
+        text="x",
+    )
+    # A new message ID for every draft escapes the per-mail hold, not this one.
+    for _ in range(2):
+        accepted = await _draft(env, sender="alice", message_id=str(uuid4()), **payload)
+        assert accepted.status_code == 202, accepted.text
+    held = await _draft(env, sender="alice", message_id=str(uuid4()), **payload)
+    assert held.status_code == 429, held.text
+    theirs = await _draft(env, sender="bob", message_id=str(uuid4()), **payload)
+    assert theirs.status_code == 202, theirs.text

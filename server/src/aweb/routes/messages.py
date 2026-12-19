@@ -9,11 +9,14 @@ from aweb.client_address import request_client_address
 from aweb.agent_wake import agent_wake_publisher, did_wake_key
 from aweb.message_draft import (
     MAX_DRAFT_TEXT_BYTES,
+    MAX_SENDER_DRAFTS_PER_WINDOW,
     MESSAGE_DRAFT_EVENT,
     MIN_DRAFT_INTERVAL_MS,
+    SENDER_DRAFT_WINDOW_SECONDS,
     draft_rate_key,
     publish_message_draft,
 )
+from awid.ratelimit import RedisFixedWindowRateLimiter
 from aweb.messaging.mail_attribution import (
     exact_incoming_mail_sql,
     historical_recipients_sql,
@@ -434,13 +437,25 @@ async def draft_message(
         ) from None
     if redis is None:
         raise HTTPException(status_code=503, detail="Live drafts need Redis")
-    # One draft of a mail per sender per interval, held before any read.
+    # One draft of a mail per sender per interval, and a bound per sender
+    # across its mails (a new message ID per draft escapes the first), both
+    # held before any read.
     try:
         first_in_interval = await redis.set(
             draft_rate_key(auth.did_key, str(payload.message_id)),
             1,
             px=MIN_DRAFT_INTERVAL_MS,
             nx=True,
+        )
+        sender = (
+            await RedisFixedWindowRateLimiter(redis=redis).hit(
+                bucket="message_draft",
+                key=auth.did_key,
+                limit=MAX_SENDER_DRAFTS_PER_WINDOW,
+                window_seconds=SENDER_DRAFT_WINDOW_SECONDS,
+            )
+            if first_in_interval
+            else None
         )
     except Exception as exc:
         raise HTTPException(
@@ -450,6 +465,15 @@ async def draft_message(
         raise HTTPException(
             status_code=429,
             detail=f"At most one draft of a mail every {MIN_DRAFT_INTERVAL_MS} ms",
+        )
+    if not sender.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"At most {MAX_SENDER_DRAFTS_PER_WINDOW} drafts every "
+                f"{SENDER_DRAFT_WINDOW_SECONDS} s from one sender"
+            ),
+            headers={"Retry-After": str(max(1, sender.retry_after_seconds()))},
         )
 
     conversation = await db.get_manager("aweb").fetch_one(
