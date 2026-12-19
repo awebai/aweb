@@ -151,7 +151,9 @@ async def _open_test_event_stream(
         team_id=identity.team_id,
         agent_id=str(agent_id),
         identity=identity,
-        deadline=datetime.now(timezone.utc) + timedelta(seconds=1),
+        # Callers close the stream themselves; the deadline must outlive any
+        # test's work on a loaded runner, or the stream ends mid-test.
+        deadline=datetime.now(timezone.utc) + timedelta(minutes=10),
     )
     assert await anext(stream) == ": keepalive\n\n"
     assert (await anext(stream)).startswith("event: connected\n")
