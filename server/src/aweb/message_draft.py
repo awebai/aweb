@@ -24,6 +24,15 @@ DRAFT_CHANNEL_PREFIX = "message-draft:"
 MAX_DRAFT_TEXT_BYTES = 32 * 1024
 # Mails one stream holds a pending draft of between two reads.
 MAX_PENDING_DRAFTS = 16
+# The shortest time between two drafts of one mail by one sender. The server
+# holds it, so that no client chooses how often a draft costs a read and a
+# publish; a client paces itself by it (awid.MessageDraftMinInterval).
+MIN_DRAFT_INTERVAL_MS = 100
+DRAFT_RATE_PREFIX = "message-draft-rate:"
+
+
+def draft_rate_key(sender_did: str, message_id: str) -> str:
+    return f"{DRAFT_RATE_PREFIX}{sender_did}:{message_id}"
 
 
 def draft_channel(key: str) -> str:

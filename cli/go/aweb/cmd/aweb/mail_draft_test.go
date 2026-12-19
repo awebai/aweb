@@ -44,7 +44,7 @@ func TestSendDraftLinesSendsEachLineUntilTheInputEnds(t *testing.T) {
 	}()
 	var sent []awid.MessageDraft
 	var errOut bytes.Buffer
-	err := sendDraftLines(context.Background(), reader, &errOut, func(_ context.Context, draft awid.MessageDraft) error {
+	err := sendDraftLines(context.Background(), reader, &errOut, 0, func(_ context.Context, draft awid.MessageDraft) error {
 		sent = append(sent, draft)
 		return nil
 	})
@@ -71,7 +71,7 @@ func TestSendDraftLinesKeepsOnlyTheNewestWaitingDraftOfEachMail(t *testing.T) {
 	var once sync.Once
 	done := make(chan error, 1)
 	go func() {
-		done <- sendDraftLines(context.Background(), reader, io.Discard, func(_ context.Context, draft awid.MessageDraft) error {
+		done <- sendDraftLines(context.Background(), reader, io.Discard, 0, func(_ context.Context, draft awid.MessageDraft) error {
 			once.Do(func() {
 				close(firstStarted)
 				<-release
@@ -130,7 +130,7 @@ func TestSendDraftLinesReportsABadLineAndAFailedSendAndGoesOn(t *testing.T) {
 	}()
 	var errOut bytes.Buffer
 	var sent []string
-	err := sendDraftLines(context.Background(), reader, &errOut, func(_ context.Context, draft awid.MessageDraft) error {
+	err := sendDraftLines(context.Background(), reader, &errOut, 0, func(_ context.Context, draft awid.MessageDraft) error {
 		if draft.MessageID == "m-1" {
 			return errors.New("503 Live drafts are not available now")
 		}
@@ -197,5 +197,34 @@ func TestADraftIsPrintedEveryTimeAndAMailOnce(t *testing.T) {
 	}
 	if !printed.firstTime(mail) || printed.firstTime(mail) {
 		t.Fatal("the mail that replaces the draft is printed once")
+	}
+}
+
+// The server takes one draft of a mail per sender per interval. The next
+// send starts at least that long after the last one ended, so a sender that
+// keeps to it is never refused.
+func TestSendDraftLinesWaitsTheIntervalAfterEachSend(t *testing.T) {
+	t.Parallel()
+	const interval = 40 * time.Millisecond
+	var lines strings.Builder
+	for _, id := range []string{"m-1", "m-2", "m-3"} {
+		lines.WriteString(draftJSON(t, id, 1, id, false))
+	}
+	var starts, ends []time.Time
+	err := sendDraftLines(context.Background(), strings.NewReader(lines.String()), io.Discard, interval, func(_ context.Context, draft awid.MessageDraft) error {
+		starts = append(starts, time.Now())
+		ends = append(ends, time.Now())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(starts) != 3 {
+		t.Fatalf("sent %d drafts, want 3", len(starts))
+	}
+	for i := 1; i < len(starts); i++ {
+		if gap := starts[i].Sub(ends[i-1]); gap < interval {
+			t.Fatalf("send %d started %v after the last one ended, want at least %v", i, gap, interval)
+		}
 	}
 }

@@ -10,6 +10,8 @@ from aweb.agent_wake import agent_wake_publisher, did_wake_key
 from aweb.message_draft import (
     MAX_DRAFT_TEXT_BYTES,
     MESSAGE_DRAFT_EVENT,
+    MIN_DRAFT_INTERVAL_MS,
+    draft_rate_key,
     publish_message_draft,
 )
 from aweb.messaging.mail_attribution import (
@@ -432,6 +434,23 @@ async def draft_message(
         ) from None
     if redis is None:
         raise HTTPException(status_code=503, detail="Live drafts need Redis")
+    # One draft of a mail per sender per interval, held before any read.
+    try:
+        first_in_interval = await redis.set(
+            draft_rate_key(auth.did_key, str(payload.message_id)),
+            1,
+            px=MIN_DRAFT_INTERVAL_MS,
+            nx=True,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="Live drafts are not available now"
+        ) from exc
+    if not first_in_interval:
+        raise HTTPException(
+            status_code=429,
+            detail=f"At most one draft of a mail every {MIN_DRAFT_INTERVAL_MS} ms",
+        )
 
     conversation = await db.get_manager("aweb").fetch_one(
         """
@@ -447,7 +466,8 @@ async def draft_message(
                    WHERE m.message_id = $2 AND m.conversation_id = c.conversation_id
                ) AS answered_mode,
                EXISTS (
-                   SELECT 1 FROM {{tables.messages}} m WHERE m.message_id = $3
+                   SELECT 1 FROM {{tables.messages}} m
+                   WHERE m.message_id = $3 AND m.conversation_id = c.conversation_id
                ) AS sent
         FROM {{tables.conversations}} c
         WHERE c.conversation_id = $1

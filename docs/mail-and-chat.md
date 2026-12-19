@@ -351,7 +351,8 @@ the draft, not that a reader got it.
 | Refusal | When |
 | --- | --- |
 | `404` | The conversation does not exist, or the caller is not a participant. The answer is the same for both. |
-| `409` | The conversation is end-to-end encrypted (the server would read the text), or a mail with this `message_id` is stored. |
+| `409` | The conversation is end-to-end encrypted (the server would read the text), or a mail with this `message_id` is stored in this conversation. |
+| `429` | The same sender sent a draft of this `message_id` less than 100 ms ago. The server checks this before it reads anything. Wait, then send the newest draft. `aweb mail draft --stdin` starts each send 100 ms after the last one ended. |
 | `422` | A field is malformed, the conversation is not a mail conversation, or `in_reply_to` is not a mail of this conversation. |
 | `503` | The server has no Redis, or Redis did not take the draft. Do not retry a draft: send the next one. |
 

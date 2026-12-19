@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/spf13/cobra"
@@ -76,7 +77,7 @@ func newMailDraftCmd() *cobra.Command {
 					return err
 				}
 				defer c.Close()
-				return sendDraftLines(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), c.Client.SendMessageDraft)
+				return sendDraftLines(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), awid.MessageDraftMinInterval, c.Client.SendMessageDraft)
 			}
 			text, err := resolveMailBody(body, bodyFile)
 			if err != nil {
@@ -119,9 +120,10 @@ func newMailDraftCmd() *cobra.Command {
 // sendDraftLines sends the drafts read from in, one JSON object for each
 // line, until in ends. A line is replaced by a newer line of the same mail
 // that arrives before it is sent, so a slow server gets the newest text and
-// not a queue. A line or a send that fails is reported on errOut and
-// dropped: a draft is worth nothing later.
-func sendDraftLines(ctx context.Context, in io.Reader, errOut io.Writer, send func(context.Context, awid.MessageDraft) error) error {
+// not a queue. A send starts interval after the last one ended. A line or a
+// send that fails is reported on errOut and dropped: a draft is worth nothing
+// later.
+func sendDraftLines(ctx context.Context, in io.Reader, errOut io.Writer, interval time.Duration, send func(context.Context, awid.MessageDraft) error) error {
 	var mu sync.Mutex
 	waiting := map[string]awid.MessageDraft{}
 	var order []string
@@ -172,13 +174,38 @@ func sendDraftLines(ctx context.Context, in io.Reader, errOut io.Writer, send fu
 		delete(waiting, id)
 		return draft, true
 	}
+	// The next send starts interval after the last one ended: the server
+	// refuses a faster draft of a mail, and a newer line that arrives during
+	// the wait replaces the one that waits.
+	var lastEnded time.Time
+	pace := func() bool {
+		if lastEnded.IsZero() {
+			return true
+		}
+		wait := time.NewTimer(interval - time.Since(lastEnded))
+		defer wait.Stop()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-wait.C:
+			return true
+		}
+	}
 	flush := func() {
 		for {
+			mu.Lock()
+			held := len(order) > 0
+			mu.Unlock()
+			if !held || !pace() {
+				return
+			}
 			draft, ok := next()
 			if !ok {
 				return
 			}
-			if err := send(ctx, draft); err != nil && ctx.Err() == nil {
+			err := send(ctx, draft)
+			lastEnded = time.Now()
+			if err != nil && ctx.Err() == nil {
 				fmt.Fprintf(errOut, "aweb mail draft: draft %d of message %s: %v\n", draft.Seq, draft.MessageID, err)
 			}
 		}

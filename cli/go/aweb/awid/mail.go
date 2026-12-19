@@ -1057,6 +1057,10 @@ type MessageDraft struct {
 // MaxMessageDraftTextBytes is the server's bound on a draft's text.
 const MaxMessageDraftTextBytes = 32 * 1024
 
+// MessageDraftMinInterval is the server's shortest time between two drafts of
+// one mail by one sender (MIN_DRAFT_INTERVAL_MS); a faster draft is refused.
+const MessageDraftMinInterval = 100 * time.Millisecond
+
 // SendMessageDraft shows the other participants of a mail conversation a
 // mail while it is written. It is unsigned and best effort: a draft that
 // fails is not retried, the next one replaces it.
