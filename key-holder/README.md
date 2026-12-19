@@ -241,3 +241,34 @@ The image runs as UID 1001. Its state volume's `state` child is created by
 The application receives no state mount. The test component path exercises
 real DNS, AWID, PostgreSQL and Redis; its software authenticator is not evidence
 of a physical key or completion of the separate Chromium/service journey.
+
+## Routine admission to an already published own-domain team
+
+Run the responder under the protected holder's OS user. The requesting machine
+and its agents do not get the holder state, policy file or executable
+configuration. The operator installs the matching native client where those
+processes cannot replace it. The person's identity stays in its own custody.
+
+For a team whose current key is in this store, whose ordinary membership role
+is published in the organisation record and whose aweb service is registered
+and published, run one responder for the team:
+
+```sh
+aweb-key-holder --state /private/holder/state \
+  --registry-origin https://registry.example.org --origin https://holder.example.org \
+  admission --team main --service https://aweb.example.org/api \
+  --holder "example.org holder" --aweb /opt/aweb/bin/aweb
+```
+
+Use the same policy file and grading settings as the holder's issuance service
+if configured. The holder runs the native admission policy in a private worker.
+It signs the existing queue list and exact answers with the current team key and
+keeps the admission journal and signature audit under protected custody.
+Ordinary machine-delegated seat admission follows fixed policy without an extra
+approval prompt. A missing holder leaves an ordinary launch pending on the
+original request. The bare-key native wake responder remains an explicit
+alternative for teams operated in that custody model.
+
+The responder consumes an already published team's admission queue. The
+existing offline founding remains separate. In particular, the protected
+holder's current rules do not authorize signing a new organisation record.

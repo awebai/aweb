@@ -133,12 +133,19 @@ const AWEB_USAGE = {
     "      Start an agent in a team. The team's souls are in aweb-org.yaml.",
     "      --team <team>       the team it joins",
     "      --harness <name>    what runs it: claude, codex, pi or antigravity (agy)",
+    "      --launch-config <name>  use a named launch configuration from the machine",
     "      --model <model>     the model it uses",
     "      --name <name>       what it is called; otherwise the soul's name and a number",
   ],
   status: ["  aweb status", "      Your agents here, and whether each is running.", "      --json --watch      the same as JSON, a line now and one at each change"],
   stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone"],
-  start: ["  aweb start <agent>", "      Start a stopped agent again.", "      --resume            carry on from where it was, after a crash or a restart"],
+  start: [
+    "  aweb start <agent>",
+    "      Start a stopped agent again with its recorded launch settings.",
+    "      --launch-config <name>  select a named launch configuration for this start",
+    "      --no-yolo           record this launch with yolo disabled",
+    "      --resume            carry on from where it was, after a crash or a restart",
+  ],
   retire: ["  aweb retire <agent>", "      End an agent: its id stops being valid, and its files are removed."],
 };
 /** The one usage line a command's refusal gives: aweb's under aweb, else `line`. */

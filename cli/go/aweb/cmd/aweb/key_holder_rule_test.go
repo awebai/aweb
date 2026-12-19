@@ -40,9 +40,9 @@ type keyHolderWorld struct {
 	machineKey ed25519.PrivateKey
 }
 
-func newKeyHolderWorld(t *testing.T, ctx context.Context) keyHolderWorld {
+func newKeyHolderWorld(t *testing.T, ctx context.Context, env ...string) keyHolderWorld {
 	t.Helper()
-	w, f := newFounderSeatWorldIn(t, ctx, orgcreate.MainTeam)
+	w, f := newFounderSeatWorldIn(t, ctx, orgcreate.MainTeam, env...)
 	opened, err := orgcreate.OpenFounderTeamAuthority(f.home, w.binding.Team.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -312,6 +312,32 @@ func TestKeyHolderAdmitsAMachinesAgent(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(again.certificate, first.certificate) {
 		t.Fatalf("asked again, answered %+v, %v", again, err)
 	}
+	t.Run("recovery requires the responsible person", func(t *testing.T) {
+		signed := resigned(t, w.asks(t, effect, time.Now()), w.machineKey, func(r map[string]any) {
+			r["person"] = w.binding.Issuer.ID
+		})
+		request, err := readTeamAdmissionRequest(signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireMismatch := func(t *testing.T, answer teamAdmissionAnswer, err error) {
+			t.Helper()
+			if err != nil || answer.certificate != nil || answer.refused == nil || answer.refused.code != codeSeatBindingMismatch {
+				t.Fatalf("recovery for another person: answered %s, certificate %t, error %v", answer.refused, answer.certificate != nil, err)
+			}
+		}
+		t.Run("legacy holder", func(t *testing.T) {
+			answer, err := answerTeamAdmission(ctx, w.held(), request, resolver)
+			requireMismatch(t, answer, err)
+		})
+		t.Run("protected keeper", func(t *testing.T) {
+			protected := protectedAdmission{held: w.held()}
+			// Both keepers read the same retained certificate. A refused
+			// recovery must never reach the protected signer's bridge.
+			answer, err := answerTeamAdmissionWith(ctx, protected.held, request, resolver, protected.keeper())
+			requireMismatch(t, answer, err)
+		})
+	})
 	// Idle, it leaves the founder's own commands their lock.
 	opened, err := orgcreate.OpenFounderTeamAuthority(w.founded.home, w.binding.Team.ID)
 	if err != nil {

@@ -367,13 +367,19 @@ func validateMemberAddressForCertificate(ctx context.Context, registry *awid.Reg
 // teamMembershipIssuer is aw's (team_membership_issuer.go): signing and
 // registration bound to the same controller key and team.
 type teamMembershipIssuer struct {
-	TeamID      string
-	Key         ed25519.PrivateKey
-	Registry    *awid.RegistryClient
-	RegistryURL string
+	TeamID         string
+	Key            ed25519.PrivateKey
+	Registry       *awid.RegistryClient
+	RegistryURL    string
+	signMember     func(awid.TeamCertificateFields) (*awid.TeamCertificate, error)
+	registerMember func(context.Context, *awid.TeamCertificate) error
+	listMembers    func(context.Context) ([]awid.RegistryCertificate, error)
 }
 
 func (issuer teamMembershipIssuer) sign(member awid.TeamCertificateFields) (*awid.TeamCertificate, error) {
+	if issuer.signMember != nil {
+		return issuer.signMember(member)
+	}
 	if len(issuer.Key) != ed25519.PrivateKeySize {
 		return nil, fmt.Errorf("team signing key is required and must be valid")
 	}
@@ -382,6 +388,9 @@ func (issuer teamMembershipIssuer) sign(member awid.TeamCertificateFields) (*awi
 }
 
 func (issuer teamMembershipIssuer) register(ctx context.Context, cert *awid.TeamCertificate) error {
+	if issuer.registerMember != nil {
+		return issuer.registerMember(ctx, cert)
+	}
 	domain, team, err := awid.ParseTeamID(issuer.TeamID)
 	if err != nil {
 		return err
