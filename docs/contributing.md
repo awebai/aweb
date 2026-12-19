@@ -83,6 +83,102 @@ GOCACHE=/tmp/go-build-aweb go test ./...
 ./scripts/e2e-oss-user-journey.sh
 ```
 
+### Thread scenarios
+
+`scripts/thread-scenarios.sh` runs every thread act of the aweb client
+against a real service, between two scratch agents, and prints `PASS` or
+`FAIL` for each check, then a table. A sends; B is the other side of each
+thread. It needs bash, `python3` and `timeout`.
+
+```bash
+scripts/thread-scenarios.sh --aweb <aweb executable> \
+  --a-home <A's identity home> --b-home <B's identity home> \
+  --a-name <A's name> --b-name <B's name> \
+  [--with-lifecycle --dir <organisation's folder> --soul <soul> \
+   [--team <team>] [--launch-config <name>]] [--only <n>]
+```
+
+- **Who it writes to.** Only A and B, and with `--with-lifecycle` the
+  `scratch-<random>` agent that it spawns itself. Both names must start with
+  `scratch-`, and `joan` is refused. Before the first mail it checks with
+  `workspace status` that each home is the agent named. A and B must not run
+  sessions: a running agent's wake reads and answers the mail, and the unread
+  counts go wrong (with `--dir`, the script refuses a running A or B).
+- **The spawned agent runs its soul's own rules, and its person is the
+  organisation's person.** Its task tells it to do nothing, but a soul that
+  writes at its start can still mail that person, and the task cannot stop
+  it. So the soul must start no mail, thread, attention claim or agent by
+  itself, and the caller answers for that choice. The script spawns only a
+  soul of its list `QUIET_SOULS`, and refuses any other before the first
+  mail. A soul joins the list only by a reviewed change, when its own text
+  (its `AGENTS.md` and the capabilities of its `soul.yaml`) was read and found
+  quiet. **The list is empty today,** so `--with-lifecycle` is refused: every
+  soul that was read for it, the developer and reviewer souls of reyero.io,
+  can write by itself at its start (the list's comment says by which rule).
+  Scenarios 11 and 12 run when a quiet soul exists. Before each spawn the
+  script picks a `scratch-<8 hex>` name that `aweb status` does not list, so
+  the retire at the end can only reach an agent of this run.
+- **What it checks.** Scenarios 1 to 10 of Task task-d13-21: open a thread, a
+  child (`--parent`), a thread opened by `mail ask`, re-parent and
+  `--parent none`, parents that cannot be (the thread itself, a loop, no
+  conversation: the client must refuse them or read no parent, by "The parent
+  of a thread" in `framework/docs/aweb-threads.md`), questions and answers,
+  resolve and reopen, the quiet lines (no message in the text output, no
+  unread, but in `--json`), an opening that stops after its parent line, and
+  a service that cannot be reached (a copy of A's home with
+  `aweb_url: http://127.0.0.1:9`, deleted after). Each state is read from
+  both sides with `mail show --json`, `mail threads --state --json` and
+  `mail inbox`. `--with-lifecycle` adds 11 (`spawn --for-thread`) and 12
+  (`stop`, `start --continue`, `refresh`).
+- **A check that the client cannot do is a `FAIL`,** not a skip, with the
+  client's own words.
+- **`NEEDS-PERSON` is a third state.** `mail ask` asks only the person the
+  home answers to (`aweb who`'s `human_id`), by design, and for an agent of
+  an organisation that is a person, never B. So the ask checks run only when
+  A's person is B. Else each prints `NEEDS-PERSON` with the client's words,
+  nothing is sent, and the end of the run lists those checks apart: the run
+  proves nothing of them, and the exit code does not count them. The Go tests
+  of `cli/go/aweb/cmd/aweb` cover them instead, against a local registry and
+  service that the tests start (`stack_test.go`):
+
+  | Check | Covered by |
+  |---|---|
+  | The first mail of `mail ask --subject --parent` is the parent line | `TestOpeningMailAskParentFirstAndFailureRecovery` (`mail_parent_test.go`) |
+  | The parent of a thread opened by `mail ask`, from both sides | `TestAgentThreadParentSendAndAsk` (`mail_question_test.go`), the asker's side only |
+  | The question is open, from both sides | `TestAgentAsksItsPerson`; with `--parent`, `TestAgentThreadParentSendAndAsk`, the asker's side only |
+  | The person's unread count is 1 after `mail ask --parent` | none (for `mail send --parent`: `TestAgentThreadParentSendAndAsk`) |
+  | A second question while one is open is refused | `TestAgentAsksItsPerson` |
+  | The answer by a choice, from both sides | `TestAgentAsksItsPerson` |
+  | The answer in words: the person's next mail closes the question | `TestPersonAnswersInWords` |
+  | Withdraw, from both sides | `TestAgentAsksItsPerson` |
+  | Resolve is refused while a question is open | `TestAgentAsksItsPerson` |
+  | An open question stays open after `stop`, `start --continue` and `refresh` | none |
+- **The lifecycle commands** run from `--dir` without `--identity-home`, which
+  aweb refuses before a framework verb. `spawn --for-thread` sends its
+  starting line from the home that `AWEB_STANDING_IDENTITY_HOME` names, so the
+  script sets it to A's home for the spawn only.
+- **At the end, and also after a failure or an interrupt,** A resolves every
+  thread of the run (each subject starts with `scratch <run>`), and each
+  spawned agent is retired.
+- **After a `kill -9`** (or a lost machine) nothing of that runs. The first
+  line of the run names the run and its temporary folder. Clean up by hand:
+  - resolve each open thread of A whose title starts with `scratch <run>`
+    (`aweb --identity-home <A's home> mail threads --state --json` lists them):
+    `aweb --identity-home <A's home> mail resolve <conversation_id>`, after
+    `aweb --identity-home <A's home> mail withdraw <message_id>` when a
+    question is open in it;
+  - retire the agent that the run spawned, the `scratch-<8 hex>` agent in
+    `aweb status --dir <organisation's folder>`:
+    `aweb retire <name> --dir <organisation's folder>`;
+  - delete the run's temporary folder, `${TMPDIR:-/tmp}/thread-scenarios.*`:
+    in scenario 10 it holds a copy of A's home, with A's key.
+- **A `FAIL` always means that the client did a wrong thing.** A step of the
+  script itself that fails (copying A's home, setting its `aweb_url`,
+  finding a spawned agent's identity home) prints an `ERROR` line and stops
+  its scenario. Exit 0 means no check failed, 1 that one failed, 2 that the
+  run was refused before its first mail, and 3 that no check failed but an
+  `ERROR` kept some checks from running.
+
 ## How to Add a REST Endpoint
 
 1. Add or update the route module under:
