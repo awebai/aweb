@@ -4,7 +4,8 @@ A client delivers an app's [human-role owner act](design/app-approvals/human-rol
 to the app that verifies it. The [owner-act contract](owner-act.md) defines
 `human-role.designate`, `human-role.revoke`, `human-credential.replace` and
 `human-credential.cap-set`. The [delivery vector](vectors/owner-act-delivery-v1.json)
-exercises the shared client contract.
+exercises the shared client contract. `human-credential.cap-set` is defined
+but has no implementation yet: it belongs to phase 2 (Secrets owner roles).
 
 The owner-act contract fixes the signed artifact and its verification. This
 contract adds what that one leaves to the transport:
@@ -221,9 +222,9 @@ whether a holding or installation exists. It checks in three stages:
       designate and replace, the SHA-256 of the body's `credential` and of its
       `notice_contact` when the role declares one. For holder acts, the holding
       is re-read under the transaction's lock. For every act, `expires_at` is
-      checked again against the clock read after the effect's locks: an act
-      that expired while stage 3 waited is refused and the transaction rolls
-      back.
+      checked again against the clock read after the effect's last wait, its
+      locks and its final fence check: an act that expired while stage 3 waited
+      is refused and the transaction rolls back.
 
 Revoke checks no membership or kind. It targets the stored holding, so a
 controller act can retire a holder whose membership has already ended, and a
