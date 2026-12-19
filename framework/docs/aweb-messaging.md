@@ -421,6 +421,14 @@ Its limits:
 - A step's text is the model's own words about a command. The agent is told
   to write them for the reader, with no path, no command and no secret, and
   the bridge makes them one line. Nothing checks what the words say.
+- The model's thinking is never the reply: with
+  `AWEB_STREAM_MODEL_THINKING: on` it is a draft, and without it the reader
+  gets none of it. The agent is told that its thinking reaches nobody, and to
+  write what the reader must read as text, also before a tool call. Nothing
+  checks it. On 19 December 2026 a coordinator and an expert each wrote lines
+  meant for the reader only in their thinking (1 of the coordinator's 403
+  thinking blocks of the day, 6 of the expert's 642), and the reader never
+  got them.
 - Drafts that come faster than the client sends them are not queued: a step
   that ends at once can give way to the `thinking_started` after it.
 - An encrypted conversation has no drafts: its reply is sent as one mail.

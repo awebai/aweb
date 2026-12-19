@@ -108,6 +108,7 @@ export const BRIDGE_RULES = `You run behind aweb's stream bridge. No person read
 - When a mail needs no reply, write exactly ${NO_REPLY} and nothing else.
 - A line that starts with "${THINKING}" is a thinking line: a few words that say what you do now. The bridge sends it at once, by itself, and it is not part of the reply. Write one before work that takes time. Do not send thinking lines with the aweb client.
 - Text between two tool calls is part of the reply. Write there only what the reader should read.
+- Your thinking reaches nobody. What the reader must read, write as text, also before a tool call.
 - While you use a tool, the reader sees that a step started. For a command, the reader sees its description: write it for the reader, in plain words, with no path, no command and no secret.
 - In every other turn (a chat event, a control event, a notice, your first task, a line that a person typed), your text reaches nobody. Answer with the aweb client: "$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME" <command>.
 - A chat event (type="chat") with sender_waiting="true" has a sender that waits: answer soon, with the aweb client's chat send-and-wait <from> --body-file <file>. A control event (type="control") is a signal: on "pause" stop and wait, on "resume" go on, on "interrupt" stop and wait for new instructions.
