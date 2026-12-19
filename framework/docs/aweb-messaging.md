@@ -261,7 +261,11 @@ lifetime. A registry certificate alone leaves the outcome unsettled. Other
 refusals end the start at once and the start reports the refusal. One
 of them is `key_holder_unseen`: the team's service says no key holder has
 ever asked for the team's requests, so the start stops within seconds and
-names the computer whose wake service to start. A holder logs once as it
+names the computer whose wake service to start. Another is
+`key_holder_unsupported`: the team's service has no admission-request
+routes, as a service older than the client does, so no holder can be asked;
+the agent is admitted where the team's key is, or after that service is
+updated. A holder logs once as it
 starts which teams it holds and at which registry, or that it holds none.
 
 The answer is read as the controller's admission is (operation `admit`),

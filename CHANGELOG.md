@@ -16,6 +16,10 @@
   last error and its time, in its `status.json` (`key_holder`), and
   `aweb wake service status` shows it, so a running holder can be asked what
   it holds.
+- A team service without the admission-request routes (one older than the
+  client) now gives `key_holder_unsupported` at once to a start, and the
+  holder logs and reports that its service does not support key-holder
+  admission, where both used to wait or repeat an unexplained 404.
 
 - Live drafts of a mail (this fork). `POST
   /v1/messages/conversations/{conversation_id}/draft` shows the other

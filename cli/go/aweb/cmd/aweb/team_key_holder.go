@@ -53,6 +53,9 @@ const (
 
 	codeKeyHolderWaiting = "key_holder_waiting"
 	codeKeyHolderUnseen  = "key_holder_unseen"
+	// codeKeyHolderUnsupported is a service with no admission-request routes:
+	// one older than this client.
+	codeKeyHolderUnsupported = "key_holder_unsupported"
 )
 
 // signedAnswer is a holder's answer, as the service carries it.
@@ -220,6 +223,9 @@ func (h *teamKeyHolder) answerTeam(ctx context.Context, team orgcreate.HeldTeam)
 		return nil, err
 	}
 	waiting, err := h.hold(ctx, team, service, key)
+	if routeMissing(err) {
+		return nil, fmt.Errorf("the team's service at %s does not support key-holder admission: it is older than this client, so no request reaches this holder (%w)", service.base, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -395,6 +401,10 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 	var out teamAdmissionAsked
 	asking := askService(ctx, base, signed, &out)
 	ended := !seatEvidenceNow().Before(request.ends)
+	// A service without the routes says so whenever it is asked.
+	if unsupported := (*refusal)(nil); errors.As(asking, &unsupported) && unsupported.code == codeKeyHolderUnsupported {
+		return guardedAdmitOutput{}, asking
+	}
 	// The service keeps a request that has ended only for a while: what it
 	// says of one it no longer has settles nothing.
 	if asking != nil && !ended {
@@ -434,6 +444,9 @@ func askService(ctx context.Context, base string, signed []byte, out *teamAdmiss
 	err := postToService(ctx, "team admission request", base, teamAdmissionPath, signed, out)
 	if err == nil {
 		return nil
+	}
+	if routeMissing(err) {
+		return refuse(codeKeyHolderUnsupported, "The team's service at %s does not support key-holder admission: it is older than this client, so no key holder can be asked. Admit this agent where the team's key is, or wait until that service is updated.", base)
 	}
 	code := awid.RefusalCode(err)
 	if code == "" || serviceFault(err) {
@@ -530,6 +543,14 @@ func admittedByHolder(ctx context.Context, effect seatBindingEffect, cert *awid.
 	default:
 		return guardedAdmitOutput{}, refuse(codeAdmissionNotCurrent, "this agent's certificate in %s is no longer current (%s); start a new agent", b.Team.ID, registration)
 	}
+}
+
+// routeMissing is whether err is a service's 404 with no refusal code: the
+// answer for a path it does not serve, where the admission-request routes'
+// own 404s are coded (team_not_found).
+func routeMissing(err error) bool {
+	var answered *awid.APIError
+	return errors.As(err, &answered) && answered.StatusCode == http.StatusNotFound && awid.RefusalCode(err) == ""
 }
 
 // serviceFault is whether err is the service's own failure, which may pass,

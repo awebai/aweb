@@ -416,6 +416,33 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 		}
 	})
 
+	// A service older than this client has no admission-request routes: the
+	// real server answers its uncoded 404 for a path it does not serve. Both
+	// sides say so at once rather than wait or poll in silence.
+	older := w.op.base + "/older"
+	t.Run("a service without key-holder admission refuses the request at once", func(t *testing.T) {
+		binding, other := w.handedOff(t, "7b8c9d0e-1f2a-4b3c-8d4e-6f7a8b9c0d1e")
+		team := binding["team"].(map[string]any)
+		team["api_base"] = older
+		file := w.admitEffect(t, binding, other, admitAttempt)
+		refused(w.askHolder(t, other, file), 2, codeKeyHolderUnsupported, "does not support key-holder admission")
+	})
+
+	t.Run("a holder whose service lacks key-holder admission says so, once, and reports it", func(t *testing.T) {
+		var logged []string
+		holder := newTeamKeyHolder(w.op.stack.TXTResolver(), func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+		var reported []wake.KeyHolderStatus
+		holder.report = func(state wake.KeyHolderStatus) { reported = append(reported, state) }
+		holder.services[w.binding.Team.ID] = heldService{base: older, origin: w.op.origin, readAt: time.Now()}
+		holder.answerAll(ctx)
+		if len(logged) != 1 || !strings.Contains(logged[0], "does not support key-holder admission") {
+			t.Fatalf("it said %q", logged)
+		}
+		if len(reported) != 1 || !strings.Contains(reported[0].LastError, "does not support key-holder admission") {
+			t.Fatalf("it reported %+v", reported)
+		}
+	})
+
 	t.Run("a service out of reach is asked again", func(t *testing.T) {
 		binding, other := w.handedOff(t, "5f6a7b8c-9d0e-4f1a-8b1c-4d5e6f7a8b9c")
 		team := binding["team"].(map[string]any)
