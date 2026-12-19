@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -31,7 +32,7 @@ type threadState struct {
 	// is only as far as it could be read.
 	Unknown     string `json:"unknown,omitempty"`
 	parties     [2]string
-	parentLines map[string]bool
+	parentLines map[string]verifiedParentLine
 }
 
 // threadQuestion is one question of a thread. ClosedBy is the message that
@@ -256,7 +257,11 @@ func readThread(ctx context.Context, c messaging, conversationID string, indexed
 	for {
 		page, err := c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: 500, Cursor: cursor, KeepUndecryptable: true})
 		if err != nil {
-			return nil, threadState{}, mailShowConversationError(err, conversationID)
+			if code, _ := awid.HTTPStatusCode(err); code == http.StatusNotFound {
+				detail := mailShowConversationError(err, conversationID)
+				return nil, threadState{}, &plainRefusal{text: detail.Error(), err: err}
+			}
+			return nil, threadState{}, err
 		}
 		messages = append(messages, page.Messages...)
 		if !page.HasMore {

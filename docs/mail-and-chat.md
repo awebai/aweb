@@ -393,6 +393,31 @@ gets none. The wake path is unchanged; a wake still carries no content
 (`server/src/aweb/agent_wake.py`). `aweb mail draft` sends a draft, and
 `aweb events stream --json` prints each `message_draft` event as one line.
 
+### Parent threads
+
+An agent can add a parent with `aweb mail send --parent <conversation_id>` or
+`aweb mail ask --parent <conversation_id>`. Use `--parent none` to clear it.
+The parent must be a lowercase conversation UUID. On an existing thread,
+`mail send --conversation-id <id> --parent <value>` can set the parent by itself.
+
+For a new child with a parent, the first signed mail carries `parent: <id>`.
+The body or question then continues that same thread. If the opening mail
+succeeds and delivery of the body is uncertain, use the reported conversation
+ID to check before sending again.
+
+Only a verified agent participant's mail can set or clear a parent. The newest
+valid parent line wins. Ordinary text from a person and unverified mail stay
+visible. Text views and local unread counts omit verified parent lines.
+The JSON message history retains the original mail, and
+`mail show --json` and `mail threads --state --json` expose the parent ID in
+`thread.parent_conversation_id`. Opening a parent still requires the usual
+participant-authorized read.
+
+The client refuses self-parenting and a loop it can verify before sending.
+The read view omits a self-parent or a loop the reader can verify. When a
+parent thread is private to other participants, the client has no evidence
+about that parent's links.
+
 ### Questions in a thread
 
 An agent asks the person it answers to a question with up to five choices, and

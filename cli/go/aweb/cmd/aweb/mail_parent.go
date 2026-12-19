@@ -9,6 +9,8 @@ import (
 	"unicode"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/idexchange"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
 const (
@@ -73,6 +75,32 @@ func verifiedParentAgent(ctx context.Context, c messaging, message awid.InboxMes
 	if other != c.identity().id() {
 		return false
 	}
+	subject := awid.IDChainSubject{ID: sender, DIDKey: message.FromDID}
+	plan, err := awid.IDStatusRequest(message.IDChain, subject, "")
+	if err != nil {
+		return false
+	}
+	domain, _ := plan["domain"].(string)
+	pin, err := registrysel.DomainRegistry(ctx, teamServiceResolver, domain, c.Service.Registry)
+	if err != nil {
+		return false
+	}
+	if message.FromStableID == "" {
+		// Only the existing team pin gets its configured transport.
+		// Other domains use the registry selected independently by DNS.
+		authority, err := registrysel.CheckPin(ctx, teamServiceResolver, domain, pin)
+		if err != nil {
+			return false
+		}
+		registry, err := registrysel.Client(teamServiceResolver, c.Service.Registry)
+		if err != nil {
+			return false
+		}
+		who, err := executeWhoReceived(ctx, message, idexchange.WhoOptions{
+			Status: idexchange.StatusFor(registry, domain, authority),
+		})
+		return err == nil && parentAgentIdentity(who, sender)
+	}
 	export, err := exportMailEnvelope([]awid.InboxMessage{message}, message.MessageID)
 	if err != nil {
 		return false
@@ -81,7 +109,11 @@ func verifiedParentAgent(ctx context.Context, c messaging, message awid.InboxMes
 	if err != nil {
 		return false
 	}
-	who := verifyExportedMessage(ctx, raw, verifyOptions{TXTResolver: teamServiceResolver})
+	options := verifyOptions{TXTResolver: teamServiceResolver}
+	if awid.SameRegistryOrigin(pin, c.Service.Registry) {
+		options.RegistryURL = c.Service.Registry
+	}
+	who := verifyExportedMessage(ctx, raw, options)
 	return parentAgentIdentity(who, sender)
 }
 
@@ -96,7 +128,7 @@ func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.
 	checked := map[threadIdentity]bool{}
 	for _, row := range rows {
 		value, isLine := parentLine(row.Body)
-		if !isLine || row.ConversationID != id || row.MessageID == "" || state.parentLines[row.MessageID] {
+		if !isLine || row.ConversationID != id || row.MessageID == "" || state.parentLines[row.MessageID].sender != "" {
 			continue
 		}
 		sender, recipient := signedParentParties(row)
@@ -133,9 +165,9 @@ func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.
 			continue
 		}
 		if state.parentLines == nil {
-			state.parentLines = make(map[string]bool)
+			state.parentLines = make(map[string]verifiedParentLine)
 		}
-		state.parentLines[row.MessageID] = true
+		state.parentLines[row.MessageID] = verifiedParentLine{sender: sender, body: row.Body}
 		switch {
 		case value == "none":
 			state.ParentConversationID = ""
@@ -254,12 +286,25 @@ func sendMailWithParent(send mailRequestSender, req *awid.SendMessageRequest, pa
 	return resp, nil
 }
 
+type verifiedParentLine struct {
+	sender string
+	body   string
+}
+
+func (line verifiedParentLine) matches(row awid.InboxMessage) bool {
+	if line.sender == "" || line.body != row.Body {
+		return false
+	}
+	sender, _ := signedParentParties(row)
+	return sender == line.sender
+}
+
 // visibleParentMail is a presentation view. The JSON history still contains
 // every message and continues to expose the original ordering.
-func visibleParentMail(rows []awid.InboxMessage, parentLines map[string]bool) []awid.InboxMessage {
-	var visible []awid.InboxMessage
+func visibleParentMail(rows []awid.InboxMessage, parentLines map[string]verifiedParentLine) []awid.InboxMessage {
+	visible := make([]awid.InboxMessage, 0, len(rows))
 	for _, row := range rows {
-		if sender, _ := signedParentParties(row); sender != "" && parentLines[row.MessageID] {
+		if parentLines[row.MessageID].matches(row) {
 			continue
 		}
 		visible = append(visible, row)
@@ -267,17 +312,18 @@ func visibleParentMail(rows []awid.InboxMessage, parentLines map[string]bool) []
 	return visible
 }
 
-func adjustParentThreadSummary(item *awid.ConversationItem, rows []awid.InboxMessage, parentLines map[string]bool, self string) {
+func adjustParentThreadSummary(item *awid.ConversationItem, rows []awid.InboxMessage, parentLines map[string]verifiedParentLine, self string) {
 	if len(parentLines) == 0 {
 		return
 	}
 	for _, row := range rows {
-		if sender, _ := signedParentParties(row); parentLines[row.MessageID] && sender != "" && sender != self && row.ReadAt == nil {
+		line := parentLines[row.MessageID]
+		if row.ReadAt == nil && line.sender != self && line.matches(row) {
 			item.UnreadCount = max(0, item.UnreadCount-1)
 		}
 	}
 	last := rows[len(rows)-1]
-	if !parentLines[last.MessageID] {
+	if !parentLines[last.MessageID].matches(last) {
 		return
 	}
 	item.LastMessagePreview, item.LastMessageFrom, item.LastMessageAt = "", "", ""
@@ -289,4 +335,30 @@ func adjustParentThreadSummary(item *awid.ConversationItem, rows []awid.InboxMes
 			item.LastMessagePreview = strings.TrimSpace(last.Body)
 		}
 	}
+}
+
+// Inbox metadata alone cannot establish the child's participant pair. Read
+// the ordinary authorized thread only for a verified candidate and reuse its
+// proof for the rest of the listing.
+func inboxWithoutParentLines(ctx context.Context, c messaging, rows []awid.InboxMessage, known map[string]map[string]verifiedParentLine) []awid.InboxMessage {
+	visible := make([]awid.InboxMessage, 0, len(rows))
+	for _, row := range rows {
+		if _, prefix := parentLine(row.Body); prefix && row.ConversationID != "" {
+			if sender, _ := signedParentParties(row); sender != "" {
+				lines, seen := known[row.ConversationID]
+				if !seen {
+					_, state, err := readThread(ctx, c, row.ConversationID, nil)
+					if err == nil {
+						lines = state.parentLines
+					}
+					known[row.ConversationID] = lines
+				}
+				if lines[row.MessageID].matches(row) {
+					continue
+				}
+			}
+		}
+		visible = append(visible, row)
+	}
+	return visible
 }
