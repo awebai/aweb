@@ -38,7 +38,7 @@ infer identity from an instance display name on every restart.
 
 | Field | Why it is durable |
 | --- | --- |
-| `orchestrator_instance_id` | Stable owner-side key for this incarnation. |
+| `orchestrator_instance_id` | Stable key assigned by the orchestrator to this agent instance. |
 | `identity_home` or credential reference | Directory/secret boundary used for all `aw` calls; never copy the key into general instance metadata. |
 | `did_key` | Current request-signing principal. |
 | `did_aw` and `address` | Optional global continuity and first-contact route. |

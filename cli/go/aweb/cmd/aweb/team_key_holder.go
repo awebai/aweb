@@ -421,7 +421,11 @@ func (a signedAnswer) read(teamID, teamDIDKey, origin, digest string) (teamAdmis
 		return text, err
 	}
 	signature, err := signaturewire.DecodeStdStrict(a.Signature)
-	if err != nil || !ed25519.Verify(team, []byte(teamAdmissionAnswerType+a.Answer), signature) {
+	if err != nil || !signaturewire.Verify(signaturewire.Proof{
+		PublicKey: team,
+		Payload:   []byte(teamAdmissionAnswerType + a.Answer),
+		Signature: signature,
+	}) {
 		return text, seatBindingMismatch("the answer to the request is not signed by the team's key")
 	}
 	if err := json.Unmarshal([]byte(a.Answer), &text); err != nil {
