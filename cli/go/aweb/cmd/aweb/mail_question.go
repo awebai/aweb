@@ -23,13 +23,15 @@ const (
 // threadState is what a thread's signed mail says of its questions, read the
 // same by both participants.
 type threadState struct {
-	Resolved   bool             `json:"resolved"`
-	ResolvedBy string           `json:"resolved_by,omitempty"`
-	Questions  []threadQuestion `json:"questions"`
+	Resolved             bool             `json:"resolved"`
+	ResolvedBy           string           `json:"resolved_by,omitempty"`
+	Questions            []threadQuestion `json:"questions"`
+	ParentConversationID string           `json:"parent_conversation_id,omitempty"`
 	// Unknown says why the thread's state cannot be told now: what is above
 	// is only as far as it could be read.
-	Unknown string `json:"unknown,omitempty"`
-	parties [2]string
+	Unknown     string `json:"unknown,omitempty"`
+	parties     [2]string
+	parentLines map[string]bool
 }
 
 // threadQuestion is one question of a thread. ClosedBy is the message that
@@ -215,11 +217,12 @@ type mailThreadItem struct {
 // readThreads is each thread of the page with its state, which reads the
 // whole of each.
 func readThreads(ctx context.Context, c messaging, page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
+	knownParents := make(map[string]string)
 	answer := mailThreadsAnswer{Conversations: []mailThreadItem{}, NextCursor: page.NextCursor}
 	for _, conversation := range page.Conversations {
 		item := mailThreadItem{conversation, threadState{Questions: []threadQuestion{}}}
 		if conversation.ConversationID != "" {
-			_, state, err := readThread(ctx, c, conversation.ConversationID, &conversation)
+			rows, state, err := readThread(ctx, c, conversation.ConversationID, &conversation)
 			if ctx.Err() != nil {
 				return mailThreadsAnswer{}, ctx.Err()
 			}
@@ -227,9 +230,17 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 				item.Thread.Unknown = err.Error()
 			} else {
 				item.Thread = state
+				knownParents[conversation.ConversationID] = state.ParentConversationID
+				adjustParentThreadSummary(&item.ConversationItem, rows, state.parentLines, c.identity().id())
 			}
 		}
 		answer.Conversations = append(answer.Conversations, item)
+	}
+	for i := range answer.Conversations {
+		item := &answer.Conversations[i]
+		if loop, _ := walkThreadParents(ctx, c, item.ConversationID, item.Thread.ParentConversationID, knownParents); loop {
+			item.Thread.ParentConversationID = ""
+		}
 	}
 	return answer, nil
 }
@@ -261,7 +272,9 @@ func readThread(ctx context.Context, c messaging, conversationID string, indexed
 	if indexed == nil {
 		indexed = findThreadParticipants(ctx, c, conversationID, messages)
 	}
-	return messages, threadStateOf(conversationID, messages, nativeThreadPair(indexed, conversationID, self)), nil
+	state := threadStateOf(conversationID, messages, nativeThreadPair(indexed, conversationID, self))
+	foldThreadParents(ctx, c, conversationID, messages, indexed, &state)
+	return messages, state, nil
 }
 
 // nativeThreadPair accepts only the caller and one exact native peer from
@@ -313,6 +326,10 @@ func findThreadParticipants(ctx context.Context, c messaging, conversationID str
 	if peer == "" {
 		return nil
 	}
+	return findConversationWithPeer(ctx, c, conversationID, peer)
+}
+
+func findConversationWithPeer(ctx context.Context, c messaging, conversationID, peer string) *awid.ConversationItem {
 	params := awid.ConversationListParams{Limit: 100, ConversationType: "mail", ParticipantDID: peer}
 	seen := map[string]bool{}
 	for {
@@ -344,7 +361,13 @@ type threadActAnswer struct {
 // sendThreadAct sends req, which carries an act, and answers with the thread
 // as it is then.
 func sendThreadAct(ctx context.Context, c messaging, req *awid.SendMessageRequest) (threadActAnswer, error) {
-	resp, err := c.SendMessageByIdentity(ctx, req)
+	return sendThreadActWithParent(ctx, c, req, "")
+}
+
+func sendThreadActWithParent(ctx context.Context, c messaging, req *awid.SendMessageRequest, parent string) (threadActAnswer, error) {
+	resp, err := sendMailWithParent(func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+		return c.SendMessageByIdentity(ctx, req)
+	}, req, parent, false)
 	if err != nil {
 		return threadActAnswer{}, networkError(err, firstNonEmpty(req.ToStableID, req.ConversationID))
 	}
@@ -390,7 +413,7 @@ func numberedChoices(choices []string) string {
 
 // newMailAskCmd asks the person the home's identity answers to.
 func newMailAskCmd() *cobra.Command {
-	var subject, body, bodyFile, conversationID string
+	var subject, body, bodyFile, conversationID, parent string
 	var choices []string
 	cmd := &cobra.Command{
 		Use:   "ask",
@@ -401,6 +424,13 @@ func newMailAskCmd() *cobra.Command {
 			"or replies; their answer arrives as mail.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			var parentID string
+			if cmd.Flags().Changed("parent") {
+				var err error
+				if parentID, err = parentFlag(parent); err != nil {
+					return err
+				}
+			}
 			text, err := resolveMailBody(body, bodyFile)
 			if err != nil {
 				return err
@@ -463,7 +493,12 @@ func newMailAskCmd() *cobra.Command {
 					return err
 				}
 			}
-			answer, err := sendThreadAct(ctx, c, req)
+			if parentID != "" {
+				if err := checkThreadParent(ctx, c, req.ConversationID, parentID); err != nil {
+					return err
+				}
+			}
+			answer, err := sendThreadActWithParent(ctx, c, req, parentID)
 			if err != nil {
 				return err
 			}
@@ -474,6 +509,7 @@ func newMailAskCmd() *cobra.Command {
 	cmd.Flags().StringVar(&conversationID, "conversation-id", "", "Thread to ask in, with the person you answer to")
 	cmd.Flags().StringVar(&body, "body", "", "The question, and what led to it (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the question from this file")
+	cmd.Flags().StringVar(&parent, "parent", "", "Parent conversation ID, or none to clear")
 	cmd.Flags().StringArrayVar(&choices, "choice", nil, "A choice; repeat it, up to five times")
 	return cmd
 }
@@ -710,6 +746,9 @@ func formatThreadState(state threadState) string {
 		return "What this thread's questions have come to cannot be told now: " + termtext.Line(state.Unknown) + "\n"
 	}
 	var sb strings.Builder
+	if state.ParentConversationID != "" {
+		fmt.Fprintf(&sb, "Parent: %s\n", termtext.Line(state.ParentConversationID))
+	}
 	for _, question := range state.Questions {
 		id := termtext.Line(question.MessageID)
 		switch question.State {

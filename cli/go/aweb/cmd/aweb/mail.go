@@ -97,10 +97,17 @@ func newMailShowCmd() *cobra.Command {
 					state.Unknown = err.Error()
 				} else {
 					state = read
+					if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, nil); loop {
+						state.ParentConversationID = ""
+					}
 				}
 			}
 			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
-				return formatMailShowResponse(resp, notice) + formatThreadState(state)
+				visible := *resp
+				if len(state.parentLines) != 0 {
+					visible.Messages = visibleParentMail(resp.Messages, state.parentLines)
+				}
+				return formatMailShowResponse(&visible, notice) + formatThreadState(state)
 			})
 		},
 	}
