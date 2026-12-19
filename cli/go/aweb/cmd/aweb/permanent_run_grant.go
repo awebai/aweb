@@ -66,29 +66,22 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 	if err != nil {
 		return permanentRunResult{}, err
 	}
-	if o.foregroundCustody != nil {
-		if err := o.recheckActor(); err != nil {
-			return permanentRunResult{}, err
-		}
-		socket, serviceID, err := o.foregroundCustody(ctx, selection.Home, signed)
-		if err != nil {
-			return permanentRunResult{}, err
-		}
-		if socket == "" || serviceID == "" {
-			return permanentRunResult{}, refuse("permanent_custody_unavailable", "The selected resident's custody provider returned no verified endpoint.")
-		}
-		selection.CustodySocket, selection.CustodyServiceID, selection.CustodyServiceURL = socket, serviceID, signed.Base
-	}
-	if err := checkPermanentCustody(ctx, selection, signed); err != nil {
+	if err := intent.checkCustodyIssuer(signed.Certificate.CertificateID); err != nil {
 		return permanentRunResult{}, err
 	}
-
+	if o.foregroundCustody == nil {
+		if err := checkPermanentCustody(ctx, selection, signed); err != nil {
+			return permanentRunResult{}, err
+		}
+	}
 	key, err := intent.sessionKey()
 	if err != nil {
 		return permanentRunResult{}, err
 	}
-	if intent.IssuerCertificateID != "" && intent.IssuerCertificateID != signed.Certificate.CertificateID {
-		return permanentRunResult{}, refuse("permanent_mint_certificate_changed", "The resident certificate changed since mint was attempted. Release this run before starting another.")
+	if o.foregroundCustody != nil {
+		if err := o.admitForegroundCustody(ctx, &selection, signed, intent); err != nil {
+			return permanentRunResult{}, err
+		}
 	}
 	var view *aweb.IdentityGrantView
 	if intent.Phase == runStaged {

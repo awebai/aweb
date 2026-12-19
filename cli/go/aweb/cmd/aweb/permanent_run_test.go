@@ -39,6 +39,10 @@ func TestPermanentForegroundOwnerTiming(t *testing.T) {
 	testPermanentRun(t, "foreground")
 }
 
+func TestPermanentForegroundCustodyOrdering(t *testing.T) {
+	testPermanentRun(t, "custody")
+}
+
 // Each top-level test leases a fresh real registry rate limit allowance.
 func testPermanentRun(t *testing.T, mode string) {
 	t.Setenv("HOME", canonicalDir(t))
@@ -146,6 +150,77 @@ func testPermanentRun(t *testing.T, mode string) {
 		if got := refusalCode(err); got != code {
 			t.Fatalf("want %s, got %q (%v)", code, got, err)
 		}
+	}
+
+	if mode == "custody" {
+		run := makeRun(t, 50)
+		run.GrantHome = run.grantHome()
+		socket := filepath.Join(canonicalDir(t), "custody.sock")
+		serviceID := "95f3eec0-9b4e-4874-ae72-000000000051"
+		interrupted := errors.New("custody owner lost its reply after admitting the dependency")
+		foreground := lifecycle
+		foreground.retainActor = func(transition func() error) error { return transition() }
+		readIntent := func() permanentRunIntent {
+			t.Helper()
+			path := filepath.Join(home.Root, grantsDir, "permanent-runs", run.RunID+".json")
+			raw, err := readSeatBindingPrivateFileBytes(path, seatBindingInputMaxBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var intent permanentRunIntent
+			if err := decodePermanentRun(raw, &intent); err != nil {
+				t.Fatal(err)
+			}
+			return intent
+		}
+		var issuerID string
+		foreground.foregroundCustody = func(_ context.Context, selected standinghome.Home, signed standinghome.SignedService, request permanentRunRequest, admit func(string, string) error) (string, string, error) {
+			staged := readIntent()
+			if selected != home || request != run.permanentRunRequest || staged.Phase != runStaged || staged.SessionDID == "" ||
+				staged.IssuerCertificateID != "" || staged.Custody != nil {
+				t.Fatalf("custody admission preceded original staged intention: %+v", staged)
+			}
+			issuerID = signed.Certificate.CertificateID
+			if err := admit(socket, serviceID); err != nil {
+				return "", "", err
+			}
+			return "", "", interrupted
+		}
+		if _, err := foreground.mint(ctx, run); !errors.Is(err, interrupted) {
+			t.Fatalf("interruption after custody admission: %v", err)
+		}
+		staged := readIntent()
+		if staged.Phase != runStaged || staged.GrantID != "" || staged.Custody == nil ||
+			*staged.Custody != (permanentRunCustody{Socket: socket, ServiceID: serviceID, CertificateID: issuerID}) {
+			t.Fatalf("lost attachment reply lost its exact dependency: %+v", staged)
+		}
+		if _, err := os.Lstat(awconfig.GrantHomeStatePath(run.GrantHome)); !os.IsNotExist(err) || len(grants(t)) != 0 {
+			t.Fatalf("the staged attachment published a worker or minted a grant: %v", err)
+		}
+		// Model retained state from a different certificate. Retry must
+		// refuse before reentering the owner, with the staged record kept.
+		intent, err := lockPermanentRun(home, run.permanentRunRequest, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent.Custody.CertificateID = "95f3eec0-9b4e-4874-ae72-000000000052"
+		saveErr := intent.save(runStaged, "")
+		intent.close()
+		if saveErr != nil {
+			t.Fatal(saveErr)
+		}
+		foreground.foregroundCustody = func(context.Context, standinghome.Home, standinghome.SignedService, permanentRunRequest, func(string, string) error) (string, string, error) {
+			t.Fatal("the changed certificate reached custody admission")
+			return "", "", nil
+		}
+		_, err = foreground.mint(ctx, run)
+		assertRefuses(t, err, "permanent_mint_certificate_changed")
+		publish(true, strings.Repeat("2", 40))
+		if closed, err := release(run, ""); err != nil || closed.Status != "absent" ||
+			closed.RunID != run.RunID || readIntent().Phase != runAbsent || len(grants(t)) != 0 {
+			t.Fatalf("exact staged closure after withdrawal with no custody: %+v %v", closed, err)
+		}
+		return
 	}
 
 	if mode == "wake" {

@@ -32,10 +32,11 @@ const (
 
 type permanentRunIntent struct {
 	permanentRunRequest
-	SessionDID          string `json:"session_did_key"`
-	IssuerCertificateID string `json:"issuer_certificate_id,omitempty"`
-	Phase               string `json:"phase"`
-	GrantID             string `json:"grant_id,omitempty"`
+	SessionDID          string               `json:"session_did_key"`
+	IssuerCertificateID string               `json:"issuer_certificate_id,omitempty"`
+	Phase               string               `json:"phase"`
+	GrantID             string               `json:"grant_id,omitempty"`
+	Custody             *permanentRunCustody `json:"custody,omitempty"`
 
 	path  string
 	close func() error
@@ -104,6 +105,9 @@ func lockPermanentRun(home standinghome.Home, req permanentRunRequest, create bo
 }
 
 func (i *permanentRunIntent) checkPhase() error {
+	if i.Custody != nil && !i.Custody.valid() {
+		return refuse("permanent_run_store_unavailable", "The retained run's custody dependency is invalid.")
+	}
 	if _, err := (&awid.DIDKeyResolver{}).Resolve(context.Background(), i.SessionDID); err == nil {
 		switch i.Phase {
 		case runStaged, runAbsent:

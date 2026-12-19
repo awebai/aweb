@@ -18,6 +18,68 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
+// The staged intent carries the dependency before any grant POST is allowed.
+// The service owner consults it under the same serialization as attachment.
+type permanentRunCustody struct {
+	Socket        string `json:"socket"`
+	ServiceID     string `json:"service_id"`
+	CertificateID string `json:"certificate_id"`
+}
+
+func (c permanentRunCustody) valid() bool {
+	return filepath.IsAbs(c.Socket) && filepath.Clean(c.Socket) == c.Socket &&
+		permanentRunUUID.MatchString(c.ServiceID) && permanentRunUUID.MatchString(c.CertificateID)
+}
+
+func (i *permanentRunIntent) checkCustodyIssuer(certificateID string) error {
+	if (i.IssuerCertificateID != "" && i.IssuerCertificateID != certificateID) ||
+		(i.Custody != nil && i.Custody.CertificateID != certificateID) {
+		return refuse("permanent_mint_certificate_changed", "The resident certificate changed since this run was prepared. Release this run before starting another.")
+	}
+	return nil
+}
+
+func (o permanentRunOwner) admitForegroundCustody(ctx context.Context, selection *permanentResidentSelection, signed standinghome.SignedService, intent *permanentRunIntent) error {
+	if err := o.recheckActor(); err != nil {
+		return err
+	}
+	var admitted *permanentRunCustody
+	commit := func(socket, serviceID string) error {
+		next := permanentRunCustody{Socket: socket, ServiceID: serviceID, CertificateID: signed.Certificate.CertificateID}
+		if admitted != nil || intent.closed() || intent.Phase == "" || !next.valid() ||
+			(intent.Custody != nil && intent.Custody.Socket != socket) {
+			return refuse("permanent_custody_mismatch", "The custody attachment differs from this run's retained dependency.")
+		}
+		err := withHomeLock(selection.Home, func() error {
+			if err := requireSelectedResident(selection.Home, signed, "no custody attachment was admitted"); err != nil {
+				return err
+			}
+			return o.withRetainedActor(ctx, func() error {
+				updated := *intent
+				updated.Custody = &next
+				if err := updated.save(updated.Phase, updated.GrantID); err != nil {
+					return err
+				}
+				*intent = updated
+				return nil
+			})
+		})
+		if err == nil {
+			admitted = &next
+		}
+		return err
+	}
+	socket, serviceID, err := o.foregroundCustody(ctx, selection.Home, signed, intent.permanentRunRequest, commit)
+	if err != nil {
+		return err
+	}
+	if admitted == nil || socket != admitted.Socket || serviceID != admitted.ServiceID {
+		return refuse("permanent_custody_unavailable", "The selected resident's custody provider did not retain this run's verified endpoint.")
+	}
+	selection.CustodySocket, selection.CustodyServiceID, selection.CustodyServiceURL = socket, serviceID, signed.Base
+	return checkPermanentCustody(ctx, *selection, signed)
+}
+
 // checkPermanentCustody reopens the exact endpoint the protected owner
 // obtained from the verified custody helper. The service ID refers to that
 // startup under the selected resident, certificate and mounted service.

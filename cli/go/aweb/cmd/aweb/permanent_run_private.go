@@ -96,7 +96,7 @@ func decodePermanentRun(raw []byte, into any) error {
 		}
 	case *permanentRunIntent:
 		members = append(members, "session_did_key", "phase")
-		for _, optional := range []string{"grant_id", "issuer_certificate_id"} {
+		for _, optional := range []string{"grant_id", "issuer_certificate_id", "custody"} {
 			if _, ok := obj[optional]; ok {
 				members = append(members, optional)
 			}
@@ -108,6 +108,11 @@ func decodePermanentRun(raw []byte, into any) error {
 	if binding, ok := obj["binding"]; ok {
 		fields := append(declaration, "address", "did_aw", "definition_commit", "registry_url", "service_url")
 		if err := closedMembers(binding, "binding", fields...); err != nil {
+			return err
+		}
+	}
+	if dependency, ok := obj["custody"]; ok {
+		if err := closedMembers(dependency, "custody", "socket", "service_id", "certificate_id"); err != nil {
 			return err
 		}
 	}

@@ -52,7 +52,7 @@ func TestPermanentForegroundOwnerRequiresIndependentSelections(t *testing.T) {
 	if _, err := withoutCustody(t.Context(), "mint"); err == nil || !strings.Contains(err.Error(), "no verified resident custody provider") {
 		t.Fatalf("mint without custody returned %v", err)
 	}
-	openOwner, err := newPermanentForegroundOwner(home, func(context.Context, standinghome.Home, standinghome.SignedService) (string, string, error) {
+	openOwner, err := newPermanentForegroundOwner(home, func(context.Context, standinghome.Home, standinghome.SignedService, permanentRunRequest, func(string, string) error) (string, string, error) {
 		t.Fatal("a changed selection must refuse before opening the custody provider")
 		return "", "", nil
 	})

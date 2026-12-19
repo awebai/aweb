@@ -12,7 +12,10 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-type permanentForegroundCustody func(context.Context, standinghome.Home, standinghome.SignedService) (socket, serviceID string, err error)
+// The installed owner calls commit while holding resident/team service
+// ownership, after proving the live endpoint and before returning it.
+type permanentForegroundCustody func(ctx context.Context, home standinghome.Home, signed standinghome.SignedService,
+	run permanentRunRequest, commit func(socket, serviceID string) error) (socket, serviceID string, err error)
 
 // newPermanentForegroundOwner receives the native launcher's deliberate
 // resident selection. The launcher keeps it for one verified invocation.
