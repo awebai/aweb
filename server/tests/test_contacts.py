@@ -302,6 +302,7 @@ async def _handle_agent(db, alias, created_at, last_seen_at=None):
 @pytest.mark.asyncio
 async def test_handle_contact_default_agent_resolution_uses_recent_activity(
     aweb_cloud_db,
+    monkeypatch,
 ):
     db = aweb_cloud_db.aweb_db
     await _handle_team(db)
@@ -319,9 +320,27 @@ async def test_handle_contact_default_agent_resolution_uses_recent_activity(
     )
 
     db_shim = _DbShim(db)
-    resolved = await resolve_handle_contact_agent(db_shim, handle_namespace="acme.com")
+    queries = []
+    fetch_one = db.fetch_one
+
+    async def record_query(query, *args):
+        queries.append((query, args))
+        return await fetch_one(query, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "fetch_one", record_query)
+        resolved = await resolve_handle_contact_agent(
+            db_shim, handle_namespace="acme.com"
+        )
+
     assert resolved is not None
     assert resolved["address"] == "acme.com/recent"
+    [(query, args)] = queries
+    assert args == ("acme.com/",)
+    assert "starts_with(a.address, $1)" in query
+    assert (
+        await resolve_handle_contact_agent(db_shim, handle_namespace="acme.co") is None
+    )
 
     named = await resolve_handle_contact_agent(
         db_shim,

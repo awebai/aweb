@@ -637,13 +637,13 @@ async def resolve_handle_contact_agent(
               AND {current_member_sql("a")}
               AND a.identity_scope = 'global'
               AND {verified_key_sql("a")}
-              AND a.address LIKE $1
+              AND starts_with(a.address, $1)
             GROUP BY a.agent_id, a.team_id, a.did_key, a.did_aw, a.address, a.alias,
                      a.identity_scope, a.status, a.created_at
             ORDER BY last_seen_at DESC NULLS LAST, a.created_at ASC
             LIMIT 1
             """,
-            f"{namespace}/%",
+            f"{namespace}/",
         )
     if row is None:
         return None
