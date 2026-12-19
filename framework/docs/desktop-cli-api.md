@@ -204,6 +204,7 @@ see the [official catalog](official-catalog.md) for current pins.
 | `settings-set` | `oats settings set <capability> <key> <value>` and `oats settings unset <capability> <key>`: one host setting recorded in the deployment's `oats-local.yaml` by the kernel's own writer and the resolver's own checks, answering `{capability, key, previous, value, effective, changed, file}` ([`oats settings`](#oats-settings)). An operator's command: `E_SETTINGS_OPERATOR_ONLY` inside an instance. Absent: no such command (`E_UNKNOWN_COMMAND`), and a host setting is a hand edit | |
 | `hook-receipt` | a capability's spawn hook may publish its receipt while it runs (`"spawnReceipt": true` in its manifest): frames on fd 3, each acknowledged on fd 4 once it is durably in the home's marker; see [capabilities.md](capabilities.md#commands-and-hooks). A capability that needs it sets its `compatibility.oats` floor to the first kernel that lists it |
 | `spawn-team` | `oats spawn <soul> --team <label>`: one of the soul's teams chosen for the start, its default and only team, bound by the confirmed decision (`effective.team`) and by an idempotency key ([A start's chosen team](workspaces.md#a-souls-default-team-and-its-teams)); `teamChoiceLost` on `oats inspect --home` and the readiness item `team-choice-lost` when the chosen team is no longer offered. Gate on the probe: an older kernel refuses `--team`. A routed spawn with `--team` needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent) | |
+| `top-level-threads` | a soul's `threads: { topLevel: true \| false }` ([souls-and-instances.md](souls-and-instances.md)): whether an agent of it may hold top-level threads with the person; a soul without the key says nothing (not known). Recorded in the home at spawn only when the soul has the key; `topLevelThreads`, the record, on an `oats status --json` instance row, absent for a home without a record ([the row](#row-top-level-threads)); `topLevelThreads`, the soul's value, on an `oats souls --json` soul row whose soul has the key. Gate on the probe: an older kernel refuses the key and its rows have no `topLevelThreads` | |
 
 Payload-only integers, never in the probe: `onboardApi: 2`, `syncApi: 1`,
 `workspaceStatusApi: 1`, `capabilitiesApi: 1`, the `oats souls` document's
@@ -1635,7 +1636,9 @@ plus the Desktop facts `harness, model, harnessFrom, file, spawnable,
 problem`, (feature `souls-capabilities`) `capabilities`, (feature
 `launch-preference`) `key` and `launch`, and (feature `instance-background`)
 `background: true` on a soul whose `soul.yaml` says `background: true`,
-absent otherwise: the launch dialog's default for Run in background.
+absent otherwise: the launch dialog's default for Run in background, and
+(feature `top-level-threads`) `topLevelThreads`, `true` or `false`, on a
+soul whose `soul.yaml` has `threads.topLevel`, absent otherwise (not known).
 - `key` is the soul key that `souls.launch` uses, and that
   `oats soul teams <key>` takes: `qualifiedName` for a package
   soul, the bare `name` for a member or external soul. Two member souls that
@@ -4374,6 +4377,16 @@ its absence.
   holds a valid background record ([Background instances](#background-instances-oats-instance-background)),
   absent otherwise; never `false`. A `background` in `instance.json` never
   stands in for it. The text rows mark it: `• <instance> [background]`.
+- <a id="row-top-level-threads"></a>**`topLevelThreads`** (feature
+  `top-level-threads`): whether the instance's soul says that its agents may
+  hold top-level threads with the person (`threads: { topLevel: true }`) or
+  may not (`false`): the home's record in `instance.json`, `true` or `false`.
+  The kernel writes it at spawn, from the soul spawned, only when that soul's
+  file has `threads.topLevel`. A home without the record (a soul with no
+  `threads.topLevel`, or a home spawned before the feature), or whose record
+  is not a boolean, has no `topLevelThreads` key on its row: not known, which
+  a client must not read as `false`. A fact for the apps, never a permission: no client enforces
+  it. The text rows do not show it.
 - <a id="row-pinned"></a>**`pinned`** (feature `instance-pin`): `true` while
   the home holds a valid pin ([Pinned instances](#pinned-instances-oats-instance-pin)),
   absent otherwise; never `false`. A `pinned` in `instance.json` never

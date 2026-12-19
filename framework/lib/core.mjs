@@ -144,6 +144,7 @@ import { SCOPE_ENV_NAMES, agentScope, agentScopeArgv, agentScopeUnit, creatorPla
 import { syncDirectory, writeThroughPrivateFile } from "./write-through-private-file.mjs";
 import { bearsSpawnReceipt, spawnReceiptMember } from "./spawn-receipt-rows.mjs";
 import { readInstanceBackground, writeInstanceBackground } from "./instance-background.mjs";
+import { declaredTopLevelThreads } from "./top-level-threads.mjs";
 import { PIN_FILE } from "./instance-pin.mjs";
 import { SESSION_PROVIDER_ANY, STOP_REASON_HOST, harnessAlive, launchSentOf, unsettledLaunchSaid, sessionProviderTimeout, recordsSessionProvider, launchReadiness, relayedCheckWarnings, homeSessionProvider, inputProviderSession, inputWasRefused, sameEndpoint, inspectProviderSession, launchProviderSession, providerRuntimeRecord, selectSessionBackend, stopProviderSession, wireRefusal } from "./session-providers.mjs";
 import { dieAt } from "./provider-test-seams.mjs";
@@ -5724,6 +5725,10 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       spawnedBy,
       automation,
       policy: { childSpawns: ownChildPolicy },
+      // Feature top-level-threads: the spawned soul's `threads.topLevel`, true or false, only when its file
+      // has the key (lib/top-level-threads.mjs): with none, no record, which reads as not known. Status rows
+      // say it.
+      ...(declaredTopLevelThreads(o.prepared?.soulEntry?.definition) !== null ? { topLevelThreads: declaredTopLevelThreads(o.prepared.soulEntry.definition) } : {}),
       ...(triggerEventFile ? { trigger: { id: o.triggerEvent.trigger, key: o.triggerEvent.key ?? null, source: o.triggerEvent.source, repo: o.triggerEvent.repo ?? null, number: o.triggerEvent.number ?? null, subject: o.triggerEvent.subject ?? null, url: o.triggerEvent.url ?? null, event: o.triggerEvent.event, headSha: o.triggerEvent.headSha ?? null, observedAt: o.triggerEvent.observedAt ?? null, eventFile: triggerEventFile,
         // A capability source's event carries its declared fields (a pull request's never does).
         ...(o.triggerEvent.fields && typeof o.triggerEvent.fields === "object" ? { fields: o.triggerEvent.fields } : {}) } } : {}),

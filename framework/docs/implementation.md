@@ -632,6 +632,15 @@ The tick (`tickHost`) drops a directory that names no machine any more
 `lib/kernel-command.mjs`'s `kernelCommand`, so under the pair an
 organisation's start keeps the pair's path.
 
+`lib/org-souls.mjs` is what `aweb org check` reads of the souls once the
+file is valid: for each team that lists souls, whether one of them may hold
+top-level threads (`orgSouls(dir)`). It discovers the directory as a start
+does, but with an offline, read-only session (`lib/remote.mjs`, READ-ONLY):
+from this host's cache only, writing nothing there. A team that may take a
+soul from a repository or a package the cache does not hold is not known
+(`topLevelThreads: null`, with what was not read), never `false`. The
+launcher's private `org-souls` command prints its answer as one JSON line.
+
 ## Tests and gates
 
 Native `aw` test titles start with `real aw` (or `real-aw`). Put that prefix

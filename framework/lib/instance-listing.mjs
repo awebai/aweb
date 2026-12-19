@@ -16,6 +16,7 @@ import { isInstant as isInstantString, readRetireState } from "./retire-state.mj
 import { herdrInstanceRemoved, oatsError } from "./errors.mjs";
 import { readInstanceColor } from "./instance-color.mjs";
 import { readInstanceBackground } from "./instance-background.mjs";
+import { topLevelThreadsRow } from "./top-level-threads.mjs";
 import { readInstancePin } from "./instance-pin.mjs";
 import { relatedWorkHeld } from "./instance-related-work.mjs";
 import { readSpawnedBy } from "./spawned-by.mjs";
@@ -534,8 +535,9 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
         // records (below): a record that carries any of them (hand-edited, or copied from a row) never stands in
         // for it. Nor does a `sameWork` key, the flag's old name (below), nor `outsideOats`, which is only
         // ever what this listing read from the home's provider (answerProviderRows), nor `activity`,
-        // which is only ever this listing's own read (below).
-        const { outsideOats: _recordedOutsideOats, activity: _recordedActivity, retire: _recordedRetire, background: _recordedBackground, pinned: _recordedPinned, relatedWork: _recordedRelatedWork, sameWork: _recordedSameWork, board: _recordedBoard, ...recorded } = meta;
+        // which is only ever this listing's own read (below). `topLevelThreads` (feature top-level-threads)
+        // is the record's boolean, and absent from the row of a home that records none (not known, never false).
+        const { outsideOats: _recordedOutsideOats, activity: _recordedActivity, retire: _recordedRetire, background: _recordedBackground, pinned: _recordedPinned, relatedWork: _recordedRelatedWork, sameWork: _recordedSameWork, board: _recordedBoard, topLevelThreads: _recordedTopLevelThreads, ...recorded } = meta;
         // `spawnedBy` (feature spawn-attribution) is the record's own, read in place by its rule (lib/spawned-by.mjs):
         // a malformed one is null, and a home spawned before the feature has no key.
         if (Object.hasOwn(recorded, "spawnedBy")) recorded.spawnedBy = readSpawnedBy(recorded.spawnedBy);
@@ -574,7 +576,7 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
         const reportsActivity = !rollbackIncomplete && !spawnInProgress && !retirePending && !retire;
         const activity = record.state === "record" && !herdr && !provided && liveness.running === true && reportsActivity
           ? { activity: harness.activity ?? tmuxActivity(home, { startedAt: facts.startedAt, harness: typeof meta.harness === "string" ? meta.harness : null }) } : {};
-        const row = { ...recorded, ...claims, home, instance: e.name, ...(record.state === "record" && !herdr && !provided ? { backend: "tmux" } : {}), ...facts, color: readInstanceColor(home), ...(readInstanceBackground(home) ? { background: true } : {}), ...(readInstancePin(home) ? { pinned: true } : {}), ...(related ? { relatedWork: true } : {}), ...(related?.parent ? { sameWork: true } : {}), ...(identity ? { identity } : {}), ...(meta.launch && typeof meta.launch === "object" ? { launch: redactLaunchRecipe(meta.launch) } : {}), ...(typeof meta.command === "string" ? { command: redactLaunchCommand(meta.command) } : {}), ...liveness, ...(sessionEnd ? { sessionEnd } : {}), waitingOnYou, ...activity, board, ...(rollbackIncomplete ? { rollbackIncomplete } : {}), ...(spawnInProgress ? { spawnInProgress } : {}), ...(retirePending ? { retirePending } : {}), ...(retire ? { retire } : {}) };
+        const row = { ...recorded, ...claims, home, instance: e.name, ...(record.state === "record" && !herdr && !provided ? { backend: "tmux" } : {}), ...facts, color: readInstanceColor(home), ...topLevelThreadsRow(meta), ...(readInstanceBackground(home) ? { background: true } : {}), ...(readInstancePin(home) ? { pinned: true } : {}), ...(related ? { relatedWork: true } : {}), ...(related?.parent ? { sameWork: true } : {}), ...(identity ? { identity } : {}), ...(meta.launch && typeof meta.launch === "object" ? { launch: redactLaunchRecipe(meta.launch) } : {}), ...(typeof meta.command === "string" ? { command: redactLaunchCommand(meta.command) } : {}), ...liveness, ...(sessionEnd ? { sessionEnd } : {}), waitingOnYou, ...activity, board, ...(rollbackIncomplete ? { rollbackIncomplete } : {}), ...(spawnInProgress ? { spawnInProgress } : {}), ...(retirePending ? { retirePending } : {}), ...(retire ? { retire } : {}) };
         if (provided?.ask && askProviders) providerAsks.push({ row, home, ...provided.ask, mayEnd: settled, reportsActivity });
         else if (provided?.ask) row.runtimeError = "its session provider was not asked (a listing that asks no provider)";
         // A home OATS stopped: its presence is read with its provider's batch (answerProviderRows).
