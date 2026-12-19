@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment, writeFixtureExecutable } from "./helpers/v2-deployment.mjs";
+import { waitUntil } from "./helpers/host-fixture.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -17,6 +18,7 @@ import { STANDING_PLUGIN } from "../lib/launch-prompt-fixtures.mjs";
 import { admissionSettings, chooseTeam } from "../lib/seat-settings.mjs";
 import { addSchedule, readState, tickWorkspace, withHostLock } from "../lib/schedule.mjs";
 import { unsubmittedPaste } from "../lib/session-input-lock.mjs";
+import { readStartExited } from "../lib/session-end.mjs";
 
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
 
@@ -798,7 +800,12 @@ test("spawn and status say nothing that means something only to OATS", async (t)
   assert.equal(run("spawn", "helper", "--team", "product", "--no-launch"), "helper-1 is ready. To start it: aweb start helper-1\n");
   assert.equal(run("status"), "  helper\n      helper in souls.\n      • helper-1  idle\n");
   const said = run("spawn", "helper", "--team", "product");
-  const { tmux } = JSON.parse(readFileSync(join(w.dir, "agents", "helper", "instances", "helper-2", "instance.json"), "utf8"));
+  const home = join(w.dir, "agents", "helper", "instances", "helper-2");
+  const { startId, tmux } = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
+  // Spawn returns when the pane is allocated. Let the native recorder and the
+  // inert harness finish before the fixture takes down tmux.
+  await waitUntil(() => readStartExited(home) !== null, "the spawned fixture harness to exit");
+  assert.deepEqual(readStartExited(home), { startId, status: 0 });
   assert.equal(said, `helper-2 is running. To talk to it:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\nTo leave it running, press Ctrl-b, then d.\n`);
 });
 
