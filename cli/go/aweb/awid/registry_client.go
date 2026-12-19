@@ -187,6 +187,12 @@ func (c *RegistryClient) ResolveKeyAtOnce(ctx context.Context, registryURL, didA
 	return c.resolveKeyAt(ctx, registryURL, didAW, false)
 }
 
+// VerifyFreshStableIdentityAt checks the current key and its DID log at a
+// registry whose authority the caller has established independently.
+func (c *RegistryClient) VerifyFreshStableIdentityAt(ctx context.Context, registryURL, didAW string) *StableIdentityVerification {
+	return c.Resolver.verifyStableIdentityAtRegistry(ctx, registryURL, didAW, "", true)
+}
+
 func (c *RegistryClient) resolveKeyAt(ctx context.Context, registryURL, didAW string, retry bool) (*DidKeyResolution, error) {
 	didAW = strings.TrimSpace(didAW)
 	var wire didKeyResolutionWire
