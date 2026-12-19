@@ -3,109 +3,102 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"strconv"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 )
 
-// mail show --newest N prints the newest N mails of the whole thread, oldest
-// first, with has_more when older mails exist. The thread's state still comes
-// from the whole thread, and the window costs no request of its own: the one
-// whole read is both. Without --newest, show keeps aw's oldest window.
+// A 501-message thread crosses the real service's 500-message page boundary.
+// The new window reuses the reads that compute thread state.
 func TestMailShowNewestReadsTheWholeThreadOnce(t *testing.T) {
-	const conversation = "e1111111-2222-4333-8444-555555555555"
-	pub, key, err := awid.GenerateKeypair()
-	if err != nil {
-		t.Fatal(err)
-	}
-	agent := threadIdentity{awid.ComputeDIDKey(pub), ""}
-	person := threadIdentity{"did:key:person", "did:aw:person"}
-	// The client checks each mail's signature, as it does the service's.
-	mail := func(id string, act *awid.ThreadAct, body string) awid.InboxMessage {
-		env := &awid.MessageEnvelope{FromDID: agent.did, ToDID: person.did, ToStableID: person.stableID,
-			Type: "mail", MessageID: id, ConversationID: conversation, Body: body, ThreadAct: act}
-		signature, err := awid.SignMessage(key, env)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return awid.InboxMessage{MessageID: id, ConversationID: conversation, FromDID: agent.did, ToDID: person.did, ToStableID: person.stableID,
-			Body: body, SignedPayload: awid.CanonicalJSON(env), Signature: signature}
-	}
-	// The question is the oldest mail; the agent's own notes leave it open.
-	all := []awid.InboxMessage{mail("q", &awid.ThreadAct{Act: awid.ThreadAsk, Choices: []string{"Red", "Blue"}}, "Which colour?")}
-	for i := 1; i <= 6; i++ {
-		all = append(all, mail("m"+strconv.Itoa(i), nil, "note "+strconv.Itoa(i)))
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, _ := member(t, ctx, w, "alice")
+	_, _, bob := member(t, ctx, w, "bob")
 
-	var requests []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests = append(requests, r.URL.Path+"?"+r.URL.RawQuery)
-		if r.URL.Path != "/v1/messages/conversations/"+conversation || r.URL.Query().Get("cursor") != "" || r.URL.Query().Get("order") != "" {
-			http.NotFound(w, r)
-			return
+	const total = 501
+	ids := make([]string, 0, total)
+	var conversation string
+	for i := 1; i <= total; i++ {
+		sent, err := bob.SendMessage(ctx, &awid.SendMessageRequest{
+			ConversationID: conversation, ToAlias: "alice", Subject: "long thread", Body: fmt.Sprintf("note %d", i),
+		})
+		if err != nil {
+			t.Fatalf("send mail %d: %v", i, err)
 		}
-		page := all
-		if limit, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && limit < len(page) {
-			page = page[:limit]
+		if i == 1 {
+			conversation = sent.ConversationID
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(awid.InboxResponse{Messages: page, HasMore: len(page) < len(all)})
-	}))
-	defer srv.Close()
-	raw, err := awid.New(srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := messaging{Client: &aweb.Client{Client: raw}, personCache: &personIDCache{done: true, id: person.id()}}
-	c.Client.SetStableID(person.stableID)
-	ids := func(resp *awid.InboxResponse) string {
-		var out []string
-		for _, m := range resp.Messages {
-			out = append(out, m.MessageID)
-		}
-		return strings.Join(out, ",")
+		ids = append(ids, sent.MessageID)
 	}
 
 	for _, tc := range []struct {
-		name          string
-		limit, newest int
-		want          string
-		hasMore       bool
-		notice        string
-		requests      int
+		flag, count  string
+		first, last  int
+		more, cursor bool
+		notice       string
+		requests     int
 	}{
-		{"the newest 3", 200, 3, "m4,m5,m6", true, "NEWEST 3 of 7 messages; the 4 older ones", 1},
-		{"the newest 1", 200, 1, "m6", true, "NEWEST 1 of 7 messages; the 6 older ones", 1},
-		{"newest beyond the thread", 200, 7, "q,m1,m2,m3,m4,m5,m6", false, "", 1},
-		{"aw's oldest window", 2, 0, "q,m1", true, "OLDEST 2", 2},
-		{"aw's whole thread", 200, 0, "q,m1,m2,m3,m4,m5,m6", false, "", 2},
+		{"--newest", "3", 498, 501, true, false, "NEWEST 3 of 501 messages", 2},
+		{"--newest", "502", 0, 501, false, false, "", 2},
+		{"--limit", "500", 0, 500, true, true, "OLDEST 500", 3},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			requests = nil
-			resp, state, notice, err := showConversation(context.Background(), c, conversation, tc.limit, tc.newest)
-			if err != nil {
-				t.Fatal(err)
+		t.Run(tc.flag+" "+tc.count, func(t *testing.T) {
+			r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", []string{"AW_TRACE=1"},
+				"--identity-home", alice.Root, "--team", w.teamID, "mail", "show",
+				"--conversation-id", conversation, tc.flag, tc.count, "--json")
+			var res awid.InboxResponse
+			if r.exit != 0 || json.Unmarshal(r.stdout, &res) != nil {
+				t.Fatalf("mail show exited %d: %s", r.exit, r.stdout)
 			}
-			if got := ids(resp); got != tc.want || resp.HasMore != tc.hasMore {
-				t.Fatalf("mails %s, has_more %v; want %s, %v", got, resp.HasMore, tc.want, tc.hasMore)
+			want := ids[tc.first:tc.last]
+			if len(res.Messages) != len(want) || res.HasMore != tc.more || (res.NextCursor != "") != tc.cursor {
+				t.Fatalf("got %d messages, has_more=%t, next cursor present=%t; want %d, %t, %t",
+					len(res.Messages), res.HasMore, res.NextCursor != "", len(want), tc.more, tc.cursor)
 			}
-			if (tc.notice == "") != (notice == "") || !strings.Contains(notice, tc.notice) {
+			for i, msg := range res.Messages {
+				if msg.MessageID != want[i] {
+					t.Fatalf("message %d is %s; want %s", i, msg.MessageID, want[i])
+				}
+			}
+			path := "/v1/messages/conversations/" + conversation + "?"
+			var reads int
+			var notice string
+			for _, line := range strings.Split(string(r.stderr), "\n") {
+				if strings.HasPrefix(line, "AW TRACE request: GET ") && strings.Contains(line, path) {
+					reads++
+				}
+				if strings.HasPrefix(line, "NOTE:") {
+					notice = line
+				}
+			}
+			if reads != tc.requests {
+				t.Fatalf("got %d conversation reads; want %d", reads, tc.requests)
+			}
+			if (notice == "") != (tc.notice == "") || !strings.Contains(notice, tc.notice) {
 				t.Fatalf("notice %q; want %q", notice, tc.notice)
 			}
-			if q := state.open(); q == nil || q.MessageID != "q" {
-				t.Fatalf("the state %+v; want the oldest mail's question open", state)
-			}
-			if len(requests) != tc.requests {
-				t.Fatalf("requests %v; want %d", requests, tc.requests)
-			}
-			if tc.newest > 0 && !strings.Contains(requests[0], "limit=500") {
-				t.Fatalf("the read %s; want the whole thread's read", requests[0])
-			}
 		})
+	}
+}
+
+func TestMailShowNewestPreservesWholeThreadState(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	_, agent, person, _ := personAndHelper(t, ctx)
+	ask := agent("ask", "--subject", "Shape", "--body", "Which shape?", "--choice", "Round").thread(t)
+	answer := person("reply", ask.MessageID, "--body", "Neither.").thread(t)
+	show := agent("show", "--conversation-id", ask.ConversationID, "--newest", "1").thread(t)
+	if len(show.Messages) != 1 || show.Messages[0].MessageID != answer.MessageID {
+		t.Fatalf("the newest window should show only %s, got %+v", answer.MessageID, show.Messages)
+	}
+	question := show.Thread.question(ask.MessageID)
+	if question == nil || question.State != questionAnswered || question.ClosedBy != answer.MessageID || question.Choice != 0 {
+		t.Fatalf("answer in words should close the question outside the window: %+v", show.Thread)
 	}
 }

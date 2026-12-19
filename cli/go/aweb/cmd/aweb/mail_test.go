@@ -100,6 +100,7 @@ func TestMailShowNewestRefusesWrongUse(t *testing.T) {
 		want string
 	}{
 		{[]string{"--conversation-id", conversation, "--newest", "-1"}, "--newest must be 1 or more"},
+		{[]string{"--conversation-id", conversation, "--newest", "0"}, "--newest must be 1 or more"},
 		{[]string{"--message-id", "m-1", "--newest", "2"}, "pass --conversation-id"},
 		{[]string{"--conversation-id", conversation, "--newest", "2", "--limit", "200"}, "--newest and --limit are mutually exclusive"},
 	} {
@@ -391,8 +392,8 @@ func addKey(t *testing.T, ctx context.Context, home standinghome.Home, key ed255
 // mail show --conversation-id is aw's: the conversation's messages, oldest
 // first, windowed by --limit; at the limit, aw's notice goes to stderr so the
 // JSON stays clean. --newest N is the newest N of the whole conversation,
-// still oldest first, with has_more when older ones exist. --message-id and --conversation-id are exclusive, and an
-// unknown conversation is aw's refusal.
+// still oldest first, with has_more when older ones exist. The two selectors
+// are exclusive. An unknown conversation is refused.
 func TestMailShowReadsAConversation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()

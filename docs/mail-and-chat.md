@@ -479,11 +479,10 @@ nothing that needs a person's own confirmation.
 `aweb mail show --conversation-id ID` shows the oldest `--limit` mails (200
 by default, at most 500), as `aw` does. `--newest N` shows the newest N of
 the whole conversation instead, still oldest first, with `has_more: true`
-when older mails exist. It reads the conversation whole, in pages of 500,
-which the thread's state below needs anyway, so the window costs no request
-of its own; the service's cursor is opaque, so a cursor from a message ID
-would have nothing to stand on. `--newest` cannot be used with `--limit` or
-`--message-id`.
+when older mails exist. The client reuses the complete conversation read
+that computes thread state, following the service's opaque cursors in
+pages of up to 500. Pass a positive `N`. `--newest` cannot be used with
+`--limit` or `--message-id`.
 
 `aweb mail show --conversation-id ID --json` answers the thread's state as
 `thread`, whatever part of its mail it shows. `resolved_by` names the mail
