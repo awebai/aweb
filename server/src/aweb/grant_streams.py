@@ -244,7 +244,7 @@ def agent_event_allowed(identity: TeamIdentity, event: dict[str, Any]) -> bool:
     if identity.grant is None:
         return True
     event_type = str(event.get("type") or "")
-    if event_type == "actionable_mail":
+    if event_type in ("actionable_mail", "message_draft"):
         return grant_has_scope(identity, "mail.read")
     if event_type == "actionable_chat":
         return grant_has_scope(identity, "chat.read")

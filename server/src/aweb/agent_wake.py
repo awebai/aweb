@@ -19,6 +19,10 @@ and publishes on
 fails or delays the write. A failed publication is retried with backoff until
 Redis accepts it. Streams compare the counters on their slow reconcile, which
 recovers a wake lost while their subscriber was disconnected.
+
+The hub's subscriber also reads the live draft channels (``aweb.message_draft``).
+A draft is not a wake: it carries the text of a mail that is not sent yet, it is
+never counted, and a stream that misses one recovers nothing.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from aweb.application_state import native_application_state
+from aweb.message_draft import DraftBuffer, draft_channel, is_draft_channel
 from aweb.reconnect import ReconnectBackoff
 
 logger = logging.getLogger(__name__)
@@ -256,15 +261,21 @@ async def read_wake_marks(
 class AgentWakeBatch:
     kinds: frozenset[str]
     resync: bool
+    drafts: tuple[dict, ...] = ()
 
 
 class AgentWakeSubscription:
-    """One stream's view of the hub: the kinds woken since it last took them."""
+    """One stream's view of the hub: the kinds woken since it last took them.
 
-    def __init__(self, keys: Iterable[str]) -> None:
+    ``draft_keys`` are the keys whose live drafts the stream also reads.
+    """
+
+    def __init__(self, keys: Iterable[str], draft_keys: Iterable[str] = ()) -> None:
         self.keys = tuple(dict.fromkeys(keys))
+        self.draft_keys = tuple(dict.fromkeys(draft_keys))
         self._kinds: set[str] = set()
         self._resync = False
+        self._drafts = DraftBuffer()
         self._event = asyncio.Event()
 
     def _notify(self, kinds: Iterable[str]) -> None:
@@ -275,13 +286,21 @@ class AgentWakeSubscription:
         self._resync = True
         self._event.set()
 
+    def _notify_draft(self, data: str) -> None:
+        if self._drafts.add(data):
+            self._event.set()
+
     async def wait(self) -> None:
         """Wait for a wake without consuming the accumulated reasons."""
         await self._event.wait()
 
     def take(self) -> AgentWakeBatch:
         """Consume the reasons accumulated since the previous read."""
-        batch = AgentWakeBatch(kinds=frozenset(self._kinds), resync=self._resync)
+        batch = AgentWakeBatch(
+            kinds=frozenset(self._kinds),
+            resync=self._resync,
+            drafts=self._drafts.take(),
+        )
         self._kinds.clear()
         self._resync = False
         self._event.clear()
@@ -324,14 +343,17 @@ class AgentWakeHub:
             self._task = None
 
     @contextlib.asynccontextmanager
-    async def subscribe(self, keys: Iterable[str]):
+    async def subscribe(self, keys: Iterable[str], draft_keys: Iterable[str] = ()):
         """Subscribe a stream to ``keys``; returns once the channels are live.
 
         If Redis does not confirm within a bound the stream proceeds anyway:
         the reader subscribes when Redis returns and then asks it to resync.
+        ``draft_keys`` adds the live draft channels of those keys.
         """
-        subscription = AgentWakeSubscription(keys)
-        channels = [wake_channel(key) for key in subscription.keys]
+        subscription = AgentWakeSubscription(keys, draft_keys)
+        channels = [wake_channel(key) for key in subscription.keys] + [
+            draft_channel(key) for key in subscription.draft_keys
+        ]
         loop = asyncio.get_running_loop()
         waits: list[asyncio.Future] = []
         new_channels: list[str] = []
@@ -455,6 +477,10 @@ class AgentWakeHub:
     def _dispatch(self, channel: str, data: str) -> None:
         holders = self._subscriptions.get(channel)
         if not holders:
+            return
+        if is_draft_channel(channel):
+            for subscription in holders:
+                subscription._notify_draft(data)
             return
         try:
             kinds = [k for k in json.loads(data).get("kinds", []) if k in WAKE_KINDS]

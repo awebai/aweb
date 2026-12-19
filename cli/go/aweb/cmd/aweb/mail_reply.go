@@ -26,7 +26,7 @@ const maxBodyFileBytes int64 = 10 << 20
 // The client is the team client; aw's identity-only fallback for a rotated
 // global key, and its local communication logs, are not in this client.
 func newMailReplyCmd() *cobra.Command {
-	var subject, body, bodyFile, priority, human, humanDomain string
+	var subject, body, bodyFile, priority, human, humanDomain, draftMessageID string
 	var e2ee, plaintext bool
 	cmd := &cobra.Command{
 		Use:   "reply <message-id>",
@@ -46,6 +46,10 @@ func newMailReplyCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("e2ee") && plaintext {
 				return errors.New("--e2ee and --plaintext are mutually exclusive")
+			}
+			draftMessageID = strings.TrimSpace(draftMessageID)
+			if cmd.Flags().Changed("draft-message-id") && !awid.IsUUID(draftMessageID) {
+				return errors.New("--draft-message-id takes the message ID of the live drafts that this reply replaces")
 			}
 			text, err := resolveMailBody(body, bodyFile)
 			if err != nil {
@@ -93,6 +97,8 @@ func newMailReplyCmd() *cobra.Command {
 				Priority:       awid.MessagePriority(priority),
 				EncryptE2EE:    decision.Encrypt,
 				E2EEInherited:  decision.Inherited,
+				// The mail that replaces its live drafts has their message ID.
+				MessageID: draftMessageID,
 			}
 			if decision.Encrypt && source.Encrypted != nil {
 				if source.MessageID != messageID {
@@ -124,6 +130,7 @@ func newMailReplyCmd() *cobra.Command {
 	cmd.Flags().StringVar(&body, "body", "", "Body (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the message body from this file")
 	cmd.Flags().StringVar(&priority, "priority", "normal", "Priority: low|normal|high|urgent")
+	cmd.Flags().StringVar(&draftMessageID, "draft-message-id", "", "Send this reply with the message ID of its live drafts (aweb mail draft), so that it replaces them")
 	cmd.Flags().BoolVar(&plaintext, "plaintext", false, "Send explicit server-readable plaintext mail, even when replying to encrypted mail")
 	cmd.Flags().BoolVar(&e2ee, "e2ee", false, "Send E2E encrypted mail (default for an encrypted source); fails closed if encryption keys are missing")
 	addPersonFlags(cmd, &human, &humanDomain, "Reply")

@@ -23,6 +23,7 @@ func newMailCommand() *cobra.Command {
 	mail := &cobra.Command{Use: "mail", Short: "Send and read your team's mail"}
 	mail.AddCommand(newMailShowCmd())
 	mail.AddCommand(newMailReplyCmd())
+	mail.AddCommand(newMailDraftCmd())
 	mail.AddCommand(newMailSendCmd())
 	mail.AddCommand(newMailInboxCmd())
 	mail.AddCommand(newMailThreadsCmd())
