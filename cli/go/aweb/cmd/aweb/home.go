@@ -26,6 +26,20 @@ func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
 	return home, nil
 }
 
+// selectedMessagingHome is the selected home for a messaging command: a
+// standing member home, or a grant seat, which messages as its grant's
+// subject.
+func selectedMessagingHome(cmd *cobra.Command) (standinghome.Home, error) {
+	home, err := resolveHome(cmd)
+	if err != nil {
+		return standinghome.Home{}, err
+	}
+	if home.State != standinghome.StateStanding && home.State != standinghome.StateGrantSeat {
+		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+	}
+	return home, nil
+}
+
 // inspectingHome is selectedHome for a public read that needs no identity: it
 // also accepts a fresh home, which records nothing and holds no key, and
 // writes nothing to it.
