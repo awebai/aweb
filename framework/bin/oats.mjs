@@ -135,7 +135,6 @@ const AWEB_USAGE = {
     "      --permanent <name>  run a declared permanent agent in this team (requires --team; no --name)",
     "      --harness <name>    what runs it: claude, codex, pi or antigravity (agy)",
     "      --launch-config <name>  use a named launch configuration from the machine",
-    "                             (~/.oats/config/launch-configs.yaml or $OATS_HOME_DIR/config/launch-configs.yaml)",
     "      --model <model>     the model it uses",
     "      --name <name>       what it is called; otherwise the soul's name and a number",
   ],
