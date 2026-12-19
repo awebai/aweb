@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
@@ -41,6 +42,7 @@ from awid.standing_clock import (
     kernel_clock_report,
 )
 from awid.member_standing import (
+    STATEMENT_LIFETIME,
     FeedFollower,
     RegistryFeedReader,
     FeedView,
@@ -58,6 +60,8 @@ logger = logging.getLogger(__name__)
 
 RETRY_AFTER_SECONDS = "5"
 MAX_NAMED_REGISTRY_DENIES = 20_000
+MAX_NAMED_REGISTRIES_FOLLOWED = 32
+NAMED_REGISTRY_IDLE_SECONDS = STATEMENT_LIFETIME.total_seconds()
 
 _UNAVAILABLE = frozenset(
     {
@@ -131,23 +135,28 @@ class StandingFeeds:
         pins: Mapping[str, bytes] | None = None,
         poll_interval: float = 5.0,
         home: str | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.clock = clock
         self._home = home
+        self._monotonic = monotonic
         self._reader_for = reader_for
         self._pins = dict(pins or {})
         self._poll_interval = poll_interval
         self._followers: dict[str, FeedFollower] = {}
         self._tasks: dict[str, asyncio.Task] = {}
+        self._last_needed: dict[str, float] = {}
 
     def add(self, follower: FeedFollower) -> None:
         self._followers[follower.issuer] = follower
 
     def follower(self, issuer: str) -> FeedFollower | None:
-        """The issuer's follower, starting one in the background if none."""
+        """Find or start the issuer's follower within the named-registry limit."""
         follower = self._followers.get(issuer)
         if follower is None and self._reader_for is not None:
             kept = issuer == self._home or issuer in self._pins
+            if not kept and len(self._last_needed) >= MAX_NAMED_REGISTRIES_FOLLOWED:
+                return None
             follower = FeedFollower(
                 issuer=issuer,
                 reader=self._reader_for(issuer),
@@ -156,17 +165,43 @@ class StandingFeeds:
                 max_denies=None if kept else MAX_NAMED_REGISTRY_DENIES,
             )
             self._followers[issuer] = follower
-            self._tasks[issuer] = asyncio.get_running_loop().create_task(
-                follower.run(poll_interval=self._poll_interval)
-            )
+            if kept:
+                run = follower.run(poll_interval=self._poll_interval)
+            else:
+                self._last_needed[issuer] = self._monotonic()
+                run = self._follow_named(follower)
+            self._tasks[issuer] = asyncio.get_running_loop().create_task(run)
+        elif issuer in self._last_needed:
+            self._last_needed[issuer] = self._monotonic()
         return follower
+
+    async def _follow_named(self, follower: FeedFollower) -> None:
+        issuer = follower.issuer
+
+        def needed() -> bool:
+            return (
+                self._monotonic() - self._last_needed[issuer]
+                < NAMED_REGISTRY_IDLE_SECONDS
+            )
+
+        try:
+            await follower.run(poll_interval=self._poll_interval, keep_following=needed)
+        finally:
+            # A later request must establish a fresh admission floor.
+            del self._last_needed[issuer], self._tasks[issuer]
+            if self._followers.get(issuer) is follower:
+                del self._followers[issuer]
 
     async def aclose(self) -> None:
         tasks = list(self._tasks.values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # A task canceled before it starts cannot execute its finally block.
+        for issuer in self._tasks:
+            self._followers.pop(issuer, None)
         self._tasks.clear()
+        self._last_needed.clear()
 
 
 def _checked_certificate(
@@ -283,7 +318,9 @@ def _admit_statement(
 ) -> AdmittedStatement:
     """Admit one registry's statement against that registry's applied feed."""
     follower = feeds.follower(issuer)
-    if follower is None or follower.registry_key is None or follower.view is None:
+    if follower is None:
+        raise _unavailable(f"{role} statement: the registry feed is not available yet")
+    if follower.registry_key is None or follower.view is None:
         raise _unavailable(f"{role} statement: the registry key is not known yet")
     view = follower.view
     registry_key, generation = view.key_generation()

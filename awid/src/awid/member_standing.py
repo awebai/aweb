@@ -544,9 +544,14 @@ class FeedFollower:
                 return
             after = following
 
-    async def run(self, *, poll_interval: float = 5.0) -> None:
-        """Keep the view fresh until cancelled; errors leave it to go stale."""
-        while True:
+    async def run(
+        self,
+        *,
+        poll_interval: float = 5.0,
+        keep_following: Callable[[], bool] | None = None,
+    ) -> None:
+        """Keep the view fresh while needed; errors leave it to go stale."""
+        while keep_following is None or keep_following():
             try:
                 await self.sync_once()
             except (RegistryError, httpx.HTTPError, ValueError, StandingRefusal):
