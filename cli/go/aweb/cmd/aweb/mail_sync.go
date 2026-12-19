@@ -813,7 +813,10 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 		}
 	} else {
 		if err = startNewThread(req); err == nil {
-			kind, value, err = nameMailRecipient(ctx, m, req, kind, value, true)
+			// A stable ID takes the strict path of `mail send --to-did`; the
+			// sync sends plaintext only, which that path needs.
+			byStableTeamID := kind == "did" && strings.HasPrefix(value, "did:aw:")
+			kind, value, err = nameMailRecipient(ctx, m, req, kind, value, true, byStableTeamID)
 		}
 	}
 	if err != nil {

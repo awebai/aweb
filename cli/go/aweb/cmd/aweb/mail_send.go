@@ -90,6 +90,10 @@ func newMailSendCmd() *cobra.Command {
 			}
 			recipientLabel := targetValue
 			choice := e2eeFlagChoice(cmd, f.e2ee, f.plaintext)
+			byStableTeamID := targetKind == "did" && strings.HasPrefix(targetValue, "did:aw:") && cmd.Flags().Changed("to-did")
+			if byStableTeamID && choice == awid.E2EERequired {
+				return usage("encrypted first contact requires a concrete recipient address; use --to-address")
+			}
 			ctx := commandContext(cmd)
 			// A new plaintext thread reads no keys, as aw's does; a
 			// continuation may inherit encryption, and --e2ee requires it.
@@ -155,7 +159,7 @@ func newMailSendCmd() *cobra.Command {
 					return addressErr
 				}
 			default:
-				if targetKind, targetValue, err = nameMailRecipient(ctx, c, req, targetKind, targetValue, !encrypt); err != nil {
+				if targetKind, targetValue, err = nameMailRecipient(ctx, c, req, targetKind, targetValue, !encrypt, byStableTeamID); err != nil {
 					return err
 				}
 			}
@@ -184,7 +188,7 @@ func newMailSendCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&f.to, "to", "", "Recipient name within the active team, or a routable address")
-	cmd.Flags().StringVar(&f.toDID, "to-did", "", "Recipient stable identity (did:aw:...); a new thread reaches a member of your team by it, such as the person you answer to")
+	cmd.Flags().StringVar(&f.toDID, "to-did", "", "Recipient key DID, or a verified teammate's stable DID for a new plaintext thread")
 	cmd.Flags().StringVar(&f.toAddress, "to-address", "", "Recipient address (domain/name)")
 	cmd.Flags().StringVar(&f.subject, "subject", "", "Title of the new thread (required with a recipient)")
 	cmd.Flags().StringVar(&f.body, "body", "", "Body (inline; prefer --body-file)")
@@ -278,8 +282,10 @@ func sendMailWithParent(
 // value name: a DID, an address, or a bare alias, which is first confirmed in
 // the selected team (confirmTeamAlias). It returns the kind and the value that
 // the mail is sent by: another identity than the alias when only the team's
-// live roster names the member.
-func nameMailRecipient(ctx context.Context, c messaging, req *awid.SendMessageRequest, kind, value string, useLiveRoster bool) (string, string, error) {
+// live roster names the member. With byStableTeamID the DID is a teammate's
+// stable ID (did:aw), and its current key is the one that the team's roster
+// and the identity's own authority both establish (mailTeamRecipientKey).
+func nameMailRecipient(ctx context.Context, c messaging, req *awid.SendMessageRequest, kind, value string, useLiveRoster, byStableTeamID bool) (string, string, error) {
 	switch kind {
 	case "alias":
 		confirmed, err := confirmTeamAlias(ctx, c, value, useLiveRoster)
@@ -302,21 +308,15 @@ func nameMailRecipient(ctx context.Context, c messaging, req *awid.SendMessageRe
 			kind, value = liveKind, liveValue
 		}
 	case "did":
-		// A member of the team, such as the person the home answers to, is
-		// named by its stable ID (did:aw) with the key the team's list gives
-		// it, as `mail ask` names the person (teamMemberKey). The resolver
-		// takes no bare did:aw for a new thread.
-		if strings.HasPrefix(value, "did:aw:") {
-			key, err := teamMemberKey(ctx, c, value)
+		if byStableTeamID {
+			key, err := mailTeamRecipientKey(ctx, c, value, teamServiceResolver)
 			if err != nil {
 				return kind, value, err
 			}
-			if key != "" {
-				req.ToStableID, req.ToDID = value, key
-				return kind, value, nil
-			}
+			req.ToStableID, req.ToDID = value, key
+		} else {
+			req.ToDID = value
 		}
-		req.ToDID = value
 	case "address":
 		req.ToAddress = value
 	}

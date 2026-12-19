@@ -12,6 +12,7 @@ import pytest
 import pytest_asyncio
 
 import aweb.routes.events as events_module
+import aweb.routes.messages as messages_module
 from aweb.agent_wake import AgentWakeHub
 from aweb.message_draft import MAX_DRAFT_STEP_CHARS, MAX_DRAFT_TEXT_BYTES
 from test_coordination_state_http import request_as
@@ -24,6 +25,8 @@ async def draft_app(privacy_app, monkeypatch):  # noqa: F811
     env = privacy_app
     # Nothing but a draft may reach the stream in time: no reconcile reads state.
     monkeypatch.setattr(events_module, "EVENTS_RECONCILE_INTERVAL", 3600.0)
+    # The tests send the drafts of one mail back to back; the bound has its own.
+    monkeypatch.setattr(messages_module, "MIN_DRAFT_INTERVAL_MS", 1)
     hub = AgentWakeHub(env.redis)
     await hub.start()
     env.app.state.agent_wake_hub = hub
@@ -351,3 +354,72 @@ async def test_without_redis_the_server_says_so(draft_app):
     finally:
         env.app.state.redis = redis
     assert response.status_code == 503, response.text
+
+
+@pytest.mark.asyncio
+async def test_a_sender_drafts_one_mail_at_most_once_an_interval(
+    draft_app, monkeypatch
+):
+    env = draft_app
+    monkeypatch.setattr(messages_module, "MIN_DRAFT_INTERVAL_MS", 60_000)
+    asked = await _mail(env, sender="bob", to="alice")
+    payload = dict(
+        conversation_id=asked["conversation_id"],
+        in_reply_to=asked["message_id"],
+        text="x",
+    )
+    message_id = str(uuid4())
+    first = await _draft(env, sender="alice", message_id=message_id, seq=1, **payload)
+    assert first.status_code == 202, first.text
+    # The bound is checked before the conversation is read: a sender cannot
+    # choose how often each draft costs the server a read and a publish.
+    again = await _draft(env, sender="alice", message_id=message_id, seq=2, **payload)
+    assert again.status_code == 429, again.text
+    # It is per sender and per mail: another mail, or another sender, goes on.
+    other = await _draft(env, sender="alice", message_id=str(uuid4()), seq=1, **payload)
+    assert other.status_code == 202, other.text
+    theirs = await _draft(env, sender="bob", message_id=message_id, seq=1, **payload)
+    assert theirs.status_code == 202, theirs.text
+
+
+@pytest.mark.asyncio
+async def test_a_mail_outside_the_conversation_does_not_decide_a_draft(draft_app):
+    env = draft_app
+    asked = await _mail(env, sender="bob", to="alice")
+    # Bob writes to Carol: Alice is not in that conversation.
+    elsewhere = await _mail(env, sender="bob", to="carol")
+    response = await _draft(
+        env,
+        sender="alice",
+        conversation_id=asked["conversation_id"],
+        message_id=elsewhere["message_id"],
+        in_reply_to=asked["message_id"],
+        seq=1,
+        text="x",
+    )
+    # Whether a message ID exists in a conversation Alice cannot read is not
+    # hers to learn: the draft is decided by her own conversation only.
+    assert response.status_code == 202, response.text
+
+
+@pytest.mark.asyncio
+async def test_a_sender_is_bounded_across_its_mails(draft_app, monkeypatch):
+    env = draft_app
+    # One window for the whole test: no window boundary can fall between drafts.
+    monkeypatch.setattr(messages_module, "MAX_SENDER_DRAFTS_PER_WINDOW", 2)
+    monkeypatch.setattr(messages_module, "SENDER_DRAFT_WINDOW_SECONDS", 60)
+    asked = await _mail(env, sender="bob", to="alice")
+    payload = dict(
+        conversation_id=asked["conversation_id"],
+        in_reply_to=asked["message_id"],
+        seq=1,
+        text="x",
+    )
+    # A new message ID for every draft escapes the per-mail hold, not this one.
+    for _ in range(2):
+        accepted = await _draft(env, sender="alice", message_id=str(uuid4()), **payload)
+        assert accepted.status_code == 202, accepted.text
+    held = await _draft(env, sender="alice", message_id=str(uuid4()), **payload)
+    assert held.status_code == 429, held.text
+    theirs = await _draft(env, sender="bob", message_id=str(uuid4()), **payload)
+    assert theirs.status_code == 202, theirs.text

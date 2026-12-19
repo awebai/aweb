@@ -21,6 +21,8 @@ from messaging_actor_support import (
 )
 from test_messages_http import _federated_mail_payload, _registered_routing_pair
 
+__all__ = ["route_pair"]
+
 
 async def _request(env, actor, method, path, payload=None):
     raw = json.dumps(payload).encode() if payload is not None else b""
@@ -179,11 +181,15 @@ async def test_verified_domain_contact_native(route_pair):
     replacement_key = await _replace_domain_controller(
         route_pair, world.target, "sender.test"
     )
-    # This journey compresses several separate account operations. Advance
-    # the disposable bucket clock before the next operator action.
-    await world.target.node.server.db.get_manager("aweb").execute(
-        "UPDATE {{tables.federation_authority_token_buckets}} "
-        "SET refilled_at=clock_timestamp() - INTERVAL '1 minute'"
+    # Let the disposable authority buckets refill before the next operator
+    # action. The product allows a burst of five at one token per two seconds.
+    await world.target.node.db.fetch_value(
+        """
+        SELECT pg_sleep(GREATEST(0, MAX(
+            2 * (5 - tokens) - EXTRACT(EPOCH FROM (clock_timestamp() - refilled_at))
+        )))
+        FROM {{tables.federation_authority_token_buckets}}
+        """
     )
     allowed = await send(second)
     await _assert_verified_delivery(env, recipient, second, allowed)

@@ -39,7 +39,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import release, servers
+from . import images, release, servers
 from .config import load, select_manifest, select_target
 from .errors import Infrastructure, Refused
 from .executor import LOGS, Executor
@@ -57,9 +57,27 @@ def prefixed(files):
     return {name: "sha256:" + digest for name, digest in files.items()}
 
 
+def founder_diagnostic(args):
+    return getattr(args, "diagnostic", None) == "hosted-founder"
+
+
 def admit(args):
-    """Refuse before any machine is touched unless the request is one of the two shapes."""
-    if args.intent != "train":
+    """Refuse before any machine is touched; only the named founder diagnostic is partial."""
+    if founder_diagnostic(args):
+        if args.project != "aweb-cloud" or args.intent != "branch":
+            raise Refused("hosted-founder is only an aweb-cloud branch diagnostic")
+        if (
+            args.image
+            or args.image_archive
+            or args.files
+            or args.aweb_source
+            or not args.pair
+            or not args.sink_repo
+        ):
+            raise Refused(
+                "hosted-founder needs source, sink and installed pair; no release inputs"
+            )
+    elif args.intent != "train":
         raise Refused("a project receipt is a full gate: pass --intent train")
     if args.stages or args.command or args.target or args.type:
         raise Refused(
@@ -71,15 +89,29 @@ def admit(args):
         raise Refused("--sha must be a full lowercase commit SHA")
     if args.project != "servers" and args.steps:
         raise Refused("--steps is the servers project's input")
+    journeys_project = (
+        args.project in release.CLOUD_PROJECTS
+        and release.CLOUD_PROJECTS[args.project].journeys
+    )
+    if args.sink_repo and not journeys_project:
+        raise Refused(
+            "--sink-repo is the mail sink of aweb-cloud's journeys stage, not this project's input"
+        )
+    if (args.pair or args.pair_receipt_sha256) and not journeys_project:
+        raise Refused(
+            "--pair is the installed client of aweb-cloud's journeys stage, not this project's input"
+        )
+    if bool(args.pair) != bool(args.pair_receipt_sha256):
+        raise Refused("--pair and --pair-receipt-sha256 go together")
     if args.project == "servers":
-        if args.files or args.image or args.aweb_source:
+        if args.files or args.image or args.image_archive or args.aweb_source:
             raise Refused(
                 "--files, --image and --aweb-source are aweb's and Cloud's inputs, not servers'"
             )
         if not args.steps:
             raise Refused("--project servers needs --steps, the reviewed spec")
     elif args.project == "aweb":
-        if args.image or args.aweb_source:
+        if args.image or args.image_archive or args.aweb_source:
             raise Refused("--image and --aweb-source are Cloud's inputs, not aweb's")
     else:
         cloud = release.CLOUD_PROJECTS[args.project]
@@ -87,6 +119,8 @@ def admit(args):
             raise Refused(
                 "--files is aweb's input: Cloud installs aweb from PyPI per its lock"
             )
+        if args.image_archive and not args.image:
+            raise Refused("--image-archive is the export of the image --image names")
         if args.image and not release.IMAGE.fullmatch(args.image):
             raise Refused("--image must be <repository>@sha256:<index>")
         if (
@@ -251,6 +285,15 @@ def project_job(args, *, factory=None, out=None):
         "evidence": None,
         "vm_gate": {"exit": None, "infrastructure": None, "error": None},
     }
+    directory = None
+    if founder_diagnostic(args):
+        record.update(
+            kind="hosted-founder-diagnostic",
+            scope="diagnostic",
+            diagnostic="hosted-founder",
+            release_qualified=False,
+            requested_stages=["image", "founder"],
+        )
     try:
         admit(args)
         if not args.config:
@@ -283,7 +326,12 @@ def project_job(args, *, factory=None, out=None):
             record.update(files=prefixed(files), command="make candidate-gate")
         elif args.project == "servers":
             spec = servers.admit(
-                args.steps, repo, args.sha, config.get("servers_root_specs", [])
+                args.steps,
+                repo,
+                args.sha,
+                config.get("servers_root_specs", []),
+                config.get("state_root"),
+                config.get("servers_cloud_indexes", []),
             )
             record.update(
                 command=servers.command(spec["spec_sha256"], spec["root"]),
@@ -306,10 +354,29 @@ def project_job(args, *, factory=None, out=None):
                 cloud.release_command(args.image) if args.image else cloud.gate_command
             )
             record["aweb_source"] = args.aweb_source
+            if founder_diagnostic(args):
+                release.require_founder_selector(repo, args.sha)
+                record["command"] = "GATE_STAGES='image founder' " + cloud.gate_command
+            if cloud.journeys:
+                sink = journeys_sink(args, repo)
+                record["journeys"] = sink and {
+                    "repository": str(Path(args.sink_repo).resolve()),
+                    "file": sink["file"],
+                    "commit": sink["commit"],
+                    "file_sha256": "sha256:" + sink["sha256"],
+                }
+                record["installed_pair"] = installed_pair(args, repo, record, platform)
         run_id = "vm-" + uuid.uuid4().hex
         record["run_id"] = run_id
+        if record.get("installed_pair"):
+            record["installed_pair"]["private_directory"] = (
+                release.PRIVATE_PREFIX + run_id
+            )
         directory = Path(config["state_root"]) / "runs" / run_id
         directory.mkdir(parents=True, mode=0o700)
+        if args.project == "servers":
+            # Each image's run-owned copy is frozen and read back before any machine exists.
+            record["images"] = images.stage(spec["images"], directory)
         if backend != "native":
             target = SimpleNamespace(
                 target=backend,
@@ -360,6 +427,7 @@ def project_job(args, *, factory=None, out=None):
         else:
             runtime, image = cloud_runtime(
                 args,
+                record,
                 config,
                 backend,
                 machine,
@@ -397,6 +465,8 @@ def project_job(args, *, factory=None, out=None):
             architecture.read_text().split() if architecture.exists() else None
         )
         if args.project == "servers":
+            for name, image in record["images"].items():
+                image["guest"] = images.guest_record(directory, name)
             record["result"], record["suite_exit"] = servers.result(evidence)
             record["result_error"] = servers.infrastructure(record)
             if record["result"]:
@@ -436,11 +506,24 @@ def project_job(args, *, factory=None, out=None):
                 )
             # Both Cloud gates are green only when their own summary shows every
             # stage PASSED; a missing row reads MISSING and is red.
-            record["stages"] = release.cloud_stage_verdicts(evidence, args.sha, cloud)
+            if founder_diagnostic(args):
+                record["stages"] = release.founder_stage_verdicts(evidence, args.sha)
+            else:
+                record["stages"] = release.cloud_stage_verdicts(
+                    evidence,
+                    args.sha,
+                    cloud,
+                    journeys=bool(record.get("journeys")),
+                    pair_row=(record.get("installed_pair") or {}).get("row"),
+                )
     except (Refused, Infrastructure) as exc:
         record["vm_gate"].update(
             infrastructure=exc.classification, error=str(exc), exit=int(exc.exit_code)
         )
+    finally:
+        # The run's image copies go on every path; the retained originals stay.
+        if directory is not None:
+            images.unstage(directory)
     code = exit_code(record)
     record["exit"] = code
     Path(args.receipt).write_text(json.dumps(record, indent=2) + "\n")
@@ -477,8 +560,58 @@ def servers_runtime(config, launcher, directory, target, run_id, spec, factory):
     )
 
 
+def journeys_sink(args, repo):
+    """The admitted head's mail sink, or None for a head without journeys.
+
+    A head without a journeys stage keeps the four-stage contract and takes no
+    --sink-repo; a head with one needs it, and its pinned commit and bytes there."""
+    sink = release.cloud_journeys(repo, args.sha)
+    if sink is None:
+        if args.sink_repo:
+            raise Refused(
+                f"{args.sha}'s gate has no journeys stage: it takes no --sink-repo"
+            )
+        return None
+    if not args.sink_repo:
+        raise Refused(
+            f"{args.sha}'s gate has a journeys stage: pass --sink-repo, a clone holding "
+            f"{sink['file']} at {sink['commit']}"
+        )
+    return sink
+
+
+def installed_pair(args, repo, record, platform):
+    """The admitted head's installed client pair, or None.
+
+    A head whose scripts/gate.py names an INSTALLED_PAIR_ROW needs --pair and its
+    receipt pin, admitted here against the machine's platform; a head that names
+    none takes no --pair. The row joins the stages the run must show PASSED."""
+    row = (
+        "founder"
+        if founder_diagnostic(args)
+        else release.installed_pair_row(repo, args.sha)
+    )
+    if row is None:
+        if args.pair:
+            raise Refused(
+                f"{args.sha}'s gate names no INSTALLED_PAIR_ROW: it takes no --pair"
+            )
+        return None
+    if not record.get("journeys"):
+        raise Refused(
+            f"{args.sha}'s gate names INSTALLED_PAIR_ROW without a journeys stage"
+        )
+    if not args.pair:
+        raise Refused(
+            f"{args.sha}'s gate names INSTALLED_PAIR_ROW {row}: pass --pair and --pair-receipt-sha256"
+        )
+    admitted = release.admit_pair(Path(args.pair), args.pair_receipt_sha256, platform)
+    return {"row": row, **admitted}
+
+
 def cloud_runtime(
     args,
+    record,
     config,
     backend,
     machine,
@@ -524,7 +657,27 @@ def cloud_runtime(
     archive = None if gate_only else directory / "cloud-image.tar"
     # Cloud's gate proves the index and its amd64 member separately: the guest
     # gets the index as its release image and runs the member resolved here.
-    image = None if gate_only else release.image_archive(args.image, run_id, archive)
+    if gate_only:
+        image = None
+    elif args.image_archive:
+        image = release.exported_image_archive(
+            args.image, args.image_archive, args.sha, run_id, archive
+        )
+    else:
+        image = release.image_archive(args.image, run_id, archive)
+    sink = sink_path = None
+    if record.get("journeys"):
+        sink_path = directory / "sink.bundle"
+        pinned = {
+            "file": record["journeys"]["file"],
+            "commit": record["journeys"]["commit"],
+            "sha256": record["journeys"]["file_sha256"].removeprefix("sha256:"),
+        }
+        sink_sha256 = release.sink_bundle(
+            Path(args.sink_repo).resolve(), pinned, sink_path
+        )
+        record["journeys"]["bundle_sha256"] = "sha256:" + sink_sha256
+        sink = {**pinned, "bundle_sha256": sink_sha256}
     script = partial(
         release.guest_script,
         cloud_sha=args.sha,
@@ -535,8 +688,27 @@ def cloud_runtime(
         lock_source_sha=args.aweb_source,
         cloud_target="gate" if gate_only else "release-gate",
         cloud=release.CLOUD_PROJECTS[args.project],
+        sink=sink,
+        pair=record.get("installed_pair"),
+        private=(record.get("installed_pair") or {}).get("private_directory"),
+        founder_diagnostic=founder_diagnostic(args),
     )
-    inputs = {"bundle": bundle, "archive": archive, "hermes_key": key}
+    pair_source = None
+    if record.get("installed_pair"):
+        # The pair's own source commit, from the operator's aweb repository, bound to the admitted receipt.
+        path = directory / "pair-source.bundle"
+        digest = release.pair_source_bundle(aweb_repo, record["installed_pair"], path)
+        record["installed_pair"]["source_bundle_sha256"] = "sha256:" + digest
+        pair_source = {"bundle": path, "sha256": digest}
+    inputs = {
+        "bundle": bundle,
+        "archive": archive,
+        "hermes_key": key,
+        "sink": sink_path,
+        "pair_source": pair_source,
+        "pair": record.get("installed_pair"),
+        "private": (record.get("installed_pair") or {}).get("private_directory"),
+    }
     if backend == "native":
         from .native import NativeRuntime
 

@@ -44,6 +44,9 @@ type teamAdmissionRequest struct {
 	effect     seatBindingEffect
 	teamDIDKey string
 	ends       time.Time
+	text       string
+	madeAt     string
+	endsAt     string
 	// digest is the sha256 of the signed request's exact bytes.
 	digest string
 }
@@ -51,24 +54,28 @@ type teamAdmissionRequest struct {
 // signTeamAdmissionRequest is machine's request, made at now, that the holder
 // of effect's team's key admit effect's agent.
 func signTeamAdmissionRequest(effect seatBindingEffect, teamDIDKey string, machine ed25519.PrivateKey, now time.Time) ([]byte, error) {
-	b := effect.binding
-	chain, err := awid.EncodeIDChainHeader(effect.evidence.seatChain)
+	request, err := teamAdmissionRequestText(effect, teamDIDKey, now.UTC().Format(time.RFC3339), now.Add(teamAdmissionRequestLife).UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, err
 	}
-	request, err := awid.CanonicalJSONValue(map[string]any{
-		"made_at": now.UTC().Format(time.RFC3339), "ends_at": now.Add(teamAdmissionRequestLife).UTC().Format(time.RFC3339),
+	signed, err := awid.CanonicalJSONValue(map[string]any{"request": request, "signature": signaturewire.SignStd(machine, []byte(teamAdmissionRequestType+request))})
+	return []byte(signed), err
+}
+
+func teamAdmissionRequestText(effect seatBindingEffect, teamDIDKey, madeAt, endsAt string) (string, error) {
+	b := effect.binding
+	chain, err := awid.EncodeIDChainHeader(effect.evidence.seatChain)
+	if err != nil {
+		return "", err
+	}
+	return awid.CanonicalJSONValue(map[string]any{
+		"made_at": madeAt, "ends_at": endsAt,
 		"team":       map[string]any{"namespace": b.Team.Namespace, "name": b.Team.Name, "did_key": teamDIDKey, "registry_url": b.Team.RegistryURL, "server_url": b.Team.APIBase},
 		"person":     b.Person,
 		"machine":    map[string]any{"id": b.Issuer.ID, "did_key": b.Issuer.DIDKey, "domain": b.Issuer.Domain, "registry_url": b.Issuer.RegistryURL},
 		"agent":      map[string]any{"did_key": effect.seat.DIDKey, "name": effect.arguments["name"], "id_chain": chain},
 		"membership": base64.StdEncoding.EncodeToString(effect.evidence.membership),
 	})
-	if err != nil {
-		return nil, err
-	}
-	signed, err := awid.CanonicalJSONValue(map[string]any{"request": request, "signature": signaturewire.SignStd(machine, []byte(teamAdmissionRequestType+request))})
-	return []byte(signed), err
 }
 
 // readTeamAdmissionRequest reads a signed request, which must be its machine's
@@ -118,7 +125,11 @@ func readTeamAdmissionRequest(signed []byte) (*teamAdmissionRequest, error) {
 		return nil, seatBindingInputRefusal("request.machine.did_key: %v", err)
 	}
 	signature, err := signaturewire.DecodeStdStrict(encoded)
-	if err != nil || !ed25519.Verify(key, []byte(teamAdmissionRequestType+text), signature) {
+	if err != nil || !signaturewire.Verify(signaturewire.Proof{
+		PublicKey: key,
+		Payload:   []byte(teamAdmissionRequestType + text),
+		Signature: signature,
+	}) {
 		return nil, seatBindingMismatch("the request is not signed by the machine it names")
 	}
 	endsAt, err := requestEnds(made, ends)
@@ -144,6 +155,7 @@ func readTeamAdmissionRequest(signed []byte) (*teamAdmissionRequest, error) {
 	digest := sha256.Sum256(signed)
 	return &teamAdmissionRequest{
 		teamDIDKey: teamDIDKey, ends: endsAt, digest: hex.EncodeToString(digest[:]),
+		text: text, madeAt: made, endsAt: ends,
 		effect: seatBindingEffect{
 			operation: "admit", attemptKey: bindingID, intent: id, seat: seatBindingSeat{DIDKey: did}, membership: &ref, evidence: evidence,
 			arguments: map[string]any{"team": team.Name, "namespace": team.Namespace, "did": did, "name": alias, "registry_url": team.RegistryURL},
@@ -230,6 +242,10 @@ func (held heldTeam) mustBe(team seatBindingTeam, teamDIDKey string) error {
 // read for another team, and nothing is signed or registered once the request
 // has ended.
 func answerTeamAdmission(ctx context.Context, held heldTeam, request *teamAdmissionRequest, resolver awid.TXTResolver) (teamAdmissionAnswer, error) {
+	return answerTeamAdmissionWith(ctx, held, request, resolver, founderAdmissionKeeper(held.home))
+}
+
+func answerTeamAdmissionWith(ctx context.Context, held heldTeam, request *teamAdmissionRequest, resolver awid.TXTResolver, keeper admissionKeeper) (teamAdmissionAnswer, error) {
 	team := request.effect.binding.Team
 	if err := held.mustBe(team, request.teamDIDKey); err != nil {
 		return teamAdmissionAnswer{}, err
@@ -251,7 +267,7 @@ func answerTeamAdmission(ctx context.Context, held heldTeam, request *teamAdmiss
 	if err := checkTeamWithoutPowers(ctx, resolver, team); err != nil {
 		return refuseWith(err)
 	}
-	out, err := executeGuardedAdmit(ctx, keyHolderAdmission(ctx, held.home, request, resolver), request.effect, resolver)
+	out, err := executeGuardedAdmit(ctx, keyHolderAdmission(ctx, keeper, request, resolver), request.effect, resolver)
 	if err != nil {
 		return refuseWith(err)
 	}
@@ -273,14 +289,27 @@ func answerTeamAdmission(ctx context.Context, held heldTeam, request *teamAdmiss
 	return teamAdmissionAnswer{certificate: cert}, nil
 }
 
-// keyHolderAdmission is the founder home's answer to a hand-off, as it answers
-// a request with nobody asked: the key it signs with is the one the request
-// names, for a team that still has no powers over the organisation, and for an
-// agent the team's registry has no certificate of, current or revoked, and
-// whose name is free.
-func keyHolderAdmission(ctx context.Context, home string, request *teamAdmissionRequest, resolver awid.TXTResolver) admissionKeeper {
-	keeper := founderAdmissionKeeper(home)
+// keyHolderAdmission applies the same request checks to either holder's keeper.
+// A new admission uses the requested team key for an ordinary team and an
+// unused agent key and name. Recovery rechecks the request before using the
+// keeper's retained certificate.
+func keyHolderAdmission(ctx context.Context, keeper admissionKeeper, request *teamAdmissionRequest, resolver awid.TXTResolver) admissionKeeper {
 	open, sign := keeper.issuer, keeper.signing
+	keeper.checkRecovery = func(ctx context.Context, effect seatBindingEffect, record *admissionRecord, resolver awid.TXTResolver) error {
+		// A retained certificate is scoped to the seat and team. The request
+		// still has to prove whose agent it is and that the person may admit it.
+		membership, readAt, err := keeper.admissible(ctx, effect, resolver)
+		if err != nil {
+			return err
+		}
+		if membership.TeamDIDKey != request.teamDIDKey || record.TeamDIDKey != request.teamDIDKey {
+			return seatBindingMismatch("the retained admission and current membership are not under the requested team key")
+		}
+		if err := requireLiveEvidence(readAt); err != nil {
+			return err
+		}
+		return request.live()
+	}
 	keeper.issuer = func(ctx context.Context, b seatBinding, teamDIDKey string, resolver awid.TXTResolver) (teamMembershipIssuer, func(), error) {
 		if teamDIDKey != request.teamDIDKey {
 			return teamMembershipIssuer{}, nil, seatBindingMismatch("the request names team %s's key as %s, and the person's membership as %s", b.Team.ID, request.teamDIDKey, teamDIDKey)
@@ -296,7 +325,13 @@ func keyHolderAdmission(ctx context.Context, home string, request *teamAdmission
 			if err := checkTeamWithoutPowers(ctx, resolver, b.Team); err != nil {
 				return err
 			}
-			certificates, err := issuer.Registry.ListCertificates(ctx, issuer.RegistryURL, b.Team.Namespace, b.Team.Name, false, issuer.Key)
+			list := issuer.listMembers
+			if list == nil {
+				list = func(ctx context.Context) ([]awid.RegistryCertificate, error) {
+					return issuer.Registry.ListCertificates(ctx, issuer.RegistryURL, b.Team.Namespace, b.Team.Name, false, issuer.Key)
+				}
+			}
+			certificates, err := list(ctx)
 			if err != nil {
 				return &holderFault{err}
 			}

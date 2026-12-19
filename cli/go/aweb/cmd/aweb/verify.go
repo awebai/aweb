@@ -344,11 +344,31 @@ func formatVerifiedMessage(v any) string {
 	if out.IdentityValid != nil && !*out.IdentityValid {
 		return fmt.Sprintf("%s\nHuman: invalid (%s)\n", out.ID, out.Reason)
 	}
-	human := "none"
-	if out.HumanID != nil {
-		human = *out.HumanID
+	return formatWhoAnswer(out)
+}
+
+// formatWhoAnswer is aw's formatWho (cli/go/cmd/aw/who.go): the nearest
+// human, no human, or any other outcome with its reason, then a verified
+// chain from its domain.
+func formatWhoAnswer(out whoAnswer) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n", out.ID)
+	switch out.Outcome {
+	case "nearest_human":
+		fmt.Fprintf(&b, "Nearest human: %s\n", *out.HumanID)
+	case "no_human":
+		fmt.Fprintf(&b, "No human: no human in its chain\n")
+	default:
+		fmt.Fprintf(&b, "Human: %s (%s)\n", out.Outcome, out.Reason)
 	}
-	return fmt.Sprintf("%s\nOutcome: %s\nHuman: %s\n", out.ID, out.Outcome, human)
+	if len(out.Chain) > 0 {
+		fmt.Fprintf(&b, "Chain: %s", out.Domain)
+		for _, link := range out.Chain {
+			fmt.Fprintf(&b, " -> %s (%s)", link.ID, link.Kind)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
 }
 
 // exportMailEnvelope is aw's: the one exact message's original signed bytes,

@@ -1,11 +1,11 @@
 name: Fast repository checks
 
-# Run four independent checks on pull requests and main. The full landing and
-# release suites run through vm-gate.
+# Run fast repository checks on pull requests and main. Check product table
+# writes on one-organisation pushes as well.
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, one-organisation]
   workflow_dispatch:
 
 permissions:
@@ -36,6 +36,7 @@ jobs:
 
   extension-docs:
     name: Extension docs
+    if: github.event_name != 'push' || github.ref != 'refs/heads/one-organisation'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -48,6 +49,7 @@ jobs:
 
   commit-hook:
     name: Commit hook
+    if: github.event_name != 'push' || github.ref != 'refs/heads/one-organisation'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -200,13 +200,17 @@ def verify_statement(
 class FeedView:
     """One issuer's applied feed, published to admission as one coherent view."""
 
-    def __init__(self, *, issuer: str, registry_key: bytes) -> None:
+    def __init__(
+        self, *, issuer: str, registry_key: bytes, max_denies: int | None = None
+    ) -> None:
         self.issuer = issuer
         self.registry_key = registry_key
+        self._max_denies = max_denies
         self._lock = threading.Lock()
         self._floor: int | None = None
         self._applied: int | None = None
         self._complete = False
+        self._overflow_cut = 0
         # The signed times of complete heads this view has applied.
         self._observations: frozenset[datetime] = frozenset()
         self._denies: dict[str, datetime] = {}
@@ -293,6 +297,25 @@ class FeedView:
                 if cut == applied and observed_at is not None:
                     self._observe(observed_at, now)
                 return
+            if now is not None:
+                # Only once the earliest possible time proves it expired.
+                while self._expiry and self._expiry[0][0] <= now.earliest:
+                    until, handle = heapq.heappop(self._expiry)
+                    if self._denies.get(handle) == until:
+                        del self._denies[handle]
+            if (
+                self._max_denies is not None
+                and max(len(self._denies), len(self._expiry)) + len(handles)
+                > self._max_denies
+            ):
+                # Keep the prefix and live denies. A replay signed before this
+                # range cannot restore readiness while the range is unapplied.
+                self._complete = False
+                self._overflow_cut = max(self._overflow_cut, cut)
+                raise _refuse(
+                    StandingRefusalReason.BAD_RANGE,
+                    "the registry's feed exceeds the retained deny limit",
+                )
             if self._applied is None:
                 self._floor = 0
             # Each handle committed before this read reached us, so before the
@@ -312,15 +335,9 @@ class FeedView:
                 if until is not _RETAIN_WITHOUT_BOUND:
                     heapq.heappush(self._expiry, (until, handle))
             self._applied = cut
-            if observed_at is not None:
+            if observed_at is not None and cut >= self._overflow_cut:
                 self._complete = True
                 self._observe(observed_at, now)
-            if now is not None:
-                # Only once the earliest possible time proves it expired.
-                while self._expiry and self._expiry[0][0] <= now.earliest:
-                    until, handle = heapq.heappop(self._expiry)
-                    if self._denies.get(handle) == until:
-                        del self._denies[handle]
 
     def _observe(self, observed_at: datetime, now: TimeInterval | None) -> None:
         """Keep an applied head's time beside the earlier ones still in use.
@@ -429,6 +446,7 @@ class FeedFollower:
         reader,
         clock: Callable[[], TimeInterval | None],
         pinned_key: bytes | None = None,
+        max_denies: int | None = None,
         key_retry: timedelta = timedelta(minutes=1),
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -437,6 +455,7 @@ class FeedFollower:
         self._reader = reader
         self._clock = clock
         self._pinned = pinned_key is not None
+        self._max_denies = max_denies
         self._key_retry = key_retry
         self._key_read_at: float | None = None
         # Refresh requests, counted: a read serves only those made before
@@ -444,8 +463,11 @@ class FeedFollower:
         self._refresh_requests = 0
         self._refresh_served = 0
         self.registry_key: bytes | None = pinned_key
-        self.view: FeedView | None = (
-            FeedView(issuer=issuer, registry_key=pinned_key) if pinned_key else None
+        self.view: FeedView | None = self._new_view(pinned_key) if pinned_key else None
+
+    def _new_view(self, key: bytes) -> FeedView:
+        return FeedView(
+            issuer=self.issuer, registry_key=key, max_denies=self._max_denies
         )
 
     async def _read_key(self) -> bytes:
@@ -466,7 +488,7 @@ class FeedFollower:
         if key != self.registry_key:
             self.registry_key = key
             if self.view is None:
-                self.view = FeedView(issuer=self.issuer, registry_key=key)
+                self.view = self._new_view(key)
             else:
                 self.view.rekey(key)
         return True
@@ -522,9 +544,14 @@ class FeedFollower:
                 return
             after = following
 
-    async def run(self, *, poll_interval: float = 5.0) -> None:
-        """Keep the view fresh until cancelled; errors leave it to go stale."""
-        while True:
+    async def run(
+        self,
+        *,
+        poll_interval: float = 5.0,
+        keep_following: Callable[[], bool] | None = None,
+    ) -> None:
+        """Keep the view fresh while needed; errors leave it to go stale."""
+        while keep_following is None or keep_following():
             try:
                 await self.sync_once()
             except (RegistryError, httpx.HTTPError, ValueError, StandingRefusal):

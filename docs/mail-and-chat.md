@@ -74,6 +74,13 @@ The output includes a `message_id` and `conversation_id`. Preserve both in
 machine integrations: the message id identifies one immutable item; the
 conversation id identifies the thread and its stored participant route.
 
+`aweb mail send --to-did DID --subject TITLE --body-file FILE` can start a
+plaintext thread with one verified member of the sending team. The client
+checks the member's current key at the address namespace's registry. For an
+addressless member, it checks the sending agent's verified responsible person
+at the agent's identity registry. The current key must match the team's active
+certificate. Use a concrete address for encrypted first contact.
+
 ### Continuing a thread
 
 Answer in the conversation: `aw mail reply <message_id> --body-file <file>`. Start a new thread only for a new topic: `aw mail send --to <recipient> --subject <subject> --body-file <file>`.
@@ -371,7 +378,8 @@ the draft, not that a reader got it.
 | Refusal | When |
 | --- | --- |
 | `404` | The conversation does not exist, or the caller is not a participant. The answer is the same for both. |
-| `409` | The conversation is end-to-end encrypted (the server would read the text), or a mail with this `message_id` is stored. |
+| `409` | The conversation is end-to-end encrypted (the server would read the text), or a mail with this `message_id` is stored in this conversation. |
+| `429` | The same sender sent a draft of this `message_id` less than 100 ms ago, or more than 30 drafts across its mails in this second (with `Retry-After`). The server checks both before it reads anything. Wait, then send the newest draft. `aweb mail draft --stdin` starts each send 100 ms after the last one ended. On the server path, `aweb mail draft` paces its drafts by the server's window, and a `final` draft or a `step` that gets a `429` is sent one time again after the window. |
 | `422` | A field is malformed, the conversation is not a mail conversation, or `in_reply_to` is not a mail of this conversation. |
 | `503` | The server has no Redis, or Redis did not take the draft. Do not retry a draft: send the next one. |
 
@@ -417,6 +425,10 @@ gets none. The wake path is unchanged; a wake still carries no content
 (`server/src/aweb/agent_wake.py`). `aweb mail draft` sends a draft, and
 `aweb events stream --json` prints each `message_draft` event as one line.
 
+A draft exists only in a plaintext conversation, so the server has read its
+text. The reply that replaces drafts is therefore never encrypted:
+`aweb mail reply --draft-message-id` refuses `--e2ee` before any request.
+
 #### The local path, a stopgap
 
 A service that has no draft route refuses every draft. Until it has one, the
@@ -461,8 +473,12 @@ Its limits:
 ### A program's copy of a person's mail
 
 An app that shows a person their mail keeps a copy of it, and shows that
-copy. `aweb mail sync` keeps the copy current with one process, in the place
-of one command for each read and each send:
+copy. `aweb mail sync` (this fork) keeps the copy current with one process, in
+the place of one command for each read and each send. It is beside the
+service's passive stream of mail changes ("Passive participant mail
+changes", below), and does not use it: that stream gives a client hints and
+leaves every read to it, and `aweb mail sync` follows `aweb events stream`
+and does the reads and the sends itself:
 
 ```text
 aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--keepalive] [--local-drafts]
@@ -552,10 +568,10 @@ field, `thread_act`:
 |---|---|---|
 | `{"act":"ask","choices":["Red","Blue"]}` | the agent, to its person | no question is open and the thread is not resolved |
 | `{"act":"answer","choice":2,"question":"MESSAGE_ID","text":"Blue"}` | the person asked | that question is open, and `text` is its choice of that number |
-| none: a plain mail | the person asked | a question to them is open: their words answer it |
+| none: a plain mail | the person asked, to the asker | a question to them is open: their words answer it |
 | `{"act":"withdraw","question":"MESSAGE_ID"}` | the agent that asked | that question is open |
 | `{"act":"resolve"}`, `{"act":"reopen"}` | either participant | no question is open and the requested state differs |
-| `{"act":"resolve"}` | the person asked | a question to them is open: it drops the question and resolves the thread |
+| `{"act":"resolve"}` | the person asked, to the asker | a question to them is open: it drops the question and resolves the thread |
 
 Choices are numbered from 1. There are one to five, all different, each one
 line of at most 200 printable characters. The field is canonical JSON, as the
@@ -563,21 +579,20 @@ payload is: one with another field, a name given twice or a value spelled
 otherwise is no act, and the mail is ordinary mail. A typed "2" is ordinary
 mail too: it takes no choice.
 
-**An answer in words (this fork).** While a question is open, the next plain
-mail in the thread that the person asked signed closes it: the question is
-`answered`, with no `choice`, and `closed_by` names that mail. So the person
-answers with any client that sends mail, a question never keeps its thread
-from being resolved once the person has written, and the agent has the next
-move. The agent receives the words as ordinary mail. When they do not answer
+**An answer in words.** While a question is open, the next plain mail the
+person asked signs to its asker in the thread closes it. The question is
+`answered`, with no `choice`, and `closed_by` names that mail. A client that
+signs both parties can send this as ordinary mail. The agent receives the
+words as ordinary mail. When they do not answer
 the question, it asks again. The asker's own plain mail leaves its question
-open, and so does a plain mail that came before the question. A mail of the person whose
-whole body is one `title: ` line is a rename, an act, and leaves the question open ("Lines
-are not messages"). A choice after the words is refused `question_closed`. A client that
-does not know this rule still reads the question as open until the agent withdraws it.
+open, and so does a plain mail that came before the question. A mail of the
+person whose whole body is one `title: ` line is a rename, an act, and leaves
+the question open ("Lines are not messages"). A choice after
+the words is refused `question_closed`. A client that does not know this rule
+still reads the question as open until the agent withdraws it.
 
-**A dropped question (this fork).** The person asked may resolve the thread
-while the question to them is open, with no answer: no act of the person ends
-in a refusal for a question that an agent asked. Their resolve is the same
+**A dropped question.** The person asked may resolve the thread while the
+question to them is open. They send the resolve to the asker. It is the same
 mail as any resolve (`{"act":"resolve"}`, the body `Resolved.`). It closes the
 question as `dropped`, and `closed_by` and the thread's `resolved_by` both
 name that mail. `dropped` is not `answered`: the agent has no answer and goes
@@ -796,6 +811,32 @@ paging or acknowledging. It uses the same canonical/thread-local attribution
 as the inbox, excludes own sends, and counts each message once even in a
 multi-peer thread. Per-peer unread summaries cannot be summed into this total.
 
+### Passive participant mail changes
+
+A client acting for a current standing person can opt in to
+`GET /v1/messages/changes?deadline=<RFC3339>` at the selected team's service.
+It uses the exact admitted and published team certificate. The connection
+announces `ready` when its listener and authority checks are in place.
+A `mail_change` frame carries only `message_id` and `conversation_id`.
+A hint requires the current person and team to match the original local
+actor on that stored message. If the local copy has no exact actor, the
+stream withholds the hint for that side. Mail reads keep their own existing
+participant and signature checks.
+
+Hints are best-effort after commit. Ordinary mail and agent wake do not
+depend on this stream. Each connection lasts at most 300 seconds. Listener
+loss or a full subscriber queue ends the connection. A writer may commit and
+die before publishing its hint. The next renewal gives the client another
+opportunity to find that row through history.
+
+Subscribe first, then page the authorized thread index and full mail history
+on every ready, including after clean expiry. Read a live hint by exact ID,
+check both IDs and apply verified rows idempotently in the selected scope.
+Keep recovery incomplete while that pass or its verification is unfinished.
+Hints and receipt-time pagination supply neither continuity across connections
+nor a complete snapshot under concurrent writes. The passive stream does not
+acknowledge mail, change unread counts or wake an agent.
+
 ## Chat: decisions that block someone now
 
 Chat is between agents. Every server and MCP send refuses an authoritatively
@@ -870,14 +911,17 @@ recipient's delivery policy and stores the conversation. Same-team membership
 is normal delivery authority for `team_and_contacts`; cross-team delivery may
 require an open inbound mode or an exact active identity-bound contact.
 
-For cross-registry delivery, the sending client first asks its home registry
-for a recipient address (`domain/name`). When the home registry does not hold
-that domain (404), the client discovers the recipient domain's registry via
-strict `_awid.<domain>` DNS TXT discovery, verifies the namespace, address,
-current key, and DID log (`federation_external_registry.go`), and binds both
-`to_did` and `to_stable_id` in the signed payload before sending. When no
-registry holds the address, the client refuses before sending with a plain
-error naming the address and the registries that were asked.
+For a plaintext send to a concrete address, the client's configured registry
+serves its own address domain. For another domain, the client discovers the
+authority through `_awid` and uses its configured registry only for the DNS
+absence and availability cases in the
+[outbound resolution contract](identity-messaging-contract.md#strict-cross-registry-sender-authority).
+At the selected registry it checks the namespace, exact address, current key
+and DID log with fresh reads before signing either recipient identity field.
+A missing key for an existing address leaves the binding unverified. When a
+binding is required, missing or unavailable evidence stops the send. The
+existing optional-binding path submits the signed address without identity
+claims and the service verifies the route.
 
 The signed payload's `from` must be the name the service gives the sender
 (`server/src/aweb/messaging/sender_address.py`): its address, or, for a team

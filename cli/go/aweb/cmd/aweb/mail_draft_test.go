@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -49,7 +51,7 @@ func TestSendDraftLinesSendsEachLineUntilTheInputEnds(t *testing.T) {
 	}()
 	var sent []awid.MessageDraft
 	var errOut bytes.Buffer
-	err := sendDraftLines(context.Background(), reader, &errOut, func(_ context.Context, draft awid.MessageDraft) error {
+	err := sendDraftLines(context.Background(), reader, &errOut, 0, func(_ context.Context, draft awid.MessageDraft) error {
 		sent = append(sent, draft)
 		return nil
 	})
@@ -76,7 +78,7 @@ func TestSendDraftLinesKeepsOnlyTheNewestWaitingDraftOfEachMail(t *testing.T) {
 	var once sync.Once
 	done := make(chan error, 1)
 	go func() {
-		done <- sendDraftLines(context.Background(), reader, io.Discard, func(_ context.Context, draft awid.MessageDraft) error {
+		done <- sendDraftLines(context.Background(), reader, io.Discard, 0, func(_ context.Context, draft awid.MessageDraft) error {
 			once.Do(func() {
 				close(firstStarted)
 				<-release
@@ -132,7 +134,7 @@ func TestSendDraftLinesAStatusThatWaitsNeverReplacesTheAnswersText(t *testing.T)
 	var once sync.Once
 	done := make(chan error, 1)
 	go func() {
-		done <- sendDraftLines(context.Background(), reader, io.Discard, func(_ context.Context, draft awid.MessageDraft) error {
+		done <- sendDraftLines(context.Background(), reader, io.Discard, 0, func(_ context.Context, draft awid.MessageDraft) error {
 			once.Do(func() {
 				close(firstStarted)
 				<-release
@@ -197,7 +199,7 @@ func TestSendDraftLinesReportsABadLineAndAFailedSendAndGoesOn(t *testing.T) {
 	}()
 	var errOut bytes.Buffer
 	var sent []string
-	err := sendDraftLines(context.Background(), reader, &errOut, func(_ context.Context, draft awid.MessageDraft) error {
+	err := sendDraftLines(context.Background(), reader, &errOut, 0, func(_ context.Context, draft awid.MessageDraft) error {
 		if draft.MessageID == "m-1" {
 			return errors.New("503 Live drafts are not available now")
 		}
@@ -294,5 +296,97 @@ func TestADraftIsPrintedEveryTimeAndAMailOnce(t *testing.T) {
 	}
 	if !printed.firstTime(mail) || printed.firstTime(mail) {
 		t.Fatal("the mail that replaces the draft is printed once")
+	}
+}
+
+// The server takes one draft of a mail per sender per interval. The next
+// send starts at least that long after the last one ended, so a sender that
+// keeps to it is never refused.
+func TestSendDraftLinesWaitsTheIntervalAfterEachSend(t *testing.T) {
+	t.Parallel()
+	const interval = 40 * time.Millisecond
+	var lines strings.Builder
+	for _, id := range []string{"m-1", "m-2", "m-3"} {
+		lines.WriteString(draftJSON(t, id, 1, id, false))
+	}
+	var starts, ends []time.Time
+	err := sendDraftLines(context.Background(), strings.NewReader(lines.String()), io.Discard, interval, func(_ context.Context, draft awid.MessageDraft) error {
+		starts = append(starts, time.Now())
+		ends = append(ends, time.Now())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(starts) != 3 {
+		t.Fatalf("sent %d drafts, want 3", len(starts))
+	}
+	for i := 1; i < len(starts); i++ {
+		if gap := starts[i].Sub(ends[i-1]); gap < interval {
+			t.Fatalf("send %d started %v after the last one ended, want at least %v", i, gap, interval)
+		}
+	}
+}
+
+// A server answers 429 to a draft that comes too fast. The final draft and a
+// step are sent one time more after the wait, and only one time; a text
+// draft that is not final is dropped, like every other draft that fails.
+func TestSendDraftLinesSendsAFinalOrAStepOneTimeMoreAfterA429(t *testing.T) {
+	t.Parallel()
+	const (
+		text  = "1b2c3d4e-0000-4000-8000-000000000001"
+		final = "1b2c3d4e-0000-4000-8000-000000000002"
+		step  = "1b2c3d4e-0000-4000-8000-000000000003"
+	)
+	var mu sync.Mutex
+	posts := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/draft") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var draft awid.MessageDraft
+		if err := json.NewDecoder(r.Body).Decode(&draft); err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		posts[draft.MessageID]++
+		first := posts[draft.MessageID] == 1
+		mu.Unlock()
+		// Each mail's first draft is refused; the step's mail every time,
+		// with a Retry-After.
+		if draft.MessageID == step {
+			w.Header().Set("Retry-After", "0")
+		}
+		if first || draft.MessageID == step {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"detail":"At most one draft of a mail every 100 ms"}`))
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"status":"accepted"}`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := awid.New(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := draftJSON(t, text, 1, "so far", false) +
+		draftJSON(t, final, 1, "The whole mail.", true) +
+		draftKindJSON(t, step, 1, "step", "Run the tests", false)
+	var errOut bytes.Buffer
+	if err := sendDraftLines(context.Background(), strings.NewReader(input), &errOut, 5*time.Millisecond, client.SendMessageDraft); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for id, want := range map[string]int{text: 1, final: 2, step: 2} {
+		if posts[id] != want {
+			t.Fatalf("message %s was posted %d times, want %d (%v)", id, posts[id], want, posts)
+		}
+	}
+	report := errOut.String()
+	if !strings.Contains(report, "message "+text+":") || !strings.Contains(report, "message "+step+":") || strings.Contains(report, "message "+final+":") {
+		t.Fatalf("stderr:\n%s", report)
 	}
 }

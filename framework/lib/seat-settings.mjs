@@ -80,6 +80,14 @@ export function chooseTeam(asked) {
 /** chooseTeam over `teams` (a resolution's). */
 export const ownTeam = (teams) => chooseTeam(teams.map(({ label, team }) => ({ label, member: memberIn(team) })));
 
+/** Organisation starts leave admission to the hosted service or the team's delegated holder. */
+export function admissionSettings(person, state) {
+  if (!person.hosted_team) return { team_key_holder: true };
+  const invitations = join(state, "invitations");
+  mkdirSync(invitations, { recursive: true, mode: 0o700 });
+  return { hosted_invitation_file: join(invitations, randomUUID()) };
+}
+
 /** aweb.messaging's settings for a start of `resolution` (lib/instance-resolution.mjs), and the person they are
  *  for, or null when the soul takes no messaging. `member` is the person's membership, when ownTeam has read it. */
 export function seatSettings(resolution, member) {
@@ -103,22 +111,13 @@ export function seatSettings(resolution, member) {
   if (who.json.outcome !== "nearest_human" || who.json.human_id !== person.did_aw) {
     throw fail("E_MACHINE_NOT_ADDED", who.json.human_id ? `this machine was added by ${who.json.human_id}, not by you (${person.did_aw})` : `this machine's id does not answer to a person (${who.json.reason || who.json.outcome})`);
   }
-  // How the team admits the agent: by its founder's home, its hosted service's invitation, or the key
-  // holder on its founder's computer.
-  let admission;
-  if (person.founder_home) admission = { team_founder_home: person.founder_home };
-  else if (person.hosted_team) {
-    const invitations = join(state, "invitations");
-    mkdirSync(invitations, { recursive: true, mode: 0o700 });
-    admission = { hosted_invitation_file: join(invitations, randomUUID()) };
-  } else admission = { team_key_holder: true };
   const settings = {
     enrollment_identity_home: machine, enrollment_id: who.json.id, enrollment_domain: who.json.domain,
     enrollment_registry_url: person.registry_url, enrollment_person: person.did_aw,
     enrollment_result: enrollment, enrollment_result_sha256: digest(enrollment),
     client_path: client, client_sha256: digest(client),
     membership_handback: member.kept, membership_handback_sha256: member.sha256,
-    ...admission,
+    ...admissionSettings(person, state),
   };
   return { settings, person };
 }

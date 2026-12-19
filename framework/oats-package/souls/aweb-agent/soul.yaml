@@ -5,8 +5,11 @@ description: The agent that comes with aweb. It adds a soul or a team to your or
 work: workspace
 knowledge: none
 tasks: none
-# Its thread rules come from its own package, so it has them in every organisation.
+# Its thread rules come from its own package, so it has them in every organisation. Its body
+# names rules of the starter roles ("A thread whose matter is another domain's", "Pass a
+# matter on once"), so it loads them too.
 capabilities:
   aweb.threads: { from: here }
+  aweb.threads-starter-roles: { from: here }
 # It takes the threads that aweb cannot place, so it may hold top-level threads with the person.
 threads: { topLevel: true }

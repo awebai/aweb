@@ -149,11 +149,33 @@ func (r overriddenTXT) LookupTXT(ctx context.Context, name string) ([]string, er
 // teamID as the selected person, run by an agent, with no terminal.
 func namesAStartReads(t *testing.T, ctx context.Context, w foundedWorld, teamID string, selection personlocal.Selection) []string {
 	t.Helper()
+	pair := fixtureFrameworkPair(t)
+	node := exec.CommandContext(ctx, "node", "--input-type=module", "-e",
+		`const { namesIn } = await import(process.argv[1]);
+console.log(JSON.stringify(namesIn(process.argv[2], { did_aw: process.argv[3], domain: process.argv[4] })));`,
+		"file://"+filepath.Join(pair, "framework", "lib", "seat-settings.mjs"), teamID, selection.ID, selection.Domain)
+	node.Env = append(os.Environ(), clientZoneEnv+"="+w.stack.zoneAddress(), "CLAUDECODE=1", standinghome.EnvVar+"="+pair)
+	node.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	var stderr bytes.Buffer
+	node.Stderr = &stderr
+	answer, err := node.Output()
+	if err != nil {
+		t.Fatalf("read the names as a start does: %v\n%s", err, stderr.String())
+	}
+	var names []string
+	if err := json.Unmarshal(answer, &names); err != nil {
+		t.Fatalf("the names a start reads: %v\n%s", err, answer)
+	}
+	return names
+}
+
+// The framework runs the aweb beside it: here, this test binary.
+func fixtureFrameworkPair(t *testing.T) string {
+	t.Helper()
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The framework runs the aweb beside it: here, this test binary.
 	pair := canonicalDir(t)
 	framework := filepath.Join(pair, "framework")
 	if err := os.CopyFS(filepath.Join(framework, "lib"), os.DirFS("../../../../../framework/lib")); err != nil {
@@ -179,21 +201,5 @@ func namesAStartReads(t *testing.T, ctx context.Context, w foundedWorld, teamID 
 			t.Fatal(err)
 		}
 	}
-	node := exec.CommandContext(ctx, "node", "--input-type=module", "-e",
-		`const { namesIn } = await import(process.argv[1]);
-console.log(JSON.stringify(namesIn(process.argv[2], { did_aw: process.argv[3], domain: process.argv[4] })));`,
-		"file://"+filepath.Join(framework, "lib", "seat-settings.mjs"), teamID, selection.ID, selection.Domain)
-	node.Env = append(os.Environ(), clientZoneEnv+"="+w.stack.zoneAddress(), "CLAUDECODE=1", standinghome.EnvVar+"="+pair)
-	node.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	var stderr bytes.Buffer
-	node.Stderr = &stderr
-	answer, err := node.Output()
-	if err != nil {
-		t.Fatalf("read the names as a start does: %v\n%s", err, stderr.String())
-	}
-	var names []string
-	if err := json.Unmarshal(answer, &names); err != nil {
-		t.Fatalf("the names a start reads: %v\n%s", err, answer)
-	}
-	return names
+	return pair
 }
