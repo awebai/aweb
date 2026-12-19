@@ -646,7 +646,19 @@ recipient's delivery policy and stores the conversation. Same-team membership
 is normal delivery authority for `team_and_contacts`; cross-team delivery may
 require an open inbound mode or an exact active identity-bound contact.
 
-For cross-registry delivery, the receiving service verifies the sender through
+For a plaintext send to a concrete address, the client's configured registry
+serves its own address domain. For another domain, the client discovers the
+authority through `_awid` and uses its configured registry only for the DNS
+absence and availability cases in the
+[outbound resolution contract](identity-messaging-contract.md#strict-cross-registry-sender-authority).
+At the selected registry it checks the namespace, exact address, current key
+and DID log with fresh reads before signing either recipient identity field.
+A missing key for an existing address leaves the binding unverified. When a
+binding is required, missing or unavailable evidence stops the send. The
+existing optional-binding path submits the signed address without identity
+claims and the service verifies the route.
+
+On the receiving side, the service verifies the sender through
 the registry selected by the client-signed sender address, independently of its
 home registry. It may reuse a complete PostgreSQL authority cohort for at most
 60 seconds and then rereads the full source chain. That receiver bound does not
