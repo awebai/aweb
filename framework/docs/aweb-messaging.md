@@ -332,24 +332,40 @@ broker's.
 
 ## Retire
 
-An agent's id dies when it is retired. Retire undoes what the receipt it is
-handed proves the start did outside the home, and the kernel then removes the
-home, with the seat's key in it: the recovery copy leaves the seat's identity
-home out.
-- It removes the home's wake registration (`aweb wake deregister`), if it has one, and
-  revokes the seat's membership with the team's key, in the founder home that
-  admitted it (`aweb id team remove-member --founder-home`). In a hosted team,
-  whose key its service keeps, the seat's own key asks that service to end it
-  (`aweb id team leave`), and so it asks a team's key holder
-  (`aweb id team leave --key-holder`). Running any of them again changes
-  nothing.
+Explicit retirement of a local seat ends its membership and releases its
+name. Stopping a runtime keeps its identity. Ending a permanent agent's run
+leaves its permanent identity and address in place.
+
+Retire undoes the effects the seat receipt proves. After confirmation the
+kernel removes the home and the seat's key. The recovery copy excludes the
+seat identity home.
+
+- Retire removes the home's wake registration with `aweb wake deregister`.
+- For a connected own-domain seat it uses the receipt's exact workspace and
+  certificate with `aweb workspace delete WORKSPACE_ID --retire-member
+  --expect-certificate CERT`. The seat signs its own workspace delete and
+  the native client saves the confirmed cleanup before asking the selected
+  team controller to revoke. `--founder-home` uses the founder's existing
+  team key in its own home. `--key-holder` uses the existing remote leave
+  request. Retire keeps the home on uncertain or pending outcomes. A retry
+  with a confirmed cleanup receipt resumes revocation without a second
+  delete.
+- If connect began and its exact workspace is unconfirmed, the result is
+  `seat_workspace_unsettled`. Retire preserves the seat credential for
+  workspace cleanup before revocation.
+- If connect never began, retire releases the exact certificate through
+  `aweb id team remove-member --founder-home` or
+  `aweb id team leave --key-holder`. On a hosted team, the seat's own key
+  requests leave through the team's service and retire keeps the home
+  until that service confirms revocation.
+
 - A start that asked a key holder and ended unanswered is asked again: an
   admitted seat leaves, `key_holder_unanswered` leaves nothing to remove, and
   any other answer keeps the home (`seat_admission_unsettled`).
 - A step that fails keeps the home, and the next retire goes on:
-  `seat_wake_registered`, `seat_member`. `seat_member` is also the answer for
-  a team no founder home on this computer holds the key of; it names the
-  certificate for whoever holds the key to remove.
+  `seat_wake_registered`, `seat_member`, or `seat_workspace_unsettled`.
+  `seat_member` also reports a missing controller selector and names the
+  certificate to reconcile.
 - So does an admission whose outcome is not known (`seat_admission_unsettled`),
   or whose result is not the one the receipt pins
   (`seat_admission_unreadable`).
