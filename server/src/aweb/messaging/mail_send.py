@@ -136,6 +136,7 @@ from aweb.messaging.recipients import (
 )
 from aweb.messaging.runtime import MessagingRuntime
 from aweb.messaging.delivery_policy import DeliverySender, DeliveryPolicyRefused
+from aweb.messaging.delivery_policy import domain_authority_for_message
 from aweb.messaging.refusals import DeliveryRefusalCode
 from aweb.messaging.sender_address import sender_address as _sender_address
 from aweb.messaging.sender_address import sender_signature_address
@@ -1080,6 +1081,7 @@ async def _commit_mail_continuation(
     recipient: Mapping[str, Any],
     sender: DeliverySender,
     registry_client,
+    domain_authority=None,
 ) -> StoredMail:
     """Recheck stored-route policy and commit the message under its read locks."""
     if message.conversation_id is None:
@@ -1091,6 +1093,7 @@ async def _commit_mail_continuation(
         await admit_message_delivery(
             send_db,
             registry_client=registry_client,
+            domain_authority=domain_authority,
             recipient=recipient,
             recipient_did=message.recipient.did,
             to_agent_id=message.recipient.agent_id,
@@ -1239,6 +1242,7 @@ async def send_mail_conversation_continuation(
     await admit_message_delivery(
         db,
         registry_client=runtime.registry_client,
+        domain_authority=domain_authority_for_message(runtime, payload),
         recipient=recipient,
         recipient_did=recipient_participant["did"],
         to_agent_id=recipient.get("agent_id"),
@@ -1257,6 +1261,7 @@ async def send_mail_conversation_continuation(
                 db,
                 recipient=recipient,
                 registry_client=runtime.registry_client,
+                domain_authority=domain_authority_for_message(runtime, payload),
                 sender=DeliverySender(
                     did=sender_did,
                     address=sender_address,
@@ -1809,6 +1814,7 @@ async def _commit_new_local_mail(
         await authorize_message_delivery(
             send_db,
             registry_client=runtime.registry_client,
+            domain_authority=domain_authority_for_message(runtime, payload),
             recipient_agent=recipient,
             sender_did=sender_did,
             sender_address=sender_address,
@@ -1988,6 +1994,7 @@ async def _send_mail_to_resolved_target(
             await authorize_message_delivery(
                 db,
                 registry_client=runtime.registry_client,
+                domain_authority=domain_authority_for_message(runtime, payload),
                 recipient_agent=recipient,
                 sender_did=sender_did,
                 sender_address=sender_address,

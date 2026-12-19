@@ -70,6 +70,7 @@ from aweb.messaging.delivery_policy import (
     DeliveryAttempt,
     DeliverySender,
     authorize_delivery,
+    domain_authority_for_message,
 )
 from aweb.event_types import MutationEventType
 from aweb.message_events import ChatMessageSentContext
@@ -446,6 +447,7 @@ async def deliver_federated_chat(
         await authorize_message_delivery(
             db,
             registry_client=runtime.registry_client,
+            domain_authority=domain_authority_for_message(runtime, payload),
             recipient_agent=local,
             sender_did=sender_routing_did,
             sender_address=sender_address,
@@ -1226,6 +1228,7 @@ async def _preflight_named_chat(
             await authorize_message_delivery(
                 db,
                 registry_client=runtime.registry_client,
+                domain_authority=runtime.contact_domain_reader,
                 recipient_agent=row,
                 sender_did=actor_did,
                 sender_address=sender_address,
@@ -1562,6 +1565,7 @@ async def _resolve_session_target(
             await authorize_message_delivery(
                 db,
                 registry_client=runtime.registry_client,
+                domain_authority=runtime.contact_domain_reader,
                 recipient_agent=policy_recipient,
                 sender_did=actor_did,
                 sender_address=sender_address,
@@ -1621,7 +1625,12 @@ async def _dispatch_chat(
 
 
 async def _authorize_local_chat_commit(
-    db, *, auth: MessagingAuth, target: ChatTarget, runtime: MessagingRuntime
+    db,
+    *,
+    auth: MessagingAuth,
+    target: ChatTarget,
+    runtime: MessagingRuntime,
+    payload: CreateSessionRequest | SendMessageRequest,
 ) -> None:
     """Hold native policy rows through the write, using the one delivery rule.
 
@@ -1664,6 +1673,7 @@ async def _authorize_local_chat_commit(
                 sender=sender,
                 attempt=attempt,
                 registry_client=runtime.registry_client,
+                domain_authority=domain_authority_for_message(runtime, payload),
             )
     if attempt is DeliveryAttempt.STORED_ROUTE:
         await require_agent_chat(
@@ -1687,7 +1697,7 @@ async def _send_local_chat(
             async with db.get_manager("aweb").transaction() as tx:
                 send_db = TransactionInfra(db, tx)
                 await _authorize_local_chat_commit(
-                    send_db, auth=auth, target=target, runtime=runtime
+                    send_db, auth=auth, target=target, runtime=runtime, payload=payload
                 )
                 sent = await _dispatch_chat(
                     send_db,
@@ -1702,7 +1712,7 @@ async def _send_local_chat(
         async with db.get_manager("aweb").transaction() as tx:
             send_db = TransactionInfra(db, tx)
             await _authorize_local_chat_commit(
-                send_db, auth=auth, target=target, runtime=runtime
+                send_db, auth=auth, target=target, runtime=runtime, payload=payload
             )
             stored = await _stored_exact_chat_send(
                 send_db,

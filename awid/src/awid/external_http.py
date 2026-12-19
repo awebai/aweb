@@ -58,6 +58,15 @@ class _ConnectPhaseBackend(httpcore.AsyncNetworkBackend):
         await self._backend.sleep(seconds)
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("duplicate registry JSON field")
+        fields[key] = value
+    return fields
+
+
 @dataclass
 class PinnedRegistryHTTP:
     """A transport generation that cannot resolve or redirect after validation."""
@@ -144,6 +153,30 @@ class PinnedRegistryHTTP:
         bypass_cache: bool = False,
         not_found_reason: str = "sender_identity_not_found",
     ) -> Any:
+        return await self._request_json(
+            path, bypass_cache=bypass_cache, not_found_reason=not_found_reason
+        )
+
+    async def read_namespace_status(self, domain: str) -> Any:
+        from awid.id_certificates import namespace_epoch_request
+
+        return await self._request_json(
+            "/v1/id-certificates/status",
+            bypass_cache=True,
+            not_found_reason="sender_identity_not_found",
+            request_body=json.dumps(namespace_epoch_request(domain)).encode("ascii"),
+            reject_duplicate_members=True,
+        )
+
+    async def _request_json(
+        self,
+        path: str,
+        *,
+        bypass_cache: bool,
+        not_found_reason: str,
+        request_body: bytes | None = None,
+        reject_duplicate_members: bool = False,
+    ) -> Any:
         headers: list[tuple[bytes, bytes]] = [
             (b"Host", self._host_header.encode("ascii")),
             (b"Accept", b"application/json"),
@@ -151,6 +184,13 @@ class PinnedRegistryHTTP:
             (b"User-Agent", b"aweb-federation-authority/1"),
             (b"Connection", b"keep-alive"),
         ]
+        if request_body is not None:
+            headers.extend(
+                (
+                    (b"Content-Type", b"application/json"),
+                    (b"Content-Length", str(len(request_body)).encode("ascii")),
+                )
+            )
         if bypass_cache:
             headers.append((b"Cache-Control", b"no-cache"))
         timeout = {
@@ -182,7 +222,9 @@ class PinnedRegistryHTTP:
                         }
                     try:
                         response, body = await self._exchange(
-                            self._request(path, ip, headers, attempt_timeout)
+                            self._request(
+                                path, ip, headers, attempt_timeout, request_body
+                            )
                         )
                     except (_TCPConnectFailed, _TCPConnectTimedOut):
                         if index == len(candidates) - 1:
@@ -219,8 +261,11 @@ class PinnedRegistryHTTP:
         if not body:
             return {}
         try:
-            return json.loads(body)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return json.loads(
+                body,
+                object_pairs_hook=_unique_object if reject_duplicate_members else None,
+            )
+        except (ValueError, UnicodeDecodeError, RecursionError) as exc:
             raise FederationAuthorityError("sender_registry_protocol_invalid") from exc
 
     def _request(
@@ -229,11 +274,13 @@ class PinnedRegistryHTTP:
         ip: str,
         headers: list[tuple[bytes, bytes]],
         timeout: dict[str, float],
+        body: bytes | None = None,
     ) -> httpcore.Request:
         return httpcore.Request(
-            method=b"GET",
+            method=b"POST" if body is not None else b"GET",
             url=self._url(path, ip),
             headers=headers,
+            content=body,
             extensions={
                 "sni_hostname": self._hostname,
                 "timeout": timeout,

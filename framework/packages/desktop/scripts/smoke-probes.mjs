@@ -317,7 +317,12 @@ export async function runBackendProbe(reaper, appExe, {
     pids.collector = r.pid;
     const said = `${String(r.stdout)}\n${String(r.stderr || "")}`.trim().slice(-500) || "(no output)";
     if (r.timedOut) return fail(`collector${mode} did not answer within ${seconds(collectorMs)} (group killed): ${said}`);
-    if (r.code !== 0) return fail(`collector${mode} failed (exit ${r.code}): ${said}`);
+    if (r.code !== 0) {
+      const stderr = String(r.stderr || "").trim();
+      // Keep the exception before a long stack and the last frames within the 500-character excerpt.
+      const detail = stderr.length > 500 ? `${stderr.slice(0, 250)}\n…\n${stderr.slice(-247)}` : said;
+      return fail(`collector${mode} failed (exit ${r.code}): ${detail}`);
+    }
     if (String(r.stdout).trim() !== "[]") return fail(`collector${mode} answered ${JSON.stringify(String(r.stdout).slice(0, 200))} to [], expected []`);
 
     const appImage = platform === "linux" ? ", nor the AppImage's launcher and runtime (APPDIR, its PATH and library-path entries): this ran the unpacked build" : "";

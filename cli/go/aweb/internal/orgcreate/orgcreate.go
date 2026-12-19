@@ -40,9 +40,13 @@ type Options struct {
 	ProveHuman bool
 	// Service is the service named to serve the organisation's teams; the
 	// founding only repeats it in the command that finishes it.
-	Service         string
-	Resolver        awid.TXTResolver
-	Client          *awid.RegistryClient
+	Service  string
+	Resolver awid.TXTResolver
+	Client   *awid.RegistryClient
+	// Serve configures the verified founding's teams before selecting the
+	// founder. PriorLogin is the hosted selection when the CLI began.
+	Serve           func(context.Context, *Result) error
+	PriorLogin      *personlocal.Selection
 	registryDerived bool
 }
 
@@ -82,6 +86,7 @@ type Result struct {
 	MainCertificate  *awid.TeamCertificate          `json:"main_certificate,omitempty"`
 	Organisation     map[string]any                 `json:"organisation,omitempty"`
 	Selection        *personlocal.SelectionAdvisory `json:"selection,omitempty"`
+	startedHere      bool
 }
 
 type Error struct {
@@ -536,6 +541,39 @@ func Prepare(o Options) (Result, error) {
 }
 
 func Create(ctx context.Context, o Options) (Result, error) {
+	answer, err := create(ctx, o)
+	if err != nil || answer.Status != "created" {
+		return answer, err
+	}
+	if o.Serve != nil {
+		if err := o.Serve(ctx, &answer); err != nil {
+			return answer, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return answer, err
+	}
+	p, err := OpenFounderPerson(ctx, answer.KeysDirectory, answer.Domain)
+	if err != nil {
+		return answer, err
+	}
+	defer p.Close()
+	if p.ID != answer.FounderID || p.DIDKey != answer.FounderKey || p.Registry != answer.Registry {
+		return answer, refuse("founder_setup_invalid", "The verified founder changed before selection. Select the original founder explicitly.")
+	}
+	var priorLogin *personlocal.Selection
+	if answer.startedHere {
+		priorLogin = o.PriorLogin
+	}
+	selection := personlocal.Selection{Version: 1, Kind: "founder", ID: p.ID, Home: answer.KeysDirectory, Domain: p.Domain, Registry: p.Registry}
+	answer.Selection, err = personlocal.SelectFounderForCompletion(ctx, selection, priorLogin)
+	if answer.Selection != nil {
+		answer.Message += " " + answer.Selection.Message
+	}
+	return answer, err
+}
+
+func create(ctx context.Context, o Options) (Result, error) {
 	if strings.TrimSpace(o.Name) == "" {
 		return Result{}, refuse("organisation_name_required", "Supply NAME, the organisation name: aweb org create --root-domain DOMAIN NAME.")
 	}
@@ -609,7 +647,9 @@ func Create(ctx context.Context, o Options) (Result, error) {
 			return result, err
 		}
 	}
+	startedHere := !s.WritesStarted
 	answer, err := op.finish(ctx, client, authority, keys, result)
+	answer.startedHere = startedHere
 	// Even a lost-answer result carries the original public leaf already
 	// retained during this invocation, so recovery can compare exact bytes.
 	answer.FounderChain = s.Chain
@@ -784,18 +824,10 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 			return result, err
 		}
 	}
-	selection, err := personlocal.SelectForCompletion(personlocal.Selection{Version: 1, Kind: "founder", ID: s.FounderID, Home: op.home, Domain: s.Domain, Registry: s.Registry})
-	if err != nil {
-		return result, err
-	}
-	result.Selection = selection
 	result.FounderChain = s.Chain
 	result.Status = "created"
 	result.Code = "organisation_ready"
 	result.Message = "Organisation, current founder and initial memberships verified. The founder is domain-vouched; no independent human-presence evidence was obtained."
-	if selection != nil {
-		result.Message += " " + selection.Message
-	}
 	return result, nil
 }
 

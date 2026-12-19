@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DEV_CHANNEL_ENTRIES, FLAG_IGNORED_ENTRIES, validateDevChannelEntries, normalizeScreen, matchDevChannelEntry, matchFlagIgnoredEntry,
   devChannelDifference, claudeVersionOf, launchPromptEngages, STANDING_PLUGIN } from "../lib/launch-prompt-fixtures.mjs";
-import { raw296, raw289, linux296, standing334, flagIgnored, flagIgnoredHidden, standingFlagIgnored, edit } from "./helpers/dev-channel-screens.mjs";
+import { raw296, raw289, linux296, standing334, standing346, flagIgnored, flagIgnoredHidden, standingFlagIgnored, edit } from "./helpers/dev-channel-screens.mjs";
 
 // The development-channel argument, as Claude printed it in a captured prompt: the flag the
 // prompt names and the one channel it lists.
@@ -40,8 +40,22 @@ test("aweb's own channel: its start engages the prompt, and the prompt Claude sh
   }
 });
 
-test("the shipped tolerance list is one structurally valid entry for each aweb channel, with captured provenance", () => {
-  assert.equal(DEV_CHANNEL_ENTRIES.length, 2);
+test("Claude 2.1.346's lower-case footer for aweb's own channel is an entry of its own, and only that footer differs", () => {
+  const entry = id => DEV_CHANNEL_ENTRIES.find(e => e.id === id);
+  const [before, after] = ["aweb-standing-dev-channel-confirmation-1", "aweb-standing-dev-channel-confirmation-2"].map(entry);
+  assert.equal(after.text, before.text.replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel"));
+  assert.notEqual(after.text, before.text);
+  for (const screen of standing346) {
+    assert.equal(matchDevChannelEntry(screen)?.id, after.id);
+    assert.equal(normalizeScreen(screen), after.text);
+    assert.equal(matchDevChannelEntry(edit(screen, STANDING_PLUGIN, "plugin:other@inline")), null);
+    assert.equal(matchDevChannelEntry(edit(screen, "esc to cancel", "Esc to cancel")), null, "a footer of mixed case is no match");
+  }
+  assert.deepEqual(after.provenance.map(p => [p.claudeVersion, p.platform]), [["2.1.346", "linux-x64"]]);
+});
+
+test("the shipped tolerance list is one structurally valid entry for each aweb channel and Claude wording, with captured provenance", () => {
+  assert.equal(DEV_CHANNEL_ENTRIES.length, 3);
   const [entry] = DEV_CHANNEL_ENTRIES;
   assert.equal(entry.text, normalizeScreen(raw296));
   assert.equal(entry.selected, "❯ 1. I am using this for local development");

@@ -29,6 +29,7 @@ function fixture(t, platform = "linux") {
   write(guard, `import os from 'node:os'; import cp from 'node:child_process'; import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { fakeCaptureManager } from ${JSON.stringify(new URL("./fixtures/capture-fake-manager.mjs", import.meta.url).href)};
+import { guardCaptureSyncChildren } from ${JSON.stringify(new URL("./fixtures/capture-identity-probes.mjs", import.meta.url).href)};
 os.platform = () => ${JSON.stringify(platform)};
 const open = fs.openSync, sync = fs.fsyncSync, rename = fs.renameSync;
 let lastPublished;
@@ -41,10 +42,8 @@ fs.fsyncSync = fd => {
   return sync(fd);
 };
 if (process.env.FIXTURE_BLOCK_CAPTURE) cp.spawn = () => { throw new Error('fixture first pass blocked'); };
-cp.spawnSync = (command, args, options) => {
-  if (['launchctl','systemctl'].includes(command)) return fakeCaptureManager(process.env.HOME, command, args);
-  throw new Error('unexpected synchronous child in setup fixture');
-};
+guardCaptureSyncChildren('unexpected synchronous child in setup fixture',
+  (command, args) => fakeCaptureManager(process.env.HOME, command, args));
 fs.openSync = (path, ...args) => {
   if (path === process.env.FIXTURE_DENY_TARGET) throw Object.assign(new Error('fixture target unreadable'), { code: 'EACCES' });
   return open(path, ...args);

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -249,4 +250,97 @@ func canonicalJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return text
+}
+
+func TestHostedOrgPermanentAgentRefusesReassignedAddressAfterConfirmation(t *testing.T) {
+	org := hostedOrg(t, foundOrg(t))
+	ctx, resolver, registry := t.Context(), org.stack.TXTResolver(), org.client(t)
+	service := newApplyService(t)
+	org.admit(t, service.base)
+	issuer := seatBindingMembershipWorld{person: org.person, binding: seatBinding{
+		Issuer: seatBindingIssuer{RegistryURL: org.pin, Domain: org.person.Domain},
+	}}
+	owner := issuer.personHolder(t)
+	original := issuer.registeredUnder(t, ctx, owner)
+	replacement := issuer.registeredUnder(t, ctx, owner)
+	const name = "librarian"
+	if _, err := registry.RegisterAddressAt(ctx, org.pin, org.domain, name, original.id, original.didKey, org.key); err != nil {
+		t.Fatal(err)
+	}
+	teamID := awid.BuildTeamID(org.domain, "admin")
+	member, err := loadHumanParent(org.person.Domain, owner.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerMembership, err := readPersonMembership(member, teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	team := teamMembershipIssuer{TeamID: teamID, Key: org.teamKey, Registry: registry, RegistryURL: org.pin}
+	agentCert, err := team.issue(ctx, awid.TeamCertificateFields{
+		MemberDIDAW: original.id, MemberDIDKey: original.didKey, MemberAddress: org.domain + "/" + name,
+		Alias: name, IdentityScope: awid.IdentityModeGlobal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := org.published(t)
+	recordTeams(before)[teamID]["machine_ids"] = []any{"build-1"}
+	org.publish(t, before)
+	org.define(t, "  admin: {souls: [s], permanent-agents: {librarian: {soul: s, owner: "+owner.id+"}}}\n")
+	service.answer(applyAnswer{status: http.StatusOK, body: `{"status":"applied","instruction_id":"i-1"}`, does: func(asked map[string]any) {
+		org.publish(t, asked["record"].(map[string]any))
+	}})
+	confirmed := false
+	var out bytes.Buffer
+	err = runOrgApply(ctx, &out, resolver, orgApply{
+		person: func() (*personSelection, error) { return personTerminal(org.person), nil },
+		confirm: func(question string) (bool, error) {
+			if !strings.Contains(question, "remove machine build-1 from team admin") {
+				t.Fatalf("expected an actual removal confirmation: %s", question)
+			}
+			confirmed = true
+			reassignHostedOrgAddress(t, org, name, replacement)
+			for _, cert := range []*awid.TeamCertificate{agentCert, ownerMembership.cert} {
+				if err := registry.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: org.pin, Certificate: cert}); err != nil {
+					t.Fatalf("the originally planned subject %s lost standing: %v", cert.MemberDIDAW, err)
+				}
+			}
+			return true, nil
+		},
+	}, false)
+	if !confirmed || confirmationClass(err) != "agent_identity_conflict" || out.Len() != 0 || len(service.asked) != 0 {
+		t.Errorf("reassigned address: confirmed %v, %d POSTs, output %q, err %v", confirmed, len(service.asked), out.String(), err)
+	}
+	if after := org.published(t); !reflect.DeepEqual(before, after) {
+		t.Errorf("a reassignment during confirmation changed the signed record: %v", after)
+	}
+}
+
+func reassignHostedOrgAddress(t *testing.T, org hostedOrganization, name string, replacement idHolder) {
+	t.Helper()
+	path := "/v1/namespaces/" + org.domain + "/addresses/" + name + "/reassign"
+	body := canonicalJSON(t, map[string]any{"did_aw": replacement.id, "current_did_key": replacement.didKey})
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	payload, err := awid.ControllerRequestPayload(org.pin, http.MethodPost, path, []byte(body), timestamp, org.domain, "reassign_address", map[string]any{"name": name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, org.pin+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(awid.HeaderRequestTimestamp, timestamp)
+	request.Header.Set(awid.HeaderSignedPayload, base64.RawURLEncoding.EncodeToString(payload))
+	request.Header.Set("Authorization", "DIDKey "+didOf(org.key)+" "+base64.RawStdEncoding.EncodeToString(ed25519.Sign(org.key, payload)))
+	response, err := org.stack.RegistryHTTPClient(t).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("reassign the exact address: %d %s", response.StatusCode, body)
+	}
 }

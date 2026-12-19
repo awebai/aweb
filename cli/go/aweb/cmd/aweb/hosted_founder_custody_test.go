@@ -150,14 +150,7 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 // does. The person's ID is at the issuer's domain, not the organisation's.
 func signInHostedFounder(t *testing.T, ctx context.Context, w foundedWorld) personlocal.Selection {
 	t.Helper()
-	issuer := &hostedIssuer{t: t, world: w.person, pin: w.pin,
-		invitations: awconfig.IDInvitationFileStore{Dir: filepath.Join(canonicalDir(t), "invitations")},
-		issuance:    awconfig.IDIssuanceFileStore{Dir: filepath.Join(canonicalDir(t), "issuance")}}
-	peer := httptest.NewServer(http.HandlerFunc(issuer.serve))
-	t.Cleanup(peer.Close)
-	issuer.origin = peer.URL
-	p, err := founderauth.Open(founderauth.Options{Origin: peer.URL, Address: "alice@example.test", Home: filepath.Join(canonicalDir(t), "sign-in"),
-		Registry: w.pin, IssuerDomain: w.person.Domain, Resolver: w.person.Resolver, Client: peer.Client()})
+	p, err := founderauth.Open(hostedFounderLoginOptions(t, w))
 	if err != nil {
 		t.Fatalf("open the hosted sign-in: %v", err)
 	}
@@ -177,6 +170,18 @@ func signInHostedFounder(t *testing.T, ctx context.Context, w foundedWorld) pers
 		t.Fatalf("the hosted selection: %+v, %v", selection, err)
 	}
 	return selection
+}
+
+func hostedFounderLoginOptions(t *testing.T, w foundedWorld) founderauth.Options {
+	t.Helper()
+	issuer := &hostedIssuer{t: t, world: w.person, pin: w.pin,
+		invitations: awconfig.IDInvitationFileStore{Dir: filepath.Join(canonicalDir(t), "invitations")},
+		issuance:    awconfig.IDIssuanceFileStore{Dir: filepath.Join(canonicalDir(t), "issuance")}}
+	peer := httptest.NewServer(http.HandlerFunc(issuer.serve))
+	t.Cleanup(peer.Close)
+	issuer.origin = peer.URL
+	return founderauth.Options{Origin: peer.URL, Address: "alice@example.test", Home: filepath.Join(canonicalDir(t), "sign-in"),
+		Registry: w.pin, IssuerDomain: w.person.Domain, Resolver: w.person.Resolver, Client: peer.Client()}
 }
 
 // A hosted sign-in founder, whose ID the issuer's namespace issued, acts in

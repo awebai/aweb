@@ -12,9 +12,10 @@ const fail = () => { throw new Error('private launch evidence unavailable'); };
 const uid = () => process.getuid?.();
 const identity = s => ({ dev: s.dev, ino: s.ino });
 
-// The pairs this kernel writes: a miss, a stable post-answer screen, and the
-// screen whose notice block says Claude ignored the development-channel flag.
-const WRITTEN = [['blocked', 'unmatched'], ['completed', 'stable-screen'], ['flag-ignored', 'notice-block']];
+// The pairs this kernel writes: a miss, a stable post-answer screen, the
+// screen whose notice block says Claude ignored the development-channel flag,
+// and agy's session screen (idle or a turn running) that ends its start.
+const WRITTEN = [['blocked', 'unmatched'], ['completed', 'stable-screen'], ['flag-ignored', 'notice-block'], ['completed', 'session-screen']];
 // Readable too: receipts whose completion was recognized by Claude's footer
 // structure; they stay on disk unchanged.
 const READABLE = [...WRITTEN, ['completed', 'structural']];

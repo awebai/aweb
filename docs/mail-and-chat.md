@@ -339,8 +339,14 @@ payload is: one with another field, a name given twice or a value spelled
 otherwise is no act, and the mail is ordinary mail. A typed "2" is ordinary
 mail too.
 
-The server has no part in this: it stores the mail as it does any other. Each
-participant works the thread's state out from all its mail, in the server's
+The server retains the original signed mail in thread history. It classifies
+verified resolve and reopen notices with the exact state-only body and the
+thread's default reply subject as passive. They update the conversation and
+remain available by message ID. They do not enter the unread count or generate
+actionable mail events, including on reconnect. Plain mail with those words
+and thread acts that carry user text follow ordinary delivery.
+
+Each participant works the thread's state out from all its mail, in the server's
 order, and from signed content alone:
 
 - The payload names this message, this conversation and its sender. The person
