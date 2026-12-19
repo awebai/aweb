@@ -1572,25 +1572,35 @@ function retiredInstanceAddresses(root, name, home) {
  *  --home, or a name under the --dir scope (team roots included) that resolves
  *  to exactly one home; several homes refuse with every candidate named. */
 async function instanceUpgradeCmd(name, bail) {
-  const usage = "usage: oats instance upgrade <instance> [--undo] (--plan | --plan-revision <rev> --idempotency-key <key>) [--home <abs>] [--dir <d>] [--json]";
+  const usage = "usage: oats instance upgrade <instance> [--members] [--undo] (--plan | --plan-revision <rev> --idempotency-key <key>) [--home <abs>] [--dir <d>] [--json]";
   if (!name || name.startsWith("--")) return bail("E_BAD_ARGS", usage);
   const home = flag("home"), revision = flag("plan-revision"), key = flag("idempotency-key");
   if (home === true || (home !== undefined && !isAbsolute(home))) return bail("E_BAD_ARGS", "--home needs an absolute instance home");
-  const planOnly = args.includes("--plan"), undo = args.includes("--undo");
+  const planOnly = args.includes("--plan"), undo = args.includes("--undo"), members = args.includes("--members");
   if (revision === true || key === true || (planOnly && (revision !== undefined || key !== undefined))) return bail("E_BAD_ARGS", usage);
   dropAmbientRoot();
   try {
     const root = ensureRoot(dirFlag());
     const { planUpgrade, applyUpgrade } = await import("../lib/instance-upgrade.mjs");
-    const result = planOnly ? await planUpgrade(dirFlag(), root, name, { home, undo })
-      : await applyUpgrade(dirFlag(), root, name, { home, undo, planRevision: revision, idempotencyKey: key });
+    const result = planOnly ? await planUpgrade(dirFlag(), root, name, { home, undo, members })
+      : await applyUpgrade(dirFlag(), root, name, { home, undo, members, planRevision: revision, idempotencyKey: key });
     if (JSON_MODE) { jsonOk(result); return; }
-    console.log(`${undo ? "undo package upgrade" : "package upgrade"} ${name}: ${planOnly ? `plan ${result.planRevision}` : result.status}${result.replayed ? " (replayed receipt)" : ""}`);
-    for (const row of result.modules) console.log(`  ${row.capability}: ${row.from.version} @ ${row.from.commit.slice(0,12)} → ${row.to.version} @ ${row.to.commit.slice(0,12)}${row.provider?.decision === "refuse" ? `; refused: ${row.provider.reason}` : ""}`);
+    console.log(`${undo ? (members || result.soul || result.added?.length || result.removed?.length ? "undo upgrade" : "undo package upgrade") : (members ? "upgrade" : "package upgrade")} ${name}: ${planOnly ? `plan ${result.planRevision}` : result.status}${result.replayed ? " (replayed receipt)" : ""}`);
+    for (const row of result.modules) {
+      const fromText = row.from.kind === "member" ? row.from.commit.slice(0,12) : `${row.from.version} @ ${row.from.commit.slice(0,12)}`;
+      const toText = row.to.kind === "member" ? row.to.commit.slice(0,12) : `${row.to.version} @ ${row.to.commit.slice(0,12)}`;
+      console.log(`  ${row.capability}${row.from.kind === "member" ? " (member)" : ""}: ${fromText} → ${toText}${row.provider?.decision === "refuse" ? `; refused: ${row.provider.reason}` : ""}`);
+    }
+    for (const row of result.added || []) console.log(`  + ${row.capability}: added (${row.to.repoKey} @ ${row.to.commit.slice(0,12)})`);
+    for (const row of result.removed || []) console.log(`  - ${row.capability}: removed (${row.from.repoKey} @ ${row.from.commit.slice(0,12)})`);
+    if (result.soul) {
+      if (result.soul.moved) console.log(`  soul ${result.soul.name}: ${result.soul.from.commit.slice(0,12)} → ${result.soul.to.commit.slice(0,12)}`);
+      else if (planOnly) console.log(`  soul ${result.soul.name}: current (${result.soul.to.commit.slice(0,12)})`);
+    }
     for (const row of result.kept || []) console.log(`  ${row.capability}: kept (${row.reason})`);
     for (const row of result.memberDrift || []) console.log(`  ${row.module}: member drift (${row.reason || row.status}); respawn to move it`);
     if (planOnly) console.log(`  home changed since spawn: ${result.homeChangedSinceSpawn ? "yes (retire preserves a recovery copy)" : "no"}`);
-    if (planOnly) console.log(`apply with: oats instance upgrade ${name}${undo ? " --undo" : ""} --plan-revision ${result.planRevision} --idempotency-key <key>`);
+    if (planOnly) console.log(`apply with: oats instance upgrade ${name}${members ? " --members" : ""}${undo ? " --undo" : ""} --plan-revision ${result.planRevision} --idempotency-key <key>`);
   } catch (e) { return lifecycleFail(e, "E_UPGRADE_FAILED", { ...e.details, ...(e.plan ? { plan: e.plan } : {}), ...(e.candidates ? { candidates: e.candidates } : {}) }); }
 }
 
@@ -5771,10 +5781,10 @@ Usage:
                                              run by the agent from its home: a question with 2
                                              to 4 options (at most 9 open); answers arrive typed
                                              as "<id>: <text>"; clear it once read
-  oats instance upgrade <instance> --plan [--undo] [--json]
-      Preview package module moves and provider adoption; session must be stopped.
-  oats instance upgrade <instance> --plan-revision <rev> --idempotency-key <key> [--undo] [--json]
-      Move whole package modules to the verified lock; --undo uses the latest previous copies.
+  oats instance upgrade <instance> --plan [--members] [--undo] [--json]
+      Preview package (and with --members, member/soul) moves and provider adoption; session must be stopped.
+  oats instance upgrade <instance> --plan-revision <rev> --idempotency-key <key> [--members] [--undo] [--json]
+      Move whole package (and with --members, member/soul) modules; --undo uses the latest previous copies.
   oats instance stop <instance> --plan [--no-recursive] [--json]
                                              what Stop would touch: session state, recorded
                                              children, dirty work; a planRevision to apply

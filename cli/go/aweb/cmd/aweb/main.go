@@ -152,6 +152,7 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	for verb := range frameworkVerbs {
 		root.AddCommand(newFrameworkCommand(verb))
 	}
+	root.AddCommand(newRefreshCommand())
 	root.AddCommand(newMachineCommand())
 	return root
 }
