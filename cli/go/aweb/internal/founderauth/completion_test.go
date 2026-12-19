@@ -529,8 +529,10 @@ func TestSelectedPersonSignsWithoutAskingTheRegistry(t *testing.T) {
 }
 
 // Commands that only sign as the selected person run beside one another: none
-// changes the retained original, and none waits. A sign-in or a founding,
-// which may change it, runs alone, and refuses or is refused meanwhile.
+// changes the retained original, and none waits. A sign-in, which may change
+// it, runs alone, and refuses or is refused meanwhile. A founder home is held
+// only while a signer opens: a founding, or a command that needs the home
+// alone, runs beside commands that sign.
 func TestCommandsThatOnlySignShareTheSelectedPerson(t *testing.T) {
 	for _, hosted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("hosted_%v", hosted), func(t *testing.T) {
@@ -580,8 +582,29 @@ func TestCommandsThatOnlySignShareTheSelectedPerson(t *testing.T) {
 			if after, err := os.Stat(original); err != nil || !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) {
 				t.Fatalf("a signing command rewrote the retained original: %v", err)
 			}
-			if _, err := change(); err == nil {
-				t.Fatal("the original could be changed while commands sign with it")
+			if hosted {
+				if _, err := change(); err == nil {
+					t.Fatal("the sign-in could be changed while commands sign with it")
+				}
+			} else {
+				// A founder home is held only while a signer opens
+				// (orgcreate.OpenFounderPerson): a command that signs for
+				// hours must not keep a command that needs the home alone
+				// from it. Each signer still signs afterwards, from what it
+				// read, with its check of the person's record.
+				lock, err := awconfig.TryLockExclusive(filepath.Join(f.options.Home, "founder.lock"))
+				if err != nil {
+					t.Fatalf("an open signer holds the founder home: %v", err)
+				}
+				_ = lock.Close()
+				if _, err := change(); err != nil {
+					t.Fatalf("a founding beside commands that sign: %v", err)
+				}
+				for i, person := range people {
+					if _, _, err := person.Sign([]byte("act"), "sign after the home was used alone"); err != nil {
+						t.Fatalf("signing command %d, after the home was used alone: %v", i+1, err)
+					}
+				}
 			}
 			for _, person := range people {
 				person.Close()
