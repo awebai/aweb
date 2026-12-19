@@ -53,9 +53,12 @@ func newMailThreadsCmd() *cobra.Command {
 				if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" {
 					return printOutput(cmd, answer, nil)
 				}
-				for _, thread := range answer.Conversations {
+				for i, thread := range answer.Conversations {
+					resp.Conversations[i] = thread.ConversationItem
 					states[thread.ConversationID] = thread.Thread
 				}
+			} else {
+				adjustVisibleThreadSummaries(ctx, c, resp)
 			}
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" {
 				return printOutput(cmd, resp, formatMailThreads)
@@ -68,6 +71,28 @@ func newMailThreadsCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&withState, "state", false, "Say what each thread's questions have come to, which reads the whole of each")
 	addPersonFlags(cmd, &human, &humanDomain, "List")
 	return cmd
+}
+
+// adjustVisibleThreadSummaries reads only threads whose preview looks like a
+// hidden parent line, so plain `aweb mail threads` (without --state) does not
+// count an agent's parent line as unread or show it as the thread's last line.
+func adjustVisibleThreadSummaries(ctx context.Context, c messaging, resp *awid.ConversationsResponse) {
+	reader := c.identity()
+	for i := range resp.Conversations {
+		thread := &resp.Conversations[i]
+		if thread.ConversationID == "" {
+			continue
+		}
+		_, _, looksLikeParent := parseParentLine(thread.LastMessagePreview)
+		if !looksLikeParent && thread.UnreadCount == 0 {
+			continue
+		}
+		messages, _, err := readThread(ctx, c, thread.ConversationID, thread)
+		if err != nil {
+			continue
+		}
+		applyVisibleThreadSummary(thread, messages, c.threadPersonID(ctx), reader)
+	}
 }
 
 // readEncryptedThreadTitles is aw's (cli/go/cmd/aw/mail.go): an end-to-end

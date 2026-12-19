@@ -140,11 +140,18 @@ const AWEB_USAGE = {
   stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone"],
   start: ["  aweb start <agent>", "      Start a stopped agent again.", "      --resume            carry on from where it was, after a crash or a restart"],
   retire: ["  aweb retire <agent>", "      End an agent: its id stops being valid, and its files are removed."],
+  session: [
+    "  aweb session input --home <home> --text-file <file>",
+    "      Type the file's text into an agent's session, as one line that it reads as a turn.",
+    "  aweb session inspect --home <home>",
+    "      Whether an agent's session is there, and runs.",
+    "      --home <home>       the agent's own folder, in an organisation's directory",
+  ],
 };
 /** The one usage line a command's refusal gives: aweb's under aweb, else `line`. */
 const usageOf = (line) => (isFrameworkPair() ? `usage: ${AWEB_USAGE[cmd][0].trim()}` : line);
 /** The commands aweb hands its framework (requireOrganisation). */
-const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "retire"]);
+const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "retire", "session"]);
 /** Commands `--server <id>` runs on a registered server. */
 const ROUTED_COMMANDS = new Set(["spawn", "retire", "status", "session", "okf", "schedule", "inspect", "operation", "launch-config", "readiness", "instance"]);
 const flag = (name) => flagValue(args, inlineValues, name);
@@ -1565,25 +1572,35 @@ function retiredInstanceAddresses(root, name, home) {
  *  --home, or a name under the --dir scope (team roots included) that resolves
  *  to exactly one home; several homes refuse with every candidate named. */
 async function instanceUpgradeCmd(name, bail) {
-  const usage = "usage: oats instance upgrade <instance> [--undo] (--plan | --plan-revision <rev> --idempotency-key <key>) [--home <abs>] [--dir <d>] [--json]";
+  const usage = "usage: oats instance upgrade <instance> [--members] [--undo] (--plan | --plan-revision <rev> --idempotency-key <key>) [--home <abs>] [--dir <d>] [--json]";
   if (!name || name.startsWith("--")) return bail("E_BAD_ARGS", usage);
   const home = flag("home"), revision = flag("plan-revision"), key = flag("idempotency-key");
   if (home === true || (home !== undefined && !isAbsolute(home))) return bail("E_BAD_ARGS", "--home needs an absolute instance home");
-  const planOnly = args.includes("--plan"), undo = args.includes("--undo");
+  const planOnly = args.includes("--plan"), undo = args.includes("--undo"), members = args.includes("--members");
   if (revision === true || key === true || (planOnly && (revision !== undefined || key !== undefined))) return bail("E_BAD_ARGS", usage);
   dropAmbientRoot();
   try {
     const root = ensureRoot(dirFlag());
     const { planUpgrade, applyUpgrade } = await import("../lib/instance-upgrade.mjs");
-    const result = planOnly ? await planUpgrade(dirFlag(), root, name, { home, undo })
-      : await applyUpgrade(dirFlag(), root, name, { home, undo, planRevision: revision, idempotencyKey: key });
+    const result = planOnly ? await planUpgrade(dirFlag(), root, name, { home, undo, members })
+      : await applyUpgrade(dirFlag(), root, name, { home, undo, members, planRevision: revision, idempotencyKey: key });
     if (JSON_MODE) { jsonOk(result); return; }
-    console.log(`${undo ? "undo package upgrade" : "package upgrade"} ${name}: ${planOnly ? `plan ${result.planRevision}` : result.status}${result.replayed ? " (replayed receipt)" : ""}`);
-    for (const row of result.modules) console.log(`  ${row.capability}: ${row.from.version} @ ${row.from.commit.slice(0,12)} → ${row.to.version} @ ${row.to.commit.slice(0,12)}${row.provider?.decision === "refuse" ? `; refused: ${row.provider.reason}` : ""}`);
+    console.log(`${undo ? (members || result.soul || result.added?.length || result.removed?.length ? "undo upgrade" : "undo package upgrade") : (members ? "upgrade" : "package upgrade")} ${name}: ${planOnly ? `plan ${result.planRevision}` : result.status}${result.replayed ? " (replayed receipt)" : ""}`);
+    for (const row of result.modules) {
+      const fromText = row.from.kind === "member" ? row.from.commit.slice(0,12) : `${row.from.version} @ ${row.from.commit.slice(0,12)}`;
+      const toText = row.to.kind === "member" ? row.to.commit.slice(0,12) : `${row.to.version} @ ${row.to.commit.slice(0,12)}`;
+      console.log(`  ${row.capability}${row.from.kind === "member" ? " (member)" : ""}: ${fromText} → ${toText}${row.provider?.decision === "refuse" ? `; refused: ${row.provider.reason}` : ""}`);
+    }
+    for (const row of result.added || []) console.log(`  + ${row.capability}: added (${row.to.repoKey} @ ${row.to.commit.slice(0,12)})`);
+    for (const row of result.removed || []) console.log(`  - ${row.capability}: removed (${row.from.repoKey} @ ${row.from.commit.slice(0,12)})`);
+    if (result.soul) {
+      if (result.soul.moved) console.log(`  soul ${result.soul.name}: ${result.soul.from.commit.slice(0,12)} → ${result.soul.to.commit.slice(0,12)}`);
+      else if (planOnly) console.log(`  soul ${result.soul.name}: current (${result.soul.to.commit.slice(0,12)})`);
+    }
     for (const row of result.kept || []) console.log(`  ${row.capability}: kept (${row.reason})`);
     for (const row of result.memberDrift || []) console.log(`  ${row.module}: member drift (${row.reason || row.status}); respawn to move it`);
     if (planOnly) console.log(`  home changed since spawn: ${result.homeChangedSinceSpawn ? "yes (retire preserves a recovery copy)" : "no"}`);
-    if (planOnly) console.log(`apply with: oats instance upgrade ${name}${undo ? " --undo" : ""} --plan-revision ${result.planRevision} --idempotency-key <key>`);
+    if (planOnly) console.log(`apply with: oats instance upgrade ${name}${members ? " --members" : ""}${undo ? " --undo" : ""} --plan-revision ${result.planRevision} --idempotency-key <key>`);
   } catch (e) { return lifecycleFail(e, "E_UPGRADE_FAILED", { ...e.details, ...(e.plan ? { plan: e.plan } : {}), ...(e.candidates ? { candidates: e.candidates } : {}) }); }
 }
 
@@ -3871,9 +3888,12 @@ async function sessionCmd() {
       // --resume (feature session-resume): the recorded launch as it is, in the home's last conversation;
       // refused with a launch choice before anything of the home is read.
       const resume = args.includes("--resume");
-      if (resume) {
+      const cont = args.includes("--continue");
+      if (resume && cont) bad("choose --resume or --continue, not both");
+      if (resume || cont) {
+        const flagName = cont ? "--continue" : "--resume";
         const chosen = ["--launch-config", "--harness", "--model", "--yolo", "--no-yolo", "--reselect-launch", "--launch-choice"].filter((f) => args.some((a) => a === f || a.startsWith(`${f}=`)));
-        if (chosen.length) bad(`--resume runs the launch this home recorded; it cannot be combined with ${chosen.join(", ")}; nothing was read or started`);
+        if (chosen.length) bad(`${flagName} runs the launch this home recorded; it cannot be combined with ${chosen.join(", ")}; nothing was read or started`);
       }
       // Refuse before launch selection or live-team discovery can prepare this home. Every start
       // reads it again under the home's lifecycle claim (lib/core.mjs startClaimed), so beside an
@@ -3881,8 +3901,8 @@ async function sessionCmd() {
       // left to the claim. A resume is always refused under the claim.
       if (!resume && !upgradeHoldsClaim(home)) assertNoPartialUpgrade(home);
       // Feature launch-choices: this start's own choices, over the ones the home records.
-      const launchChoices = resume ? undefined : launchChoiceFlags();
-      const opts = { model: model || undefined, launchConfig, harness, yolo: yoloFlag(), ...(launchChoices !== undefined ? { launchChoices } : {}), ...(resume ? {} : await homeSandboxSourceOf(home)), ...(reselectLaunch ? { reselectLaunch: true, launchOffered: await homeLaunchOffered(home, { named: harness !== undefined }) } : {}), ...(resume ? { resume: true } : {}), env: process.env, ...(await homeLiveTeams(home)) };
+      const launchChoices = (resume || cont) ? undefined : launchChoiceFlags();
+      const opts = { model: model || undefined, launchConfig, harness, yolo: yoloFlag(), ...(launchChoices !== undefined ? { launchChoices } : {}), ...((resume || cont) ? {} : await homeSandboxSourceOf(home)), ...(reselectLaunch ? { reselectLaunch: true, launchOffered: await homeLaunchOffered(home, { named: harness !== undefined }) } : {}), ...(resume ? { resume: true } : {}), ...(cont ? { continue: true } : {}), env: process.env, ...(await homeLiveTeams(home)) };
       if (args[1] === "restart") {
         const grace = flag("stop-grace");
         if (grace !== undefined) { if (grace === true || !/^\d+$/.test(String(grace)) || Number(grace) < 1 || Number(grace) > 300) bad("--stop-grace needs a number of seconds (1..300) to wait for the harness after SIGTERM"); opts.stopGraceMs = Number(grace) * 1000; }
@@ -3905,7 +3925,7 @@ async function sessionCmd() {
       const file = flag("file");
       if (!file || file === true) throw Object.assign(new Error("session upload needs --file <local path>"), { code: "E_BAD_ARGS" });
       result = uploadAttachment({ file, home: home === true ? undefined : home });
-    } else throw Object.assign(new Error("usage: oats session inspect|input|attach|start|restart|receive|upload --home /absolute/home [--text-file path] [--detach-key key] [--no-status-line] [--model id] [--launch-config name|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--yolo|--no-yolo] [--stop-grace seconds] [--name file] [--file path] [--json]"), { code: "E_BAD_ARGS" });
+    } else throw Object.assign(new Error(usageOf("usage: oats session inspect|input|attach|start|restart|receive|upload --home /absolute/home [--text-file path] [--detach-key key] [--no-status-line] [--model id] [--launch-config name|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--yolo|--no-yolo] [--stop-grace seconds] [--name file] [--file path] [--json]")), { code: "E_BAD_ARGS" });
     if (JSON_MODE) jsonOk(result);
     else {
       console.log(cmd === "start" ? `${result.instance}: started` : JSON.stringify(result, null, 2));
@@ -3934,14 +3954,39 @@ function namedInstance(name) {
  *  directory held before its aweb-org.yaml does. A home with no record is a start cut short, and may be retired. */
 function refuseOthersAgents(root, name) {
   if (!existsSync(join(dirname(root), ORG_FILE))) return;
-  for (const { home } of [...findInstanceHomes(root, name), ...descendantsOf(root, name)]) {
-    const record = readHomeRecord(home);
-    if (record.state === "absent") continue;
-    // A spawn that failed wrote no more of its record than its modules: its marker says whose it is.
-    const from = record.meta?.workspace ?? readRetireFacts(home).rollbackIncomplete?.cleanup?.workspace;
-    if (from?.commit === null && from.standalone === false) continue;
-    throw Object.assign(new Error(`${home} is not an agent of this organisation${record.state === "unreadable" ? `: its record cannot be read (${record.reason})` : ", so aweb leaves it alone"}`), { code: "E_HOME_MISMATCH" });
-  }
+  for (const { home } of [...findInstanceHomes(root, name), ...descendantsOf(root, name)]) refuseOthersHome(home);
+}
+
+/** Refuses `home`, a home in an organisation's directory, when it is not the organisation's (refuseOthersAgents). */
+function refuseOthersHome(home) {
+  const record = readHomeRecord(home);
+  if (record.state === "absent") return;
+  // A spawn that failed wrote no more of its record than its modules: its marker says whose it is.
+  const from = record.meta?.workspace ?? readRetireFacts(home).rollbackIncomplete?.cleanup?.workspace;
+  if (from?.commit === null && from.standalone === false) return;
+  throw Object.assign(new Error(`${home} is not an agent of this organisation${record.state === "unreadable" ? `: its record cannot be read (${record.reason})` : ", so aweb leaves it alone"}`), { code: "E_HOME_MISMATCH" });
+}
+
+/** `aweb session ... --home <home>` acts on an agent of an organisation, on this machine, and on no other
+ *  (requireOrganisation): the home is at <an organisation's directory>/agents/<soul>/instances/<name>, and
+ *  its record is the organisation's. The organisation is the home's own, whatever directory the command
+ *  runs in: aweb's wake service runs this command from its own. A missing or relative --home is the
+ *  session command's own refusal. */
+function requireOrganisationsHome() {
+  if (flag("server") !== undefined) return cmdFail("E_BAD_ARGS", "--server names a machine's OATS deployment: aweb runs the agents of an organisation, on this machine");
+  const home = flag("home");
+  if (typeof home !== "string" || !isAbsolute(home)) return;
+  const directory = dirname(dirname(dirname(dirname(realOrResolved(home)))));
+  if (!existsSync(join(directory, ORG_FILE))) return cmdFail("E_HOME_MISMATCH", `${home} is not an agent of an organisation: ${directory} has no ${ORG_FILE}, so aweb leaves it alone`);
+  // refuseOthersHome's test, read with node:fs alone: `session inspect` is a hot read (lib/hot-reads.mjs), and
+  // a wake runs it for every mail, so it must not load the module that reads a whole status row.
+  const read = (name) => { try { return JSON.parse(readFileSync(join(home, name), "utf8")); } catch (e) { return e?.code === "ENOENT" ? undefined : null; } };
+  const record = read("instance.json");
+  if (record === undefined && !existsSync(join(home, ".oats-rollback-incomplete.json"))) return;
+  // A spawn that failed wrote no more of its record than its modules: its marker says whose it is.
+  const from = record?.workspace ?? read(".oats-rollback-incomplete.json")?.cleanup?.workspace;
+  if (from?.commit === null && from.standalone === false) return;
+  cmdFail("E_HOME_MISMATCH", `${home} is not an agent of this organisation${record === null ? ": its record cannot be read" : ", so aweb leaves it alone"}`);
 }
 
 /** The commands aweb hands its framework (cli/go/aweb/cmd/aweb/spawn.go) act on the agents of the organisation
@@ -5261,9 +5306,12 @@ if (cmd === "spawn") { const task = spawnTaskAsFlag(args); if (task.problem) cmd
 // A deprecated alias of the related-work flag or verb (lib/command-flags.mjs SAME_WORK_ALIASES) works as the
 // new spelling, and says so once on stderr, never in a --json answer: before it runs or is sent to a host.
 { const deprecated = sameWorkDeprecation(rawArgs); if (deprecated) process.stderr.write(`oats: ${deprecated}\n`); }
-// Session resume is local only (#1559, D1): a server resumes its own instances.
+// Session resume and continue are local only (#1559, D1): a server manages its own instances.
 if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && args.includes("--resume")) cmdFail("E_BAD_ARGS", RESUME_LOCAL_ONLY);
-if (AWEB_COMMANDS.has(cmd) && isFrameworkPair()) requireOrganisation();
+if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && args.includes("--continue")) cmdFail("E_BAD_ARGS", "--continue is local only: run it on the deployment host");
+// `session` names its agent by --home, and aweb's wake service runs it from its own directory: its
+// organisation is the home's, never the working directory's (requireOrganisationsHome).
+if (AWEB_COMMANDS.has(cmd) && isFrameworkPair()) { if (cmd === "session") requireOrganisationsHome(); else requireOrganisation(); }
 if (cmd === "status" && flag("server") !== undefined && args.includes("--watch")) cmdFail("E_BAD_ARGS", "--watch is of this machine's instances: it takes no --server");
 if (flag("server") !== undefined && ROUTED_COMMANDS.has(cmd)) await serverRouteCmd();
 else if (cmd === "server") await serverCmd();
@@ -5737,10 +5785,10 @@ Usage:
                                              run by the agent from its home: a question with 2
                                              to 4 options (at most 9 open); answers arrive typed
                                              as "<id>: <text>"; clear it once read
-  oats instance upgrade <instance> --plan [--undo] [--json]
-      Preview package module moves and provider adoption; session must be stopped.
-  oats instance upgrade <instance> --plan-revision <rev> --idempotency-key <key> [--undo] [--json]
-      Move whole package modules to the verified lock; --undo uses the latest previous copies.
+  oats instance upgrade <instance> --plan [--members] [--undo] [--json]
+      Preview package (and with --members, member/soul) moves and provider adoption; session must be stopped.
+  oats instance upgrade <instance> --plan-revision <rev> --idempotency-key <key> [--members] [--undo] [--json]
+      Move whole package (and with --members, member/soul) modules; --undo uses the latest previous copies.
   oats instance stop <instance> --plan [--no-recursive] [--json]
                                              what Stop would touch: session state, recorded
                                              children, dirty work; a planRevision to apply

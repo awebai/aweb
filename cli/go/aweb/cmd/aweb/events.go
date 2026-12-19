@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,11 +12,13 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/localdrafts"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
@@ -33,13 +36,22 @@ func newEventsCommand() *cobra.Command {
 		Long: "Listen to real-time agent events via SSE.\n\n" +
 			"With --human DID --human-domain D, or signed in on this machine with no home\n" +
 			"selected, they are the person's own, in their active team or --team's: mail that\n" +
-			"arrives for them. It ends with the process that started it.",
+			"arrives for them. It ends with the process that started it.\n\n" +
+			"A message_draft event is a mail that its author is still writing. It is unsigned\n" +
+			"and never stored: with --json its line is the server's event as it is, and the\n" +
+			"mail with the same message_id replaces it.\n\n" +
+			"With --json --local-drafts, also print the drafts that this user's agents on this\n" +
+			"machine write with `aweb mail draft --local`. It is a stopgap for a server that\n" +
+			"has no live drafts: such a draft is from some process of this user, and no server\n" +
+			"checked its author or its conversation.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runEventsStream(cmd, timeout)
 		},
 	}
 	stream.Flags().IntVar(&timeout, "timeout", 0, "Stop after N seconds (0 = indefinite)")
+	stream.Flags().Bool("keepalive", false, "With --json, print {\"type\":\"keepalive\"} when the server is heard and no line was printed for "+eventsKeepaliveEvery.String())
+	stream.Flags().Bool("local-drafts", false, "A stopgap, with --json: also print the drafts that this user's agents on this machine write with 'mail draft --local'")
 	addPersonFlags(stream, &human, &humanDomain, "Listen")
 	events.AddCommand(stream)
 	return events
@@ -57,14 +69,51 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 		defer cancel()
 	}
 
+	asJSON, _ := cmd.Flags().GetBool("json")
+	keepalive, _ := cmd.Flags().GetBool("keepalive")
+	localDrafts, _ := cmd.Flags().GetBool("local-drafts")
+	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	if keepalive && !asJSON {
+		return errors.New("--keepalive is for --json: its line is a JSON object")
+	}
+	if localDrafts && !asJSON {
+		return errors.New("--local-drafts is for --json: its line is a JSON object")
+	}
 	source, err := newEventsSource(ctx, cmd)
 	if err != nil {
 		return err
 	}
-	asJSON, _ := cmd.Flags().GetBool("json")
-	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 
-	enc := json.NewEncoder(out)
+	lines := &eventOutput{out: out, enc: json.NewEncoder(out)}
+	if localDrafts {
+		// For the whole subscription, also between two streams: a local draft
+		// needs no server.
+		listener, err := localdrafts.Listen(func(line []byte) { lines.localDraft(line, errOut) })
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+	}
+	return followEvents(ctx, eventsFollow{source: source, lines: lines, asJSON: asJSON, keepalive: keepalive, out: out, errOut: errOut, name: "aweb events stream"})
+}
+
+// eventsFollow is one subscription: where its streams come from, and where
+// and how its events are printed.
+type eventsFollow struct {
+	source            eventsSource
+	lines             *eventOutput
+	asJSON, keepalive bool
+	out, errOut       io.Writer
+	// name is the command's, for what it says on errOut.
+	name string
+	// printed, when set, is told each event whose line was written.
+	printed func(*awid.AgentEvent)
+}
+
+// followEvents prints f's events until ctx ends, the source says that the
+// subscription is over, or a failure that another stream cannot fix.
+func followEvents(ctx context.Context, f eventsFollow) error {
+	source, lines := f.source, f.lines
 	printed := newPrintedEvents(printedEventsLimit)
 	// A subscription is made of several streams: the server closes every
 	// stream at its duration cap (MAX_STREAM_DURATION,
@@ -92,7 +141,11 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 		}
 
 		streamStartedAt := time.Now()
-		delivered, endErr, outputErr := drainEventStream(ctx, stream, enc, printed, asJSON, out, errOut)
+		if f.keepalive {
+			// Every read is the server heard: an event, or its idle heartbeat.
+			stream.OnRead(lines.keepalive)
+		}
+		delivered, endErr, outputErr := drainEventStream(ctx, stream, lines, printed, f)
 		streamLasted := time.Since(streamStartedAt)
 		closeStream()
 
@@ -109,7 +162,7 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 		if retryable != nil {
 			// The server asked to be retried; say why, and back off as
 			// for a stream that was not served.
-			fmt.Fprintf(errOut, "aweb events stream: %v; reconnecting\n", retryable)
+			fmt.Fprintf(f.errOut, "%s: %v; reconnecting\n", f.name, retryable)
 			delivered = false
 			streamLasted = 0
 		}
@@ -184,6 +237,8 @@ type personEvents struct {
 	// opened is whether a stream has been, in what team from then on team
 	// says; asks is whether their key asks them for its passphrase each time.
 	opened, asks bool
+	// prepare, when set, is given each stream's client before it opens.
+	prepare func(*awid.Client)
 }
 
 func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func(), error) {
@@ -197,6 +252,9 @@ func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func()
 	defer m.Close()
 	m.person.told = s.opened
 	asks := m.person.release == nil
+	if s.prepare != nil {
+		s.prepare(m.Client.Client)
+	}
 	stream, closeStream, err := openEventStream(ctx, m.Client.Client)
 	if err == nil {
 		s.opened, s.asks, s.team = true, asks, m.Service.Team
@@ -309,6 +367,90 @@ func openEventStream(ctx context.Context, client *awid.Client) (*awid.AgentEvent
 	}
 }
 
+// eventsKeepaliveEvery is how long `events stream --json --keepalive` prints
+// nothing before it prints a keepalive line, when it hears the server. The
+// server writes at least each 30 s (an event or its heartbeat), so a reader
+// gets a line at least each minute from a stream that is connected.
+const eventsKeepaliveEvery = 25 * time.Second
+
+// eventOutput writes the JSON lines of a subscription and knows when the last
+// one was written. The stream's reader writes them, and with --local-drafts
+// so does each sender of a local draft: mu makes every line whole.
+type eventOutput struct {
+	mu       sync.Mutex
+	out      io.Writer
+	enc      *json.Encoder
+	last     time.Time
+	writeErr error
+}
+
+// event writes ev as one line. A live draft's line is the server's event as
+// it is: every field of the wire, and nothing of this client's.
+func (l *eventOutput) event(ev *awid.AgentEvent) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.last = time.Now()
+	if ev.Type == awid.AgentEventMessageDraft {
+		var line bytes.Buffer
+		if err := json.Compact(&line, ev.Raw); err != nil {
+			return err
+		}
+		line.WriteByte('\n')
+		_, err := l.out.Write(line.Bytes())
+		return err
+	}
+	return l.enc.Encode(ev)
+}
+
+// line writes v as one line: a line of the subscription that is no event.
+func (l *eventOutput) line(v any) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.writeErr != nil {
+		return l.writeErr
+	}
+	l.last = time.Now()
+	return l.enc.Encode(v)
+}
+
+// keepalive writes a keepalive line when none was written for
+// eventsKeepaliveEvery. It runs on the goroutine that reads the stream.
+func (l *eventOutput) keepalive() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.writeErr != nil || time.Since(l.last) < eventsKeepaliveEvery {
+		return
+	}
+	l.last = time.Now()
+	_, l.writeErr = io.WriteString(l.out, "{\"type\":\"keepalive\"}\n")
+}
+
+// localDraft writes the message_draft line of raw, a line from the local path
+// (--local-drafts). A line that is not a well-formed draft is reported on
+// errOut and dropped.
+func (l *eventOutput) localDraft(raw []byte, errOut io.Writer) {
+	line, err := checkedLocalDraft(raw)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err != nil {
+		fmt.Fprintf(errOut, "aweb events stream: a local line is not a draft: %v\n", err)
+		return
+	}
+	if l.writeErr != nil {
+		return
+	}
+	l.last = time.Now()
+	_, l.writeErr = l.out.Write(append(line, '\n'))
+}
+
+// failed is the output failure of a keepalive line or of a local draft's,
+// which its caller cannot return.
+func (l *eventOutput) failed() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.writeErr
+}
+
 // printedEvents remembers which messages this subscription has already printed.
 // Each new stream announces everything still actionable, so mail that stays
 // unread is announced again after every reconnect; a consumer is told once. It
@@ -329,9 +471,10 @@ func newPrintedEvents(limit int) *printedEvents {
 }
 
 // firstTime reports whether ev should be printed: always for events that do not
-// name a message, and only the first time for one that does.
+// name a message, and only the first time for one that does. A live draft is
+// always printed: each one is the newer text of the mail it names.
 func (p *printedEvents) firstTime(ev *awid.AgentEvent) bool {
-	if strings.TrimSpace(ev.MessageID) == "" {
+	if strings.TrimSpace(ev.MessageID) == "" || ev.Type == awid.AgentEventMessageDraft {
 		return true
 	}
 	key := string(ev.Type) + "\x00" + ev.MessageID
@@ -350,9 +493,12 @@ func (p *printedEvents) firstTime(ev *awid.AgentEvent) bool {
 // drainEventStream prints events until the stream ends. It reports whether the
 // stream did real work, why it ended, and, separately, an output failure, which
 // is fatal. The connected preamble and error frames are lifecycle, not work.
-func drainEventStream(ctx context.Context, stream *awid.AgentEventStream, enc *json.Encoder, printed *printedEvents, asJSON bool, out, errOut io.Writer) (delivered bool, endErr error, outputErr error) {
+func drainEventStream(ctx context.Context, stream *awid.AgentEventStream, lines *eventOutput, printed *printedEvents, f eventsFollow) (delivered bool, endErr error, outputErr error) {
 	for {
 		ev, err := stream.Next(ctx)
+		if failed := lines.failed(); failed != nil {
+			return delivered, nil, failed
+		}
 		if err != nil {
 			return delivered, err, nil
 		}
@@ -362,14 +508,17 @@ func drainEventStream(ctx context.Context, stream *awid.AgentEventStream, enc *j
 		if !printed.firstTime(ev) {
 			continue
 		}
-		if asJSON {
+		if f.asJSON {
 			// Reconnecting cannot fix an output failure, and carrying on would
 			// drop the event without a trace.
-			if err := enc.Encode(ev); err != nil {
+			if err := lines.event(ev); err != nil {
 				return delivered, nil, err
 			}
 		} else {
-			writeEventText(out, errOut, ev)
+			writeEventText(f.out, f.errOut, ev)
+		}
+		if f.printed != nil {
+			f.printed(ev)
 		}
 	}
 }
@@ -449,6 +598,17 @@ func writeEventText(out, errOut io.Writer, ev *awid.AgentEvent) {
 			conversation,
 			ev.SessionID,
 			ev.MessageID,
+		)
+	case awid.AgentEventMessageDraft:
+		termtext.Fprintln(out,
+			"[message_draft] from=%s conversation_id=%s message_id=%s seq=%d kind=%s final=%t text=%q",
+			preferredIdentityDisplayLabel("", "", ev.FromStableID, ev.FromDID, ""),
+			ev.ConversationID,
+			ev.MessageID,
+			ev.Seq,
+			eventTextValue(ev.Kind),
+			ev.Final,
+			ev.Text,
 		)
 	case awid.AgentEventControlPause:
 		termtext.Fprintln(out, "[control_pause] signal_id=%s", ev.SignalID)

@@ -68,6 +68,10 @@ func (e *RecipientResolutionError) Error() string {
 	if e.Err == nil {
 		return fmt.Sprintf("resolve recipient %q for signed %s", e.Target, msgType)
 	}
+	var crossErr *CrossRegistryNotFoundError
+	if errors.As(e.Err, &crossErr) {
+		return fmt.Sprintf("resolve recipient %q for signed %s: %s. Nothing was sent", e.Target, msgType, crossErr.Error())
+	}
 	if code, ok := HTTPStatusCode(e.Err); ok && code == http.StatusNotFound && isRoutableAddressTarget(e.Target) {
 		return fmt.Sprintf("resolve recipient %q for signed %s: %s (%v)", e.Target, msgType, UnreachableAddressText(e.Target), e.Err)
 	}
@@ -100,9 +104,12 @@ func (c *Client) signEnvelope(ctx context.Context, env *MessageEnvelope) (signed
 		env.From = c.address
 	}
 	env.Timestamp = time.Now().UTC().Format(time.RFC3339)
-	msgID, err := GenerateUUID4()
-	if err != nil {
-		return signedFields{}, err
+	msgID := strings.TrimSpace(env.ChosenMessageID)
+	if msgID == "" {
+		var err error
+		if msgID, err = GenerateUUID4(); err != nil {
+			return signedFields{}, err
+		}
 	}
 	env.MessageID = msgID
 
@@ -137,9 +144,16 @@ func (c *Client) signEnvelope(ctx context.Context, env *MessageEnvelope) (signed
 	// resolves the address, as released aw does, so a local seat does not
 	// depend on the registry answering.
 	if c.resolver != nil && env.ToDID == "" && bindingTarget != "" && !storedRouteGlobalTarget {
-		identity, err := c.resolver.Resolve(ctx, bindingTarget)
+		var identity *ResolvedIdentity
+		var err error
+		if rr, ok := c.resolver.(RecipientIdentityResolver); ok {
+			identity, err = rr.ResolveRecipient(ctx, bindingTarget)
+		} else {
+			identity, err = c.resolver.Resolve(ctx, bindingTarget)
+		}
 		if err != nil {
-			if bindingRequired {
+			var crossErr *CrossRegistryNotFoundError
+			if bindingRequired || errors.As(err, &crossErr) {
 				return signedFields{}, &RecipientResolutionError{Target: bindingTarget, MessageType: env.Type, Err: err}
 			}
 			identity = nil
@@ -344,6 +358,12 @@ type Client struct {
 	pinMigrationObserver    func(PinMigrationDecline)
 	metaCache               sync.Map     // address → *agentMeta; cached resolver results
 	latestClientVersion     atomic.Value // last seen X-Latest-Client-Version header (string)
+}
+
+// WarmRequestCompression asks this client's server now, without waiting,
+// whether it takes gzip (WarmServerCompression).
+func (c *Client) WarmRequestCompression(ctx context.Context) {
+	WarmServerCompression(ctx, c.httpClient, c.baseURL)
 }
 
 // New creates a new client.

@@ -205,8 +205,12 @@ For current settings and the respawn/cleanup sequence, see [knowledge.md](knowle
   ([capabilities.md](capabilities.md#teams-in-the-provider-environment)).
 
 A running instance never changes under itself; a stopped one can be moved to
-the locked package versions with `oats instance upgrade`. Member modules and
-the soul body still require a new spawn. See
+the locked package versions with `oats instance upgrade`. By default member
+modules and the soul body stay frozen; pass `--members` to also move member
+modules, recompose the soul body from its current member commit, and add or
+remove hookless, slotless member capabilities to match the soul's current list
+(capabilities declaring lifecycle hooks or filling a provider slot still
+require a new spawn). See
 [upgrading package modules](upgrading.md#moving-existing-homes-to-locked-package-versions).
 
 For a home on a session provider the kernel keeps its own copy of the

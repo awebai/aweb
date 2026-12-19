@@ -493,6 +493,62 @@ describe("channel-core dispatchAgentEvent", () => {
     ]);
   });
 
+  test("a mail's event is told before the mail is fetched, once, and never stops the mail", async () => {
+    const order: string[] = [];
+    const inbox = (id: string) => ({
+      messages: [{
+        message_id: id,
+        conversation_id: `conversation-${id}`,
+        from_agent_id: "agent-1",
+        from_alias: "alice",
+        from_address: "acme.com/alice",
+        to_alias: "eve",
+        subject: "hello",
+        body: "world",
+        priority: "normal",
+        created_at: "2025-01-01T00:00:00Z",
+      }],
+    });
+    const client = {
+      get: vi.fn(async (path: string) => {
+        const id = /message_id=([^&]+)/.exec(path)?.[1] ?? "mail-told";
+        order.push(`fetch ${id}`);
+        return inbox(id);
+      }),
+      post: vi.fn().mockResolvedValue(undefined),
+    };
+    const onAwakening = vi.fn(async (awakening: ChannelAwakening) => { order.push(`awakening ${awakening.meta.message_id}`); });
+    const onMailEvent = vi.fn((event: { messageID: string; conversationID: string; encrypted: boolean }) => {
+      order.push(`event ${event.messageID}`);
+      if (event.messageID === "mail-throws") throw new Error("the reader failed");
+    });
+    const dispatched = new Set<string>(["mail:conversation-mail-shown:mail-shown"]);
+    async function* events(): AsyncGenerator<AgentEvent> {
+      yield { type: "mail_message", message_id: "mail-told", conversation_id: "conversation-mail-told", from_alias: "alice", encrypted: false };
+      // No conversation: a reader could do nothing with it.
+      yield { type: "mail_message", message_id: "mail-bare" };
+      // Already presented by this loop.
+      yield { type: "mail_message", message_id: "mail-shown", conversation_id: "conversation-mail-shown" };
+      // This seat's own mail.
+      yield { type: "mail_message", message_id: "mail-own", conversation_id: "conversation-mail-own", from_alias: "eve" };
+      yield { type: "mail_message", message_id: "mail-throws", conversation_id: "conversation-mail-throws", encrypted: true };
+    }
+
+    await consumeAgentEvents(
+      { client: client as never, pinStore: new PinStore(), trust, self, onAwakening, onMailEvent, mailAcknowledgment: "manual", pinStoreWriter: acceptingPinStoreWriter },
+      dispatched,
+      events(),
+    );
+
+    expect(onMailEvent.mock.calls.map(([event]) => event)).toEqual([
+      { messageID: "mail-told", conversationID: "conversation-mail-told", encrypted: false },
+      { messageID: "mail-throws", conversationID: "conversation-mail-throws", encrypted: true },
+    ]);
+    expect(order.indexOf("event mail-told")).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf("event mail-told")).toBeLessThan(order.findIndex((step) => step.startsWith("fetch")));
+    expect(onAwakening.mock.calls.map(([awakening]) => awakening.meta.message_id)).toContain("mail-throws");
+  });
+
   test("delivery-store lock failure rejects without creating an in-memory acknowledgment path", { timeout: 15_000 }, async () => {
     const storePath = join(await mkdtemp(join(tmpdir(), "aweb-channel-lock-fail-")), "delivered.json");
     const deliveryStore = await DeliveryStore.load(storePath);

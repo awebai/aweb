@@ -6,7 +6,13 @@ from aweb.messaging.kinds import ContentMode
 
 from aweb.messaging.mail_models import SendMessageRequest as SendMessageRequest
 from aweb.client_address import request_client_address
-from aweb.agent_wake import agent_wake_publisher
+from aweb.agent_wake import agent_wake_publisher, did_wake_key
+from aweb.message_draft import (
+    MAX_DRAFT_STEP_CHARS,
+    MAX_DRAFT_TEXT_BYTES,
+    MESSAGE_DRAFT_EVENT,
+    publish_message_draft,
+)
 from aweb.messaging.mail_attribution import (
     exact_incoming_mail_sql,
     historical_recipients_sql,
@@ -15,13 +21,14 @@ from aweb.messaging.mail_attribution import (
 )
 from aweb.messaging.thread_notices import ACTIONABLE_MAIL_SQL, UNREAD_MAIL_SQL
 
-from aweb.identity_auth_deps import participant_dids
+from aweb.identity_auth_deps import auth_dids, participant_dids
 from aweb.attachment_service import (
     prepare_attachment_send,
     attachment_references_by_message,
 )
 
 import json
+import unicodedata
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from typing import Annotated, Literal, Optional
@@ -30,12 +37,15 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
+    field_validator,
     model_serializer,
+    model_validator,
 )
 
 from awid.pagination import decode_cursor, encode_cursor, validate_pagination_params
-from aweb.deps import get_db
+from aweb.deps import get_db, get_redis
 from aweb.hooks import mutation_callback
 from aweb.id_chain_auth import stored_id_chain
 from aweb.identity_metadata import lookup_identity_metadata_by_did
@@ -364,6 +374,171 @@ async def get_mail_conversation(
             detail="This is a legacy mail without a conversation; use --message-id",
         )
     raise HTTPException(status_code=404, detail=RESOURCE_NOT_FOUND_DETAIL)
+
+
+# The draft kinds that are marks: the author has the mail that the draft
+# answers; the author's model thinks, at the start or about a step's result.
+DRAFT_MARK_KINDS = frozenset({"received", "thinking_started"})
+# The Unicode classes that end or control a line: a step's text has none.
+_STEP_TEXT_REFUSED = frozenset({"Cc", "Zl", "Zp"})
+
+
+class MessageDraftRequest(BaseModel):
+    """One live draft of a mail that its author is still writing.
+
+    ``text`` is the whole text so far, never a delta. ``message_id`` is the ID
+    the final mail will have, and ``in_reply_to`` the mail that it answers.
+    ``kind`` says what the draft is, so that a reader never guesses it from
+    the order or the time of the drafts (docs/mail-and-chat.md).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    message_id: UUID
+    in_reply_to: UUID
+    seq: int = Field(ge=1)
+    kind: Literal[
+        "text", "thinking", "model_thinking", "step", "received", "thinking_started"
+    ] = "text"
+    text: str = ""
+    final: bool = False
+
+    @field_validator("text")
+    @classmethod
+    def _bounded_text(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > MAX_DRAFT_TEXT_BYTES:
+            raise ValueError(f"text is larger than {MAX_DRAFT_TEXT_BYTES} bytes")
+        return value
+
+    @model_validator(mode="after")
+    def _mark_has_no_text(self) -> "MessageDraftRequest":
+        # A mark says only that a thing happened.
+        if self.kind in DRAFT_MARK_KINDS and (self.text or self.final):
+            raise ValueError(f"a {self.kind} draft has no text and is never final")
+        return self
+
+    @model_validator(mode="after")
+    def _step_is_one_short_line(self) -> "MessageDraftRequest":
+        # A step says what the author does now, in the author's own words: a
+        # reader shows it as it is, beside the mail so far.
+        if self.kind != "step":
+            return self
+        if self.final:
+            raise ValueError("a step draft is never final")
+        if len(self.text) > MAX_DRAFT_STEP_CHARS:
+            raise ValueError(
+                f"a step draft's text is at most {MAX_DRAFT_STEP_CHARS} characters"
+            )
+        if any(unicodedata.category(ch) in _STEP_TEXT_REFUSED for ch in self.text):
+            raise ValueError(
+                "a step draft's text is one line, with no control character"
+            )
+        return self
+
+
+class MessageDraftResponse(BaseModel):
+    status: Literal["accepted"] = "accepted"
+
+
+@router.post(
+    "/conversations/{conversation_id}/draft",
+    response_model=MessageDraftResponse,
+    status_code=202,
+)
+async def draft_message(
+    conversation_id: str,
+    payload: MessageDraftRequest,
+    db=Depends(get_db),
+    redis=Depends(get_redis),
+    auth: MessagingAuth = Depends(get_messaging_auth),
+) -> MessageDraftResponse:
+    """Show the other participants a mail while its author writes it.
+
+    Nothing is stored and nothing is signed: the draft goes to the event
+    streams that are open now, and the final mail replaces it. The sender
+    fields of the event are the authenticated sender's, never the body's.
+    """
+    actor_dids = participant_dids(auth)
+    if not actor_dids:
+        raise HTTPException(
+            status_code=401, detail="Authenticated identity is missing a routing DID"
+        )
+    try:
+        conv_uuid = UUID(conversation_id.strip())
+    except ValueError:
+        raise HTTPException(
+            status_code=422, detail="Invalid conversation_id format"
+        ) from None
+    if redis is None:
+        raise HTTPException(status_code=503, detail="Live drafts need Redis")
+
+    conversation = await db.get_manager("aweb").fetch_one(
+        """
+        SELECT c.conversation_type,
+               ARRAY(
+                   SELECT p.did
+                   FROM {{tables.conversation_participants}} p
+                   WHERE p.conversation_id = c.conversation_id AND p.did IS NOT NULL
+               ) AS dids,
+               (
+                   SELECT m.content_mode
+                   FROM {{tables.messages}} m
+                   WHERE m.message_id = $2 AND m.conversation_id = c.conversation_id
+               ) AS answered_mode,
+               EXISTS (
+                   SELECT 1 FROM {{tables.messages}} m WHERE m.message_id = $3
+               ) AS sent
+        FROM {{tables.conversations}} c
+        WHERE c.conversation_id = $1
+        """,
+        conv_uuid,
+        payload.in_reply_to,
+        payload.message_id,
+    )
+    participants = list(conversation["dids"]) if conversation else []
+    if not set(participants) & set(actor_dids):
+        # The same answer as an unknown conversation: it tells an outsider nothing.
+        raise HTTPException(status_code=404, detail=RESOURCE_NOT_FOUND_DETAIL)
+    if conversation["conversation_type"] != "mail":
+        raise HTTPException(
+            status_code=422, detail="Conversation is not a mail conversation"
+        )
+    if conversation["answered_mode"] is None:
+        raise HTTPException(
+            status_code=422, detail="in_reply_to is not a mail of this conversation"
+        )
+    if conversation["answered_mode"] != ContentMode.PLAINTEXT:
+        # The server would read the text of a draft. An encrypted thread has none.
+        raise HTTPException(
+            status_code=409, detail="An encrypted conversation has no live drafts"
+        )
+    if conversation["sent"]:
+        raise HTTPException(
+            status_code=409, detail="This mail is sent: it has no more drafts"
+        )
+
+    own = set(auth_dids(auth))
+    draft = {
+        "type": MESSAGE_DRAFT_EVENT,
+        "conversation_id": str(conv_uuid),
+        "message_id": str(payload.message_id),
+        "in_reply_to": str(payload.in_reply_to),
+        "seq": payload.seq,
+        "kind": payload.kind,
+        "text": payload.text,
+        "final": payload.final,
+        "from_did": auth.did_key,
+        "from_stable_id": (auth.did_aw or "").strip() or None,
+    }
+    try:
+        await publish_message_draft(
+            redis, [did_wake_key(did) for did in participants if did not in own], draft
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="Live drafts are not available now"
+        ) from exc
+    return MessageDraftResponse()
 
 
 def _send_response(sent: SentMail) -> SendMessageResponse:

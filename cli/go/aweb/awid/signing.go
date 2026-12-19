@@ -125,6 +125,9 @@ type MessageEnvelope struct {
 
 	RequireRecipientBinding       bool `json:"-"`
 	AllowStoredRouteGlobalBinding bool `json:"-"`
+	// ChosenMessageID is the message ID the sender chose before it signed,
+	// so that a mail can replace its live drafts. Empty: the signer makes one.
+	ChosenMessageID string `json:"-"`
 
 	Signature    string `json:"signature,omitempty"`
 	SigningKeyID string `json:"signing_key_id,omitempty"`

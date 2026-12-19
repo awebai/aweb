@@ -1,0 +1,525 @@
+import "../scripts/test-file-tmpdir.mjs";
+/** Member and soul upgrades (`oats instance upgrade <instance> --members`): moves member
+ *  capabilities, recomposes the soul body, adds/removes hookless slotless member capabilities,
+ *  refuses hook-bearing or slot-filling additions/removals, and supports full `--undo`. */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { CLI, v2Deployment, git } from "./helpers/v2-deployment.mjs";
+import { briefingCore } from "./helpers/briefing-core.mjs";
+import { recordLaunch } from "./helpers/recorded-tmux-server.mjs";
+import { contentDigest } from "../lib/remote.mjs";
+import { writeLock } from "../lib/packages.mjs";
+import { planUpgrade, applyUpgrade } from "../lib/instance-upgrade.mjs";
+
+const json = (p) => JSON.parse(readFileSync(p, "utf8"));
+
+const CORE_PACKAGE = {
+  "core-package/oats-package.json": { json: { package: "acme.core", version: "1.0.0", capabilities: ["capabilities/oats.core"] } },
+  "core-package/capabilities/oats.core/oats.json": { json: { capability: "oats.core", ...briefingCore()["oats.core"].manifest, description: "Fixture core: the work briefing alone" } },
+  ...Object.fromEntries(Object.entries(briefingCore()["oats.core"].files).map(([rel, text]) => ["core-package/capabilities/oats.core/" + rel, text])),
+};
+
+function memberFixture(t, { capabilities = {}, soulCaps = {}, soulBody = "# Dev Soul v1\nOriginal soul body.\n" } = {}) {
+  const fx = v2Deployment({
+    t,
+    souls: {
+      dev: {
+        soul: {
+          work: "directory",
+          capabilities: {
+            "oats.core": { from: "package" },
+            ...soulCaps,
+          },
+        },
+        agents: soulBody,
+      },
+    },
+    files: CORE_PACKAGE,
+    capabilities,
+  });
+  fx.commit({
+    "oats-workspace.yaml": {
+      yaml: {
+        schemaVersion: 2,
+        name: "fixture",
+        members: [fx.ref],
+        defaults: { knowledge: "none", messaging: "none", tasks: "none" },
+        packages: { "acme.core": `git:${fx.key}@main` },
+      },
+    },
+  });
+  const commit = git(fx.member, "rev-parse", "HEAD");
+  writeLock(fx.dep, {
+    lockfileVersion: 3,
+    packages: {
+      "acme.core": {
+        source: `git:${fx.key}@main`,
+        url: fx.ref,
+        path: "core-package",
+        version: "1.0.0",
+        commit,
+        integrity: contentDigest(join(fx.member, "core-package")),
+        capabilities: ["oats.core"],
+      },
+    },
+  });
+  return { fx, initialCommit: commit };
+}
+
+test("instance upgrade --members: member capability text/skill and soul body move; without --members nothing moves", async (t) => {
+  const { fx, initialCommit } = memberFixture(t, {
+    capabilities: {
+      "local.rules": {
+        manifest: { version: "1.0.0", inject: "inject.md", skills: ["skills"] },
+        files: {
+          "inject.md": "Rule v1: be careful.",
+          "skills/rule-skill/SKILL.md": "---\nname: rule-skill\ndescription: v1\n---\nSkill v1",
+        },
+      },
+    },
+    soulCaps: { "local.rules": { from: "here" } },
+    soulBody: "# Dev Soul v1\nOriginal soul body.\n",
+  });
+  const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
+  const beforeModulesDigest = contentDigest(join(home, ".oats/modules"));
+  const beforeSkillsDigest = contentDigest(join(home, ".agents/skills"));
+  const beforeAgents = readFileSync(join(home, "AGENTS.md"), "utf8");
+  assert.match(beforeAgents, /Original soul body\./);
+  assert.match(beforeAgents, /Rule v1: be careful\./);
+
+  // Update both the member capability and the soul body in the member repo.
+  fx.commit({
+    "capabilities/local.rules/inject.md": "Rule v2: be fast and careful.",
+    "capabilities/local.rules/skills/rule-skill/SKILL.md": "---\nname: rule-skill\ndescription: v2\n---\nSkill v2",
+    "souls/dev/AGENTS.md": "# Dev Soul v2\nUpdated soul body.\n",
+  });
+  const nextCommit = git(fx.member, "rev-parse", "HEAD");
+  assert.notEqual(nextCommit, initialCommit);
+
+  // Without --members: nothing moves, memberDrift is informational.
+  const defaultPlan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions }));
+  assert.equal(defaultPlan.modules.length, 0);
+  assert.equal(defaultPlan.soul, undefined);
+  assert.ok(defaultPlan.memberDrift.some((m) => m.module === "local.rules" && m.status === "moved"));
+  const defaultApply = await fx.inEnv(() =>
+    applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, planRevision: defaultPlan.planRevision, idempotencyKey: "default-noop" }),
+  );
+  assert.equal(defaultApply.status, "complete");
+  assert.equal(readFileSync(join(home, "AGENTS.md"), "utf8"), beforeAgents);
+  assert.equal(json(join(home, "instance.json")).workspace.soul.commit, initialCommit);
+
+  // With --members: plan lists moved member module and moved soul.
+  const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true }));
+  assert.equal(plan.members, true);
+  assert.equal(plan.modules.length, 1);
+  assert.equal(plan.modules[0].capability, "local.rules");
+  assert.equal(plan.modules[0].from.kind, "member");
+  assert.equal(plan.modules[0].from.commit, initialCommit);
+  assert.equal(plan.modules[0].to.kind, "member");
+  assert.equal(plan.modules[0].to.commit, nextCommit);
+  assert.equal(plan.modules[0].inject, true);
+  assert.deepEqual(plan.modules[0].skills.changed, ["rule-skill"]);
+  assert.deepEqual(plan.added, []);
+  assert.deepEqual(plan.removed, []);
+  assert.deepEqual(plan.soul, {
+    name: "dev",
+    repoKey: fx.key,
+    from: { commit: initialCommit },
+    to: { commit: nextCommit },
+    moved: true,
+  });
+
+  // Apply with --members.
+  const receipt = await fx.inEnv(() =>
+    applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true, planRevision: plan.planRevision, idempotencyKey: "move-members" }),
+  );
+  assert.equal(receipt.status, "complete");
+  assert.equal(receipt.members, true);
+  assert.equal(receipt.soul.moved, true);
+  assert.equal(receipt.modules.length, 1);
+
+  const afterAgents = readFileSync(join(home, "AGENTS.md"), "utf8");
+  assert.match(afterAgents, /Updated soul body\./);
+  assert.match(afterAgents, /Rule v2: be fast and careful\./);
+  assert.doesNotMatch(afterAgents, /Original soul body\./);
+  assert.match(readFileSync(join(home, ".agents/skills/rule-skill/SKILL.md"), "utf8"), /Skill v2/);
+  const afterMeta = json(join(home, "instance.json"));
+  assert.equal(afterMeta.workspace.soul.commit, nextCommit);
+  assert.equal(afterMeta.modules["local.rules"].commit, nextCommit);
+
+  // --undo restores member module, skills, and soul body.
+  const undoPlan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, undo: true }));
+  assert.equal(undoPlan.modules.length, 1);
+  assert.equal(undoPlan.modules[0].capability, "local.rules");
+  assert.equal(undoPlan.modules[0].to.commit, initialCommit);
+  assert.equal(undoPlan.soul.moved, true);
+  assert.equal(undoPlan.soul.to.commit, initialCommit);
+
+  const undoReceipt = await fx.inEnv(() =>
+    applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, undo: true, planRevision: undoPlan.planRevision, idempotencyKey: "undo-members" }),
+  );
+  assert.equal(undoReceipt.status, "complete");
+  assert.equal(readFileSync(join(home, "AGENTS.md"), "utf8"), beforeAgents);
+  assert.equal(contentDigest(join(home, ".oats/modules")), beforeModulesDigest);
+  assert.equal(contentDigest(join(home, ".agents/skills")), beforeSkillsDigest);
+  assert.equal(json(join(home, "instance.json")).workspace.soul.commit, initialCommit);
+  assert.equal(json(join(home, "instance.json")).modules["local.rules"].commit, initialCommit);
+});
+
+test("instance upgrade --members: adding and removing hookless member capabilities updates skills/injects and --undo restores all", async (t) => {
+  const { fx } = memberFixture(t, {
+    capabilities: {
+      "local.old": {
+        manifest: { version: "1.0.0", inject: "inject.md", skills: ["skills"] },
+        files: {
+          "inject.md": "Old capability instructions.",
+          "skills/old-skill/SKILL.md": "---\nname: old-skill\ndescription: old\n---\nOld skill",
+        },
+      },
+      "local.new": {
+        manifest: { version: "1.0.0", inject: "inject.md", skills: ["skills"] },
+        files: {
+          "inject.md": "New capability instructions.",
+          "skills/new-skill/SKILL.md": "---\nname: new-skill\ndescription: new\n---\nNew skill",
+        },
+      },
+    },
+    soulCaps: { "local.old": { from: "here" } },
+  });
+  const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
+  const beforeModulesDigest = contentDigest(join(home, ".oats/modules"));
+  const beforeSkillsDigest = contentDigest(join(home, ".agents/skills"));
+  const beforeAgents = readFileSync(join(home, "AGENTS.md"), "utf8");
+  assert.ok(existsSync(join(home, ".agents/skills/old-skill/SKILL.md")));
+  assert.ok(!existsSync(join(home, ".agents/skills/new-skill/SKILL.md")));
+
+  // Swap local.old -> local.new in the soul's definition.
+  fx.commit({
+    "souls/dev/soul.yaml": {
+      yaml: {
+        schemaVersion: 2,
+        name: "dev",
+        description: "dev fixture soul.",
+        work: "directory",
+        capabilities: {
+          "oats.core": { from: "package" },
+          "local.new": { from: "here" },
+        },
+      },
+    },
+  });
+
+  const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true }));
+  assert.deepEqual(plan.added.map((a) => a.capability), ["local.new"]);
+  assert.deepEqual(plan.added[0].skills, ["new-skill"]);
+  assert.deepEqual(plan.removed.map((r) => r.capability), ["local.old"]);
+  assert.deepEqual(plan.removed[0].skills, ["old-skill"]);
+
+  const receipt = await fx.inEnv(() =>
+    applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true, planRevision: plan.planRevision, idempotencyKey: "swap-caps" }),
+  );
+  assert.equal(receipt.status, "complete");
+  assert.deepEqual(receipt.added.map((a) => a.capability), ["local.new"]);
+  assert.deepEqual(receipt.removed.map((r) => r.capability), ["local.old"]);
+
+  assert.ok(!existsSync(join(home, ".oats/modules/local.old")));
+  assert.ok(existsSync(join(home, ".oats/modules/local.new")));
+  assert.ok(!existsSync(join(home, ".agents/skills/old-skill")));
+  assert.ok(existsSync(join(home, ".agents/skills/new-skill/SKILL.md")));
+  const afterAgents = readFileSync(join(home, "AGENTS.md"), "utf8");
+  assert.doesNotMatch(afterAgents, /Old capability instructions\./);
+  assert.match(afterAgents, /New capability instructions\./);
+  const afterMeta = json(join(home, "instance.json"));
+  assert.equal(Object.hasOwn(afterMeta.modules, "local.old"), false);
+  assert.equal(Object.hasOwn(afterMeta.modules, "local.new"), true);
+
+  // --undo removes local.new and restores local.old with its skill and inject.
+  const undoPlan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, undo: true }));
+  assert.deepEqual(undoPlan.added.map((a) => a.capability), ["local.old"]);
+  assert.deepEqual(undoPlan.removed.map((r) => r.capability), ["local.new"]);
+  const undoReceipt = await fx.inEnv(() =>
+    applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, undo: true, planRevision: undoPlan.planRevision, idempotencyKey: "undo-swap-caps" }),
+  );
+  assert.equal(undoReceipt.status, "complete");
+  assert.equal(contentDigest(join(home, ".oats/modules")), beforeModulesDigest);
+  assert.equal(contentDigest(join(home, ".agents/skills")), beforeSkillsDigest);
+  assert.equal(readFileSync(join(home, "AGENTS.md"), "utf8"), beforeAgents);
+});
+
+test("instance upgrade --members: refuses adding or removing a capability with a lifecycle hook or provider slot", async (t) => {
+  // 1) Refuses adding a capability that declares a spawn hook.
+  {
+    const { fx } = memberFixture(t, {
+      capabilities: {
+        "local.hooked": {
+          manifest: { version: "1.0.0", inject: "inject.md", hooks: { spawn: "spawn.mjs" } },
+          files: {
+            "inject.md": "Hooked.",
+            "spawn.mjs": "console.log(JSON.stringify({meta:{}}));",
+          },
+        },
+      },
+    });
+    await fx.spawn("dev", { name: "seat", noLaunch: true });
+    fx.commit({
+      "souls/dev/soul.yaml": {
+        yaml: {
+          schemaVersion: 2,
+          name: "dev",
+          description: "dev fixture soul.",
+          work: "directory",
+          capabilities: {
+            "oats.core": { from: "package" },
+            "local.hooked": { from: "here" },
+          },
+        },
+      },
+    });
+    await assert.rejects(
+      fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true })),
+      (e) => e.code === "E_UPGRADE_REFUSED" && e.message.includes("local.hooked") && /new spawn/i.test(e.message),
+    );
+  }
+
+  // 2) Refuses adding a capability that fills a provider slot (layer: "messaging").
+  {
+    const { fx } = memberFixture(t, {
+      capabilities: {
+        "local.slot": {
+          manifest: { version: "1.0.0", layer: "messaging", inject: "inject.md" },
+          files: { "inject.md": "Slot." },
+        },
+      },
+    });
+    await fx.spawn("dev", { name: "seat", noLaunch: true });
+    fx.commit({
+      "souls/dev/soul.yaml": {
+        yaml: {
+          schemaVersion: 2,
+          name: "dev",
+          description: "dev fixture soul.",
+          work: "directory",
+          capabilities: {
+            "oats.core": { from: "package" },
+            "local.slot": { from: "here" },
+          },
+        },
+      },
+    });
+    await assert.rejects(
+      fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true })),
+      (e) => e.code === "E_UPGRADE_REFUSED" && e.message.includes("local.slot") && /new spawn/i.test(e.message),
+    );
+  }
+
+  // 3) Refuses removing a capability that declares a retire hook.
+  {
+    const { fx } = memberFixture(t, {
+      capabilities: {
+        "local.retire": {
+          manifest: { version: "1.0.0", inject: "inject.md", hooks: { retire: "retire.mjs" } },
+          files: {
+            "inject.md": "Retire hooked.",
+            "retire.mjs": "console.log(JSON.stringify({meta:{}}));",
+          },
+        },
+      },
+      soulCaps: { "local.retire": { from: "here" } },
+    });
+    await fx.spawn("dev", { name: "seat", noLaunch: true });
+    fx.commit({
+      "souls/dev/soul.yaml": {
+        yaml: {
+          schemaVersion: 2,
+          name: "dev",
+          description: "dev fixture soul.",
+          work: "directory",
+          capabilities: {
+            "oats.core": { from: "package" },
+          },
+        },
+      },
+    });
+    await assert.rejects(
+      fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true })),
+      (e) => e.code === "E_UPGRADE_REFUSED" && e.message.includes("local.retire") && /new spawn/i.test(e.message),
+    );
+  }
+
+  // 4) Refuses adding a capability with a worktree, soul-scaffold, or arbitrary hook event.
+  for (const event of ["worktree", "soul-scaffold", "stop"]) {
+    const { fx } = memberFixture(t, {
+      capabilities: {
+        "local.extra-hook": {
+          manifest: { version: "1.0.0", inject: "inject.md", hooks: { [event]: "hook.mjs" } },
+          files: { "inject.md": "Extra hook.", "hook.mjs": "console.log('{}');" },
+        },
+      },
+    });
+    await fx.spawn("dev", { name: "seat", noLaunch: true });
+    fx.commit({
+      "souls/dev/soul.yaml": {
+        yaml: {
+          schemaVersion: 2,
+          name: "dev",
+          description: "dev fixture soul.",
+          work: "directory",
+          capabilities: {
+            "oats.core": { from: "package" },
+            "local.extra-hook": { from: "here" },
+          },
+        },
+      },
+    });
+    await assert.rejects(
+      fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true })),
+      (e) => e.code === "E_UPGRADE_REFUSED" && e.message.includes("local.extra-hook") && e.message.includes(event),
+      `event ${event} must be refused`,
+    );
+  }
+
+  // 5) Refuses a moved member capability that gains a worktree hook or a provider slot.
+  {
+    const { fx } = memberFixture(t, {
+      capabilities: {
+        "local.rules": {
+          manifest: { version: "1.0.0", inject: "inject.md" },
+          files: { "inject.md": "Rules v1" },
+        },
+      },
+      soulCaps: { "local.rules": { from: "here" } },
+    });
+    await fx.spawn("dev", { name: "seat", noLaunch: true });
+    fx.commit({
+      "capabilities/local.rules/oats.json": { json: { capability: "local.rules", version: "2.0.0", inject: "inject.md", hooks: { worktree: "wt.mjs" } } },
+      "capabilities/local.rules/wt.mjs": "console.log('{}');",
+    });
+    const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true }));
+    assert.equal(plan.modules[0].provider.decision, "refuse");
+    await assert.rejects(
+      fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true, planRevision: plan.planRevision, idempotencyKey: "moved-hook" })),
+      (e) => e.code === "E_UPGRADE_REFUSED",
+    );
+  }
+});
+
+test("instance upgrade --members: --plan succeeds read-only on a running home while apply and default --plan still refuse", async (t) => {
+  const { fx } = memberFixture(t, {
+    capabilities: {
+      "local.rules": {
+        manifest: { version: "1.0.0", inject: "inject.md" },
+        files: { "inject.md": "Rules v1" },
+      },
+    },
+    soulCaps: { "local.rules": { from: "here" } },
+    soulBody: "# Dev v1\n",
+  });
+  const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
+  fx.commit({ "capabilities/local.rules/inject.md": "Rules v2" });
+  recordLaunch(home, "seat", join(fx.base, "private-socket"));
+  const before = contentDigest(home, { allowSymlinks: () => true });
+  const runningIo = {
+    exec: (bin, args) => {
+      assert.equal(bin, "tmux");
+      assert.ok(args.includes("list-panes"));
+      return "%1\t0\tfixture-agent\t999999\t80\t24\n";
+    },
+  };
+
+  // --members --plan works read-only on a running home.
+  const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true, io: runningIo }));
+  assert.equal(plan.modules.length, 1);
+  assert.equal(contentDigest(home, { allowSymlinks: () => true }), before, "running --members --plan writes no home bytes");
+
+  // Applying with --members on a running home is still refused.
+  await assert.rejects(
+    fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true, io: runningIo, planRevision: plan.planRevision, idempotencyKey: "running-apply" })),
+    (e) => e.code === "E_SESSION_RUNNING",
+  );
+
+  // Default --plan (without --members) on a running home is still refused.
+  await assert.rejects(
+    fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, io: runningIo })),
+    (e) => e.code === "E_SESSION_RUNNING",
+  );
+});
+
+test("instance upgrade --members: CLI text and --json plan and apply", async (t) => {
+  const { fx } = memberFixture(t, {
+    capabilities: {
+      "local.rules": {
+        manifest: { version: "1.0.0", inject: "inject.md" },
+        files: { "inject.md": "Rules v1" },
+      },
+    },
+    soulCaps: { "local.rules": { from: "here" } },
+    soulBody: "# Dev v1\n",
+  });
+  const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
+  fx.commit({
+    "capabilities/local.rules/inject.md": "Rules v2",
+    "souls/dev/AGENTS.md": "# Dev v2\n",
+  });
+
+  const textPlan = spawnSync(process.execPath, [CLI, "instance", "upgrade", "seat", "--members", "--plan"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
+  assert.equal(textPlan.status, 0, textPlan.stderr);
+  assert.match(textPlan.stdout, /local\.rules \(member\):/);
+  assert.match(textPlan.stdout, /soul dev:/);
+  assert.match(textPlan.stdout, /--members --plan-revision/);
+
+  const jsonPlan = spawnSync(process.execPath, [CLI, "instance", "upgrade", "seat", "--members", "--plan", "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
+  assert.equal(jsonPlan.status, 0, jsonPlan.stderr);
+  const parsed = JSON.parse(jsonPlan.stdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.result.members, true);
+  assert.equal(parsed.result.soul.moved, true);
+
+  const jsonApply = spawnSync(
+    process.execPath,
+    [CLI, "instance", "upgrade", "seat", "--members", "--plan-revision", parsed.result.planRevision, "--idempotency-key", "cli-move", "--json"],
+    { cwd: fx.dep, env: fx.env, encoding: "utf8" },
+  );
+  assert.equal(jsonApply.status, 0, jsonApply.stderr);
+  const applied = JSON.parse(jsonApply.stdout);
+  assert.equal(applied.ok, true);
+  assert.equal(applied.result.status, "complete");
+  assert.match(readFileSync(join(home, "AGENTS.md"), "utf8"), /Rules v2/);
+  assert.match(readFileSync(join(home, "AGENTS.md"), "utf8"), /# Dev v2/);
+});
+
+test("instance upgrade --members: soul-body-only move applies and undoes cleanly", async (t) => {
+  const { fx, initialCommit } = memberFixture(t, {
+    soulBody: "# Dev Soul v1\nBody one.\n",
+  });
+  const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
+  const beforeAgents = readFileSync(join(home, "AGENTS.md"), "utf8");
+
+  fx.commit({ "souls/dev/AGENTS.md": "# Dev Soul v2\nBody two.\n" });
+  const nextCommit = git(fx.member, "rev-parse", "HEAD");
+
+  const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true }));
+  assert.equal(plan.modules.length, 0);
+  assert.deepEqual(plan.added, []);
+  assert.deepEqual(plan.removed, []);
+  assert.equal(plan.soul.moved, true);
+  assert.equal(plan.soul.to.commit, nextCommit);
+
+  const receipt = await fx.inEnv(() =>
+    applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true, planRevision: plan.planRevision, idempotencyKey: "soul-only" }),
+  );
+  assert.equal(receipt.status, "complete");
+  assert.match(readFileSync(join(home, "AGENTS.md"), "utf8"), /Body two\./);
+  assert.equal(json(join(home, "instance.json")).workspace.soul.commit, nextCommit);
+
+  const undoPlan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, undo: true }));
+  assert.equal(undoPlan.soul.moved, true);
+  assert.equal(undoPlan.soul.to.commit, initialCommit);
+  await fx.inEnv(() =>
+    applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, undo: true, planRevision: undoPlan.planRevision, idempotencyKey: "undo-soul-only" }),
+  );
+  assert.equal(readFileSync(join(home, "AGENTS.md"), "utf8"), beforeAgents);
+  assert.equal(json(join(home, "instance.json")).workspace.soul.commit, initialCommit);
+});

@@ -1562,6 +1562,18 @@ the reason. **Codex is never resumed yet:** a Codex home takes that fresh
 start, reason `resume-unproven`, until a Codex resume is proven end to end on
 a signed-in host.
 
+#### Continuing a stopped home (`--continue`)
+
+`oats start <instance> --continue` (and `oats session start --continue --home <abs>`)
+explicitly continues a stopped local tmux home's last recorded conversation
+(`--session <id>` for pi, `--resume <id>` for Claude and `claude-stream`),
+leaving `--resume` and `E_RESUME_NOT_LOST` strictly for lost-session recovery.
+Unlike `--resume`, if no conversation is recorded, the harness is unproven, or
+the home runs on a session provider, `--continue` refuses with
+`E_CONTINUE_UNAVAILABLE` and starts nothing. It keeps the `E_LAUNCH_ENV_CHANGED`
+check so a changed launch environment is never silently applied to a continued
+conversation.
+
 #### The launch environment a resume runs under
 
 A resume starts only under the reference values (`fromEnv` or `fromFile`)

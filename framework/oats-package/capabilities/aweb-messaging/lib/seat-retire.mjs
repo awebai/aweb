@@ -8,7 +8,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { runNative } from "./native.mjs";
 import { SEAT_HOME, STEPS, artifactRefs } from "./receipt.mjs";
-import { KEY_HOLDER_TIMEOUT_MS, NATIVE_TIMEOUT_MS, admittedSeat } from "./seat-start.mjs";
+import { EFFECT_TIMEOUT_MS, KEY_HOLDER_TIMEOUT_MS, NATIVE_TIMEOUT_MS, admittedSeat } from "./seat-start.mjs";
 
 const incomplete = (reason, warning) => ({ meta: { retired: false, reason }, warning: `aweb.messaging: ${warning}` });
 const NOTHING = { meta: { retired: false, reason: "nothing-to-delete" } };
@@ -63,14 +63,45 @@ function undo(receipt, home, env, run) {
   }
   const s = JSON.parse(env.OATS_SETTINGS || "{}");
   let certificate = null;
+  // The start's own admit request, asked again of the admitter `how` selects. The admitter signs
+  // for what the request names, so the request is read once and must be the bytes the receipt
+  // pins before anything runs: `unread` says why it is not, and then nothing ran. Otherwise the
+  // command's `answer`, how that answer reads as this attempt's (`admitted`: admittedSeat, or false
+  // when the command refused), and the `certificate` a kept answer names, null when it names none.
+  const askedAgain = (how, timeoutMs) => {
+    const { attempt_key: attemptKey, intent } = steps.admit;
+    let a;
+    try {
+      const bytes = readFileSync(intent.path);
+      if (createHash("sha256").update(bytes).digest("hex") !== intent.sha256) return { unread: "its admit request is not the one the receipt pins" };
+      ({ arguments: a } = JSON.parse(bytes).call);
+    } catch (e) { return { unread: `its admit request cannot be read: ${e.message}` }; }
+    const answer = run([binding.client.path, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", intent.path, ...how, "--json"], { timeoutMs });
+    const admitted = answer.status === 0 && admittedSeat(binding, { did_key: a.did })(answer, { bindingId: binding.binding_id, attemptKey, intentSha256: intent.sha256 });
+    const id = admitted && admitted.kept !== undefined ? admitted.json.admission.certificate_id : null;
+    return { answer, admitted, certificate: typeof id === "string" && id ? id : null };
+  };
   if (steps.admit.state === "intended" && s.team_key_holder) {
     // The key holder was asked, for a short time: past it, asking the same again says whether it answered.
-    const { arguments: a } = JSON.parse(readFileSync(steps.admit.intent.path)).call;
-    const answer = run([binding.client.path, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", steps.admit.intent.path, "--key-holder", "--json"], { timeoutMs: KEY_HOLDER_TIMEOUT_MS });
-    const { attempt_key: attemptKey, intent: { sha256: intentSha256 } } = steps.admit;
-    const admitted = answer.status === 0 && admittedSeat(binding, { did_key: a.did })(answer, { bindingId: binding.binding_id, attemptKey, intentSha256 });
-    if (admitted && admitted.kept !== undefined) certificate = admitted.json.admission.certificate_id;
+    const asked = askedAgain(["--key-holder"], KEY_HOLDER_TIMEOUT_MS);
+    if (asked.unread) return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${asked.unread}); the home is kept`);
+    const { answer } = asked;
+    certificate = asked.certificate;
     if (!certificate && answer.json?.error?.code !== "key_holder_unanswered") return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${answer.json?.error?.message ?? `exited ${answer.status}`}); the home is kept`);
+  } else if (steps.admit.state === "intended" && s.team_founder_home) {
+    // The founder home's admission did not end, and only that home's own record of this attempt
+    // says how far it went. So the same request runs again (docs/design/aweb-cli.md, the guarded
+    // admission: the same F continues its attempt): it answers from that record, and where the
+    // start kept none it admits the seat now. Either way the membership it names is removed below.
+    const unsettled = (said) => incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${said}); the home is kept, and the next retire asks again`);
+    const asked = askedAgain(["--founder-home", s.team_founder_home], EFFECT_TIMEOUT_MS);
+    if (asked.unread) return unsettled(asked.unread);
+    const { answer, admitted } = asked;
+    if (!admitted) return unsettled(answer.json?.error?.message ?? `aweb id team add-member exited ${answer.status}`);
+    certificate = asked.certificate;
+    // With no certificate to remove, only this attempt's certificate shown revoked at the team's
+    // registry settles it: an earlier retire removed the member, and nothing is left to remove.
+    if (!certificate && !(admitted.refusal && answer.json.status === "not_current" && answer.json.registration === "revoked")) return unsettled(admitted.refusal?.message ?? `the admission answered ${admitted.why ?? "with no certificate"}`);
   } else if (steps.admit.state === "intended") {
     return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known; the home is kept`);
   }

@@ -8725,6 +8725,8 @@ var IdStatusClient = class {
   cache = /* @__PURE__ */ new Map();
   inflight = /* @__PURE__ */ new Map();
   enrollment = /* @__PURE__ */ new Map();
+  /** The status request that each subject's last message needed. */
+  lastRequest = /* @__PURE__ */ new Map();
   async enrollmentFor(id, address) {
     const domain = address.includes("/") ? address.split("/")[0] : "";
     if (!domain) return { state: "unknown", domain: null };
@@ -8749,6 +8751,8 @@ var IdStatusClient = class {
     const plan = idStatusRequest(chain, subject, domain);
     if (plan.lookup !== "status") return null;
     const key = canonicalJSONValue(plan.request, "invalid status request");
+    if (!this.lastRequest.has(subject.id)) this.trim(this.lastRequest);
+    this.lastRequest.set(subject.id, { key, request: plan.request });
     const cached = this.cache.get(key);
     if (cached && this.fresh(cached.at)) return { ...cached.evidence, age_seconds: (this.now() - cached.at) / 1e3 };
     const pending = this.inflight.get(key);
@@ -8760,6 +8764,24 @@ var IdStatusClient = class {
     } finally {
       this.inflight.delete(key);
     }
+  }
+  /**
+   * At a mail's event, beside the inbox read: when the status that this
+   * subject's last message needed is past its 60 s, read it again now. It is the
+   * read that evidence() makes for that request, begun sooner; evidence() joins
+   * it, or finds its answer, by the same request and the same 60 s. A message
+   * that needs another request reads its own, as before.
+   */
+  refreshIfStale(subjectID) {
+    const last = this.lastRequest.get(subjectID);
+    if (!last) return;
+    const cached = this.cache.get(last.key);
+    if (cached && this.fresh(cached.at) || this.inflight.has(last.key)) return;
+    const attempt = this.refresh(last.key, last.request);
+    this.inflight.set(last.key, attempt);
+    void attempt.finally(() => {
+      if (this.inflight.get(last.key) === attempt) this.inflight.delete(last.key);
+    });
   }
   fresh(at) {
     const age = this.now() - at;
@@ -8819,6 +8841,30 @@ var REGISTRY_DISCOVERY_TTL_MS = 15 * 60 * 1e3;
 var REGISTRY_ADDRESS_TTL_MS = 5 * 60 * 1e3;
 var REGISTRY_KEY_TTL_MS = 15 * 60 * 1e3;
 var REGISTRY_FORCED_READ_INTERVAL_MS = 30 * 1e3;
+var EARLY_KEY_READ_MAX_AGE_MS = 5 * 1e3;
+var EarlyReceivedKeyRead = class {
+  constructor(teamID, stableID, startedAt, answer) {
+    this.teamID = teamID;
+    this.stableID = stableID;
+    this.startedAt = startedAt;
+    this.answer = answer;
+  }
+  teamID;
+  stableID;
+  startedAt;
+  answer;
+  taken = false;
+  /**
+   * The read, for the first check that asks, when it is that check's own: the
+   * same team and sender, begun at most EARLY_KEY_READ_MAX_AGE_MS before.
+   */
+  take(teamID, stableID, now) {
+    if (this.taken) return void 0;
+    this.taken = true;
+    const age = now - this.startedAt;
+    return teamID === this.teamID && stableID === this.stableID && age >= 0 && age <= EARLY_KEY_READ_MAX_AGE_MS ? this.answer : void 0;
+  }
+};
 function headCacheKey(registryURL, stableID) {
   return `${registryURL.trim().replace(/\/+$/, "")}|${stableID.trim()}`;
 }
@@ -8911,7 +8957,7 @@ var RegistryResolver = class _RegistryResolver {
   }
   /** Addressless receive authority comes only from the selected delivery team.
    * Each registry has independent key/log caches; no address is manufactured. */
-  async verifyReceivedIdentity(teamID, stableID, did, checkpointFor) {
+  async verifyReceivedIdentity(teamID, stableID, did, checkpointFor, early) {
     try {
       const separator = teamID.indexOf(":");
       if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) throw new Error("invalid delivery team");
@@ -8923,10 +8969,31 @@ var RegistryResolver = class _RegistryResolver {
       }
       const checkpoint = checkpointFor?.(registryURL);
       if (checkpoint) scoped.seedVerifiedHead(registryURL, stableID, checkpoint);
-      return { registryURL, result: await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true) };
+      const answer = early?.take(teamID, stableID, this.now());
+      return { registryURL, result: await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true, answer) };
     } catch (error) {
       return { registryURL: "", result: { outcome: "OK_DEGRADED", error: String(error) } };
     }
+  }
+  /**
+   * Begin, at a mail's event, the fresh key read that verifyReceivedIdentity
+   * makes for that mail's sender, so that it runs beside the inbox read and not
+   * after it. The same request to the same registry, with no cache; it writes
+   * nothing here. The event that names the sender is not authority: the check
+   * still runs on the message, and takes this read only for that sender.
+   */
+  startReceivedKeyRead(teamID, stableID) {
+    const separator = teamID.indexOf(":");
+    if (!stableID.startsWith("did:aw:") || separator < 1 || teamID.indexOf(":", separator + 1) !== -1) return void 0;
+    const startedAt = this.now();
+    const answer = (async () => {
+      const registryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const response = await this.getJSON(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, true);
+      return { registryURL, response, readAt: this.now() };
+    })();
+    answer.catch(() => {
+    });
+    return new EarlyReceivedKeyRead(teamID, stableID, startedAt, answer);
   }
   /** Enrollment from the very key snapshot used to authenticate an addressless sender. */
   async receivedIdEnrollment(teamID, stableID, did) {
@@ -8944,10 +9011,10 @@ var RegistryResolver = class _RegistryResolver {
       return unknown;
     }
   }
-  async verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey, fresh = false) {
+  async verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey, fresh = false, early) {
     let resolution;
     try {
-      resolution = await this.resolveDidKey(registryURL, stableID, fresh);
+      resolution = await this.resolveDidKey(registryURL, stableID, fresh, early);
     } catch (error) {
       return { outcome: "OK_DEGRADED", error: String(error) };
     }
@@ -9148,10 +9215,17 @@ var RegistryResolver = class _RegistryResolver {
     this.addressCache.set(key, { value, expiresAt: this.now() + REGISTRY_ADDRESS_TTL_MS });
     return value;
   }
-  async resolveDidKey(registryURL, stableID, fresh = false) {
+  async resolveDidKey(registryURL, stableID, fresh = false, early) {
     const cached = this.keyCache.get(stableID);
     if (!fresh && cached && this.now() <= cached.expiresAt) {
       return cached.value;
+    }
+    if (fresh && early) {
+      const answer = await early;
+      if (answer.registryURL === registryURL) {
+        this.keyCache.set(stableID, { value: answer.response, expiresAt: answer.readAt + REGISTRY_KEY_TTL_MS });
+        return answer.response;
+      }
     }
     const response = await this.getJSON(
       registryURL,
@@ -10097,6 +10171,18 @@ var SenderTrustManager = class {
   renewSelfDID(did) {
     this.selfDid = did;
   }
+  /**
+   * At a mail's event, beside the inbox read: begin the registry reads that the
+   * checks of this mail make for the sender that the event names. They are the
+   * checks' own requests, begun sooner; the checks still run on the message, and
+   * the event is not authority. Only for a sender with no address: it is the one
+   * whose key the delivery team's registry is asked for at every message.
+   */
+  startEarlySenderReads(stableID, address) {
+    if (!this.teamID || !stableID.startsWith("did:aw:") || address.includes("/")) return void 0;
+    this.registry.idStatus.refreshIfStale(stableID);
+    return this.registry.startReceivedKeyRead(this.teamID, stableID);
+  }
   verifyResponsibility(message, authenticated) {
     return readReceivedIdChain(message, authenticated, {
       evidence: (chain, subject, domain) => this.registry.idStatus.evidence(chain, subject, domain),
@@ -10359,7 +10445,7 @@ var SenderTrustManager = class {
       const head = context.pinStore.receivedIdentityCheckpoint(registryURL, stableID);
       check.checkpoint = head;
       return head;
-    });
+    }, context.earlyKeyRead);
     if (verified.result.error) console.error("aweb: received sender identity verification:", verified.result.error);
     if (verified.result.outcome === "HARD_ERROR") check.status = "identity_mismatch";
     if (verified.result.outcome === "OK_VERIFIED" && verified.result.currentDidKey === context.fromDID && verified.result.verifiedHead) {
@@ -11394,6 +11480,7 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
   for await (const event of events) {
     const lane = eventDispatchLane(event);
     emitTrace(options, "event_enqueued", event, lane);
+    announceMailEvent(options, dispatched, event);
     const previous = lane ? lanes.get(lane) : void 0;
     const job = (previous || Promise.resolve()).then(async () => {
       emitTrace(options, "lane_job_started", event, lane);
@@ -11416,6 +11503,35 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
     });
   }
   await Promise.all([...pending]);
+}
+function announceMailEvent(options, dispatched, event) {
+  if (!options.onMailEvent || event.type !== "mail_message") return;
+  const messageID = typeof event.message_id === "string" ? event.message_id.trim() : "";
+  const conversationID = typeof event.conversation_id === "string" ? event.conversation_id.trim() : "";
+  if (!messageID || !conversationID) return;
+  const key = dispatchKey("mail", conversationID, messageID);
+  if (dispatched.has(key) || options.deliveryStore?.has(key)) return;
+  const alias = typeof event.from_alias === "string" ? event.from_alias.trim() : "";
+  if (alias && alias === options.self.alias.trim()) return;
+  try {
+    options.onMailEvent({ messageID, conversationID, encrypted: event.encrypted === true });
+  } catch {
+  }
+}
+function startEarlySenderReads(options, dispatched, event) {
+  const start = options.trust.startEarlySenderReads;
+  if (typeof start !== "function") return void 0;
+  const messageID = typeof event.message_id === "string" ? event.message_id.trim() : "";
+  const stableID = typeof event.from_stable_id === "string" ? event.from_stable_id.trim() : "";
+  if (!messageID || !stableID || stableID === options.self.stableID.trim()) return void 0;
+  const conversationID = typeof event.conversation_id === "string" ? event.conversation_id.trim() : "";
+  const key = dispatchKey("mail", conversationID, messageID);
+  if (dispatched.has(key) || options.deliveryStore?.has(key)) return void 0;
+  try {
+    return start.call(options.trust, stableID, typeof event.from_address === "string" ? event.from_address : "");
+  } catch {
+    return void 0;
+  }
 }
 function eventDeliveryIntent(event) {
   switch (event.type) {
@@ -11558,6 +11674,7 @@ async function dispatchAppEvent(options, dispatched, event) {
   await persistDeliveryMark(options, dispatched, key, event, eventDispatchLane(event));
 }
 async function dispatchMailEvent(options, dispatched, event, log) {
+  const earlyKeyRead = startEarlySenderReads(options, dispatched, event);
   emitTrace(options, "exact_fetch_started", event, "mail");
   const messages = await fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self);
   emitTrace(options, "exact_fetch_completed", event, "mail");
@@ -11611,7 +11728,8 @@ async function dispatchMailEvent(options, dispatched, event, log) {
       msg.to_did,
       msg.to_stable_id,
       messageEvent,
-      "mail"
+      "mail",
+      msg.message_id === event.message_id ? earlyKeyRead : void 0
     );
     emitTrace(options, "trust_completed", messageEvent, "mail");
     msg.verification_status = trust.status;
@@ -11756,7 +11874,7 @@ async function commitPinStore(options) {
     throw error;
   }
 }
-async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane) {
+async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, earlyKeyRead) {
   const trustAddress = senderTrustAddress(fromAlias, fromAddress);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
   let attempt = 0;
@@ -11778,7 +11896,9 @@ async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddr
         projectedSenderDID: msg.projected_from_did,
         pinStore: options.pinStore,
         fromDID: msg.from_did,
-        verificationAddress: msg.signed_from || fromAddress || fromAlias || ""
+        verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
+        // One check takes it: a second attempt reads again.
+        earlyKeyRead
       }
     ) : void 0;
     try {
@@ -11987,6 +12107,9 @@ function streamStateLine(state) {
   if (state.startsEpisode) line.starts_episode = true;
   return line;
 }
+function mailEventLine(event) {
+  return { type: "mail_event", message_id: event.messageID, conversation_id: event.conversationID, encrypted: event.encrypted };
+}
 function stdioAwakening(awakening, seat) {
   const client = quotedAbsolutePath(seat.client);
   const home = quotedAbsolutePath(seat.identityHome);
@@ -12049,6 +12172,13 @@ async function main() {
 `);
       if (state.state !== "connected") console.error(formatEventStreamState(state));
     },
+    // A reader that asked for it is told of a mail's event before the mail
+    // is fetched, so that it can show the sender that the mail arrived
+    // (packages/channel-core/src/stdio_wire.ts). The awakening follows.
+    onMailEvent: process.env.AWEB_CHANNEL_MAIL_EVENTS === "1" ? (event) => {
+      process.stdout.write(`${JSON.stringify(mailEventLine(event))}
+`);
+    } : void 0,
     // Writing the line is the presentation: the reader owns the agent. A
     // command the awakening teaches names this seat's client and home.
     onAwakening: (awakening) => new Promise((resolve2, reject) => {

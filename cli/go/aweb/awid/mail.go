@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type MessagePriority string
@@ -55,6 +57,11 @@ type SendMessageRequest struct {
 	ThreadAct *ThreadAct `json:"-"`
 
 	NewConversation bool `json:"new_conversation,omitempty"`
+
+	// conversationAddressed says that this request's conversation was already
+	// asked for its recipient (AddressMailConversation, or
+	// AddressMailConversationFrom on its row).
+	conversationAddressed bool
 }
 
 // ConfirmedRecipient is the identity the sender's team roster names for the
@@ -85,41 +92,89 @@ func (c *Client) SendMessageByIdentity(ctx context.Context, req *SendMessageRequ
 	return c.sendMessage(ctx, req, true)
 }
 
+func (r *SendMessageRequest) namesRecipient() bool {
+	return strings.TrimSpace(r.ToAlias) != "" ||
+		strings.TrimSpace(r.ToAgentID) != "" ||
+		strings.TrimSpace(r.ToDID) != "" ||
+		strings.TrimSpace(r.ToStableID) != "" ||
+		strings.TrimSpace(r.ToAddress) != ""
+}
+
+// AddressMailConversation gives a request that continues a conversation and
+// names no recipient the recipient that its conversation has, read from the
+// service. Sending the request does this first, once. A caller that has
+// another read to make before the send calls it beside that read; the send
+// then reads nothing again. req.EncryptE2EE must already be what the send
+// will use: it chooses how the recipient is named.
+func (c *Client) AddressMailConversation(ctx context.Context, req *SendMessageRequest) error {
+	if req == nil || req.conversationAddressed || req.namesRecipient() || strings.TrimSpace(req.ConversationID) == "" {
+		return nil
+	}
+	target, err := c.targetForMailConversation(ctx, strings.TrimSpace(req.ConversationID), req.EncryptE2EE)
+	if err != nil {
+		return err
+	}
+	req.addressTo(target)
+	return nil
+}
+
+// AddressMailConversationFrom is AddressMailConversation for a caller that
+// already holds the conversation's row of its list of conversations
+// (ListConversationsWithParams): it reads nothing. It reports whether item
+// names the recipient. When it does not, the request is left as it was, and
+// AddressMailConversation, or the send, reads for the recipient as before.
+func (c *Client) AddressMailConversationFrom(req *SendMessageRequest, item ConversationItem) (bool, error) {
+	if req == nil || req.conversationAddressed || req.namesRecipient() {
+		return true, nil
+	}
+	conversationID := strings.TrimSpace(req.ConversationID)
+	if conversationID == "" || strings.TrimSpace(item.ConversationID) != conversationID {
+		return false, nil
+	}
+	target := c.mailConversationItemTarget(item, req.EncryptE2EE)
+	if target.err != nil {
+		return false, target.err
+	}
+	if target.value == "" && target.recipient == nil {
+		return false, nil
+	}
+	// As targetForMailConversation: an encrypted send does not go by a bare
+	// key that the row names.
+	if req.EncryptE2EE && target.kind == "did" && strings.HasPrefix(strings.TrimSpace(target.value), "did:key:") {
+		return false, nil
+	}
+	req.addressTo(target)
+	return true, nil
+}
+
+// addressTo names target as the recipient of r's conversation.
+func (r *SendMessageRequest) addressTo(target mailConversationTarget) {
+	switch target.kind {
+	case "address":
+		r.ToAddress = target.value
+	case "did":
+		if strings.HasPrefix(target.value, "did:aw:") {
+			r.ToStableID = target.value
+		} else {
+			r.ToDID = target.value
+		}
+	case "alias":
+		r.ToAlias = target.value
+	case "learned_e2ee":
+		r.E2EERecipient = target.recipient
+	}
+	r.conversationAddressed = true
+}
+
 func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, identityTarget bool) (*SendMessageResponse, error) {
 	if req == nil {
 		return nil, errors.New("aweb: request is required")
 	}
 	payload := *req
-	hasRecipient := strings.TrimSpace(payload.ToAlias) != "" ||
-		strings.TrimSpace(payload.ToAgentID) != "" ||
-		strings.TrimSpace(payload.ToDID) != "" ||
-		strings.TrimSpace(payload.ToStableID) != "" ||
-		strings.TrimSpace(payload.ToAddress) != ""
-	if !hasRecipient && strings.TrimSpace(payload.ConversationID) != "" {
-		target, err := c.targetForMailConversation(ctx, strings.TrimSpace(payload.ConversationID), payload.EncryptE2EE)
-		if err != nil {
-			return nil, err
-		}
-		switch target.kind {
-		case "address":
-			payload.ToAddress = target.value
-		case "did":
-			if strings.HasPrefix(target.value, "did:aw:") {
-				payload.ToStableID = target.value
-			} else {
-				payload.ToDID = target.value
-			}
-		case "alias":
-			payload.ToAlias = target.value
-		case "learned_e2ee":
-			payload.E2EERecipient = target.recipient
-		}
-		hasRecipient = strings.TrimSpace(payload.ToAlias) != "" ||
-			strings.TrimSpace(payload.ToAgentID) != "" ||
-			strings.TrimSpace(payload.ToDID) != "" ||
-			strings.TrimSpace(payload.ToStableID) != "" ||
-			strings.TrimSpace(payload.ToAddress) != ""
+	if err := c.AddressMailConversation(ctx, &payload); err != nil {
+		return nil, err
 	}
+	hasRecipient := payload.namesRecipient()
 	if payload.EncryptE2EE && payload.E2EEInherited {
 		// Inherited encryption is not a request for end to end: to a recipient
 		// whose verified key says aweb's hosted service holds it, send the
@@ -179,6 +234,18 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 	if payload.ThreadAct != nil && (!payload.ThreadAct.Valid() || payload.EncryptE2EE || !c.canSignMessages()) {
 		return nil, errors.New("aweb: a thread act is sent only in a plain mail this identity signs; nothing was sent")
 	}
+	// A chosen message ID is for a mail that replaces its live drafts: a
+	// plain mail that this identity signs. Anything else would send the mail
+	// under another ID, and the drafts would stay.
+	chosenMessageID := strings.TrimSpace(req.MessageID)
+	if chosenMessageID != "" {
+		if !IsUUID(chosenMessageID) {
+			return nil, errors.New("aweb: the chosen message ID is not a UUID; nothing was sent")
+		}
+		if payload.EncryptE2EE || !c.canAttachPlainMessageSignature() {
+			return nil, errors.New("aweb: a message ID is chosen only for a plain mail this identity signs; nothing was sent")
+		}
+	}
 	if payload.EncryptE2EE {
 		if err := c.prepareE2EEMail(ctx, &payload, identityTarget, initialConversationID, hasRecipient); err != nil {
 			return nil, err
@@ -204,6 +271,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		Body:                          payload.Body,
 		ConversationID:                strings.TrimSpace(payload.ConversationID),
 		ThreadAct:                     payload.ThreadAct,
+		ChosenMessageID:               chosenMessageID,
 		RequireRecipientBinding:       strings.TrimSpace(payload.ToAddress) != "" && c.requireRecipientBinding,
 		AllowStoredRouteGlobalBinding: initialConversationID != "" && !payload.NewConversation,
 	})
@@ -820,7 +888,10 @@ type InboxParams struct {
 type MailConversationParams struct {
 	ConversationID string
 	Limit          int
-	// Cursor is a previous page's NextCursor.
+	// Order is "asc", oldest first, or "desc", newest first. Empty is the
+	// service's own order, oldest first.
+	Order string
+	// Cursor is a previous page's NextCursor, of the same order.
 	Cursor string
 	// KeepUndecryptable is as for InboxParams.
 	KeepUndecryptable bool
@@ -839,6 +910,10 @@ func (c *Client) MailConversationWithParams(ctx context.Context, p MailConversat
 	sep := "?"
 	if p.Limit > 0 {
 		path += sep + "limit=" + itoa(p.Limit)
+		sep = "&"
+	}
+	if order := strings.TrimSpace(p.Order); order != "" {
+		path += sep + "order=" + urlQueryEscape(order)
 		sep = "&"
 	}
 	if cursor := strings.TrimSpace(p.Cursor); cursor != "" {
@@ -1025,6 +1100,109 @@ func signedMailPriority(priority MessagePriority) string {
 	default:
 		return string(priority)
 	}
+}
+
+// MessageDraft is one live draft of a mail that is not sent yet
+// (docs/mail-and-chat.md, "Live drafts of a mail"). Text is the whole text
+// so far. The server stores nothing; the mail sent with the same MessageID
+// replaces the draft.
+//
+// Kind says what the draft is, so that a reader never guesses it from the
+// order or the time of the drafts:
+//   - "text": the mail so far;
+//   - "thinking": one line that the author wrote about what it does now;
+//   - "model_thinking": the thinking of the author's model so far, as the
+//     model's service gives it. It is never part of the mail;
+//   - "received" and "thinking_started": marks. The author has the mail that
+//     the draft answers; the author's model thinks, at the start or about
+//     the result of a step. A mark has no text and is never final;
+//   - "step": the author started one step of work with a tool. Its text is
+//     the author's own description of the step, one line of at most
+//     MaxMessageDraftStepChars characters, or empty. It is never final.
+//
+// A draft of kind "text" is the mail so far. Every other kind is a status: it
+// says what happens now, and leaves the mail so far as it is.
+type MessageDraft struct {
+	ConversationID string `json:"-"`
+	MessageID      string `json:"message_id"`
+	InReplyTo      string `json:"in_reply_to"`
+	Seq            int    `json:"seq"`
+	Kind           string `json:"kind"`
+	Text           string `json:"text"`
+	Final          bool   `json:"final"`
+}
+
+// IsMessageDraftMark reports whether kind is a mark: a draft that says only
+// that a thing happened, with no text.
+func IsMessageDraftMark(kind string) bool {
+	return kind == "received" || kind == "thinking_started"
+}
+
+// MaxMessageDraftTextBytes is the server's bound on a draft's text.
+const MaxMessageDraftTextBytes = 32 * 1024
+
+// MaxMessageDraftStepChars is the bound on a step draft's text, in
+// characters.
+const MaxMessageDraftStepChars = 120
+
+// checkStepText refuses a step's text that is not one short line of plain
+// text: a reader shows it as it is, beside the mail so far.
+func checkStepText(text string) error {
+	if utf8.RuneCountInString(text) > MaxMessageDraftStepChars {
+		return fmt.Errorf("aweb: a step draft's text is at most %d characters", MaxMessageDraftStepChars)
+	}
+	for _, r := range text {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return errors.New("aweb: a step draft's text is one line, with no control character")
+		}
+	}
+	return nil
+}
+
+// Validate refuses a draft that no reader would take, and sets the default
+// kind. It asks nothing of a server.
+func (d *MessageDraft) Validate() error {
+	if !IsUUID(d.ConversationID) || !IsUUID(d.MessageID) || !IsUUID(d.InReplyTo) {
+		return errors.New("aweb: a draft needs the UUIDs of its conversation, its message and the mail it answers")
+	}
+	if d.Seq < 1 {
+		return errors.New("aweb: a draft's seq starts at 1")
+	}
+	switch d.Kind {
+	case "":
+		d.Kind = "text"
+	case "text", "thinking", "model_thinking":
+	case "received", "thinking_started":
+		if d.Text != "" || d.Final {
+			return fmt.Errorf("aweb: a %s draft is a mark: it has no text and is never final", d.Kind)
+		}
+	case "step":
+		if d.Final {
+			return errors.New("aweb: a step draft is never final")
+		}
+		if err := checkStepText(d.Text); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("aweb: a draft's kind is text, thinking, model_thinking, step, received or thinking_started, not %q", d.Kind)
+	}
+	if len(d.Text) > MaxMessageDraftTextBytes {
+		return fmt.Errorf("aweb: a draft's text is at most %d bytes", MaxMessageDraftTextBytes)
+	}
+	return nil
+}
+
+// SendMessageDraft shows the other participants of a mail conversation a
+// mail while it is written. It is unsigned and best effort: a draft that
+// fails is not retried, the next one replaces it.
+func (c *Client) SendMessageDraft(ctx context.Context, draft MessageDraft) error {
+	if err := draft.Validate(); err != nil {
+		return err
+	}
+	var out struct {
+		Status string `json:"status"`
+	}
+	return c.Post(ctx, "/v1/messages/conversations/"+urlPathEscape(draft.ConversationID)+"/draft", &draft, &out)
 }
 
 type AckResponse struct {

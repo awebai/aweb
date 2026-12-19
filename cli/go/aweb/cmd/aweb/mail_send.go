@@ -16,9 +16,9 @@ import (
 
 // mailSendFlags are aw's mail send flags (cli/go/cmd/aw/mail.go:1045-1058).
 type mailSendFlags struct {
-	to, toDID, toAddress, subject, body, bodyFile, priority, conversationID string
-	human, humanDomain                                                      string
-	e2ee, plaintext                                                         bool
+	to, toDID, toAddress, subject, body, bodyFile, priority, conversationID, parent string
+	human, humanDomain                                                              string
+	e2ee, plaintext                                                                 bool
 }
 
 // newMailSendCmd is aw's `mail send` (cli/go/cmd/aw/mail.go:128-330): with a
@@ -60,9 +60,26 @@ func newMailSendCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			text, err := resolveMailBody(f.body, f.bodyFile)
-			if err != nil {
-				return err
+			parent := ""
+			if cmd.Flags().Changed("parent") {
+				if personRequested(cmd) {
+					return usage("--parent is only for an agent's identity, not --human")
+				}
+				var err error
+				if parent, err = validateParentFlag(f.parent); err != nil {
+					return err
+				}
+			}
+			parentOnly := strings.TrimSpace(f.conversationID) != "" && parent != "" && !cmd.Flags().Changed("body") && !cmd.Flags().Changed("body-file")
+			var text string
+			var err error
+			if parentOnly {
+				text = parentLineBody(parent)
+			} else {
+				text, err = resolveMailBody(f.body, f.bodyFile)
+				if err != nil {
+					return err
+				}
 			}
 			targetKind, targetValue, err := resolveMailTarget(f)
 			if err != nil {
@@ -92,6 +109,12 @@ func newMailSendCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
+			if parent != "" && c.person != nil {
+				return usage("--parent is only for an agent's identity")
+			}
+			// The send is a write that comes after reads: the question whether
+			// the service takes gzip is asked beside them, not after them.
+			c.WarmRequestCompression(ctx)
 			c.describeMail(targetValue, f.subject, text)
 			req := &awid.SendMessageRequest{
 				Subject:        f.subject,
@@ -107,36 +130,31 @@ func newMailSendCmd() *cobra.Command {
 			encrypt, inherited := choice == awid.E2EERequired, false
 			switch targetKind {
 			case "conversation":
+				// With --plaintext the conversation's encryption changes one
+				// notice and nothing about how the mail is sent. So the send's
+				// own first read, who the conversation is with, does not wait
+				// for that reading: the two are made side by side, and both
+				// end before the mail is sent.
+				addressed := make(chan error, 1)
+				if choice == awid.E2EEPlaintext {
+					go func() { addressed <- c.AddressMailConversation(ctx, req) }()
+				} else {
+					addressed <- nil
+				}
 				conversation, err := c.MailConversationEncryption(ctx, req.ConversationID)
+				addressErr := <-addressed
 				if err != nil {
 					return fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
 				}
 				decision := mailContinuation(cmd, c.Client, conversation, choice)
 				encrypt, inherited = decision.Encrypt, decision.Inherited
-			case "alias":
-				confirmed, err := confirmTeamAlias(ctx, c, targetValue, !encrypt)
-				if err != nil {
+				if addressErr != nil {
+					return addressErr
+				}
+			default:
+				if targetKind, targetValue, err = nameMailRecipient(ctx, c, req, targetKind, targetValue, !encrypt); err != nil {
 					return err
 				}
-				req.ToAlias = targetValue
-				switch confirmed.source {
-				case teamAliasFromAgentList:
-					// The agent list confirms the member: the signature binds
-					// it, and the server routes by the alias.
-					req.ConfirmedRecipient = confirmed.recipient
-				case teamAliasFromLiveRoster:
-					kind, value := confirmed.live.identityTarget()
-					req.ToAlias = ""
-					applyMailRecipientTarget(req, kind, value)
-					// The live team roster already binds the member's current
-					// key; keep it with the stable ID.
-					req.ToDID = strings.TrimSpace(confirmed.live.DIDKey)
-					targetKind, targetValue = kind, value
-				}
-			case "did":
-				req.ToDID = targetValue
-			case "address":
-				req.ToAddress = targetValue
 			}
 			if encrypt {
 				if err := c.prepareToEncrypt(ctx); err != nil {
@@ -144,19 +162,14 @@ func newMailSendCmd() *cobra.Command {
 				}
 			}
 			req.EncryptE2EE, req.E2EEInherited = encrypt, inherited
-			var resp *awid.SendMessageResponse
-			if targetKind == "alias" {
-				resp, err = c.SendMessage(ctx, req)
-			} else {
-				resp, err = c.SendMessageByIdentity(ctx, req)
-			}
-			if err != nil {
-				if targetKind == "conversation" {
-					return err
+			sendReq := func(r *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+				if targetKind == "alias" {
+					return c.SendMessage(ctx, r)
 				}
-				return networkError(err, targetValue)
+				return c.SendMessageByIdentity(ctx, r)
 			}
-			if err := newThreadAnswered(req, resp); err != nil {
+			resp, err := sendMailWithParent(sendReq, req, targetKind, targetValue, f.subject, parent, parentOnly, encrypt, inherited)
+			if err != nil {
 				return err
 			}
 			return printOutput(cmd, resp, func(any) string {
@@ -168,17 +181,143 @@ func newMailSendCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&f.to, "to", "", "Recipient name within the active team, or a routable address")
-	cmd.Flags().StringVar(&f.toDID, "to-did", "", "Recipient stable identity (did:aw:...)")
+	cmd.Flags().StringVar(&f.toDID, "to-did", "", "Recipient stable identity (did:aw:...); a new thread reaches a member of your team by it, such as the person you answer to")
 	cmd.Flags().StringVar(&f.toAddress, "to-address", "", "Recipient address (domain/name)")
 	cmd.Flags().StringVar(&f.subject, "subject", "", "Title of the new thread (required with a recipient)")
 	cmd.Flags().StringVar(&f.body, "body", "", "Body (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&f.bodyFile, "body-file", "", "Read the message body from this file")
 	cmd.Flags().StringVar(&f.priority, "priority", "normal", "Priority: low|normal|high|urgent")
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
+	cmd.Flags().StringVar(&f.parent, "parent", "", "Parent thread conversation ID (lowercase UUID), or \"none\" to clear (agents only)")
 	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
+}
+
+func sendMailWithParent(
+	sendReq func(*awid.SendMessageRequest) (*awid.SendMessageResponse, error),
+	req *awid.SendMessageRequest,
+	targetKind, targetValue, subject, parent string,
+	parentOnly, encrypt, inherited bool,
+) (*awid.SendMessageResponse, error) {
+	openingWithParent := targetKind != "conversation" && parent != "" && parent != "none" && !parentOnly
+	if openingWithParent {
+		parentReq := &awid.SendMessageRequest{
+			ConversationID:     req.ConversationID,
+			NewConversation:    req.NewConversation,
+			Subject:            subject,
+			Body:               parentLineBody(parent),
+			Priority:           awid.PriorityNormal,
+			EncryptE2EE:        encrypt,
+			E2EEInherited:      inherited,
+			ToAlias:            req.ToAlias,
+			ToDID:              req.ToDID,
+			ToStableID:         req.ToStableID,
+			ToAddress:          req.ToAddress,
+			ConfirmedRecipient: req.ConfirmedRecipient,
+		}
+		parentResp, parentErr := sendReq(parentReq)
+		if parentErr != nil {
+			return nil, networkError(parentErr, targetValue)
+		}
+		if err := newThreadAnswered(parentReq, parentResp); err != nil {
+			return nil, err
+		}
+		req.ConversationID = parentResp.ConversationID
+		req.NewConversation = false
+		req.Subject = replySubject("", subject)
+		resp, err := sendReq(req)
+		if err != nil {
+			return nil, fmt.Errorf("thread %s exists with its parent and no message (%w); send the message with --conversation-id %s; do not run the opening command again", parentResp.ConversationID, err, parentResp.ConversationID)
+		}
+		if strings.TrimSpace(resp.ConversationID) == "" {
+			resp.ConversationID = parentResp.ConversationID
+		}
+		return resp, nil
+	}
+	resp, err := sendReq(req)
+	if err != nil {
+		if targetKind == "conversation" {
+			return nil, err
+		}
+		return nil, networkError(err, targetValue)
+	}
+	if err := newThreadAnswered(req, resp); err != nil {
+		return nil, err
+	}
+	if parent != "" && !parentOnly {
+		parentSubject := ""
+		if targetKind != "conversation" {
+			parentSubject = replySubject("", subject)
+		}
+		parentReq := &awid.SendMessageRequest{
+			ConversationID:     resp.ConversationID,
+			Subject:            parentSubject,
+			Body:               parentLineBody(parent),
+			Priority:           awid.PriorityNormal,
+			EncryptE2EE:        encrypt,
+			E2EEInherited:      inherited,
+			ToAlias:            req.ToAlias,
+			ToDID:              req.ToDID,
+			ToStableID:         req.ToStableID,
+			ToAddress:          req.ToAddress,
+			ConfirmedRecipient: req.ConfirmedRecipient,
+		}
+		if _, parentErr := sendReq(parentReq); parentErr != nil {
+			return nil, fmt.Errorf("message sent (conversation_id=%s, message_id=%s), but sending parent line failed: %w", resp.ConversationID, resp.MessageID, parentErr)
+		}
+	}
+	return resp, nil
+}
+
+// nameMailRecipient gives req, a new thread's mail, the recipient that kind and
+// value name: a DID, an address, or a bare alias, which is first confirmed in
+// the selected team (confirmTeamAlias). It returns the kind and the value that
+// the mail is sent by: another identity than the alias when only the team's
+// live roster names the member.
+func nameMailRecipient(ctx context.Context, c messaging, req *awid.SendMessageRequest, kind, value string, useLiveRoster bool) (string, string, error) {
+	switch kind {
+	case "alias":
+		confirmed, err := confirmTeamAlias(ctx, c, value, useLiveRoster)
+		if err != nil {
+			return kind, value, err
+		}
+		req.ToAlias = value
+		switch confirmed.source {
+		case teamAliasFromAgentList:
+			// The agent list confirms the member: the signature binds
+			// it, and the server routes by the alias.
+			req.ConfirmedRecipient = confirmed.recipient
+		case teamAliasFromLiveRoster:
+			liveKind, liveValue := confirmed.live.identityTarget()
+			req.ToAlias = ""
+			applyMailRecipientTarget(req, liveKind, liveValue)
+			// The live team roster already binds the member's current
+			// key; keep it with the stable ID.
+			req.ToDID = strings.TrimSpace(confirmed.live.DIDKey)
+			kind, value = liveKind, liveValue
+		}
+	case "did":
+		// A member of the team, such as the person the home answers to, is
+		// named by its stable ID (did:aw) with the key the team's list gives
+		// it, as `mail ask` names the person (teamMemberKey). The resolver
+		// takes no bare did:aw for a new thread.
+		if strings.HasPrefix(value, "did:aw:") {
+			key, err := teamMemberKey(ctx, c, value)
+			if err != nil {
+				return kind, value, err
+			}
+			if key != "" {
+				req.ToStableID, req.ToDID = value, key
+				return kind, value, nil
+			}
+		}
+		req.ToDID = value
+	case "address":
+		req.ToAddress = value
+	}
+	return kind, value, nil
 }
 
 // resolveMailTarget is aw's (cli/go/cmd/aw/mail.go:518-556): exactly one of

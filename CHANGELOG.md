@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+- Live drafts of a mail (this fork). `POST
+  /v1/messages/conversations/{conversation_id}/draft` shows the other
+  participants of a mail conversation a mail while its author writes it: the
+  SSE event `message_draft` on `GET /v1/events/stream`, with the whole text so
+  far. A draft is not stored, not signed and not replayed; the mail sent with
+  the same `message_id` replaces it. The wake path is unchanged. See
+  `docs/mail-and-chat.md`, "Live drafts of a mail".
+- `aweb mail draft` sends a live draft (`--stdin`: one JSON line for each
+  draft, the newest waiting draft of each mail wins). `aweb mail reply
+  <message-id> --draft-message-id <id>` sends the mail that replaces its
+  drafts, signed under their message ID. `aweb events stream --json` prints
+  each `message_draft` event as the server's object, and with `--keepalive`
+  prints `{"type":"keepalive"}` when the stream is quiet, so that a reader
+  can tell a dead stream from a quiet one.
+- `aweb mail sync --json` keeps a program's copy of a person's mail with one
+  process (this fork): a catch-up of every thread, a cursor for the next
+  start, each mail's row as it comes in, and the person's own sends as lines
+  on stdin, all on the event stream's connection. A later start with the
+  cursor asks the service 3 times; a send into a known thread is one request.
+  See `docs/mail-and-chat.md`, "A program's copy of a person's mail".
+- A person's words answer an agent's question (this fork). While a question
+  is open, the next plain mail in its thread that the person asked signed
+  closes it: `answered`, with no `choice`, and `closed_by` names the mail.
+  Before, only `aweb mail answer` with a choice's number closed it, so a
+  person who answered in words could not resolve the thread until the agent
+  withdrew the question. No new verb and nothing new on the wire: each reader
+  works it out from the same signed mail. A choice after the words is refused
+  `question_closed`. See `docs/mail-and-chat.md`, "Questions in a thread".
+- The person asked can resolve a thread over their open question (this fork).
+  `aweb mail resolve` refused them `question_open`; now their resolve closes
+  the question as `dropped`, a state of its own, and resolves the thread. The
+  mail is the same as any resolve. The agent that asked is still refused
+  `question_open` and withdraws its question first.
+- A command that opens a team's key from a founder home waits for a home
+  that another run holds (this fork): `aweb team invite`, and `aweb id team
+  add-member`, `remove-member`, `register` and `set-server`, each with
+  `--founder-home`; the guarded admission of a seat, also the key holder's;
+  and the service step of `aweb org create` and of `aweb id team create
+  --founder-home`. It asks again every 20 milliseconds for up to 15 seconds,
+  and never past the command's own time. Before, one try refused
+  (`founding_in_progress`, or `seat_binding_unavailable` for a seat), so a
+  person's signed read (`aweb mail threads --human`), which holds the home
+  for moments, could fail the start of an agent. The refusal after the wait
+  has the same code. See `docs/design/aweb-cli.md`.
+- A stopgap for a service that has no live drafts: `aweb mail draft --local`
+  hands each draft to the event streams that the same user runs on the same
+  machine with `aweb events stream --json --local-drafts`, over a socket in
+  the user's runtime folder, and sends nothing to the service. Off by default;
+  one machine, one user, and no server check. See `docs/mail-and-chat.md`,
+  "The local path, a stopgap".
 - Native `aweb org prepare --root-domain DOMAIN` saves protected founder
   custody offline and prints the exact DNS record and finish command.
   `aweb org create --root-domain DOMAIN NAME` resumes the same original or

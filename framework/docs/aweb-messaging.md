@@ -225,8 +225,11 @@ its kept record, and writes the answer when that run settles.
 With `team_founder_home` set instead, the key is in a founder home on this
 computer. The binding and the intent are a hand-off's, and the start runs the
 founder's guarded admission of that intent itself
-(`id team add-member --founder-home`), once: a founder home another run holds
-stops it with `seat_binding_unavailable`, admit `intended`.
+(`id team add-member --founder-home`), once. That command waits up to 15
+seconds for a founder home another run holds: a person's signed read, as the
+app makes, holds it for moments. A home still held then stops the start with
+`seat_binding_unavailable`, admit `intended`, and [retire](#retire) settles
+that admission.
 
 With `team_key_holder` set, the key is on its founder's computer, where a key
 holder signs for the agents of the team's members. The binding and the intent
@@ -311,6 +314,141 @@ spawn decides: an agent spawned on Claude and later started on another gets no
 wake there, and one spawned on another and later started on Claude keeps the
 broker's.
 
+### The stream form
+
+In the stream form, the reader of an agent's reply sees it while it is
+written. A [launch configuration](configuration.md#launch-configurations) starts it: harness
+`claude`, the machine's copy of the capability's launcher as its `executable`,
+and `yolo: true` or the permissions that the agent's work needs. Claude runs
+headless there, so it can ask nobody for a permission.
+
+```yaml
+launch-configs:
+  claude-stream:
+    harness: claude
+    executable: /abs/path/on/this/machine/claude-stream
+    yolo: true
+```
+
+**The launcher.** A capability's files are in each agent's home, so no path
+on the machine holds them before an agent exists. The machine therefore keeps
+one copy of the capability's `bin/claude-stream` (a shell script) at a fixed
+path, and the launch configuration names that copy. The launcher runs the
+bridge that the agent's own home holds
+(`.oats/modules/aweb.messaging/bin/claude-stream.mjs`), so an agent always
+runs the bridge of the capability that it was started with. In a home whose
+capability has no bridge, the launcher refuses the launch. Outside a home, for
+a version check, it is Claude's own command. It needs `node` and `claude` on
+the `PATH` of the agent's terminal.
+
+The launcher then runs in the agent's terminal in place of Claude, and the
+bridge runs Claude itself (`claude -p`, with its stream as JSON; the `claude`
+on `PATH`, or `AWEB_STREAM_CLAUDE`). A spawn on such a launch:
+
+- binds the seat as on every Claude start, and registers no wake;
+- passes Claude no channel, and sets `AWEB_DELIVERY=stream`: the bridge holds
+  the seat's own stream (`aweb channel stdio`), so the kernel waits for no
+  prompt about development channels. The seat's start knows a stream launch by
+  a mark in the head of the launch's executable, which the launcher and the
+  bridge carry.
+
+What the bridge does with each thing that arrives:
+
+- **A mail is one turn, and the turn's text is the reply.** While Claude
+  writes, the bridge sends the text so far as live drafts
+  ([Live drafts of a mail](../../docs/mail-and-chat.md), at most one each
+  100 ms). When the turn ends it sends the text as one signed mail, under the
+  drafts' message ID (`aweb mail reply --draft-message-id`). The mail is
+  marked read when Claude takes it.
+- **A line that starts with `thinking: `** is a thinking line. It is a draft
+  of the kind `thinking` at once, and a mail of its own when the line is
+  whole. It is not part of the reply.
+- **Before the first word, two marks,** each a draft with no text, sent the
+  moment the thing happens. `received`: the seat's client has the mail's
+  event, before it fetches the mail (the bridge asks the client for that line
+  with `AWEB_CHANNEL_MAIL_EVENTS=1`). `thinking_started`: Claude's stream says
+  that the model started to think. The turn's drafts and its reply go on under
+  the `received` mark's message ID. A mark whose mail takes no drafts after
+  all (it does not arrive within 60 s, it cannot be read, or it needs no
+  reply) is ended with a final draft with no text.
+- **The model's thinking text,** only with `AWEB_STREAM_MODEL_THINKING: on`
+  (below): a draft of the kind `model_thinking` while the stream gives it, in
+  every step of the turn. It is never part of the reply and never a mail.
+- **Each tool call is a step.** When a call of the agent's own is whole, the
+  bridge sends a draft of the kind `step`. Its text is the description that
+  Claude gives the call, for a command (`Bash`) and for a subagent's task
+  (`Agent`): one line, at most 120 characters. It is never the command, the
+  call's input or its result. A `Read` of a picture (a file whose name ends
+  in `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`) is a step with the bridge's
+  own fixed text, `Looking at a picture`, and never the file's path. A call
+  of every other tool is a step with no text. When the calls that run have
+  their results, the bridge sends `thinking_started` again: the model thinks
+  about them. A step leaves the answer so far as it is. A subagent's own
+  calls are not steps.
+- **`[no reply]`**, alone, sends nothing.
+- **Anything else** (a chat, a control signal, a notice, the first task, a
+  line typed into the terminal, which is also what `session input` types) is
+  a turn whose text reaches nobody: the agent answers with the aweb client,
+  as on every harness.
+
+The agent is told this after its own instructions. The terminal shows each
+turn, the text as Claude writes it, and each mail that was sent.
+
+Its limits:
+
+- The reader sees early what Claude's API streams: an answer's text. The text
+  after a tool call arrives in one piece. Until then the reader has the
+  step, and then `thinking_started`.
+- Before an answer has text, the reader sees the newest of the agent's own
+  thinking line and the model's sign (`thinking_started`, or the model's
+  thinking text). The model's thinking block is a sign only as the turn's
+  first: it never replaces a thinking line. Once a draft showed the answer,
+  no thinking line and no thinking text follows: every later draft of that
+  mail is the answer, a step, or the `thinking_started` after a step.
+- A step's text is the model's own words about a command. The agent is told
+  to write them for the reader, with no path, no command and no secret, and
+  the bridge makes them one line. Nothing checks what the words say.
+- Drafts that come faster than the client sends them are not queued: a step
+  that ends at once can give way to the `thinking_started` after it.
+- An encrypted conversation has no drafts: its reply is sent as one mail.
+- A reply that the client could not send is kept in the home
+  (`.aweb-stream/unsent/<message id>.md`), and the agent is told to send it.
+- Turns run one at a time, in the order in which they arrived. A mail does
+  not interrupt a turn.
+- The service must know live drafts. Where it does not, each draft is
+  refused, and the reply still arrives as one mail.
+
+**A service with no live drafts: the local path.** With
+`AWEB_STREAM_DRAFTS: local` in the launch configuration's `env`, the bridge
+hands its drafts to the event streams that the same user runs on the same
+machine with `aweb events stream --json --local-drafts`, and sends none to the
+service. The reply and the thinking lines are mails of the service as before.
+It is a stopgap for one machine and one user, with no server check
+([The local path, a stopgap](../../docs/mail-and-chat.md)).
+
+```yaml
+launch-configs:
+  claude-stream:
+    harness: claude
+    executable: /abs/path/on/this/machine/claude-stream
+    yolo: true
+    env:
+      AWEB_STREAM_DRAFTS: local
+```
+
+**The model's thinking text.** By default Claude's stream says that the model
+thinks, and gives no text of the thinking. With
+`AWEB_STREAM_MODEL_THINKING: on` in the launch configuration's `env`, the
+bridge starts Claude with `--settings '{"showThinkingSummaries":true}'`, and
+the stream then carries a summary of the thinking, which the bridge shows as
+`model_thinking` drafts. It has a cost: the model's service holds an answer's
+first words until that summary is written, about one second in our
+measurements, and the summary arrives close to the words. It gives the reader
+something early only where the model thinks for seconds, and in the steps
+after a tool call. `off` or unset: no thinking text. Any other value, or `on`
+with a `--settings` of the launch's own, is refused before Claude starts
+(set `showThinkingSummaries` in that `--settings` instead).
+
 ## Retire
 
 An agent's id dies when it is retired. Retire undoes what the receipt it is
@@ -327,13 +465,28 @@ home out.
 - A start that asked a key holder and ended unanswered is asked again: an
   admitted seat leaves, `key_holder_unanswered` leaves nothing to remove, and
   any other answer keeps the home (`seat_admission_unsettled`).
+- A start whose admission by a founder home did not end (admit `intended`) is
+  settled the same way. Only the founder home's own record of that attempt
+  says how far it went, so retire runs the start's own request again
+  (`aweb id team add-member --founder-home`), which answers from that record.
+  The founder home signs for what the request names, so retire first checks
+  that the request is the bytes that the receipt pins: one that changed, or
+  that cannot be read, runs nothing and keeps the home. The key holder's
+  request is checked the same way.
+  The member that the answer names is then removed. Where the start had
+  admitted nothing, this run admits the seat, and the same retire removes it.
+  A certificate that the team's registry shows revoked, from an earlier
+  retire, leaves nothing to remove. Any other answer keeps the home
+  (`seat_admission_unsettled`), and the next retire asks again: a `pending`
+  answer, another registration that is not current, an answer that is not
+  this attempt's, a refusal, or a request that cannot be read.
 - A step that fails keeps the home, and the next retire goes on:
   `seat_wake_registered`, `seat_member`. `seat_member` is also the answer for
   a team no founder home on this computer holds the key of; it names the
   certificate for whoever holds the key to remove.
-- So does an admission whose outcome is not known (`seat_admission_unsettled`),
-  or whose result is not the one the receipt pins
-  (`seat_admission_unreadable`).
+- So does an admission that did not end with no founder home and no key
+  holder to ask (`seat_admission_unsettled`), or whose result is not the one
+  the receipt pins (`seat_admission_unreadable`).
 - With no step started and no seat home, there is `nothing-to-delete`.
 - An incomplete cleanup that keeps the home is also a seat home the receipt does not account for
   (`seat_home_unaccounted`), a home moved since its binding

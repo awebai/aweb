@@ -1,0 +1,640 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+const codeRefreshSelfRefused = "refresh_self_refused"
+const codeRefreshStartFailed = "refresh_start_failed"
+
+// refreshPostStartSettle is how long refresh waits after starting the agent
+// before checking liveness via `status --json`. Tests may set it to 0.
+var refreshPostStartSettle = time.Second
+
+type frameworkEnvelope struct {
+	OK     bool            `json:"ok"`
+	Result json.RawMessage `json:"result"`
+	Error  *frameworkError `json:"error"`
+}
+
+type frameworkError struct {
+	Code    string          `json:"code"`
+	Message string          `json:"message"`
+	Details json.RawMessage `json:"details,omitempty"`
+}
+
+func (e *frameworkError) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("%s: %s", e.Code, e.Message)
+	}
+	return e.Message
+}
+
+type upgradePlanResult struct {
+	Action       string               `json:"action"`
+	Instance     string               `json:"instance"`
+	Home         string               `json:"home"`
+	Members      bool                 `json:"members"`
+	PlanRevision string               `json:"planRevision"`
+	Modules      []upgradeModuleEntry `json:"modules"`
+	Added        []upgradeAddedEntry  `json:"added"`
+	Removed      []upgradeRemovedItem `json:"removed"`
+	Soul         *upgradeSoulPlan     `json:"soul"`
+}
+
+type upgradeModuleEntry struct {
+	Capability string `json:"capability"`
+	From       struct {
+		Kind    string `json:"kind"`
+		Version string `json:"version"`
+		Commit  string `json:"commit"`
+	} `json:"from"`
+	To struct {
+		Kind    string `json:"kind"`
+		Version string `json:"version"`
+		Commit  string `json:"commit"`
+	} `json:"to"`
+}
+
+type upgradeAddedEntry struct {
+	Capability string `json:"capability"`
+	To         struct {
+		RepoKey string `json:"repoKey"`
+		Commit  string `json:"commit"`
+	} `json:"to"`
+}
+
+type upgradeRemovedItem struct {
+	Capability string `json:"capability"`
+	From       struct {
+		RepoKey string `json:"repoKey"`
+		Commit  string `json:"commit"`
+	} `json:"from"`
+}
+
+type upgradeSoulPlan struct {
+	Name    string `json:"name"`
+	RepoKey string `json:"repoKey"`
+	Moved   bool   `json:"moved"`
+	From    struct {
+		Commit string `json:"commit"`
+	} `json:"from"`
+	To struct {
+		Commit string `json:"commit"`
+	} `json:"to"`
+}
+
+func (p *upgradePlanResult) hasChanges() bool {
+	if p == nil {
+		return false
+	}
+	return len(p.Modules) > 0 || len(p.Added) > 0 || len(p.Removed) > 0 || (p.Soul != nil && p.Soul.Moved)
+}
+
+type refreshStep struct {
+	Step   string `json:"step"`
+	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"`
+}
+
+type refreshPlanOutput struct {
+	Agent          string          `json:"agent"`
+	AlreadyCurrent bool            `json:"already_current"`
+	Plan           json.RawMessage `json:"plan"`
+}
+
+type refreshApplyOutput struct {
+	Agent        string          `json:"agent"`
+	Status       string          `json:"status"`
+	Stopped      bool            `json:"stopped"`
+	Upgraded     bool            `json:"upgraded"`
+	Started      bool            `json:"started"`
+	Conversation string          `json:"conversation,omitempty"`
+	Steps        []refreshStep   `json:"steps"`
+	Plan         json.RawMessage `json:"plan,omitempty"`
+	Receipt      json.RawMessage `json:"receipt,omitempty"`
+}
+
+type statusInstanceRow struct {
+	Instance string `json:"instance"`
+	Running  *bool  `json:"running"`
+}
+
+type statusResult struct {
+	Instances []statusInstanceRow `json:"instances"`
+	Agents    []struct {
+		Instances []statusInstanceRow `json:"instances"`
+	} `json:"agents"`
+}
+
+func newRefreshCommand() *cobra.Command {
+	var planOnly, fresh bool
+	var dir, home string
+	cmd := &cobra.Command{
+		Use:   "refresh <agent>",
+		Short: "Refresh an agent's soul body, member capabilities, and skills",
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+				return usage("usage: aweb refresh <agent> [--plan] [--fresh] [--home <abs>] [--dir <d>] [--json]")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			jsonOutput, _ := cmd.Flags().GetBool("json")
+			return runRefresh(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], refreshOptions{
+				planOnly:   planOnly,
+				fresh:      fresh,
+				dir:        dir,
+				home:       home,
+				jsonOutput: jsonOutput,
+			})
+		},
+	}
+	cmd.Flags().BoolVar(&planOnly, "plan", false, "Print the upgrade plan without changing the agent")
+	cmd.Flags().BoolVar(&fresh, "fresh", false, "Start with an empty conversation instead of continuing the last conversation")
+	cmd.Flags().StringVar(&dir, "dir", "", "Deployment directory")
+	cmd.Flags().StringVar(&home, "home", "", "Absolute instance home")
+	return cmd
+}
+
+type refreshOptions struct {
+	planOnly   bool
+	fresh      bool
+	dir        string
+	home       string
+	jsonOutput bool
+}
+
+func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts refreshOptions) error {
+	if caller := strings.TrimSpace(os.Getenv("OATS_INSTANCE")); caller != "" && caller == agent {
+		return refuse(codeRefreshSelfRefused, "cannot refresh %s from inside its own turn", agent)
+	}
+
+	framework, err := foregroundFramework()
+	if err != nil {
+		return refuse(codeFrameworkRefused, "%v", err)
+	}
+	proof, interpreter, err := framework.Prove()
+	if err != nil {
+		return refuse(codeFrameworkRefused, "%v", err)
+	}
+
+	runFW := func(args ...string) (json.RawMessage, error) {
+		return runFrameworkJSON(ctx, interpreter.Path, proof.Launcher, args)
+	}
+	runFWRaw := func(args ...string) (json.RawMessage, error) {
+		return runFrameworkRawJSON(ctx, interpreter.Path, proof.Launcher, args)
+	}
+	scopeArgs := func() []string {
+		var extra []string
+		if opts.home != "" {
+			extra = append(extra, "--home", opts.home)
+		}
+		if opts.dir != "" {
+			extra = append(extra, "--dir", opts.dir)
+		}
+		return extra
+	}
+	planArgs := func() []string {
+		return append([]string{"instance", "upgrade", agent, "--members", "--plan", "--json"}, scopeArgs()...)
+	}
+	applyArgs := func(rev, key string) []string {
+		return append([]string{"instance", "upgrade", agent, "--members", "--plan-revision", rev, "--idempotency-key", key, "--json"}, scopeArgs()...)
+	}
+	stopArgs := func() []string {
+		return append([]string{"stop", agent, "--no-recursive", "--json"}, scopeArgs()...)
+	}
+	startArgs := func(cont bool) []string {
+		base := []string{"start", agent}
+		if cont {
+			base = append(base, "--continue")
+		}
+		base = append(base, "--json")
+		return append(base, scopeArgs()...)
+	}
+	statusArgs := func() []string {
+		args := []string{"status", "--json"}
+		if opts.dir != "" {
+			args = append(args, "--dir", opts.dir)
+		}
+		return args
+	}
+
+	if opts.planOnly {
+		rawPlan, err := runFW(planArgs()...)
+		if err != nil {
+			var fwErr *frameworkError
+			if errors.As(err, &fwErr) {
+				if fwErr.Code == "E_SESSION_RUNNING" {
+					return refuse(fwErr.Code, "%s is running; stop it first, or run without --plan", agent)
+				}
+				return refuse(fwErr.Code, "%s", fwErr.Message)
+			}
+			return err
+		}
+		var plan upgradePlanResult
+		if err := json.Unmarshal(rawPlan, &plan); err != nil {
+			return fmt.Errorf("parse upgrade plan: %w", err)
+		}
+		if opts.jsonOutput {
+			return json.NewEncoder(out).Encode(refreshPlanOutput{
+				Agent:          agent,
+				AlreadyCurrent: !plan.hasChanges(),
+				Plan:           rawPlan,
+			})
+		}
+		writeRefreshPlanText(out, agent, &plan)
+		return nil
+	}
+
+	var steps []refreshStep
+	stopped := false
+	upgraded := false
+	started := false
+	conversation := ""
+
+	recordStep := func(step, status, detail string) {
+		steps = append(steps, refreshStep{Step: step, Status: status, Detail: detail})
+		if !opts.jsonOutput {
+			if detail != "" {
+				fmt.Fprintf(out, "%s %s: %s (%s)\n", step, agent, status, detail)
+			} else {
+				fmt.Fprintf(out, "%s %s: %s\n", step, agent, status)
+			}
+		}
+	}
+
+	verifyAliveAfterStart := func() error {
+		if refreshPostStartSettle > 0 {
+			select {
+			case <-time.After(refreshPostStartSettle):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		alive, err := isAgentConfirmedRunning(runFWRaw, statusArgs(), agent)
+		if err != nil {
+			recordStep("start", "failed", fmt.Sprintf("could not verify session is running: %v", err))
+			return refuse(codeRefreshStartFailed, "%s started but liveness could not be verified: %v", agent, err)
+		}
+		if !alive {
+			recordStep("start", "failed", "harness is not running after start")
+			return refuse(codeRefreshStartFailed, "%s failed to stay running after start (harness exited)", agent)
+		}
+		return nil
+	}
+
+	restartIfStopped := func() error {
+		if !stopped {
+			return nil
+		}
+		if !opts.fresh {
+			if _, contErr := runFW(startArgs(true)...); contErr == nil {
+				if err := verifyAliveAfterStart(); err != nil {
+					return err
+				}
+				started = true
+				conversation = "continued"
+				recordStep("start", "started", "continued conversation; keeps name, identity, home and threads")
+				return nil
+			} else {
+				recordStep("continue", "fallback", fmt.Sprintf("%s; starting fresh", contErr))
+			}
+		}
+		if _, startErr := runFW(startArgs(false)...); startErr != nil {
+			return startErr
+		}
+		if err := verifyAliveAfterStart(); err != nil {
+			return err
+		}
+		started = true
+		conversation = "empty"
+		if opts.fresh {
+			recordStep("start", "started", "empty conversation (--fresh); keeps name, identity, home and threads")
+		} else {
+			recordStep("start", "started", "empty conversation (fallback); keeps name, identity, home and threads")
+		}
+		return nil
+	}
+
+	// Try planning before stopping so that if the framework can plan a running
+	// agent (or the agent is already stopped) and nothing moves, we never stop it.
+	rawPlan, planErr := runFW(planArgs()...)
+	if planErr != nil {
+		var fwErr *frameworkError
+		if !errors.As(planErr, &fwErr) {
+			return planErr
+		}
+		if fwErr.Code != "E_SESSION_RUNNING" {
+			return refuse(fwErr.Code, "%s", fwErr.Message)
+		}
+		// Step 1: agent is running and framework requires a stopped home to plan.
+		if _, stopErr := runFW(stopArgs()...); stopErr != nil {
+			var stopFWErr *frameworkError
+			if errors.As(stopErr, &stopFWErr) {
+				return refuse(stopFWErr.Code, "%s", stopFWErr.Message)
+			}
+			return stopErr
+		}
+		stopped = true
+		recordStep("stop", "stopped", "")
+
+		// Step 2a: plan now that the agent is stopped.
+		rawPlan, planErr = runFW(planArgs()...)
+		if planErr != nil {
+			if restartErr := restartIfStopped(); restartErr != nil {
+				fmt.Fprintf(errOut, "warning: could not restart %s after failed plan: %v\n", agent, restartErr)
+			}
+			var planFWErr *frameworkError
+			if errors.As(planErr, &planFWErr) {
+				return refuse(planFWErr.Code, "%s", planFWErr.Message)
+			}
+			return planErr
+		}
+	}
+
+	var plan upgradePlanResult
+	if err := json.Unmarshal(rawPlan, &plan); err != nil {
+		if restartErr := restartIfStopped(); restartErr != nil {
+			fmt.Fprintf(errOut, "warning: could not restart %s: %v\n", agent, restartErr)
+		}
+		return fmt.Errorf("parse upgrade plan: %w", err)
+	}
+
+	if !plan.hasChanges() {
+		recordStep("plan", "already current", "")
+		if err := restartIfStopped(); err != nil {
+			var startFWErr *frameworkError
+			if errors.As(err, &startFWErr) {
+				return refuse(startFWErr.Code, "%s", startFWErr.Message)
+			}
+			return err
+		}
+		if opts.jsonOutput {
+			outDoc := refreshApplyOutput{
+				Agent:    agent,
+				Status:   "already_current",
+				Stopped:  stopped,
+				Upgraded: false,
+				Started:  started,
+				Steps:    steps,
+				Plan:     rawPlan,
+			}
+			if started {
+				outDoc.Conversation = conversation
+			}
+			return json.NewEncoder(out).Encode(outDoc)
+		}
+		return nil
+	}
+
+	// If pre-stop plan succeeded while the agent was running, check status and stop before applying.
+	if !stopped {
+		running, statusErr := isAgentRunning(runFWRaw, statusArgs(), agent)
+		if statusErr != nil {
+			var fwErr *frameworkError
+			if errors.As(statusErr, &fwErr) {
+				return refuse(fwErr.Code, "%s", fwErr.Message)
+			}
+			return statusErr
+		}
+		if running {
+			if _, stopErr := runFW(stopArgs()...); stopErr != nil {
+				var stopFWErr *frameworkError
+				if errors.As(stopErr, &stopFWErr) {
+					return refuse(stopFWErr.Code, "%s", stopFWErr.Message)
+				}
+				return stopErr
+			}
+			stopped = true
+			recordStep("stop", "stopped", "")
+		}
+	}
+
+	// Step 2b: apply the upgrade with --members.
+	key, err := refreshIdempotencyKey()
+	if err != nil {
+		if restartErr := restartIfStopped(); restartErr != nil {
+			fmt.Fprintf(errOut, "warning: could not restart %s: %v\n", agent, restartErr)
+		}
+		return err
+	}
+	rawReceipt, applyErr := runFW(applyArgs(plan.PlanRevision, key)...)
+	if applyErr != nil {
+		if restartErr := restartIfStopped(); restartErr != nil {
+			fmt.Fprintf(errOut, "warning: could not restart %s after failed upgrade: %v\n", agent, restartErr)
+		}
+		var applyFWErr *frameworkError
+		if errors.As(applyErr, &applyFWErr) {
+			return refuse(applyFWErr.Code, "%s", applyFWErr.Message)
+		}
+		return applyErr
+	}
+	upgraded = true
+	recordStep("upgrade", "applied", summarizePlanChanges(&plan))
+
+	// Step 3: start again with --resume when step 1 stopped it.
+	if err := restartIfStopped(); err != nil {
+		var startFWErr *frameworkError
+		if errors.As(err, &startFWErr) {
+			return refuse(startFWErr.Code, "%s", startFWErr.Message)
+		}
+		return err
+	}
+
+	if opts.jsonOutput {
+		outDoc := refreshApplyOutput{
+			Agent:    agent,
+			Status:   "refreshed",
+			Stopped:  stopped,
+			Upgraded: upgraded,
+			Started:  started,
+			Steps:    steps,
+			Plan:     rawPlan,
+			Receipt:  rawReceipt,
+		}
+		if started {
+			outDoc.Conversation = conversation
+		}
+		return json.NewEncoder(out).Encode(outDoc)
+	}
+	return nil
+}
+
+func runFrameworkJSON(ctx context.Context, nodePath, launcher string, args []string) (json.RawMessage, error) {
+	cmd := exec.CommandContext(ctx, nodePath, append([]string{launcher}, args...)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+
+	trimmed := bytes.TrimSpace(stdout.Bytes())
+	var env frameworkEnvelope
+	if len(trimmed) > 0 && json.Unmarshal(trimmed, &env) == nil {
+		if env.OK {
+			return env.Result, nil
+		}
+		if env.Error != nil {
+			return nil, env.Error
+		}
+	}
+	if runErr != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if msg == "" {
+			msg = runErr.Error()
+		}
+		return nil, fmt.Errorf("framework command %s failed: %s", strings.Join(args, " "), msg)
+	}
+	return nil, fmt.Errorf("framework command %s returned unexpected output: %s", strings.Join(args, " "), string(trimmed))
+}
+
+func runFrameworkRawJSON(ctx context.Context, nodePath, launcher string, args []string) (json.RawMessage, error) {
+	cmd := exec.CommandContext(ctx, nodePath, append([]string{launcher}, args...)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+
+	trimmed := bytes.TrimSpace(stdout.Bytes())
+	if runErr != nil {
+		var env frameworkEnvelope
+		if len(trimmed) > 0 && json.Unmarshal(trimmed, &env) == nil && !env.OK && env.Error != nil {
+			return nil, env.Error
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if msg == "" {
+			msg = runErr.Error()
+		}
+		return nil, fmt.Errorf("framework command %s failed: %s", strings.Join(args, " "), msg)
+	}
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		return nil, fmt.Errorf("framework command %s returned invalid JSON: %s", strings.Join(args, " "), string(trimmed))
+	}
+	return json.RawMessage(trimmed), nil
+}
+
+func isAgentRunning(runFW func(...string) (json.RawMessage, error), statusArgs []string, agent string) (bool, error) {
+	raw, err := runFW(statusArgs...)
+	if err != nil {
+		return false, err
+	}
+	var st statusResult
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return false, err
+	}
+	for _, row := range st.Instances {
+		if row.Instance == agent {
+			return row.Running == nil || *row.Running, nil
+		}
+	}
+	for _, ag := range st.Agents {
+		for _, row := range ag.Instances {
+			if row.Instance == agent {
+				return row.Running == nil || *row.Running, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// isAgentConfirmedRunning returns true only when `status --json` reports
+// `running: true` for agent. Used after start to detect a harness that died
+// immediately on launch.
+func isAgentConfirmedRunning(runFW func(...string) (json.RawMessage, error), statusArgs []string, agent string) (bool, error) {
+	raw, err := runFW(statusArgs...)
+	if err != nil {
+		return false, err
+	}
+	var st statusResult
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return false, err
+	}
+	for _, row := range st.Instances {
+		if row.Instance == agent {
+			return row.Running != nil && *row.Running, nil
+		}
+	}
+	for _, ag := range st.Agents {
+		for _, row := range ag.Instances {
+			if row.Instance == agent {
+				return row.Running != nil && *row.Running, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func refreshIdempotencyKey() (string, error) {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate idempotency key: %w", err)
+	}
+	return "refresh-" + hex.EncodeToString(b[:]), nil
+}
+
+func shortCommit(c string) string {
+	if len(c) > 12 {
+		return c[:12]
+	}
+	return c
+}
+
+func summarizePlanChanges(p *upgradePlanResult) string {
+	var parts []string
+	if len(p.Modules) > 0 {
+		parts = append(parts, fmt.Sprintf("%d module(s)", len(p.Modules)))
+	}
+	if len(p.Added) > 0 {
+		parts = append(parts, fmt.Sprintf("+%d added", len(p.Added)))
+	}
+	if len(p.Removed) > 0 {
+		parts = append(parts, fmt.Sprintf("-%d removed", len(p.Removed)))
+	}
+	if p.Soul != nil && p.Soul.Moved {
+		parts = append(parts, "soul moved")
+	}
+	return strings.Join(parts, ", ")
+}
+
+func writeRefreshPlanText(out io.Writer, agent string, p *upgradePlanResult) {
+	if !p.hasChanges() {
+		fmt.Fprintf(out, "%s: already current\n", agent)
+		return
+	}
+	fmt.Fprintf(out, "refresh plan %s (%s):\n", agent, p.PlanRevision)
+	for _, m := range p.Modules {
+		if m.From.Kind == "member" {
+			fmt.Fprintf(out, "  %s (member): %s → %s\n", m.Capability, shortCommit(m.From.Commit), shortCommit(m.To.Commit))
+		} else {
+			fmt.Fprintf(out, "  %s: %s @ %s → %s @ %s\n", m.Capability, m.From.Version, shortCommit(m.From.Commit), m.To.Version, shortCommit(m.To.Commit))
+		}
+	}
+	for _, a := range p.Added {
+		fmt.Fprintf(out, "  + %s: added (%s @ %s)\n", a.Capability, a.To.RepoKey, shortCommit(a.To.Commit))
+	}
+	for _, r := range p.Removed {
+		fmt.Fprintf(out, "  - %s: removed (%s @ %s)\n", r.Capability, r.From.RepoKey, shortCommit(r.From.Commit))
+	}
+	if p.Soul != nil && p.Soul.Moved {
+		fmt.Fprintf(out, "  soul %s: %s → %s\n", p.Soul.Name, shortCommit(p.Soul.From.Commit), shortCommit(p.Soul.To.Commit))
+	}
+}

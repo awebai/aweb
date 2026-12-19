@@ -20,7 +20,8 @@
 const DISPATCH = { argv: ["argv"], "command-flags": ["command-flags"], deprecation: ["deprecation"], errors: ["errors"], "session-resume-contract": ["session-resume-contract"], "captured-context": ["captured-context"], "framework-pair": ["framework-pair"] };
 /** A read that lists its deployment (LISTS_ITS_DEPLOYMENT in bin/oats.mjs): the observer and the list. */
 const LISTS = { "resolved-deployment": ["resolved-deployment"], deployments: ["deployments"] };
-/** Where `status` may run when aweb's client runs it (requireOrganisation in bin/oats.mjs). */
+/** Where `status` may run when aweb's client runs it (requireOrganisation in bin/oats.mjs), and whose home
+ *  `session inspect` may read then (requireOrganisationsHome). */
 const AWEB = { "deployment-path": ["deployment-path"] };
 /** The deployment reads (status and workspace status): their call scope (lib/read-call.mjs: the remote budget,
  *  the read session, `--max-age`'s parse), the local-input revision `--max-age` records, and the remote cache's
@@ -29,7 +30,7 @@ const OBSERVES = { "read-call": ["read-call"], "local-inputs": ["local-inputs"],
 
 const READS = {
   version: { ...DISPATCH, core: ["version"], version: ["version"], "kernel-features": ["kernel-features"], schedule: ["automation-api"], automations: ["automation-api"], "session-viewer": ["session-viewer"] },
-  "session inspect": { ...DISPATCH, ...LISTS, "refused-text": ["refused-text"], core: ["session-inspect"] },
+  "session inspect": { ...DISPATCH, ...AWEB, ...LISTS, "refused-text": ["refused-text"], core: ["session-inspect"] },
   status: { ...DISPATCH, ...AWEB, ...LISTS, ...OBSERVES, "roster-read": ["roster-read"], "workspace-read": ["workspace-read"], core: ["instance-listing"], "status-words": ["status-words"] },
   "status --server": { ...DISPATCH, ...AWEB, "status-words": ["status-words"], servers: ["servers"] },
   "workspace status": { ...DISPATCH, ...LISTS, ...OBSERVES, "workspace-read": ["workspace-read"] },

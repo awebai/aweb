@@ -1,0 +1,553 @@
+//go:build unix
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
+)
+
+func scriptedOats(t *testing.T, body string) (oats, logPath string) {
+	t.Helper()
+	dir := t.TempDir()
+	logPath = filepath.Join(dir, "calls.log")
+	oats = filepath.Join(dir, "oats")
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$*\" >> '" + logPath + "'\n" +
+		body + "\n"
+	if err := os.WriteFile(oats, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return oats, logPath
+}
+
+func readCalls(t *testing.T, logPath string) []string {
+	t.Helper()
+	data, err := os.ReadFile(logPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "\n")
+}
+
+func TestRefreshRefusesSelf(t *testing.T) {
+	oats, logPath := scriptedOats(t, `echo '{"ok":true,"result":{}}'`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "weasley-1")
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"refresh", "weasley-1"}, &out, &errOut)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit for self-refresh; stdout=%q", out.String())
+	}
+	if !strings.Contains(errOut.String(), "cannot refresh weasley-1 from inside its own turn") {
+		t.Fatalf("stderr = %q, want self-refresh refusal", errOut.String())
+	}
+	if calls := readCalls(t, logPath); len(calls) != 0 {
+		t.Fatalf("framework ran on self-refresh: %v", calls)
+	}
+
+	out.Reset()
+	errOut.Reset()
+	code = runCLI([]string{"--json", "refresh", "weasley-1"}, &out, &errOut)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit for --json self-refresh")
+	}
+	var env cliErrorEnvelope
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatalf("parse json error %q: %v", out.String(), err)
+	}
+	if env.Error.Code != codeRefreshSelfRefused {
+		t.Fatalf("error.code = %q, want %q", env.Error.Code, codeRefreshSelfRefused)
+	}
+}
+
+func TestRefreshPlanStoppedAndRunning(t *testing.T) {
+	t.Run("stopped agent prints plan and makes no changes", func(t *testing.T) {
+		oats, logPath := scriptedOats(t, `
+echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev123","modules":[{"capability":"local.rules","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"}}],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":true,"from":{"commit":"111111111111"},"to":{"commit":"222222222222"}}}}'
+`)
+		useFramework(t, frameworktest.Write(t, oats))
+		t.Setenv("OATS_INSTANCE", "")
+
+		var out, errOut bytes.Buffer
+		code := runCLI([]string{"refresh", "dev-1", "--plan"}, &out, &errOut)
+		if code != 0 {
+			t.Fatalf("exit=%d stderr=%q", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "local.rules (member)") || !strings.Contains(out.String(), "soul dev:") {
+			t.Fatalf("stdout = %q, want module and soul lines", out.String())
+		}
+		calls := readCalls(t, logPath)
+		if len(calls) != 1 || calls[0] != "instance upgrade dev-1 --members --plan --json" {
+			t.Fatalf("calls = %q", calls)
+		}
+	})
+
+	t.Run("running agent says stop it first or run without --plan", func(t *testing.T) {
+		oats, _ := scriptedOats(t, `
+echo '{"ok":false,"error":{"code":"E_SESSION_RUNNING","message":"dev-1 is running"}}'
+exit 1
+`)
+		useFramework(t, frameworktest.Write(t, oats))
+		t.Setenv("OATS_INSTANCE", "")
+
+		var out, errOut bytes.Buffer
+		code := runCLI([]string{"refresh", "dev-1", "--plan"}, &out, &errOut)
+		if code == 0 {
+			t.Fatalf("expected non-zero exit when running")
+		}
+		if !strings.Contains(errOut.String(), "stop it first, or run without --plan") {
+			t.Fatalf("stderr = %q, want stop-it-first hint", errOut.String())
+		}
+	})
+}
+
+func TestRefreshAlreadyCurrentDoesNotStop(t *testing.T) {
+	oats, logPath := scriptedOats(t, `
+echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev0","modules":[],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":false,"from":{"commit":"111111111111"},"to":{"commit":"111111111111"}}}}'
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"refresh", "dev-1"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "already current") {
+		t.Fatalf("stdout = %q, want already current", out.String())
+	}
+	calls := readCalls(t, logPath)
+	if len(calls) != 1 || calls[0] != "instance upgrade dev-1 --members --plan --json" {
+		t.Fatalf("expected only plan call (no stop/start), got %q", calls)
+	}
+}
+
+func TestRefreshRunningAgentFullCycle(t *testing.T) {
+	prevSettle := refreshPostStartSettle
+	refreshPostStartSettle = 0
+	t.Cleanup(func() { refreshPostStartSettle = prevSettle })
+
+	stateFile := filepath.Join(t.TempDir(), "state")
+	if err := os.WriteFile(stateFile, []byte("running"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oats, logPath := scriptedOats(t, `
+STATE="`+stateFile+`"
+case "$1 $2" in
+  "instance upgrade")
+    if echo "$*" | grep -q -- "--plan "; then
+      if [ "$(cat "$STATE")" = "running" ]; then
+        echo '{"ok":false,"error":{"code":"E_SESSION_RUNNING","message":"dev-1 is running"}}'
+        exit 1
+      fi
+      echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-next","modules":[{"capability":"local.rules","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"}}],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":true,"from":{"commit":"111111111111"},"to":{"commit":"222222222222"}}}}'
+      exit 0
+    fi
+    echo '{"ok":true,"result":{"action":"upgrade","status":"complete","instance":"dev-1","members":true,"modules":[{"capability":"local.rules"}]}}'
+    exit 0
+    ;;
+  "status --json")
+    if [ "$(cat "$STATE")" = "running" ]; then
+      echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":true}]}]}'
+    else
+      echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":false}]}]}'
+    fi
+    exit 0
+    ;;
+  "stop dev-1")
+    printf 'stopped' > "$STATE"
+    echo '{"ok":true,"result":{"ok":true}}'
+    exit 0
+    ;;
+  "start dev-1")
+    printf 'running' > "$STATE"
+    echo '{"ok":true,"result":{"instance":"dev-1"}}'
+    exit 0
+    ;;
+esac
+echo '{"ok":false,"error":{"code":"E_UNEXPECTED","message":"unexpected call"}}'
+exit 1
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"refresh", "dev-1"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q stdout=%q", code, errOut.String(), out.String())
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 step lines, got %d: %q", len(lines), out.String())
+	}
+	if !strings.Contains(lines[0], "stop dev-1: stopped") ||
+		!strings.Contains(lines[1], "upgrade dev-1: applied") ||
+		!strings.Contains(lines[2], "start dev-1: started (continued conversation; keeps name, identity, home and threads)") {
+		t.Fatalf("unexpected step lines: %q", lines)
+	}
+	calls := readCalls(t, logPath)
+	if len(calls) != 6 {
+		t.Fatalf("expected 6 framework calls (pre-plan, stop, plan, apply, start, post-start status), got %d: %q", len(calls), calls)
+	}
+	if calls[1] != "stop dev-1 --no-recursive --json" {
+		t.Fatalf("call[1] = %q, want stop --no-recursive", calls[1])
+	}
+	if !strings.HasPrefix(calls[3], "instance upgrade dev-1 --members --plan-revision rev-next --idempotency-key refresh-") {
+		t.Fatalf("call[3] = %q, want apply with --members and rev-next", calls[3])
+	}
+	if calls[4] != "start dev-1 --continue --json" {
+		t.Fatalf("call[4] = %q, want start --continue", calls[4])
+	}
+	if calls[5] != "status --json" {
+		t.Fatalf("call[5] = %q, want post-start liveness status check", calls[5])
+	}
+}
+
+func TestRefreshRunningAgentWhenPlanSucceedsBeforeStop(t *testing.T) {
+	prevSettle := refreshPostStartSettle
+	refreshPostStartSettle = 0
+	t.Cleanup(func() { refreshPostStartSettle = prevSettle })
+
+	oats, logPath := scriptedOats(t, `
+case "$1 $2" in
+  "instance upgrade")
+    if echo "$*" | grep -q -- "--plan "; then
+      echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-live","modules":[{"capability":"local.rules","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"}}],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":true,"from":{"commit":"111111111111"},"to":{"commit":"222222222222"}}}}'
+      exit 0
+    fi
+    echo '{"ok":true,"result":{"action":"upgrade","status":"complete","instance":"dev-1","members":true,"modules":[{"capability":"local.rules"}]}}'
+    exit 0
+    ;;
+  "status --json")
+    echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":true}]}]}'
+    exit 0
+    ;;
+  "stop dev-1")
+    echo '{"ok":true,"result":{"ok":true}}'
+    exit 0
+    ;;
+  "start dev-1")
+    echo '{"ok":true,"result":{"instance":"dev-1"}}'
+    exit 0
+    ;;
+esac
+exit 1
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"refresh", "dev-1"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q stdout=%q", code, errOut.String(), out.String())
+	}
+	calls := readCalls(t, logPath)
+	if len(calls) != 6 {
+		t.Fatalf("expected 6 calls (plan, status, stop, apply, start, post-start status), got %d: %q", len(calls), calls)
+	}
+	if calls[0] != "instance upgrade dev-1 --members --plan --json" ||
+		calls[1] != "status --json" ||
+		calls[2] != "stop dev-1 --no-recursive --json" ||
+		!strings.HasPrefix(calls[3], "instance upgrade dev-1 --members --plan-revision rev-live --idempotency-key refresh-") ||
+		calls[4] != "start dev-1 --continue --json" ||
+		calls[5] != "status --json" {
+		t.Fatalf("unexpected call sequence: %q", calls)
+	}
+}
+
+func TestRefreshFreshFlagAndContinueFallbackAndNullRunning(t *testing.T) {
+	prevSettle := refreshPostStartSettle
+	refreshPostStartSettle = 0
+	t.Cleanup(func() { refreshPostStartSettle = prevSettle })
+
+	t.Run("--fresh uses ordinary start without --continue", func(t *testing.T) {
+		oats, logPath := scriptedOats(t, `
+case "$1 $2" in
+  "instance upgrade")
+    if echo "$*" | grep -q -- "--plan "; then
+      echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-f","modules":[{"capability":"local.rules","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"}}],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":false,"from":{"commit":"111111111111"},"to":{"commit":"111111111111"}}}}'
+      exit 0
+    fi
+    echo '{"ok":true,"result":{"action":"upgrade","status":"complete"}}'
+    exit 0
+    ;;
+  "status --json")
+    echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":true}]}]}'
+    exit 0
+    ;;
+  "stop dev-1") echo '{"ok":true,"result":{"ok":true}}'; exit 0 ;;
+  "start dev-1") echo '{"ok":true,"result":{"instance":"dev-1"}}'; exit 0 ;;
+esac
+exit 1
+`)
+		useFramework(t, frameworktest.Write(t, oats))
+		t.Setenv("OATS_INSTANCE", "")
+
+		var out, errOut bytes.Buffer
+		code := runCLI([]string{"--json", "refresh", "dev-1", "--fresh"}, &out, &errOut)
+		if code != 0 {
+			t.Fatalf("exit=%d stderr=%q", code, errOut.String())
+		}
+		var got refreshApplyOutput
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatalf("parse json: %v", err)
+		}
+		if got.Conversation != "empty" {
+			t.Fatalf("conversation = %q, want empty", got.Conversation)
+		}
+		calls := readCalls(t, logPath)
+		if len(calls) != 6 || calls[4] != "start dev-1 --json" || calls[5] != "status --json" {
+			t.Fatalf("calls = %q, want ordinary start + liveness status", calls)
+		}
+	})
+
+	t.Run("continue refusal falls back to ordinary start and running:null stops agent", func(t *testing.T) {
+		startedFile := filepath.Join(t.TempDir(), "started")
+		oats, logPath := scriptedOats(t, `
+STARTED="`+startedFile+`"
+case "$1 $2" in
+  "instance upgrade")
+    if echo "$*" | grep -q -- "--plan "; then
+      echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-fb","modules":[{"capability":"local.rules","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"}}],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":false,"from":{"commit":"111111111111"},"to":{"commit":"111111111111"}}}}'
+      exit 0
+    fi
+    echo '{"ok":true,"result":{"action":"upgrade","status":"complete"}}'
+    exit 0
+    ;;
+  "status --json")
+    if [ -f "$STARTED" ]; then
+      echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":true}]}]}'
+    else
+      echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":null}]}]}'
+    fi
+    exit 0
+    ;;
+  "stop dev-1") echo '{"ok":true,"result":{"ok":true}}'; exit 0 ;;
+  "start dev-1")
+    if echo "$*" | grep -q -- "--continue"; then
+      echo '{"ok":false,"error":{"code":"E_CONTINUE_UNAVAILABLE","message":"dev-1 cannot continue its last conversation (no-conversation); nothing was started"}}'
+      exit 1
+    fi
+    touch "$STARTED"
+    echo '{"ok":true,"result":{"instance":"dev-1"}}'
+    exit 0
+    ;;
+esac
+exit 1
+`)
+		useFramework(t, frameworktest.Write(t, oats))
+		t.Setenv("OATS_INSTANCE", "")
+
+		var out, errOut bytes.Buffer
+		code := runCLI([]string{"--json", "refresh", "dev-1"}, &out, &errOut)
+		if code != 0 {
+			t.Fatalf("exit=%d stderr=%q", code, errOut.String())
+		}
+		var got refreshApplyOutput
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatalf("parse json: %v", err)
+		}
+		if !got.Stopped || !got.Upgraded || !got.Started || got.Conversation != "empty" {
+			t.Fatalf("got = %+v, want stopped/upgraded/started and fallback conversation=empty", got)
+		}
+		calls := readCalls(t, logPath)
+		if len(calls) != 7 || calls[2] != "stop dev-1 --no-recursive --json" || calls[4] != "start dev-1 --continue --json" || calls[5] != "start dev-1 --json" || calls[6] != "status --json" {
+			t.Fatalf("calls = %q", calls)
+		}
+	})
+
+	t.Run("reports failed when harness is not running after start", func(t *testing.T) {
+		stoppedFile := filepath.Join(t.TempDir(), "stopped")
+		oats, _ := scriptedOats(t, `
+STOPPED="`+stoppedFile+`"
+case "$1 $2" in
+  "instance upgrade")
+    if echo "$*" | grep -q -- "--plan "; then
+      echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-die","modules":[{"capability":"local.rules","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"}}],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":false,"from":{"commit":"111111111111"},"to":{"commit":"111111111111"}}}}'
+      exit 0
+    fi
+    echo '{"ok":true,"result":{"action":"upgrade","status":"complete"}}'
+    exit 0
+    ;;
+  "status --json")
+    if [ -f "$STOPPED" ]; then
+      echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":false}]}]}'
+    else
+      echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":true}]}]}'
+    fi
+    exit 0
+    ;;
+  "stop dev-1") touch "$STOPPED"; echo '{"ok":true,"result":{"ok":true}}'; exit 0 ;;
+  "start dev-1") echo '{"ok":true,"result":{"instance":"dev-1"}}'; exit 0 ;;
+esac
+exit 1
+`)
+		useFramework(t, frameworktest.Write(t, oats))
+		t.Setenv("OATS_INSTANCE", "")
+
+		var out, errOut bytes.Buffer
+		code := runCLI([]string{"refresh", "dev-1"}, &out, &errOut)
+		if code == 0 {
+			t.Fatalf("expected non-zero exit when harness dies after start; stdout=%q", out.String())
+		}
+		if !strings.Contains(out.String(), "start dev-1: failed (harness is not running after start)") ||
+			!strings.Contains(errOut.String(), "failed to stay running after start") {
+			t.Fatalf("stdout=%q stderr=%q, want failed liveness report", out.String(), errOut.String())
+		}
+	})
+}
+
+func TestRefreshRestartsAgentWhenUpgradeFails(t *testing.T) {
+	prevSettle := refreshPostStartSettle
+	refreshPostStartSettle = 0
+	t.Cleanup(func() { refreshPostStartSettle = prevSettle })
+
+	stateFile := filepath.Join(t.TempDir(), "state")
+	if err := os.WriteFile(stateFile, []byte("running"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oats, logPath := scriptedOats(t, `
+STATE="`+stateFile+`"
+case "$1 $2" in
+  "instance upgrade")
+    if [ "$(cat "$STATE")" = "running" ]; then
+      echo '{"ok":false,"error":{"code":"E_SESSION_RUNNING","message":"dev-1 is running"}}'
+      exit 1
+    fi
+    echo '{"ok":false,"error":{"code":"E_UPGRADE_REFUSED","message":"local.hooked: cannot be added by upgrade; a new spawn is required"}}'
+    exit 1
+    ;;
+  "status --json")
+    if [ "$(cat "$STATE")" = "running" ]; then
+      echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":true}]}]}'
+    else
+      echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":false}]}]}'
+    fi
+    exit 0
+    ;;
+  "stop dev-1")
+    printf 'stopped' > "$STATE"
+    echo '{"ok":true,"result":{"ok":true}}'
+    exit 0
+    ;;
+  "start dev-1")
+    printf 'running' > "$STATE"
+    echo '{"ok":true,"result":{"instance":"dev-1"}}'
+    exit 0
+    ;;
+esac
+exit 1
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"--json", "refresh", "dev-1"}, &out, &errOut)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit when upgrade is refused")
+	}
+	var env cliErrorEnvelope
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatalf("parse json error %q: %v", out.String(), err)
+	}
+	if env.Error.Code != "E_UPGRADE_REFUSED" || !strings.Contains(env.Error.Message, "local.hooked") {
+		t.Fatalf("error = %+v, want E_UPGRADE_REFUSED naming local.hooked", env.Error)
+	}
+	calls := readCalls(t, logPath)
+	if len(calls) != 5 || calls[3] != "start dev-1 --continue --json" || calls[4] != "status --json" {
+		t.Fatalf("expected agent to be restarted and checked after failed upgrade; calls = %q", calls)
+	}
+	state, _ := os.ReadFile(stateFile)
+	if string(state) != "running" {
+		t.Fatalf("agent state = %q, want running", string(state))
+	}
+}
+
+func TestRefreshJSONOutput(t *testing.T) {
+	oats, logPath := scriptedOats(t, `
+case "$1 $2" in
+  "instance upgrade")
+    if echo "$*" | grep -q -- "--plan "; then
+      echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-json","modules":[],"added":[{"capability":"local.new","to":{"repoKey":"org/repo","commit":"222222222222"}}],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":false,"from":{"commit":"111111111111"},"to":{"commit":"111111111111"}}}}'
+      exit 0
+    fi
+    echo '{"ok":true,"result":{"action":"upgrade","status":"complete","instance":"dev-1","members":true,"added":[{"capability":"local.new"}]}}'
+    exit 0
+    ;;
+  "status --json")
+    echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":false}]}]}'
+    exit 0
+    ;;
+esac
+exit 1
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"--json", "refresh", "dev-1"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
+	}
+	var got refreshApplyOutput
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("parse json output %q: %v", out.String(), err)
+	}
+	if got.Agent != "dev-1" || got.Status != "refreshed" || got.Stopped || !got.Upgraded || got.Started {
+		t.Fatalf("got = %+v, want stopped=false upgraded=true started=false", got)
+	}
+	calls := readCalls(t, logPath)
+	if len(calls) != 3 {
+		t.Fatalf("expected plan, status, apply (no stop/start for stopped agent), got %q", calls)
+	}
+}
+
+func TestRefreshRefusesBeforeApplyWhenStatusFails(t *testing.T) {
+	oats, logPath := scriptedOats(t, `
+case "$1 $2" in
+  "instance upgrade")
+    if echo "$*" | grep -q -- "--plan "; then
+      echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-st","modules":[{"capability":"local.rules","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"}}],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":false,"from":{"commit":"111111111111"},"to":{"commit":"111111111111"}}}}'
+      exit 0
+    fi
+    echo '{"ok":true,"result":{"action":"upgrade","status":"complete"}}'
+    exit 0
+    ;;
+  "status --json")
+    echo '{"ok":false,"error":{"code":"E_STATUS_FAILED","message":"cannot inspect status"}}'
+    exit 1
+    ;;
+esac
+exit 1
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"refresh", "dev-1"}, &out, &errOut)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit when status fails")
+	}
+	if !strings.Contains(errOut.String(), "cannot inspect status") {
+		t.Fatalf("stderr = %q, want status failure message", errOut.String())
+	}
+	calls := readCalls(t, logPath)
+	if len(calls) != 2 {
+		t.Fatalf("expected only plan and status (must not apply), got %q", calls)
+	}
+}
