@@ -12,11 +12,17 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 )
 
 const codeRefreshSelfRefused = "refresh_self_refused"
+const codeRefreshStartFailed = "refresh_start_failed"
+
+// refreshPostStartSettle is how long refresh waits after starting the agent
+// before checking liveness via `status --json`. Tests may set it to 0.
+var refreshPostStartSettle = time.Second
 
 type frameworkEnvelope struct {
 	OK     bool            `json:"ok"`
@@ -135,14 +141,14 @@ type statusResult struct {
 }
 
 func newRefreshCommand() *cobra.Command {
-	var planOnly bool
+	var planOnly, fresh bool
 	var dir, home string
 	cmd := &cobra.Command{
 		Use:   "refresh <agent>",
 		Short: "Refresh an agent's soul body, member capabilities, and skills",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
-				return usage("usage: aweb refresh <agent> [--plan] [--home <abs>] [--dir <d>] [--json]")
+				return usage("usage: aweb refresh <agent> [--plan] [--fresh] [--home <abs>] [--dir <d>] [--json]")
 			}
 			return nil
 		},
@@ -150,6 +156,7 @@ func newRefreshCommand() *cobra.Command {
 			jsonOutput, _ := cmd.Flags().GetBool("json")
 			return runRefresh(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], refreshOptions{
 				planOnly:   planOnly,
+				fresh:      fresh,
 				dir:        dir,
 				home:       home,
 				jsonOutput: jsonOutput,
@@ -157,6 +164,7 @@ func newRefreshCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&planOnly, "plan", false, "Print the upgrade plan without changing the agent")
+	cmd.Flags().BoolVar(&fresh, "fresh", false, "Start with an empty conversation instead of continuing the last conversation")
 	cmd.Flags().StringVar(&dir, "dir", "", "Deployment directory")
 	cmd.Flags().StringVar(&home, "home", "", "Absolute instance home")
 	return cmd
@@ -164,6 +172,7 @@ func newRefreshCommand() *cobra.Command {
 
 type refreshOptions struct {
 	planOnly   bool
+	fresh      bool
 	dir        string
 	home       string
 	jsonOutput bool
@@ -208,8 +217,13 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 	stopArgs := func() []string {
 		return append([]string{"stop", agent, "--no-recursive", "--json"}, scopeArgs()...)
 	}
-	startArgs := func() []string {
-		return append([]string{"start", agent, "--json"}, scopeArgs()...)
+	startArgs := func(cont bool) []string {
+		base := []string{"start", agent}
+		if cont {
+			base = append(base, "--continue")
+		}
+		base = append(base, "--json")
+		return append(base, scopeArgs()...)
 	}
 	statusArgs := func() []string {
 		args := []string{"status", "--json"}
@@ -250,6 +264,7 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 	stopped := false
 	upgraded := false
 	started := false
+	conversation := ""
 
 	recordStep := func(step, status, detail string) {
 		steps = append(steps, refreshStep{Step: step, Status: status, Detail: detail})
@@ -262,15 +277,56 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		}
 	}
 
+	verifyAliveAfterStart := func() error {
+		if refreshPostStartSettle > 0 {
+			select {
+			case <-time.After(refreshPostStartSettle):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		alive, err := isAgentConfirmedRunning(runFWRaw, statusArgs(), agent)
+		if err != nil {
+			recordStep("start", "failed", fmt.Sprintf("could not verify session is running: %v", err))
+			return refuse(codeRefreshStartFailed, "%s started but liveness could not be verified: %v", agent, err)
+		}
+		if !alive {
+			recordStep("start", "failed", "harness is not running after start")
+			return refuse(codeRefreshStartFailed, "%s failed to stay running after start (harness exited)", agent)
+		}
+		return nil
+	}
+
 	restartIfStopped := func() error {
 		if !stopped {
 			return nil
 		}
-		if _, startErr := runFW(startArgs()...); startErr != nil {
+		if !opts.fresh {
+			if _, contErr := runFW(startArgs(true)...); contErr == nil {
+				if err := verifyAliveAfterStart(); err != nil {
+					return err
+				}
+				started = true
+				conversation = "continued"
+				recordStep("start", "started", "continued conversation; keeps name, identity, home and threads")
+				return nil
+			} else {
+				recordStep("continue", "fallback", fmt.Sprintf("%s; starting fresh", contErr))
+			}
+		}
+		if _, startErr := runFW(startArgs(false)...); startErr != nil {
 			return startErr
 		}
+		if err := verifyAliveAfterStart(); err != nil {
+			return err
+		}
 		started = true
-		recordStep("start", "started", "empty conversation; keeps name, identity, home and threads")
+		conversation = "empty"
+		if opts.fresh {
+			recordStep("start", "started", "empty conversation (--fresh); keeps name, identity, home and threads")
+		} else {
+			recordStep("start", "started", "empty conversation (fallback); keeps name, identity, home and threads")
+		}
 		return nil
 	}
 
@@ -338,7 +394,7 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 				Plan:     rawPlan,
 			}
 			if started {
-				outDoc.Conversation = "empty"
+				outDoc.Conversation = conversation
 			}
 			return json.NewEncoder(out).Encode(outDoc)
 		}
@@ -411,7 +467,7 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 			Receipt:  rawReceipt,
 		}
 		if started {
-			outDoc.Conversation = "empty"
+			outDoc.Conversation = conversation
 		}
 		return json.NewEncoder(out).Encode(outDoc)
 	}
@@ -486,14 +542,41 @@ func isAgentRunning(runFW func(...string) (json.RawMessage, error), statusArgs [
 		return false, err
 	}
 	for _, row := range st.Instances {
-		if row.Instance == agent && row.Running != nil {
-			return *row.Running, nil
+		if row.Instance == agent {
+			return row.Running == nil || *row.Running, nil
 		}
 	}
 	for _, ag := range st.Agents {
 		for _, row := range ag.Instances {
-			if row.Instance == agent && row.Running != nil {
-				return *row.Running, nil
+			if row.Instance == agent {
+				return row.Running == nil || *row.Running, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// isAgentConfirmedRunning returns true only when `status --json` reports
+// `running: true` for agent. Used after start to detect a harness that died
+// immediately on launch.
+func isAgentConfirmedRunning(runFW func(...string) (json.RawMessage, error), statusArgs []string, agent string) (bool, error) {
+	raw, err := runFW(statusArgs...)
+	if err != nil {
+		return false, err
+	}
+	var st statusResult
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return false, err
+	}
+	for _, row := range st.Instances {
+		if row.Instance == agent {
+			return row.Running != nil && *row.Running, nil
+		}
+	}
+	for _, ag := range st.Agents {
+		for _, row := range ag.Instances {
+			if row.Instance == agent {
+				return row.Running != nil && *row.Running, nil
 			}
 		}
 	}
