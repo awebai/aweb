@@ -8,6 +8,11 @@
   `aweb wake service status` and `aweb wake service install` on that computer
   show and start the holder. The code (`seat_binding_unavailable`) and the
   retry of the same admission are unchanged.
+- A start into a team whose service no key holder has ever asked stops after
+  nine seconds with `key_holder_unseen`, naming the computer whose wake service
+  to start, instead of waiting out the request. The wake service's key holder
+  logs once as it starts which teams it holds and at which registry, or that
+  it holds none and where it looked.
 
 - Live drafts of a mail (this fork). `POST
   /v1/messages/conversations/{conversation_id}/draft` shows the other

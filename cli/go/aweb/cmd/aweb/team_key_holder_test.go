@@ -83,6 +83,21 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// No holder has ever asked for this team's requests. Past a short grace, for a
+	// holder that has only just started, the request is refused with a code of its
+	// own that says what to start, rather than waited out.
+	unseen := func() commandRun {
+		seatEvidenceNow = func() time.Time { return time.Now().Add(keyHolderUnseen) }
+		defer func() { seatEvidenceNow = time.Now }()
+		return w.askHolder(t, key, file)
+	}()
+	refused(unseen, 2, codeKeyHolderUnseen, "No key holder has ever asked for the requests of main")
+	if message, _ := unseen.refusal(t)["message"].(string); !strings.Contains(message, "aweb wake service install") {
+		t.Fatalf("the refusal does not say what to start: %s", message)
+	}
+	if again, err := os.ReadFile(file + ".request"); err != nil || !bytes.Equal(again, asked) {
+		t.Fatalf("the refusal changed the retained request: %v", err)
+	}
 	// With its founder at work in the home, the computer leaves it waiting.
 	holder.logf = func(string, ...any) {}
 	opened, err := orgcreate.OpenFounderTeamAuthority(w.founded.home, w.binding.Team.ID)
@@ -431,6 +446,15 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 		}
 	})
 
+	t.Run("a holder says once, as it starts, which teams it holds and where", func(t *testing.T) {
+		var logged []string
+		starting := newTeamKeyHolder(w.op.stack.TXTResolver(), func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+		starting.announce()
+		if len(logged) != 1 || !strings.Contains(logged[0], w.binding.Team.ID+" at "+w.binding.Team.RegistryURL) {
+			t.Fatalf("it said %q", logged)
+		}
+	})
+
 	t.Run("a founding stands where the wake service cannot run", func(t *testing.T) {
 		var said bytes.Buffer
 		startKeyHolder(ctx, func() (wakeservice.Service, error) {
@@ -473,4 +497,18 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A holder that finds no founding says so once as it starts, naming where it
+// looked, rather than polling nothing in silence.
+func TestKeyHolderWithNoFoundingSaysSo(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	var logged []string
+	newTeamKeyHolder(nil, func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }).announce()
+	if len(logged) != 1 || !strings.Contains(logged[0], "holds no team's key") || !strings.Contains(logged[0], filepath.Join(home, ".config", "aw", "founder")) {
+		t.Fatalf("it said %q", logged)
+	}
 }

@@ -256,7 +256,11 @@ Without the exact signed answer after the request deadline, the admission
 stays pending with `seat_binding_unavailable`. Keep the original request and
 retry it to read the holder's answer. The holder decides within the request's
 lifetime. A registry certificate alone leaves the outcome unsettled. Other
-refusals end the start at once and the start reports the refusal.
+refusals end the start at once and the start reports the refusal. One
+of them is `key_holder_unseen`: the team's service says no key holder has
+ever asked for the team's requests, so the start stops within seconds and
+names the computer whose wake service to start. A holder logs once as it
+starts which teams it holds and at which registry, or that it holds none.
 
 The answer is read as the controller's admission is (operation `admit`),
 and its exact bytes are the owner's receipt. The Admission the steps after

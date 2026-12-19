@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -41,11 +42,16 @@ const (
 	// keyHolderReads how long it goes on asking the service the team's
 	// record named. One whose service or registry fails asks ever less often,
 	// down to once in keyHolderRests.
-	keyHolderAsks  = 3 * time.Second
-	keyHolderReads = 5 * time.Minute
-	keyHolderRests = time.Minute
+	keyHolderAsks = 3 * time.Second
+	// keyHolderUnseen is how long after its request was made a machine waits
+	// for a team no holder has ever asked for, so that one just started is
+	// seen: a few of its rounds.
+	keyHolderUnseen = 3 * keyHolderAsks
+	keyHolderReads  = 5 * time.Minute
+	keyHolderRests  = time.Minute
 
 	codeKeyHolderWaiting = "key_holder_waiting"
+	codeKeyHolderUnseen  = "key_holder_unseen"
 )
 
 // signedAnswer is a holder's answer, as the service carries it.
@@ -98,6 +104,7 @@ func newTeamKeyHolder(resolver awid.TXTResolver, logf func(string, ...any)) *tea
 // run answers requests until ctx ends. Between them it holds no lock and no
 // key.
 func (h *teamKeyHolder) run(ctx context.Context) {
+	h.announce()
 	for {
 		h.answerAll(ctx)
 		select {
@@ -108,13 +115,40 @@ func (h *teamKeyHolder) run(ctx context.Context) {
 	}
 }
 
-func (h *teamKeyHolder) answerAll(ctx context.Context) {
-	// The founding this person chose may be in a home of its own.
-	chosen := ""
+// chosenFounding is the founder home this person selected, which may be a
+// home of its own outside the founder directory; "" for none.
+func chosenFounding() string {
 	if selected, err := personlocal.Selected(); err == nil && selected.Kind == "founder" {
-		chosen = selected.Home
+		return selected.Home
 	}
-	teams, err := orgcreate.HeldTeams(chosen)
+	return ""
+}
+
+// announce says once, as the holder starts, which teams' keys it holds and at
+// which registry it reads each, or that it holds none and where it looked.
+func (h *teamKeyHolder) announce() {
+	teams, err := orgcreate.HeldTeams(chosenFounding())
+	if len(teams) == 0 {
+		root, rootErr := awconfig.PathInUserState("founder")
+		if rootErr != nil {
+			root = "the founder directory"
+		}
+		why := ""
+		if err != nil {
+			why = ": " + err.Error()
+		}
+		h.logf("key holder: holds no team's key: no completed founding under %s or in the selected founder home, so it answers no request%s", root, why)
+		return
+	}
+	held := make([]string, 0, len(teams))
+	for _, team := range teams {
+		held = append(held, team.TeamID+" at "+team.Registry)
+	}
+	h.logf("key holder: holds %s", strings.Join(held, ", "))
+}
+
+func (h *teamKeyHolder) answerAll(ctx context.Context) {
+	teams, err := orgcreate.HeldTeams(chosenFounding())
 	h.say("", err)
 	for _, team := range teams {
 		pause, paused := h.faults[team.TeamID]
@@ -354,6 +388,12 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 		return admittedByHolder(ctx, effect, cert, resolver)
 	}
 	whose := holdersComputer(out.Holder, b.Team.Namespace)
+	// The service answered that no holder has ever asked for this team: once a
+	// holder just started would have asked, say what to start rather than wait
+	// the request out. A service that did not answer says nothing of holders.
+	if made, err := time.Parse(time.RFC3339, request.madeAt); asking == nil && out.Holder == "" && err == nil && !seatEvidenceNow().Before(made.Add(keyHolderUnseen)) {
+		return guardedAdmitOutput{}, refuse(codeKeyHolderUnseen, "No key holder has ever asked for the requests of %s, so nothing will answer this admission. On %s, `aweb wake service status` says whether the holder runs, and `aweb wake service install` starts it; a holder logs as it starts which teams it holds. Then start the agent again.", b.Team.ID, whose)
+	}
 	if !ended {
 		return guardedAdmitOutput{}, &refusal{code: codeKeyHolderWaiting, exit: 1,
 			message: fmt.Sprintf("Waiting for %s to let this agent into %s. If it is off, start the agent again when it is on.", whose, b.Team.Name)}
