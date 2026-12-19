@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -215,8 +216,11 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sender.Close()
-	if os.Getenv("PGHOST") != "127.0.0.1" || !strings.HasPrefix(stack.Database, "aw_command_") {
-		t.Fatal("exact actor read requires the disposable loopback database")
+	// psql reads the stack's own disposable database, never a shared server:
+	// the stack names it aw_command_<hex> and PGHOST must be loopback, spelled
+	// as the developer or CI spells it (client.yml sets localhost).
+	if host := os.Getenv("PGHOST"); !isLoopbackHost(host) || !strings.HasPrefix(stack.Database, "aw_command_") {
+		t.Fatalf("exact actor read requires the disposable loopback database, PGHOST=%q", host)
 	}
 	actorRead := exec.CommandContext(ctx, "psql", "-X", "-qAt", "-d", stack.Database,
 		"-v", "ON_ERROR_STOP=1", "-v", "team="+team, "-v", "person="+w.person.Person.StableID)
@@ -343,4 +347,12 @@ func assertAgentWake(t *testing.T, ctx context.Context, stream *awid.AgentEventS
 	if err != nil || event.Type != awid.AgentEventActionableMail || event.MessageID != id {
 		t.Fatalf("agent wake %+v %v, want only %s", event, err, id)
 	}
+}
+
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
