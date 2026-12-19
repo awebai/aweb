@@ -10061,6 +10061,7 @@ var AGENT_META_CACHE_TTL_MS = 60 * 60 * 1e3;
 var AGENT_META_FAILURE_CACHE_MIN_MS = 3e4;
 var AGENT_META_FAILURE_CACHE_JITTER_MS = 3e4;
 var TEAM_ROSTER_CACHE_TTL_MS = 6e4;
+var PRESENTATION_ROSTER_MAX_AGE_MS = 1e4;
 var TEAM_ROSTER_FAILURE_BACKOFF_MIN_MS = 1e4;
 var TEAM_ROSTER_FAILURE_BACKOFF_JITTER_MS = 2e4;
 var IncompleteTeamRosterError = class extends Error {
@@ -10101,17 +10102,26 @@ var SenderTrustManager = class {
   localMismatchRefreshAfter = /* @__PURE__ */ new Map();
   teamRosterCache;
   teamRosterRequest;
-  /** A presentation uses at most one live roster response, shared by all rows and retries. */
+  /** Reuse recent roster evidence for matching senders, with at most one refresh per presentation. */
   newPresentationRoster() {
-    let snapshot;
-    return () => snapshot ??= this.resolveAuthenticatedTeamRoster(true).then((roster) => {
-      const byAlias = /* @__PURE__ */ new Map();
-      for (const agent of roster.agents ?? []) {
-        const alias = (agent.alias || "").trim();
-        if (!byAlias.has(alias)) byAlias.set(alias, agent);
+    let reused;
+    let refresh;
+    return (alias, senderDID) => {
+      if (refresh) return refresh;
+      if (!reused) {
+        const cached = this.teamRosterCache;
+        if (cached && "roster" in cached) {
+          const age = this.now() - cached.roster.receivedAt;
+          if (age >= 0 && age <= PRESENTATION_ROSTER_MAX_AGE_MS) reused = cached.roster;
+        }
       }
-      return { byAlias, incomplete: isIncompleteRoster(roster) };
-    });
+      const member = reused?.byAlias.get(alias);
+      if (reused && senderDID && member?.did_key?.trim() === senderDID) {
+        return Promise.resolve(reused);
+      }
+      refresh = this.resolveAuthenticatedTeamRoster(true);
+      return refresh;
+    };
   }
   /** A key rotation gave this identity another did:key; recipients are bound to it. */
   renewSelfDID(did) {
@@ -10157,7 +10167,11 @@ var SenderTrustManager = class {
     const presentationRoster = rosterAlias !== void 0 && isTrustedVerificationStatus(status) ? context?.presentationRoster : void 0;
     let meta;
     if (presentationRoster) {
-      meta = await this.resolveAgentMeta(trimmedAddress, !fromStableID, presentationRoster);
+      meta = await this.resolveAgentMeta(
+        trimmedAddress,
+        !fromStableID,
+        (alias) => presentationRoster(alias, context?.fromDID)
+      );
     } else {
       const cachedMeta = this.metaCache.get(trustAddress);
       const cachedRoster = this.teamRosterCache;
@@ -10741,11 +10755,10 @@ var SenderTrustManager = class {
     if (!(this.client.hasTeamRosterAuth?.(this.teamID) ?? this.client.hasTeamCertificateAuth(this.teamID))) {
       throw new Error("team roster resolution requires authenticated team access");
     }
-    const snapshot = presentationRoster ? await presentationRoster() : void 0;
-    const roster = snapshot ? void 0 : await this.resolveAuthenticatedTeamRoster(forceRefresh);
-    const response = snapshot?.byAlias.get(localAlias) ?? roster?.agents?.find((agent) => (agent.alias || "").trim() === localAlias);
+    const roster = presentationRoster ? await presentationRoster(localAlias) : await this.resolveAuthenticatedTeamRoster(forceRefresh);
+    const response = roster.byAlias.get(localAlias);
     if (!response) {
-      if (snapshot?.incomplete || roster && isIncompleteRoster(roster)) throw new IncompleteTeamRosterError();
+      if (roster.incomplete) throw new IncompleteTeamRosterError();
       if (!forceRefresh && trimmed.includes("/") && !trimmed.toLowerCase().startsWith(qualifiedTeamPrefix)) {
         return this.registry.resolveIdentity(trimmed);
       }
@@ -10777,7 +10790,12 @@ var SenderTrustManager = class {
       if ((roster.team_id || "").trim() !== this.teamID) {
         throw new Error("team roster response does not match the authenticated team");
       }
-      return roster;
+      const byAlias = /* @__PURE__ */ new Map();
+      for (const agent of roster.agents ?? []) {
+        const alias = (agent.alias || "").trim();
+        if (!byAlias.has(alias)) byAlias.set(alias, agent);
+      }
+      return { byAlias, incomplete: isIncompleteRoster(roster), receivedAt: this.now() };
     });
     this.teamRosterRequest = request;
     try {

@@ -19,6 +19,7 @@ const AGENT_META_CACHE_TTL_MS = 60 * 60 * 1000;
 const AGENT_META_FAILURE_CACHE_MIN_MS = 30_000;
 const AGENT_META_FAILURE_CACHE_JITTER_MS = 30_000;
 const TEAM_ROSTER_CACHE_TTL_MS = 60_000;
+const PRESENTATION_ROSTER_MAX_AGE_MS = 10_000;
 const TEAM_ROSTER_FAILURE_BACKOFF_MIN_MS = 10_000;
 const TEAM_ROSTER_FAILURE_BACKOFF_JITTER_MS = 20_000;
 
@@ -64,10 +65,13 @@ interface LocalAgentsResponse {
   next_cursor?: string;
 }
 
-export type PresentationRoster = () => Promise<{
+interface TeamRosterSnapshot {
   byAlias: ReadonlyMap<string, LocalAgentResolution>;
   incomplete: boolean;
-}>;
+  receivedAt: number;
+}
+
+export type PresentationRoster = (alias: string, senderDID?: string) => Promise<TeamRosterSnapshot>;
 
 class IncompleteTeamRosterError extends Error {
   constructor() {
@@ -161,7 +165,7 @@ interface AgentMetaCacheEntry {
 }
 
 type TeamRosterCacheEntry =
-  | { roster: LocalAgentsResponse; expiresAt: number }
+  | { roster: TeamRosterSnapshot; expiresAt: number }
   | { error: unknown; expiresAt: number };
 
 export interface TrustResult {
@@ -189,7 +193,7 @@ export class SenderTrustManager {
   private readonly preparedMetadata = new WeakSet<ResolvedTrustMetadata>();
   private readonly localMismatchRefreshAfter = new Map<string, number>();
   private teamRosterCache: TeamRosterCacheEntry | undefined;
-  private teamRosterRequest: Promise<LocalAgentsResponse> | undefined;
+  private teamRosterRequest: Promise<TeamRosterSnapshot> | undefined;
 
   constructor(
     private readonly client: APIClient,
@@ -201,17 +205,28 @@ export class SenderTrustManager {
     private readonly random: () => number = () => Math.random(),
   ) {}
 
-  /** A presentation uses at most one live roster response, shared by all rows and retries. */
+  /** Reuse recent roster evidence for matching senders, with at most one refresh per presentation. */
   newPresentationRoster(): PresentationRoster {
-    let snapshot: ReturnType<PresentationRoster> | undefined;
-    return () => snapshot ??= this.resolveAuthenticatedTeamRoster(true).then((roster) => {
-      const byAlias = new Map<string, LocalAgentResolution>();
-      for (const agent of roster.agents ?? []) {
-        const alias = (agent.alias || "").trim();
-        if (!byAlias.has(alias)) byAlias.set(alias, agent);
+    let reused: TeamRosterSnapshot | undefined;
+    let refresh: Promise<TeamRosterSnapshot> | undefined;
+    return (alias, senderDID) => {
+      if (refresh) return refresh;
+      if (!reused) {
+        const cached = this.teamRosterCache;
+        if (cached && "roster" in cached) {
+          const age = this.now() - cached.roster.receivedAt;
+          if (age >= 0 && age <= PRESENTATION_ROSTER_MAX_AGE_MS) reused = cached.roster;
+        }
       }
-      return { byAlias, incomplete: isIncompleteRoster(roster) };
-    });
+      const member = reused?.byAlias.get(alias);
+      if (reused && senderDID && member?.did_key?.trim() === senderDID) {
+        return Promise.resolve(reused);
+      }
+      // Absence (even in a partial snapshot) or a changed key may mean a
+      // member joined or rotated since the reusable roster was received.
+      refresh = this.resolveAuthenticatedTeamRoster(true);
+      return refresh;
+    };
   }
 
   /** A key rotation gave this identity another did:key; recipients are bound to it. */
@@ -278,7 +293,8 @@ export class SenderTrustManager {
       : undefined;
     let meta: AgentMeta;
     if (presentationRoster) {
-      meta = await this.resolveAgentMeta(trimmedAddress, !fromStableID, presentationRoster);
+      meta = await this.resolveAgentMeta(trimmedAddress, !fromStableID,
+        (alias) => presentationRoster(alias, context?.fromDID));
     } else {
       const cachedMeta = this.metaCache.get(trustAddress);
       const cachedRoster = this.teamRosterCache;
@@ -1146,12 +1162,12 @@ export class SenderTrustManager {
       throw new Error("team roster resolution requires authenticated team access");
     }
 
-    const snapshot = presentationRoster ? await presentationRoster() : undefined;
-    const roster = snapshot ? undefined : await this.resolveAuthenticatedTeamRoster(forceRefresh);
-    const response = snapshot?.byAlias.get(localAlias) ??
-      roster?.agents?.find((agent) => (agent.alias || "").trim() === localAlias);
+    const roster = presentationRoster
+      ? await presentationRoster(localAlias)
+      : await this.resolveAuthenticatedTeamRoster(forceRefresh);
+    const response = roster.byAlias.get(localAlias);
     if (!response) {
-      if (snapshot?.incomplete || (roster && isIncompleteRoster(roster))) throw new IncompleteTeamRosterError();
+      if (roster.incomplete) throw new IncompleteTeamRosterError();
       // A forced refresh was selected for a cached local key or absent alias.
       // Its projected domain address must not fall through to global authority
       // when the authenticated roster says that local member is gone.
@@ -1175,7 +1191,7 @@ export class SenderTrustManager {
     };
   }
 
-  private async resolveAuthenticatedTeamRoster(forceRefresh = false): Promise<LocalAgentsResponse> {
+  private async resolveAuthenticatedTeamRoster(forceRefresh = false): Promise<TeamRosterSnapshot> {
     const cached = this.teamRosterCache;
     if (cached && this.now() <= cached.expiresAt) {
       if ("error" in cached) throw cached.error;
@@ -1190,7 +1206,12 @@ export class SenderTrustManager {
       if ((roster.team_id || "").trim() !== this.teamID) {
         throw new Error("team roster response does not match the authenticated team");
       }
-      return roster;
+      const byAlias = new Map<string, LocalAgentResolution>();
+      for (const agent of roster.agents ?? []) {
+        const alias = (agent.alias || "").trim();
+        if (!byAlias.has(alias)) byAlias.set(alias, agent);
+      }
+      return { byAlias, incomplete: isIncompleteRoster(roster), receivedAt: this.now() };
     });
     this.teamRosterRequest = request;
     try {

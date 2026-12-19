@@ -438,46 +438,55 @@ describe("channel-core dispatchAgentEvent", () => {
     expect(rosterRequests).toHaveBeenCalledTimes(1);
   });
 
-  test("shares a live roster within an inbox presentation and reads it again for the next one", async () => {
+  test("bounds roster reads across local sender presentations and refreshes reused misses", async () => {
     const teamID = "backend:acme.com";
-    const seed = b64ToBytes(vectors.seed);
-    const carolSeed = new Uint8Array(32).fill(7);
-    const carolDID = computeDIDKey(ed.getPublicKey(carolSeed));
-    const members = [
-      { alias: "alice", did_key: vectors.did, identity_scope: "local" },
-      { alias: "carol", did_key: carolDID, identity_scope: "local" },
-    ];
+    let now = 0;
+    const alice = { alias: "alice", seed: b64ToBytes(vectors.seed), did: vectors.did };
+    const member = (alias: string, byte: number) => {
+      const seed = new Uint8Array(32).fill(byte);
+      return { alias, seed, did: computeDIDKey(ed.getPublicKey(seed)) };
+    };
+    const carol = member("carol", 7);
+    const newMember = member("dana", 9);
+    const rotatedCarol = member("carol", 11);
+    const agent = ({ alias, did }: typeof alice) => ({ alias, did_key: did, identity_scope: "local" });
+    const full = { team_id: teamID, agents: [agent(alice), agent(carol)] };
     const rosterReads = vi.fn()
-      .mockResolvedValueOnce({ team_id: teamID, agents: members })
-      .mockResolvedValueOnce({ team_id: teamID, agents: [members[1]], has_more: true })
-      .mockResolvedValueOnce({ team_id: teamID, agents: [members[1]] });
-    async function batch(prefix: string) {
-      return Promise.all([members[0], members[0], members[1]].map(async (member, index) => {
+      .mockResolvedValueOnce(full)
+      .mockResolvedValueOnce(full)
+      .mockResolvedValueOnce({ team_id: teamID, agents: [agent(carol), agent(newMember)], has_more: true })
+      .mockResolvedValueOnce({ team_id: teamID, agents: [agent(carol), agent(newMember)] })
+      .mockResolvedValueOnce({ team_id: teamID, agents: [agent(rotatedCarol), agent(newMember)] });
+    async function batch(prefix: string, senders: (typeof alice)[]) {
+      return Promise.all(senders.map(async (sender, index) => {
         const env: MessageEnvelope = {
-          from: member.alias, from_did: member.did_key, to: self.alias, to_did: self.did,
+          from: sender.alias, from_did: sender.did, to: self.alias, to_did: self.did,
           type: "mail", subject: "Roster", body: "A teammate's message",
           timestamp: "2025-01-01T00:00:00Z", message_id: `${prefix}-${index}`,
         };
         return {
-          message_id: env.message_id, from_alias: member.alias, to_alias: self.alias,
+          message_id: env.message_id, from_alias: sender.alias, to_alias: self.alias,
           from_did: env.from_did, to_did: self.did, subject: env.subject, body: env.body,
-          priority: "normal", created_at: env.timestamp, signing_key_id: member.did_key,
-          signed_payload: canonicalJSON(env), signature: await signMessage(index === 2 ? carolSeed : seed, env),
+          priority: "normal", created_at: env.timestamp, signing_key_id: sender.did,
+          signed_payload: canonicalJSON(env), signature: await signMessage(sender.seed, env),
         };
       }));
     }
     const inboxReads = vi.fn()
       .mockResolvedValueOnce({ messages: [] })
-      .mockResolvedValueOnce({ messages: await batch("full") })
-      .mockResolvedValueOnce({ messages: await batch("partial") })
-      .mockResolvedValueOnce({ messages: await batch("removed") });
+      .mockResolvedValueOnce({ messages: await batch("first", [alice, alice, carol]) })
+      .mockResolvedValueOnce({ messages: await batch("recent", [alice, carol]) })
+      .mockResolvedValueOnce({ messages: await batch("expired", [alice, carol]) })
+      .mockResolvedValueOnce({ messages: await batch("new-member", [newMember, newMember, alice, carol]) })
+      .mockResolvedValueOnce({ messages: await batch("removed", [alice, alice, carol]) })
+      .mockResolvedValueOnce({ messages: await batch("new-key", [rotatedCarol, rotatedCarol, newMember]) });
     const client = {
       hasTeamCertificateAuth: (selected: string) => selected === teamID,
       get: vi.fn((path: string) => path === "/v1/agents" ? rosterReads(path) : inboxReads(path)),
       getFresh: rosterReads,
       post: vi.fn().mockResolvedValue(undefined),
     };
-    const manager = new SenderTrustManager(client as never, {} as never, teamID, self.did, self.stableID);
+    const manager = new SenderTrustManager(client as never, {} as never, teamID, self.did, self.stableID, () => now);
     manager.verifyResponsibility = verifyLegacyResponsibility;
     const statuses: string[] = [];
     const options = {
@@ -486,19 +495,22 @@ describe("channel-core dispatchAgentEvent", () => {
     };
     const event = { type: "mail_message" } satisfies AgentEvent;
     const dispatched = new Set<string>();
-
-    await dispatchAgentEvent(options, dispatched, event);
-    expect(rosterReads).not.toHaveBeenCalled();
-    for (const [index, expected] of [
-      ["verified", "verified", "verified"],
-      ["verification_stale", "verification_stale", "verified"],
-      ["identity_mismatch", "identity_mismatch", "verified"],
-    ].entries()) {
+    const controls = [
+      { time: 0, reads: 0, statuses: [] },
+      { time: 0, reads: 1, statuses: ["verified", "verified", "verified"] },
+      { time: 10_000, reads: 1, statuses: ["verified", "verified"] },
+      { time: 10_001, reads: 2, statuses: ["verified", "verified"] },
+      { time: 10_002, reads: 3, statuses: ["verified", "verified", "verification_stale", "verified"] },
+      { time: 10_003, reads: 4, statuses: ["identity_mismatch", "identity_mismatch", "verified"] },
+      { time: 10_004, reads: 5, statuses: ["verified", "verified", "verified"] },
+    ];
+    for (const expected of controls) {
+      now = expected.time;
       await dispatchAgentEvent(options, dispatched, event);
-      expect(rosterReads).toHaveBeenCalledTimes(index + 1);
-      expect(rosterReads).toHaveBeenLastCalledWith("/v1/agents");
-      expect(statuses.splice(0)).toEqual(expected);
+      expect(rosterReads, `read count at ${now} ms`).toHaveBeenCalledTimes(expected.reads);
+      expect(statuses.splice(0)).toEqual(expected.statuses);
     }
+    expect(rosterReads.mock.calls.every(([path]) => path === "/v1/agents")).toBe(true);
   });
 
   test("acks mail after channel delivery succeeds", async () => {
