@@ -27,6 +27,11 @@ func newMailCommand() *cobra.Command {
 	mail.AddCommand(newMailInboxCmd())
 	mail.AddCommand(newMailThreadsCmd())
 	mail.AddCommand(newMailAckCmd())
+	mail.AddCommand(newMailAskCmd())
+	mail.AddCommand(newMailAnswerCmd())
+	mail.AddCommand(newMailWithdrawCmd())
+	mail.AddCommand(newMailResolveCmd(false))
+	mail.AddCommand(newMailResolveCmd(true))
 	return mail
 }
 
@@ -85,7 +90,18 @@ func newMailShowCmd() *cobra.Command {
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" && notice != "" {
 				fmt.Fprintln(cmd.ErrOrStderr(), strings.TrimSpace(notice))
 			}
-			return printOutput(cmd, resp, func(any) string { return formatMailShowResponse(resp, notice) })
+			state := threadState{Questions: []threadQuestion{}}
+			if len(resp.Messages) > 0 {
+				// The window may leave out what closed a question.
+				if _, read, err := readThread(ctx, c, conversationID, nil); err != nil {
+					state.Unknown = err.Error()
+				} else {
+					state = read
+				}
+			}
+			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
+				return formatMailShowResponse(resp, notice) + formatThreadState(state)
+			})
 		},
 	}
 	cmd.Flags().StringVar(&conversationID, "conversation-id", "", "Mail conversation to inspect")

@@ -63,14 +63,15 @@ function pendingStart(home) {
 
 /** A tmux home's turn fact → `"working"`, `"idle"` or `null`. `startedAt`: the row's (the current
  *  start's instant); `harness`: the home's; `now`: the read's instant, in ms. `null` for: a Codex
- *  home, always; no file; a file that is not a regular one of at most RECORD_MAX bytes; bad JSON, a record without a known
+ *  or an Antigravity home, always; no file; a file that is not a regular one of at most RECORD_MAX bytes; bad JSON, a record without a known
  *  `event` or an `at` that is an instant, a row with no `startedAt` and no pending start, a record from before the start that counts, and a
  *  Claude Code turn-start older than CLAUDE_OPEN_TURN_MAX_MS. A record's other keys are not read.
  *  Never throws. */
 export function tmuxActivity(home, { startedAt, harness = null, now = Date.now() } = {}) {
-  // Codex reports turn ends only: whatever stands in its home (a record written by hand, or by a
-  // pi started inside it) says nothing of its turn.
-  if (harness === "codex") return null;
+  // Codex reports turn ends only, and agy reports nothing (no hook is installed in its home):
+  // whatever stands in either home (a record written by hand, or by a pi started inside it) says
+  // nothing of its turn.
+  if (harness === "codex" || harness === "antigravity") return null;
   // The start that counts: the row's, or the later one a pending receipt names. A start records
   // its `startedAt` in the home's record only once its pane is made and its launch prompt seen,
   // and never when that write fails: meanwhile the new harness already runs, the row still

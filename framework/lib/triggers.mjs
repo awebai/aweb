@@ -43,7 +43,7 @@ import { fileURLToPath } from "node:url";
 import { readDefinitions, writeDefinitions, stateDir, withScopeLock, childEnv, parseEnvelopeText, schedulerStatus, readRegistry, definitionsPath, runWarnings } from "./schedule.mjs";
 import { herdrSettingRemoved } from "./errors.mjs";
 import { MODEL_RE, SNAPSHOT_MAX_AGE_MS, automationError, baseRow, localEntry, localId, parseOwner, qualifiedId, soulOriginOf, validateDescription } from "./automations.mjs";
-import { SESSION_PROVIDER_NAME_RE } from "./kernel-features.mjs";
+import { LAUNCH_HARNESSES, SESSION_PROVIDER_NAME_RE } from "./kernel-features.mjs";
 import { judgeAnswer, pollFailure, triggerSourcesOf } from "./trigger-sources.mjs";
 import { REFUSED_TEXT, safeText } from "./refused-text.mjs";
 import { madeByAutomationFlag } from "./made-by-automation.mjs";
@@ -76,7 +76,6 @@ export function parseSource(source) {
 export const isCapabilitySource = (source) => parseSource(source) !== null;
 const ID_RE = /^[a-z0-9-]{1,40}$/;
 const SOUL_RE = /^(?:[a-z0-9][a-z0-9._-]*\/)?[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const HARNESSES = new Set(["pi", "claude", "codex"]);
 /** A launch configuration name (oats-local.yaml launch-configs, docs/oats-local.schema.json). */
 const LAUNCH_CONFIG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const DEFAULT_POLL = "2m";
@@ -205,7 +204,7 @@ export function validateTrigger(def, { backendSource = "the trigger's spawn.back
   const teams = sp.teams === undefined ? [] : sp.teams;
   if (!Array.isArray(teams) || teams.some((t) => teamLabelProblem(t) !== null) || new Set(teams).size !== teams.length) throw invalid("spawn.teams", "a list of distinct team labels");
   if (sp.launchConfig !== undefined && (typeof sp.launchConfig !== "string" || !LAUNCH_CONFIG_RE.test(sp.launchConfig))) throw invalid("spawn.launchConfig", "the name of a launch configuration on the running host (oats-local.yaml launch-configs)");
-  if (sp.harness !== undefined && !HARNESSES.has(sp.harness)) throw invalid("spawn.harness", "pi, claude or codex");
+  if (sp.harness !== undefined && !LAUNCH_HARNESSES.includes(sp.harness)) throw invalid("spawn.harness", LAUNCH_HARNESSES.join(", "));
   if (sp.model !== undefined && (typeof sp.model !== "string" || !MODEL_RE.test(sp.model))) throw invalid("spawn.model", "a model id: a letter or digit, then letters, digits and . _ : / @ + - [ ] (at most 128 characters)");
   if (sp.yolo !== undefined && typeof sp.yolo !== "boolean") throw invalid("spawn.yolo", "boolean");
   if (sp.backend === "herdr") throw Object.assign(herdrSettingRemoved(`${backendSource}: herdr`), { field: "spawn.backend", details: { field: "spawn.backend" } });

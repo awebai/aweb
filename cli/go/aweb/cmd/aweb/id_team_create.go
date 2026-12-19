@@ -151,6 +151,11 @@ func signedInCreator(cmd *cobra.Command) (*personlocal.Selection, error) {
 	if err != nil {
 		return nil, err
 	}
+	if selection.Kind == "founder" {
+		if marker := agentRuntimeMarker(); marker != "" {
+			return nil, usage("an agent runtime cannot use the selected founder to create a team (%s is set)", marker)
+		}
+	}
 	return &selection, nil
 }
 

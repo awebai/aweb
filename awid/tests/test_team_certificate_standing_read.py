@@ -17,7 +17,13 @@ from uuid import uuid4
 import httpx
 import pytest
 from awid.did import did_from_public_key
-from awid.registry import CachedRegistryClient, TeamCertificateStanding
+from awid.registry import (
+    CachedRegistryClient,
+    RegistryClient,
+    RegistryError,
+    RegistryThrottled,
+    TeamCertificateStanding,
+)
 from awid.signing import canonical_json_bytes, sign_message
 from awid_service.testing import REGISTRY_URL, TeamVisibility, running_registry
 from nacl.signing import SigningKey
@@ -220,3 +226,241 @@ async def test_a_cached_standing_is_current_as_of_its_read_start(
                 await redis.delete(*own)
 
     assert entry["fetched_at"] == started, (entry, started)
+
+
+@pytest.mark.asyncio
+async def test_pinned_budgeted_status_preserves_response_and_one_lookup(
+    test_db_factory,
+):
+    domain = f"standing-{uuid4().hex}.example"
+    team_id = f"{NAME}:{domain}"
+    database = await test_db_factory.create_db(suffix="certificate_status_pinned")
+    async with running_registry(database.config.get_dsn()) as registry:
+        team_key = SigningKey.generate()
+        team_did_key = _did_key(team_key)
+        await registry.add_team(team_id, team_did_key)
+        for certificate_id in ("kept", "dropped"):
+            await registry.add_certificate(
+                _certificate(team_id, team_key, certificate_id), team_key=team_key
+            )
+        await registry.revoke("dropped")
+        registry.transport.calls.clear()
+
+        async def unexpected_resolution(domain):
+            pytest.fail(f"resolved {domain} despite an explicit registry origin")
+
+        async with aclosing(
+            RegistryClient(
+                "https://configured-registry.example",
+                transport=registry.transport,
+                domain_registry_resolver=unexpected_resolution,
+            )
+        ) as client:
+
+            async def read(certificate_id, *, budgeted=True):
+                return await client.get_team_certificate_status_fresh(
+                    domain,
+                    NAME,
+                    certificate_id,
+                    registry_url=REGISTRY_URL,
+                    budgeted=budgeted,
+                )
+
+            active = await read("kept")
+            assert active == {
+                "team_id": team_id,
+                "team_did_key": team_did_key,
+                "status": "active",
+                "revoked_at": None,
+            }
+            revoked = await read("dropped")
+            assert revoked["team_id"] == team_id
+            assert revoked["team_did_key"] == team_did_key
+            assert revoked["status"] == "revoked"
+            assert isinstance(revoked["revoked_at"], str)
+
+            wire_timestamps = (
+                "2026-12-11T14:35:00Z",
+                "2026-12-11T20:05:00+05:30",
+                "2026-12-11T14:35:00.125Z",
+                "2026-12-11t14:35:00z",
+            )
+            responses = iter(wire_timestamps)
+
+            def with_timestamp(_request, response):
+                return httpx.Response(
+                    200, json={**response.json(), "revoked_at": next(responses)}
+                )
+
+            registry.transport.fault = with_timestamp
+            for timestamp in wire_timestamps:
+                assert await read("dropped") == {**revoked, "revoked_at": timestamp}
+            registry.transport.fault = None
+            assert await read("missing") is None
+
+            def unrelated_not_found(_request, _response):
+                return httpx.Response(404, json={"detail": "Not Found"})
+
+            registry.transport.fault = unrelated_not_found
+            with pytest.raises(RegistryError) as unrelated:
+                await read("kept")
+            assert unrelated.value.status_code == 404
+            assert unrelated.value.body == {"detail": "Not Found"}
+            assert await read("kept", budgeted=False) is None
+
+            def throttled(_request, _response):
+                return httpx.Response(429, headers={"Retry-After": "0"})
+
+            registry.transport.fault = throttled
+            with pytest.raises(RegistryThrottled) as limited:
+                await read("kept")
+            assert limited.value.attempts == 1
+
+        assert [str(call.url) for call in registry.transport.calls] == [
+            f"{REGISTRY_URL}/v1/namespaces/{domain}/teams/{NAME}/certificates/{certificate_id}/status"
+            for certificate_id in (
+                "kept",
+                "dropped",
+                *(("dropped",) * len(wire_timestamps)),
+                "missing",
+                "kept",
+                "kept",
+                "kept",
+            )
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_answer",
+    [
+        "null",
+        "invalid-json",
+        "non-object",
+        "duplicate-member",
+        "duplicate-not-found-detail",
+        "missing-key",
+        "invalid-did",
+        "invalid-revoked-at",
+        "unzoned-revoked-at",
+        "missing-seconds",
+        "invalid-offset-minutes",
+        "invalid-calendar-date",
+        "missing-revoked-at",
+        "wrong-team",
+        "inconsistent",
+    ],
+)
+async def test_unreadable_budgeted_status_is_unavailable_and_never_cached(
+    test_db_factory, bad_answer
+):
+    domain = f"standing-{uuid4().hex}.example"
+    team_id = f"{NAME}:{domain}"
+    database = await test_db_factory.create_db(suffix="certificate_status_unreadable")
+    async with (
+        Redis.from_url(
+            os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
+            decode_responses=True,
+        ) as redis,
+        running_registry(database.config.get_dsn(), redis=redis) as registry,
+    ):
+        team_key = SigningKey.generate()
+        await registry.add_team(team_id, _did_key(team_key))
+        await registry.add_certificate(
+            _certificate(team_id, team_key, "kept"), team_key=team_key
+        )
+
+        async def resolve(_domain):
+            return REGISTRY_URL
+
+        def corrupt_status(request, response):
+            if not request.url.path.endswith("/status") or response.status_code != 200:
+                return None
+            if bad_answer == "invalid-json":
+                return httpx.Response(200, content=b"{")
+            if bad_answer == "null":
+                return httpx.Response(200, content=b"null")
+            if bad_answer == "non-object":
+                return httpx.Response(200, json=[])
+            if bad_answer == "duplicate-member":
+                return httpx.Response(
+                    200, content=b'{"status":"revoked",' + response.content[1:]
+                )
+            if bad_answer == "duplicate-not-found-detail":
+                return httpx.Response(
+                    404,
+                    content=b'{"detail":"Not Found","detail":"Certificate not found"}',
+                )
+            status = response.json()
+            if bad_answer == "invalid-did":
+                status["team_did_key"] = "did:key:zInvalid"
+            elif bad_answer == "invalid-revoked-at":
+                status.update(status="revoked", revoked_at="invalid")
+            elif bad_answer == "unzoned-revoked-at":
+                status.update(status="revoked", revoked_at="2026-01-01T00:00:00")
+            elif bad_answer == "missing-seconds":
+                status.update(status="revoked", revoked_at="2026-12-11T14:35Z")
+            elif bad_answer == "invalid-offset-minutes":
+                status.update(status="revoked", revoked_at="2026-12-11T14:35:00+01:60")
+            elif bad_answer == "invalid-calendar-date":
+                status.update(status="revoked", revoked_at="2026-02-30T14:35:00Z")
+            elif bad_answer == "missing-key":
+                del status["team_did_key"]
+            elif bad_answer == "missing-revoked-at":
+                del status["revoked_at"]
+            elif bad_answer == "wrong-team":
+                status["team_id"] = f"other:{domain}"
+            elif bad_answer == "inconsistent":
+                status["status"] = "revoked"
+            return httpx.Response(200, json=status)
+
+        registry.transport.calls.clear()
+        registry.transport.fault = corrupt_status
+        async with (
+            aclosing(
+                RegistryClient(
+                    REGISTRY_URL,
+                    transport=registry.transport,
+                    domain_registry_resolver=resolve,
+                )
+            ) as direct,
+            aclosing(
+                CachedRegistryClient(
+                    REGISTRY_URL,
+                    redis,
+                    transport=registry.transport,
+                    domain_registry_resolver=resolve,
+                )
+            ) as cached,
+        ):
+            with pytest.raises(RegistryError) as raw_error:
+                await direct.get_team_certificate_status_fresh(
+                    domain, NAME, "kept", registry_url=REGISTRY_URL, budgeted=True
+                )
+            ambiguous_404 = bad_answer == "duplicate-not-found-detail"
+            assert raw_error.value.status_code == (404 if ambiguous_404 else 502)
+            for client in (direct, cached):
+                with pytest.raises(RegistryError) as standing_error:
+                    await client.team_certificate_standing(domain, NAME, "kept")
+                assert standing_error.value.status_code == (
+                    503 if ambiguous_404 else 502
+                )
+
+            read_unbudgeted = ambiguous_404 or bad_answer == "missing-seconds"
+            if read_unbudgeted:
+                unbudgeted = await direct.get_team_certificate_status_fresh(
+                    domain, NAME, "kept", registry_url=REGISTRY_URL
+                )
+                if ambiguous_404:
+                    assert unbudgeted is None
+                else:
+                    assert unbudgeted["revoked_at"] == "2026-12-11T14:35Z"
+            registry.transport.fault = None
+            assert (
+                await cached.team_certificate_standing(domain, NAME, "kept")
+                is TeamCertificateStanding.ACTIVE
+            )
+
+        assert _paths(registry.transport.calls) == [["kept", "status"]] * (
+            5 if read_unbudgeted else 4
+        )

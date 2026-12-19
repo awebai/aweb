@@ -345,7 +345,9 @@ async def get_contact_addresses(
 
 class IdentityContactMatch(Enum):
     MATCHED = auto()
+    DOMAIN_MATCHED = auto()
     NEEDS_BINDING = auto()
+    CONFLICTING_BINDING = auto()
     NOT_FOUND = auto()
 
 
@@ -382,6 +384,8 @@ async def identity_contact_match(
         return IdentityContactMatch.MATCHED
     if any(row["contact_did_aw"] is None for row in rows):
         return IdentityContactMatch.NEEDS_BINDING
+    if rows:
+        return IdentityContactMatch.CONFLICTING_BINDING
     return IdentityContactMatch.NOT_FOUND
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import logging
 from dataclasses import dataclass
@@ -17,7 +18,7 @@ from awid.external_authority import (
     canonical_registry_origin,
     discover_registry_authority,
 )
-from awid.external_registry import StrictExternalRegistry
+from awid.external_registry import ContactDomainEvidence, StrictExternalRegistry
 from awid.federation_errors import FederationAuthorityError
 
 from .authority import AuthorityClaim, FederationAuthorityCore
@@ -213,6 +214,82 @@ class FederationAuthorityActivation:
             resolved.token, resolved.canonical_address, resolved.delivery_origin
         )
 
+    async def read_contact_domain(
+        self,
+        domain: str,
+        *,
+        sender: tuple[str, str, str] | None = None,
+        source_ip: str = "unknown",
+        cohort_authority: RegistryAuthority | None = None,
+    ) -> ContactDomainEvidence | None:
+        """Budget a fresh epoch read under the sender's existing Phase A authority when available."""
+        owner_id = uuid4()
+        lease = None
+        permitted = False
+        try:
+            # All requested permits and the lease live longer than this read.
+            async with asyncio.timeout(9):
+                await self._charge_authority("source_ip", source_ip or "unknown")
+                await self._charge_authority("domain", domain)
+                await self.work.acquire_permits(
+                    owner_id=owner_id,
+                    scopes=(("global", "external-reads", 32), ("domain", domain, 2)),
+                    ttl_seconds=10,
+                )
+                permitted = True
+                lease = await self.work.acquire_lease(
+                    "contact-domain:" + domain, owner_id=owner_id, ttl_seconds=10
+                )
+                if not lease.acquired:
+                    return None
+                authority = cohort_authority or await self._discover_registry_authority(
+                    domain
+                )
+                await self._charge_authority("origin", authority.registry_origin)
+                await self.work.acquire_permits(
+                    owner_id=owner_id,
+                    scopes=(("origin", authority.registry_origin, 4),),
+                    ttl_seconds=10,
+                )
+                return await self.resolver.fetch_contact_domain(
+                    domain,
+                    authority=authority,
+                    authority_generation=lease.fence,
+                    sender=sender if cohort_authority is None else None,
+                    cohort_controller=cohort_authority.controller_did
+                    if cohort_authority
+                    else None,
+                )
+        except (FederationAuthorityError, TimeoutError):
+            return None
+        finally:
+            if lease is not None and lease.acquired:
+                try:
+                    async with asyncio.timeout(1):
+                        await self.work.release_lease(lease)
+                except (FederationAuthorityError, TimeoutError) as exc:
+                    logger.warning(
+                        "contact_domain_lease_cleanup_failed failure_type=%s",
+                        type(exc).__name__,
+                    )
+            if permitted:
+                try:
+                    async with asyncio.timeout(1):
+                        await self.work.release_permits(owner_id=owner_id)
+                except (FederationAuthorityError, TimeoutError) as exc:
+                    logger.warning(
+                        "contact_domain_permit_cleanup_failed failure_type=%s",
+                        type(exc).__name__,
+                    )
+
+    async def _charge_authority(self, bucket_kind: str, bucket_key: str) -> None:
+        await self.work.consume_token(
+            bucket_kind=bucket_kind,
+            bucket_key=bucket_key,
+            burst=5,
+            refill_per_minute=30,
+        )
+
     async def resolve_contact(
         self, address: str, *, source_ip: str
     ) -> ResolvedContactIdentity:
@@ -249,12 +326,7 @@ class FederationAuthorityActivation:
             ("source_ip", source_ip or "unknown"),
             ("domain", domain),
         ):
-            await self.work.consume_token(
-                bucket_kind=bucket_kind,
-                bucket_key=bucket_key,
-                burst=5,
-                refill_per_minute=30,
-            )
+            await self._charge_authority(bucket_kind, bucket_key)
         await self.work.acquire_permits(
             owner_id=owner_id,
             scopes=(("global", "external-reads", 32), ("domain", domain, 2)),
@@ -276,12 +348,7 @@ class FederationAuthorityActivation:
                     raise FederationAuthorityError(lookup.busy.reason)
                 return resolved
             authority = await self._discover_registry_authority(domain)
-            await self.work.consume_token(
-                bucket_kind="origin",
-                bucket_key=authority.registry_origin,
-                burst=5,
-                refill_per_minute=30,
-            )
+            await self._charge_authority("origin", authority.registry_origin)
             await self.work.acquire_permits(
                 owner_id=owner_id,
                 scopes=(("origin", authority.registry_origin, 4),),

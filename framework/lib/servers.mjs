@@ -35,7 +35,7 @@ import { shellWord } from "./shell-word.mjs";
 import { DETACH_KEY_FEATURE, requireDetachKey } from "./session-viewer.mjs";
 import { LOGIN_CAPTURE_MAX_BYTES, LOGIN_SHELLS, loginPathEmitter, quoteFor, readLoginFrame } from "./login-environment.mjs";
 import { compareSemver } from "./semver.mjs";
-import { LAUNCH_CHOICES_FEATURE, PROVIDER_OUTSIDE_OATS_FEATURE, SESSION_PROVIDERS_FEATURE, SPAWN_TASK_STDIN_FEATURE, STATUS_ACTIVITY_FEATURE, STATUS_AUTOMATION_FEATURE } from "./kernel-features.mjs";
+import { LAUNCH_CHOICES_FEATURE, LAUNCH_HARNESSES, PROVIDER_OUTSIDE_OATS_FEATURE, SESSION_PROVIDERS_FEATURE, SPAWN_TASK_STDIN_FEATURE, STATUS_ACTIVITY_FEATURE, STATUS_AUTOMATION_FEATURE } from "./kernel-features.mjs";
 import { assertLaunchChoices } from "./launch-choices.mjs";
 import { readAutomation } from "./made-by-automation.mjs";
 import { readActivity } from "./turn-activity.mjs";
@@ -1448,7 +1448,7 @@ function remoteLaunchArgs({ launchConfig, harness, model, yolo } = {}) {
     args.push("--launch-config", launchConfig);
   }
   if (harness !== undefined) {
-    if (!["pi", "claude", "codex"].includes(harness)) throw serverError("E_BAD_ARGS", "harness must be pi, claude or codex");
+    if (!LAUNCH_HARNESSES.includes(harness)) throw serverError("E_BAD_ARGS", `harness must be one of ${LAUNCH_HARNESSES.join(", ")}`);
     args.push("--harness", harness);
   }
   if (model !== undefined && model !== null && model !== "") {

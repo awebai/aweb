@@ -6,6 +6,7 @@ from collections import OrderedDict
 from typing import Any
 
 from aweb.agent_wake import agent_wake_publisher
+from aweb.client_address import request_client_address
 from aweb.application_state import (
     RegistryClientUnavailable,
     application_registry_client,
@@ -79,6 +80,7 @@ def mcp_messaging_runtime(
             registry_client = None
     return MessagingRuntime(
         registry_client=registry_client,
+        source_ip=request_client_address(auth.request),
         federation_authority=federation_authority,
         mail_transport=mail_transport,
         chat_transport=chat_transport,
