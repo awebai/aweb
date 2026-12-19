@@ -16,6 +16,11 @@
   each `message_draft` event as the server's object, and with `--keepalive`
   prints `{"type":"keepalive"}` when the stream is quiet, so that a reader
   can tell a dead stream from a quiet one.
+- The person asked can answer an open question with a plain mail to its
+  asker. The question is `answered` without a `choice`, and `closed_by`
+  names the reply. The person can also resolve the thread over the open
+  question, leaving it `dropped` with no answer. The asker must withdraw an
+  open question before resolving. See [Questions in a thread](docs/mail-and-chat.md#questions-in-a-thread).
 - Native `aweb org prepare --root-domain DOMAIN` saves protected founder
   custody offline and prints the exact DNS record and finish command.
   `aweb org create --root-domain DOMAIN NAME` resumes the same original or

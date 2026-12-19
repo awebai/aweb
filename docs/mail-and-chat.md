@@ -399,24 +399,46 @@ text. The reply that replaces drafts is therefore never encrypted:
 
 ### Questions in a thread
 
-An agent asks the person it answers to a question with up to five choices, and
-the person's signed choice answers it. `aweb mail ask`, `answer`, `withdraw`,
-`resolve` and `reopen` each send one ordinary plain mail in the thread. Its
-body says in words what it does, for a reader that knows no more, and its
-signed payload carries one more field, `thread_act`:
+An agent asks the person it answers to a question with up to five choices. The
+person answers it with a signed choice, or in words: their next plain mail in
+the thread. `aweb mail ask`, `answer`, `withdraw`, `resolve` and `reopen` each
+send one ordinary plain mail in the thread. Its body says in words what it
+does, for a reader that knows no more, and its signed payload carries one more
+field, `thread_act`:
 
 | `thread_act` | Who | Counts when |
 |---|---|---|
 | `{"act":"ask","choices":["Red","Blue"]}` | the agent, to its person | no question is open and the thread is not resolved |
 | `{"act":"answer","choice":2,"question":"MESSAGE_ID","text":"Blue"}` | the person asked | that question is open, and `text` is its choice of that number |
+| none: a plain mail | the person asked, to the asker | a question to them is open: their words answer it |
 | `{"act":"withdraw","question":"MESSAGE_ID"}` | the agent that asked | that question is open |
 | `{"act":"resolve"}`, `{"act":"reopen"}` | either participant | no question is open and the requested state differs |
+| `{"act":"resolve"}` | the person asked, to the asker | a question to them is open: it drops the question and resolves the thread |
 
 Choices are numbered from 1. There are one to five, all different, each one
 line of at most 200 printable characters. The field is canonical JSON, as the
 payload is: one with another field, a name given twice or a value spelled
 otherwise is no act, and the mail is ordinary mail. A typed "2" is ordinary
-mail too.
+mail too: it takes no choice.
+
+**An answer in words.** While a question is open, the next plain mail the
+person asked signs to its asker in the thread closes it. The question is
+`answered`, with no `choice`, and `closed_by` names that mail. A client that
+signs both parties can send this as ordinary mail. The agent receives the
+words as ordinary mail. When they do not answer
+the question, it asks again. The asker's own plain mail leaves its question
+open, and so does a plain mail that came before the question. A choice after
+the words is refused `question_closed`. A client that does not know this rule
+still reads the question as open until the agent withdraws it.
+
+**A dropped question.** The person asked may resolve the thread while the
+question to them is open. They send the resolve to the asker. It is the same
+mail as any resolve (`{"act":"resolve"}`, the body `Resolved.`). It closes the
+question as `dropped`, and `closed_by` and the thread's `resolved_by` both
+name that mail. `dropped` is not `answered`: the agent has no answer and goes
+on without one. The asker is still refused `question_open`: it withdraws its
+question before it resolves. A reopen leaves the question dropped, and the
+agent may ask again.
 
 The server retains the original signed mail in thread history. It classifies
 verified resolve and reopen notices with the exact state-only body and the
@@ -436,7 +458,8 @@ order, and from signed content alone:
 - `verified` and `verified_custodial` mail counts. `failed` and
   `verified_legacy` mail does not. An act with any other status is not settled:
   the thread's state is unknown from there, and nothing that depends on it is
-  sent.
+  sent. The same holds for a plain mail that names the person asked as its
+  sender while a question to them is open: it may be their answer.
 - Before a question has been asked, a resolution or reopen must name both
   parties in its signed payload. The participant-authorized conversation
   index supplies the two native participant IDs. Verified ordinary mail must
@@ -458,8 +481,10 @@ nothing that needs a person's own confirmation.
 that set the current resolution. Read that mail for its author and timestamp.
 Reopening clears `resolved_by`. Each question has its `message_id`, `to`
 (the addressee's stable ID), `text`, `choices`, and `state` (`open`,
-`answered` or `withdrawn`). `closed_by` names the answer or withdrawal and
-`choice` gives the selected number on an answer.
+`answered`, `withdrawn` or `dropped`). `closed_by` names the answer, the
+withdrawal or the resolve that dropped it, and `choice` gives the selected
+number on an answer. An answered question with no
+`choice` was answered in words: read the mail that `closed_by` names.
 
 `text` comes from the signed body with the exact numbered suffix for its
 signed choices removed. If the body lacks that suffix, `text` is null and
