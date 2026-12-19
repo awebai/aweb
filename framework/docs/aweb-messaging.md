@@ -251,10 +251,12 @@ With `team_key_holder` set, the key is on its founder's computer, where a key
 holder signs for the agents of the team's members. The binding and the intent
 are a hand-off's, and the start asks with
 `id team add-member --key-holder`. On `key_holder_waiting` or
-`seat_binding_unavailable` it asks the same again while the hook has room. Any
-other refusal ends the start at once. `key_holder_unanswered` is one: the
-request has passed its end, and nothing can admit it later. However it ends
-without an admission, the start says what that command said.
+`seat_binding_unavailable` it asks the same again while the hook has room.
+Without the exact signed answer after the request deadline, the admission
+stays pending with `seat_binding_unavailable`. Keep the original request and
+retry it to read the holder's answer. The holder decides within the request's
+lifetime. A registry certificate alone leaves the outcome unsettled. Other
+refusals end the start at once and the start reports the refusal.
 
 The answer is read as the controller's admission is (operation `admit`),
 and its exact bytes are the owner's receipt. The Admission the steps after
@@ -359,9 +361,10 @@ seat identity home.
   requests leave through the team's service and retire keeps the home
   until that service confirms revocation.
 
-- A start that asked a key holder and ended unanswered is asked again: an
-  admitted seat leaves, `key_holder_unanswered` leaves nothing to remove, and
-  any other answer keeps the home (`seat_admission_unsettled`).
+- Retire retries the original request of a start that asked a key holder. A
+  confirmed admission can proceed to cleanup. A pending native result keeps
+  the home and its receipt (`seat_admission_unsettled`). An older pinned
+  native client can return its terminal `key_holder_unanswered` result.
 - A step that fails keeps the home, and the next retire goes on:
   `seat_wake_registered`, `seat_member`, or `seat_workspace_unsettled`.
   `seat_member` also reports a missing controller selector and names the
