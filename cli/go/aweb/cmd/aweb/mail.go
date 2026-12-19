@@ -46,7 +46,7 @@ func newMailCommand() *cobra.Command {
 func newMailShowCmd() *cobra.Command {
 	var messageID, conversationID, human, humanDomain string
 	var envelope bool
-	var limit int
+	var limit, newest int
 	cmd := &cobra.Command{
 		Use:   "show",
 		Short: "Show an exact mail message, or a mail conversation",
@@ -61,6 +61,15 @@ func newMailShowCmd() *cobra.Command {
 			}
 			if envelope && messageID == "" {
 				return errors.New("--envelope exports one exact message: pass --message-id")
+			}
+			if newest < 0 {
+				return errors.New("--newest must be 1 or more")
+			}
+			if newest > 0 && messageID != "" {
+				return errors.New("--newest windows a conversation: pass --conversation-id")
+			}
+			if newest > 0 && cmd.Flags().Changed("limit") {
+				return errors.New("--newest and --limit are mutually exclusive")
 			}
 			ctx := commandContext(cmd)
 			c, err := newMessagingClient(ctx, cmd, keysForReading)
@@ -82,29 +91,18 @@ func newMailShowCmd() *cobra.Command {
 				}
 				return printOutput(cmd, resp, formatMailExactMessage)
 			}
-			resp, err := c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: limit, KeepUndecryptable: true})
+			resp, state, notice, err := showConversation(ctx, c, conversationID, limit, newest)
 			if err != nil {
-				return mailShowConversationError(err, conversationID)
+				return err
 			}
-			notice := mailWindowNotice(len(resp.Messages), limit)
 			// The text carries the notice inline; JSON stays a clean document,
 			// so the notice goes to stderr, as aw's does.
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" && notice != "" {
 				fmt.Fprintln(cmd.ErrOrStderr(), strings.TrimSpace(notice))
 			}
-			state := threadState{Questions: []threadQuestion{}}
 			personID := ""
-			if len(resp.Messages) > 0 {
-				// The window may leave out what closed a question.
-				if _, read, err := readThread(ctx, c, conversationID, nil); err != nil {
-					state.Unknown = err.Error()
-				} else {
-					state = read
-					settleParent(ctx, c, conversationID, &state, nil)
-				}
-				if hasAnyThreadLine(resp.Messages) {
-					personID = c.threadPersonID(ctx)
-				}
+			if hasAnyThreadLine(resp.Messages) {
+				personID = c.threadPersonID(ctx)
 			}
 			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
 				visible := *resp
@@ -117,8 +115,50 @@ func newMailShowCmd() *cobra.Command {
 	cmd.Flags().StringVar(&messageID, "message-id", "", "Exact message to show")
 	cmd.Flags().BoolVar(&envelope, "envelope", false, "With --message-id, export the message's original signed envelope and ID presentation for aweb verify")
 	cmd.Flags().IntVar(&limit, "limit", 200, "For --conversation-id, max messages from the OLDEST end; exact --message-id reads are not windowed")
+	cmd.Flags().IntVar(&newest, "newest", 0, "For --conversation-id, the NEWEST N messages of the whole conversation, still printed oldest first; has_more says whether older ones exist. Not with --limit")
 	addPersonFlags(cmd, &human, &humanDomain, "Read")
 	return cmd
+}
+
+// showConversation is the conversation read of mail show: the window to
+// print, the whole thread's state, and the notice when the window leaves
+// mail out. With newest > 0 it is the newest mail of the whole thread;
+// else the oldest limit, as aw's.
+func showConversation(ctx context.Context, c messaging, conversationID string, limit, newest int) (*awid.InboxResponse, threadState, string, error) {
+	state := threadState{Questions: []threadQuestion{}}
+	if newest > 0 {
+		// The state needs the whole thread, so its read is the window too:
+		// the newest N cost no request of their own, and has_more is exact.
+		// A newest-first read of N would be one request more, and the
+		// service's cursor is opaque: no cursor from a message ID exists.
+		messages, read, err := readThread(ctx, c, conversationID, nil)
+		if err != nil {
+			return nil, state, "", err
+		}
+		if len(messages) > 0 {
+			state = read
+			settleParent(ctx, c, conversationID, &state, nil)
+		}
+		window := messages
+		if len(window) > newest {
+			window = window[len(window)-newest:]
+		}
+		return &awid.InboxResponse{Messages: window, HasMore: len(window) < len(messages)}, state, mailNewestNotice(len(window), len(messages)), nil
+	}
+	resp, err := c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: limit, KeepUndecryptable: true})
+	if err != nil {
+		return nil, state, "", mailShowConversationError(err, conversationID)
+	}
+	if len(resp.Messages) > 0 {
+		// The window may leave out what closed a question.
+		if _, read, err := readThread(ctx, c, conversationID, nil); err != nil {
+			state.Unknown = err.Error()
+		} else {
+			state = read
+			settleParent(ctx, c, conversationID, &state, nil)
+		}
+	}
+	return resp, state, mailWindowNotice(len(resp.Messages), limit), nil
 }
 
 // mailShowConversationError is aw's (cli/go/cmd/aw/helpers.go:1708-1721).
@@ -158,7 +198,8 @@ func httpErrorDetail(err error) string {
 }
 
 // mailWindowNotice is aw's (cli/go/cmd/aw/format.go:282-300): a conversation
-// read that filled its limit may have newer messages it does not show.
+// read that filled its limit may have newer messages it does not show. aw has
+// no way to the newer ones; aweb has --newest, so its notice names it.
 func mailWindowNotice(returned, limit int) string {
 	if limit <= 0 || returned < limit {
 		return ""
@@ -166,16 +207,28 @@ func mailWindowNotice(returned, limit int) string {
 	if limit < 500 {
 		return fmt.Sprintf(
 			"  NOTE: this is the OLDEST %d, which is all --limit allowed. There may be more, and any newer\n"+
-				"  messages are not shown. Re-run with a higher --limit (up to 500) to find out. A conversation\n"+
-				"  longer than 500 cannot be returned whole by this command because there is no pagination.",
+				"  messages are not shown. Re-run with a higher --limit (up to 500) to find out, or with\n"+
+				"  --newest N for the newest N of the whole conversation.",
 			limit,
 		)
 	}
 	return fmt.Sprintf(
 		"  NOTE: this is the OLDEST %d, which is all --limit allowed. There may be more, and any newer\n"+
 			"  messages are not shown. Completeness cannot be established at the server's 500-message\n"+
-			"  ceiling; there is no pagination, so a longer conversation cannot be returned whole.",
+			"  ceiling; re-run with --newest N for the newest N of the whole conversation.",
 		limit,
+	)
+}
+
+// mailNewestNotice says that --newest left older messages out, and how many.
+func mailNewestNotice(shown, total int) string {
+	if shown >= total {
+		return ""
+	}
+	return fmt.Sprintf(
+		"  NOTE: these are the NEWEST %d of %d messages; the %d older ones are not shown.\n"+
+			"  Re-run with a higher --newest to see more.",
+		shown, total, total-shown,
 	)
 }
 
