@@ -26,6 +26,9 @@ import (
 
 const version, commit, commitRepo, date = "private-custody-fixture", "", "", ""
 
+// The ordinary pair selects the installed-unit entry at link time.
+var managedCustody = "false"
+
 type residentBinding struct {
 	Home          string `json:"home"`
 	Team          string `json:"team"`
@@ -41,7 +44,11 @@ type residentBinding struct {
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := servePrivateFixture(ctx); err != nil {
+	serve := servePrivateFixture
+	if managedCustody == "true" {
+		serve = serveManagedCustody
+	}
+	if err := serve(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -51,17 +58,29 @@ func servePrivateFixture(ctx context.Context) error {
 	if len(os.Args) != 1 {
 		return errors.New("the private custody fixture accepts only its owner binding on stdin")
 	}
+	binding, err := readResidentBinding(os.Stdin)
+	if err != nil {
+		return err
+	}
+	return serveResidentCustody(ctx, binding)
+}
+
+func readResidentBinding(reader io.Reader) (residentBinding, error) {
 	const maxBindingBytes = 8192
-	input := &io.LimitedReader{R: os.Stdin, N: maxBindingBytes + 1}
+	input := &io.LimitedReader{R: reader, N: maxBindingBytes + 1}
 	decoder := json.NewDecoder(input)
 	decoder.DisallowUnknownFields()
 	var expected residentBinding
 	if err := decoder.Decode(&expected); err != nil {
-		return fmt.Errorf("read private custody binding: %w", err)
+		return residentBinding{}, fmt.Errorf("read private custody binding: %w", err)
 	}
 	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF || input.N == 0 {
-		return errors.New("private custody needs one bounded owner binding")
+		return residentBinding{}, errors.New("private custody needs one bounded owner binding")
 	}
+	return expected, nil
+}
+
+func serveResidentCustody(ctx context.Context, expected residentBinding) error {
 	_, resident, err := expected.read()
 	if err != nil {
 		return err
@@ -171,6 +190,9 @@ func (b residentBinding) client(ctx context.Context) (*native.Client, error) {
 // The disposable installed native client uses the same loopback TXT zone.
 // The standing source still checks the issuer selected by the resident's pin.
 func privateStandingResolver() (awid.TXTResolver, error) {
+	if managedCustody == "true" {
+		return &awid.NetTXTResolver{}, nil
+	}
 	zone := os.Getenv("AWEB_TEST_CLIENT_ZONE")
 	if zone == "" {
 		return &awid.NetTXTResolver{}, nil

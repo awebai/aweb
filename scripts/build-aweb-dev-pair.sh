@@ -12,8 +12,8 @@
 #      In that export only, the package catalog's oats.framework entry gains
 #      "pair": this commit, as "<component version>+<its first 12 digits>",
 #      so what the pair takes from that package is its own revision;
-#   2. scripts/framework-bundle.mjs stages the bundle once, with
-#      framework/aweb-framework as its launcher, and gives its digest;
+#   2. Stage the framework and its managed resident custody companion,
+#      then record the digest of the complete bundle;
 #   3. aweb is built with the four framework fields stamped with -X;
 #   4. the pair is archived, and the archive is installed once into DIR on
 #      the same filesystem, which must digest to the stamped value;
@@ -43,7 +43,7 @@ done
 
 cd "$ROOT"
 REVISION="$(git rev-parse --verify HEAD)"
-if [[ -n "$(git status --porcelain -- framework cli/go scripts/framework-bundle.mjs)" ]]; then
+if [[ -n "$(git status --porcelain -- framework cli/go scripts/framework-bundle.mjs scripts/build-aweb-dev-pair.sh scripts/e2e/installed/aegi17-custody)" ]]; then
   echo "framework/, cli/go or the packager has uncommitted changes; build from a committed tree" >&2
   exit 1
 fi
@@ -74,7 +74,24 @@ mkdir "$STAGE"
 node scripts/framework-bundle.mjs stage --source "$SRC" --node-modules "$SRC/node_modules" \
   --launcher "$SRC/aweb-framework" --launcher-name aweb-framework --pack-json "$OUT/source/pack.json" \
   --target "$TARGET" --out "$STAGE/framework" > "$OUT/stage-receipt.json"
-DIGEST="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).bundle_sha256' "$OUT/stage-receipt.json")"
+case "$GOOS" in
+  darwin|linux)
+    GOOS="$GOOS" GOARCH="$GOARCH" python3 scripts/e2e/installed/aegi17-custody/build.py \
+      --managed-helper "$STAGE/framework/aweb-resident-custody"
+    ;;
+esac
+DIGEST="$(node scripts/framework-bundle.mjs digest "$STAGE/framework")"
+node -e '
+const fs = require("fs");
+const [file, digest, helper] = process.argv.slice(1);
+const receipt = JSON.parse(fs.readFileSync(file, "utf8"));
+receipt.bundle_sha256 = digest;
+if (fs.existsSync(helper)) {
+  receipt.file_count++;
+  receipt.byte_count += fs.statSync(helper).size;
+}
+fs.writeFileSync(file, JSON.stringify(receipt, null, 2) + "\n");
+' "$OUT/stage-receipt.json" "$DIGEST" "$STAGE/framework/aweb-resident-custody"
 
 (cd cli/go && GOOS="$GOOS" GOARCH="$GOARCH" CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION -X main.commit=$REVISION -X main.commitRepo=github.com/awebai/aweb \
   -X main.frameworkSourceRevision=$REVISION -X main.frameworkSourceTree=$TREE \

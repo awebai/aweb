@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble the private custody proof pair, leaving the release build untouched."""
+"""Build the paired custody companion or assemble its disposable comparison."""
 
 import argparse
 import hashlib
@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 
 
 def digest(path):
@@ -15,13 +16,79 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def build_helper(module, helper, overlay, managed=False):
+    existing = module / "cmd/aw"
+    private = module / "aweb/cmd/aegi17-custody-fixture"
+    # Give unchanged protocol-owner sources the private build package identity,
+    # which can import aweb's internal standing reader. Omit the legacy main.
+    replacements = {
+        str(private / path.name): str(path)
+        for path in existing.iterdir()
+        if path.name == "tmux_guard.sh"
+        or (
+            path.suffix == ".go"
+            and not path.name.endswith("_test.go")
+            and path.name != "main.go"
+        )
+    }
+    # Both executables compile the same native standing implementation.
+    native_command = module / "aweb/cmd/aweb"
+    for filename in (
+        "member_standing.go",
+        "member_standing_binding.go",
+        "id_standing.go",
+        "permanent_foreground_peer_darwin.go",
+        "permanent_foreground_peer_linux.go",
+        "permanent_foreground_peer_other.go",
+    ):
+        replacements[str(private / filename)] = str(native_command / filename)
+    replacements[str(private / "main.go")] = str(
+        Path(__file__).with_name("entry.go").resolve()
+    )
+    replacements[str(private / "managed.go")] = str(
+        Path(__file__).with_name("managed.go").resolve()
+    )
+    overlay.write_text(json.dumps({"Replace": replacements}, indent=2) + "\n")
+    stamp = ["-ldflags", "-X main.managedCustody=true"] if managed else []
+    subprocess.run(
+        [
+            "go",
+            "build",
+            "-trimpath",
+            "-overlay",
+            overlay,
+            *stamp,
+            "-o",
+            helper,
+            "./aweb/cmd/aegi17-custody-fixture",
+        ],
+        cwd=module,
+        env={**os.environ, "CGO_ENABLED": "0"},
+        check=True,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-pair", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--base-pair", type=Path)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--managed-helper", type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[4]
     module = root / "cli/go"
+    if args.managed_helper is not None:
+        if args.base_pair is not None or args.out is not None:
+            parser.error("--managed-helper builds the companion for an existing stage")
+        with tempfile.TemporaryDirectory(prefix="aweb-custody-compiler-") as tmp:
+            build_helper(
+                module,
+                args.managed_helper.resolve(),
+                Path(tmp) / "overlay.json",
+                managed=True,
+            )
+        return
+    if args.base_pair is None or args.out is None:
+        parser.error("the disposable comparison needs --base-pair and --out")
     base = args.base_pair.resolve(strict=True)
     output = args.out.resolve()
     output.mkdir(mode=0o700)
@@ -60,46 +127,7 @@ def main():
     stage.mkdir(mode=0o700)
     shutil.copytree(base_bundle, stage / "framework")
     helper = stage / "framework/aweb-resident-custody"
-    existing = module / "cmd/aw"
-    private = module / "aweb/cmd/aegi17-custody-fixture"
-    # Give unchanged protocol-owner sources the private build package identity,
-    # which can import aweb's internal standing reader. Omit the legacy main.
-    replacements = {
-        str(private / path.name): str(path)
-        for path in existing.iterdir()
-        if path.name == "tmux_guard.sh"
-        or (
-            path.suffix == ".go"
-            and not path.name.endswith("_test.go")
-            and path.name != "main.go"
-        )
-    }
-    # Both executables compile the same native standing implementation.
-    native_command = module / "aweb/cmd/aweb"
-    for filename in (
-        "member_standing.go",
-        "member_standing_binding.go",
-        "id_standing.go",
-    ):
-        replacements[str(private / filename)] = str(native_command / filename)
-    replacements[str(private / "main.go")] = str(
-        Path(__file__).with_name("entry.go").resolve()
-    )
-    overlay = output / "compiler-overlay.json"
-    overlay.write_text(json.dumps({"Replace": replacements}, indent=2) + "\n")
-    checked(
-        [
-            "go",
-            "build",
-            "-trimpath",
-            "-overlay",
-            overlay,
-            "-o",
-            helper,
-            "./aweb/cmd/aegi17-custody-fixture",
-        ],
-        cwd=module,
-    )
+    build_helper(module, helper, output / "compiler-overlay.json")
     bundle_digest = checked(
         ["node", "scripts/framework-bundle.mjs", "digest", stage / "framework"]
     )

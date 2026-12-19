@@ -194,6 +194,22 @@ func (s Service) runs(broker Daemon, pid int) bool {
 	return broker.Running && pid != 0 && broker.PID == pid && broker.Version == s.Version && broker.Commit == s.Commit
 }
 
+// VerifyManagedPID proves that the manager reports this exact process for
+// the unit we installed. It can run before the broker opens its socket.
+func (s Service) VerifyManagedPID(ctx context.Context, pid int) error {
+	if err := s.supported(); err != nil {
+		return err
+	}
+	installed, err := s.installed()
+	if err != nil {
+		return err
+	}
+	if installed == "" || pid <= 0 || s.pid(ctx) != pid {
+		return fail(CodeUnsupervised, "resident custody requires the running aweb machine unit")
+	}
+	return nil
+}
+
 // Remove stops the service and removes its unit, and reports whether there
 // was one.
 func (s Service) Remove(ctx context.Context) (bool, error) {
