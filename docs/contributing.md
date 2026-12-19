@@ -126,7 +126,8 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   `framework/docs/aweb-threads.md`), a parent that A cannot read (sent, and
   read as sent), questions and answers, resolve and reopen, the quiet lines
   (between two agents each is a message: in the text output, in the unread
-  counts and in `--json`), an opening that stops after its parent line, and
+  counts and in `--json`; so is the parent line, in scenarios 2, 4 and 9), an
+  opening that stops after its parent line, and
   a service that cannot be reached (a copy of A's home with
   `aweb_url: http://127.0.0.1:9`, deleted after). Each state is read from
   both sides with `mail show --json`, `mail threads --state --json` and
@@ -179,6 +180,7 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   | Resolve is refused while a question is open | `TestAgentAsksItsPerson` |
   | An open question stays open after `stop`, `start --continue` and `refresh` | `TestOpenQuestionOutlivesARestart` (`mail_lines_test.go`): new commands from the same home, not the framework's verbs |
   | The quiet lines are no message in a thread with the person | `TestLinesAreNotMessages` (`mail_lines_test.go`) |
+  | The parent line is no message and no unread in a thread with the person (scenarios 2, 4 and 9) | `TestLinesAreNotMessages` (`mail_lines_test.go`), every line with the parent line; `TestAgentThreadParentSendAndAsk` (`mail_question_test.go`), the person's unread count after `mail send --parent` |
 - **The lifecycle commands** run from `--dir` without `--identity-home`, which
   aweb refuses before a framework verb. `spawn --for-thread` sends its
   starting line from the home that `AWEB_STANDING_IDENTITY_HOME` names, so the
@@ -201,9 +203,13 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
 - **A `FAIL` always means that the client did a wrong thing.** A step of the
   script itself that fails (copying A's home, setting its `aweb_url`,
   finding a spawned agent's identity home) prints an `ERROR` line and stops
-  its scenario. Exit 0 means no check failed, 1 that one failed, 2 that the
-  run was refused before its first mail, and 3 that no check failed but an
-  `ERROR` kept some checks from running.
+  its scenario. So does a command that fails on an answer 5xx of the service
+  (the client's error says `http 5xx`): the client's JSON error would read as
+  an empty list or no value, and make a `FAIL` that is not the client's. The
+  scenario's next check prints an `ERROR` line with the service's words in
+  its place, and its later checks do not run. Exit 0 means no check failed,
+  1 that one failed, 2 that the run was refused before its first mail, and 3
+  that no check failed but an `ERROR` kept some checks from running.
 
 ## How to Add a REST Endpoint
 

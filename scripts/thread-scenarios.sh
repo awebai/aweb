@@ -17,9 +17,9 @@
 # rules, and its person is the organisation's person: the soul must start no
 # mail, thread, attention claim or agent by itself, and the caller answers for
 # that choice. So --soul must be on the script's list QUIET_SOULS, of souls
-# whose own text was read and found quiet. The list is empty today, so
-# --with-lifecycle is refused. After a kill -9 nothing is cleaned up: the doc
-# says how to do it by hand.
+# whose own text was read and found quiet. The list holds one soul,
+# scratch-quiet (its comment says why); any other soul is refused. After a
+# kill -9 nothing is cleaned up: the doc says how to do it by hand.
 #
 # The script prints no key and no file of an identity home. Each check is
 # PASS, FAIL, or NEEDS-PERSON: a check that only the person of A can make
@@ -28,8 +28,9 @@
 # doc names. COVERED is a check that needs an agent in a turn, which the
 # script cannot make: not run, listed apart, and covered by the repository's
 # test that the line names. Exit: 0 when no check failed, 1 when one failed,
-# 2 when the run was refused before its first mail, 3 when a step of the
-# script itself failed (an ERROR line: not the client's fault, but the run
+# 2 when the run was refused before its first mail, 3 when no check failed
+# but a step outside the client failed (an ERROR line: a step of the script
+# itself, or an answer 5xx of the service; not the client's fault, but the run
 # proves less). NEEDS-PERSON and COVERED do not change the exit. A FAIL always means
 # that the client did a wrong thing.
 
@@ -330,6 +331,7 @@ run_as() {
   RC=$?
   OUT=$(<"$WORK/out")
   ERR=$(<"$WORK/err")
+  note_service_fault
 }
 as_a() { run_as "$A_HOME" "$@"; }
 as_b() { run_as "$B_HOME" "$@"; }
@@ -359,6 +361,7 @@ run_lc() {
   RC=$?
   OUT=$(<"$WORK/out")
   ERR=$(<"$WORK/err")
+  note_service_fault
 }
 
 # keep <name>: a copy of the last command's stdout, for later reads.
@@ -374,6 +377,20 @@ words() {
   text=$(printf '%s\n%s\n' "$ERR" "$OUT" | tr '\r\t' '  ' | grep -v '^ *$' | tail -n 2 | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
   [[ -n $text ]] || text="(it said nothing; exit $RC)"
   printf '%.400s' "$text"
+}
+
+# SERVICE_FAULT: the client's words when a command of this scenario failed
+# on an answer 5xx of the service (the client prints "http 5xx" in its
+# error). It is no fault of the client: the client's JSON error then reads as
+# an empty list or no value, which would make a FAIL that is not the
+# client's. So the scenario's next check prints an ERROR line in its place,
+# and its later checks do not run (service_gate).
+SERVICE_FAULT='' STOPPED=0
+note_service_fault() {
+  ((RC != 0)) && [[ -z $SERVICE_FAULT ]] || return 0
+  if printf '%s\n%s\n' "$ERR" "$OUT" | grep -qE '(^|[^0-9A-Za-z])http 5[0-9][0-9]([^0-9]|$)'; then
+    SERVICE_FAULT=$(words)
+  fi
 }
 
 is_uuid() { [[ $1 =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]; }
@@ -392,7 +409,7 @@ declare -a ORDER=() NEED_LIST=() COVERED_LIST=()
 declare -A TITLE=() NPASS=() NFAIL=() NNEED=() NCOVERED=()
 
 begin() {
-  SCN=$1 NCHK=0
+  SCN=$1 NCHK=0 SERVICE_FAULT='' STOPPED=0
   ORDER+=("$1")
   TITLE[$1]=$2 NPASS[$1]=0 NFAIL[$1]=0 NNEED[$1]=0 NCOVERED[$1]=0
   printf '\n== %s. %s\n' "$1" "$2"
@@ -404,7 +421,20 @@ val() {
   printf '%.200s' "$v"
 }
 
+# service_gate <what>: 0 when the check counts. After an answer 5xx of the
+# service in this scenario, the first check prints an ERROR line with the
+# service's words in its place, and every later check of it is not run.
+service_gate() {
+  [[ -n $SERVICE_FAULT ]] || return 0
+  if ((!STOPPED)); then
+    STOPPED=1 TOTAL_ERROR=$((TOTAL_ERROR + 1))
+    printf 'ERROR %s %s: the service failed: %s (not the client; the later checks of this scenario did not run)\n' "$SCN" "$1" "$SERVICE_FAULT"
+  fi
+  return 1
+}
+
 pass() {
+  service_gate "$1" || return 0
   NCHK=$((NCHK + 1)) TOTAL_PASS=$((TOTAL_PASS + 1))
   NPASS[$SCN]=$((NPASS[$SCN] + 1))
   printf 'PASS %s.%s %s\n' "$SCN" "$NCHK" "$1"
@@ -412,6 +442,7 @@ pass() {
 
 # fail <what> <why> [conversation id]
 fail() {
+  service_gate "$1" || return 0
   NCHK=$((NCHK + 1)) TOTAL_FAIL=$((TOTAL_FAIL + 1))
   NFAIL[$SCN]=$((NFAIL[$SCN] + 1))
   local line="FAIL $SCN.$NCHK $1: $2"
@@ -678,6 +709,9 @@ if [[ -n $A_PERSON && $A_PERSON == "$B_ID" ]]; then CAN_ASK=1; fi
 ASK_BLOCKED="not run: mail ask has no --to and asks only the person A answers to ($(val "$A_PERSON")), who is not B ($B_ID); the client says: \"$ASK_WORDS\"; nothing was sent"
 # ask_needs <what> <the repository's test that covers it>
 ask_needs() { needs_person "$1" "$ASK_BLOCKED; covered by $2"; }
+# A line is hidden only in a thread that a person is in, and the script
+# sends nothing to a person.
+PARENT_HIDDEN="not run: a line is hidden only in a thread that a person is in, and the script sends nothing to a person; covered by TestLinesAreNotMessages (mail_lines_test.go), every line with the parent line, and TestAgentThreadParentSendAndAsk (mail_question_test.go), the person's unread count after mail send --parent"
 
 body() { printf 'scratch test mail of thread-scenarios.sh, run %s: %s' "$RUN" "$1"; }
 
@@ -728,15 +762,18 @@ scenario_2() {
     thread_page "$who" "$c"
     eq "parent_conversation_id in $who's threads --state" "$p" "$(q thread "$TP" "$c" thread.parent_conversation_id)" "$c"
   done
-  eq "unread of B in the thread" 1 "$(unread_of_b "$c")" "$c"
+  # Between two agents the parent line is a message, as every line is
+  # (scenario 8): shown and counted.
+  eq "unread of B in the thread: the parent line and the message" 2 "$(unread_of_b "$c")" "$c"
   after=$(inbox_count_b)
-  eq "B's inbox --count-only grows by one" 1 "$((after - before))" "$c"
+  eq "B's inbox --count-only grows by two" 2 "$((after - before))" "$c"
   show_text B "$c"
-  eq "messages in B's text output" 1 "$VISIBLE" "$c"
-  ok "no parent line in B's text output" "$(grep -qF "parent: $p" <<<"$TEXT" && echo 0 || echo 1)" "the text shows 'parent: $p'" "$c"
+  eq "messages in B's text output: the parent line and the message" 2 "$VISIBLE" "$c"
+  ok "between two agents the parent line is a message in B's text output" "$(grep -qF "parent: $p" <<<"$TEXT" && echo 1 || echo 0)" "the text leaves out 'parent: $p'" "$c"
   as_b mail inbox
   ok "B's inbox text shows the message" "$(grep -qF "$text" <<<"$OUT" && echo 1 || echo 0)" "the message is not in the text: $(words)" "$c"
-  ok "no parent line in B's inbox text" "$(grep -qF "parent: $p" <<<"$OUT" && echo 0 || echo 1)" "the inbox text shows 'parent: $p'" "$c"
+  ok "between two agents B's inbox text shows the parent line" "$(grep -qF "parent: $p" <<<"$OUT" && echo 1 || echo 0)" "the inbox text leaves out 'parent: $p'" "$c"
+  needs_person "the parent line is no message and no unread in a thread with the person" "$PARENT_HIDDEN"
 }
 
 # --- 3. A thread opened with a question -------------------------------------------------------
@@ -783,7 +820,7 @@ scenario_4() {
   c=$CONV
   ran "open the thread" "$c"
   is_uuid "$c" || return
-  local label
+  local label lines=0
   for label in "parent 1" "parent 2" none; do
     case $label in
       "parent 1") want=$p1 ;;
@@ -799,8 +836,11 @@ scenario_4() {
       thread_page "$who" "$c"
       eq "the parent after --parent <$label>, in $who's threads --state" "$expect" "$(q thread "$TP" "$c" thread.parent_conversation_id)" "$c"
     done
-    eq "unread of B after --parent <$label>" 1 "$(unread_of_b "$c")" "$c"
+    # Between two agents each parent line is a message, and B reads none.
+    lines=$((lines + 1))
+    eq "unread of B after --parent <$label>: the message and $lines parent lines" $((1 + lines)) "$(unread_of_b "$c")" "$c"
   done
+  needs_person "the parent lines are no unread in a thread with the person" "$PARENT_HIDDEN"
   for who in A B; do
     show_json "$who" "$c"
     eq "mails in --json from $who's side (the message and three parent lines)" 4 "$(q msgcount "$SHOW")" "$c"
@@ -1050,13 +1090,14 @@ scenario_9() {
   c=$CONV
   ran "send only the parent line as the mail that opens the thread" "$c"
   is_uuid "$c" || return
+  # Between two agents the parent line is a message (scenario 2).
   for who in A B; do
     eq "the parent, from $who's side" "$p" "$(parent_of "$who" "$c")" "$c"
     show_text "$who" "$c"
-    eq "messages in $who's text output" 0 "$VISIBLE" "$c"
+    eq "messages in $who's text output: the parent line" 1 "$VISIBLE" "$c"
     eq "threads with this title, from $who's side" 1 "$(title_count "$who" "$s")" "$c"
   done
-  eq "unread of B" 0 "$(unread_of_b "$c")" "$c"
+  eq "unread of B: the parent line" 1 "$(unread_of_b "$c")" "$c"
   text=$(body "9, the message that completes the opening")
   send_in "$c" "$text"
   ran "mail send --conversation-id completes it" "$c"
@@ -1067,9 +1108,10 @@ scenario_9() {
     eq "the parent after the completion, from $who's side" "$p" "$(q get "$SHOW" thread.parent_conversation_id)" "$c"
     eq "the message after the parent line, from $who's side" "$text" "$(q get "$SHOW" messages.1.body)" "$c"
     show_text "$who" "$c"
-    eq "messages in $who's text output" 1 "$VISIBLE" "$c"
+    eq "messages in $who's text output: the parent line and the message" 2 "$VISIBLE" "$c"
   done
-  eq "unread of B" 1 "$(unread_of_b "$c")" "$c"
+  eq "unread of B: the parent line and the message" 2 "$(unread_of_b "$c")" "$c"
+  needs_person "an opening that is only its parent line shows no message and no unread in a thread with the person" "$PARENT_HIDDEN"
 }
 
 # --- 10. The service cannot be reached ----------------------------------------------------------------
@@ -1345,7 +1387,7 @@ if ((TOTAL_COVERED > 0)); then
 fi
 need_note=''
 ((TOTAL_NEED == 0)) || need_note="; $TOTAL_NEED checks need the person and were not run"
-((TOTAL_ERROR == 0)) || need_note+="; $TOTAL_ERROR steps of the script failed (ERROR lines), so some checks did not run"
+((TOTAL_ERROR == 0)) || need_note+="; $TOTAL_ERROR steps outside the client failed (ERROR lines), so some checks did not run"
 if ((TOTAL_FAIL == 0 && TOTAL_ERROR > 0)); then
   printf 'Result: INCOMPLETE, run %s: no check failed%s\n' "$RUN" "$need_note"
   exit 3

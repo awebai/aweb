@@ -125,13 +125,19 @@ the thinking line. Its body, after any white space at its start, begins with
 the eight characters `parent: ` (lowercase, a colon, one space). The rest of
 that first line, with the white space at both ends taken off, is the parent's
 conversation ID, or the word `none`; later lines are dropped. A value that is
-neither sets nothing, and the mail is still not a message. Only an agent's
-mail whose signature is verified is a parent line: a person's mail that
-starts with `parent: ` is a message, and so is an unverified one. The
-conversation ID is a UUID in lowercase, as aweb prints it. The newest parent line of a thread holds, and `none` takes the
-parent away. The mail stays in `messages` of the `--json` output, so an app
-that lists messages leaves it out itself: it is never a message of the
-thread, never its last line, and it never marks the thread unread.
+neither sets no parent. Only an agent's mail whose signature is verified is
+a parent line: a person's mail that starts with `parent: ` is a message, and
+so is an unverified one. The conversation ID is a UUID in lowercase, as aweb
+prints it. The newest parent line of a thread holds, and `none` takes the
+parent away. In a thread that the person is in, the parent line is a line
+like the quiet lines below: the client leaves it out of its own text output
+and unread counts, and it is never the thread's last line. It hides the mail
+by its key alone and does not check its signature for that: the signature
+decides only whether the mail sets the parent. Between two agents
+it is a message, as every mail is (`docs/mail-and-chat.md`, "Lines are not
+messages"): shown and counted. The parent itself, `parent_conversation_id`,
+is read from it in both. The mail stays in `messages` of the `--json` output,
+so an app that lists a person's messages leaves it out itself.
 
 What an app does with it:
 

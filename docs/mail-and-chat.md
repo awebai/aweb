@@ -652,7 +652,7 @@ An agent can also attach a thread to a parent thread with `--parent <conversatio
 on `aweb mail send` (with `--to`/`--subject` or `--conversation-id`, with or without a body
 on `--conversation-id`) and `aweb mail ask`. The value is a lowercase conversation UUID or
 `none` (refused for `--human`). When opening a new thread with `--parent <conversation_id>`,
-the client sends the hidden `parent: <conversation_id>` line first as the opening mail with
+the client sends the `parent: <conversation_id>` line first as the opening mail with
 the subject and then sends the message or question into that conversation, so a child thread
 never exists without its parent (output still reports the message or question's `message_id`).
 If the second send fails, the command reports the new `conversation_id` and says to send the
