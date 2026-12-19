@@ -92,6 +92,9 @@ func newCrossRegistryFixture(t *testing.T, extMissingAddress bool, tamperKey boo
 	}
 	extHTTP := &http.Client{Transport: strictRoundTrip(func(req *http.Request) (*http.Response, error) {
 		fx.extAsked++
+		if req.Header.Get("Cache-Control") != "no-cache" {
+			t.Errorf("strict recipient read of %s did not require cache revalidation", req.URL.Path)
+		}
 		if extMissingAddress && strings.Contains(req.URL.Path, "/addresses/") {
 			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
 		}
@@ -173,8 +176,8 @@ func TestCrossRegistryMailSendBindsToDIDAndToStableID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SendMessage failed: %v", err)
 	}
-	if fx.homeAsked == 0 || fx.extAsked == 0 {
-		t.Fatalf("expected both home (%d) and external (%d) registries to be asked", fx.homeAsked, fx.extAsked)
+	if fx.homeAsked != 0 || fx.extAsked == 0 {
+		t.Fatalf("expected only the independently selected registry to be asked (home %d, external %d)", fx.homeAsked, fx.extAsked)
 	}
 	if posted["to_did"] != fx.rotatedDIDKey {
 		t.Fatalf("to_did = %v, want %q", posted["to_did"], fx.rotatedDIDKey)
@@ -192,7 +195,7 @@ func TestCrossRegistryMailSendBindsToDIDAndToStableID(t *testing.T) {
 	}
 }
 
-func TestCrossRegistryChatSendBindsToDIDAndToStableID(t *testing.T) {
+func TestCrossRegistryChatCreateBindsToDIDAndToStableID(t *testing.T) {
 	fx := newCrossRegistryFixture(t, false, false)
 
 	var posted map[string]any
@@ -237,6 +240,63 @@ func TestCrossRegistryChatSendBindsToDIDAndToStableID(t *testing.T) {
 	}
 }
 
+func TestCrossRegistryChatSendBindsSingleAddressOnly(t *testing.T) {
+	for _, addresses := range [][]string{
+		{"alpha.example.com/alice"},
+		{"alpha.example.com/alice", "alpha.example.com/bob"},
+	} {
+		t.Run(strings.Join(addresses, ","), func(t *testing.T) {
+			fx := newCrossRegistryFixture(t, false, false)
+			const sender = "reyero.io/weasley"
+			var posted ChatSendMessageRequest
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/chat/sessions":
+					_ = json.NewEncoder(w).Encode(ChatListSessionsResponse{Sessions: []ChatSessionItem{{
+						SessionID: "session", ParticipantAddresses: append([]string{sender}, addresses...),
+					}}})
+				case "/v1/chat/sessions/session/messages":
+					if err := json.NewDecoder(r.Body).Decode(&posted); err != nil {
+						t.Errorf("decode chat: %v", err)
+					}
+					_ = json.NewEncoder(w).Encode(ChatSendMessageResponse{MessageID: "message", Delivered: true})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			pub, priv, err := ed25519.GenerateKey(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := NewWithIdentity(server.URL, priv, ComputeDIDKey(pub))
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.SetAddress(sender)
+			client.SetResolver(fx.resolver)
+			client.SetRequireRecipientBindingForDirectAddresses(true)
+			if _, err := client.ChatSendMessage(context.Background(), "session", &ChatSendMessageRequest{Body: "hello"}); err != nil {
+				t.Fatal(err)
+			}
+			var signed MessageEnvelope
+			if err := json.Unmarshal([]byte(posted.SignedPayload), &signed); err != nil {
+				t.Fatal(err)
+			}
+			if signed.To != strings.Join(addresses, ",") {
+				t.Fatalf("signed target = %q, want %v", signed.To, addresses)
+			}
+			if len(addresses) == 1 {
+				if signed.ToDID != fx.rotatedDIDKey || signed.ToStableID != fx.didAW || fx.extAsked == 0 {
+					t.Fatalf("single-address binding = %q/%q, authoritative reads = %d", signed.ToStableID, signed.ToDID, fx.extAsked)
+				}
+			} else if signed.ToDID != "" || signed.ToStableID != "" || fx.extAsked != 0 {
+				t.Fatalf("multi-address binding = %q/%q, authoritative reads = %d", signed.ToStableID, signed.ToDID, fx.extAsked)
+			}
+		})
+	}
+}
+
 func TestCrossRegistryRefusesBeforeSendWhenNoRegistryHoldsAddress(t *testing.T) {
 	fx := newCrossRegistryFixture(t, true, false)
 
@@ -255,7 +315,7 @@ func TestCrossRegistryRefusesBeforeSendWhenNoRegistryHoldsAddress(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.SetRequireRecipientBindingForDirectAddresses(false)
+	c.SetRequireRecipientBindingForDirectAddresses(true)
 	c.SetResolver(fx.resolver)
 
 	_, err = c.SendMessage(context.Background(), &SendMessageRequest{
@@ -275,10 +335,10 @@ func TestCrossRegistryRefusesBeforeSendWhenNoRegistryHoldsAddress(t *testing.T) 
 	}
 	msg := err.Error()
 	if !strings.Contains(msg, "alpha.example.com/nobody") ||
-		!strings.Contains(msg, fx.homeRegistry.URL) ||
+		strings.Contains(msg, fx.homeRegistry.URL) ||
 		!strings.Contains(msg, fx.extOrigin) ||
 		!strings.Contains(msg, "Nothing was sent") {
-		t.Fatalf("error = %q, want address, both registries, and Nothing was sent", msg)
+		t.Fatalf("error = %q, want address, only the authoritative registry, and Nothing was sent", msg)
 	}
 }
 
@@ -300,7 +360,7 @@ func TestCrossRegistryRefusesBeforeSendWhenExternalKeyMismatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.SetRequireRecipientBindingForDirectAddresses(false)
+	c.SetRequireRecipientBindingForDirectAddresses(true)
 	c.SetResolver(fx.resolver)
 
 	_, err = c.SendMessage(context.Background(), &SendMessageRequest{
@@ -341,7 +401,7 @@ func TestCrossRegistryRefusesWithOutageReasonWhenExternalDiscoveryFails(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.SetRequireRecipientBindingForDirectAddresses(false)
+	c.SetRequireRecipientBindingForDirectAddresses(true)
 	c.SetResolver(fx.resolver)
 
 	_, err = c.SendMessage(context.Background(), &SendMessageRequest{
@@ -454,5 +514,141 @@ func TestCrossRegistryInboundPinnedOldKeyStaysVerificationStale(t *testing.T) {
 				t.Fatalf("withExternal=%v: status = %q, want %q", withExternal, got, VerificationStale)
 			}
 		})
+	}
+}
+
+func TestCrossRegistryRecipientDoesNotTrustHomeSuccess(t *testing.T) {
+	fx := newCrossRegistryFixture(t, false, false)
+	staleReads := 0
+	home := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		staleReads++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"did_aw": fx.didAW, "current_did_key": fx.initialDIDKey, "status": "OK_DEGRADED",
+		})
+	}))
+	defer home.Close()
+	if err := fx.resolver.Registry.TrustRegistryOrigin(home.URL); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.resolver.Registry.SetFallbackRegistryURL(home.URL); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	const address = "alpha.example.com/alice"
+	stale, err := fx.resolver.Resolve(ctx, address)
+	if err != nil || stale.DID != fx.initialDIDKey {
+		t.Fatalf("ordinary lookup should return the old home record in this fixture: %+v, %v", stale, err)
+	}
+	before := staleReads
+	for _, sameTeam := range []bool{false, true} {
+		if sameTeam {
+			fx.resolver.Team = &TeamRosterResolver{TeamID: "builders:alpha.example.com"}
+		}
+		current, err := fx.resolver.ResolveRecipient(ctx, address)
+		if err != nil || current.DID != fx.rotatedDIDKey || current.StableID != fx.didAW || current.RegistryURL != fx.extOrigin {
+			t.Errorf("same team namespace = %v: recipient lookup should use current authoritative evidence: %+v, %v", sameTeam, current, err)
+		}
+	}
+	if staleReads != before || fx.extAsked == 0 {
+		t.Fatalf("home reads after ordinary lookup = %d, authoritative reads = %d", staleReads-before, fx.extAsked)
+	}
+}
+
+func TestCrossRegistryMailContinuationKeepsStoredAddressRoute(t *testing.T) {
+	fx := newCrossRegistryFixture(t, false, false)
+	client := &Client{resolver: fx.resolver}
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.signingKey, client.did = priv, ComputeDIDKey(pub)
+	_, err = client.signEnvelope(context.Background(), &MessageEnvelope{
+		Type: "mail", To: "alpha.example.com/alice", ConversationID: "saved", AllowStoredRouteGlobalBinding: true,
+	})
+	if err != nil || fx.homeAsked != 1 || fx.extAsked != 0 {
+		t.Fatalf("stored route: ordinary reads = %d, strict reads = %d, error = %v", fx.homeAsked, fx.extAsked, err)
+	}
+}
+
+func TestCrossRegistryRecipientDistinguishesAddressAndKeyFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, suffix, reason string
+		status               int
+		notFound             bool
+	}{
+		{"missing address", "/addresses/alice", "recipient_identity_not_found", http.StatusNotFound, true},
+		{"missing namespace", "/namespaces/alpha.example.com", "sender_identity_unverifiable", http.StatusNotFound, false},
+		{"missing key", "/key", "sender_identity_unverifiable", http.StatusNotFound, false},
+		{"unavailable key", "/key", "sender_registry_unavailable", http.StatusServiceUnavailable, false},
+		{"unavailable log", "/log", "sender_registry_unavailable", http.StatusServiceUnavailable, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newCrossRegistryFixture(t, false, false)
+			factory := fx.resolver.External.HTTPFactory
+			fx.resolver.External.HTTPFactory = func(origin string, ips []string, generation int64) (*http.Client, error) {
+				client, err := factory(origin, ips, generation)
+				if err != nil {
+					return nil, err
+				}
+				transport := client.Transport
+				client.Transport = strictRoundTrip(func(req *http.Request) (*http.Response, error) {
+					if strings.HasSuffix(req.URL.Path, tc.suffix) {
+						return &http.Response{
+							StatusCode: tc.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}")), Request: req,
+						}, nil
+					}
+					return transport.RoundTrip(req)
+				})
+				return client, nil
+			}
+			_, err := fx.resolver.ResolveRecipient(context.Background(), "alpha.example.com/alice")
+			var failure *CrossRegistryNotFoundError
+			if !errors.As(err, &failure) || failure.NotFound != tc.notFound || !IsFederationReason(err, tc.reason) {
+				t.Fatalf("lookup failure = %v, want notFound %v with %s", err, tc.notFound, tc.reason)
+			}
+		})
+	}
+}
+
+func TestCrossRegistryOptionalBindingRetainsServerRouting(t *testing.T) {
+	fx := newCrossRegistryFixture(t, true, false)
+	const address = "alpha.example.com/alice"
+	var posted map[string]any
+	var posts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
+			http.NotFound(w, r)
+			return
+		}
+		posts++
+		if err := json.NewDecoder(r.Body).Decode(&posted); err != nil {
+			t.Errorf("decode mail post: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"detail": "fixture server rejected the address route"})
+	}))
+	defer server.Close()
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewWithIdentity(server.URL, priv, ComputeDIDKey(pub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetResolver(fx.resolver)
+	c.SetRequireRecipientBindingForDirectAddresses(false)
+	_, err = c.SendMessage(context.Background(), &SendMessageRequest{ToAddress: address, Body: "hello"})
+	if posts != 1 || posted["to_address"] != address || err == nil || !strings.Contains(err.Error(), "fixture server rejected the address route") {
+		t.Fatalf("server route decision: posts = %d, address = %v, error = %v", posts, posted["to_address"], err)
+	}
+	var envelope MessageEnvelope
+	signed, _ := posted["signed_payload"].(string)
+	if err := json.Unmarshal([]byte(signed), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if envelope.To != address || envelope.ToDID != "" || envelope.ToStableID != "" {
+		t.Fatalf("signed target = %q, binding = %q/%q", envelope.To, envelope.ToStableID, envelope.ToDID)
 	}
 }

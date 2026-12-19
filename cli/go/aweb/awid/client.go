@@ -143,14 +143,15 @@ func (c *Client) signEnvelope(ctx context.Context, env *MessageEnvelope) (signed
 	if c.resolver != nil && env.ToDID == "" && bindingTarget != "" && !storedRouteGlobalTarget {
 		var identity *ResolvedIdentity
 		var err error
-		if rr, ok := c.resolver.(RecipientIdentityResolver); ok {
+		// Mail continuation already selected its route from the conversation.
+		storedMailRoute := env.Type == "mail" && env.AllowStoredRouteGlobalBinding
+		if rr, ok := c.resolver.(RecipientIdentityResolver); ok && !storedMailRoute {
 			identity, err = rr.ResolveRecipient(ctx, bindingTarget)
 		} else {
 			identity, err = c.resolver.Resolve(ctx, bindingTarget)
 		}
 		if err != nil {
-			var crossErr *CrossRegistryNotFoundError
-			if bindingRequired || errors.As(err, &crossErr) {
+			if bindingRequired {
 				return signedFields{}, &RecipientResolutionError{Target: bindingTarget, MessageType: env.Type, Err: err}
 			}
 			identity = nil

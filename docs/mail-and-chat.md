@@ -541,14 +541,13 @@ recipient's delivery policy and stores the conversation. Same-team membership
 is normal delivery authority for `team_and_contacts`; cross-team delivery may
 require an open inbound mode or an exact active identity-bound contact.
 
-For cross-registry delivery, the sending client first asks its home registry
-for a recipient address (`domain/name`). When the home registry does not hold
-that domain (404), the client discovers the recipient domain's registry via
-strict `_awid.<domain>` DNS TXT discovery, verifies the namespace, address,
-current key, and DID log (`federation_external_registry.go`), and binds both
-`to_did` and `to_stable_id` in the signed payload before sending. When no
-registry holds the address, the client refuses before sending with a plain
-error naming the address and the registries that were asked.
+For a plaintext send to a concrete address, the client independently selects
+the recipient domain's registry using strict AWID discovery. It checks the
+namespace, exact address, current key and DID log before signing either
+recipient identity field. A missing key for an existing address leaves the
+binding unverified. When a binding is required, missing or unavailable evidence
+stops the send. The existing optional-binding path submits the signed address
+without identity claims and the service verifies the route.
 
 On the receiving side, the service verifies the sender through
 the registry selected by the client-signed sender address, independently of its
