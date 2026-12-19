@@ -163,11 +163,11 @@ func newEventsSource(ctx context.Context, cmd *cobra.Command) (eventsSource, err
 	if person != nil {
 		return &personEvents{person: person, team: selectedTeam(cmd), operation: cmd.CommandPath(), startedBy: os.Getppid()}, nil
 	}
-	home, err := selectedHome(cmd)
+	home, err := selectedMessagingHome(cmd)
 	if err != nil {
 		return nil, err
 	}
-	client, _, err := newTeamClient(ctx, home, selectedTeam(cmd))
+	client, _, err := teamOrSeatClient(ctx, home, selectedTeam(cmd), newTeamClient)
 	if err != nil {
 		return nil, err
 	}
