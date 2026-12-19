@@ -158,7 +158,16 @@ organisation directory (`aweb-org.yaml`), `--members` resolves `oats.framework`
 from the running build's own bound `pair` in memory rather than trusting a
 stale `oats-lock.json`, and refuses any package downgrade (lower semver, or
 same semver whose target commit is not a Git descendant of the recorded commit)
-with `E_UPGRADE_DOWNGRADE`. `oats status` drift clears after the move. Start
+with `E_UPGRADE_DOWNGRADE`. Under `--members`, a package module whose provider
+refuses the move (for example it declares no upgrade hook) does not refuse the
+plan: it stays as it is, with its record, digest and files unchanged, and the
+plan names it in `kept` with `needsRespawn: true` and a reason that starts with
+`kept at <version> @ <commit>`; the rest of the plan applies, and that module
+moves only by a respawn. Without `--members` such a module still refuses the
+whole move. A refused member capability refuses the plan in both forms. The
+undo of a `--members` move that also moved a package module with no upgrade
+hook refuses (`--undo` asks every moved module's provider), and changes
+nothing: respawn instead. `oats status` drift clears after the move. Start
 and restart keep the recorded
 copies; when they lag the lock they report drift and print the stop/upgrade
 command.

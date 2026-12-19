@@ -733,3 +733,76 @@ test("instance upgrade --members: shallow --depth 1 cache deepens for forward mo
     (e) => e.code === "E_UPGRADE_DOWNGRADE" && e.message.includes("oats.core") && /could not be verified/.test(e.message),
   );
 });
+
+test("instance upgrade --members: a package module with no upgrade hook is kept and named, and the members still move", async (t) => {
+  const hook = `console.log(JSON.stringify({}));`;
+  const { fx, initialCommit: c1 } = memberFixture(t, {
+    soulBody: "# Dev v1\n",
+    soulCaps: { "acme.hooked": { from: "package" }, "local.rules": { from: "here" } },
+    capabilities: { "local.rules": { manifest: { version: "1.0.0", inject: "inject.md" }, files: { "inject.md": "Rule v1." } } },
+  });
+  const lockAt = (version, commit) =>
+    writeLock(fx.dep, {
+      lockfileVersion: 3,
+      packages: {
+        "acme.core": {
+          source: `git:${fx.key}@main`,
+          url: fx.ref,
+          path: "core-package",
+          version,
+          commit,
+          integrity: contentDigest(join(fx.member, "core-package")),
+          capabilities: ["oats.core", "acme.hooked"],
+        },
+      },
+    });
+  // The package gets a second capability with a spawn hook and no upgrade hook (as aweb.messaging has).
+  fx.commit({
+    "core-package/oats-package.json": { json: { package: "acme.core", version: "1.0.0", capabilities: ["capabilities/oats.core", "capabilities/acme.hooked"] } },
+    "core-package/capabilities/acme.hooked/oats.json": { json: { capability: "acme.hooked", description: "Fixture: a spawn hook, no upgrade hook", inject: "inject.md", hooks: { spawn: "hook.mjs" } } },
+    "core-package/capabilities/acme.hooked/inject.md": "Hooked v1.",
+    "core-package/capabilities/acme.hooked/hook.mjs": hook,
+  });
+  const c2 = git(fx.member, "rev-parse", "HEAD");
+  assert.notEqual(c1, c2);
+  lockAt(`1.0.0+${c2.slice(0, 12)}`, c2);
+  const spawned = await fx.spawn("dev", { name: "seat", noLaunch: true });
+  // Everything moves forward: the package (both capabilities), the member capability, the soul body.
+  fx.commit({
+    "core-package/capabilities/acme.hooked/inject.md": "Hooked v2.",
+    "core-package/capabilities/oats.core/injects/instance-boundary.md": "Boundary v2\n",
+    "capabilities/local.rules/inject.md": "Rule v2.",
+    "souls/dev/AGENTS.md": "# Dev v2\n",
+  });
+  const c3 = git(fx.member, "rev-parse", "HEAD");
+  lockAt(`1.0.0+${c3.slice(0, 12)}`, c3);
+
+  // Without --members the refusal stands: a package upgrade proper still needs the hook.
+  const plain = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions }));
+  assert.ok(plain.modules.some((m) => m.capability === "acme.hooked" && m.provider.decision === "refuse"), "the plain plan still refuses");
+
+  // With --members the hookless package module is kept and named; nothing in the plan refuses.
+  const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true }));
+  assert.equal(plan.modules.some((m) => m.capability === "acme.hooked"), false, "the kept module is not a moving module");
+  assert.equal(plan.modules.some((m) => m.provider.decision === "refuse"), false, "the plan and the apply agree: nothing refuses");
+  assert.ok(plan.modules.some((m) => m.capability === "oats.core"), "a package module that can adopt still moves");
+  assert.ok(plan.modules.some((m) => m.capability === "local.rules"), "the member capability moves");
+  const keptRow = plan.kept.find((k) => k.capability === "acme.hooked");
+  assert.ok(keptRow, "the kept module is named");
+  assert.equal(keptRow.needsRespawn, true);
+  assert.match(keptRow.reason, /^kept at 1\.0\.0\+[0-9a-f]{12} @ [0-9a-f]{12}: acme\.hooked does not declare an upgrade hook/);
+  assert.equal(keptRow.from.commit, c2);
+  assert.equal(keptRow.to.commit, c3);
+
+  // The apply goes through, moves the rule text, and leaves the kept module's files as they were.
+  await fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true, planRevision: plan.planRevision, idempotencyKey: "keep-hookless" }));
+  const agents = readFileSync(join(spawned.home, "AGENTS.md"), "utf8");
+  assert.match(agents, /Rule v2\./);
+  assert.match(agents, /# Dev v2/);
+  assert.match(agents, /Hooked v1\./, "the kept module keeps its old text");
+  assert.doesNotMatch(agents, /Hooked v2\./);
+  // A second plan is stable: the kept module is still named, and nothing else moves.
+  const again = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true }));
+  assert.equal(again.modules.length, 0);
+  assert.ok(again.kept.some((k) => k.capability === "acme.hooked" && k.needsRespawn === true));
+});

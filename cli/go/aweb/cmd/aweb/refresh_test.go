@@ -551,3 +551,102 @@ exit 1
 		t.Fatalf("expected only plan and status (must not apply), got %q", calls)
 	}
 }
+
+// A plan that the apply would refuse is refused by the refresh itself, before any stop:
+// the agent keeps running, and its turn is not cut.
+func TestRefreshRefusedPlanNeverStopsTheAgent(t *testing.T) {
+	oats, logPath := scriptedOats(t, `
+case "$1 $2" in
+  "instance upgrade")
+    if echo "$*" | grep -q -- "--plan "; then
+      echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-refuse","modules":[{"capability":"local.rules","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"},"provider":{"decision":"adopt","reason":null}},{"capability":"local.state","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"},"provider":{"decision":"refuse","reason":"local.state does not declare an upgrade hook; respawn the instance to change it"}}],"added":[],"removed":[],"kept":[],"soul":null}}'
+      exit 0
+    fi
+    echo "apply must not run" >&2
+    exit 1
+    ;;
+esac
+exit 1
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+
+	for _, args := range [][]string{{"refresh", "dev-1"}, {"refresh", "dev-1", "--plan"}} {
+		if err := os.Remove(logPath); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		code := runCLI(args, &out, &errOut)
+		if code == 0 {
+			t.Fatalf("%q: expected a refusal, got exit 0 stdout=%q", args, out.String())
+		}
+		if !strings.Contains(errOut.String()+out.String(), "local.state does not declare an upgrade hook") {
+			t.Fatalf("%q: the refusal must name the module: stderr=%q stdout=%q", args, errOut.String(), out.String())
+		}
+		calls := readCalls(t, logPath)
+		if len(calls) != 1 || calls[0] != "instance upgrade dev-1 --members --plan --json" {
+			t.Fatalf("%q: expected the plan call only (no stop, no apply, no start), got %q", args, calls)
+		}
+	}
+}
+
+// A package module that cannot move in place is kept and named, and the rest is applied.
+func TestRefreshNamesKeptModuleAndAppliesTheRest(t *testing.T) {
+	prevSettle := refreshPostStartSettle
+	refreshPostStartSettle = 0
+	t.Cleanup(func() { refreshPostStartSettle = prevSettle })
+
+	oats, logPath := scriptedOats(t, `
+case "$1 $2" in
+  "instance upgrade")
+    if echo "$*" | grep -q -- "--plan "; then
+      echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-keep","modules":[{"capability":"local.rules","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"},"provider":{"decision":"adopt","reason":null}}],"added":[],"removed":[],"kept":[{"capability":"oats.core","reason":"current"},{"capability":"aweb.messaging","reason":"kept at 1.32.0+971ae0bacad5 @ 971ae0bacad5: aweb.messaging does not declare an upgrade hook; respawn the instance to change it","needsRespawn":true}],"soul":null}}'
+      exit 0
+    fi
+    echo '{"ok":true,"result":{"action":"upgrade","status":"complete","instance":"dev-1","members":true,"modules":[{"capability":"local.rules"}]}}'
+    exit 0
+    ;;
+  "status --json")
+    echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":true}]}]}'
+    exit 0
+    ;;
+  "stop dev-1")
+    echo '{"ok":true,"result":{"ok":true}}'
+    exit 0
+    ;;
+  "start dev-1")
+    echo '{"ok":true,"result":{"instance":"dev-1"}}'
+    exit 0
+    ;;
+esac
+exit 1
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+
+	var planOut, planErr bytes.Buffer
+	if code := runCLI([]string{"refresh", "dev-1", "--plan"}, &planOut, &planErr); code != 0 {
+		t.Fatalf("plan exit=%d stderr=%q", code, planErr.String())
+	}
+	if !strings.Contains(planOut.String(), "= aweb.messaging: kept at 1.32.0+971ae0bacad5") {
+		t.Fatalf("the plan must name the kept module: %q", planOut.String())
+	}
+	if strings.Contains(planOut.String(), "oats.core") {
+		t.Fatalf("a module that is current is not named: %q", planOut.String())
+	}
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	if code := runCLI([]string{"refresh", "dev-1"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit=%d stderr=%q stdout=%q", code, errOut.String(), out.String())
+	}
+	if !strings.Contains(out.String(), "aweb.messaging kept at 1.32.0+971ae0bacad5") {
+		t.Fatalf("the result must name the kept module: %q", out.String())
+	}
+	calls := readCalls(t, logPath)
+	if len(calls) != 6 || !strings.HasPrefix(calls[3], "instance upgrade dev-1 --members --plan-revision rev-keep") || calls[4] != "start dev-1 --continue --json" {
+		t.Fatalf("expected plan, status, stop, apply, start, status; got %q", calls)
+	}
+}

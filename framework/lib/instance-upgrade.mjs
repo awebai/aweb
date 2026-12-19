@@ -952,9 +952,25 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       next.digest = remote.contentDigest(dir, {
         allowSymlinks: remote.OATS_ALIAS_SYMLINK,
       });
+      const provider = adoption(home, meta, next, hookDirs[id] ?? dir, to, root, !!opts.undo, oldManifest);
+      // A `--members` upgrade is for the rule text: the soul and the member capabilities. A
+      // package module that cannot move in place (its provider refuses, for example no upgrade
+      // hook) must not block that: it stays as it is, and the plan names it in `kept`. Without
+      // `--members` (a package upgrade proper) the refusal stands, as before.
+      if (members && !opts.undo && next.from?.kind === "package" && provider.decision === "refuse") {
+        modules.push(base);
+        existingModules[id] = oldDir;
+        kept.push({
+          capability: id,
+          reason: `kept at ${recorded.from?.version ?? "unknown"} @ ${String(recorded.commit).slice(0, 12)}: ${provider.reason}`,
+          needsRespawn: true,
+          from: { version: recorded.from?.version ?? null, commit: recorded.commit },
+          to: { version: next.from.version ?? null, commit: next.from.commit },
+        });
+        continue;
+      }
       modules.push(next);
       existingModules[id] = dir;
-      const provider = adoption(home, meta, next, hookDirs[id] ?? dir, to, root, !!opts.undo, oldManifest);
       hookTargets[id] = to;
       moving.push({
         capability: id,
