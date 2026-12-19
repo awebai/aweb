@@ -26,6 +26,7 @@ from httpx import ASGITransport
 from nacl.signing import SigningKey
 from starlette.requests import Request
 from test_dashboard_privacy import privacy_app as privacy_app
+from member_rows import member_name_prefix
 
 __all__ = ["privacy_app"]
 
@@ -238,7 +239,6 @@ class TestResolveTeamIdentity:
                 hostname="Mac.local",
                 workspace_path="/project",
                 repo_origin="",
-                role="developer",
                 human_name="",
                 agent_type="agent",
             )
@@ -688,7 +688,7 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
     from test_events_http import _http_frames, _next_named
     from test_messages_http import _make_certificate as make_certificate
     from test_messages_http import _signed_team_headers
-    from test_team_room import admit_room_member
+    from team_member_http import admit_team_member
     from test_workspace_liveness_http import _send_member_request
 
     env = privacy_app
@@ -856,7 +856,7 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
         if getattr(dependency.call, "_aweb_grant_scope", None) == "events.read"
     )
     env.app.dependency_overrides[event_auth] = mounted_team_identity
-    await admit_room_member(env, alias="alice")
+    await admit_team_member(env, alias="alice")
 
     await start_agent_wakes(env.app, env.redis)
     try:
@@ -1155,11 +1155,12 @@ async def test_identity_auth_refuses_corrupt_duplicate_local_memberships(privacy
     )
     await env.db.execute(
         "INSERT INTO {{tables.agents}} "
-        "(team_id, did_key, alias, identity_scope, status, accepted_team_did_key, inbound_mode) "
-        "VALUES ($1, $2, 'bob', 'local', 'active', $3, 'open')",
+        "(team_id, did_key, alias, identity_scope, status, accepted_team_did_key, inbound_mode, name_prefix) "
+        "VALUES ($1, $2, 'bob', 'local', 'active', $3, 'open', $4)",
         duplicate_team,
         member.did,
         env.team_did,
+        member_name_prefix("bob"),
     )
     request = _request_with_app_state(headers)
     request.scope["app"] = env.app

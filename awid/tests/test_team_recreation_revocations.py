@@ -24,7 +24,14 @@ from test_namespaces import (
 
 
 async def _create_team_with_key(client, ns_key, ns_did, domain, name, team_did):
-    headers = _sign(ns_key, ns_did, domain=domain, operation="create_team", name=name)
+    headers = _sign(
+        ns_key,
+        ns_did,
+        domain=domain,
+        operation="create_team",
+        team_did_key=team_did,
+        name=name,
+    )
     resp = await client.post(
         f"/v1/namespaces/{domain}/teams",
         json={"name": name, "team_did_key": team_did, "visibility": "public"},

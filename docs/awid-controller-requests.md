@@ -57,6 +57,12 @@ does not add an independent stable-identity verification claim.
 
 ## Rollout and measurement
 
+On the standing registry, `create_team` names `team_did_key` in its signed
+claims. `rotate_team_key` names both `expected_team_did_key` and
+`new_team_did_key`. The [team operations](awid-sot.md#teams) describe the
+initial key act and the locked rotation precondition. Released clients use
+the frozen registry and its existing claims.
+
 Deploy the accepting AWID server and configure its origins first. Then publish
 and deploy the Python RegistryClient and aw clients that sign covering requests.
 Clients must not silently retry a covering refusal using a legacy signature.

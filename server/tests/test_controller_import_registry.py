@@ -187,6 +187,7 @@ async def test_pre_rotation_import_signature_cannot_accept_new_controller_roster
         await sdk.rotate_team_key(
             "local",
             "import",
+            expected_team_did_key=did_key_from_signing_key(old_controller),
             new_team_did_key=did_key_from_signing_key(bytes([84]) * 32),
             namespace_controller_signing_key=namespace,
         )

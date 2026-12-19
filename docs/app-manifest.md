@@ -255,7 +255,7 @@ transformation hidden outside the manifest contract.
 
 ## Worked example — folio (every current cert-authed verb)
 
-Grounded in the public example app at `naapp/folio/src/folio/api.py`:
+Grounded in the public example app at [`naapp/folio/src/folio/api.py`](https://github.com/awebai/naapp/blob/main/naapp/folio/src/folio/api.py):
 
 | verb | method | path | body | mutation |
 |---|---|---|---|---|
@@ -285,8 +285,9 @@ and its `/state`/`/edit`/`/preview`, `/llms.txt`, `/skills/`, `/health`) are
 - The dispatcher derives `aud`+`path` from the absolute target *it* constructs
   from the granted origin; a manifest cannot override host/scheme.
 - Reserved root command **names and aliases** cannot be an `app.id`
-  (install-time rejection). Tools live inside that app namespace: root names
-  such as `run` or `introspect` are valid tool names. Only commands and aliases
+  (install-time rejection). `agent`, `blueprint` and `run` are reserved too,
+  because released `aw` binaries still carry them as commands. Tools live
+  inside that app namespace: root names such as `run` or `introspect` are valid tool names. Only commands and aliases
   owned by the app dispatcher are reserved there: currently `help`, `--help`
   and `-h`. Version 2 also rejects duplicate tool names within an app.
 
@@ -376,7 +377,7 @@ v1 until source, vectors, and this contract change together.
 
 Status: **interpreter, vectors and CLI discovery shipped; no app publishes v2
 until a catalog-aware CLI is released.** Design: D1 §5
-(`docs/design/agent-pages.md`). Authority: the shared vectors
+([agent-pages.md](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages.md) in awebai/naapp). Authority: the shared vectors
 `test-vectors/app-manifests/app-manifest-v2-v1.json`, which both the Go
 interpreter (`cli/go/internal/appmanifest`) and the Python reader
 (`aweb_naapp.manifest.load_manifest`) pass. Consumers compare error **codes**
@@ -538,7 +539,7 @@ those two. An unrecognized purpose is shown to the admin and grants nothing. A v
 
 Status: **specified, not shipped**, with
 [owner-act delivery](owner-act-delivery.md) (aweb-acgh.16.38) and the
-[human-role holders](design/human-role-holders.md) design that Juan ruled. The Go
+[human-role holders](design/app-approvals/human-role-holders.md) contract. The Go
 interpreter and the Python reader read it; no released client selects it, and
 no app publishes it.
 

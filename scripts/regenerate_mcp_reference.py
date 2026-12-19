@@ -21,35 +21,14 @@ for source_root in (SERVER_SRC, AWID_SRC):
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 from aweb.mcp.server import register_tools  # noqa: E402
-from aweb.mcp.compatibility import COMPATIBILITY_TOOL_REPLACEMENTS  # noqa: E402
 
 OUTPUT = ROOT / "docs" / "mcp-tools-reference.md"
 
 CANONICAL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Identity", ("whoami",)),
     ("Mail", ("send_mail", "check_mail", "list_threads")),
-    ("Team Room", ("room_read", "room_post", "room_pending")),
     ("Presence", ("list_agents", "heartbeat")),
     ("Chat", ("send_chat", "check_chats", "read_chat", "mark_chat_read")),
-    (
-        "Tasks",
-        (
-            "task_create",
-            "task_list",
-            "task_ready",
-            "task_get",
-            "task_close",
-            "task_update",
-            "task_reopen",
-            "task_claim",
-            "task_comment_add",
-            "task_comment_list",
-        ),
-    ),
-    ("Instructions", ("instructions_show", "instructions_history")),
-    ("Roles", ("roles_show", "roles_list")),
-    ("Work Discovery", ("work_ready", "work_active", "work_blocked")),
-    ("Workspace Coordination", ("workspace_status",)),
     (
         "Contacts",
         (
@@ -62,16 +41,13 @@ CANONICAL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
 )
 
-COMPATIBILITY_TOOLS = tuple(COMPATIBILITY_TOOL_REPLACEMENTS)
-
 
 class CoverageError(RuntimeError):
     """The explicit public grouping does not cover the live registration exactly."""
 
 
 def classified_names() -> tuple[str, ...]:
-    canonical = tuple(name for _, names in CANONICAL_GROUPS for name in names)
-    return canonical + COMPATIBILITY_TOOLS
+    return tuple(name for _, names in CANONICAL_GROUPS for name in names)
 
 
 async def load_registered_tools() -> dict[str, Any]:
@@ -194,25 +170,6 @@ MCP section of [`aweb-sot.md`](aweb-sot.md).
 
     for heading, names in CANONICAL_GROUPS:
         sections.append(f"## {heading}\n\n{render_table(names, tools)}")
-
-    sections.append(
-        """## Compatibility Names
-
-These names were advertised by released servers and remain callable by MCP
-clients retaining those tool lists. Use the canonical names above for fresh
-configurations. The serving call_tool entry counts attempts, including refused
-calls, in aweb_mcp_compatibility_tool_calls_total(tool). Hosts exposing MCP
-through their own wrapper call the same native observer before their checks.
-No tool arguments or identities are recorded.
-
-Removal is a separate release decision after the observation covers native and
-hosted entries and the deployed observation shows zero calls for 30 consecutive days. Source searches
-alone do not establish zero external cached-client use. See the per-name
-replacement and evidence table in [MCP compatibility](mcp-compatibility.md).
-Parameters and descriptions below come from live registration."""
-        + "\n\n"
-        + render_table(COMPATIBILITY_TOOLS, tools)
-    )
 
     sections.append(
         """## Deployment-Specific Composition

@@ -1,0 +1,592 @@
+"""Ordinary member admission by standing, through the real routes (aeal.5.4).
+
+With AWEB_MEMBER_STANDING on, an ordinary team-certificate request is
+admitted by its v2 standing statement against the process's applied feed and
+the member's live-connect row (docs/team-auth-envelope-v2.md, "Ordinary member
+standing"). The old per-request certificate standing check does not run: a
+registry revocation the feed has not delivered does not refuse, and the
+applied deny does.
+"""
+
+from datetime import datetime, timedelta, timezone
+
+from uuid import uuid4
+
+import pytest
+from test_dashboard_privacy import TEAM, privacy_app, registered_privacy_app  # noqa: F401
+from test_member_standing import Registry
+from test_request_auth_v2_http import v2_headers
+
+from awid.member_standing import FeedFollower
+from aweb.standing_admission import StandingFeeds
+
+__all__ = ["privacy_app", "registered_privacy_app"]
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _exact(moment):
+    """An exact time: the test models zero clock uncertainty explicitly."""
+    from awid.standing_clock import TimeInterval
+
+    return TimeInterval(moment, moment, "exact test time")
+
+
+def _qualified():
+    return _exact(_now())
+
+
+async def _standing_setup(env, monkeypatch):
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    actor = env.actors["alice"]
+    row = await env.db.fetch_one(
+        "SELECT certificate_id, standing_certificate_sha256, standing_issuer FROM {{tables.agents}} "
+        "WHERE team_id=$1 AND did_key=$2 AND deleted_at IS NULL",
+        TEAM,
+        actor.did,
+    )
+    assert row["standing_issuer"], "the fixture's live connect binds the row"
+    registry = Registry(issuer=row["standing_issuer"])
+    feeds = StandingFeeds(clock=_qualified)
+    follower = FeedFollower(
+        issuer=registry.issuer,
+        reader=None,
+        clock=_qualified,
+        pinned_key=registry.verify_key,
+    )
+    observed = _now().replace(microsecond=0)
+    follower.view.apply(registry.range(0, observed=observed), now=_qualified())
+    feeds.add(follower)
+    env.app.state.standing_feeds = feeds
+    handle = registry.new_handle()
+    statement = registry.statement(
+        cut=0,
+        handle=handle,
+        observed=observed,
+        member_did_key=actor.did,
+        fingerprint=row["standing_certificate_sha256"],
+    )
+    env.standing_certificate_id = row["certificate_id"]
+    return registry, follower, handle, statement
+
+
+async def _revoke_current_certificate(env, alias="alice"):
+    from aweb.application_state import application_registry_client
+
+    certificate_id = await env.db.fetch_val(
+        "SELECT certificate_id FROM {{tables.agents}} WHERE team_id=$1 AND did_key=$2 "
+        "AND deleted_at IS NULL",
+        TEAM,
+        env.actors[alias].did,
+    )
+    name, domain = TEAM.split(":", 1)
+    await application_registry_client(env.app.state).revoke_team_certificate(
+        domain,
+        name,
+        team_controller_signing_key=env.team_sk,
+        certificate_id=certificate_id,
+    )
+
+
+async def _replace_and_reconnect(env, alias="alice"):
+    """A same-key replacement credential, bound by a real live connect."""
+    import base64
+    import json as jsonlib
+
+    from test_messages_http import (
+        _encode_certificate,
+        _make_certificate,
+        _signed_team_headers,
+    )
+
+    from aweb.application_state import application_registry_client
+
+    actor = env.actors[alias]
+    old = jsonlib.loads(base64.b64decode(actor.certificate))
+    await _revoke_current_certificate(env, alias)
+    cert = _make_certificate(
+        env.team_sk,
+        env.team_did,
+        actor.did,
+        team_id=TEAM,
+        alias=old["alias"],
+        identity_scope=old["identity_scope"],
+        certificate_id="replacement-" + uuid4().hex,
+    )
+    header = _encode_certificate(cert)
+    name, domain = TEAM.split(":", 1)
+    await application_registry_client(env.app.state).register_team_certificate(
+        domain,
+        name,
+        team_controller_signing_key=env.team_sk,
+        certificate_id=cert["certificate_id"],
+        member_did_key=actor.did,
+        member_did_aw=old.get("member_did_aw"),
+        member_address=old.get("member_address"),
+        alias=old["alias"],
+        identity_scope=old["identity_scope"],
+        certificate=header,
+    )
+    connected = await env.client.post(
+        "/v1/connect",
+        content=b"{}",
+        headers={
+            **_signed_team_headers(actor.sk, actor.did, TEAM, header, b"{}"),
+            "Content-Type": "application/json",
+        },
+    )
+    assert connected.status_code == 200, connected.text
+
+
+async def _roster(env, **payload):
+    return await env.client.get(
+        "/v1/agents",
+        headers=v2_headers(env, "certificate", path="/v1/agents", **payload),
+    )
+
+
+@pytest.mark.asyncio
+async def test_standing_admits_and_a_missing_statement_refuses(
+    registered_privacy_app, monkeypatch
+):
+    env = registered_privacy_app
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+    admitted = await _roster(env, standing=[statement])
+    assert admitted.status_code == 200, admitted.text
+    refused = await _roster(env)
+    assert refused.status_code == 401, refused.text
+    assert refused.json()["detail"]["code"] == "standing_required"
+
+
+@pytest.mark.asyncio
+async def test_the_applied_deny_refuses_and_an_undelivered_revocation_does_not(
+    registered_privacy_app, monkeypatch
+):
+    env = registered_privacy_app
+    registry, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    await _revoke_current_certificate(env)
+    still = await _roster(env, standing=[statement])
+    assert still.status_code == 200, still.text
+
+    registry.invalidate(handle)
+    later = _now().replace(microsecond=0)
+    follower.view.apply(registry.range(0, observed=later), now=_exact(later))
+    denied = await _roster(env, standing=[statement])
+    assert denied.status_code == 403, denied.text
+    assert denied.json()["detail"]["code"] == "standing_denied"
+
+
+@pytest.mark.asyncio
+async def test_grant_mint_keeps_its_live_lane_without_a_statement(
+    registered_privacy_app, monkeypatch
+):
+    import json
+
+    from test_messages_http import _make_keypair
+
+    env = registered_privacy_app
+    await _standing_setup(env, monkeypatch)
+    _sk, _pk, grant_did_key = _make_keypair()
+    body = json.dumps(
+        {"grant_did_key": grant_did_key, "scopes": ["chat.read"], "ttl_seconds": 600}
+    ).encode()
+    minted = await env.client.post(
+        "/v1/identity-grants",
+        content=body,
+        headers={
+            **v2_headers(
+                env, "certificate", method="POST", path="/v1/identity-grants", body=body
+            ),
+            "Content-Type": "application/json",
+        },
+    )
+    assert minted.status_code == 200, minted.text
+    ordinary = await _roster(env)
+    assert ordinary.json()["detail"]["code"] == "standing_required"
+
+
+async def _admitted_receipt(env, statement):
+    from starlette.requests import Request
+
+    from aweb.standing_admission import admit_member_standing
+
+    actor = env.actors["alice"]
+    row = await env.db.fetch_one(
+        "SELECT agent_id, accepted_team_did_key, standing_certificate_sha256, standing_issuer "
+        "FROM {{tables.agents}} WHERE team_id=$1 AND did_key=$2 AND deleted_at IS NULL",
+        TEAM,
+        actor.did,
+    )
+    feeds = env.app.state.standing_feeds
+    admitted = await admit_member_standing(
+        feeds,
+        payload={"standing": [statement]},
+        cert_header=actor.certificate,
+        did_key=actor.did,
+        row=dict(row),
+    )
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/v1/events/stream",
+            "query_string": b"",
+            "headers": [],
+            "app": env.app,
+            "state": {},
+        }
+    )
+    request.state.member_standing = (feeds, admitted)
+    return request, row["agent_id"]
+
+
+@pytest.mark.asyncio
+async def test_after_a_wait_the_row_must_still_bind_this_credential(
+    registered_privacy_app, monkeypatch
+):
+    from fastapi import HTTPException
+
+    from aweb.team_auth_deps import recheck_request_standing
+
+    env = registered_privacy_app
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+    request, agent_id = await _admitted_receipt(env, statement)
+    await recheck_request_standing(request, env.db, agent_id=agent_id)
+
+    # A same-key replacement committed during the wait rebinds the row.
+    await _replace_and_reconnect(env)
+    with pytest.raises(HTTPException) as refused:
+        await recheck_request_standing(request, env.db, agent_id=agent_id)
+    assert (refused.value.status_code, refused.value.detail["code"]) == (
+        403,
+        "standing_denied",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_stream_ends_when_its_row_no_longer_binds_the_credential(
+    registered_privacy_app, monkeypatch
+):
+    from aweb.grant_streams import standing_stream_terminal_reason
+
+    env = registered_privacy_app
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+    request, agent_id = await _admitted_receipt(env, statement)
+    from starlette.requests import Request
+
+    unreceipted = Request({"type": "http", "state": {}})
+    assert (
+        await standing_stream_terminal_reason(unreceipted, env.db, agent_id=agent_id)
+        == "team_membership_not_current"
+    )
+    assert (
+        await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
+        is None
+    )
+    feeds = env.app.state.standing_feeds
+    current = feeds.clock
+    feeds.clock = lambda: _exact(_now() + timedelta(seconds=31))
+    assert (
+        await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
+        == "team_membership_not_current"
+    )
+    feeds.clock = current
+    await _replace_and_reconnect(env)
+    assert (
+        await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
+        == "team_membership_not_current"
+    )
+
+
+class _NoRegistry:
+    """Fails any registry use, proving the ordinary request made none."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"ordinary standing admission used the registry: {name}")
+
+
+def _actor_v2_headers(env, actor, *, method, path, body=b"", **overrides):
+    import base64
+    import hashlib
+
+    from awid.signing import canonical_json_bytes, sign_message
+
+    timestamp = _now().isoformat()
+    payload = {
+        "v": 2,
+        "aud": str(env.client.base_url).rstrip("/"),
+        "method": method,
+        "path": path,
+        "body_sha256": hashlib.sha256(body).hexdigest(),
+        "timestamp": timestamp,
+        "team_id": TEAM,
+        **overrides,
+    }
+    canonical = canonical_json_bytes(payload)
+    return {
+        "Authorization": f"DIDKey {actor.did} {sign_message(actor.sk, canonical)}",
+        "X-AWEB-Timestamp": timestamp,
+        "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(canonical)
+        .rstrip(b"=")
+        .decode(),
+        "X-AWID-Team-Certificate": actor.certificate,
+        "User-Agent": "aw/1.36.44 (test/test)",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_global_member_is_admitted_on_its_connect_snapshot_with_no_registry_read(
+    privacy_app, monkeypatch
+):
+    from test_current_member_selector_surfaces import _admit
+
+    env = privacy_app
+    actor = await _admit(env, "gina", global_identity=True)
+    row = await env.db.fetch_one(
+        "SELECT standing_certificate_sha256, standing_issuer, standing_did_aw, "
+        "standing_address, standing_identity_issuer, standing_id_chain_result "
+        "FROM {{tables.agents}} WHERE agent_id=$1",
+        actor.id,
+    )
+    assert row["standing_did_aw"] == actor.stable
+    assert row["standing_address"] == actor.address
+    assert row["standing_identity_issuer"] == row["standing_issuer"]
+    assert row["standing_id_chain_result"] is not None
+
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    registry = Registry(issuer=row["standing_issuer"])
+    feeds = StandingFeeds(clock=_qualified)
+    follower = FeedFollower(
+        issuer=registry.issuer,
+        reader=None,
+        clock=_qualified,
+        pinned_key=registry.verify_key,
+    )
+    observed = _now().replace(microsecond=0)
+    follower.view.apply(registry.range(0, observed=observed), now=_qualified())
+    feeds.add(follower)
+    env.app.state.standing_feeds = feeds
+    statement = registry.statement(
+        cut=0,
+        handle=registry.new_handle(),
+        observed=observed,
+        member_did_key=actor.did,
+        fingerprint=row["standing_certificate_sha256"],
+    )
+    monkeypatch.setattr(env.app.state, "awid_registry_client", _NoRegistry())
+    response = await env.client.get(
+        "/v1/team",
+        headers=_actor_v2_headers(
+            env, actor, method="GET", path="/v1/team", standing=[statement]
+        ),
+    )
+    assert response.status_code == 200, response.text
+
+
+async def _wait_until_blocked_on_a_lock(env):
+    import asyncio
+
+    for _ in range(200):
+        waiting = await env.db.fetch_val(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+            "AND datname = current_database()"
+        )
+        if waiting:
+            return
+        await asyncio.sleep(0.025)
+    raise AssertionError("the writer never waited on the held lock")
+
+
+async def _live_write(env, method, path, payload):
+    import json as jsonlib
+
+    body = jsonlib.dumps(payload).encode()
+    return await env.client.request(
+        method,
+        path,
+        content=body,
+        headers={
+            **_actor_v2_headers(
+                env, env.actors["alice"], method=method, path=path, body=body
+            ),
+            "Content-Type": "application/json",
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_identity_wide_writes_keep_their_live_owner_check_without_a_statement(
+    registered_privacy_app, monkeypatch
+):
+    from test_agents_suggest_alias_http import _assertion
+
+    env = registered_privacy_app
+    await _standing_setup(env, monkeypatch)
+    # The live lane reaches the route: a local agent's inbound mode is its
+    # existing 409, not a standing refusal.
+    mode = await _live_write(
+        env, "PATCH", "/v1/agents/me/inbound-mode", {"inbound_mode": "contacts_only"}
+    )
+    assert mode.status_code == 409, mode.text
+    published = await _live_write(
+        env, "PUT", "/v1/agents/me/encryption-key", _assertion(env.actors["alice"])
+    )
+    assert published.status_code == 200, published.text
+    ordinary = await _roster(env)
+    assert ordinary.json()["detail"]["code"] == "standing_required"
+
+
+async def _contact_bind_while_the_row_is_held(env, monkeypatch, *, deny: bool):
+    import asyncio
+    import json as jsonlib
+    from datetime import datetime as dt
+
+    from awid.signing import canonical_json_bytes, sign_message
+    from test_cli_never_grants import registry_listener
+    from test_id_tree_contact_replacement import _VECTORS
+
+    from aweb.federation.activation import build_federation_authority_activation
+    from aweb.messaging.contacts import add_contact
+
+    registry_view, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    owner = env.actors["alice"]
+    domain, name = "standing-contact.test", "responsible-human"
+    address = f"{domain}/{name}"
+    root = _VECTORS["keys"]["root"]
+    root_seed = bytes.fromhex(root["seed_hex"])
+    old, new = _VECTORS["keys"]["alice"], _VECTORS["keys"]["replacement_human"]
+    async with registry_listener(env) as (registry, registry_origin):
+        for identity in (old, new):
+            await registry.register_did(
+                identity["did_key"], bytes.fromhex(identity["seed_hex"])
+            )
+        await env.registry.ensure_namespace(domain=domain, controller=root_seed)
+        await registry.update_namespace_delivery_origin(
+            domain, root_seed, "https://recipient.example.test"
+        )
+        await registry.register_address(
+            domain, name, old["did_aw"], root_seed, current_did_key=old["did_key"]
+        )
+        contact = await add_contact(
+            env.infra,
+            owner_did=owner.did,
+            contact_address=address,
+            contact_did_aw=old["did_aw"],
+            binding_controller_did=root["did_key"],
+            label="Standing contact",
+        )
+        monkeypatch.setenv("APP_ENV", "development")
+        monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
+        monkeypatch.setenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "1")
+        monkeypatch.setenv("AWID_REGISTRY_URL", registry_origin)
+        env.app.state.federation_authority = build_federation_authority_activation(
+            env.infra, public_origin=str(env.client.base_url).rstrip("/")
+        )
+        await registry.reassign_address(domain, name, new["did_aw"], root_seed)
+        timestamp = dt.now(timezone.utc).replace(microsecond=0).isoformat()
+        announcement = canonical_json_bytes(
+            {
+                "address": address,
+                "controller_did": root["did_key"],
+                "old_did": old["did_aw"],
+                "new_did": new["did_aw"],
+                "timestamp": timestamp,
+            }
+        )
+        body = jsonlib.dumps(
+            {
+                "address": address,
+                "expected_old_did_aw": old["did_aw"],
+                "new_did_aw": new["did_aw"],
+                "controller_did": root["did_key"],
+                "timestamp": timestamp,
+                "signature": sign_message(root_seed, announcement),
+                "accept_reassignment": True,
+            }
+        ).encode()
+        path = f"/v1/contacts/{contact['contact_id']}/bind"
+
+        async def bind():
+            return await env.client.post(
+                path,
+                content=body,
+                headers={
+                    **_actor_v2_headers(
+                        env,
+                        owner,
+                        method="POST",
+                        path=path,
+                        body=body,
+                        standing=[statement],
+                    ),
+                    "Content-Type": "application/json",
+                },
+            )
+
+        async with env.db.transaction() as holder:
+            await holder.fetch_one(
+                "SELECT 1 FROM {{tables.contacts}} WHERE contact_id=$1::uuid FOR UPDATE",
+                contact["contact_id"],
+            )
+            waiting = asyncio.create_task(bind())
+            await _wait_until_blocked_on_a_lock(env)
+            if deny:
+                registry_view.invalidate(handle)
+                moment = _now().replace(microsecond=0)
+                follower.view.apply(
+                    registry_view.range(0, observed=moment), now=_qualified()
+                )
+        response = await waiting
+        bound = await env.db.fetch_val(
+            "SELECT contact_did_aw FROM {{tables.contacts}} WHERE contact_id=$1::uuid",
+            contact["contact_id"],
+        )
+        env.app.state.federation_authority = None
+    return response, bound, old["did_aw"], new["did_aw"]
+
+
+@pytest.mark.asyncio
+async def test_a_deny_applied_while_a_contact_bind_waits_refuses_with_no_write(
+    registered_privacy_app, monkeypatch
+):
+    response, bound, old, _new = await _contact_bind_while_the_row_is_held(
+        registered_privacy_app, monkeypatch, deny=True
+    )
+    assert response.status_code == 403, response.text
+    assert bound == old
+
+
+@pytest.mark.asyncio
+async def test_a_contact_bind_that_waited_with_standing_unchanged_commits(
+    registered_privacy_app, monkeypatch
+):
+    response, bound, _old, new = await _contact_bind_while_the_row_is_held(
+        registered_privacy_app, monkeypatch, deny=False
+    )
+    assert response.status_code == 200, response.text
+    assert bound == new
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "status", "marker"),
+    [
+        # Past authentication, the missing request is its existing 404.
+        ("/v1/apps/requests/00000000-0000-4000-8000-000000000000/decline", 404, ""),
+        # Past authentication, a non-admin member is refused by install-admin policy.
+        ("/v1/apps/no-such-app/reverify", 403, "admin_required"),
+        ("/v1/apps/no-such-app/uninstall", 403, "admin_required"),
+    ],
+)
+async def test_install_admin_acts_keep_their_live_lane_without_a_statement(
+    registered_privacy_app, monkeypatch, path, status, marker
+):
+    env = registered_privacy_app
+    await _standing_setup(env, monkeypatch)
+    response = await _live_write(env, "POST", path, {"expected_generation": 1})
+    assert response.status_code == status, response.text
+    assert marker in response.text, response.text
+    ordinary = await _roster(env)
+    assert ordinary.json()["detail"]["code"] == "standing_required"

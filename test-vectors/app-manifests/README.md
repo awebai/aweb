@@ -25,7 +25,7 @@ from the folio repository.
 Two vector files define the contract in [`docs/app-manifest.md`](../../docs/app-manifest.md)
 for manifest version 2 and variant discovery. The Go interpreter
 (`cli/go/internal/appmanifest`) and the Python reader
-(`naapp-lib`, `aweb_naapp.manifest`) both read them in place and assert error
+(`naapp-lib`, `aweb_naapp.manifest`, in awebai/naapp) both read them and assert error
 codes, never wording:
 
 - `app-manifest-v2-v1.json`: load cases built from two base manifests by JSON

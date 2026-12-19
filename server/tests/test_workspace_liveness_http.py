@@ -128,7 +128,6 @@ async def _connect_registered_member(
             cert_info={**claims, "did_key": did},
             team_did_key=env.team_did,
             contact=WorkspaceContact.NONE,
-            role="",
             human_name="",
             agent_type="agent",
             **profile,

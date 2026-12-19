@@ -239,3 +239,35 @@ Vector fields:
 - `expected_pin_store_after`: `null` when the store is unchanged. An address
   written `$RETIRED:<address>` matches `retired:<address>@<RFC3339 UTC>`, in
   the reverse index and in a pin's `address`.
+
+## `team-key-act-timestamp-v1.json`
+
+Team-key-act timestamp vectors define how a verifier reads the `timestamp`
+of a namespace controller's signed team key act (`GET
+/v1/namespaces/{domain}/teams/{name}/key-act`, docs/awid-sot.md). This is
+the SDK's released `SIGNED_TEAM_KEY_ACT` profile
+(`awid.utc_timestamps.parse_zoned_timestamp`): every `Z` is read as
+`+00:00`, CPython 3.12's `datetime.fromisoformat` reads the result, and the
+value must name a timezone. Nothing around the value is trimmed. Verifiers
+read the original signed bytes as the registry serves them, never a rewritten
+copy. The expected values were produced by the SDK's reader. Both the SDK
+(`awid/tests/test_team_key_act_timestamp_vectors.py`) and the Go client
+(`cli/go/aweb/awid/team_key_act_timestamp_test.go`) are tested against them.
+
+Top-level fields:
+
+- `schema`: must be `aweb.trust.team-key-act-timestamp.v1`.
+- `description`: human-readable summary.
+- `vectors`: ordered list of timestamp cases.
+
+Vector fields:
+
+- `name`: stable test case identifier.
+- `timestamp`: the act's `timestamp` value, exactly as signed.
+- `valid`: whether a verifier reads it. An act whose timestamp is not valid
+  is `malformed`.
+- `instant_us`: for a valid timestamp, the instant it names, as decimal
+  microseconds since 1970-01-01T00:00:00Z.
+- `offset_us`: for a valid timestamp, its UTC offset in decimal
+  microseconds. A zone whose whole seconds are zero is UTC, whatever its
+  fraction.

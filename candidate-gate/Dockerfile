@@ -8,7 +8,7 @@ COPY candidate-gate/check-compose-version.sh /opt/candidate/check-compose-versio
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        bash build-essential ca-certificates curl git gnupg jq make \
-       postgresql-client redis-tools socat tmux unzip xz-utils zip \
+       postgresql-client redis-server redis-tools socat tmux unzip xz-utils zip \
     && install -m 0755 -d /etc/apt/keyrings \
     && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
        | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
@@ -38,15 +38,14 @@ RUN python3 --version \
     && tmux -V
 
 # Integration runs in this image too, with a different HOME and host UID.
-# Install the browser at build time through the same locked Playwright as the
-# naapp tests, in a shared path independent of the runner's home directory.
+# Install the browser at build time through the server's locked Playwright, in
+# a shared path independent of the runner's home directory.
 WORKDIR /opt/candidate-browser
 COPY awid awid
-COPY naapp-lib naapp-lib
 COPY server server
-RUN uv sync --frozen --project naapp-lib
+RUN uv sync --frozen --project server
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
-RUN uv run --frozen --no-sync --project naapp-lib \
+RUN uv run --frozen --no-sync --project server \
         playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/*
 
@@ -54,36 +53,16 @@ RUN uv run --frozen --no-sync --project naapp-lib \
 # no image builds, dependency installs or registry pulls.
 RUN uv sync --frozen --no-dev --project server
 COPY cli/go /opt/user-paths/go
-# Standalone tool-image callers retain development builds; the candidate driver
-# supplies exact identity, which the released-kernel probe checks before use.
+# The lane runs the head's own aweb; its version names the source it was built from.
 ARG USER_PATHS_SOURCE_SHA=dev
-ARG USER_PATHS_CLI_VERSION=dev
-RUN test -n "$USER_PATHS_SOURCE_SHA" && test -n "$USER_PATHS_CLI_VERSION" \
-    && cd /opt/user-paths/go && CGO_ENABLED=0 go build -trimpath \
-       -ldflags "-X main.version=${USER_PATHS_CLI_VERSION} -X main.commit=${USER_PATHS_SOURCE_SHA} -X main.commitRepo=github.com/awebai/aweb" \
-       -o /opt/user-paths/aw ./cmd/aw
+RUN cd /opt/user-paths/go && CGO_ENABLED=0 go build -trimpath \
+       -ldflags "-X main.commit=${USER_PATHS_SOURCE_SHA} -X main.commitRepo=github.com/awebai/aweb" \
+       -o /opt/user-paths/aweb ./aweb/cmd/aweb
 # The unit-stage home-upgrade lane verifies and runs these prepared bytes offline.
 COPY scripts/fetch_released_aw.py candidate-gate/released-aw-home.json /opt/released-aw-home-prep/
 RUN python3 /opt/released-aw-home-prep/fetch_released_aw.py /opt/released-aw-home \
         --metadata-input /opt/released-aw-home-prep/released-aw-home.json \
     && chmod 0755 /opt/released-aw-home/aw
-COPY packages/channel-core/package.json packages/channel-core/package-lock.json /journey/channel-core/
-WORKDIR /journey/channel-core
-RUN npm ci
-COPY packages/channel-core/tsconfig.json ./
-COPY packages/channel-core/src ./src
-RUN npm run build
-# Released kernel/provider inputs are installed only while preparing this image.
-COPY candidate-gate/released-oats /opt/user-paths/released-oats/
-RUN npm ci --ignore-scripts --no-audit --no-fund --prefix /opt/user-paths/released-oats \
-    && test "$(node -p 'require("/opt/user-paths/released-oats/node_modules/@awebai/oats/package.json").version')" = "0.69.19" \
-    && OATS_PROBE_PROVIDER_COMMIT="$(node -p 'require("/opt/user-paths/released-oats/provider.json").commit')" \
-    && OATS_PROBE_PROVIDER_REPO="$(node -p 'require("/opt/user-paths/released-oats/provider.json").repository')" \
-    && git init --bare /opt/user-paths/provider.git \
-    && git --git-dir=/opt/user-paths/provider.git fetch --depth=1 "$OATS_PROBE_PROVIDER_REPO" "$OATS_PROBE_PROVIDER_COMMIT" \
-    && test "$(git --git-dir=/opt/user-paths/provider.git rev-parse FETCH_HEAD)" = "$OATS_PROBE_PROVIDER_COMMIT" \
-    && mkdir /opt/user-paths/oats-aweb \
-    && git --git-dir=/opt/user-paths/provider.git archive FETCH_HEAD oats-package | tar -x -C /opt/user-paths/oats-aweb
 COPY --from=coredns/coredns:1.11.3 /coredns /opt/user-paths/coredns
 # Public runtime code is consumed by the host UID, not the image builder UID:
 # root creates it under the default umask, readable by every UID.

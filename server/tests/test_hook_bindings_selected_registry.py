@@ -31,7 +31,7 @@ from aweb_naapp.hooks.owner_act import hook_binding_subject, owner_act_signing_b
 from aweb_naapp_testing.network import make_certificates
 from test_hook_binding_activation import _bindings, _install
 from test_dashboard_privacy import TEAM, privacy_stack
-from test_team_room import headers
+from team_member_http import headers
 
 
 @pytest_asyncio.fixture
@@ -63,7 +63,7 @@ async def admitted_world(shared_test_pool, monkeypatch, tmp_path_factory):
         )
         assert admitted.status_code == 200, admitted.text
         assert admitted.json()["agent_id"] == str(actor.id)
-        authenticate = hook_routes.get_team_identity
+        authenticate = hook_routes.get_live_team_identity
 
         async def member_auth(request, db_infra):
             # The lower R5 auth owner takes its native State. Forward the real
@@ -77,7 +77,7 @@ async def admitted_world(shared_test_pool, monkeypatch, tmp_path_factory):
             assert identity.did_key == actor.did
             return identity
 
-        monkeypatch.setattr(hook_routes, "get_team_identity", member_auth)
+        monkeypatch.setattr(hook_routes, "get_live_team_identity", member_auth)
         yield env
 
 

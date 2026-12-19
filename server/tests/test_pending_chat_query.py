@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 from aweb.messaging.chat import get_pending_conversations
+from member_rows import member_name_prefix
 
 
 async def query_and_args(did, agent):
@@ -30,9 +31,10 @@ async def seed(db):
     agent = uuid4()
     await db.execute(
         """INSERT INTO {{tables.agents}}
-        (agent_id, team_id, did_key, alias, identity_scope, inbound_mode)
-        VALUES ($1, 'query:example.test', 'did:key:viewer', 'viewer', 'local', 'open')""",
+        (agent_id, team_id, did_key, alias, identity_scope, inbound_mode, name_prefix)
+        VALUES ($1, 'query:example.test', 'did:key:viewer', 'viewer', 'local', 'open', $2)""",
         agent,
+        member_name_prefix("viewer"),
     )
     sessions = {}
     for index, kind in enumerate(

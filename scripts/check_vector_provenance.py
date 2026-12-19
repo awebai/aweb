@@ -8,6 +8,7 @@ import hashlib
 import io
 import tokenize
 import json
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping
@@ -47,19 +48,26 @@ PREACTIVATION_INPUT_PINS = {
 }
 EXPECTED_VECTOR_ROOTS = {
     PurePosixPath("cli/go/internal/conformance/vectors"),
+    # The framework's turn-record vectors: their canonical home, beside the
+    # spec they pin (framework/packages/record/docs/turn-record-sot.md).
+    PurePosixPath("framework/packages/record/test/vectors"),
     PUBLIC_ROOT,
-    PurePosixPath("naapp-lib/tests/vectors"),
-    PurePosixPath("naapp/library/tests/vectors"),
-    PurePosixPath("naapp/library/test-vectors"),
-    PurePosixPath("naapp/secrets/vectors"),
     PurePosixPath("test-vectors"),
 }
 MANAGED_PUBLIC_COPIES = {
     PurePosixPath("cli/go/internal/conformance/vectors/team-auth-envelope-v2.json"): (
         PUBLIC_ROOT / "team-auth-envelope-v2.json"
     ),
-    PurePosixPath("naapp-lib/src/aweb_naapp/hooks/catalog-v1.json"): (
-        PUBLIC_ROOT / "hook-catalog-v1.json"
+}
+
+# Copies of a public vector as main's frozen aw reads it, held to the exact
+# bytes of origin/main. The authority in docs/vectors moves with the new
+# registry; aw is frozen with the released one, so its test keeps these.
+FROZEN_RELEASED_COPIES = {
+    PurePosixPath("cli/go/awid/testdata/awid-controller-writes-v1.json"): (
+        PUBLIC_ROOT / "awid-controller-writes-v1.json",
+        17957,
+        "71f287a1e8393c6fbde5f37bd598ac2137afa00406c773f177ddeed6a8e881ea",
     ),
 }
 
@@ -79,6 +87,20 @@ def _consumer(names: str | Iterable[str], *root_markers: str) -> ConsumerSpec:
 SERVER_CONSUMER = PurePosixPath("server/tests/test_identity_conformance_vectors.py")
 GO_CONSUMER = PurePosixPath("cli/go/internal/conformance/conformance_test.go")
 ROOT_CONSUMERS = {
+    PurePosixPath("cli/go/aweb/internal/agentinvitation/requests_test.go"): _consumer(
+        "id-certificates-v1.json",
+        'filepath.Join("..", "..", "..", "..", "..", "docs", "vectors", "id-certificates-v1.json")',
+    ),
+    PurePosixPath(
+        "cli/go/aweb/internal/idexchange/admission_subject_test.go"
+    ): _consumer(
+        "id-certificates-v1.json",
+        'filepath.Join("..", "..", "..", "..", "..", "docs", "vectors", "id-certificates-v1.json")',
+    ),
+    PurePosixPath("cli/go/aweb/awid/id_certificate_request_test.go"): _consumer(
+        "id-certificates-v1.json",
+        'filepath.Join("..", "..", "..", "..", "docs", "vectors", "id-certificates-v1.json")',
+    ),
     PurePosixPath("awid/tests/test_unowned_team_claim.py"): _consumer(
         "team-control-requests-v1.json",
         'Path(__file__).resolve().parents[2] / "docs" / "vectors"',
@@ -135,20 +157,47 @@ ROOT_CONSUMERS = {
         {"signature-primitives-v1.json", "message-signing-v1.json"},
         '"../../../docs/vectors/signature-primitives-v1.json"',
     ),
-    PurePosixPath(
-        "naapp/secrets/runner/tests/test_shared_wire_primitives.py"
-    ): _consumer(
-        {
-            "signature-point-encoding-v2.json",
-            "signature-primitives-v1.json",
-            "canonical-json-v1.json",
-            "message-signing-v1.json",
-        },
-        'Path(__file__).resolve().parents[4] / "docs" / "vectors"',
-    ),
     PurePosixPath("cli/go/cmd/aw/id_human_add_test.go"): _consumer(
         "id-certificates-v1.json",
         '"../../../../docs/vectors/id-certificates-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/cmd/founder-read/main_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/internal/founderauth/completion_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/internal/personlocal/person_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/internal/frameworkbundle/digest_test.go"): _consumer(
+        "framework-bundle-digest-v1.json",
+        '"../../../../../docs/vectors/framework-bundle-digest-v1.json"',
+    ),
+    PurePosixPath("scripts/test-framework-bundle.mjs"): _consumer(
+        "framework-bundle-digest-v1.json",
+        "new URL('../docs/vectors/framework-bundle-digest-v1.json', import.meta.url)",
+    ),
+    PurePosixPath(
+        "cli/go/aweb/internal/releasepair/releasepair_unix_test.go"
+    ): _consumer(
+        "framework-bundle-digest-v1.json",
+        '"../../../../../docs/vectors/framework-bundle-digest-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/id_parent_person_import_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/id_team_accept_record_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/verify_enrollment_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
     ),
     PurePosixPath("server/tests/trust_web_cases.py"): _consumer(
         "trust-web-cases-v1.json",
@@ -244,21 +293,8 @@ ROOT_CONSUMERS = {
         ("awid-controller-request-v2.json", "id-certificates-v1.json"),
         'filepath.Join("..", "..", "..", "docs", "vectors", "awid-controller-request-v2.json")',
     ),
-    PurePosixPath("server/tests/test_c2_vectors.py"): _consumer(
-        (
-            "app-task-authorization-v1.json",
-            "app-request-credential-v1.json",
-            "task-answer-v1.json",
-        ),
-        'Path(__file__).resolve().parents[2] / "docs" / "vectors"',
-    ),
-    PurePosixPath("naapp-lib/tests/runtime/test_app_credential_signer.py"): _consumer(
-        "app-request-credential-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "app-request-credential-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/runtime/approvals/test_passkey_proof.py"): _consumer(
-        "passkey-evidence-v1.json",
-        'Path(__file__).resolve().parents[4] / "docs/vectors/passkey-evidence-v1.json"',
+    PurePosixPath("cli/go/aweb/awid/thread_act_test.go"): _consumer(
+        "thread-act-v1.json", '"../../../../docs/vectors/thread-act-v1.json"'
     ),
     PurePosixPath("server/tests/test_human_channels_participants.py"): _consumer(
         "human-channels-participants-v1.json",
@@ -285,15 +321,6 @@ ROOT_CONSUMERS = {
         {"human-channels-v1.json", "human-channels-profile-v1.json"},
         '"../../../docs/vectors/human-channels-v1.json"',
         '"../../../docs/vectors/human-channels-profile-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/hooks/test_passkey_evidence_vector.py"): _consumer(
-        {"passkey-evidence-v1.json", "hook-catalog-v1.json"},
-        'Path(__file__).resolve().parents[3] / "docs" / "vectors" / "passkey-evidence-v1.json"',
-        'Path(__file__).resolve().parents[3] / "docs" / "vectors" / "hook-catalog-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/hooks/test_commitment.py"): _consumer(
-        "hook-catalog-v1.json",
-        'Path(__file__).resolve().parents[3] / "docs" / "vectors" / "hook-catalog-v1.json"',
     ),
     PurePosixPath("cli/go/awid/app_task_authorization_test.go"): _consumer(
         "app-task-authorization-v1.json",
@@ -339,10 +366,6 @@ ROOT_CONSUMERS = {
         "id-certificates-v1.json",
         '"../../../../docs/vectors/id-certificates-v1.json"',
     ),
-    PurePosixPath("cli/go/cmd/aw/who_test.go"): _consumer(
-        "id-certificates-v1.json",
-        '"../../../../docs/vectors/id-certificates-v1.json"',
-    ),
     PurePosixPath("cli/go/cmd/aw/agent_status_test.go"): _consumer(
         "agent-status-v1.json",
         '"../../../../docs/vectors/agent-status-v1.json"',
@@ -351,17 +374,9 @@ ROOT_CONSUMERS = {
         "agent-activity-v1.json",
         '"../../../../docs/vectors/agent-activity-v1.json"',
     ),
-    PurePosixPath("server/tests/test_agent_status_vector.py"): _consumer(
-        "agent-status-v1.json",
-        'Path(__file__).parents[2] / "docs" / "vectors" / "agent-status-v1.json"',
-    ),
-    PurePosixPath("server/tests/test_line_break_refusals.py"): _consumer(
-        "agent-status-v1.json",
-        'Path(__file__).parents[2] / "docs" / "vectors" / "agent-status-v1.json"',
-    ),
-    PurePosixPath("server/tests/test_agent_activity_vector.py"): _consumer(
-        "agent-activity-v1.json",
-        'Path(__file__).parents[2] / "docs" / "vectors" / "agent-activity-v1.json"',
+    PurePosixPath("cli/go/cmd/aw/who_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../docs/vectors/id-certificates-v1.json"',
     ),
     PurePosixPath("awid/tests/test_controller_write_vectors.py"): _consumer(
         "awid-controller-writes-v1.json",
@@ -369,7 +384,7 @@ ROOT_CONSUMERS = {
     ),
     PurePosixPath("cli/go/awid/controller_write_vectors_test.go"): _consumer(
         "awid-controller-writes-v1.json",
-        'filepath.Join("..", "..", "..", "docs", "vectors", "awid-controller-writes-v1.json")',
+        'filepath.Join("testdata", "awid-controller-writes-v1.json")',
     ),
     PurePosixPath("awid/tests/test_controller_request_v2_http.py"): _consumer(
         "awid-controller-request-v2.json",
@@ -386,26 +401,6 @@ ROOT_CONSUMERS = {
     PurePosixPath("server/tests/test_team_certificate_vectors.py"): _consumer(
         "team-certificate-verification-v1.json",
         '(Path(__file__).resolve().parents[2] / "docs/vectors/team-certificate-verification-v1.json")',
-    ),
-    PurePosixPath(
-        "naapp-lib/tests/runtime/test_team_certificate_vectors.py"
-    ): _consumer(
-        "team-certificate-verification-v1.json",
-        '(Path(__file__).resolve().parents[3] / "docs/vectors/team-certificate-verification-v1.json")',
-    ),
-    PurePosixPath(
-        "naapp-lib/tests/runtime/test_member_credential_startup_check.py"
-    ): _consumer(
-        "team-certificate-verification-v1.json",
-        '(Path(__file__).resolve().parents[3] / "docs/vectors/team-certificate-verification-v1.json")',
-    ),
-    PurePosixPath("naapp-lib/tests/hooks/test_team_certificate_vectors.py"): _consumer(
-        "team-certificate-verification-v1.json",
-        '(Path(__file__).resolve().parents[3] / "docs/vectors/team-certificate-verification-v1.json")',
-    ),
-    PurePosixPath("naapp/library/tests/test_team_certificate_vectors.py"): _consumer(
-        "team-certificate-verification-v1.json",
-        '(Path(__file__).resolve().parents[3] / "docs/vectors/team-certificate-verification-v1.json")',
     ),
     PurePosixPath("awid/tests/test_principal_attestation_vectors.py"): _consumer(
         "principal-attestation-v1.json",
@@ -537,151 +532,13 @@ ROOT_CONSUMERS = {
         "team-auth-envelope-v2.json",
         'root / "docs" / "vectors" / "team-auth-envelope-v2.json"',
     ),
-    PurePosixPath("naapp-lib/tests/runtime/test_principal_attestation.py"): _consumer(
-        "principal-attestation-v1.json",
-        '(Path(__file__).parents[3] / "docs" / "vectors" / "principal-attestation-v1.json")',
-    ),
-    PurePosixPath(
-        "naapp-lib/tests/console/test_human_role_holding_identity.py"
-    ): _consumer(
-        "human-role-holding-v1.json",
-        '"docs/vectors/human-role-holding-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/renderer/tests/decision-display.test.mjs"): _consumer(
-        "decision-display-v1.json",
-        '"../../../docs/vectors/decision-display-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/renderer/tests/digests.test.mjs"): _consumer(
-        ("page-format-v1.json", "page-proposal-v1.json"),
-        '"../../../docs/vectors/page-format-v1.json"',
-        '"../../../docs/vectors/page-proposal-v1.json"',
-    ),
-    PurePosixPath("naapp/secrets/tests/test_hook_actions_vector.py"): _consumer(
-        "hook-catalog-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "hook-catalog-v1.json"',
-    ),
-    PurePosixPath("naapp/secrets/tests/test_runner_protocol_vectors.py"): _consumer(
-        {"secrets-runner-protocol-v1.json", "secrets-runner-http-v1.json"},
-        '(Path(__file__).parents[3] / "docs" / "vectors" / "secrets-runner-protocol-v1.json")',
-        '(Path(__file__).parents[3] / "docs" / "vectors" / "secrets-runner-http-v1.json")',
-    ),
-    PurePosixPath("naapp/secrets/runner/tests/test_protocol.py"): _consumer(
-        "secrets-runner-protocol-v1.json",
-        'Path(__file__).resolve().parents[4] / "docs/vectors/secrets-runner-protocol-v1.json"',
-    ),
-    PurePosixPath("naapp/secrets/tests/test_runner_server_protocol.py"): _consumer(
-        "secrets-runner-protocol-v1.json",
-        '(Path(__file__).parents[3] / "docs/vectors/secrets-runner-protocol-v1.json")',
-    ),
-    PurePosixPath("naapp/secrets/tests/test_vector_identifiers.py"): _consumer(
-        "secrets-runner-protocol-v1.json",
-        'ROOT / "docs" / "vectors" / "secrets-runner-protocol-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/renderer/tests/link-client.spec.mjs"): _consumer(
-        "link-request-v1.json",
-        '"../../../docs/vectors/link-request-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/renderer/tests/render.spec.mjs"): _consumer(
-        "page-format-v1.json",
-        '"../../../docs/vectors/page-format-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/src/aweb_naapp/pages/gallery.py"): _consumer(
-        "page-format-v1.json",
-        'Path(__file__).resolve().parents[4] / "docs/vectors/page-format-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/page_store/test_store.py"): _consumer(
-        "page-format-v1.json",
-        'FIXTURE.parents[3] / "vectors/page-format-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/pages/test_page_format_vectors.py"): _consumer(
-        "page-format-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "page-format-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/runtime/capability_links/conftest.py"): _consumer(
-        ("link-capability-v1.json", "link-request-v1.json"),
-        'AWEB_ROOT / "docs" / "vectors" / "link-capability-v1.json"',
-        'AWEB_ROOT / "docs" / "vectors" / "link-request-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/runtime/test_link_request_vectors.py"): _consumer(
-        "link-request-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "link-request-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/pages/test_page_proposal_vectors.py"): _consumer(
-        "page-proposal-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "page-proposal-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/runtime/test_task_request_vectors.py"): _consumer(
-        (
-            "app-task-authorization-v1.json",
-            "app-request-credential-v1.json",
-            "task-answer-v1.json",
-        ),
-        'AWEB_ROOT / "docs" / "vectors" / "app-task-authorization-v1.json"',
-        'AWEB_ROOT / "docs" / "vectors" / "app-request-credential-v1.json"',
-        'AWEB_ROOT / "docs" / "vectors" / "task-answer-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/runtime/test_prepare_vectors.py"): _consumer(
-        "page-action-prepare-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "page-action-prepare-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/runtime/test_usage_vectors.py"): _consumer(
-        ("usage-report-v1.json", "app-usage-credential-v1.json"),
-        'AWEB_ROOT / "docs" / "vectors" / "usage-report-v1.json"',
-        'AWEB_ROOT / "docs" / "vectors" / "app-usage-credential-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/runtime/test_team_auth_vectors.py"): _consumer(
-        "team-auth-envelope-v2.json",
-        'AWEB_ROOT / "docs" / "vectors" / "team-auth-envelope-v2.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/hooks/test_catalog.py"): _consumer(
-        "hook-catalog-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "hook-catalog-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/hooks/test_binding_cases.py"): _consumer(
-        "hook-binding-cases-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "hook-binding-cases-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/egress/test_url_vectors.py"): _consumer(
-        "egress-url-v2.json",
-        'AWEB_ROOT / "docs" / "vectors" / "egress-url-v2.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/egress/test_addresses.py"): _consumer(
-        "egress-address-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "egress-address-v1.json"',
-    ),
     PurePosixPath("scripts/vm-gate/tests/test_merak.py"): _consumer(
         "egress-address-v1.json",
         '/ "docs/vectors/egress-address-v1.json"',
     ),
-    PurePosixPath("naapp-lib/tests/hooks/test_envelope_vector_payloads.py"): _consumer(
-        {"hook-catalog-v1.json", "hook-event-envelope-v1.json"},
-        '(AWEB_ROOT / "docs" / "vectors" / "hook-event-envelope-v1.json")',
-        '(AWEB_ROOT / "docs" / "vectors" / "hook-catalog-v1.json")',
-    ),
-    PurePosixPath("naapp-lib/tests/hooks/test_envelope.py"): _consumer(
-        {"hook-catalog-v1.json", "hook-event-envelope-v1.json"},
-        '(AWEB_ROOT / "docs" / "vectors" / "hook-event-envelope-v1.json")',
-        '(AWEB_ROOT / "docs" / "vectors" / "hook-catalog-v1.json")',
-    ),
-    PurePosixPath("naapp-lib/tests/hooks/test_delivery.py"): _consumer(
-        "hook-delivery-credential-v2.json",
-        '(AWEB_ROOT / "docs" / "vectors" / "hook-delivery-credential-v2.json")',
-    ),
-    PurePosixPath("naapp-lib/tests/hooks/test_envelope_bound.py"): _consumer(
-        "hook-catalog-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "hook-catalog-v1.json"',
-    ),
-    PurePosixPath("naapp/logs/tests/test_manifest.py"): _consumer(
-        "hook-catalog-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "hook-catalog-v1.json"',
-    ),
     PurePosixPath("cli/go/internal/logschain/vectors_test.go"): _consumer(
         "logs-chain-v1.json",
         '"../../../../docs/vectors/logs-chain-v1.json"',
-    ),
-    PurePosixPath("naapp/logs/tests/chain_vector.py"): _consumer(
-        "logs-chain-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "logs-chain-v1.json"',
     ),
     PurePosixPath("cli/go/internal/logschain/bundle_vectors_test.go"): _consumer(
         "logs-export-v1.json",
@@ -690,34 +547,6 @@ ROOT_CONSUMERS = {
     PurePosixPath("cli/go/cmd/aw/audit_verify_binary_test.go"): _consumer(
         "logs-export-v1.json",
         '"../../../../docs/vectors/logs-export-v1.json"',
-    ),
-    PurePosixPath("naapp/logs/tests/export_vector.py"): _consumer(
-        "logs-export-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "logs-export-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/hooks/test_owner_act_vector.py"): _consumer(
-        "owner-act-v1.json",
-        '(AWEB_ROOT / "docs" / "vectors" / "owner-act-v1.json")',
-    ),
-    PurePosixPath("naapp-lib/tests/hooks/test_producer.py"): _consumer(
-        "hook-catalog-v1.json",
-        '(AWEB_ROOT / "docs" / "vectors" / "hook-catalog-v1.json")',
-    ),
-    PurePosixPath("naapp-lib/tests/hooks/test_packaged_catalog.py"): _consumer(
-        "hook-catalog-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "hook-catalog-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/hooks/test_owner_act_signing.py"): _consumer(
-        "owner-act-v1.json",
-        '(AWEB_ROOT / "docs" / "vectors" / "owner-act-v1.json")',
-    ),
-    PurePosixPath("naapp-lib/tests/hooks/test_owner_act_delivery_vector.py"): _consumer(
-        "owner-act-delivery-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "owner-act-delivery-v1.json"',
-    ),
-    PurePosixPath("naapp-lib/tests/test_manifest_v3.py"): _consumer(
-        "owner-act-delivery-v1.json",
-        'AWEB_ROOT / "docs" / "vectors" / "owner-act-delivery-v1.json"',
     ),
     PurePosixPath(
         "cli/go/internal/appmanifest/owner_act_manifest_vectors_test.go"
@@ -741,10 +570,6 @@ ROOT_CONSUMERS = {
         "owner-act-delivery-v1.json",
         '"../../../../docs/vectors/owner-act-delivery-v1.json"',
     ),
-    PurePosixPath("naapp/secrets/tests/test_team_journey_injectors.py"): _consumer(
-        "owner-act-delivery-v1.json",
-        'Path(__file__).resolve().parents[3] / "docs/vectors/owner-act-delivery-v1.json"',
-    ),
     PurePosixPath("cli/go/cmd/aw/app_requester_test.go"): _consumer(
         "id-certificates-v1.json",
         '"../../../../docs/vectors/id-certificates-v1.json"',
@@ -752,12 +577,6 @@ ROOT_CONSUMERS = {
     PurePosixPath("cli/go/cmd/aw/app_role_test.go"): _consumer(
         "owner-act-delivery-v1.json",
         '"../../../../docs/vectors/owner-act-delivery-v1.json"',
-    ),
-    PurePosixPath(
-        "naapp-lib/tests/console/test_human_role_holding_identity.py"
-    ): _consumer(
-        "human-role-holding-v1.json",
-        'Path(__file__).resolve().parents[3] / "docs/vectors/human-role-holding-v1.json"',
     ),
     PurePosixPath("cli/go/internal/hookevent/vectors_test.go"): _consumer(
         {
@@ -869,9 +688,9 @@ ROOT_CONSUMERS = {
         "e2ee-v2-cross-language.json",
         'new URL("../../../docs/vectors/e2ee-v2-cross-language.json", import.meta.url)',
     ),
-    PurePosixPath("packages/channel-core/test/activity_vector.test.ts"): _consumer(
-        "agent-activity-v1.json",
-        'new URL("../../../docs/vectors/agent-activity-v1.json", import.meta.url)',
+    PurePosixPath("packages/channel-core/test/thread_act.test.ts"): _consumer(
+        "thread-act-v1.json",
+        'new URL("../../../docs/vectors/thread-act-v1.json", import.meta.url)',
     ),
     PurePosixPath(
         "packages/channel-core/test/id_certificates_codec.test.ts"
@@ -987,6 +806,10 @@ ROOT_CONSUMERS = {
         "federation-authority-state-v1.json",
         'VECTOR = ROOT / "docs/vectors/federation-authority-state-v1.json"',
     ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/id_grant_test.go"): _consumer(
+        "standing-integration-codes-v1.json",
+        'filepath.Join("..", "..", "..", "..", "..", "docs", "vectors", "standing-integration-codes-v1.json")',
+    ),
 }
 PACKAGE_GUARDS = {
     PurePosixPath("Makefile"): (
@@ -1002,20 +825,31 @@ PACKAGE_GUARDS = {
         'tmp_path.glob("aweb-*.tar.gz")',
         'assert not any("/docs/vectors/" in name',
     ),
-    PurePosixPath("naapp/folio/tests/aweb_layout.py"): (
-        '_AWEB_MARKER = ("server", "pyproject.toml")',
-        "candidate = root.joinpath(*parts)",
-    ),
 }
 NON_CONSUMING_CODE_REFERENCES = {
+    PurePosixPath("cli/go/aweb/cmd/aweb/wake.go"): (
+        "docs/vectors/standing-wake-delta-v1.json",
+    ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/wake_test.go"): (
+        "docs/vectors/standing-wake-delta-v1.json",
+    ),
+    PurePosixPath("cli/go/aweb/internal/standingwake/store.go"): (
+        "docs/vectors/standing-wake-delta-v1.json",
+    ),
     PurePosixPath("cli/go/awid/registry_origin.go"): (
         "vectors/atomic-address-claim-v1.json",
     ),
+    PurePosixPath("cli/go/aweb/internal/frameworkbundle/doc.go"): (
+        "docs/vectors/framework-bundle-digest-v1.json",
+    ),
+    PurePosixPath("scripts/framework-bundle.mjs"): (
+        "docs/vectors/framework-bundle-digest-v1.json",
+    ),
+    PurePosixPath("cli/go/aweb/internal/releasepair/doc.go"): (
+        "docs/vectors/framework-bundle-digest-v1.json",
+    ),
     PurePosixPath("awid/src/awid/external_authority.py"): (
         "federation-origin-ip-v1.json",
-    ),
-    PurePosixPath("scripts/generate_owner_act_delivery_vector.py"): (
-        "docs/vectors/owner-act-delivery-v1.json",
     ),
     PurePosixPath("scripts/freeze_human_channels_presence.py"): (
         "docs/vectors/human-channels-presence-v1.json",
@@ -1033,30 +867,48 @@ NON_CONSUMING_CODE_REFERENCES = {
     PurePosixPath("cli/go/awid/human_channels_contract.go"): (
         "docs/vectors/human-channels-profile-v1.json",
     ),
-    PurePosixPath("naapp/folio/tests/test_surfaces.py"): (
-        'decoy / "docs" / "vectors" / "team-auth-envelope-v2.json"',
-        "assert not is_aweb_root(decoy)",
-    ),
-    PurePosixPath("naapp/library/tests/test_surfaces.py"): (
-        "https://github.com/awebai/aweb/blob/main/cli/go/internal/conformance/",
-        'vectors/team-auth-envelope-v2.json"',
-    ),
 }
+# aweb's own copy of the Go packages it shares with the frozen aw (made by
+# scripts/copy-aweb-go-packages.py, retained in commit c4d727c2f3) sits under
+# cli/go/aweb/, one directory deeper than its source. A tracked copy is
+# classified as its source is, with each repository-root path one directory
+# deeper.
+AWEB_COPY_ROOT = PurePosixPath("cli/go/aweb")
+GO_ROOT = PurePosixPath("cli/go")
+
+
+def _one_directory_deeper(marker: str) -> str:
+    """Add one ".." argument to a filepath.Join run, or one "../" to a
+    relative string; a marker with neither is unchanged."""
+    deeper = re.sub(r'"\.\.",(\s*)', r'"..",\1"..",\1', marker, count=1)
+    if deeper != marker:
+        return deeper
+    return re.sub(r'"((?:\.\./)+)', r'"../\1', marker, count=1)
+
+
+def _with_aweb_copies(
+    table: Mapping[PurePosixPath, object],
+    tracked: set[PurePosixPath],
+    classify: Callable[[object], object] = lambda value: value,
+) -> dict[PurePosixPath, object]:
+    copies = {
+        AWEB_COPY_ROOT / path.relative_to(GO_ROOT): classify(value)
+        for path, value in table.items()
+        if path.is_relative_to(GO_ROOT)
+        and not path.is_relative_to(AWEB_COPY_ROOT)
+        and AWEB_COPY_ROOT / path.relative_to(GO_ROOT) in tracked
+    }
+    return {**table, **copies}
+
+
+def _deeper_consumer(spec: ConsumerSpec) -> ConsumerSpec:
+    return ConsumerSpec(
+        spec.vector_names,
+        tuple(_one_directory_deeper(marker) for marker in spec.root_markers),
+    )
+
+
 CODE_SUFFIXES = {".go", ".js", ".mjs", ".py", ".ts", ".tsx"}
-REFERENCE_CONSUMERS = {
-    PurePosixPath("naapp-lib/src/aweb_naapp/reference.py"): (
-        "cli/go/internal/conformance/",
-        "vectors/team-auth-envelope-v2.json",
-        "<code>cli/go/internal/conformance/vectors/team-auth-envelope-v2.json</code>",
-    ),
-    PurePosixPath("naapp/library/tests/golden/reference.html"): (
-        (
-            "https://github.com/awebai/aweb/blob/main/cli/go/internal/conformance/"
-            "vectors/team-auth-envelope-v2.json"
-        ),
-        "<code>cli/go/internal/conformance/vectors/team-auth-envelope-v2.json</code>",
-    ),
-}
 TEXT_SUFFIXES = {
     ".go",
     ".html",
@@ -1165,6 +1017,11 @@ def check(
     tracked_set = set(tracked_files)
     read = _reader(root, overrides)
     failures: list[str] = []
+    root_consumers = _with_aweb_copies(ROOT_CONSUMERS, tracked_set, _deeper_consumer)
+    non_consuming_code_references = _with_aweb_copies(
+        NON_CONSUMING_CODE_REFERENCES, tracked_set
+    )
+    frozen_released_copies = _with_aweb_copies(FROZEN_RELEASED_COPIES, tracked_set)
 
     vector_roots = {
         candidate for path in tracked_files if (candidate := _vector_root(path))
@@ -1197,6 +1054,7 @@ def check(
             path.parent == PUBLIC_ROOT
             or path.suffix != ".json"
             or path in MANAGED_PUBLIC_COPIES
+            or path in frozen_released_copies
         ):
             continue
         if path.name in public_vectors:
@@ -1236,16 +1094,15 @@ def check(
             )
 
     required_files = (
-        *ROOT_CONSUMERS,
-        *REFERENCE_CONSUMERS,
+        *root_consumers,
         *PACKAGE_GUARDS,
-        *NON_CONSUMING_CODE_REFERENCES,
+        *non_consuming_code_references,
     )
     for path in required_files:
         if path not in tracked_set:
             failures.append(f"missing declared vector consumer: {path}")
 
-    for consumer, spec in ROOT_CONSUMERS.items():
+    for consumer, spec in root_consumers.items():
         if consumer not in tracked_set:
             continue
         source = read(consumer).decode("utf-8")
@@ -1267,9 +1124,8 @@ def check(
                 )
 
     classified_code_references = (
-        set(ROOT_CONSUMERS)
-        | set(REFERENCE_CONSUMERS)
-        | set(NON_CONSUMING_CODE_REFERENCES)
+        set(root_consumers)
+        | set(non_consuming_code_references)
         | {PurePosixPath("scripts/check_vector_provenance.py")}
     )
     for path in tracked_files:
@@ -1288,7 +1144,7 @@ def check(
                 f"{', '.join(unclassified_vector_names)}"
             )
 
-    for reference_guard, markers in NON_CONSUMING_CODE_REFERENCES.items():
+    for reference_guard, markers in non_consuming_code_references.items():
         if reference_guard not in tracked_set:
             continue
         source = read(reference_guard).decode("utf-8")
@@ -1323,16 +1179,6 @@ def check(
                 f"{GO_CONSUMER} does not exercise the managed team-auth package copy"
             )
 
-    for consumer, markers in REFERENCE_CONSUMERS.items():
-        if consumer not in tracked_set:
-            continue
-        source = read(consumer).decode("utf-8")
-        for marker in markers:
-            if marker not in source:
-                failures.append(
-                    f"{consumer} does not link the managed root-checked team-auth copy"
-                )
-
     stale_server_reference = "server/docs/" + "vectors/"
     root_mirror_reference = "cli/go/internal/conformance/" + "vectors/"
     for path in tracked_files:
@@ -1349,16 +1195,22 @@ def check(
         for name in public_vectors:
             if root_mirror_reference + name not in text:
                 continue
-            managed_reference = (
-                name == "team-auth-envelope-v2.json" and path in REFERENCE_CONSUMERS
-            )
-            if not managed_reference:
-                failures.append(f"reference bypasses root authority for {name}: {path}")
+            failures.append(f"reference bypasses root authority for {name}: {path}")
 
     for path, (size, digest) in PREACTIVATION_INPUT_PINS.items():
         body = read(path)
         if len(body) != size or hashlib.sha256(body).hexdigest() != digest:
             failures.append(f"pre-activation input changed: {path}")
+
+    for copy, (authority, size, digest) in frozen_released_copies.items():
+        if copy not in tracked_set:
+            failures.append(f"missing frozen released copy: {copy}")
+            continue
+        if authority not in tracked_set:
+            failures.append(f"missing authority for frozen released copy: {copy}")
+        body = read(copy)
+        if len(body) != size or hashlib.sha256(body).hexdigest() != digest:
+            failures.append(f"frozen released copy changed: {copy}")
 
     return sorted(set(failures))
 
@@ -1384,6 +1236,28 @@ def self_test(root: Path) -> None:
     baseline = check(root, tracked)
     if baseline:
         raise AssertionError(f"baseline provenance check is not green: {baseline}")
+
+    # aweb's copy of a consumer is classified as its source, one directory
+    # deeper: the deeper root passes and the source's own depth is refused.
+    source_consumer = PurePosixPath("cli/go/awid/team_claim_artifact_test.go")
+    copy_consumer = AWEB_COPY_ROOT / source_consumer.relative_to(GO_ROOT)
+    with_copy = tuple(dict.fromkeys((*tracked, copy_consumer)))
+    source_bytes = read_bytes(root, source_consumer)
+    deeper_copy = source_bytes.replace(
+        b'filepath.Join("..", "..", "..", "docs"',
+        b'filepath.Join("..", "..", "..", "..", "docs"',
+    )
+    if deeper_copy == source_bytes:
+        raise AssertionError("copy control must deepen the consumer's root")
+    if failures := check(root, with_copy, {copy_consumer: deeper_copy}):
+        raise AssertionError(f"aweb copy one directory deeper refused: {failures}")
+    _expect_mutation(
+        "aweb copy reading at its source's depth",
+        root,
+        with_copy,
+        overrides={copy_consumer: source_bytes},
+        expected="does not resolve the repository-root authority",
+    )
 
     formatted_consumer = PurePosixPath("server/tests/test_id_chain_request_auth.py")
     original = read_bytes(root, formatted_consumer)
@@ -1470,18 +1344,6 @@ def self_test(root: Path) -> None:
         add=(PurePosixPath("other/tests/vectors/private.json"),),
         expected="unclassified vector roots",
     )
-    reference_consumer = next(iter(REFERENCE_CONSUMERS))
-    reference = read_bytes(root, reference_consumer).replace(
-        b"cli/go/internal/conformance/",
-        b"server/docs/",
-    )
-    _expect_mutation(
-        "consumer path bypass",
-        root,
-        tracked,
-        overrides={reference_consumer: reference},
-        expected="does not link the managed root-checked team-auth copy",
-    )
     arbitrary_mirror = PurePosixPath("server/tests/fixtures/identity-log-v1.json")
     _expect_mutation(
         "arbitrary-directory public mirror",
@@ -1531,6 +1393,14 @@ def self_test(root: Path) -> None:
             a2a_mirror: read_bytes(root, PUBLIC_ROOT / a2a_mirror.name),
         },
         expected="does not resolve the repository-root authority",
+    )
+    frozen_copy = next(iter(FROZEN_RELEASED_COPIES))
+    _expect_mutation(
+        "rewritten frozen released copy",
+        root,
+        tracked,
+        overrides={frozen_copy: read_bytes(root, frozen_copy) + b"\n"},
+        expected="frozen released copy changed",
     )
     _expect_rewritten_input_refused(root, tracked)
 

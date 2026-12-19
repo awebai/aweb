@@ -45,9 +45,10 @@ async def _rotate(env, new_did):
             "domain": "local",
             "operation": "rotate_team_key",
             "name": "base",
+            "expected_team_did_key": env.team[1],
             "new_team_did_key": new_did,
         },
-        {"new_team_did_key": new_did},
+        {"expected_team_did_key": env.team[1], "new_team_did_key": new_did},
     )
 
 

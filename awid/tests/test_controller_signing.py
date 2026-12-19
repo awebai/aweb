@@ -65,7 +65,7 @@ def test_team_bytes_cover_the_body_and_the_audience():
         operation="create_team",
         body=canonical_json_bytes(request().parameters),
         timestamp=TS,
-        claims={"name": "team"},
+        claims={"name": "team", "team_did_key": NEW_KEY},
     )
 
 
@@ -96,6 +96,7 @@ def test_request_freezes_nested_input_and_returns_detached_parameters():
         "operation": "team_rotate",
         "domain": "example.com",
         "name": "team",
+        "expected_team_did_key": KEY,
         "new_team_did_key": NEW_KEY,
         "resigned_records": {"team_custodians": []},
     }

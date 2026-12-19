@@ -1,0 +1,446 @@
+{
+  "schema": "aweb.trust.team-key-act-timestamp.v1",
+  "description": "Timestamps of signed team key acts as the SDK reads them (awid.utc_timestamps.parse_zoned_timestamp, ZonedTimestampProfile.SIGNED_TEAM_KEY_ACT, on CPython 3.12). Expected values were produced by that reader.",
+  "vectors": [
+    {
+      "name": "RFC 3339 UTC with Z",
+      "timestamp": "2026-12-06T12:00:00Z",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "space separator and +00:00",
+      "timestamp": "2026-12-06 12:00:00+00:00",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "T separator and +0000",
+      "timestamp": "2026-12-06T12:00:00+0000",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "microseconds",
+      "timestamp": "2026-12-06T12:00:00.123456Z",
+      "valid": true,
+      "instant_us": "1796558400123456",
+      "offset_us": "0"
+    },
+    {
+      "name": "one fraction digit",
+      "timestamp": "2026-12-06T12:00:00.5Z",
+      "valid": true,
+      "instant_us": "1796558400500000",
+      "offset_us": "0"
+    },
+    {
+      "name": "fraction beyond microseconds is truncated",
+      "timestamp": "2026-12-06T12:00:00.1234567891+00:00",
+      "valid": true,
+      "instant_us": "1796558400123456",
+      "offset_us": "0"
+    },
+    {
+      "name": "comma fraction",
+      "timestamp": "2026-12-06T12:00:00,5+00:00",
+      "valid": true,
+      "instant_us": "1796558400500000",
+      "offset_us": "0"
+    },
+    {
+      "name": "negative offset",
+      "timestamp": "2026-12-06T07:00:00-05:00",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "-18000000000"
+    },
+    {
+      "name": "offset hours only",
+      "timestamp": "2026-12-06T17:00:00+05",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "18000000000"
+    },
+    {
+      "name": "offset with seconds",
+      "timestamp": "2026-12-06T17:30:15+05:30:15",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "19815000000"
+    },
+    {
+      "name": "offset with a fraction",
+      "timestamp": "2026-12-06T17:30:15+05:30:15.5",
+      "valid": true,
+      "instant_us": "1796558399500000",
+      "offset_us": "19815500000"
+    },
+    {
+      "name": "negative offset with a fraction",
+      "timestamp": "2026-12-06T06:29:44-05:30:15.5",
+      "valid": true,
+      "instant_us": "1796558399500000",
+      "offset_us": "-19815500000"
+    },
+    {
+      "name": "an offset fraction beyond microseconds",
+      "timestamp": "2026-12-06T17:30:15+05:30:15.1234567",
+      "valid": true,
+      "instant_us": "1796558399876544",
+      "offset_us": "19815123456"
+    },
+    {
+      "name": "a fraction of a zero offset is UTC",
+      "timestamp": "2026-12-06T12:00:00+00:00:00.5",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "offset minutes are not range checked",
+      "timestamp": "2026-12-06T12:00:00+01:99",
+      "valid": true,
+      "instant_us": "1796548860000000",
+      "offset_us": "9540000000"
+    },
+    {
+      "name": "offset just under a day",
+      "timestamp": "2026-12-06T12:00:00+23:59:59.999999",
+      "valid": true,
+      "instant_us": "1796472000000001",
+      "offset_us": "86399999999"
+    },
+    {
+      "name": "offset of a day",
+      "timestamp": "2026-12-06T12:00:00+24:00",
+      "valid": false
+    },
+    {
+      "name": "negative zero offset",
+      "timestamp": "2026-12-06T12:00:00-00:00",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "lowercase t separator",
+      "timestamp": "2026-12-06t12:00:00Z",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "any one character separates date and time",
+      "timestamp": "2026-12-06_12:00:00Z",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "a multi-byte separator",
+      "timestamp": "2026-12-06\u00a012:00:00Z",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "two separator characters",
+      "timestamp": "2026-12-06TT12:00:00Z",
+      "valid": false
+    },
+    {
+      "name": "basic date and time",
+      "timestamp": "20261206T120000Z",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "week date",
+      "timestamp": "2026-W49-7T12:00:00Z",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "basic week date",
+      "timestamp": "2026W497T12:00:00Z",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "week without a day is its Monday",
+      "timestamp": "2026-W49T12:00:00Z",
+      "valid": true,
+      "instant_us": "1796040000000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "a week date, a dash, then the time",
+      "timestamp": "2026-W49-12:00:00Z",
+      "valid": true,
+      "instant_us": "1796040000000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "week 53 of a leap year starting on Wednesday",
+      "timestamp": "2020-W53-1T00:00:00Z",
+      "valid": true,
+      "instant_us": "1609113600000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "week 53 of a year starting on Thursday",
+      "timestamp": "2026-W53-1T00:00:00Z",
+      "valid": true,
+      "instant_us": "1798416000000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "week 53 of a 52-week year",
+      "timestamp": "2025-W53-1T00:00:00Z",
+      "valid": false
+    },
+    {
+      "name": "week 0",
+      "timestamp": "2026-W00-1T00:00:00Z",
+      "valid": false
+    },
+    {
+      "name": "weekday 8",
+      "timestamp": "2026-W49-8T00:00:00Z",
+      "valid": false
+    },
+    {
+      "name": "hour only",
+      "timestamp": "2026-12-06T12Z",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "hour and minute",
+      "timestamp": "2026-12-06T12:00Z",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "basic time and offset",
+      "timestamp": "2026-12-06T120000+0000",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "a fraction after the hour",
+      "timestamp": "2026-12-06T12.5Z",
+      "valid": true,
+      "instant_us": "1796558400500000",
+      "offset_us": "0"
+    },
+    {
+      "name": "a fourth time field reads as a fraction",
+      "timestamp": "2026-12-06T12:00:00:5Z",
+      "valid": true,
+      "instant_us": "1796558400500000",
+      "offset_us": "0"
+    },
+    {
+      "name": "a time separator just before the zone",
+      "timestamp": "2026-12-06T12:Z",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "an empty fraction just before the zone",
+      "timestamp": "2026-12-06T12:00:00.Z",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "text after truncated fraction digits before a zone",
+      "timestamp": "2026-12-06T12:00:00.1234567x+00:00",
+      "valid": true,
+      "instant_us": "1796558400123456",
+      "offset_us": "0"
+    },
+    {
+      "name": "text after the time without a zone",
+      "timestamp": "2026-12-06T12:00:00x",
+      "valid": false
+    },
+    {
+      "name": "an empty fraction without a zone",
+      "timestamp": "2026-12-06T12:00:00.",
+      "valid": false
+    },
+    {
+      "name": "mixed time separators",
+      "timestamp": "2026-12-06T12:0000Z",
+      "valid": false
+    },
+    {
+      "name": "a single-digit minute",
+      "timestamp": "2026-12-06T12:0Z",
+      "valid": false
+    },
+    {
+      "name": "Z after an offset",
+      "timestamp": "2026-12-06T12:00:00+00:00Z",
+      "valid": false
+    },
+    {
+      "name": "leap day",
+      "timestamp": "2024-02-29T12:00:00Z",
+      "valid": true,
+      "instant_us": "1709208000000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "February 29 of a common year",
+      "timestamp": "2026-02-29T12:00:00Z",
+      "valid": false
+    },
+    {
+      "name": "earliest year",
+      "timestamp": "0001-01-01T00:00:00Z",
+      "valid": true,
+      "instant_us": "-62135596800000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "an instant before the earliest year",
+      "timestamp": "0001-01-01T00:00:00+05:00",
+      "valid": true,
+      "instant_us": "-62135614800000000",
+      "offset_us": "18000000000"
+    },
+    {
+      "name": "latest instant",
+      "timestamp": "9999-12-31T23:59:59.999999Z",
+      "valid": true,
+      "instant_us": "253402300799999999",
+      "offset_us": "0"
+    },
+    {
+      "name": "year 0",
+      "timestamp": "0000-01-01T00:00:00Z",
+      "valid": false
+    },
+    {
+      "name": "month 13",
+      "timestamp": "2026-13-01T00:00:00Z",
+      "valid": false
+    },
+    {
+      "name": "day 0",
+      "timestamp": "2026-12-00T00:00:00Z",
+      "valid": false
+    },
+    {
+      "name": "hour 24",
+      "timestamp": "2026-12-06T24:00:00Z",
+      "valid": false
+    },
+    {
+      "name": "a leap second",
+      "timestamp": "2026-12-06T23:59:60Z",
+      "valid": false
+    },
+    {
+      "name": "no zone",
+      "timestamp": "2026-12-06T12:00:00",
+      "valid": false
+    },
+    {
+      "name": "date only",
+      "timestamp": "2026-12-06",
+      "valid": false
+    },
+    {
+      "name": "date and Z only",
+      "timestamp": "2026-12-06Z",
+      "valid": false
+    },
+    {
+      "name": "a time separator and no time",
+      "timestamp": "2026-12-06T",
+      "valid": false
+    },
+    {
+      "name": "lowercase z is not a zone",
+      "timestamp": "2026-12-06T12:00:00z",
+      "valid": false
+    },
+    {
+      "name": "leading space",
+      "timestamp": " 2026-12-06T12:00:00Z",
+      "valid": false
+    },
+    {
+      "name": "trailing space",
+      "timestamp": "2026-12-06T12:00:00Z ",
+      "valid": false
+    },
+    {
+      "name": "trailing newline",
+      "timestamp": "2026-12-06T12:00:00Z\n",
+      "valid": false
+    },
+    {
+      "name": "a space before the offset",
+      "timestamp": "2026-12-06T12:00:00 +00:00",
+      "valid": true,
+      "instant_us": "1796558400000000",
+      "offset_us": "0"
+    },
+    {
+      "name": "a NUL after the zone",
+      "timestamp": "2026-12-06T12:00:00Z\u0000x",
+      "valid": false
+    },
+    {
+      "name": "non-ASCII digits",
+      "timestamp": "\uff12\uff10\uff12\uff16-12-06T12:00:00Z",
+      "valid": false
+    },
+    {
+      "name": "inconsistent date dashes",
+      "timestamp": "2026-1206T12:00:00Z",
+      "valid": false
+    },
+    {
+      "name": "a single-digit day",
+      "timestamp": "2026-12-6T12:00:00Z",
+      "valid": false
+    },
+    {
+      "name": "a sign without an offset",
+      "timestamp": "2026-12-06T12:00:00+",
+      "valid": false
+    },
+    {
+      "name": "a one-digit offset",
+      "timestamp": "2026-12-06T12:00:00+0",
+      "valid": false
+    },
+    {
+      "name": "empty",
+      "timestamp": "",
+      "valid": false
+    },
+    {
+      "name": "not a timestamp",
+      "timestamp": "yesterday",
+      "valid": false
+    }
+  ]
+}

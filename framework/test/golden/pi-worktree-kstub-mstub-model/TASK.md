@@ -1,0 +1,12 @@
+# Instance briefing: dev-pi-worktree-kstub-mstub-model
+
+You are instance "dev-pi-worktree-kstub-mstub-model" of agent "dev".
+- Home: <base>/deployment/agents/dev/instances/dev-pi-worktree-kstub-mstub-model
+- Work tree: ./work — a dedicated git worktree of <base>/deployment/ws on branch "agents/dev-pi-worktree-kstub-mstub-model" — commit freely there
+- Do all repository work inside ./work. Read ./work/AGENTS.md or ./work/CLAUDE.md first if present.
+- Knowledge: keep STATE.md current and drop working notes in notes/.
+- Messaging: you are reachable as dev-pi-worktree-kstub-mstub-model.
+
+## Task
+
+Freeze the externally meaningful outputs of spawn and retire.

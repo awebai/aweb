@@ -210,21 +210,46 @@ unchanged. ID-status reads are public and spend only the source-IP budget;
 there is no signed caller-key budget.
 Every registry route with an IP limiter accepts this rate-only exemption.
 Missing, wrong or unconfigured service credentials retain the public budgets.
-Public callers keep the existing 10/hour DID, namespace and team creation
-limits and 30/hour encryption-key, certificate and address registration limits.
-Visibility changes and team deletion allow 300/hour and certificate revocation
-1000/hour per IP: each already needs a controller signature, so the public
-budget only stops a runaway client. Principal-attestation record publishes
-allow 3000/hour per IP before authentication, and 2500/hour per team, charged
-only after the team-controller signature verifies, so unauthenticated traffic
-cannot spend a team's allowance. A 1,000-certificate backfill, about 2,000
-records, fits within one hour.
 It never authorizes a write, and must not be shared with
 clients or sent to a discovered external registry. Missing credentials use the
 normal visibility and public-IP rules. A wrong presented credential grants no
 private read access, uses those limits, and emits the stable
 `awid_service_credential_rejected` telemetry event without logging the secret.
 An unconfigured deployment accepts no token and keeps the public-IP limits.
+
+**What a signed write counts against.** A write counts against whoever signed
+it once the registry has verified that signer's authority, and not against the
+address it came from: a company behind one address has one address but many
+teams and identities. Until then, and if the check fails, it counts against
+the address, whose limit also refuses it before the check. A verified write
+refused for its content is still the signer's. A signer past its own limit is
+answered 429, nothing is written, and the refusal counts against the address.
+
+| Signer | Operations | Per hour |
+| --- | --- | --- |
+| The team | `certificate_register`, `certificate_revoke` | 1000 |
+| | `attestation_record_publish` | 2500 |
+| | `team_update` | 300 |
+| | `team_server_publish` | 30 |
+| The namespace | `address_register`, `address_update`, `address_delete`, `address_reassign`, `address_atomic_claim` | 1000 |
+| | `team_create`, `team_delete` | 300 |
+| | `team_rotate`, `namespace_update`, `namespace_rotate` | 30 |
+| | `namespace_delete` | 10 |
+| The identity | `did_update`, `did_encryption_key_publish` | 30 |
+| The issuing identity | `id_certificate_register` | 300 |
+| The revoking identity or namespace | `id_certificate_revoke` | 300 |
+
+By address, a verified signer's operations allow 300 an hour, `certificate_revoke`
+1000 and `attestation_record_publish` 3000.
+
+These always count against the address: DID registration and namespace
+registration (10 an hour each), because anybody can make keys and the registry
+holds no signer for them yet; an ID certificate issued by a namespace, whose
+limit would otherwise be shared by everyone enrolling under that domain;
+`namespace_reverify`, which is unsigned; A2A publications; and a repeat of an
+ID certificate or team-server record the registry already holds, or another
+assertion for an encryption key it already holds, because somebody other than
+its signer can send one.
 
 Each exempted request increments a process-local counter for its fixed bucket
 name. AWID emits `event=awid_service_exempt metric=awid_service_exempt
@@ -233,6 +258,25 @@ providing positive evidence that the shared credential matches without logging
 every request. Values are cumulative per bucket for that application process
 and reset on restart; they are not per-event increments or a cross-worker total.
 The event contains no credential, client IP or identity.
+
+### Rate limits for a company behind one address
+
+Public reads count against the address they come from, and an office has one.
+`AWID_RATE_LIMITS` sets a deployment's own limits by name, as comma-separated
+`name=requests` pairs. Each replaces how many requests that limit allows in its
+window; the window, a minute for reads and an hour for writes, stays. An unknown
+name, a name set twice or a number below 1 prevents startup.
+
+This value serves fifty people behind one address, all adding a machine,
+starting an agent and reading mail in the same minute:
+
+```
+AWID_RATE_LIMITS=id_certificate_status=600,certificate_status=1200,certificate_fetch=600,certificate_list=600,team_get=600,team_server_get=600,revocation_list=600,did_key=600,did_register=200
+```
+
+The limits still apply, so an unauthenticated caller at that address is refused
+past them. `did_register` is an hour's limit: raising it lets one address
+register that many identities.
 
 ### Client IP rate attribution
 
@@ -257,7 +301,10 @@ membership is not independent ingress authentication. This model requires the
 private network to be restricted to the operator's services; an operator with
 untrusted private callers needs a different ingress trust boundary. The ASGI
 host must preserve the socket peer: keep Uvicorn's `FORWARDED_ALLOW_IPS` at its
-loopback default rather than adding private ranges or `*`.
+loopback default rather than adding private ranges or `*`. The one exception
+is `*` where the only way in from the internet is a proxy that replaces
+`X-Forwarded-For`, and only the operator's own services can reach the registry
+directly, as in `server/docker-compose.own.yml`.
 
 This selects rate-limit buckets only. Service-token exemptions and route
 authentication and write authority are unchanged. The Cloud resolver remains
@@ -332,6 +379,111 @@ registration signed by the child and the new parent; see
 [id-certificates.md](id-certificates.md#namespace-continuity-and-replacement).
 This does not revoke team credentials or every stored-controller registry write.
 
+### Public organisation record
+
+The selected registry publishes the organisation's signed, applied record for
+its DNS-backed namespace. Anyone can read and verify it without access to the
+definition repository. The record carries identifiers, never display names or
+addresses. It lists the teams in the applied definition, with each team's
+declared machines, its permanent agents' configuration and its operations. It
+carries no membership and no people: who is in each team, people and agents,
+is held only by the registry, through team keys and team-signed certificates.
+Declaring a permanent agent in the record does not admit it, and an agent's
+configured owner is a reference in that configuration, not a statement that
+the owner is a member. Started agents stay out of the definition and record
+even when they hold a team certificate. Record size follows definition size.
+
+The namespace controller signs the organisation record under the current
+namespace authority. Hosted and self-hosted organisations use the same record
+and verification rule. The verifier selects the registry through existing
+issuer selection, obtains the current record over its authenticated channel,
+and checks the namespace, issuer and controller signature. A cached signed
+copy alone does not establish that it is still the current applied record.
+
+`aw org create` establishes the initial public state. `aw org apply`, run by
+an admin or an automation authorised by the admin team, applies the reviewed
+definition with the existing controller and team authorities. The definition
+is read either from a Git commit or from a file outside Git; both receive the
+same checks and signature. The registry makes the signed record and its
+`definition_commit` visible together, only once the authorised change is
+applied. A merged file, incomplete apply or unauthorised request cannot advance
+the record. The signed applied record, not a Git commit, is the evidence that
+the configuration exists.
+The record establishes signed configuration only. A reader that relies on
+membership, including a configured owner's current membership, verifies it
+separately from the matching certificates and current invalidation evidence
+under the applicable membership contract.
+
+#### Organisation record wire
+
+Fresh founding uses the additive `organisation_record_create_only: true` field
+beside `organisation_record` in the covering controller-signed namespace PATCH.
+The registry checks and writes under the same namespace row lock, refusing any
+already-published record with HTTP 409 `organisation_already_founded`, including
+an identical replay. A caller reconciles a lost answer by verifying the current
+original record; it never retries through a replacing PATCH. The flag without a
+record is invalid. Registries predating this closed-field extension refuse the
+unknown field; there is no replacing fallback. Ordinary authorised apply omits
+the flag and retains its existing update behavior.
+
+The existing public `GET /v1/namespaces/{domain}` includes
+`organisation_record` when a record is published. Its value is exactly
+`{"record": {...}, "signature": "..."}`. Absence of the member means no
+record is published. Reject duplicate JSON member names and unknown fields
+in either object or its nested objects.
+
+| Record field | Value |
+|---|---|
+| `v` | Integer `1` |
+| `domain` | Exact canonical DNS namespace |
+| `issuer` | Canonical origin of the selected registry |
+| `definition_commit` | Full lowercase Git object ID (40 or 64 hex digits) of the commit the applied definition was read from, or `null` when the record has no Git provenance: the initial record that `aw org create` publishes, or a definition applied from a file outside Git |
+| `every_agent_answers_to_a_person` | Boolean giving the applied configuration. The definition defaults to `true`. Registry validation does not depend on its value. |
+| `admin_team_id` | Canonical `name:domain` ID of a team in `teams` |
+| `teams` | Array of objects containing exactly `team_id`, `machine_ids`, `permanent_agents` and `operations` |
+
+Each `team_id` is canonical and in the record's namespace. Machine IDs are
+opaque declaration identifiers matching `[a-z0-9][a-z0-9_-]{0,127}`. Include
+only machine IDs declared for that team in the applied definition. Each
+permanent agent is an object containing its `did_aw` and, when configured, its
+`owner_did_aw`, a canonical `did:aw`. The record does not check the owner
+against anything else in it: whether the owner is a member is a registry fact.
+Each array has unique IDs, using `team_id` for teams and `did_aw` for
+permanent agents. Array order is retained in the signed bytes.
+
+The admin team's membership is held by the registry: organisation creation
+places the creator in it. The record names the admin team but cannot show its
+members, so an admin team with no declared permanent agents is well formed.
+`aw org check`, `plan` and `apply` enforce the configured person rule from the
+definition, and the service's creation lanes enforce the applied rule.
+
+`operations` contains the operation names assigned to that team in the
+applied definition. The array is empty when the team has no explicit
+assignments. Names have lowercase ASCII segments separated by dots, each
+matching `[a-z][a-z0-9_]*`. An operation can appear once across all teams.
+An operation absent from every array belongs to the admin team.
+
+The controller uses strict Ed25519 over the ASCII string
+`aweb.organisation-record/1`, one LF and the UTF-8 canonical JSON of
+`record` (sorted keys, compact separators). The 64-byte signature uses
+canonical unpadded base64url. Verify it under independently established
+current namespace controller authority. The response must come from the
+selected origin and name that origin in `issuer`. The namespace response
+must agree with that controller.
+
+Publish via the existing `PATCH /v1/namespaces/{domain}` with
+`organisation_record` set to that exact signed value. The current controller
+also signs the existing covering v2 `update_namespace` request with its
+existing authorization-header encoding. Its body
+digest covers the entire update, including the signed record. The registry
+checks both signatures and current authority for the write and publishes
+the record in the namespace update transaction. Record-bearing writes
+require the covering proof. Leaving `organisation_record` out preserves the
+record. Leaving `default_delivery_origin` out preserves the origin. When
+present, `default_delivery_origin` has its existing body and signed-claim
+rules, including `null` to clear it. Origin-only writes keep their existing
+format.
+
 ## Addresses
 
 Identity handles within namespaces. `acme.com/alice`.
@@ -339,6 +491,7 @@ Identity handles within namespaces. `acme.com/alice`.
 ```
 POST   /v1/namespaces/{domain}/addresses          Create (controller auth)
 GET    /v1/namespaces/{domain}/addresses           List (public, paginated)
+POST   /v1/namespaces/{domain}/addresses/occupancy Which name keys are held (public)
 GET    /v1/namespaces/{domain}/addresses/{name}    Read global address handle (public resolver)
 PUT    /v1/namespaces/{domain}/addresses/{name}    Compatibility no-op for legacy metadata fields (controller auth)
 DELETE /v1/namespaces/{domain}/addresses/{name}    Delete (controller auth)
@@ -399,14 +552,29 @@ by which a caller can safely retry after a failure whose outcome is
 ambiguous (e.g., cloud transaction commit failure after awid already
 accepted the address).
 
-**Removed reachability columns and request compatibility.** Ordered migration
-`003_drop_address_reachability.sql` refuses to run while an active address has
-non-neutral legacy state, then drops `public_addresses.reachability` and
-`visible_to_team_id`. Those columns are absent from the current schema and from
-address responses. The create/update request models still accept the two old
+**Removed reachability columns and request compatibility.**
+`public_addresses` has no `reachability` or `visible_to_team_id` column, and
+address responses carry neither. The create/update request models still accept the two old
 field names so old clients do not fail parsing, but the service ignores them;
 the `PUT` path performs no metadata mutation and returns the current public
 address resolution.
+
+**Address occupancy.** Each address stores `name_key`, its name's
+`address_name_key` (`awid/src/awid/address_names.py`: `name.strip().lower()`),
+computed in Python by the writer in the same INSERT. PostgreSQL's `lower()`
+follows the collation provider and `btrim()` strips spaces only, so no SQL
+expression is the same key. `POST …/addresses/occupancy` takes
+`{"keys": [...]}`, 1 to 100 keys of 1 to 512 characters, and answers
+`{"occupied": [...]}`, one boolean per key in request order. A key is occupied
+when an address the list would show has a byte-equal `name_key`: several
+addresses can share a key ("Maria-Alice" and "maria-alice"), and a deleted
+address holds nothing. Names are still stored and resolved exactly as
+registered. An unknown namespace is 404 and a malformed batch is 422; a caller
+never reads either as free. Each key is one probe on
+`(namespace_id, name_key) WHERE deleted_at IS NULL`, so the cost doesn't
+depend on the namespace's size. Rate bucket `address_occupancy`, with the
+trusted-service exemption. Alias suggestion in global scope asks it in
+batches and stops at the first free names.
 
 `GET /v1/namespaces/{domain}/addresses/{name}` is public. Legacy clients may
 still send old authorization/timestamp/team-certificate headers, but the read
@@ -659,6 +827,11 @@ POST   /v1/namespaces/{domain}/teams
                "visibility": "private" | "public" }
        The caller generates the team keypair and provides the public
        key. awid never sees the private key.
+       The `create_team` signed claims include `domain`, `name` and
+       `team_did_key`. For covering v2 the proof also covers the exact body.
+       A proof missing the key claim is refused. AWID stores the controller's
+       original signed bytes, signer and signature as the initial key act,
+       in the same transaction as team creation.
        Response: { "team_id": "backend:acme.com", "domain": "acme.com",
                    "name": "backend", "display_name": "Backend Team",
                    "team_did_key": "did:key:z6Mk...",
@@ -700,7 +873,13 @@ DELETE /v1/namespaces/{domain}/teams/{name}
 POST   /v1/namespaces/{domain}/teams/{name}/rotate
        Rotate team public key.
        Auth: namespace controller DIDKey signature.
-       Body: { "new_team_did_key": "did:key:z6Mk...",
+       Both `expected_team_did_key` and `new_team_did_key` are required in
+       the body and signed claims. The expected key identifies the key the
+       caller prepared to replace. AWID compares it with the current key
+       under the team row lock before applying any changes. A mismatch
+       returns 409 `team_key_not_current` without changing team state.
+       Body: { "expected_team_did_key": "did:key:z6Mk...",
+               "new_team_did_key": "did:key:z6Mk...",
                "resigned_records": {                      (optional)
                  "team_server":     { "record", "signature" },
                  "team_custodians": [{ "record", "signature" }],
@@ -744,8 +923,8 @@ POST   /v1/namespaces/{domain}/teams/{name}/rotate
 GET    /v1/namespaces/{domain}/teams/{name}/key-act
        The namespace controller's latest act naming the team's CURRENT key.
        Auth: none, for public and private teams, like certificate status and
-       the team-server record: relying servers without a read credential must
-       verify rotations too. It shows only the current team key (which
+       the team-server record: relying servers can verify the current key
+       without a read credential. It shows only the current team key (which
        certificate status already shows) and a namespace controller key.
        Rate limit: the team_get bucket.
        Response: { "team_id": "backend:acme.com",
@@ -753,11 +932,14 @@ GET    /v1/namespaces/{domain}/teams/{name}/key-act
                    "signer_did_key": "did:key:z6Mk...",
                    "signed_payload": "<unpadded base64url of the signed bytes>",
                    "signature": "<base64 Ed25519>" }
-       signed_payload is the covering-v2 envelope or the legacy
-       {domain, operation, name, new_team_did_key, timestamp} JSON, exactly as
-       signed. One identical 404 when the team is unknown or no stored act
-       names its current key. Relying servers verify it with awid.team_key_acts against
-       the controller DNS names, never against the registry's controller_did
+       signed_payload is the original covering-v2 or legacy signed JSON.
+       For creation, `operation` is `create_team` and `team_did_key` names
+       the initial key. For rotation, `operation` is `rotate_team_key` and
+       `new_team_did_key` names the resulting key. Previously stored rotation
+       acts without the expected key remain verifiable. An unknown team and a
+       team with no stored act naming its current key return the same 404.
+       Relying servers verify the act with awid.team_key_acts against the
+       controller DNS names, never against the registry's controller_did
        ([trust-model.md](trust-model.md#team-key-pins-approved-2026-11-12)).
 
 POST   /v1/namespaces/{domain}/teams/{name}/visibility
@@ -802,9 +984,14 @@ POST   /v1/namespaces/{domain}/teams/{name}/certificates
        member. If member_address is present, awid validates that it
        resolves to member_did_aw before recording the certificate.
        Response: { "registered": true, "certificate_id": "uuid" }
-       The certificate is verified under, and inserted while holding, the
-       team row's current key (the lock rotate takes); a key change that
-       commits meanwhile refuses it 409 team_key_not_current.
+       Registration locks the observed live namespace before the exact team
+       row and holds both through insertion. Namespace retirement takes its
+       conflicting lock before checking for active certificates. These write
+       transactions use READ COMMITTED so the guard sees registrations that
+       committed while retirement waited for the namespace lock. Registration
+       returns 404 if its observed namespace or team has retired, and
+       409 team_key_not_current if the key tenure changed while the request
+       was checked. Uninterrupted same-key re-attestation preserves tenure.
 
 GET    /v1/namespaces/{domain}/teams/{name}/certificates
        List issued certificates (active and revoked).
@@ -865,7 +1052,11 @@ POST   /v1/namespaces/{domain}/teams/{name}/certificates/revoke
        Auth: team controller DIDKey signature.
        Body: { "certificate_id": "uuid" }
        Response: { "revoked": true }
-       Sets revoked_at on the certificate row.
+       Sets revoked_at on the certificate row. The signer must still be the
+       team's key when the row is written: the check repeats on the team row
+       locked FOR SHARE in the writing transaction, so a revocation signed by
+       a key a concurrent rotation replaces is refused 403, and one reaching a
+       team a concurrent delete removed is 404.
 
 GET    /v1/namespaces/{domain}/teams/{name}/revocations
        List revoked certificates only. The list covers every team ever
@@ -882,8 +1073,8 @@ GET    /v1/namespaces/{domain}/teams/{name}/revocations
 PUT    /v1/namespaces/{domain}/teams/{name}/server
        Publish the team's aweb.team-server/1 record.
        Auth: the record's own signature by the CURRENT team key; no request
-       signature. Own team_server_publish public-IP bucket: 30 publishes per
-       hour; trusted service publishes are exempt.
+       signature. 30 new records per team per hour (team_server_publish);
+       trusted service publishes are exempt.
        Body: { "record": { "v": 1, "type": "aweb.team-server",
                            "team_id": "backend:acme.com",
                            "team_did_key": "did:key:z6Mk...",
@@ -946,9 +1137,8 @@ PUT    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/person
        (409 record_not_newer). Custody needs an active certificate with that
        member_did_key and a custodian registered with at least one issuer key
        (409 custodian_not_registered) and is immutable apart from a re-sign
-       after rotation (409 custody_immutable). Rate limits: 3000/hour per IP
-       before authentication and 2500/hour per team after it; the trusted
-       service token is exempt from both.
+       after rotation (409 custody_immutable). Rate limit: 2500/hour per
+       team; the trusted service token is exempt.
 
 GET    /v1/namespaces/{domain}/teams/{name}/custodians/{custodian_id}
 GET    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/custody
@@ -1120,8 +1310,8 @@ document that the CLI stores and sends as `X-AWID-Team-Certificate`; it is not
 PEM and is not an inline JSON object.
 
 Compatibility note: pre-migration certificate blobs and legacy registration
-requests may still carry `lifetime`. Migration 004 removed `lifetime` from the
-current database schema; the registration boundary normalizes legacy input to
+requests may still carry `lifetime`. The database schema has no `lifetime`
+column; the registration boundary normalizes legacy input to
 `identity_scope`. The canonical contract for new docs, examples, and product
 language is `identity_scope=global|local`; services that accept the old field
 must normalize it at the boundary and must not teach it as product authority.
@@ -1158,7 +1348,172 @@ Both are administrative events, not routine operations.
 5. If all pass, the request is authorized for the team.
 
 Steps 1-3 are local crypto, no network. Step 4 is a cache lookup
-(revocation list fetched periodically from awid).
+(revocation list fetched periodically from awid). An act that creates
+authority reads the team key and revocation from awid live instead
+(team-auth-envelope-v2.md, "Ordinary member standing").
+
+### Member standing statements
+
+The registry signs ordinary standing for the exact active team certificate at
+one committed observation. The statement is carried in the existing [team-auth
+v2 payload](team-auth-envelope-v2.md#ordinary-member-standing). Its object contains
+exactly the six claims below and `signature`.
+
+| Claim | Meaning |
+|---|---|
+| `certificate_sha256` | Lowercase SHA-256 hex of the complete verified certificate's canonical JSON, including its signature, as in the checked certificate fingerprint. |
+| `member_did_key` | The certificate's exact member signing key. |
+| `issuer` | The canonical HTTPS origin of the registry attesting this credential. |
+| `cut` | The registry's committed feed position at the observation, in the feed's canonical representation. |
+| `handle` | The opaque invalidation handle bound to this credential, in the feed's canonical representation. |
+| `expires_at` | The original observation plus 30 minutes, expressed in RFC 3339 UTC with `Z` and rounded down to a whole second. The statement is unusable at this deadline. |
+
+The signature is pure Ed25519 over the ASCII string `aweb.member-standing/1`,
+one LF, then canonical UTF-8 JSON of the six claims, with no trailing LF.
+`signature` is canonical unpadded base64url of the 64 signature bytes. Verify
+against the selected registry's independently trusted verification key. The
+request and statement cannot select that key or substitute another registry.
+Use the [revocation feed](#registry-revocation-feed) position and handle
+encodings below.
+
+The registry reads the live certificate binding, handle and cut together from
+committed state. Removal committed before the observation prevents positive
+issuance. An aborted write leaves committed state and the feed unchanged.
+Queued signing retains the original cut and expiry. Issuance makes no change
+to the certificate, membership, identity, address, or grants. A team
+certificate's statement attests membership only. Authority-creating acts
+still get a live decision from their respective owners.
+
+The ID statement attests the member's nearest registered identity in the
+verified chain. This is the member itself when registered, or its nearest
+registered ancestor, such as the machine identity of a local seat. This
+identity selects the registry compared with the team certificate's registry.
+When the two differ, the identity registry attests that ID certificate's
+standing with the same six claims and signing bytes. For
+`certificate_sha256`, hash the canonical JSON of the complete checked signed
+ID certificate, including its signature. `member_did_key` is the verified
+signing key of that registered identity. The identity registry owns the
+handle for the exact identity binding, including its key, address evidence
+and chain standing. Renewal of an unchanged binding keeps its handle. The
+registry retires that handle in the commit that ends the binding. Any new
+live binding gets a fresh handle. A change to the binding alone leaves the
+ID certificate in place.
+
+#### Acquiring the statement
+
+The member obtains and renews its statement at the existing signed
+`GET /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}`.
+Only that exact certificate's member key can authenticate the fetch. A
+successful fetch includes the optional `standing` member containing the
+signed object above when the registry can attest the exact current
+credential. Omit it when the credential is ineligible or issuance is
+unavailable. The existing certificate fields and fetch refusals still
+apply. A response carrying `standing` uses `Cache-Control: no-store`.
+The anonymous certificate status response keeps its four fields.
+
+The member uses its selected registry and verifies the statement's binding
+to its certificate and key. Without a usable statement it has no ordinary
+standing to present. After acquisition it asks again only when its statement
+nears expiry or a server refuses it. This read does not run per request.
+
+At steady state the registry's renewal load is approximately the number
+of active members divided by the statement lifetime. Issuing on this read
+costs one bounded, indexed lookup and one signature regardless of team size.
+
+For cross-issuer standing, the holder of the nearest registered identity
+obtains the ID statement from the existing holder-authenticated
+`GET /v1/did/{did_aw}/full` at that identity's independently selected
+registry. The registry checks the request signer against the current DID
+key and reads the exact live ID binding, handle and cut from the same
+committed snapshot. A successful mapping read returns optional `standing`
+for the exact current registered ID certificate when the binding is
+eligible and issuance is available. A response carrying it uses
+`Cache-Control: no-store`. The holder checks the statement against its
+signed ID certificate and renews near expiry or on refusal. The local
+member presents that statement with its own team certificate proof.
+The public ID certificate status read retains its existing response.
+
+### Registry revocation feed
+
+`GET /v1/revocation-feed?after=0` returns the signed range of up to 200 handles after the canonical decimal position, which defaults to `0`.
+`GET /v1/registry/signing-key` returns `{"did_key":"did:key:…"}` for the single Ed25519 key configured by `AWID_STANDING_SIGNING_KEY_FILE` (seed PEM) and one canonical HTTPS `AWID_PUBLIC_ORIGINS` issuer.
+
+Each registry publishes one public, signed, ordered feed. A position is a
+canonical decimal string in the range 0 through 9223372036854775807, without
+leading zeroes. `0` names the empty prefix. A handle is 16 cryptographically random bytes in
+canonical unpadded base64url. The issuer binds it to the exact credential it
+attests, and a replacement credential gets a different handle. Public entries
+contain only these opaque handles. They disclose their order and the count
+of invalidations. They carry no identity, team or certificate ID.
+
+An effect that terminates a credential and all its corresponding handles
+commit together. A real team key change ends the standing of retained
+old-key certificates as well as explicitly replaced certificates. A same-key
+re-attestation preserves the handle of each credential it leaves live.
+An aborted write advances nothing. Positions are consecutive
+and persist across restarts. A range names its exclusive `after` position,
+inclusive `cut` and ordered `handles`. Each handle advances one position, so
+there are exactly `cut - after` handles. The range also carries `issuer` and
+`observed_at`. These fields and `signature` are the whole response object.
+
+For the commit rule, a credential's standing ends when any fact it relies
+on ends. This includes its membership and the identity evidence bound to it
+at live connect. Revoking the identity or any ancestor in its verified chain,
+replacing the identity's bound key, or reassigning its bound address ends the
+affected credentials' standing. The registry uses indexed bindings from the
+subject identity and its affected descendants to find those credentials.
+A change reads the affected bindings and appends their handles, without
+scanning unrelated team rosters or members.
+
+A server can reuse the key, address, chain and nearest human verified at
+live connect for ordinary admission while that exact credential has
+standing, provided the selected registry commits changes to those
+dependencies with the corresponding invalidations. An independently
+committed dependency requires separate evidence of current authority.
+
+The registry uses one Ed25519 key for member standing and its feed. The
+verifier reads the current public key from the registry origin selected for
+the corresponding certificate's domain, over the authenticated channel it
+trusts for registry answers. A configured key pin for the origin takes
+precedence. Requests, statements and feed responses supply no verification key.
+An unpinned verifier re-reads the key after a signature failure at a bounded
+rate outside request verification. Once it learns a change, it refuses
+statements under the old key and members fetch a new statement.
+
+The feed signature uses the same canonical JSON and signature encoding as the
+statement, over the ASCII string `aweb.revocation-feed/1`, one LF and the
+canonical JSON of the response without `signature`. Verify the signature and
+issuer, then apply only a complete consecutive extension of the local prefix.
+A gap forces resync before new ordinary effects. Do not regress the applied
+point or clear an applicable deny during recovery. An applied deny remains
+effective through all the matching statements' possible expiries.
+
+**Freshness at the head.** A response ending at the complete committed head
+carries `observed_at` in the same UTC whole-second format as `expires_at`.
+The registry takes that time at or before selecting the head snapshot and
+signs the time and point together. A page that ends before that observed head
+carries `null` and does not renew freshness. If the consumer already has the
+head and no handle has been appended, the same feed read returns a signed
+range with `after` equal to `cut` and an empty handle list. That response can
+renew freshness at the unchanged point. A verifier uses the original signed
+observation time only after it has applied the complete range required through
+that point. For a cold consumer, the
+[admission floor](aweb-sot.md#local-membership-evidence-for-standing) sets the
+earliest cut from which statements can be used and the start of the required
+range. Caches and relays preserve the observation time.
+
+For new ordinary effects, the qualified current time must be at or after the
+observation and before both the statement's expiry and the observation plus
+30 seconds. An unprovable time,
+unapplied or stale observation, or unresolved gap refuses. The aweb server's
+qualified current time is the Linux kernel's clock, read with `adjtimex(2)`,
+within the kernel's own bound on its error. It is unprovable while the kernel
+says that the clock is not synchronised, inside a leap second, where that
+bound is over 1.25 seconds, and on any other system. Fetching or
+following the feed happens outside ordinary request verification. Already
+admitted work may finish. The same feed response establishes idle freshness
+and carries invalidations. Recovery and positive local rows use authoritative
+evidence before the consumer resumes admission.
 
 ### Revocation
 
@@ -1168,7 +1523,8 @@ When the team controller removes a member:
    with the `certificate_id`.
 2. awid sets `revoked_at` on the `team_certificates` row.
 3. The revoked certificate is rejected by services on the next request
-   after they refresh their cached revocation list. Cache TTL is a
+   after they refresh their cached revocation list, and at once by an act
+   that creates authority, which reads it live. Cache TTL is a
    property of each consumer, not of awid; aweb's TTL is documented in
    the aweb SoT under "Caching from awid".
 
@@ -1354,6 +1710,19 @@ client obtained it. `CachedRegistryClient.id_chain_evidence(bundle, subject,
 `RegistryClient.fetch_id_certificate_status(domain, request)` is the raw POST,
 which raises.
 
+`RegistryClient.fetch_namespace_epochs(domain, *, registry_origin=None)` sends
+the namespace-only request `{v: 1, domain, ids: []}` the same way and returns a
+`NamespaceEpochSnapshot` (`awid/src/awid/id_certificates.py`): the returned
+domain, `observed_at`, the ordered epochs (`seq`, `did_key`, `registered_at`,
+`retired_at`, `continuity`) under the namespace epoch rules of
+[id-certificates.md](id-certificates.md), the single open epoch,
+the delegation when served, and the local monotonic time acquisition began.
+A 503 raises `NamespaceEpochsError` with code `evidence_unavailable`; an answer
+that is not a valid snapshot of exactly that domain (with empty `identities`
+and `missing`) raises code `evidence_malformed`; any other refusal raises its
+`RegistryError`. The snapshot is evidence only: its consumer binds it to the
+selected controller, delegation, DNS, pin and freshness rules.
+
 - `domain` is always supplied by the caller. A chainless local subject, or a
   request the verifier would refuse before reading evidence (another domain,
   an oversized bundle), does no DNS or HTTP work and gets evidence without an
@@ -1499,7 +1868,7 @@ when that pin is the public default. Their prerequisite reads and cache
 invalidation use that same pin. `RegistryClient.registry_audience(domain)`
 remains the domain-selected **read** origin; it does not select an
 administrative write destination. This follows
-[`identity-messaging-contract.md`:249-256](identity-messaging-contract.md)
+[`identity-messaging-contract.md`:251-258](identity-messaging-contract.md)
 and coordinator ruling 126dd058-8f9f-4a83-b9a9-2b1e7e936a1a.
 
 ### Child request exchange
@@ -1535,38 +1904,33 @@ AWID applies the files in `awid/src/awid_service/migrations/` in filename order
 to the `awid` schema by default, with pgdbm module name `awid-service` and
 migration table `schema_migrations`. Applied files are immutable because pgdbm
 records their checksums. Any schema change after an applied migration is a new
-forward migration; in particular, `001_registry.sql` is not edited to retrofit
-later state.
+forward migration.
 
-Current ordered effects are:
+`001_registry.sql` creates the whole schema on a new database: the DID log;
+namespaces, with their address-route delivery origin, their parent domain
+and parent controller key for ancestor delegation, and their published signed
+organisation record; addresses; replacement
+announcements; teams and their certificate records, with canonical
+`identity_scope`; identity-signed **public** encryption key assertions and
+their custody signal (no private encryption keys are stored); digest-bound A2A
+delegation and publication records; the team-key-signed team-server record;
+the team-key-signed team custodian, member custody and member person records,
+deleted with their team or certificate; the identity tree's registered
+identities with their revocation, every registered ID-certificate revision and
+the namespace controller epochs ([identity certificates](id-certificates.md));
+the namespace controller's `rotate_team_key` acts, kept exactly as signed; and
+a per-team tenure counter for the certificate registration transaction, which a
+real key change advances under the team lock.
 
-1. `001_registry.sql` creates the base DID log, namespaces, addresses,
-   replacement announcements, teams, and certificate records.
-2. `002_namespace_delivery_origin.sql` adds namespace-level address-route
-   delivery origin.
-3. `003_drop_address_reachability.sql` guards and then drops the two legacy
-   address reachability columns.
-4. `004_team_certificate_identity_scope.sql` migrates `lifetime` to canonical
-   `identity_scope` and drops `lifetime` from storage.
-5. `005_identity_encryption_keys.sql` adds identity-signed **public** encryption
-   key assertions; it does not store private encryption keys.
-6. `006_identity_encryption_key_custody.sql` adds the assertion custody signal.
-7. `007_a2a_publications.sql` adds digest-bound A2A delegation/publication
-   records.
-8. `008_team_server_records.sql` adds the team-key-signed team-server record.
-9. `009_principal_attestation_records.sql` adds the team-key-signed team
-   custodian, member custody and member person records, deleted with their
-   team or certificate.
-10. `010_id_certificates.sql` adds the identity tree's registered identities
-    with their revocation, every registered ID-certificate revision, and the
-    namespace controller epochs ([identity certificates](id-certificates.md)).
-11. `011_namespace_delegation.sql` adds a namespace's parent domain and parent
-    controller key for ancestor delegation.
-17. `017_team_key_acts.sql` adds the namespace controller's `rotate_team_key`
-    acts, kept exactly as signed.
+It also holds each address's `name_key`, NOT NULL with no default, and its
+active per-namespace index (see **Address occupancy**). It indexes revoked
+certificates by `(revoked_domain, revoked_team_name, revoked_at, id)`: the
+revocations list selects a name's whole history by those two columns, which
+every revoked row carries for its team and which no route changes, so each page
+is one ordered index range.
 
 The following inventory is exhaustive for current **AWID application tables
-declared by** that ordered component chain. It intentionally excludes pgdbm's
+declared by** that migration chain. It intentionally excludes pgdbm's
 manager-created `schema_migrations` metadata table.
 `scripts/check_sot_source_inventories.py` derives it from the SQL, applies
 `CREATE`/`DROP` events, preserves first-creation order, and fails when source
@@ -1574,24 +1938,26 @@ and this list diverge. Current column, constraint, and index authority is the
 full ordered SQL, not a copied `001` snapshot.
 
 <!-- BEGIN SOURCE INVENTORY: awid-tables -->
-- `did_aw_mappings`
-- `did_aw_log`
-- `dns_namespaces`
-- `public_addresses`
-- `replacement_announcements`
-- `teams`
-- `team_certificates`
-- `identity_encryption_keys`
 - `a2a_bridge_delegations`
 - `a2a_route_publications`
-- `team_server_records`
-- `team_custodians`
+- `did_aw_log`
+- `did_aw_mappings`
+- `dns_namespaces`
+- `id_certificates`
+- `id_identities`
+- `id_namespace_epochs`
+- `identity_encryption_keys`
 - `member_custody`
 - `member_person`
-- `id_identities`
-- `id_certificates`
-- `id_namespace_epochs`
+- `public_addresses`
+- `replacement_announcements`
+- `standing_feed_entries`
+- `standing_feed_head`
+- `team_certificates`
+- `team_custodians`
 - `team_key_acts`
+- `team_server_records`
+- `teams`
 <!-- END SOURCE INVENTORY: awid-tables -->
 
 ---
@@ -1603,7 +1969,7 @@ Three unauthenticated routes report the registry's state. None is rate limited.
 | Route | Checks | Answers | Use it for |
 |---|---|---|---|
 | `GET /live` | Nothing | `200 {"status": "ok"}` whenever the process serves requests | Liveness probes and container healthchecks: anything that restarts the process |
-| `GET /ready` | Redis and the database | 200 when both answer, 503 when either fails | Readiness probes, load-balancer routing, start-up ordering |
+| `GET /ready` | Redis, database and configured namespace scope | 200 when all checks pass, 503 when any check fails | Readiness probes, load-balancer routing, start-up ordering |
 | `GET /health` | The same as `/ready` | The same response as `/ready` | Monitoring and manual checks |
 
 `/ready`, `/health` and its alias `/ops/health` are one handler. Their body is
@@ -1611,6 +1977,14 @@ Three unauthenticated routes report the registry's state. None is rate limited.
 with either status code. `checks` holds `redis` and `database` (`"ok"` or
 `"error"`), the database `schema` and the `rate_limiter` class in use; failure
 details go to the service log, never the body.
+
+When `AWID_SERVED_NAMESPACES` is configured, `checks.namespace_scope` is
+`error` while any live namespace lies outside the list and `ok` otherwise.
+The registry compares the canonical domain of a namespace registration with
+the configured names before controller authorization or registry mutation.
+An outside domain receives 403. An in-scope domain still requires the normal
+controller proofs. An unset setting leaves registration unrestricted by
+deployment scope.
 
 Point a restarting probe at `/live` only. A probe that restarts the process on
 `/ready` or `/health` restarts every replica during a Redis or database outage,

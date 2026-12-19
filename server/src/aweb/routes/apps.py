@@ -55,7 +55,11 @@ from aweb.service_errors import (
     IdentityBindingError,
 )
 from aweb.application_state import RegistryClientUnavailable
-from aweb.team_auth_deps import get_team_identity
+from aweb.team_auth_deps import (
+    get_live_team_identity,
+    get_team_identity,
+    renew_live_authority,
+)
 
 router = APIRouter(prefix="/v1/apps", tags=["apps"], route_class=OperatorAuditRoute)
 MAX_INSTALL_BODY_BYTES = 1 << 20
@@ -139,7 +143,13 @@ def _failure(exc: ServiceError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=detail)
 
 
-async def _caller(request: Request, infra: DatabaseInfra, requested: str | None):
+async def _caller(
+    request: Request,
+    infra: DatabaseInfra,
+    requested: str | None,
+    *,
+    live: bool = False,
+):
     internal = parse_internal_auth_context(request)
     if internal is not None:
         # A forwarded actor that names an agent must be an active member; one
@@ -157,11 +167,30 @@ async def _caller(request: Request, infra: DatabaseInfra, requested: str | None)
         )
         identity = None
     else:
-        identity = await get_team_identity(request, infra)
+        if live:
+            # Installation and approval create authority: their live lane.
+            identity = await get_live_team_identity(request, infra)
+        else:
+            identity = await get_team_identity(request, infra)
         team_id = identity.team_id
     if requested is not None and validate_team_id(requested) != team_id:
         raise HTTPException(status_code=404, detail=RESOURCE_NOT_FOUND_DETAIL)
     return team_id, identity
+
+
+async def _renewed(request: Request, infra: DatabaseInfra, identity):
+    """A member's live evidence, read again once the manifest fetch is done."""
+    if identity is None:
+        return None
+    return await renew_live_authority(request, infra, identity)
+
+
+def _require_current(identity) -> None:
+    """The member's live evidence is within its bound after every wait in the
+    writing transaction; a refusal rolls the installation back. Forwarded
+    operator actors keep their own authentication."""
+    if identity is not None:
+        identity.live_authority.require_current()
 
 
 def _fetcher(request: Request) -> ManifestFetcher:
@@ -349,7 +378,7 @@ async def approve_installation_request_route(
 ):
     payload = await _payload(request, InstallationApproval)
     try:
-        authorized, identity = await _caller(request, db_infra, team_id)
+        authorized, identity = await _caller(request, db_infra, team_id, live=True)
         db = db_infra.get_manager("aweb")
         async with db.transaction() as tx:
             pending = await get_installation_request_on(
@@ -372,6 +401,7 @@ async def approve_installation_request_route(
         fetched = await _fetcher(request).fetch(
             pending["origin"], expected_digest=pending["digest"]
         )
+        identity = await _renewed(request, db_infra, identity)
         async with db.transaction() as tx:
             await _lock_installation_on(
                 tx, team_id=authorized, app_id=pending["app_id"]
@@ -395,6 +425,7 @@ async def approve_installation_request_route(
                 installed_by_agent_id=identity.agent_id if identity else None,
             )
             await audit_success(tx, request, authorized)
+            _require_current(identity)
         return row
     except ServiceError as exc:
         raise _failure(exc) from exc
@@ -408,7 +439,7 @@ async def decline_installation_request_route(
     db_infra: DatabaseInfra = Depends(get_db_infra),
 ):
     try:
-        authorized, identity = await _caller(request, db_infra, team_id)
+        authorized, identity = await _caller(request, db_infra, team_id, live=True)
         async with db_infra.get_manager("aweb").transaction() as tx:
             row = await get_installation_request_on(
                 tx, team_id=authorized, request_id=request_id, for_update=True
@@ -445,7 +476,7 @@ async def reverify_installation_route(
 ):
     payload = await _payload(request, ExpectedGeneration)
     try:
-        authorized, identity = await _caller(request, db_infra, team_id)
+        authorized, identity = await _caller(request, db_infra, team_id, live=True)
         app_id = normalize_app_id(app_id)
         request.state.operator_audit_target = "app:" + app_id
         async with db_infra.get_manager("aweb").transaction() as tx:
@@ -476,7 +507,7 @@ async def install_app_route(
         f"app:{supplied_id}" if APP_ID_RE.fullmatch(supplied_id) else "app:invalid"
     )
     try:
-        authorized, identity = await _caller(request, db_infra, team_id)
+        authorized, identity = await _caller(request, db_infra, team_id, live=True)
         app_id = normalize_app_id(payload.app_id)
         db = db_infra.get_manager("aweb")
         # Admission permits only network work. Final authority uses the verified
@@ -502,6 +533,7 @@ async def install_app_route(
                     "message": "Manifest names another app",
                 },
             )
+        identity = await _renewed(request, db_infra, identity)
         async with db.transaction() as tx:
             await _lock_installation_on(tx, team_id=authorized, app_id=app_id)
             await require_install_admin(
@@ -524,6 +556,7 @@ async def install_app_route(
                 else None,
             )
             await audit_success(tx, request, authorized)
+            _require_current(identity)
         return row
     except ServiceError as exc:
         raise _failure(exc) from exc
@@ -538,7 +571,7 @@ async def uninstall_installation_route(
 ):
     payload = await _payload(request, ExpectedGeneration)
     try:
-        authorized, identity = await _caller(request, db_infra, team_id)
+        authorized, identity = await _caller(request, db_infra, team_id, live=True)
         app_id = normalize_app_id(app_id)
         request.state.operator_audit_target = "app:" + app_id
         async with db_infra.get_manager("aweb").transaction() as tx:

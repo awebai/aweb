@@ -1,8 +1,8 @@
 """Current membership through actual selectors, transports and controller rotation.
 
 Membership is not identity residence: Direct Address Send Protocol
-(docs/identity-messaging-contract.md:169-176) and
-Continuations (docs/identity-messaging-contract.md:313-318). A global
+(docs/identity-messaging-contract.md:171-178) and
+Continuations (docs/identity-messaging-contract.md:315-320). A global
 address remains reachable while the old team membership disappears. Missing
 selector fields are rejected rather than introducing a new API to this test.
 """
@@ -28,13 +28,6 @@ from aweb.lifecycle import (
 from aweb.mcp.signing import HostedMessageSigningResult, canonical_signed_payload
 from mcp_runtime_fixtures import mounted_mcp
 from messaging_actor_support import admit_messaging_actor
-from test_agent_status_host_http import _controller_request
-from test_agent_status_publish_http import (
-    _designate,
-    _document,
-    _open_rate_window,
-    _publish,
-)
 from test_dashboard import _JWT_SECRET, _make_jwt
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import cloned_privacy_app as privacy_app
@@ -53,7 +46,6 @@ __all__ = ["pinning", "privacy_app"]
 class Surface(StrEnum):
     HTTP = "http"
     MCP = "mcp"
-    NATIVE = "native-owner"
 
 
 class Selector(StrEnum):
@@ -68,19 +60,12 @@ class Selector(StrEnum):
 class Operation(StrEnum):
     MAIL = "mail"
     CHAT = "chat"
-    TASK = "task-assignee"
     ROSTER = "roster"
     DASHBOARD = "dashboard-roster"
     DASHBOARD_DETAIL = "dashboard-member"
     TEAM_COUNT = "team-count"
-    DASHBOARD_COUNT = "dashboard-count"
     USAGE_COUNT = "usage-count"
-    STATUS = "workspace-status"
-    ROOM = "room-fanout"
-    NOTICE_COUNT = "room-notice-count"
     CONTROL = "control-target"
-    STATUS_HOST = "status-host-target"
-    STATUS_PUBLISH = "status-publish-target"
     HANDLE = "handle-contact"
 
 
@@ -129,11 +114,6 @@ SEND_CASES = [
 
 CASES = (
     SEND_CASES
-    + [
-        Case(Operation.TASK, surface, selector)
-        for surface in (Surface.HTTP, Surface.MCP)
-        for selector in (Selector.ALIAS, Selector.AGENT_ID)
-    ]
     + [Case(Operation.ROSTER, surface) for surface in (Surface.HTTP, Surface.MCP)]
     + [
         Case(operation, Surface.HTTP)
@@ -141,17 +121,11 @@ CASES = (
             Operation.DASHBOARD,
             Operation.DASHBOARD_DETAIL,
             Operation.TEAM_COUNT,
-            Operation.DASHBOARD_COUNT,
             Operation.USAGE_COUNT,
-            Operation.STATUS,
-            Operation.ROOM,
             Operation.CONTROL,
-            Operation.STATUS_HOST,
-            Operation.STATUS_PUBLISH,
         )
     ]
     + [Case(Operation.HANDLE, Surface.MCP, Selector.ADDRESS)]
-    + [Case(Operation.NOTICE_COUNT, Surface.NATIVE)]
     + [Case(Operation.CHAT, Surface.HTTP, Selector.AGENT_ID)]
     + [
         replace(case, global_residence=False, superseded_sender=True)
@@ -330,14 +304,13 @@ async def _effect_counts(env):
                 "chat_sessions",
                 "contacts",
                 "message_ingress_receipts",
-                "tasks",
                 "control_signals",
             )
         ]
     )
 
 
-async def _probe(env, case, sender, target, *, phase, team_key):
+async def _probe(env, case, sender, target, *, phase):
     op, ref = case.operation, _reference(target, case.selector)
     if op in (Operation.MAIL, Operation.CHAT):
         if case.surface is Surface.MCP:
@@ -393,18 +366,6 @@ async def _probe(env, case, sender, target, *, phase, team_key):
             {chat_key: [ref], "message": "selector"},
             identity_only=True,
         )
-    if op is Operation.TASK:
-        if case.surface is Surface.MCP:
-            return await _tool(
-                env, sender, "task_create", {"title": "selector", "assignee": ref}
-            )
-        return await _http(
-            env,
-            sender,
-            "POST",
-            "/v1/tasks",
-            {"title": "selector", "assignee_alias": ref},
-        )
     if op is Operation.ROSTER:
         if case.surface is Surface.MCP:
             return await _tool(env, sender, "list_agents", {})
@@ -414,13 +375,11 @@ async def _probe(env, case, sender, target, *, phase, team_key):
     if op in (
         Operation.DASHBOARD,
         Operation.DASHBOARD_DETAIL,
-        Operation.DASHBOARD_COUNT,
         Operation.USAGE_COUNT,
     ):
         suffix = {
             Operation.DASHBOARD: "agents",
             Operation.DASHBOARD_DETAIL: "agents/" + target.alias,
-            Operation.DASHBOARD_COUNT: "status",
             Operation.USAGE_COUNT: "usage",
         }[op]
         path = (
@@ -432,8 +391,6 @@ async def _probe(env, case, sender, target, *, phase, team_key):
             path,
             headers={"X-Dashboard-Token": _make_jwt([TEAM])},
         )
-    if op is Operation.STATUS:
-        return await _http(env, sender, "GET", "/v1/status")
     if op is Operation.CONTROL:
         return await _http(
             env,
@@ -442,48 +399,10 @@ async def _probe(env, case, sender, target, *, phase, team_key):
             f"/v1/agents/{target.alias}/control",
             {"signal": "pause"},
         )
-    if op is Operation.STATUS_HOST:
-        return await _controller_request(
-            env,
-            target.alias,
-            host_did=sender.did,
-            previous_host_did="" if phase == 0 else sender.did,
-            signer=team_key,
-        )
-    if op is Operation.STATUS_PUBLISH:
-        await _open_rate_window(env, target.alias)
-        return await _publish(
-            env,
-            sender.alias,
-            target.alias,
-            _document(env, target.alias, sender.alias, seq=phase + 1),
-        )
     if op is Operation.HANDLE:
         return await _tool(
             env, sender, "read_contact_messages", {"contact_id": env.matrix_contact_id}
         )
-    if op is Operation.NOTICE_COUNT:
-        from aweb.messaging.room_notices import count_room_notices
-
-        return {
-            "target_notices": await count_room_notices(
-                env.infra, env.matrix_target_identity
-            )
-        }
-    if op is Operation.ROOM:
-        from test_team_room import metadata, post, post_payload
-
-        room = await metadata(env, sender.alias)
-        payload = post_payload(env, room, actor=sender.alias)
-        response = await post(env, room, actor=sender.alias, payload=payload)
-        assert response.status_code == 200, response.text
-        return {
-            "target_notices": await env.db.fetch_value(
-                "SELECT count(*) FROM {{tables.room_post_notices}} WHERE message_id=$1 AND recipient_agent_id=$2",
-                UUID(response.json()["message_id"]),
-                target.id,
-            )
-        }
     raise AssertionError(case)
 
 
@@ -543,11 +462,8 @@ def _expected_refusal(case, target):
             ),
         )
     return {
-        Operation.TASK: (422, None, "Assignee agent not found in this team"),
         Operation.DASHBOARD_DETAIL: (404, None, "Agent not found"),
         Operation.CONTROL: (404, None, "Agent not found"),
-        Operation.STATUS_HOST: (404, None, "agent_not_found: Agent not found"),
-        Operation.STATUS_PUBLISH: (404, None, "agent_not_found: Agent not found"),
         Operation.HANDLE: (404, None, "No active agent found for handle contact"),
     }[op]
 
@@ -567,9 +483,7 @@ def _check(result, case, target, *, current, phase):
     if op in (
         Operation.ROSTER,
         Operation.DASHBOARD,
-        Operation.STATUS,
         Operation.TEAM_COUNT,
-        Operation.DASHBOARD_COUNT,
         Operation.USAGE_COUNT,
     ):
         if isinstance(result, dict):
@@ -584,23 +498,12 @@ def _check(result, case, target, *, current, phase):
             else str(target.id) not in json.dumps(data)
         ), context
         return
-    if op is Operation.STATUS:
-        assert (
-            target.alias in json.dumps(data)
-            if current
-            else target.alias not in json.dumps(data)
-        ), context
-        return
-    if op in (Operation.TEAM_COUNT, Operation.DASHBOARD_COUNT, Operation.USAGE_COUNT):
+    if op in (Operation.TEAM_COUNT, Operation.USAGE_COUNT):
         key = {
             Operation.TEAM_COUNT: "member_count",
-            Operation.DASHBOARD_COUNT: "agent_count",
             Operation.USAGE_COUNT: "active_agents",
         }[op]
         assert data[key] == (5 if phase == 0 else 3 if current else 2), context
-        return
-    if op in (Operation.ROOM, Operation.NOTICE_COUNT):
-        assert data["target_notices"] == int(current), context
         return
     if current:
         if isinstance(result, dict):
@@ -656,25 +559,6 @@ async def _assert_send_effect(env, result, case, sender, target):
         }, case.id
 
 
-async def _capture_room_actor(env, actor):
-    from starlette.requests import Request
-    from aweb.team_auth_deps import get_team_identity
-
-    headers = _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate)
-    request = Request(
-        {
-            "type": "http",
-            "method": "GET",
-            "path": "/v1/room",
-            "headers": [
-                (key.lower().encode(), value.encode()) for key, value in headers.items()
-            ],
-            "app": env.app,
-        }
-    )
-    return await get_team_identity(request, env.infra)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.id)
 async def test_selector_and_surface_recheck_membership_after_product_change(
@@ -696,8 +580,6 @@ async def test_selector_and_surface_recheck_membership_after_product_change(
             {"inbound_mode": "team_and_contacts"},
         )
         assert restricted.status_code == 200, restricted.text
-    if case.operation is Operation.STATUS_PUBLISH:
-        await _designate(env, target.alias, sender.alias)
 
     async def signer(**kwargs):
         payload = dict(kwargs["payload"])
@@ -722,20 +604,8 @@ async def test_selector_and_surface_recheck_membership_after_product_change(
             )
             assert "error" not in contact, contact
             env.matrix_contact_id = contact["contact_id"]
-        if case.operation is Operation.NOTICE_COUNT:
-            from test_team_room import metadata, post, post_payload
-
-            room = await metadata(env, sender.alias)
-            sent = await post(
-                env,
-                room,
-                actor=sender.alias,
-                payload=post_payload(env, room, actor=sender.alias),
-            )
-            assert sent.status_code == 200, sent.text
-            env.matrix_target_identity = await _capture_room_actor(env, target)
         key = (env.team_sk, env.team_did)
-        before = await _probe(env, case, sender, target, phase=0, team_key=key)
+        before = await _probe(env, case, sender, target, phase=0)
         _check(before, case, target, current=True, phase=0)
         await _assert_send_effect(env, before, case, sender, target)
         if case.change is MembershipChange.ARCHIVE:
@@ -769,22 +639,19 @@ async def test_selector_and_surface_recheck_membership_after_product_change(
             key = await _change_key(env)
             await _readmit(env, target if case.superseded_sender else sender, key)
         counts = await _effect_counts(env)
-        after = await _probe(env, case, sender, target, phase=1, team_key=key)
+        after = await _probe(env, case, sender, target, phase=1)
         _check(after, case, target, current=case.global_residence, phase=1)
         await _assert_send_effect(env, after, case, sender, target)
         if not case.global_residence and case.operation in (
             Operation.MAIL,
             Operation.CHAT,
-            Operation.TASK,
             Operation.CONTROL,
         ):
             assert await _effect_counts(env) == counts
         if case.change is not MembershipChange.ROTATION:
             return
         await _readmit(env, sender if case.superseded_sender else target, key)
-        if case.operation is Operation.NOTICE_COUNT:
-            env.matrix_target_identity = await _capture_room_actor(env, target)
-        restored = await _probe(env, case, sender, target, phase=2, team_key=key)
+        restored = await _probe(env, case, sender, target, phase=2)
         _check(restored, case, target, current=True, phase=2)
         await _assert_send_effect(env, restored, case, sender, target)
 
@@ -815,15 +682,13 @@ async def test_address_residence_alone_does_not_admit_a_team_restricted_target(
         redis=env.redis,
         registry_client=application_registry_client(env.app.state),
     ):
-        before = await _probe(
-            env, case, sender, target, phase=0, team_key=(env.team_sk, env.team_did)
-        )
+        before = await _probe(env, case, sender, target, phase=0)
         _check(before, case, target, current=True, phase=0)
         await _assert_send_effect(env, before, case, sender, target)
         key = await _change_key(env)
         await _readmit(env, sender, key)
         effects = await _effect_counts(env)
-        refused = await _probe(env, case, sender, target, phase=1, team_key=key)
+        refused = await _probe(env, case, sender, target, phase=1)
         if surface is Surface.HTTP:
             assert refused.status_code == 403, refused.text
             data = refused.json()

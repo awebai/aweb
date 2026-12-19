@@ -1,0 +1,67 @@
+{
+  "name": "@awebai/oats",
+  "version": "0.70.8",
+  "description": "OATS (Open Agent Team Specification) — durable souls, disposable instances, targetable capability packages, and the runtime-neutral oats CLI/kernel.",
+  "keywords": [
+    "agents",
+    "oats",
+    "cli"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/awebai/oats"
+  },
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": "^22.13.0 || >=23.4.0"
+  },
+  "scripts": {
+    "test": "node scripts/run-tests.mjs",
+    "test:session": "node scripts/test-session-inheritance.mjs",
+    "test:provider-lifecycle": "node scripts/test-provider-lifecycle.mjs",
+    "check": "node scripts/check-package-dry-runs.mjs --syntax-only",
+    "check:pi": "node --experimental-strip-types --check packages/pi/extension/index.ts",
+    "validate": "node scripts/validate-project.mjs",
+    "pack:check": "node scripts/check-package-dry-runs.mjs",
+    "smoke:tarball": "node scripts/clean-room-smoke.mjs"
+  },
+  "exports": {
+    ".": "./lib/core.mjs",
+    "./core": "./lib/core.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "share/oats-login-receive",
+    "skills/",
+    "docs/",
+    "package.json",
+    "LICENSE",
+    "README.md",
+    "package-catalog.json",
+    "packages/record/bin/",
+    "packages/record/lib/",
+    "packages/record/docs/",
+    "packages/record/test/vectors/",
+    "packages/record/README.md",
+    "packages/record/package.json",
+    "packages/client/",
+    "packages/tui/bin/",
+    "packages/tui/lib/",
+    "packages/tui/README.md",
+    "packages/tui/package.json"
+  ],
+  "dependencies": {
+    "croner": "10.0.1",
+    "yaml": "2.9.1"
+  },
+  "bin": {
+    "oats": "./bin/oats.mjs"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "0.80.3",
+    "ajv": "8.17.1"
+  }
+}

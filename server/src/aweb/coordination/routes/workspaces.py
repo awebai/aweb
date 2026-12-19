@@ -9,21 +9,21 @@ from aweb.application_state import (
 from aweb.grant_liveness_policy import GrantLivenessFailurePolicy
 from aweb.workspace_activity import WorkspaceActivity, workspace_activity_by_id
 
-from aweb.task_refs import TaskTitleFields, task_title_join
 
 import logging
 import uuid as uuid_module
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator
 from redis.asyncio import Redis
 
 from aweb.team_auth_deps import (
+    OWN_DELETED_WORKSPACE_RETRY,
     TeamIdentity,
-    get_team_identity,
+    get_workspace_delete_identity,
     team_identity_with_grant_scope,
 )
 
@@ -42,14 +42,10 @@ from ...presence import (
     update_agent_presence,
 )
 from ...redis_client import get_redis
-from ...role_name_compat import normalize_optional_role_name, resolve_role_name_aliases
 from ...lifecycle import (
     LifecycleActor,
     LocalWorkspaceTarget,
     apply_local_workspace_cleanup,
-)
-from ..roles import (
-    ROLE_MAX_LENGTH,
 )
 
 logger = logging.getLogger(__name__)
@@ -75,16 +71,6 @@ class WorkspaceHeartbeatRequest(BaseModel):
     workspace_id: str = Field(..., min_length=1)
     alias: str = Field(..., min_length=1, max_length=64)
 
-    role: Optional[str] = Field(
-        None,
-        max_length=ROLE_MAX_LENGTH,
-        description="Brief description of workspace purpose",
-    )
-    role_name: Optional[str] = Field(
-        None,
-        max_length=ROLE_MAX_LENGTH,
-        description="Canonical selector name for the workspace role",
-    )
     hostname: Optional[str] = Field(None, max_length=255)
     workspace_path: Optional[str] = Field(None, max_length=1024)
     human_name: Optional[str] = Field(None, max_length=64)
@@ -106,18 +92,6 @@ class WorkspaceHeartbeatRequest(BaseModel):
                 "Invalid alias: must be alphanumeric with hyphens/underscores, 1-64 chars"
             )
         return v
-
-    @field_validator("role", "role_name")
-    @classmethod
-    def validate_role_field(cls, v: Optional[str]) -> Optional[str]:
-        return normalize_optional_role_name(v)
-
-    @model_validator(mode="after")
-    def sync_role_aliases(self):
-        resolved = resolve_role_name_aliases(role=self.role, role_name=self.role_name)
-        self.role = resolved
-        self.role_name = resolved
-        return self
 
 
 class WorkspaceHeartbeatResponse(BaseModel):
@@ -208,8 +182,7 @@ async def heartbeat(
         ):
             raise HTTPException(status_code=403, detail="grant workspace mismatch")
         if (
-            payload.role is not None
-            or payload.hostname is not None
+            payload.hostname is not None
             or payload.workspace_path is not None
             or payload.human_name
         ):
@@ -252,16 +225,14 @@ async def heartbeat(
     await aweb_db.execute(
         """
         UPDATE {{tables.workspaces}}
-        SET role = COALESCE($2, role),
-            hostname = COALESCE($3, hostname),
-            workspace_path = COALESCE($4, workspace_path),
-            human_name = COALESCE(NULLIF($5, ''), human_name),
+        SET hostname = COALESCE($2, hostname),
+            workspace_path = COALESCE($3, workspace_path),
+            human_name = COALESCE(NULLIF($4, ''), human_name),
             last_seen_at = NOW(),
             updated_at = NOW()
         WHERE workspace_id = $1
         """,
         UUID(payload.workspace_id),
-        payload.role,
         payload.hostname,
         payload.workspace_path,
         payload.human_name or "",
@@ -290,7 +261,6 @@ async def heartbeat(
             model=None,
             status="active",
             canonical_origin=repo_row["canonical_origin"] if repo_row else None,
-            role=payload.role,
             ttl_seconds=get_presence_ttl_seconds(),
         )
     except Exception as e:
@@ -314,32 +284,9 @@ async def heartbeat(
 class UpdateWorkspaceRequest(BaseModel):
     """Request body for PATCH /v1/workspaces/{workspace_id}."""
 
-    role: Optional[str] = Field(
-        None,
-        max_length=ROLE_MAX_LENGTH,
-        description="Brief description of workspace purpose",
-    )
-    role_name: Optional[str] = Field(
-        None,
-        max_length=ROLE_MAX_LENGTH,
-        description="Canonical selector name for the workspace role",
-    )
     hostname: Optional[str] = Field(None, max_length=255)
     workspace_path: Optional[str] = Field(None, max_length=4096)
     human_name: Optional[str] = Field(None, max_length=64)
-    focus_task_ref: Optional[str] = Field(None, max_length=255)
-
-    @field_validator("role", "role_name")
-    @classmethod
-    def validate_role_field(cls, v: Optional[str]) -> Optional[str]:
-        return normalize_optional_role_name(v)
-
-    @model_validator(mode="after")
-    def sync_role_aliases(self):
-        resolved = resolve_role_name_aliases(role=self.role, role_name=self.role_name)
-        self.role = resolved
-        self.role_name = resolved
-        return self
 
     @field_validator("human_name")
     @classmethod
@@ -415,8 +362,7 @@ async def update_workspace(
         ):
             raise HTTPException(status_code=403, detail="grant workspace mismatch")
         if (
-            payload.role is not None
-            or payload.hostname is not None
+            payload.hostname is not None
             or payload.workspace_path is not None
             or payload.human_name is not None
         ):
@@ -425,11 +371,6 @@ async def update_workspace(
                 detail="grant workspace metadata is not shared presence",
             )
     else:
-        if payload.role is not None:
-            set_clauses.append(f"role = ${idx}")
-            params.append(payload.role)
-            idx += 1
-
         if payload.hostname is not None:
             set_clauses.append(f"hostname = ${idx}")
             params.append(payload.hostname)
@@ -444,12 +385,6 @@ async def update_workspace(
             set_clauses.append(f"human_name = ${idx}")
             params.append(payload.human_name)
             idx += 1
-
-    if payload.focus_task_ref is not None:
-        set_clauses.append(f"focus_task_ref = ${idx}")
-        params.append(payload.focus_task_ref)
-        idx += 1
-        set_clauses.append("focus_updated_at = NOW()")
 
     updated = False
     if set_clauses:
@@ -483,8 +418,6 @@ class DeleteWorkspaceResponse(BaseModel):
     alias: str
     deleted_at: str
     identity_deleted: bool
-    claims_released: int = 0
-    """Task claims this request released. Zero when the request released none."""
 
 
 def _workspace_delete_refusal_detail(
@@ -510,7 +443,7 @@ async def delete_workspace(
     request: Request = None,
     db: DatabaseInfra = Depends(get_db_infra),
     redis: Redis = Depends(get_redis),
-    identity: TeamIdentity = Depends(get_team_identity),
+    identity: TeamIdentity = Depends(get_workspace_delete_identity),
 ) -> DeleteWorkspaceResponse:
     """Soft-delete a local workspace and its bound identity.
 
@@ -563,6 +496,14 @@ async def delete_workspace(
                 recommended_next_step="Confirm the workspace id and that it belongs to this team before treating it as cleaned.",
             ),
         )
+
+    # An identity admitted only to retry its own committed delete is served
+    # from the deleted branch below and nowhere else.
+    retry_of = request.scope.get("state", {}).get(OWN_DELETED_WORKSPACE_RETRY)
+    if retry_of is not None and (
+        retry_of != validated_id or existing["deleted_at"] is None
+    ):
+        raise HTTPException(status_code=403, detail="Agent not connected")
 
     if existing["deleted_at"] is not None:
         if str(existing.get("agent_identity_scope") or "").strip():
@@ -685,7 +626,6 @@ async def delete_workspace(
             extra={
                 "workspace_id": validated_id,
                 "team_id": team_id,
-                "failed_event_intents": len(cascade_result.failed_event_intents),
                 "presence_cleanup_status": cascade_result.presence_cleanup_status,
             },
         )
@@ -695,7 +635,6 @@ async def delete_workspace(
                 alias=existing["alias"],
                 deleted_at=deleted_at.isoformat(),
                 identity_deleted=cascade_result.identity_deleted,
-                claims_released=cascade_result.task_unclaim_count,
             )
         raise HTTPException(
             status_code=503,
@@ -713,28 +652,12 @@ async def delete_workspace(
         alias=existing["alias"],
         deleted_at=deleted_at.isoformat(),
         identity_deleted=cascade_result.identity_deleted,
-        claims_released=cascade_result.task_unclaim_count,
     )
 
 
 # ---------------------------------------------------------------------------
 # Listing models and helpers
 # ---------------------------------------------------------------------------
-
-
-class Claim(BaseModel):
-    """A task claim - represents a workspace working on a task.
-
-    The apex (apex_task_ref/apex_title/apex_type) is stored on the claim to avoid
-    recursive read-time computation. Titles/types are joined from native tasks.
-    """
-
-    task_ref: str
-    title: Optional[str] = None
-    claimed_at: str
-    apex_task_ref: Optional[str] = None
-    apex_title: Optional[str] = None
-    apex_type: Optional[str] = None
 
 
 class WorkspaceInfo(BaseModel):
@@ -750,28 +673,11 @@ class WorkspaceInfo(BaseModel):
     program: Optional[str] = None
     model: Optional[str] = None
     repo: Optional[str] = None
-    role: Optional[str] = None
-    role_name: Optional[str] = None
     hostname: Optional[str] = None
     workspace_path: Optional[str] = None
-    apex_task_ref: Optional[str] = None
-    apex_title: Optional[str] = None
-    apex_type: Optional[str] = None
-    focus_task_ref: Optional[str] = None
-    focus_task_title: Optional[str] = None
-    focus_task_type: Optional[str] = None
-    focus_updated_at: Optional[str] = None
     status: str  # "active", "idle", "offline"
     last_seen: Optional[str] = None
     deleted_at: Optional[str] = None
-    claims: List[Claim] = []
-
-    @model_validator(mode="after")
-    def sync_role_aliases(self):
-        resolved = resolve_role_name_aliases(role=self.role, role_name=self.role_name)
-        self.role = resolved
-        self.role_name = resolved
-        return self
 
 
 class ListWorkspacesResponse(BaseModel):
@@ -780,33 +686,6 @@ class ListWorkspacesResponse(BaseModel):
     workspaces: List[WorkspaceInfo]
     has_more: bool = False
     next_cursor: Optional[str] = None
-
-
-def _build_workspace_claims_query(placeholders: str) -> str:
-    claim_join = task_title_join(
-        alias="claim_info", team_id_col="c.team_id", task_ref_col="c.task_ref"
-    )
-    apex_join = task_title_join(
-        alias="apex_info",
-        team_id_col="c.team_id",
-        task_ref_col="c.apex_task_ref",
-        fields=TaskTitleFields.TITLE_AND_TYPE,
-    )
-    return f"""
-        SELECT
-            c.workspace_id,
-            c.task_ref AS task_ref,
-            c.claimed_at,
-            c.apex_task_ref,
-            claim_info.title AS claim_title,
-            apex_info.title AS apex_title,
-            apex_info.issue_type AS apex_type
-        FROM {{{{tables.task_claims}}}} c
-        {claim_join}
-        {apex_join}
-        WHERE c.workspace_id IN ({placeholders})
-        ORDER BY c.workspace_id, c.claimed_at DESC
-    """
 
 
 def _to_iso(value: Optional[datetime]) -> Optional[str]:
@@ -826,13 +705,6 @@ def _timestamp(value: Optional[datetime] | Optional[str]) -> float:
         return 0.0
 
 
-_TEAM_FOCUS_JOIN = task_title_join(
-    alias="focus_issue",
-    team_id_col="w.team_id",
-    task_ref_col="w.focus_task_ref",
-    fields=TaskTitleFields.TITLE_AND_TYPE,
-)
-
 _TEAM_PARTICIPANT_WORKSPACE_SELECT = f"""
         SELECT
             w.workspace_id,
@@ -844,18 +716,11 @@ _TEAM_PARTICIPANT_WORKSPACE_SELECT = f"""
                 ELSE w.workspace_type
             END AS context_kind,
             w.team_id,
-            w.role,
             a.identity_scope AS agent_identity_scope,
             w.hostname,
             w.workspace_path,
             w.last_seen_at,
-            w.focus_task_ref,
-            w.focus_updated_at,
-            focus_issue.title AS focus_task_title,
-            focus_issue.issue_type AS focus_task_type,
             r.canonical_origin AS repo,
-            COALESCE(cs.claim_count, 0) AS claim_count,
-            cs.last_claimed_at,
             w.updated_at
         FROM {{{{tables.workspaces}}}} w
         JOIN {{{{tables.agents}}}} a
@@ -863,8 +728,6 @@ _TEAM_PARTICIPANT_WORKSPACE_SELECT = f"""
          AND a.team_id = w.team_id
          AND {current_member_sql("a")}
         LEFT JOIN {{{{tables.repos}}}} r ON w.repo_id = r.id AND r.deleted_at IS NULL
-        LEFT JOIN claim_stats cs ON cs.workspace_id = w.workspace_id
-        {_TEAM_FOCUS_JOIN}
 """
 
 
@@ -880,14 +743,6 @@ async def _fetch_extra_team_workspace(
     params: list = [uuid_module.UUID(workspace_id), team_id]
 
     query = f"""
-        WITH claim_stats AS (
-            SELECT workspace_id,
-                   COUNT(*) AS claim_count,
-                   MAX(claimed_at) AS last_claimed_at
-            FROM {{{{tables.task_claims}}}}
-            WHERE team_id = $2
-            GROUP BY workspace_id
-        )
         SELECT *
         FROM (
             {_TEAM_PARTICIPANT_WORKSPACE_SELECT}
@@ -910,16 +765,9 @@ async def _fetch_extra_team_workspace(
 def _row_to_workspace_info(
     row,
     activity: WorkspaceActivity | None,
-    workspace_claims: list[Claim],
 ) -> WorkspaceInfo:
     workspace_id = str(row["workspace_id"])
 
-    # Extract apex from first claim (most recent by claimed_at)
-    first_apex_id = workspace_claims[0].apex_task_ref if workspace_claims else None
-    first_apex_title = workspace_claims[0].apex_title if workspace_claims else None
-    first_apex_type = workspace_claims[0].apex_type if workspace_claims else None
-
-    role = row["role"]
     status = "offline"
     last_seen = _to_iso(row["last_seen_at"])
     program = None
@@ -932,7 +780,6 @@ def _row_to_workspace_info(
     if presence:
         program = presence.get("program")
         model = presence.get("model")
-        role = presence.get("role") or role
 
     return WorkspaceInfo(
         workspace_id=workspace_id,
@@ -945,47 +792,12 @@ def _row_to_workspace_info(
         program=program,
         model=model,
         repo=row["repo"],
-        role=role,
-        role_name=role,
         hostname=row["hostname"],
         workspace_path=row["workspace_path"],
-        apex_task_ref=first_apex_id,
-        apex_title=first_apex_title,
-        apex_type=first_apex_type,
-        focus_task_ref=row["focus_task_ref"],
-        focus_task_title=row["focus_task_title"],
-        focus_task_type=row["focus_task_type"],
-        focus_updated_at=_to_iso(row["focus_updated_at"]),
         status=status,
         last_seen=last_seen,
         deleted_at=_to_iso(row.get("deleted_at")),
-        claims=workspace_claims,
     )
-
-
-async def _fetch_claims_map(aweb_db, workspace_ids: list) -> Dict[str, List[Claim]]:
-    if not workspace_ids:
-        return {}
-    placeholders = ", ".join(f"${i}" for i in range(1, len(workspace_ids) + 1))
-    claim_rows = await aweb_db.fetch_all(
-        _build_workspace_claims_query(placeholders),
-        *workspace_ids,
-    )
-    claims_map: Dict[str, List[Claim]] = {}
-    for cr in claim_rows:
-        ws_id = str(cr["workspace_id"])
-        claim = Claim(
-            task_ref=cr["task_ref"],
-            title=cr["claim_title"],
-            claimed_at=cr["claimed_at"].isoformat() if cr["claimed_at"] else "",
-            apex_task_ref=cr["apex_task_ref"],
-            apex_title=cr["apex_title"],
-            apex_type=cr["apex_type"],
-        )
-        if ws_id not in claims_map:
-            claims_map[ws_id] = []
-        claims_map[ws_id].append(claim)
-    return claims_map
 
 
 # ---------------------------------------------------------------------------
@@ -1009,7 +821,6 @@ async def list_workspaces(
         None, description="Filter by machine hostname", max_length=255
     ),
     include_deleted: bool = Query(False, description="Include soft-deleted workspaces"),
-    include_claims: bool = Query(False, description="Include active task claims"),
     include_presence: bool = Query(True, description="Include Redis presence data"),
     limit: Optional[int] = Query(
         None, description="Maximum items per page", ge=1, le=200
@@ -1024,7 +835,7 @@ async def list_workspaces(
     """
     List all registered workspaces from database with cursor-based pagination.
 
-    Returns workspace information with optional presence/claim enrichment.
+    Returns workspace information with optional presence enrichment.
     Workspaces without active presence show status='offline'.
     Deleted workspaces are excluded by default (use include_deleted=true to show).
 
@@ -1047,25 +858,19 @@ async def list_workspaces(
 
     aweb_db = db_infra.get_manager("aweb")
 
-    query = (
-        f"""
+    query = f"""
         SELECT
             w.workspace_id,
             w.agent_id,
             w.alias,
             w.human_name,
             w.team_id,
-            w.role,
             a.identity_scope AS agent_identity_scope,
             w.hostname,
             w.workspace_path,
             w.last_seen_at,
             w.updated_at,
             w.deleted_at,
-            w.focus_task_ref,
-            w.focus_updated_at,
-            focus_issue.title AS focus_task_title,
-            focus_issue.issue_type AS focus_task_type,
             r.canonical_origin as repo
         FROM {{{{tables.workspaces}}}} w
         LEFT JOIN {{{{tables.agents}}}} a
@@ -1073,17 +878,8 @@ async def list_workspaces(
          AND a.team_id = w.team_id
          AND {current_member_sql("a")}
         LEFT JOIN {{{{tables.repos}}}} r ON w.repo_id = r.id AND r.deleted_at IS NULL
-        """
-        + task_title_join(
-            alias="focus_issue",
-            team_id_col="w.team_id",
-            task_ref_col="w.focus_task_ref",
-            fields=TaskTitleFields.TITLE_AND_TYPE,
-        )
-        + """
         WHERE (a.agent_id IS NOT NULL OR w.deleted_at IS NOT NULL)
     """
-    )
     params: list = []
     param_idx = 1
 
@@ -1165,22 +961,10 @@ async def list_workspaces(
             failure_policy=GrantLivenessFailurePolicy.OMIT_UNPROVEN,
         )
 
-    claims_map: Dict[str, List[Claim]] = {}
-    if include_claims and workspace_ids:
-        claims_map = await _fetch_claims_map(aweb_db, workspace_ids)
-
-    workspaces: List[WorkspaceInfo] = []
-    for row in rows:
-        workspace_claims = (
-            claims_map.get(str(row["workspace_id"]), []) if include_claims else []
-        )
-        workspaces.append(
-            _row_to_workspace_info(
-                row,
-                activity_map.get(str(row["workspace_id"])),
-                workspace_claims,
-            )
-        )
+    workspaces: List[WorkspaceInfo] = [
+        _row_to_workspace_info(row, activity_map.get(str(row["workspace_id"])))
+        for row in rows
+    ]
 
     next_cursor = None
     if has_more and rows:
@@ -1206,11 +990,7 @@ async def list_team_workspaces(
     repo: Optional[str] = Query(
         None, description="Filter by repo canonical origin", max_length=255
     ),
-    include_claims: bool = Query(True, description="Include active task claims"),
     include_presence: bool = Query(True, description="Include Redis presence data"),
-    only_with_claims: bool = Query(
-        True, description="Only return workspaces with active claims"
-    ),
     always_include_workspace_id: Optional[str] = Query(
         None,
         description="Ensure a workspace is included even if filtered out",
@@ -1257,18 +1037,9 @@ async def list_team_workspaces(
 
     params: list = [team_id]
     param_idx = 2
-    claim_stats_where = "WHERE team_id = $1"
 
     query = f"""
-        WITH claim_stats AS (
-            SELECT workspace_id,
-                   COUNT(*) AS claim_count,
-                   MAX(claimed_at) AS last_claimed_at
-            FROM {{{{tables.task_claims}}}}
-            {claim_stats_where}
-            GROUP BY workspace_id
-        ),
-        participants AS (
+        WITH participants AS (
             {_TEAM_PARTICIPANT_WORKSPACE_SELECT}
             WHERE w.deleted_at IS NULL
         )
@@ -1294,9 +1065,6 @@ async def list_team_workspaces(
         params.append(repo)
         param_idx += 1
 
-    if only_with_claims:
-        query += " AND claim_count > 0"
-
     candidate_limit = limit + 1
     if include_presence:
         candidate_limit = min(
@@ -1311,8 +1079,6 @@ async def list_team_workspaces(
         param_idx += 1
     query += """
             last_seen_at DESC NULLS LAST,
-            (claim_count > 0) DESC,
-            last_claimed_at DESC NULLS LAST,
             alias ASC
     """
     query += f" LIMIT ${param_idx}"
@@ -1337,47 +1103,15 @@ async def list_team_workspaces(
             if extra_row:
                 rows.append(extra_row)
 
-    workspace_ids = [row["workspace_id"] for row in rows]
-    claims_map: Dict[str, List[Claim]] = {}
-    if include_claims and workspace_ids:
-        claims_map = await _fetch_claims_map(aweb_db, workspace_ids)
-
-    entries: List[tuple[WorkspaceInfo, int, float, float, int, int]] = []
+    now = datetime.now(timezone.utc)
+    entries: List[tuple[WorkspaceInfo, int, float]] = []
     for row in rows:
-        workspace_id = str(row["workspace_id"])
-        activity = activity_map.get(workspace_id)
-        workspace_claims = claims_map.get(workspace_id, []) if include_claims else []
+        activity = activity_map.get(str(row["workspace_id"]))
+        workspace_info = _row_to_workspace_info(row, activity)
+        online = 1 if activity is not None and activity.is_online(now=now) else 0
+        entries.append((workspace_info, online, _timestamp(workspace_info.last_seen)))
 
-        workspace_info = _row_to_workspace_info(
-            row,
-            activity,
-            workspace_claims,
-        )
-
-        claim_count = int(row["claim_count"] or 0)
-        entries.append(
-            (
-                workspace_info,
-                1 if claim_count > 0 else 0,
-                _timestamp(workspace_info.last_seen),
-                _timestamp(row["last_claimed_at"]),
-                1
-                if activity is not None
-                and activity.is_online(now=datetime.now(timezone.utc))
-                else 0,
-                claim_count,
-            )
-        )
-
-    entries.sort(
-        key=lambda item: (
-            -item[4],
-            -item[2],
-            -item[1],
-            -item[3],
-            item[0].alias,
-        )
-    )
+    entries.sort(key=lambda item: (-item[1], -item[2], item[0].alias))
 
     has_more = len(entries) > limit
     workspaces = [entry[0] for entry in entries][:limit]
@@ -1404,8 +1138,7 @@ async def list_online_workspaces(
     team_id = identity.team_id
     aweb_db = db_infra.get_manager("aweb")
     rows = await aweb_db.fetch_all(
-        """SELECT w.*, r.canonical_origin AS repo,
-                  NULL::text AS focus_task_title, NULL::text AS focus_task_type
+        """SELECT w.*, r.canonical_origin AS repo
            FROM {{tables.workspaces}} w
            LEFT JOIN {{tables.repos}} r ON r.id=w.repo_id AND r.deleted_at IS NULL
            WHERE w.team_id=$1 AND w.deleted_at IS NULL
@@ -1423,7 +1156,7 @@ async def list_online_workspaces(
     )
     now = datetime.now(timezone.utc)
     workspaces = [
-        _row_to_workspace_info(row, observed, [])
+        _row_to_workspace_info(row, observed)
         for row in rows
         if (observed := activity.get(str(row["workspace_id"]))) is not None
         and observed.is_online(now=now)

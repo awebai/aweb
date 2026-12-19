@@ -1,0 +1,36 @@
+{
+ "schemaVersion": 1,
+ "ok": true,
+ "result": {
+  "file": "/tmp/oats-smp-Hmipbh/oats-home/servers.json",
+  "servers": [
+   {
+    "id": "devbox-deployment",
+    "sshHost": "devbox",
+    "workspace": "/tmp/oats-smp-Hmipbh/home/Agents/deployment",
+    "oatsPath": "/Users/alex/Agents/oats/agents/oats-kernel-developer/instances/oats-kernel-developer-servers-517/work/bin/oats.mjs",
+    "label": "devbox",
+    "workspaceKey": "local//private/var/folders/x4/2k8d0q5m7tbw1c9fgh3pzr6y0000gn/T/oats-qa-Pm3wHQ/remotes/ws.git",
+    "target": {
+     "sshHost": "devbox",
+     "workspace": "/tmp/oats-smp-Hmipbh/home/Agents/deployment",
+     "oatsPath": "/Users/alex/Agents/oats/agents/oats-kernel-developer/instances/oats-kernel-developer-servers-517/work/bin/oats.mjs"
+    },
+    "snapshots": 0
+   },
+   {
+    "id": "legacy",
+    "sshHost": "devbox",
+    "workspace": "/private/var/folders/x4/2k8d0q5m7tbw1c9fgh3pzr6y0000gn/T/oats-qa-Pm3wHQ/deployment",
+    "oatsPath": "/Users/alex/Agents/oats/agents/oats-kernel-developer/instances/oats-kernel-developer-servers-517/work/bin/oats.mjs",
+    "workspaceKey": null,
+    "target": {
+     "sshHost": "devbox",
+     "workspace": "/private/var/folders/x4/2k8d0q5m7tbw1c9fgh3pzr6y0000gn/T/oats-qa-Pm3wHQ/deployment",
+     "oatsPath": "/Users/alex/Agents/oats/agents/oats-kernel-developer/instances/oats-kernel-developer-servers-517/work/bin/oats.mjs"
+    },
+    "snapshots": 0
+   }
+  ]
+ }
+}

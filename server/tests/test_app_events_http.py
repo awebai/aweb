@@ -30,6 +30,7 @@ from aweb.routes.events import router as events_router
 from aweb.service_errors import ConflictError
 from aweb.team_auth_deps import TeamIdentity
 from tests.installation_fixtures import install_fixture_app as install_app
+from member_rows import member_name_prefix
 
 TEAM_ID = "backend:acme.com"
 AGENT_ID = UUID("00000000-0000-0000-0000-000000000123")
@@ -113,13 +114,14 @@ async def _seed_team_and_agent(aweb_db, *, team_id: str = TEAM_ID) -> None:
     await aweb_db.execute(
         """
         INSERT INTO {{tables.agents}} (
-            agent_id, team_id, did_key, alias, human_name, status, identity_scope, inbound_mode
+            agent_id, team_id, did_key, alias, human_name, status, identity_scope, inbound_mode, name_prefix
         )
-        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', 'Alice', 'active', 'global', 'open')
+        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', 'Alice', 'active', 'global', 'open', $3)
         ON CONFLICT DO NOTHING
         """,
         AGENT_ID,
         team_id,
+        member_name_prefix("alice"),
     )
 
 
@@ -715,31 +717,6 @@ async def test_reinstall_does_not_reactivate_a_revoked_emit_key(aweb_cloud_db):
 
     resp = await _emit_doc_changed(
         app, signing_key=team_key, did_key=team_did, team_id=TEAM_ID, kid="emit-1"
-    )
-    assert resp.status_code == 403, resp.text
-
-
-@pytest.mark.asyncio
-async def test_registry_entry_emit_keys_are_not_active_for_a_team(aweb_cloud_db):
-    db = aweb_cloud_db.aweb_db
-    app = _build_events_app(db)
-    await _seed_team_and_agent(db)
-    _, team_did = _make_app_keypair()
-    entry_key, entry_did = _make_app_keypair()
-    await _install_folio(db, did_key=team_did, kid="emit-1")
-    await db.execute(
-        """
-        INSERT INTO {{tables.app_registry_emit_keys}} (app_id, origin, digest, key_id, did_key)
-        VALUES ('folio', 'https://folio.aweb.ai', $1, 'emit-entry', $2)
-        """,
-        await db.fetch_value(
-            "SELECT digest FROM {{tables.team_app_installs}} WHERE team_id=$1", TEAM_ID
-        ),
-        entry_did,
-    )
-
-    resp = await _emit_doc_changed(
-        app, signing_key=entry_key, did_key=entry_did, team_id=TEAM_ID, kid="emit-entry"
     )
     assert resp.status_code == 403, resp.text
 

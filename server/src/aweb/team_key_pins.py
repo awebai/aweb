@@ -127,6 +127,7 @@ async def pinned_team_key(
         fetch_act=lambda: registry_client.get_team_key_act(domain, name),
         resolver=txt_resolver,
         enforce=enforce_team_key_pins(),
+        fetch_namespace=lambda: registry_client.get_namespace_fresh(domain),
     )
     if pin_memo is not None:
         pin_memo.put(team_id, served_key, key)

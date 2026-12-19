@@ -10,7 +10,7 @@ from aweb.event_types import MutationEventType
 from aweb.hooks import MutationCallback, fire_mutation_callback
 from aweb.identity_auth_deps import MessagingAuth, participant_dids
 from aweb.message_events import MessageAcknowledgedContext
-from aweb.messaging.mail_attribution import incoming_mail_sql
+from aweb.messaging.mail_attribution import exact_incoming_mail_sql
 
 
 async def acknowledge_mail(
@@ -34,7 +34,7 @@ async def acknowledge_mail(
             f"""
             UPDATE {{{{tables.messages}}}} m
             SET read_at = $1
-            WHERE {incoming_mail_sql("$2")}
+            WHERE {exact_incoming_mail_sql("$2")}
               AND message_id = ANY($3::uuid[])
               AND read_at IS NULL
             RETURNING message_id, from_alias, subject, content_mode

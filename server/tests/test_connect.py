@@ -53,14 +53,12 @@ class TestConnect:
             hostname="Mac.local",
             workspace_path="/Users/alice/project",
             repo_origin="https://github.com/acme/backend.git",
-            role="developer",
             human_name="Alice",
             agent_type="agent",
         )
 
         assert result["team_id"] == "backend:acme.com"
         assert result["alias"] == "alice"
-        assert result["role"] == "developer"
         assert result["agent_id"] is not None
         assert result["workspace_id"] is not None
 
@@ -108,7 +106,6 @@ class TestConnect:
             hostname="Mac.local",
             workspace_path="/Users/alice/project",
             repo_origin="",
-            role="developer",
             human_name="",
             agent_type="agent",
         )
@@ -144,7 +141,6 @@ class TestConnect:
             hostname="",
             workspace_path="",
             repo_origin="",
-            role="",
             human_name="",
             agent_type="agent",
         )
@@ -182,7 +178,6 @@ class TestConnect:
             hostname="",
             workspace_path="",
             repo_origin="",
-            role="",
             human_name="",
             agent_type="agent",
         )
@@ -218,7 +213,6 @@ class TestConnect:
             hostname="Mac.local",
             workspace_path="/Users/alice/project",
             repo_origin="https://github.com/acme/backend.git",
-            role="developer",
             human_name="Alice",
             agent_type="agent",
         )
@@ -260,7 +254,6 @@ async def test_planned_connect_uses_exact_ids_and_rejects_changed_replay_atomica
         hostname="original",
         workspace_path="",
         repo_origin="",
-        role="",
         human_name="",
         agent_type="agent",
     )
@@ -327,7 +320,6 @@ async def test_planned_connect_refuses_cross_identity_uuid_collision(
         hostname="",
         workspace_path="",
         repo_origin="",
-        role="",
         human_name="",
         agent_type="agent",
     )

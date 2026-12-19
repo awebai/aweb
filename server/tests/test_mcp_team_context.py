@@ -5,11 +5,6 @@ import pytest
 from aweb.mcp.auth import AuthContext
 from aweb.mcp.tools import _common as common_tools
 from aweb.mcp.tools import agents as agent_tools
-from aweb.mcp.tools import tasks as task_tools
-from aweb.mcp.tools import team_instructions as instruction_tools
-from aweb.mcp.tools import team_roles as role_tools
-from aweb.mcp.tools import work as work_tools
-from aweb.mcp.tools import workspace as workspace_tools
 
 
 class _DBInfra:
@@ -35,12 +30,6 @@ def _identity_only_auth(team_id: str | None) -> AuthContext:
     [
         lambda infra: agent_tools.list_agents(infra, None),
         lambda infra: agent_tools.heartbeat(infra, None),
-        lambda infra: task_tools.task_list(infra),
-        lambda infra: task_tools.task_comment_list(infra, ref="aweb-aagt.3"),
-        lambda infra: work_tools.work_ready(infra),
-        lambda infra: workspace_tools.workspace_status(infra, None),
-        lambda infra: role_tools.roles_show(infra),
-        lambda infra: instruction_tools.instructions_show(infra),
     ],
 )
 async def test_coordination_mcp_tools_require_team_context(monkeypatch, call, team_id):

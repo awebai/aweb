@@ -49,7 +49,6 @@ server or registry run still takes a slot. Options that change reporting,
 verbosity or timing leave the scope whole. Static checks such as Ruff, mypy,
 Go vet and diff checks run without a slot.
 
-`make test-user-paths-local` holds one slot for all three declared lanes.
 `make test-isolated` and direct invocations of `scripts/test-egress/docker.py`
 use the `portable` label on macOS.
 

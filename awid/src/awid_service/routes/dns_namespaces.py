@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
@@ -16,7 +17,7 @@ from awid_service.deps import get_db, get_domain_verifier
 from awid.dns_verify import DnsVerificationError
 from awid.pagination import encode_cursor, validate_pagination_params
 from awid_service.delivery_origin import validate_delivery_origin
-from awid.ratelimit import rate_limit_dep
+from awid.ratelimit import count_signer, rate_limit_dep
 from awid.dns_auth import (
     enforce_timestamp_skew,
     require_timestamp,
@@ -25,6 +26,10 @@ from awid.dns_auth import (
 from awid.id_certificates import IDCertificateError, strict_did_key
 from awid_service.id_tree_gate import strict_json_object
 from awid.controller_request import ControllerAuthRoute, verify_controller_json_request
+from awid.organisation_record import (
+    validate_signed_organisation_record,
+    verify_organisation_record,
+)
 from awid_service.id_tree_clock import app_clock
 from awid_service.namespace_epochs import (
     REPLACED,
@@ -263,9 +268,17 @@ class NamespaceRotateControllerRequest(BaseModel):
 
 
 class NamespaceUpdateRequest(BaseModel):
+    """An update names the fields it changes; an omitted field is preserved."""
+
     model_config = ConfigDict(extra="forbid")
 
-    default_delivery_origin: str | None = Field(..., max_length=512)
+    default_delivery_origin: str | None = Field(None, max_length=512)
+    organisation_record: dict[str, Any] | None = None
+
+    # Fresh founding must not replace an already-applied organisation. The
+    # closed request and covering body hash make unsupported old servers fail
+    # rather than silently treating this as an unconditional update.
+    organisation_record_create_only: bool = Field(default=False, strict=True)
 
     @field_validator("default_delivery_origin")
     @classmethod
@@ -282,12 +295,15 @@ class NamespaceResponse(BaseModel):
     last_verified_at: Optional[str] = None
     created_at: str
     delegation: dict[str, str] | None = None
+    organisation_record: dict[str, Any] | None = None
 
     @model_serializer(mode="wrap")
     def serialize(self, handler):
         result = handler(self)
         if self.delegation is None:
             result.pop("delegation", None)
+        if self.organisation_record is None:
+            result.pop("organisation_record", None)
         return result
 
 
@@ -313,16 +329,28 @@ class NamespaceDeleteRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _registration_domain(request: Request, body: NamespaceRegisterRequest) -> str:
+    domain = _validate_domain(body.domain)
+    served_namespaces = request.app.state.awid_served_namespaces
+    if served_namespaces is not None and domain not in served_namespaces:
+        raise HTTPException(
+            status_code=403, detail="Namespace is outside the registry scope"
+        )
+    return domain
+
+
 @router.post(
     "",
     response_model=NamespaceResponse,
     dependencies=[
-        Depends(rate_limit_dep("namespace_register", allow_trusted_service=True))
+        Depends(_registration_domain),
+        Depends(rate_limit_dep("namespace_register", allow_trusted_service=True)),
     ],
 )
 async def register_namespace(
     request: Request,
     body: NamespaceRegisterRequest,
+    domain: str = Depends(_registration_domain),
     db_infra=Depends(get_db),
     verify_domain: DomainVerifier = Depends(get_domain_verifier),
 ) -> NamespaceResponse:
@@ -333,7 +361,6 @@ async def register_namespace(
     domain TXT record or a verified parent namespace authorization header.
     """
     db = db_infra.get_manager("aweb")
-    domain = _validate_domain(body.domain)
     register_extra_payload = (
         {"default_delivery_origin": body.default_delivery_origin}
         if body.default_delivery_origin is not None
@@ -512,7 +539,8 @@ async def get_namespace(domain: str, db_infra=Depends(get_db)) -> NamespaceRespo
     row = await db.fetch_one(
         """
         SELECT namespace_id, domain, controller_did, verification_status,
-               default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key
+               default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key,
+               organisation_record
         FROM {{tables.dns_namespaces}}
         WHERE domain = $1 AND deleted_at IS NULL
         """,
@@ -536,21 +564,48 @@ async def update_namespace(
     body: NamespaceUpdateRequest,
     db_infra=Depends(get_db),
 ) -> NamespaceResponse:
-    """Update namespace metadata authorized by the current namespace controller."""
+    """Update namespace metadata authorized by the current namespace controller.
+
+    docs/awid-sot.md, "Organisation record wire": a present field is written,
+    an omitted one preserved. A signed organisation record is checked against
+    the current controller and this registry's origin, and published in the
+    update transaction; carrying it requires the covering request.
+    """
     db = db_infra.get_manager("aweb")
     domain = _validate_domain(domain)
-    signed_origin = body.default_delivery_origin or ""
+    present = body.model_fields_set
+    if not present or not present.intersection(
+        {"default_delivery_origin", "organisation_record"}
+    ):
+        raise HTTPException(status_code=422, detail="Namespace update names no field")
+    sets_origin = "default_delivery_origin" in present
+    sets_record = "organisation_record" in present
+    if body.organisation_record_create_only and not sets_record:
+        raise HTTPException(
+            status_code=422, detail="Create-only needs an organisation record"
+        )
+    if sets_record:
+        await _require_strict_record_body(request, domain, body.organisation_record)
     caller_did = await _verify_controller_signature(
         request,
         domain=domain,
         operation="update_namespace",
-        extra_payload={"default_delivery_origin": signed_origin},
+        extra_payload=(
+            {"default_delivery_origin": body.default_delivery_origin or ""}
+            if sets_origin
+            else None
+        ),
     )
+    if sets_record and request.headers.get("X-AWEB-Signed-Payload") is None:
+        raise HTTPException(
+            status_code=401,
+            detail="An organisation record needs the covering controller request",
+        )
 
     async with db.transaction() as tx:
         existing = await tx.fetch_one(
             """
-            SELECT namespace_id, controller_did, parent_domain, parent_controller_key
+            SELECT namespace_id, controller_did, parent_domain, parent_controller_key, organisation_record
             FROM {{tables.dns_namespaces}}
             WHERE domain = $1 AND deleted_at IS NULL
             FOR UPDATE
@@ -564,17 +619,32 @@ async def update_namespace(
                 status_code=403,
                 detail="Only the namespace controller can update namespace metadata",
             )
+        await count_signer(request, f"namespace:{domain}")
+        if sets_record:
+            _verify_record_for_update(
+                request, domain, body.organisation_record, existing["controller_did"]
+            )
+            if (
+                body.organisation_record_create_only
+                and existing["organisation_record"] is not None
+            ):
+                raise _coded("organisation_already_founded", 409)
 
         row = await tx.fetch_one(
             """
             UPDATE {{tables.dns_namespaces}}
-            SET default_delivery_origin = $2
+            SET default_delivery_origin = CASE WHEN $3 THEN $2 ELSE default_delivery_origin END,
+                organisation_record = CASE WHEN $5 THEN $4::jsonb ELSE organisation_record END
             WHERE namespace_id = $1 AND deleted_at IS NULL
             RETURNING namespace_id, domain, controller_did, verification_status,
-                      default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key
+                      default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key,
+                      organisation_record
             """,
             existing["namespace_id"],
             body.default_delivery_origin,
+            sets_origin,
+            json.dumps(body.organisation_record) if sets_record else None,
+            sets_record,
         )
         if row is None:
             raise HTTPException(status_code=404, detail="Namespace not found")
@@ -667,6 +737,8 @@ async def rotate_namespace_controller(
         )
         if existing is None:
             raise HTTPException(status_code=404, detail="Namespace not found")
+
+        await count_signer(request, f"namespace:{domain}")
 
         if parent_namespace is not None:
             await record_delegation(tx, domain=domain, parent=parent_namespace)
@@ -780,6 +852,7 @@ async def rotate_namespace_with_previous_key(
             body["previous_did_key"],
         ):
             raise _coded("head_conflict", 409)
+        await count_signer(request, f"namespace:{domain}")
         row = await tx.fetch_one(
             """
             UPDATE {{tables.dns_namespaces}}
@@ -917,6 +990,9 @@ async def delete_namespace(
 
     # Transactional: lock the row, verify ownership, then delete
     async with db.transaction() as tx:
+        # The certificate guard needs a snapshot taken after the namespace lock
+        # wait, including any registration that committed while we waited.
+        await tx.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         row = await tx.fetch_one(
             """
             SELECT namespace_id, controller_did, parent_domain, parent_controller_key
@@ -934,6 +1010,7 @@ async def delete_namespace(
                 status_code=403,
                 detail="Only the namespace controller can delete",
             )
+        await count_signer(request, f"namespace:{domain}")
 
         active_cert = await tx.fetch_one(
             """
@@ -996,6 +1073,40 @@ async def delete_namespace(
 # ---------------------------------------------------------------------------
 
 
+async def _require_strict_record_body(
+    request: Request, domain: str, signed_record: dict[str, Any] | None
+) -> None:
+    """The record wire refuses duplicate member names and any unknown field."""
+    try:
+        strict_json_object(
+            await request.body(), max_bytes=request.app.state.max_request_body_bytes
+        )
+        validate_signed_organisation_record(signed_record, domain=domain)
+    except (IDCertificateError, ValueError) as exc:
+        raise _coded("organisation_record_invalid", 422) from exc
+
+
+def _verify_record_for_update(
+    request: Request, domain: str, signed_record: dict[str, Any] | None, controller: str
+) -> None:
+    """The record names the origin the covering request was signed for, and
+    the current namespace controller signed it."""
+    audience = json.loads(request.state.controller_proof.signed_payload)["aud"]
+    try:
+        verify_organisation_record(
+            signed_record,
+            domain=domain,
+            registry_origin=audience,
+            controller_did_key=controller,
+        )
+    except ValueError as exc:
+        raise _coded("organisation_record_invalid", 422) from exc
+
+
+def _stored_record(value) -> dict[str, Any] | None:
+    return json.loads(value) if isinstance(value, str) else value
+
+
 def _namespace_response(row) -> NamespaceResponse:
     return NamespaceResponse(
         namespace_id=str(row["namespace_id"]),
@@ -1008,6 +1119,7 @@ def _namespace_response(row) -> NamespaceResponse:
         else None,
         created_at=row["created_at"].isoformat(),
         delegation=delegation_of(row),
+        organisation_record=_stored_record(row.get("organisation_record")),
     )
 
 

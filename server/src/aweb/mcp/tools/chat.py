@@ -5,7 +5,6 @@ from __future__ import annotations
 from aweb.messaging.kinds import ContentMode
 
 from aweb.mcp.tools.errors import messaging_tool
-from aweb.messaging.recipients import RecipientIdentityBinding
 from aweb.messaging.chat_policy import HumanChatRefused
 from aweb.identity_auth_deps import participant_dids
 
@@ -35,7 +34,7 @@ from aweb.messaging.verification import (
     verified_signed_recipient_fields,
 )
 from aweb.messaging.waiting import register_waiting, unregister_waiting
-from aweb.messaging.chat_read import mark_chat_read
+from aweb.messaging.chat_read import mark_chat_read as mark_chat_messages_read
 from aweb.mcp.auth import current_agent_wake_publisher, get_auth
 from aweb.mcp.signing import (
     HostedMessageDecryptor,
@@ -64,7 +63,7 @@ from aweb.messaging.chat_send import (
     ChatSessionSelection,
     resolve_actor_agent,
     resolve_chat_targets,
-    send_chat,
+    send_chat as send_chat_message,
 )
 from aweb.messaging.chat_models import (
     CreateSessionRequest,
@@ -361,7 +360,6 @@ async def _resolve_chat_target_for_tool(
     selector: CreateSessionRequest | str,
     runtime,
     source: str,
-    recipient_binding: RecipientIdentityBinding | None = None,
 ):
     """Resolve a tool's named recipient or its stored session through one owner."""
     if isinstance(selector, CreateSessionRequest):
@@ -372,15 +370,12 @@ async def _resolve_chat_target_for_tool(
             runtime,
             source,
             session_selection=ChatSessionSelection.REUSE_PAIR,
-            recipient_binding=recipient_binding,
         )
-    return await resolve_chat_targets(
-        db, sender, selector, runtime, source, recipient_binding=recipient_binding
-    )
+    return await resolve_chat_targets(db, sender, selector, runtime, source)
 
 
 @messaging_tool
-async def chat_send(
+async def send_chat(
     db_infra,
     redis,
     *,
@@ -401,7 +396,6 @@ async def chat_send(
     plaintext: bool = False,
     federation_transport=None,
     public_origin: str | None = None,
-    recipient_binding: RecipientIdentityBinding | None = None,
 ) -> str:
     auth = get_auth()
     sender = mcp_messaging_auth(auth)
@@ -482,7 +476,6 @@ async def chat_send(
                 selector=selector if selector is not None else session_id,
                 runtime=runtime,
                 source=source,
-                recipient_binding=recipient_binding,
             )
         except (HTTPException, FederationAuthorityError, ServiceError) as exc:
             return _send_refusal(exc, address=address_ref)
@@ -571,7 +564,7 @@ async def chat_send(
                 )
             )
         try:
-            sent = await send_chat(db_infra, sender, target, payload, runtime)
+            sent = await send_chat_message(db_infra, sender, target, payload, runtime)
         except ChatSessionChanged:
             continue
         except (ServiceError, HTTPException, FederationAuthorityError) as exc:
@@ -612,7 +605,7 @@ async def chat_send(
 
 
 @messaging_tool
-async def chat_pending(
+async def check_chats(
     db_infra,
     redis,
     *,
@@ -671,7 +664,7 @@ async def chat_pending(
 
 
 @messaging_tool
-async def chat_history(
+async def read_chat(
     db_infra,
     *,
     session_id: str,
@@ -754,7 +747,7 @@ async def chat_history(
 
 
 @messaging_tool
-async def chat_read(
+async def mark_chat_read(
     db_infra,
     *,
     session_id: str,
@@ -789,7 +782,7 @@ async def chat_read(
         return json.dumps({"error": "up_to_message_id or message_ids is required"})
 
     try:
-        result = await mark_chat_read(
+        result = await mark_chat_messages_read(
             db_infra,
             redis,
             mcp_messaging_auth(auth),

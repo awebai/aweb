@@ -127,6 +127,7 @@ CASES = [
         dict(
             domain=DOMAIN,
             name=TEAM,
+            expected_team_did_key=TEAM_DID,
             new_team_did_key=NEW_TEAM_DID,
             namespace_controller_signing_key="namespace",
         ),

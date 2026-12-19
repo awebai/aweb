@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from awid_service.deps import get_db as get_db_infra
 from awid_service.id_tree_clock import app_clock, serialization_time
-from awid.ratelimit import rate_limit_dep
+from awid_service.standing_feed import (
+    MemberStandingStatement,
+    StandingSigner,
+    sign_member_standing,
+)
+from awid.ratelimit import count_signer, rate_limit_dep
 from awid.did import (
     public_key_from_did,
     stable_id_from_public_key,
@@ -20,7 +26,7 @@ from awid.log import (
     log_entry_payload as awid_log_entry_payload,
     sha256_hex as awid_sha256_hex,
 )
-from awid.e2ee_keys import validate_encryption_key_assertion
+from awid.e2ee_keys import encryption_key_id, validate_encryption_key_assertion
 from awid.signing import verify_did_key_signature
 from awid.pagination import encode_cursor, validate_pagination_params
 from awid_service.routes.dns_addresses import (
@@ -142,6 +148,9 @@ class DidFullResponse(BaseModel):
     current_did_key: str
     created_at: datetime
     updated_at: datetime
+    standing: MemberStandingStatement | None = Field(
+        default=None, exclude_if=lambda statement: statement is None
+    )
 
 
 class DidUpdateRequest(BaseModel):
@@ -479,6 +488,20 @@ async def publish_encryption_key(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+        # Anyone can resend a published assertion, so only a key's first one is
+        # the identity's. Neither its signature, its age nor the key ID it
+        # gives says which it is: a signature and an ID have many spellings,
+        # and an older assertion resent replaces a newer.
+        if not await tx.fetch_value(
+            """
+            SELECT EXISTS (SELECT 1 FROM {{tables.identity_encryption_keys}}
+            WHERE did_aw = $1 AND encryption_key_id = $2)
+            """,
+            did_aw,
+            encryption_key_id(assertion.encryption_public_key),
+        ):
+            await count_signer(request, did_aw)
+
         await tx.execute(
             """
             INSERT INTO {{tables.identity_encryption_keys}}
@@ -659,7 +682,10 @@ async def get_head(request: Request, did_aw: str) -> DidHeadResponse:
     dependencies=[Depends(rate_limit_dep("did_full", allow_trusted_service=True))],
 )
 async def get_full(
-    request: Request, did_aw: str, authorization: str | None = Header(default=None)
+    request: Request,
+    response: Response,
+    did_aw: str,
+    authorization: str | None = Header(default=None),
 ):
     try:
         did_aw = validate_stable_id(did_aw)
@@ -678,11 +704,22 @@ async def get_full(
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
     db = await _db(request)
+    clock = app_clock(request.app)
+    signer: StandingSigner | None = request.app.state.standing_signer
+    observed = clock() if signer is not None else None
+    # The mapping, the identity's current registered ID certificate with its
+    # handle and revocation, and the feed head share one snapshot.
     row = await db.fetch_one(
         """
-        SELECT did_aw, current_did_key, created_at, updated_at
-        FROM {{tables.did_aw_mappings}}
-        WHERE did_aw = $1
+        SELECT m.did_aw, m.current_did_key, m.created_at, m.updated_at,
+               c.signed_json, c.standing_handle, c.standing_handle_ended,
+               i.revoked_at, feed.position AS standing_cut
+        FROM {{tables.did_aw_mappings}} m
+        LEFT JOIN {{tables.id_certificates}} c
+            ON c.id = m.did_aw AND c.superseded_at IS NULL
+        LEFT JOIN {{tables.id_identities}} i ON i.id = m.did_aw
+        LEFT JOIN {{tables.standing_feed_head}} feed ON feed.singleton
+        WHERE m.did_aw = $1
         """,
         did_aw,
     )
@@ -691,11 +728,34 @@ async def get_full(
     if did_key != row["current_did_key"]:
         raise HTTPException(status_code=403, detail="forbidden")
 
+    standing = None
+    if (
+        signer is not None
+        and observed is not None
+        and row["signed_json"] is not None
+        and row["revoked_at"] is None
+        and not row["standing_handle_ended"]
+        and row["standing_cut"] is not None
+    ):
+        standing = sign_member_standing(
+            signer,
+            certificate_sha256=hashlib.sha256(
+                row["signed_json"].encode("utf-8")
+            ).hexdigest(),
+            member_did_key=row["current_did_key"],
+            handle=row["standing_handle"],
+            cut=row["standing_cut"],
+            observed=observed,
+            clock=clock,
+        )
+    if standing is not None:
+        response.headers["Cache-Control"] = "no-store"
     return DidFullResponse(
         did_aw=row["did_aw"],
         current_did_key=row["current_did_key"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        standing=standing,
     )
 
 
@@ -825,6 +885,7 @@ async def update_mapping(request: Request, did_aw: str, req: DidUpdateRequest) -
             )
         except Exception as exc:
             raise HTTPException(status_code=401, detail="invalid signature") from exc
+        await count_signer(request, did_aw)
 
         rotated_at = serialization_time(
             app_clock(request.app),

@@ -64,8 +64,16 @@ def participant_dids(identity: IdentityAuth | MessagingAuth) -> list[str]:
     return auth_dids(identity)[:1]
 
 
-async def resolve_identity_auth(request: Request, *, db=None) -> IdentityAuth:
-    """Verify request-bound key possession and stable identity before membership selection."""
+async def resolve_identity_auth(
+    request: Request, *, db=None, live: bool = False
+) -> IdentityAuth:
+    """Verify request-bound key possession and stable identity before membership selection.
+
+    ``live`` selects live ID-tree status through the existing chain owner.
+    Binding/address observations retain their ordinary policy; callers requiring
+    a fresh registered HUMAN verdict still acquire that proof separately and
+    check its age after their last wait (docs/id-certificates.md R-1).
+    """
     auth_header = request.headers.get("Authorization")
     if not auth_header:
         raise HTTPException(status_code=401, detail="Missing Authorization header")
@@ -97,7 +105,9 @@ async def resolve_identity_auth(request: Request, *, db=None) -> IdentityAuth:
         raise HTTPException(status_code=401, detail="Invalid DIDKey signature") from exc
 
     if not did_aw:
-        await authenticate_id_chain(request, IdentityBinding(did_key=did_key))
+        await authenticate_id_chain(
+            request, IdentityBinding(did_key=did_key), live=live
+        )
         if envelope.version == 1:
             count_legacy_request_auth(request, "identity")
         return IdentityAuth(did_key=did_key, did_aw=None, address=None)
@@ -135,7 +145,7 @@ async def resolve_identity_auth(request: Request, *, db=None) -> IdentityAuth:
             outcome = AddressResolution(AddressResolutionState.UNSELECTED)
     request.state.identity_address_resolution = outcome
 
-    await authenticate_id_chain(request, binding)
+    await authenticate_id_chain(request, binding, live=live)
     binding_db = db if db is not None else getattr(request.app.state, "db", None)
     if binding_db is not None and outcome.state is not AddressResolutionState.UNKNOWN:
         await refresh_projection_binding(

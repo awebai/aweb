@@ -132,11 +132,11 @@ from aweb.messaging.kinds import (
     MessageTransport,
 )
 from aweb.messaging.recipients import (
-    RecipientIdentityBinding,
     resolve_address_recipient,
 )
 from aweb.messaging.runtime import MessagingRuntime
 from aweb.messaging.delivery_policy import DeliverySender, DeliveryPolicyRefused
+from aweb.messaging.delivery_policy import domain_authority_for_message
 from aweb.messaging.refusals import DeliveryRefusalCode
 from aweb.messaging.sender_address import sender_address as _sender_address
 from aweb.messaging.sender_address import sender_signature_address
@@ -537,7 +537,7 @@ def _prepare_remote_mail_envelope(
     """Bind the outbound envelope to the preserved sender signature and target.
 
     Receiver-Wide Replay And Contact Compatibility
-    (docs/identity-messaging-contract.md:338-348) separates the protected artifact
+    (docs/identity-messaging-contract.md:340-350) separates the protected artifact
     from transport routing and persistence. This preparation performs no send.
     """
     is_encrypted = payload.content_mode == ContentMode.ENCRYPTED
@@ -1081,6 +1081,7 @@ async def _commit_mail_continuation(
     recipient: Mapping[str, Any],
     sender: DeliverySender,
     registry_client,
+    domain_authority=None,
 ) -> StoredMail:
     """Recheck stored-route policy and commit the message under its read locks."""
     if message.conversation_id is None:
@@ -1092,6 +1093,7 @@ async def _commit_mail_continuation(
         await admit_message_delivery(
             send_db,
             registry_client=registry_client,
+            domain_authority=domain_authority,
             recipient=recipient,
             recipient_did=message.recipient.did,
             to_agent_id=message.recipient.agent_id,
@@ -1240,6 +1242,7 @@ async def send_mail_conversation_continuation(
     await admit_message_delivery(
         db,
         registry_client=runtime.registry_client,
+        domain_authority=domain_authority_for_message(runtime, payload),
         recipient=recipient,
         recipient_did=recipient_participant["did"],
         to_agent_id=recipient.get("agent_id"),
@@ -1258,6 +1261,7 @@ async def send_mail_conversation_continuation(
                 db,
                 recipient=recipient,
                 registry_client=runtime.registry_client,
+                domain_authority=domain_authority_for_message(runtime, payload),
                 sender=DeliverySender(
                     did=sender_did,
                     address=sender_address,
@@ -1455,8 +1459,6 @@ async def resolve_mail_target(
     payload: SendMessageRequest,
     runtime: MessagingRuntime,
     source: str,
-    *,
-    recipient_binding: RecipientIdentityBinding | None = None,
 ) -> MailTarget:
     """Resolve whom a send names, before any of it is stored.
 
@@ -1482,7 +1484,6 @@ async def resolve_mail_target(
         payload=payload,
         runtime=runtime,
         source=source,
-        recipient_binding=recipient_binding,
     )
 
 
@@ -1658,7 +1659,6 @@ async def _resolve_new_mail_target(
     payload: SendMessageRequest,
     runtime: MessagingRuntime,
     source: str,
-    recipient_binding: RecipientIdentityBinding | None,
 ) -> MailTarget:
     """Resolve the explicit recipient selectors and require their agreement."""
     selectors = MailSelectors(
@@ -1681,7 +1681,6 @@ async def _resolve_new_mail_target(
                     payload=payload,
                     runtime=runtime,
                     source=source,
-                    recipient_binding=recipient_binding,
                 ),
             )
             continue
@@ -1703,7 +1702,6 @@ async def _read_mail_target_fact(
     payload: SendMessageRequest,
     runtime: MessagingRuntime,
     source: str,
-    recipient_binding: RecipientIdentityBinding | None,
 ) -> Mapping[str, Any] | None:
     """Read the recipient one selector names, as the mail target rule asks."""
     if need.fact is MailTargetFact.SELECTED_MEMBER:
@@ -1729,7 +1727,6 @@ async def _read_mail_target_fact(
             address=need.value,
             source=source,
             kind=MessageKind.MAIL,
-            binding=recipient_binding,
             signed_payload=payload.signed_payload,
             signature=payload.signature,
         )
@@ -1817,6 +1814,7 @@ async def _commit_new_local_mail(
         await authorize_message_delivery(
             send_db,
             registry_client=runtime.registry_client,
+            domain_authority=domain_authority_for_message(runtime, payload),
             recipient_agent=recipient,
             sender_did=sender_did,
             sender_address=sender_address,
@@ -1996,6 +1994,7 @@ async def _send_mail_to_resolved_target(
             await authorize_message_delivery(
                 db,
                 registry_client=runtime.registry_client,
+                domain_authority=domain_authority_for_message(runtime, payload),
                 recipient_agent=recipient,
                 sender_did=sender_did,
                 sender_address=sender_address,

@@ -40,6 +40,7 @@ services:
       AWID_DB_SCHEMA: ${AWID_DB_SCHEMA:-awid}
       AWID_LOG_JSON: ${AWID_LOG_JSON:-true}
       AWID_RATE_LIMIT_BACKEND: ${AWID_RATE_LIMIT_BACKEND:-redis}
+      AWID_RATE_LIMITS: ${AWID_RATE_LIMITS:-}
       AWID_SERVICE_TOKEN: ${AWID_SERVICE_TOKEN:-}
       # The public origins clients write to; covering controller signatures name one.
       # Set it to the registry's public URL in any real deployment.

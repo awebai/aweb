@@ -362,10 +362,12 @@ async def test_a_key_other_than_the_teams_current_one_is_refused(env):
 
 async def _rotate_backend(env, new_key: SigningKey) -> None:
     timestamp = datetime.now(UTC).isoformat()
+    expected_key = _did(env.owner.key)
     claims = {
         "domain": "acme.com",
         "operation": "rotate_team_key",
         "name": "backend",
+        "expected_team_did_key": expected_key,
         "new_team_did_key": _did(new_key),
     }
     signature = sign_message(
@@ -378,7 +380,10 @@ async def _rotate_backend(env, new_key: SigningKey) -> None:
     ) as registry_http:
         rotated = await registry_http.post(
             "/v1/namespaces/acme.com/teams/backend/rotate",
-            json={"new_team_did_key": _did(new_key)},
+            json={
+                "expected_team_did_key": expected_key,
+                "new_team_did_key": _did(new_key),
+            },
             headers={
                 "Authorization": f"DIDKey {_did(env.namespace_key)} {signature}",
                 "X-AWEB-Timestamp": timestamp,

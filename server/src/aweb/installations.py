@@ -111,23 +111,6 @@ async def install_verified_manifest_on(
         tx, team_id=team_id, app_id=app_id
     )
     await tx.execute(
-        """INSERT INTO {{tables.app_registry_apps}} (app_id, origin, updated_at)
-           VALUES ($1, $2, NOW()) ON CONFLICT (app_id, origin) DO NOTHING""",
-        app_id,
-        fetched.origin,
-    )
-    await tx.execute(
-        """INSERT INTO {{tables.app_registry_entries}}
-           (app_id, origin, digest, app_version, manifest_version, updated_at)
-           VALUES ($1, $2, $3, $4, $5, NOW())
-           ON CONFLICT (app_id, origin, digest) DO NOTHING""",
-        app_id,
-        fetched.origin,
-        fetched.digest,
-        registration.app_version,
-        registration.manifest_version,
-    )
-    await tx.execute(
         """INSERT INTO {{tables.team_app_installs}} AS previous
            (team_id, app_id, origin, digest, app_version, manifest_version,
             granted_scopes, installed_by_agent_id, registered_from_manifest_bytes,
@@ -177,16 +160,8 @@ async def cleanup_installation_on(tx, *, installation: dict) -> None:
     This is the single seam for installation-scoped retirement. Do not commit,
     open a separate transaction or suppress a cleanup failure.
     """
-    from aweb.coordination.app_tasks import cancel_installation_requests_on
-
     await revoke_uninstalled_bindings(
         tx, team_id=installation["team_id"], app_id=installation["app_id"]
-    )
-    await cancel_installation_requests_on(
-        tx,
-        team_id=installation["team_id"],
-        app_id=installation["app_id"],
-        installation_id=installation["installation_id"],
     )
 
 

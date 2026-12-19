@@ -6,6 +6,7 @@ from aweb.presence import clear_workspace_presence
 
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from test_messages_http import _signed_team_headers
+from member_rows import member_name_prefix
 
 __all__ = ["privacy_app"]
 
@@ -57,11 +58,12 @@ async def test_an_agent_with_two_workspaces_lists_its_most_recently_seen(privacy
         actor.workspace,
     )
     await env.db.execute(
-        "INSERT INTO {{tables.workspaces}} (workspace_id, team_id, agent_id, alias, hostname, last_seen_at) "
-        "VALUES ($1, $2, $3, 'alice-old-laptop', 'stale-host', NOW() - INTERVAL '1 day')",
+        "INSERT INTO {{tables.workspaces}} (workspace_id, team_id, agent_id, alias, hostname, last_seen_at, name_prefix) "
+        "VALUES ($1, $2, $3, 'alice-old-laptop', 'stale-host', NOW() - INTERVAL '1 day', $4)",
         uuid4(),
         TEAM,
         actor.id,
+        member_name_prefix("alice-old-laptop"),
     )
 
     listed = await env.client.get(

@@ -13,6 +13,12 @@ if [[ "${1:-}" == "--summary" ]]; then
   shift 2
 fi
 
+timing_tool="$(dirname "${BASH_SOURCE[0]}")/candidate_timing.py"
+mark_suite() {
+  python3 "$timing_tool" "$summary.timing.tsv" "$@" ||
+    printf 'candidate timing unavailable for %s\n' "$summary" >&2
+}
+
 target_result() {
   local target="$1" verdict="$2" elapsed="$3" note="${4:-}"
   printf 'candidate: %s %s%s\n' "$target" "$verdict" "${note:+ ($note)}"
@@ -24,12 +30,15 @@ run_step() {
   local target="$1" started=$SECONDS status
   shift
   printf '\n=== candidate: %s ===\n' "$target"
+  mark_suite step "$stage/$target" begin
   if "$@"; then
-    target_result "$target" PASSED "$((SECONDS-started))"
+    mark_suite step "$stage/$target" end "exit=0"
+    target_result "$target" PASSED "$((SECONDS-started))" "${step_note:-}"
   else
     status=$?
+    mark_suite step "$stage/$target" end "exit=$status"
     if [[ "$stage_status" == 0 ]]; then stage_status=$status; fi
-    target_result "$target" FAILED "$((SECONDS-started))" "exit $status"
+    target_result "$target" FAILED "$((SECONDS-started))" "exit $status${step_note:+; $step_note}"
   fi
 }
 
@@ -37,9 +46,10 @@ run() {
   # These journeys use the CLI built in this runner. The other integration
   # targets build their own inputs or have no dependency on a stage artifact.
   case "$stage/$1" in
-    integration/_candidate-oats|integration/e2e-naapp)
+    integration/_candidate-oats)
       if grep -Eq '^(artifacts|integration)/build'$'\tFAILED\t' "$summary"; then
         if [[ "$stage_status" == 0 ]]; then stage_status=1; fi
+        mark_suite step "$stage/$1" skipped 'build FAILED'
         target_result "$1" SKIPPED 0 "build FAILED"
         return
       fi ;;
@@ -47,20 +57,10 @@ run() {
   run_step "$1" make "$1"
 }
 
-# The unit suites. Each Naapp package is its own suite. scripts/test-egress/docker.py
-# runs every suite concurrently in its own runner, with its own Postgres and Redis.
-naapp_packages() {
-  make -s --no-print-directory naapp-packages
-}
-naapp_suite() {
-  printf 'test-%s\n' "$(printf '%s' "$1" | tr / -)"
-}
+# The unit suites. scripts/test-egress/docker.py runs every suite concurrently
+# in its own runner, with its own Postgres and Redis.
 unit_suites() {
-  local package
-  printf '%s\n' test-server test-awid test-key-holder
-  for package in $(naapp_packages); do
-    naapp_suite "$package"
-  done
+  printf '%s\n' test-server test-awid test-key-holder test-mailbox-verifier
   printf '%s\n' test-cli test-cli-auth-v2 _candidate-unit-channel _candidate-unit-channel-core _candidate-unit-pi
 }
 if [[ "${1:-}" == "--list-unit-suites" ]]; then
@@ -75,21 +75,17 @@ if [[ "${1:-}" == "--isolated-suite" ]]; then
   target_log="test-egress/$suite/suite.log"
   stage_status=0
   : > "$summary"
-  for package in $(naapp_packages); do
-    if [[ "$(naapp_suite "$package")" == "$suite" ]]; then
-      run_step "$suite" make test-naapp NAAPP_PACKAGES="$package"
-      exit "$stage_status"
-    fi
-  done
   run "$suite"
   exit "$stage_status"
 fi
 
 all_stages="static checks user-paths unit artifacts integration"
+# Runs only when it is named: it needs a delivered release pair.
+named_stages="installed-journeys"
 requested="${1:-$all_stages}"
 selected=" "
 for stage in $requested; do
-  case "$stage" in static|checks|user-paths|unit|artifacts|integration) ;; *) echo "unknown candidate stage: $stage" >&2; exit 2;; esac
+  case "$stage" in static|checks|user-paths|installed-journeys|unit|artifacts|integration) ;; *) echo "unknown candidate stage: $stage" >&2; exit 2;; esac
   selected+="$stage "
 done
 
@@ -101,11 +97,11 @@ host_published_port() {
 # Source safeguards of what ships: minutes, no services. A failure here stops
 # the run before any later stage starts. Type checks run in pull-request CI.
 static() {
+  run check-aw-frozen
   run test-identity-primitives
   run test-sot-source-inventories
   run test-vector-provenance
   run check-private-boundary
-  run check-secrets-shards
 }
 checks() {
   run check-product-table-writes
@@ -115,7 +111,6 @@ checks() {
   run _candidate-gate-docker-boundaries
   run _candidate-gate-compose-adoption
   run test-shipping
-  run check-page-renderer-bundle
   run check-aw-commit-repo-stamp
   run check-cli-go-tidy
   run check-cli-release-vcs-stamps
@@ -133,6 +128,12 @@ checks() {
 }
 user-paths() {
   run e2e-user-paths
+}
+# One case alone (installed_cases.py) says so on its target's row and its stage's.
+installed_note="${AWEB_GATE_INSTALLED_CASE:+case $AWEB_GATE_INSTALLED_CASE alone; not the installed lane}"
+installed-journeys() {
+  local step_note="$installed_note"
+  run e2e-installed-journeys
 }
 unit() {
   prepare_node
@@ -163,13 +164,19 @@ integration() {
   run _candidate-oats
   run _candidate-oats-proof-helpers
   run test-tmux-guard
-  run test-a2a-gateway-e2e
-  run test-channel-integration
-  run test-e2e
-  run test-federation-e2e
-  run cli-e2e
-  run e2e-naapp
-  run e2e-folio-wakes
+  # The native journeys and the guards they share. The released aw's lanes
+  # (test-a2a-gateway-e2e, test-channel-integration, test-e2e-oss-journey,
+  # test-federation-oss-e2e, cli-e2e, e2e-folio-wakes) pair with the frozen
+  # registry (docs/awid-controller-requests.md, "Rollout and measurement") and
+  # run in main's gate.
+  run test-e2e-controls
+  run test-federation-authority-e2e
+  # A release's built server wheel keeps its federation journey.
+  if [[ -n "${AWEB_CANDIDATE_RELEASE_FILES:-}" ]]; then
+    run test-federation-oss-e2e
+  fi
+  run test-native-federation-e2e
+  run e2e-folio-wakes-native
   run test-npm-exact-publish
   run test-pypi-exact-publish
   run test-oci-exact-publish
@@ -191,21 +198,24 @@ prepare_cli() {
 suite_status=0
 static_failed=0
 : > "$summary"
-for stage in $all_stages; do
+for stage in $all_stages $named_stages; do
   [[ "$selected" == *" $stage "* ]] || continue
   if [[ "$static_failed" == 1 ]]; then
+    mark_suite stage "$stage" not-run 'static FAILED'
     printf 'candidate: %s NOT-RUN (static FAILED)\n' "$stage"
     printf '%s\tNOT-RUN\t-\t0s\tstatic FAILED\n' "$stage" >> "$summary"
     continue
   fi
   started=$SECONDS
   target_log="$stage.log"
+  mark_suite stage "$stage" begin
   set +e
   ( set -e; stage_status=0; "$stage"; exit "$stage_status" ) 2>&1 | tee "$log_dir/$stage.log"
   statuses=("${PIPESTATUS[@]}")
   set -e
   status=${statuses[0]}
   if [[ "${statuses[1]}" != 0 ]]; then status=${statuses[1]}; fi
+  mark_suite stage "$stage" end "exit=$status"
   if [[ "$status" == 0 ]]; then
     result=PASSED
   else
@@ -218,6 +228,7 @@ for stage in $all_stages; do
     coverage="$(cat "$log_dir/user-paths/coverage-summary.txt")"
     printf 'user-paths coverage: %s\n' "$coverage"
   fi
+  if [[ "$stage" == installed-journeys ]]; then coverage="$installed_note"; fi
   printf '%s\t%s\t%s.log\t%ss\t%s\n' "$stage" "$result" "$stage" "$((SECONDS-started))" "$coverage" >> "$summary"
   # The wrapper records a passed stage in the ledger when it reads this line.
   printf 'candidate stage-verdict: %s %s\n' "$stage" "$result"

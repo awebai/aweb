@@ -1,0 +1,19 @@
+// The private framework bundle's launcher (docs/design/aweb-cli.md section
+// 2.8.1, The release layout): aweb runs it as `ABS_NODE ABS_FRAMEWORK ...`,
+// never through a shebang or PATH. It marks this kernel as started by the
+// native pair, so every Node child the kernel starts runs ABS_NODE as given
+// (lib/framework-pair.mjs), then imports the CLI. The CLI makes the Node check
+// itself before it loads any other framework module.
+//
+// `org-definition` is aweb's own private command, not an oats one: it reads an
+// aweb-org.yaml on stdin and prints what it says as one JSON line
+// (lib/org-definition.mjs). It exits 0 whether or not the file is valid.
+import { enterFrameworkPair } from "./lib/framework-pair.mjs";
+
+enterFrameworkPair();
+if (process.argv[2] === "org-definition" && process.argv.length === 3) {
+  const { parseOrgDefinition } = await import("./lib/org-definition.mjs");
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  process.stdout.write(`${JSON.stringify(parseOrgDefinition(Buffer.concat(chunks)))}\n`);
+} else await import("./bin/oats.mjs");

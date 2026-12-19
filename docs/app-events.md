@@ -9,7 +9,7 @@ extension surface. Server implementation and tests:
 - `packages/channel-core/src/channel.ts`
 - `packages/channel-core/test/channel_core_dispatch.test.ts`
 
-The storage schema is `server/src/aweb/migrations/aweb/009_app_events.sql`.
+The storage schema is in `server/src/aweb/migrations/aweb/001_initial.sql`.
 Credential byte parity is pinned by
 `cli/go/internal/conformance/vectors/app-emit-credential-v1.json`.
 
@@ -216,7 +216,6 @@ The server's app-id/origin conflict has no CLI override.
 ```http
 POST /v1/events/subscriptions
 GET /v1/events/subscriptions
-DELETE /v1/events/subscriptions/{subscription_id}
 ```
 
 Create or update body:

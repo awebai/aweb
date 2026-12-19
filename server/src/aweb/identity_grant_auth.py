@@ -4,7 +4,7 @@ A grant lets a worker holding a fresh session Ed25519 keypair authenticate
 and act AS the grant's subject identity for mail/chat, without holding the
 subject's root keys. Scope enforcement lives here: a grant can only reach
 the messaging surfaces its scopes allow, and can never reach mint/revoke,
-session-leases, reservations, federation, workspaces, or admin surfaces.
+session-leases, federation, workspaces, or admin surfaces.
 """
 
 from __future__ import annotations

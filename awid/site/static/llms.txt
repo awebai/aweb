@@ -98,6 +98,6 @@ A2A: POST /v1/a2a/publications, POST /v1/a2a/delegations
 - [Identity and team model](https://github.com/awebai/aweb/blob/main/docs/identity.md)
 - [Fully Hosted and BYOT onboarding](https://github.com/awebai/aweb/blob/main/docs/byot-onboarding-contract.md)
 - [Team-auth envelope v2](https://github.com/awebai/aweb/blob/main/docs/team-auth-envelope-v2.md): how NAAPPs verify requests
-- [App manifest v1](https://github.com/awebai/aweb/blob/main/docs/app-manifest.md) and [Build a NAAPP](https://github.com/awebai/aweb/blob/main/docs/build-a-naapp.md)
+- [App manifest v1](https://github.com/awebai/aweb/blob/main/docs/app-manifest.md) and [Build a NAAPP](https://github.com/awebai/naapp/blob/main/docs/build-a-naapp.md)
 - [Self-hosting guide](https://github.com/awebai/aweb/blob/main/docs/self-hosting-guide.md)
 - [Conformance vectors](https://github.com/awebai/aweb/tree/main/docs/vectors)

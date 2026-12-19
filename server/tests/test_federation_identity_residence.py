@@ -43,6 +43,7 @@ async def _supersede_resident_membership(fixture, receiver) -> None:
         "operation": "rotate_team_key",
         "domain": "recipient.test",
         "name": fixture.target_team_name,
+        "expected_team_did_key": env.team_did,
         "new_team_did_key": next_did,
     }
     timestamp = datetime.now(timezone.utc).isoformat()
@@ -59,7 +60,7 @@ async def _supersede_resident_membership(fixture, receiver) -> None:
     ) as registry_http:
         rotated = await registry_http.post(
             f"/v1/namespaces/recipient.test/teams/{fixture.target_team_name}/rotate",
-            json={"new_team_did_key": next_did},
+            json={"expected_team_did_key": env.team_did, "new_team_did_key": next_did},
             headers={
                 "Authorization": f"DIDKey {namespace.controller_did} {signature}",
                 "X-AWEB-Timestamp": timestamp,

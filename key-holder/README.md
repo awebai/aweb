@@ -34,7 +34,8 @@ aweb-key-holder --state /private/holder/state \
 
 The first person's certificate is issued by the private operator command
 `issue-person --person <did:aw> --identity-key <did:key>` on the holder host.
-The person completes `aw id human register FILE` with their keychain key.
+The person prepares their key with `aweb id human init --domain D` and completes
+`aweb id human register FILE --human ID --human-domain D` with their keychain key.
 There is no enrolment or creation evidence. There is no operator HTTP route.
 After that, a current person can use `aw id human add --issuer URL ...` without
 an approval key when no requirement is configured. Agents, unrelated keys,
@@ -167,6 +168,48 @@ that pending row; an old consumed receipt cannot retrieve the replacement
 intent. Old signed intents stay in the append-only audit. Rows with evidence
 are never replaced; activation uses current public Trust without reapplying
 the completed ceremony's deadline.
+
+Issuance invitations let a current person issue one more person's ID under the
+organisation's domain, authorised once at invitation (`docs/id-certificates.md`,
+"Human issuance and pending registration"):
+
+- `POST /v1/issuance-invitations` is signed by a current person, as for
+  enrollment. The body is `{"recipient", "policy", "verifier"?}`, with `policy`
+  either `verified_email` or `independent_comparison`. The answer is 201 with
+  the invitation: `invitation_id`, `issuer`, `domain`, `parent`, `kind: human`,
+  the normalised `recipient`, `policy`, `verifier` and `expires_at`. It is
+  valid for 7 days. The person's standing is checked now, and again when the
+  holder signs. While `organisation.human.add` requires approval, invitations
+  are refused with `human_approval_required`.
+- `POST /v1/issuance-invitations/{id}/request` takes the recipient's own
+  signed ID certificate request, `{"request", "statement"?}`, both unpadded
+  base64url. It needs no other authentication. The request must be a human
+  issue request for this invitation, domain and namespace parent; otherwise
+  `request_binding_mismatch`.
+  - Under `verified_email`, the request must carry a mailbox-verification
+    statement (`docs/id-certificates.md`, "Mailbox-verification statement").
+    It must come from the verifier pinned on the invitation, at the key the
+    holder still trusts for it, and must bind this exact request. The holder
+    then signs and answers 200 `{"state": "issued", "response"}`. Evidence
+    problems refuse with `mailbox_<code>` and bind nothing.
+  - Under `independent_comparison`, the first request binds the invitation
+    and the answer is 202 `{"state": "pending", "waiting_for":
+    "inviter_comparison", "request_id", "subject_key"}`. A request with
+    another key voids the invitation.
+  - A retry of the issued request gets the original response. Any other
+    request is refused `invitation_consumed`.
+- `GET /v1/issuance-invitations/{id}` shows the invitation and its bound
+  request to its inviter only.
+- `POST /v1/issuance-invitations/{id}/approve` lets the inviter approve, with
+  `{"request_id", "subject_key"}`, the exact bound request of a comparison
+  invitation, after comparing its fingerprint with the recipient.
+
+An invitation issues one ID and grants no team membership. A verifier is
+trusted by starting the holder with `--mailbox-verifier BASE_URL=DID_KEY`,
+repeatable: the verifier's canonical base URL (an https origin with an
+optional path prefix, the team server URL rule) and its statement key. An
+invitation pins one of them when it is made. Removing or changing that pin
+refuses the invitation's statements with `mailbox_verifier_untrusted`.
 
 Replacing a lost enrolled key is not implemented; today a person who loses their only enrolled key is issued a new ID by the operator and enrols again, and the old ID is revoked. Enrol two keys.
 

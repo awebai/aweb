@@ -1,4 +1,4 @@
-Image: `logs.image`, built from `naapp/logs/Dockerfile` at one SOURCE_COMMIT, user `10001:10001`; same artifact and settings on both platforms.
+Image: `logs.image`, built from [`naapp/logs/Dockerfile`](https://github.com/awebai/naapp/blob/main/naapp/logs/Dockerfile) at one SOURCE_COMMIT, user `10001:10001`; same artifact and settings on both platforms.
 Port: `8765` HTTP at `logs:8765`; external API and console HTTPS Hosts both route here; no serving TLS key in this container.
 Health endpoint: API Host `GET /live` for liveness; `GET /ready` for readiness (database, outbox); `/health` adds build/check detail. Readiness is not owner/hook-activation acceptance.
 Depends on: provision mounted files, the dedicated PostgreSQL database/role and the purge ledger's own database/role first; DNS/customer registry/team-server and SMTP reachable; startup applies package migrations/stores before serving. Start before Secrets hook activation; receiver installation, reader designation and passkey enrolment use supported APIs, never seeded rows.

@@ -1,4 +1,4 @@
-export { APIClient, APIError, signIdentityGrantHeaders, signRequestHeaders, type APIClientAuth } from "./api/client.js";
+export { APIClient, APIError, signIdentityGrantHeaders, signRequestHeaders, type APIClientAuth, type MemberStandingSource } from "./api/client.js";
 export { startPresenceHeartbeat, PRESENCE_HEARTBEAT_INTERVAL_MS } from "./presence.js";
 export { ReceiveStreamReceipt, type ReceiveReceiptOptions } from "./receive.js";
 export { streamAgentEvents, parseAgentEvent, formatEventStreamState, localClockTime, streamErrorCause, type AgentEvent, type AgentEventType, type EventStreamOptions, type EventStreamState } from "./api/events.js";
@@ -17,14 +17,12 @@ export { PinStore, type IdentityScope, type Pin, type PinResult, type PinStoreWr
 export { RegistryResolver, DEFAULT_AWID_REGISTRY_URL, type ResolveTxt, type StableIdentityVerification } from "./identity/registry.js";
 export { SenderTrustManager, canonicalReplacementJSON, canonicalRotationJSON, normalizeIdentityScope, type TrustResult, type RotationAnnouncement, type ReplacementAnnouncement } from "./identity/trust.js";
 export { computeDIDKey, extractPublicKey } from "./identity/did.js";
-export { ActivityEmitter, type ActivityEmitterOptions, type ActivitySigner, type PublishOutcome } from "./activity/emitter.js";
-export { activitySigner, createActivityEmitter, endActivity } from "./activity/runtime.js";
-export { readActivitySetting, ACTIVITY_SETTING_FILE, type ActivitySetting } from "./activity/setting.js";
 export { CHANNEL_CORE_SECURITY_CONTRACT } from "./contract.js";
 export { loadSigningKey } from "./identity/keys.js";
 export {
   createTerminalAwakeningHandler,
   normalizeTerminalReadiness,
+  quotedAbsolutePath,
   TerminalInactiveError,
   type TerminalAwakeningHandlerOptions,
   type TerminalInspection,
@@ -66,6 +64,7 @@ export {
 export {
   createLocalAWDecryptProvider,
   createLocalAWPinStoreWriter,
+  createLocalAWStandingSource,
   PinStoreCASConflictError,
   type LocalAWDecryptOptions,
   type LocalAWPinStoreOptions,
@@ -87,6 +86,7 @@ export {
   loadPinStore,
   loadSessionPinStore,
   MAIL_THREAD_TEACHING,
+  mailThreadTeaching,
   resolveRegistryFallbackURL,
   startChannelLoop,
   trustWarningLine,
@@ -102,3 +102,15 @@ export {
 
 export { IdStatusClient } from "./identity/id_status.js";
 export { readReceivedIdChain, type ReceivedIdChain } from "./identity/received_id_chain.js";
+export { parseStdioLine, stdioAwakening, streamStateLine, type StdioLine, type StreamStateLine } from "./stdio_wire.js";
+export { AW_CLI, channelInstructions, externalDeliveryInstructions, type ChannelCLI } from "./channel_instructions.js";
+export { handleClaudeStreamState, notifyClaudeAwakening, type ClaudeNotifier } from "./claude_channel.js";
+export {
+  runStandingRelay,
+  selectStandingSeat,
+  STANDING_CLI,
+  standingChannelInstructions,
+  standingExternalDeliveryInstructions,
+  type StandingRelayOptions,
+  type StandingSeat,
+} from "./standing_relay.js";

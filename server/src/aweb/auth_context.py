@@ -5,6 +5,7 @@ from datetime import datetime
 
 from aweb.identity_address import AddressResolution
 from aweb.identity_scope import IdentityScope, normalize_identity_scope
+from aweb.live_authority import LiveAuthority
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,8 @@ class TeamIdentity:
     # The verifier's checked key, retained for this credential's stream lifetime.
     verified_team_did_key: str | None = None
     certificate_verified: bool = False
+    # The live registry evidence an authority-creating act decides on.
+    live_authority: LiveAuthority | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(

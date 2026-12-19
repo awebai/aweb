@@ -78,8 +78,9 @@ def _app(env, registry_client) -> FastAPI:
 
 
 async def _client(env, monkeypatch, *, team_id=TEAM) -> AsyncClient:
-    monkeypatch.setattr(hook_routes, "get_team_identity", _identity(team_id))
+    monkeypatch.setattr(hook_routes, "get_live_team_identity", _identity(team_id))
     monkeypatch.setattr(apps_routes, "get_team_identity", _identity(team_id))
+    monkeypatch.setattr(apps_routes, "get_live_team_identity", _identity(team_id))
     app = _app(env, env.registry)
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
@@ -273,7 +274,7 @@ async def test_an_unreachable_registry_is_a_classified_503_and_changes_nothing(
 
     await _install(env.db)
     registration, _ = await _bindings(env)
-    monkeypatch.setattr(hook_routes, "get_team_identity", _identity(TEAM))
+    monkeypatch.setattr(hook_routes, "get_live_team_identity", _identity(TEAM))
     # A real registry address nothing listens on: the read fails at the network.
     unreachable = RegistryClient(registry_url="http://127.0.0.1:9", timeout_seconds=1.0)
     app = _app(env, unreachable)
@@ -316,7 +317,7 @@ async def test_a_server_without_a_registry_client_refuses_without_changing_anyth
 ):
     await _install(env.db)
     registration, _ = await _bindings(env)
-    monkeypatch.setattr(hook_routes, "get_team_identity", _identity(TEAM))
+    monkeypatch.setattr(hook_routes, "get_live_team_identity", _identity(TEAM))
     app = _app(env, None)
     signing, signature = env.owner.sign("hook-binding.activate", registration)
     async with AsyncClient(
@@ -347,7 +348,7 @@ async def test_a_stalled_registry_is_a_classified_503_and_the_same_act_can_retry
 
     await _install(env.db)
     registration, _ = await _bindings(env)
-    monkeypatch.setattr(hook_routes, "get_team_identity", _identity(TEAM))
+    monkeypatch.setattr(hook_routes, "get_live_team_identity", _identity(TEAM))
     signing, signature = env.owner.sign("hook-binding.activate", registration)
     url = f"/v1/apps/hook-bindings/{registration.binding_id}/activate"
     async with stalled_registry_url() as registry_url:
@@ -420,7 +421,7 @@ async def test_a_misconfigured_verifier_is_logged_and_changes_nothing(
     await _install(env.db)
     registration, _ = await _bindings(env)
     signing, signature = env.owner.sign("hook-binding.activate", registration)
-    monkeypatch.setattr(hook_routes, "get_team_identity", _identity(TEAM))
+    monkeypatch.setattr(hook_routes, "get_live_team_identity", _identity(TEAM))
     app = _app(env, env.registry)
     app.state.public_origin = ""
     async with AsyncClient(

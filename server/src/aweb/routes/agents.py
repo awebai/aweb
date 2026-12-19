@@ -13,6 +13,7 @@ from typing import Any, Literal, Optional
 from uuid import UUID
 
 import asyncpg
+from awid.address_names import OCCUPANCY_BATCH_LIMIT, address_name_key
 from awid.dns_auth import validate_did_key, verify_signed_json_request
 from awid.e2ee_keys import validate_encryption_key_assertion
 from awid.team_ids import parse_team_id
@@ -36,8 +37,7 @@ from aweb.agent_wake import (
 from aweb.alias_allocator import candidate_name_prefixes, used_name_prefixes
 from aweb.auth_context import GRANT_SCOPE_ANY
 from aweb.certificate_auth import VerifiedCertificateGeneration
-from aweb.coordination.roles import ROLE_MAX_LENGTH
-from aweb.coordination.routes.repos import canonicalize_git_url
+from aweb.coordination.workspace_registry import canonicalize_git_url
 from aweb.coordination.workspace_registry import ensure_repo
 from aweb.deps import get_db, get_redis
 from aweb.grant_liveness import (
@@ -58,14 +58,11 @@ from aweb.member_team_key import (
     current_member,
     read_member_projection,
 )
-from aweb.role_name_compat import (
-    normalize_optional_role_name,
-    resolve_role_name_aliases,
-)
 from aweb.service_errors import ForbiddenError
 from aweb.team_registry import resolve_team_key
 from aweb.team_auth_deps import (
     TeamIdentity,
+    get_live_team_identity,
     get_team_identity,
     team_identity_with_grant_scope,
 )
@@ -100,8 +97,6 @@ class AgentView(BaseModel):
     human_name: Optional[str] = None
     agent_type: Optional[str] = None
     workspace_type: Optional[str] = None
-    role: Optional[str] = None
-    role_name: Optional[str] = None
     hostname: Optional[str] = None
     workspace_path: Optional[str] = None
     repo: Optional[str] = None
@@ -209,24 +204,8 @@ class PatchWorkspaceRequest(BaseModel):
 
     hostname: Optional[str] = Field(None, max_length=256)
     workspace_path: Optional[str] = Field(None, max_length=1024)
-    role: Optional[str] = Field(None, max_length=ROLE_MAX_LENGTH)
-    role_name: Optional[str] = Field(None, max_length=ROLE_MAX_LENGTH)
     human_name: Optional[str] = Field(None, max_length=64)
     repo_origin: Optional[str] = Field(None, max_length=2048)
-
-    @field_validator("role", "role_name")
-    @classmethod
-    def validate_role_field(cls, value: Optional[str]) -> Optional[str]:
-        """Validate a requested role against the native role-name contract."""
-        return normalize_optional_role_name(value)
-
-    @model_validator(mode="after")
-    def sync_role_aliases(self):
-        """Keep the supported role input spellings consistent before request handling."""
-        resolved = resolve_role_name_aliases(role=self.role, role_name=self.role_name)
-        self.role = resolved
-        self.role_name = resolved
-        return self
 
 
 class PatchWorkspaceResponse(BaseModel):
@@ -234,19 +213,9 @@ class PatchWorkspaceResponse(BaseModel):
     alias: str
     hostname: Optional[str] = None
     workspace_path: Optional[str] = None
-    role: Optional[str] = None
-    role_name: Optional[str] = None
     human_name: Optional[str] = None
     repo_id: Optional[str] = None
     canonical_origin: Optional[str] = None
-
-    @model_validator(mode="after")
-    def sync_role_aliases(self):
-        """Keep the supported role input spellings consistent before request handling."""
-        resolved = resolve_role_name_aliases(role=self.role, role_name=self.role_name)
-        self.role = resolved
-        self.role_name = resolved
-        return self
 
 
 class SendControlSignalRequest(BaseModel):
@@ -313,18 +282,18 @@ async def suggest_alias_prefix(
     request_payload = payload or SuggestAliasPrefixRequest()
     aweb_db = db.get_manager("aweb")
     if request_payload.scope == "global":
-        existing = await _global_namespace_names(request, identity)
-        user_prefix = _identity_global_name_prefix(identity)
-        names = _suggest_scoped_names(
-            existing,
-            request_payload.exclude,
+        names = await _free_global_names(
+            request,
+            identity,
+            exclude=request_payload.exclude,
             count=request_payload.count,
-            user_prefix=user_prefix,
         )
     else:
-        existing = await _local_team_aliases(aweb_db, identity.team_id)
-        names = _suggest_scoped_names(
-            existing, request_payload.exclude, count=request_payload.count
+        names = await _free_team_name_prefixes(
+            aweb_db,
+            identity.team_id,
+            exclude=request_payload.exclude,
+            count=request_payload.count,
         )
     if not names:
         raise HTTPException(status_code=409, detail="alias_exhausted")
@@ -337,91 +306,93 @@ async def suggest_alias_prefix(
     )
 
 
-async def _local_team_aliases(aweb_db, team_id: str) -> list[str]:
-    rows = await aweb_db.fetch_all(
-        """
-        SELECT alias
-        FROM (
-            SELECT alias
-            FROM {{tables.workspaces}}
-            WHERE team_id = $1 AND deleted_at IS NULL
-            UNION
-            SELECT alias
-            FROM {{tables.agents}}
-            WHERE team_id = $1 AND deleted_at IS NULL
-        ) aliases
-        ORDER BY alias
-        """,
-        team_id,
-    )
-    return [str(r.get("alias") or "") for r in rows]
+# A candidate is held when a live agent or workspace alias has it as its
+# extract_name_prefix, which every writer stores as name_prefix. Each candidate
+# reads the first stored prefix at or after it in bytewise order, one ordered
+# probe per table on idx_*_active_name_prefix, and compares it: the read stops
+# at that row however many aliases share the prefix, under custom and generic
+# plans alike.
+_FREE_TEAM_NAME_PREFIXES = """
+    SELECT candidate.name
+    FROM unnest($2::text[]) WITH ORDINALITY AS candidate(name, position)
+    WHERE (
+        SELECT a.name_prefix FROM {{tables.agents}} a
+        WHERE a.team_id = $1 AND a.deleted_at IS NULL
+          AND a.name_prefix >= candidate.name
+        ORDER BY a.name_prefix
+        LIMIT 1
+    ) IS DISTINCT FROM candidate.name
+    AND (
+        SELECT w.name_prefix FROM {{tables.workspaces}} w
+        WHERE w.team_id = $1 AND w.deleted_at IS NULL
+          AND w.name_prefix >= candidate.name
+        ORDER BY w.name_prefix
+        LIMIT 1
+    ) IS DISTINCT FROM candidate.name
+    ORDER BY candidate.position
+    LIMIT $3
+"""
 
 
-async def _global_namespace_names(
-    request: Request, identity: TeamIdentity
+async def _free_team_name_prefixes(
+    aweb_db, team_id: str, *, exclude: list[str], count: int
 ) -> list[str]:
+    """The first free candidate prefixes, in candidate order, for one team."""
+    excluded = used_name_prefixes(exclude)
+    candidates = [c for c in candidate_name_prefixes() if c not in excluded]
+    rows = await aweb_db.fetch_all(_FREE_TEAM_NAME_PREFIXES, team_id, candidates, count)
+    return [str(row["name"]) for row in rows]
+
+
+async def _free_global_names(
+    request: Request, identity: TeamIdentity, *, exclude: list[str], count: int
+) -> list[str]:
+    """The first free <user prefix>-<candidate> names, in candidate order.
+
+    A name is free when no active address in the identity's namespace holds
+    its address_name_key. The registry answers occupancy one bounded batch at
+    a time, and asking stops once count names are free. A batch the registry
+    does not answer, key for key, makes the suggestion unavailable: it never
+    reads as free.
+    """
     namespace, _team_name = parse_team_id(identity.team_id)
-    registry_client = application_registry_client(request.app.state)
-    try:
-        addresses = await registry_client.list_addresses(namespace)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=503, detail="awid_registry_unavailable"
-        ) from exc
-    names = []
-    for address in addresses or []:
-        if isinstance(address, dict):
-            domain = str(address.get("domain") or "").strip().lower()
-            name = str(address.get("name") or "").strip()
-        else:
-            domain = str(getattr(address, "domain", "") or "").strip().lower()
-            name = str(getattr(address, "name", "") or "").strip()
-        if domain == namespace and name:
-            names.append(name)
-    return names
-
-
-def _suggest_scoped_names(
-    existing_names: list[str],
-    exclude: list[str],
-    *,
-    count: int,
-    user_prefix: str | None = None,
-) -> list[str]:
-    if user_prefix:
-        used = _used_global_names(existing_names, exclude, user_prefix=user_prefix)
-    else:
-        used = used_name_prefixes([*existing_names, *exclude])
-    out: list[str] = []
+    user_prefix = _identity_global_name_prefix(identity)
+    excluded = _excluded_global_keys(exclude, user_prefix=user_prefix)
+    candidates = []
     for candidate in candidate_name_prefixes():
-        name = f"{user_prefix}-{candidate}" if user_prefix else candidate
-        key = name.lower() if user_prefix else candidate
-        if key in used:
-            continue
-        used.add(key)
-        out.append(name)
-        if len(out) >= count:
-            return out
-    return out
+        name = f"{user_prefix}-{candidate}"
+        key = address_name_key(name)
+        if key not in excluded:
+            candidates.append((name, key))
+    registry_client = application_registry_client(request.app.state)
+    free: list[str] = []
+    for start in range(0, len(candidates), OCCUPANCY_BATCH_LIMIT):
+        batch = candidates[start : start + OCCUPANCY_BATCH_LIMIT]
+        try:
+            occupied = await registry_client.address_occupancy(
+                namespace, [key for _name, key in batch]
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503, detail="awid_registry_unavailable"
+            ) from exc
+        for (name, _key), held in zip(batch, occupied, strict=True):
+            if not held:
+                free.append(name)
+                if len(free) >= count:
+                    return free
+    return free
 
 
-def _used_global_names(
-    existing_names: list[str], exclude: list[str], *, user_prefix: str
-) -> set[str]:
-    used = {
-        str(name or "").strip().lower()
-        for name in existing_names
-        if str(name or "").strip()
-    }
+def _excluded_global_keys(exclude: list[str], *, user_prefix: str) -> set[str]:
+    """Keys the caller excludes, as given and under its own user prefix."""
     prefix = f"{user_prefix}-"
-    for value in exclude:
-        item = str(value or "").strip().lower()
-        if not item:
-            continue
-        used.add(item)
+    keys: set[str] = set()
+    for item in exclude:
+        keys.add(item)
         if not item.startswith(prefix):
-            used.add(prefix + item)
-    return used
+            keys.add(prefix + item)
+    return keys
 
 
 def _identity_global_name_prefix(identity: TeamIdentity) -> str:
@@ -455,7 +426,7 @@ async def list_agents(
     rows = await aweb_db.fetch_all(
         f"""
         SELECT a.agent_id, a.alias, a.did_key, projected.did_aw, projected.address,
-               a.human_name, a.agent_type, a.human_verified_key, a.role, a.identity_scope,
+               a.human_name, a.agent_type, a.human_verified_key, a.identity_scope,
                a.inbound_mode, a.status,
                e.encryption_key_id,
                e.encryption_public_key,
@@ -503,7 +474,7 @@ async def list_agents(
     # Redis or grant activity can make any workspace of a listed agent the newest.
     workspace_rows = await aweb_db.fetch_all(
         f"""SELECT w.workspace_id, w.agent_id, w.workspace_type, w.hostname,
-                  w.team_id, w.last_seen_at, w.workspace_path, w.role AS ws_role,
+                  w.team_id, w.last_seen_at, w.workspace_path,
                   r.canonical_origin AS repo, grant_liveness.*
            FROM {{{{tables.workspaces}}}} w
            LEFT JOIN {{{{tables.repos}}}} r ON r.id=w.repo_id AND r.deleted_at IS NULL
@@ -521,7 +492,7 @@ async def list_agents(
         redis,
         workspace_ids=[str(row["workspace_id"]) for row in workspace_rows],
         workspace_rows=workspace_rows,
-        presence_display_fields=("status", "role"),
+        presence_display_fields=("status",),
         registry_client=application_registry_client(request.app.state),
         request=request,
         failure_policy=GrantLivenessFailurePolicy.OMIT_UNPROVEN,
@@ -535,18 +506,14 @@ async def list_agents(
         selected = context_by_agent.get(agent_id)
         ctx = selected.workspace if selected else None
         activity = selected.activity if selected else None
-        presence = activity.presence if activity else None
         online = activity is not None and activity.is_online(now=now)
         status = (
             activity.display_status(now=now) if activity else PresenceStatus.OFFLINE
         )
         last_seen_at = activity.last_seen_at if activity else None
         last_seen = None
-        role = (ctx.get("ws_role") if ctx else None) or (r.get("role") or None)
         if online and last_seen_at is not None:
             last_seen = last_seen_at.astimezone(timezone.utc).isoformat()
-        if presence:
-            role = presence.get("role") or role
 
         agents.append(
             AgentView(
@@ -558,8 +525,6 @@ async def list_agents(
                 human_name=r.get("human_name") or None,
                 agent_type=effective_agent_type(r),
                 workspace_type=(ctx.get("workspace_type") if ctx else None),
-                role=role,
-                role_name=role,
                 hostname=(ctx.get("hostname") if ctx else None),
                 workspace_path=(ctx.get("workspace_path") if ctx else None),
                 repo=(ctx.get("repo") if ctx else None),
@@ -770,7 +735,7 @@ async def update_my_inbound_mode(
     request: Request,
     payload: UpdateAgentInboundModeRequest,
     db=Depends(get_db),
-    identity: TeamIdentity = Depends(get_team_identity),
+    identity: TeamIdentity = Depends(get_live_team_identity),
 ) -> AgentInboundModeResponse:
     """Update the calling global agent's inbound delivery mode."""
     state = await _load_current_agent_inbound_mode(db, identity)
@@ -799,7 +764,7 @@ async def publish_my_encryption_key(
     request: Request,
     payload: EncryptionKeyAssertion,
     db=Depends(get_db),
-    identity: TeamIdentity = Depends(get_team_identity),
+    identity: TeamIdentity = Depends(get_live_team_identity),
 ) -> PublishEncryptionKeyResponse:
     """Publish the calling agent's identity-signed E2E encryption key."""
     return await publish_encryption_key(
@@ -1012,7 +977,7 @@ async def patch_agent_workspace(
 
     row = await aweb_db.fetch_one(
         """
-        SELECT w.workspace_id, w.hostname, w.workspace_path, w.role,
+        SELECT w.workspace_id, w.hostname, w.workspace_path,
                w.human_name, w.repo_id, r.canonical_origin
         FROM {{tables.workspaces}} w
         JOIN {{tables.agents}} a ON a.agent_id = w.agent_id
@@ -1034,7 +999,6 @@ async def patch_agent_workspace(
         if payload.workspace_path is not None
         else row["workspace_path"]
     )
-    new_role = payload.role if payload.role is not None else row["role"]
     new_human_name = (
         payload.human_name if payload.human_name is not None else row["human_name"]
     )
@@ -1054,16 +1018,15 @@ async def patch_agent_workspace(
     await aweb_db.execute(
         """
         UPDATE {{tables.workspaces}}
-        SET hostname = $1, workspace_path = $2, role = $3,
-            human_name = $4,
-            repo_id = CASE WHEN $6::BOOLEAN THEN $5::UUID ELSE repo_id END,
-            workspace_type = CASE WHEN $6::BOOLEAN THEN 'agent' ELSE workspace_type END,
+        SET hostname = $1, workspace_path = $2,
+            human_name = $3,
+            repo_id = CASE WHEN $5::BOOLEAN THEN $4::UUID ELSE repo_id END,
+            workspace_type = CASE WHEN $5::BOOLEAN THEN 'agent' ELSE workspace_type END,
             updated_at = NOW()
-        WHERE workspace_id = $7
+        WHERE workspace_id = $6
         """,
         new_hostname,
         new_path,
-        new_role,
         new_human_name,
         new_repo_id,
         payload.repo_origin is not None,
@@ -1075,8 +1038,6 @@ async def patch_agent_workspace(
         alias=identity.alias,
         hostname=new_hostname,
         workspace_path=new_path,
-        role=new_role,
-        role_name=new_role,
         human_name=new_human_name,
         repo_id=str(new_repo_id) if new_repo_id else None,
         canonical_origin=canonical_origin,

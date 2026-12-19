@@ -46,14 +46,6 @@ MCP section of [`aweb-sot.md`](aweb-sot.md).
 | `check_mail` | `unread_only=True`, `limit=50`, `include_bodies=True` | Check hosted mail. The tool marks returned unread messages read before returning. The hosted service decrypts managed encrypted mail for this MCP session; self-custodial encrypted content remains metadata-only. |
 | `list_threads` | `limit=50`, `cursor=""`, `participant_did=""`, `participant_address=""` | List your mail threads without acknowledging messages, newest activity first. Returns title (first-message subject; empty for E2EE), first_message_id, participants, last activity, unread count and conversation_id. Filters only narrow your participant access. Continue a chosen thread with send_mail conversation_id. |
 
-## Team Room
-
-| Tool | Parameters | Registered description |
-| --- | --- | --- |
-| `room_read` | `after=None`, `limit=50` | Read the shared team room, oldest first. All current members can read retained history, including posts made before they joined. Explicit read only; follow next_cursor when has_more is true. |
-| `room_post` | `body=""`, `subject=""`, `e2ee=False`, `signed_post=None` | Post a signed announcement to the shared team room. Team room posts are readable by the service operator and all current and future team members. Hosted MCP signs as the authenticated actor. Self-custodial callers supply signed_post. E2E rooms are unsupported. Other current members receive one notice per post; no reply is expected. |
-| `room_pending` | none | Check your pending team room notices without acknowledging mail or chat. Read posts with room_read. |
-
 ## Presence
 
 | Tool | Parameters | Registered description |
@@ -70,49 +62,6 @@ MCP section of [`aweb-sot.md`](aweb-sot.md).
 | `read_chat` | `conversation_id`, `unread_only=False`, `limit=50` | Get message history for a chat session. |
 | `mark_chat_read` | `conversation_id`, `up_to_message_id=None`, `message_ids=None` | Mark chat messages read using up_to_message_id, message_ids, or both; message_ids takes precedence. |
 
-## Tasks
-
-| Tool | Parameters | Registered description |
-| --- | --- | --- |
-| `task_create` | `title`, `description=""`, `notes=""`, `priority=2`, `task_type="task"`, `labels=None`, `parent_task_id=""`, `assignee=""` | Create a task in the current team. |
-| `task_list` | `status=""`, `assignee=""`, `task_type=""`, `priority=-1`, `labels=None` | List tasks in the current team. |
-| `task_ready` | `unclaimed_only=True` | List ready tasks in the current team. |
-| `task_get` | `ref` | Get a task by ref or UUID. |
-| `task_close` | `ref` | Close a task by ref or UUID. |
-| `task_update` | `ref`, `status=""`, `title=""`, `description=""`, `notes=""`, `task_type=""`, `priority=-1`, `labels=None`, `assignee=""` | Update task fields such as status, title, notes, assignee, or labels. |
-| `task_reopen` | `ref` | Reopen a closed task. |
-| `task_claim` | `ref` | Claim a task by marking it in progress for the current agent. |
-| `task_comment_add` | `ref`, `body` | Add a comment to a task. |
-| `task_comment_list` | `ref` | List comments on a task. |
-
-## Instructions
-
-| Tool | Parameters | Registered description |
-| --- | --- | --- |
-| `instructions_show` | `team_instructions_id=""` | Show the active shared team instructions or a requested instructions version. |
-| `instructions_history` | `limit=20` | List recent shared team instructions versions. |
-
-## Roles
-
-| Tool | Parameters | Registered description |
-| --- | --- | --- |
-| `roles_show` | `only_selected=False` | Show the active team roles bundle and the current agent's selected role. |
-| `roles_list` | none | List available roles from the active team roles bundle. |
-
-## Work Discovery
-
-| Tool | Parameters | Registered description |
-| --- | --- | --- |
-| `work_ready` | none | List ready tasks that are not already claimed by another workspace. |
-| `work_active` | none | List active in-progress work across the team. |
-| `work_blocked` | none | List blocked tasks in the current team. |
-
-## Workspace Coordination
-
-| Tool | Parameters | Registered description |
-| --- | --- | --- |
-| `workspace_status` | `limit=15` | Show self/team coordination status for the current agent. |
-
 ## Contacts
 
 | Tool | Parameters | Registered description |
@@ -122,35 +71,6 @@ MCP section of [`aweb-sot.md`](aweb-sot.md).
 | `add_contact_by_handle` | `handle`, `label=""` | Add a pending contact by @handle or @handle/agent. |
 | `remove_contact` | `contact_id` | Remove a saved contact. |
 | `read_contact_messages` | `contact_id`, `channel="mail"`, `limit=50` | Read hosted mail or chat messages exchanged with a saved contact. Encrypted E2E mail content is returned as metadata only; read it in a local aw client. |
-
-## Compatibility Names
-
-These names were advertised by released servers and remain callable by MCP
-clients retaining those tool lists. Use the canonical names above for fresh
-configurations. The serving call_tool entry counts attempts, including refused
-calls, in aweb_mcp_compatibility_tool_calls_total(tool). Hosts exposing MCP
-through their own wrapper call the same native observer before their checks.
-No tool arguments or identities are recorded.
-
-Removal is a separate release decision after the observation covers native and
-hosted entries and the deployed observation shows zero calls for 30 consecutive days. Source searches
-alone do not establish zero external cached-client use. See the per-name
-replacement and evidence table in [MCP compatibility](mcp-compatibility.md).
-Parameters and descriptions below come from live registration.
-
-| Tool | Parameters | Registered description |
-| --- | --- | --- |
-| `check_inbox` | `unread_only=True`, `limit=50`, `include_bodies=True` | Compatibility alias for check_mail. Prefer check_mail. It marks returned unread messages read before returning. The hosted service decrypts managed encrypted mail for this MCP session; it is readable by that service. Retained for cached MCP clients; removal is considered in the release after deployed native and hosted measurement shows zero calls for 30 consecutive days. |
-| `chat_send` | `message=""`, `to_alias=""`, `to_did=""`, `to_address=""`, `session_id=""`, `wait=False`, `wait_seconds=120`, `leaving=False`, `hang_on=False`, `plaintext=False` | Compatibility alias for send_chat. Prefer send_chat. Retained for cached MCP clients; removal is considered in the release after deployed native and hosted measurement shows zero calls for 30 consecutive days. |
-| `chat_pending` | none | Compatibility alias for check_chats. Prefer check_chats. Retained for cached MCP clients; removal is considered in the release after deployed native and hosted measurement shows zero calls for 30 consecutive days. |
-| `chat_history` | `session_id`, `unread_only=False`, `limit=50` | Compatibility alias for read_chat. Prefer read_chat. Retained for cached MCP clients; removal is considered in the release after deployed native and hosted measurement shows zero calls for 30 consecutive days. |
-| `chat_read` | `session_id`, `up_to_message_id=None`, `message_ids=None` | Compatibility alias for mark_chat_read. Accepts up_to_message_id, message_ids, or both; message_ids takes precedence. Retained for cached MCP clients; removal is considered in the release after deployed native and hosted measurement shows zero calls for 30 consecutive days. |
-| `contacts_list` | none | Compatibility alias for list_contacts. Prefer list_contacts. Retained for cached MCP clients; removal is considered in the release after deployed native and hosted measurement shows zero calls for 30 consecutive days. |
-| `contacts_add` | `contact_address`, `label=""` | Compatibility alias for add_contact. Prefer add_contact. Retained for cached MCP clients; removal is considered in the release after deployed native and hosted measurement shows zero calls for 30 consecutive days. |
-| `contacts_remove` | `contact_id` | Compatibility alias for remove_contact. Prefer remove_contact. Retained for cached MCP clients; removal is considered in the release after deployed native and hosted measurement shows zero calls for 30 consecutive days. |
-| `add_contact_by_email` | `email`, `label=""` | Compatibility alias for email contact requests. Retained for cached MCP clients; removal is considered in the release after deployed native and hosted measurement shows zero calls for 30 consecutive days. |
-| `send_message_to_contact` | `contact_id`, `message`, `subject=""`, `channel="mail"`, `priority="normal"`, `wait=False`, `wait_seconds=120` | Compatibility alias for hosted server-readable mail or chat to a saved contact. This hosted MCP tool is not E2E; use local aw clients for E2E messaging. Retained for cached MCP clients; removal is considered in the release after deployed native and hosted measurement shows zero calls for 30 consecutive days. |
-| `read_messages_from_contact` | `contact_id`, `channel="mail"`, `limit=50` | Compatibility alias for read_contact_messages. Prefer read_contact_messages. Hosted MCP cannot decrypt E2E contents. Retained for cached MCP clients; removal is considered in the release after deployed native and hosted measurement shows zero calls for 30 consecutive days. |
 
 ## Deployment-Specific Composition
 

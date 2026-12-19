@@ -5,6 +5,7 @@ import pytest
 
 from aweb.mcp.auth import AuthContext
 from aweb.mcp.tools import identity as identity_tools
+from member_rows import member_name_prefix
 
 
 class DBInfra:
@@ -44,8 +45,8 @@ async def test_whoami_returns_agent_identity_with_stable_fields(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode)
-        VALUES ($1, $2, $3, $4, $5, $6, 'global', 'active', 'open')
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, name_prefix)
+        VALUES ($1, $2, $3, $4, $5, $6, 'global', 'active', 'open', $7)
         """,
         agent_id,
         team_id,
@@ -53,6 +54,7 @@ async def test_whoami_returns_agent_identity_with_stable_fields(
         "did:aw:alice",
         "acme.com/alice",
         "alice",
+        member_name_prefix("alice"),
     )
 
     await aweb_cloud_db.aweb_db.execute(
@@ -103,13 +105,14 @@ async def test_whoami_returns_empty_stable_fields_for_ephemeral_agent(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, alias, identity_scope, status, inbound_mode)
-        VALUES ($1, $2, $3, $4, 'local', 'active', 'open')
+            (agent_id, team_id, did_key, alias, identity_scope, status, inbound_mode, name_prefix)
+        VALUES ($1, $2, $3, $4, 'local', 'active', 'open', $5)
         """,
         agent_id,
         team_id,
         did_key,
         "eve",
+        member_name_prefix("eve"),
     )
 
     monkeypatch.setattr(
@@ -154,14 +157,15 @@ async def test_whoami_identity_only_auth_looks_up_by_did_key(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode)
-        VALUES ($1, $2, $3, $4, $5, 'global', 'active', 'open')
+            (team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, name_prefix)
+        VALUES ($1, $2, $3, $4, $5, 'global', 'active', 'open', $6)
         """,
         "ops:otherco.com",
         did_key,
         "did:aw:alice",
         "otherco.com/alice",
         "alice",
+        member_name_prefix("alice"),
     )
 
     monkeypatch.setattr(

@@ -18,7 +18,7 @@ RUN PYTHONDONTWRITEBYTECODE=1 bash -c 'bash /src/scripts/test-egress/install-pos
     && pg_dump --version | grep -q " 17\." \
     && python3 scripts/test-egress/test_pgdg_key.py -v'
 # Headless Chromium for the tests comes from the base image: it installs the
-# browser naapp-lib's Playwright locks, with its system libraries, into
+# browser the server's Playwright locks, with its system libraries, into
 # PLAYWRIGHT_BROWSERS_PATH. Every project here locks that same version, and
 # package-environment's verify launches it. Tests never download a browser.
 USER 1000:1000
@@ -26,10 +26,8 @@ RUN git init && git fetch source.bundle HEAD && git reset FETCH_HEAD && rm sourc
 RUN uv sync --frozen --project server && uv sync --frozen --project awid \
     && make production-awid-sync \
     && cd cli/go && go mod download
-RUN make naapp-sync
 RUN uv build --project server --out-dir /tmp/server-test-build && rm -rf /tmp/server-test-build
-RUN cd packages/channel-core && npm ci --no-audit --no-fund \
-    && cd ../channel && npm ci --no-audit --no-fund \
-    && cd ../pi-extension && npm ci --no-audit --no-fund
+# Every Node package's locked install, from the target that lists them.
+RUN make test-node-deps
 USER root
 ENV UV_OFFLINE=1 GOPROXY=off GOSUMDB=off NPM_CONFIG_OFFLINE=true

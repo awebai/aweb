@@ -51,7 +51,6 @@ async def projection_member(real_stack):
             hostname="preserve-host",
             workspace_path="/preserve",
             repo_origin="",
-            role="preserve-role",
             human_name="preserve-name",
             agent_type="agent",
         )

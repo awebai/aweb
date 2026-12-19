@@ -34,6 +34,7 @@ MANIFESTS = {
     "awid-v": "awid/pyproject.toml",
     "channel-v": "packages/channel/package.json",
     "pi-v": "packages/pi-extension/package.json",
+    "pi-standing-v": "packages/pi-standing/package.json",
     "skills-v": "packages/claude-skills/package.json",
 }
 # The PyPI package each PyPI lane publishes. The aweb package depends on the
@@ -48,6 +49,8 @@ LOCKED_FILE = re.compile(r"([0-9a-f]{64})  ([^\s/]+)")
 NPM_LANES = {
     "channel-v": ("packages/channel", "@awebai/claude-channel", "channel"),
     "pi-v": ("packages/pi-extension", "@awebai/pi", "pi"),
+    # The standing Pi edition: its own name, beside @awebai/pi.
+    "pi-standing-v": ("packages/pi-standing", "@awebai/pi-standing", "pi-standing"),
     "skills-v": ("packages/claude-skills", "@awebai/claude-skills", "skills"),
 }
 
@@ -227,9 +230,13 @@ def publish_pypi(root: Path, tag: str, source_sha: str, assets: Path) -> None:
     run(root, *exact, "verify-published", *lane)
 
 
+# The npm packages that bundle channel-core from its locked build.
+CHANNEL_CORE_LANES = {"channel-v", "pi-v", "pi-standing-v"}
+
+
 def build_npm_lane(root: Path, prefix: str) -> tuple[str, str, str]:
     directory, package, profile = NPM_LANES[prefix]
-    if prefix in {"channel-v", "pi-v"}:
+    if prefix in CHANNEL_CORE_LANES:
         run(
             root / "packages/channel-core",
             "npm",
@@ -239,7 +246,7 @@ def build_npm_lane(root: Path, prefix: str) -> tuple[str, str, str]:
             capture=False,
         )
         run(root / "packages/channel-core", "npm", "run", "build", capture=False)
-    if prefix in {"channel-v", "pi-v"}:
+    if prefix in CHANNEL_CORE_LANES:
         run(root / directory, "npm", "ci", "--no-audit", "--no-fund", capture=False)
         run(root / directory, "npm", "run", "build", capture=False)
     else:

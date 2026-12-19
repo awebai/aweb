@@ -1537,7 +1537,6 @@ describe("channel-core dispatchAgentEvent", () => {
 
   test("marks every presented chat ID read after channel delivery succeeds", async () => {
     const onAwakening = vi.fn();
-    const onChatPresented = vi.fn();
     const client = {
       get: vi.fn().mockResolvedValue({
         messages: [{
@@ -1568,7 +1567,6 @@ describe("channel-core dispatchAgentEvent", () => {
         trust,
         self,
         onAwakening,
-        onChatPresented,
       },
       new Set(),
       {
@@ -1588,15 +1586,10 @@ describe("channel-core dispatchAgentEvent", () => {
       content: "follow-up",
     }));
     expect(client.post).toHaveBeenCalledWith("/v1/chat/sessions/sess-1/read", { message_ids: ["chat-1", "chat-2"] });
-    expect(onChatPresented.mock.calls).toEqual([
-      ["sess-1", { encrypted: false }],
-      ["sess-1", { encrypted: false }],
-    ]);
   });
 
   test("imports only decrypted chat content from local aw", async () => {
     const onAwakening = vi.fn();
-    const onChatPresented = vi.fn();
     const normalizeTrust = vi.fn(async (_store: PinStore, status: string) => ({ status, stored: false }));
     const localDecrypt = {
       chatMessage: vi.fn(async () => ({
@@ -1635,7 +1628,6 @@ describe("channel-core dispatchAgentEvent", () => {
         trust: { normalizeResolvedTrust: normalizeTrust } as unknown as SenderTrustManager,
         self,
         onAwakening,
-        onChatPresented,
         localDecrypt,
       },
       new Set(),
@@ -1665,7 +1657,6 @@ describe("channel-core dispatchAgentEvent", () => {
       content: "decrypted chat body",
       meta: expect.objectContaining({ from: "acme.com/alice", trust_status: "unverified" }),
     }));
-    expect(onChatPresented).toHaveBeenCalledWith("sess-e2ee-trust-boundary", { encrypted: true });
   });
 
   test("decrypts encrypted chat locally before channel delivery", async () => {
@@ -1722,7 +1713,6 @@ describe("channel-core dispatchAgentEvent", () => {
 
   test("does not mark encrypted chat read when local decrypt fails", async () => {
     const onAwakening = vi.fn();
-    const onChatPresented = vi.fn();
     const localDecrypt = {
       chatMessage: vi.fn(async () => null),
     };
@@ -1751,7 +1741,6 @@ describe("channel-core dispatchAgentEvent", () => {
         trust,
         self,
         onAwakening,
-        onChatPresented,
         localDecrypt,
       },
       new Set(),
@@ -1772,7 +1761,6 @@ describe("channel-core dispatchAgentEvent", () => {
       }),
     }));
     expect(client.post).not.toHaveBeenCalled();
-    expect(onChatPresented).toHaveBeenCalledWith("sess-e2ee-fail", { encrypted: true });
   });
 
   test("retries mail ack without re-delivering when previous ack failed after delivery", async () => {
@@ -1853,6 +1841,63 @@ describe("channel-core dispatchAgentEvent", () => {
 
     expect(onAwakening).toHaveBeenCalledTimes(1);
     expect(client.post).not.toHaveBeenCalled();
+  });
+
+  test("manual chat acknowledgment presents a chat once and leaves it unread", async () => {
+    const onAwakening = vi.fn();
+    const deliveryStore = await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "aweb-channel-test-")), "delivered.json"));
+    const client = {
+      get: vi.fn().mockResolvedValue({
+        messages: [{
+          message_id: "chat-manual", conversation_id: "sess-manual", from_agent: "alice", from_address: "acme.com/alice",
+          body: "stay unread", timestamp: "2025-01-01T00:00:00Z", sender_leaving: false,
+        }],
+      }),
+      post: vi.fn().mockResolvedValue(undefined),
+    };
+    const options = { client: client as never, pinStore: new PinStore(), trust, self, deliveryStore, chatAcknowledgment: "manual" as const, onAwakening };
+    const event = { type: "chat_message", session_id: "sess-manual", conversation_id: "sess-manual", message_id: "chat-manual" } satisfies AgentEvent;
+
+    await dispatchAgentEvent(options, new Set(), event);
+    await dispatchAgentEvent(options, new Set(), event);
+
+    expect(onAwakening).toHaveBeenCalledTimes(1);
+    expect(client.post).not.toHaveBeenCalled();
+  });
+
+  test("a mail or chat awakening carries the sender's server-reported membership, when the server sent one", async () => {
+    const membership = { team_id: "backend:acme.com", state: "active" as const };
+    for (const withMembership of [true, false]) {
+      const onAwakening = vi.fn();
+      const deliveryStore = await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "aweb-channel-test-")), "delivered.json"));
+      const mail = {
+        message_id: "mail-member", conversation_id: "conv-member", from_agent_id: "agent-1", from_alias: "alice",
+        from_address: "acme.com/alice", to_alias: "eve", subject: "hello", body: "hi", priority: "normal",
+        created_at: "2025-01-01T00:00:00Z", ...(withMembership ? { sender_membership: membership } : {}),
+      };
+      const chat = {
+        message_id: "chat-member", conversation_id: "sess-member", from_agent: "alice", from_address: "acme.com/alice",
+        body: "hi", timestamp: "2025-01-01T00:00:00Z", sender_leaving: false,
+        ...(withMembership ? { sender_membership: membership } : {}),
+      };
+      const client = {
+        get: vi.fn().mockImplementation(async (path: string) => (path.includes("/chat/") ? { messages: [chat] } : { messages: [mail] })),
+        post: vi.fn().mockResolvedValue(undefined),
+      };
+      const options = { client: client as never, pinStore: new PinStore(), trust, self, deliveryStore, mailAcknowledgment: "manual" as const, onAwakening };
+      await dispatchAgentEvent(options, new Set(), { type: "mail_message", message_id: "mail-member" } satisfies AgentEvent);
+      await dispatchAgentEvent(options, new Set(), { type: "chat_message", message_id: "chat-member", session_id: "sess-member" } satisfies AgentEvent);
+      expect(onAwakening).toHaveBeenCalledTimes(2);
+      for (const [awakening] of onAwakening.mock.calls) {
+        if (withMembership) {
+          expect(awakening.meta.sender_team_id).toBe("backend:acme.com");
+          expect(awakening.meta.sender_membership_state).toBe("active");
+        } else {
+          expect(awakening.meta.sender_team_id).toBeUndefined();
+          expect(awakening.meta.sender_membership_state).toBeUndefined();
+        }
+      }
+    }
   });
 
   test("retries chat read receipt without re-delivering when previous read failed after delivery", async () => {
@@ -2225,6 +2270,13 @@ describe("channel-core dispatchAgentEvent", () => {
       meta: { type: "chat", from: "acme.com/alice", session_id: "session-1" },
     });
     expect(chat.endsWith("Use the aw CLI to respond when appropriate.")).toBe(true);
+    // An integration on another CLI names its own.
+    expect(formatAwakeningForAgent({ kind: "mail", content: "hello", deliveryIntent: "wake", meta: { type: "mail", message_id: "mail-1" } }, "aweb").endsWith(
+      "Answer in the conversation: aweb mail reply <message_id> --body-file <file>. Start a new thread only for a new topic: aweb mail send --to <recipient> --subject <subject> --body-file <file>.",
+    )).toBe(true);
+    expect(formatAwakeningForAgent({ kind: "chat", content: "hello", deliveryIntent: "wake", meta: { type: "chat", session_id: "s" } }, "aweb").endsWith(
+      "Use the aweb CLI to respond when appropriate.",
+    )).toBe(true);
   });
 
   test("chat trust uses signed-payload did:key when envelope carries stable did:aw", async () => {
@@ -2840,7 +2892,7 @@ describe("channel-core dispatchAgentEvent", () => {
       { client: client as never, pinStore: new PinStore(), trust, self, onAwakening },
       new Set(),
       (async function* () {
-        yield { type: "work_available", task_id: "task-ambient" } satisfies AgentEvent;
+        yield { type: "app_event", event_id: "event-ambient", app_id: "app-1", app_event_type: "note", delivery_intent: "ambient" } satisfies AgentEvent;
         yield { type: "chat_message", session_id: "session-chat-after-ambient", message_id: "chat-after-ambient" } satisfies AgentEvent;
       })(),
     );

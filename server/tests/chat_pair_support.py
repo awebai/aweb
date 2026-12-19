@@ -25,6 +25,7 @@ import uvicorn
 from aweb.e2ee_messages import encrypt_e2ee_message, generate_x25519_keypair
 from aweb.testing import running_server
 from aweb_naapp_testing.network import DnsServer
+from awid.address_names import address_name_key
 from awid.e2ee_keys import build_encryption_key_assertion
 from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
@@ -36,6 +37,7 @@ from test_messages_http import (
     _signed_team_headers,
     _insert_agent_encryption_assertion,
 )
+from member_rows import member_name_prefix
 
 
 def _socket():
@@ -197,17 +199,18 @@ async def _actor(node, alias, *, global_identity):
         mapping = await node.registry_client.register_did(did, sk)
         stable, address = mapping.did_aw, f"{node.domain}/{alias}"
         await node.registry.db.execute(
-            "INSERT INTO {{tables.public_addresses}} (namespace_id, name, did_aw) "
-            "SELECT namespace_id,$2,$3 FROM {{tables.dns_namespaces}} WHERE domain=$1",
+            "INSERT INTO {{tables.public_addresses}} (namespace_id, name, name_key, did_aw) "
+            "SELECT namespace_id,$2,$3,$4 FROM {{tables.dns_namespaces}} WHERE domain=$1",
             node.domain,
             alias,
+            address_name_key(alias),
             stable,
         )
     agent_id, workspace_id = uuid4(), uuid4()
     await node.db.execute(
         "INSERT INTO {{tables.agents}} "
-        "(agent_id, team_id, alias, did_key, did_aw, did_aw_verified_key, address, identity_scope, inbound_mode) "
-        "VALUES ($1,$2,$3,$4,NULLIF($5,''),CASE WHEN $5='' THEN NULL ELSE $4 END,NULLIF($6,''),$7,'open')",
+        "(agent_id, team_id, alias, did_key, did_aw, did_aw_verified_key, address, identity_scope, inbound_mode, name_prefix) "
+        "VALUES ($1,$2,$3,$4,NULLIF($5,''),CASE WHEN $5='' THEN NULL ELSE $4 END,NULLIF($6,''),$7,'open', $8)",
         agent_id,
         node.team_id,
         alias,
@@ -215,13 +218,15 @@ async def _actor(node, alias, *, global_identity):
         stable,
         address,
         "global" if stable else "local",
+        member_name_prefix(alias),
     )
     await node.db.execute(
-        "INSERT INTO {{tables.workspaces}} (workspace_id, team_id, agent_id, alias) VALUES ($1,$2,$3,$4)",
+        "INSERT INTO {{tables.workspaces}} (workspace_id, team_id, agent_id, alias, name_prefix) VALUES ($1,$2,$3,$4, $5)",
         workspace_id,
         node.team_id,
         agent_id,
         alias,
+        member_name_prefix(alias),
     )
     certificate = _make_certificate(
         node.team_sk,

@@ -2,6 +2,129 @@
 
 ## Unreleased
 
+- Native `aweb org prepare --root-domain DOMAIN` saves protected founder
+  custody offline and prints the exact DNS record and finish command.
+  `aweb org create --root-domain DOMAIN NAME` resumes the same original or
+  accepts protected preprovisioned keys, verifies the pinned registry and
+  current founder/admin membership, and writes `aweb-org.yaml`. Repeated or
+  interrupted calls preserve their keys and signed artifacts. Requested
+  creation proof stays pending when unavailable.
+- Native `aweb auth login ADDRESS` adds key-bound email-code sessions and
+  retained first-ID enrollment for hosted onboarding. Hosted organisation
+  creation independently verifies the original person's current identity and
+  admin certificate. Completed login/founding retains another selected person
+  with an advisory; `aweb auth select` owns explicit switching. The released
+  `aw` executable keeps its existing interface.
+- `aweb team invite --founder-home HOME` uses a completed own-domain founding's
+  retained admin-team key and registry for exactly that team. Existing-ID
+  invite/join and founder membership installation share the canonical person's
+  membership store; identity or membership alone grants no team-key authority.
+- AWID organisation publication accepts `create_only` to refuse an existing
+  record without replacing it. Ordinary controller-authorised updates retain
+  their existing behaviour.
+
+- AWID stores the applied signed organisation record on its namespace.
+  `GET /v1/namespaces/{domain}` serves the record and the controller-signed
+  `PATCH` publishes it ([awid-sot.md](docs/awid-sot.md)).
+- The server's and AWID's migrations are each one initial migration on a new
+  database: `server/src/aweb/migrations/aweb/001_initial.sql` and
+  `awid/src/awid_service/migrations/001_registry.sql`. Each creates exactly the
+  schema the former chain created; a schema and data dump of a fresh database
+  built from it matches one built from the chain. Neither upgrades an existing
+  database. A hosted deployment that keeps its own copy of the aweb migrations
+  starts on a new database with the same file.
+- The server drops coordination: tasks, task claims, app task requests and
+  answers, locks, team status and repos. It starts on a new database.
+  - Gone: the `/v1/tasks`, `/v1/claims`, `/v1/reservations`, `/v1/repos`,
+    `/v1/status` and `/v1/status/stream` routes, and the dashboard's
+    `/v1/teams/{team_id}/tasks`, `/claims` and `/status`. Each former route
+    answers 404.
+  - Gone from MCP: the `task_*`, `work_*` and `workspace_status` tools.
+  - `PATCH /v1/workspaces/{workspace_id}` no longer takes `focus_task_ref`.
+    `GET /v1/workspaces/team` drops `include_claims` and `only_with_claims`,
+    and its workspaces no longer carry claims, apex or focus fields.
+    `DELETE /v1/workspaces/{workspace_id}` no longer returns `claims_released`,
+    and the dashboard snapshot no longer carries `active_claims`.
+  - App credentials drop the `app-request` purpose, and the purpose inventory
+    in `test-vectors/app-read-credential-v1.json` drops it with them. The
+    `app-request-credential-v1` and `task-answer-v1` vectors are deleted.
+    `docs/app-task-requests.md` keeps only the member-signed task
+    authorization, the task body it binds and the app credential family.
+  - Operator audit covers the app installation routes only.
+  - The schema has none of the coordination tables. The migrations that
+    created only coordination are gone, and so are those that dropped team
+    roles and instructions; the first migration no longer creates any of them.
+  - aw is unchanged: it talks to the frozen service, which keeps all of these.
+- The server's send path drops the saved-contact identity constraint that only
+  `send_message_to_contact` supplied. `contact_identity_binding_required` still
+  refuses legacy address-only contacts, as before.
+- The MCP server drops its eleven compatibility names: `check_inbox`,
+  `chat_send`, `chat_pending`, `chat_history`, `chat_read`, `contacts_list`,
+  `contacts_add`, `contacts_remove`, `add_contact_by_email`,
+  `send_message_to_contact` and `read_messages_from_contact`. Use `check_mail`,
+  `send_chat`, `check_chats`, `read_chat`, `mark_chat_read`, `list_contacts`,
+  `add_contact`, `remove_contact` and `read_contact_messages`.
+  `send_message_to_contact` held the send to the identity stored with the
+  contact, and refused when its address had passed to another identity. A send
+  to the contact's address with `send_mail` or `send_chat` reaches whoever holds
+  that address now, which can be a different identity, under the usual delivery
+  checks. To reach the stored identity only, put the contact's verified DID in
+  `to` when that DID is routable. The
+  `aweb_mcp_compatibility_tool_calls_total` counter and its
+  `mcp_compatibility_tool_call` log event go with them, and so does
+  `aweb.mcp.compatibility`. A client that cached an older tool list should
+  refresh its tools.
+- The channel and the Pi extension drop the `work_available`,
+  `claim_update` and `claim_removed` wake events. No aweb server has ever sent
+  them. The channel's `work`, `claim` and `claim_removed` awakening kinds are
+  gone.
+  Released clients ignore event types they do not know, so a server that sent
+  one would not break them.
+- The server drops team roles.
+  - Gone: the `/v1/roles` routes and the dashboard's
+    `/v1/teams/{team_id}/roles/active`. Each former route answers 404.
+  - `POST /v1/connect`, `POST /v1/workspaces/heartbeat`,
+    `PATCH /v1/workspaces/{workspace_id}` and `PATCH /v1/agents/me` no longer
+    take a role, and the agent, workspace, status and dashboard views no longer
+    return one. `PATCH /v1/agents/me` refuses a `role` field, since it refuses
+    unknown fields.
+  - The schema has no `team_roles` table and no `role` column on `agents` or
+    `workspaces`.
+  - aw is unchanged: it talks to the frozen service. `roles` and `role-name`
+    stay reserved app ids, since released aw carries those commands.
+- The server drops shared team instructions.
+  - Gone: the `/v1/instructions` routes, the dashboard's
+    `/v1/teams/{team_id}/instructions/active`, the `instructions_show` and
+    `instructions_history` MCP tools and the shipped default instructions.
+    Each former route answers 404.
+  - The schema has no `team_instructions` table.
+  - aw is unchanged: it talks to the frozen service, which keeps them.
+- The server drops `DELETE /v1/events/subscriptions/{subscription_id}`, which
+  no client called. Team service registration names `aw workspace connect` as
+  its next step.
+
+- Live agent activity is removed: the activity publishers in the Claude
+  channel, pi and channel-core, `POST /v1/agents/me/activity`, the chat
+  stream's `include=agent_activity` frames, and the server's and channel's
+  tests of the `agent-activity-v1` vector. The vector itself stays, as a
+  fixture of the frozen `aw`, which still signs these events. Released
+  channels, pi and `aw` treat the missing route as absent and stop
+  publishing quietly.
+
+- Agent status publishing is removed: the server routes
+  `PUT /v1/agents/{alias}/status`, `GET|PUT|DELETE /v1/agents/me/status-host`
+  and `PUT /v1/agents/{alias}/status-host`, the `agent.status` hook event and
+  team stream event, and the `health` field of the dashboard agent routes with
+  its event-stream listening record. Migration 058 drops the `agent_status`
+  and `agent_status_hosts` tables. A released `aw` that calls the removed
+  routes gets 404.
+- The in-process test helpers `aweb.testing.running_server` and
+  `awid_service.testing.running_registry` open smaller database pools, 1 to 5
+  connections where pgdbm's defaults gave 10 to 20, named
+  `aweb_testing_running_server` and `awid_testing_running_registry` in
+  `pg_stat_activity`. That reduces the connections these two helpers hold on
+  a shared Postgres; other test pools still use pgdbm's defaults.
+
 - awid-service reads `AWID_DATABASE_MIN_CONNECTIONS` and
   `AWID_DATABASE_MAX_CONNECTIONS` to size its database pool, apart from
   transaction-pooler mode. Unset, the pool keeps pgdbm's defaults (10 and 20).
@@ -120,9 +243,10 @@
 - The Go packages `wake` (with `wake/session`), `hookevent`, `a2a`, `a2agw`,
   `strictjson`, `canonicaljson`, `logschain` and `signaturewire` were never part
   of the documented Go library and are now internal to the `aw` module, under
-  `cli/go/internal/`. The documented library is `aw`, `awid`, `awconfig`,
-  `chat` and `run`; none of its exported API changes. An outside importer of
-  the moved packages must vendor the code it needs.
+  `cli/go/internal/`. The documented library is `aw`, `awid`, `awconfig` and
+  `chat`; this move changes none of its exported API (the removal of `run` and
+  `awconfig.DefaultRunConfigPath` is its own entry above). An outside importer
+  of the moved packages must vendor the code it needs.
 
 - Certificate requests from a member that left a team and reconnected with
   the same key are admitted again. Since server 1.27.51 the native member read
@@ -706,11 +830,6 @@
   server install apps that run on internal addresses beside it. Only listed
   origins, and only addresses inside that network, are fetched as internal;
   every other app origin stays public. Unset, behaviour is unchanged.
-- Naapp runtime publishes compatible v2/v3 manifests from one v2 template and
-  an owner-role declaration with a configured human origin. Its shared anonymous
-  owner-act route authenticates before app reads and commits the single-use act,
-  effect and governance together, rechecking original authority deadlines after
-  effect waits. Existing exact v2 installation pins remain readable.
 - **An operator can stop the server delivering federated mail and chat to
   other servers, or limit it to listed servers.** `AWEB_FEDERATION_OUTBOUND=off`
   delivers to no other server, and a comma-separated list of origins delivers
@@ -721,10 +840,6 @@
 - Chat sends return not-found when the sender leaves the session after target
   resolution, matching the response for an absent session.
 
-- Secrets keeps installation-scoped state separate by team, even when two teams
-  report the same installation id. Upgrading existing state requires an
-  unambiguous retained team binding; missing or conflicting bindings stop the
-  migration for an explicit attribution decision.
 - Concurrent team instructions and roles version creation allocates distinct
   version numbers under the same per-team lock as activation.
 
@@ -828,17 +943,6 @@
   Nothing in aweb or aweb Cloud imported it. Code outside this repository
   that imported `build_http_didkey_payload` or `verify_http_didkey_request`
   from awid-service must carry its own copy.
-- **Security: the library service sees a revoked certificate within a minute.**
-  It cached a team's key and revocations for `LIBRARY_AUTH_CACHE_TTL_SECONDS`,
-  10 minutes by default and with no upper limit, so a revoked member
-  certificate kept working there for that long; the server and the other
-  apps cap the same cache at 60 seconds. The library now has the same
-  limits: 60 seconds for that cache, its new default, and 300 for the
-  accepted clock skew (`LIBRARY_TIMESTAMP_SKEW_SECONDS`). **Self-hosters: a
-  library configured past either limit no longer starts.** The error names
-  the setting and the limit. The shipped `.env.example` set
-  `LIBRARY_AUTH_CACHE_TTL_SECONDS=600`; a deployment made from it must lower
-  it to 60 or remove the line before upgrading.
 - **The server reads its database URL from a file.** `AWEB_DATABASE_URL_FILE`
   names a file that holds the URL, so the database password need not be in
   the environment. Setting it together with `AWEB_DATABASE_URL` or
@@ -855,11 +959,7 @@
   itself as `certificate_invalid`. The `team_did_key` a certificate carries is
   no longer compared with the registry's key: the signature under the
   registry's key is the check. The delivery vectors are
-  `hook-delivery-credential-v2.json`; version 1 is removed. Logs' ingest
-  answers a revoked or unregistered client certificate with 401
-  `transport_certificate_invalid`, where it answered
-  `provenance_client_certificate`. A team id that is not one is 401
-  `invalid_field: team_id` in the naapp runtime.
+  `hook-delivery-credential-v2.json`; version 1 is removed.
 - **The team-certificate check refuses what two encoders could write
   differently, in Python and in Go.** `check_team_certificate` and the new
   Go `awid.CheckTeamCertificate` give every case of
@@ -868,18 +968,6 @@
   base64, when a string in it holds a control character below U+0020, when a
   number in it is not an integer or is -0, or when it holds NaN or Infinity. No issuer
   writes any of these.
-- **Changed: the naapp runtime verifier (`aweb_naapp.runtime.team_auth`)
-  checks a team certificate with awid's one check.** Apps built on naapp-lib
-  now refuse a certificate whose `version` is not the integer 1 and one whose
-  `alias` is not a string, which they accepted. A certificate that fails is
-  401 with the check's reason as the detail (`malformed`,
-  `unsupported_version`, `invalid_field: <field>`, `member_key_mismatch`,
-  `bad_signature`, `revoked`, `unregistered`) where the detail was a
-  sentence; a registry key that does not decode is 503
-  `authority_unavailable`. The reason-to-status table is awid's
-  (`awid.team_certificate.refusal_answer`), shared with the server.
-  `AWIDTeamCache` refuses a lifetime above 60 seconds at construction, where
-  it read a larger one as 60; the settings already refused it.
 - **Changed: the server checks a team certificate with awid's one check, and
   its refusals change.** Every team-authenticated request, app task
   authorization and room read now calls
@@ -1091,9 +1179,6 @@
   longer than 28 characters before base58-decoding it, as awid's Python parser
   does.
 
-- The secrets runner refuses a did:key suffix longer than 47 characters before
-  base58-decoding it, the bound awid's Python parser applies.
-
 - `aw wake run` takes its one-daemon-per-host lock as an exclusive OS lock on
   `daemon.lock` in the wake state directory, which the kernel drops when the
   broker exits, however it exits. A broker that was killed, or whose container
@@ -1142,61 +1227,6 @@
   one at a time. A failed activation leaves the active version as it was, and
   concurrent activations leave exactly one version active.
 
-- The naapp runtime (`aweb_naapp.runtime.health`) serves the probe contract of
-  the server and AWID. `/live` answers 200 whenever the process serves requests
-  and checks no dependency. `/ready` and `/health` answer 200 when every
-  dependency check passes and 503 otherwise; `/health` answered 200 in both
-  cases. Their body reports `status` as `ok` or `unhealthy` (it was
-  `unavailable`) and names each check in `checks` as `ok` or `error` (it was an
-  object with an `ok` boolean); `/health` adds `details`, which holds each
-  check's figures under the check's name, such as
-  `details.outbox.oldest_undelivered_age_seconds`. This applies to folio, logs
-  and secrets. The secrets image `HEALTHCHECK` probes `/live` (it probed
-  `/ready`), and the folio, library and logs images gain a `HEALTHCHECK` on
-  `/live`. A platform health check that restarts an instance on failure should
-  use `/live`: on `/health` or `/ready` it restarts every instance during a
-  database outage. Folio's Render health check path is `/live`, in
-  `naapp/folio/render.yaml` and `naapp/folio/ops/render-production.json`; the
-  live service's setting has to be changed to match before this version is
-  deployed. The folio and library end-to-end compose files wait on `/ready`.
-
-- The naapp outbox (`aweb_naapp.outbox`) keeps one team's failures from
-  delaying other teams. An event whose targets cannot be resolved is resolved
-  again after a backoff (5 seconds doubling to 5 minutes by default, the
-  delivery `RetryPolicy`), and each drain pass claims events and deliveries in
-  the order they fell due, so a failed one is tried again only after those that
-  fell due before its retry did. Outbox migration `004_resolution_backoff.sql`
-  adds `outbox_events.resolve_attempts` and `outbox_events.next_resolve_at`;
-  the runtime applies it at start-up.
-
-- The naapp outbox deletes an event, with its delivery rows, 30 days after
-  every target acknowledged it. The drain loop does it, once an hour and up to
-  500 events at a time, so a deployment runs nothing extra; outbox migration
-  `005_drained_retention.sql` adds the index it reads. Kept at any age: an
-  event that is not materialized or has a delivery pending, stalled, or
-  dead-lettered and not acknowledged; an event with a cancelled, rejected or
-  conflicting delivery; a critical event materialized with no target; and the
-  event holding a target's latest receipt. An event's id and payload digest
-  are forgotten with it: enqueueing the same event id more than 30 days after
-  it drained stores and delivers a new event, where before it was a no-op or
-  a conflict.
-
-- The naapp runtime's `outbox` health check reports
-  `oldest_undelivered_age_seconds` from the events not yet drained, without
-  reading delivered history, and no backlog fails it: `/ready` answers 503 for
-  the outbox only while the database is not connected. When the age cannot be
-  read within 2 seconds, `/health` reports the check without the figure.
-
-- The secrets console resolves an installation for the team of the signed-in
-  owner or approver, or of the approval record it acts on, never from the
-  installation id alone. An installation id that another team holds answers as
-  an unknown id does, and a team whose server reports another team's
-  installation id no longer makes that team's console refuse its owners.
-
-- logs reads `LOGS_CLIENT_ADDRESS_HEADER`, the header the deployment's proxy
-  sets to the client address it saw, and keeps the console login limit per that
-  address. Unset, the limit is kept per TCP peer, which behind a proxy is one
-  limit for every reader.
 - App manifest did:keys: `aweb_naapp.manifest.load_manifest` checks a declared
   v1 `event_emitters[].did_key` or v2 `app_keys[].did_key` for its shape only
   (the `did:key:z` prefix, at most 47 base58 characters, the base58 alphabet)
@@ -1717,14 +1747,6 @@
   `aweb-naapp`, then the server.
 - AWID SDK: `RegistryClient.get_team_fresh` reads a team without a stale cache
   result, as `get_namespace_fresh` does.
-- `aweb_naapp.runtime.team_grants.TeamGrantSource` reads an app's own grant
-  through the shared AWID-backed team-server directory and an `app-grant-read`
-  signer. Grant and installation-status reads share one bounded cache, verify
-  the team and served-manifest identity, and fail closed on expired or
-  unavailable authority. `status_for` preserves installation state and
-  nullable id, generation and origin provenance for the installation fence.
-  Missing-key denials are cached for at most five seconds so a post-install
-  retry can discover the new grant promptly.
 
 - **Security:** app keys retain their identity and revocation history across
   v1 `event_emitters` and v2 `app_keys`. Switching manifest versions cannot
@@ -1758,29 +1780,6 @@
   where an intermediary decodes the path. Send such values in the query or
   body. The `path_param_percent_encoding` interpretation vector no longer
   sends a `/`, and new `reject_path_param_*` cases pin the refusal.
-
-### Folio
-
-- Folio now serves manifest v2 through `/.well-known/aweb-app-versions.json`
-  and `/manifests/v2.json`; `/aweb-app.json` serves the same filled bytes.
-  The legacy `/.well-known/aweb-app.json` endpoint is no longer served.
-  Install or update Folio with aw 1.36.46 or newer; older clients need an upgrade.
-- Folio runs on the shared `aweb-naapp` runtime: its settings, database,
-  manifest serving, public surface (landing, reference, llms.txt, robots, skills,
-  fonts) and health routes are naapp-lib's, and `/health` reports the deployed
-  commit.
-- `folio/doc.changed` events are written to an outbox in the same transaction
-  as the document write and delivered from there: a failed delivery is retried
-  instead of dropped, and a rolled-back write leaves no event.
-- Folio checks a certificate's did:aw in **observe** mode
-  (`FOLIO_DID_AW_PROFILE=observe` is its default): every request is admitted
-  and each check's outcome is logged. It moves to require only once observe
-  measurement shows no refused live callers and Juan approves (aweb-acgh.11
-  rollout).
-- Deploy note: the shared settings cap `FOLIO_AUTH_CACHE_TTL_SECONDS` at 60 and
-  `FOLIO_TIMESTAMP_SKEW_SECONDS` at 300, and require `FOLIO_AWID_SERVICE_TOKEN`,
-  when set, to be at least 32 bytes; Folio refuses to start otherwise. The first
-  boot applies the shared naapp migrations (observed principals, outbox).
 
 
 ## Release preparations
@@ -2419,7 +2418,7 @@ re-init requires both releases.
   first shipped in server 1.27.26. `aw activity hook install --codex` adds
   the hook to `$CODEX_HOME/hooks.json` for hosts that OATS does not manage; Codex runs
   it only after you trust it with `/hooks`. See
-  [agent activity](docs/agent-activity.md).
+  `docs/agent-activity.md`.
 - **The app id `activity` is reserved** for the new command, a stated
   narrowing: the server refuses it at app registration and in app event types.
   Production had zero uses of `activity` in apps, registry entries, event
@@ -2505,7 +2504,7 @@ the hosted deployment that runs server 1.27.26 or later.
   the chat whose wake started it. A grant seat signs with its grant session
   key and needs `chat.send`. Events coalesce to at most one per 500 ms, honour
   the server's rate limit, and stop quietly against a server without the
-  route. See [agent activity](docs/agent-activity.md).
+  route. See `docs/agent-activity.md`.
 
 ### Release preparation: awid-service 0.5.27
 
@@ -2535,7 +2534,7 @@ Changes are since `server-v1.27.25`.
   `include=agent_activity` carries the other participants' activity, including
   the server-derived `busy_elsewhere` and `cleared` frames. Streams without the
   parameter are unchanged byte for byte, so released clients are unaffected.
-  See [agent activity](docs/agent-activity.md).
+  See `docs/agent-activity.md`.
 
 - **Request decoding preserves application failures:** after sending a bounded
   500 when needed, the outer request-decompression wrapper re-raises unexpected
@@ -2625,7 +2624,7 @@ Server changes are since `server-v1.27.23`; client changes are since
   `020_agent_status_hosts.sql`). The team controller can set or clear it with
   a signed `PUT /v1/agents/{alias}/status-host`, given the current host as a
   precondition. Grant callers are refused. Retiring the agent removes the
-  designation. See [agent health](docs/agent-health.md); the signed status
+  designation. See `docs/agent-health.md`; the signed status
   document's bytes are frozen in `docs/vectors/agent-status-v1.json`.
 - **The status host publishes a signed agent status:**
   `PUT /v1/agents/{alias}/status` stores the latest signed status document for
@@ -2638,7 +2637,7 @@ Server changes are since `server-v1.27.23`; client changes are since
   the team event stream.
 - **Dashboard agent routes show health:** `GET /v1/teams/{team_id}/agents`
   and `/agents/{alias}` carry an additive `health` object
-  ([agent health](docs/agent-health.md#reading)). An agent with a stored
+  (`docs/agent-health.md`). An agent with a stored
   status shows the signed report, `source: "host"`, with `stale` computed on
   every read; a designated host that has not reported yet shows
   `reachable: "unknown"`; any other agent, including one whose host has left
@@ -2648,7 +2647,7 @@ Server changes are since `server-v1.27.23`; client changes are since
 - **Health shows aweb's own observations when no host reports:** for an agent
   without a status host or stored report, or whose host has left the team,
   `health` is `{"source": "aweb", "listening", "listening_since",
-  "last_active", "connection"}` ([agent health](docs/agent-health.md#fallback-for-agents-without-a-status-host)).
+  "last_active", "connection"}` (`docs/agent-health.md`).
   `listening` says whether the agent holds an open `GET /v1/events/stream`,
   recorded by the stream itself in Redis; `listening_since` is when the
   current state began. `last_active` is the newest of heartbeat presence,
@@ -2664,7 +2663,7 @@ Server changes are since `server-v1.27.23`; client changes are since
   preserves refusal codes, messages and retry hints; offline `--print-signed`
   supports vector testing. Claude channel **1.7.17** and Pi **0.3.15** add
   atomic, mode-0600 receive receipts refreshed only on successful stream reads.
-  See [agent health clients](docs/agent-health-clients.md).
+  See `docs/agent-health-clients.md`.
 
 ### Release preparation: server 1.27.23
 

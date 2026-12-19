@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from contextlib import suppress
 from pathlib import Path
 from unittest.mock import patch
 
@@ -31,6 +32,7 @@ class CandidateInterruption(unittest.TestCase):
         parent_only=False,
         late_summary=False,
         stage_verdicts="",
+        guard=3,
     ):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -81,7 +83,7 @@ run_candidate() {
  if [[ "$TARGET_SUMMARY" == 1 ]]; then
   printf 'checks\\tFAILED\\tchecks.log\\t1s\\nartifacts\\tPASSED\\tartifacts.log\\t2s\\n' > "$LOG_DIR/summary.tsv"
   printf 'checks/check-product-table-writes\\tFAILED\\tchecks.log\\t1s\\texit 23\\nartifacts/build\\tPASSED\\tartifacts.log\\t2s\\n' >> "$LOG_DIR/summary.tsv"
-  printf 'integration/e2e-naapp\\tSKIPPED\\tintegration.log\\t0s\\tbuild FAILED\\n' >> "$LOG_DIR/summary.tsv"
+  printf 'integration/_candidate-oats\\tSKIPPED\\tintegration.log\\t0s\\tbuild FAILED\\n' >> "$LOG_DIR/summary.tsv"
  fi
  if [[ "$STAGE_VERDICTS" == kill ]]; then
   printf 'checks\\tPASSED\\tchecks.log\\t1s\\t\\nchecks/check-python-static\\tPASSED\\tchecks.log\\t1s\\t\\n' > "$LOG_DIR/summary.tsv"
@@ -182,12 +184,71 @@ run_candidate() {
             if during_cleanup:
                 (logs / "release").touch()
         try:
-            stdout, stderr = process.communicate(timeout=3)
+            stdout, stderr = process.communicate(timeout=guard)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
+            evidence = self.still_running(
+                process.pid,
+                logs / "gate-timing.tsv",
+                root / "ledger-logs/tree-inputs-run-test-run.log",
+            )
+            # A script that ended meanwhile leaves a group that cannot be killed: its own exit says so.
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
             stdout, stderr = process.communicate(timeout=3)
+            self.fail(
+                f"still running after {guard} s; it then exited {process.returncode}\n"
+                f"{evidence}--- output\n{stdout}{stderr}"
+            )
         rows = [line.split("\t") for line in ledger.read_text().splitlines()]
         return process.returncode, rows, logs, stdout + stderr
+
+    @staticmethod
+    def still_running(group, *files):
+        """What a script the guard is about to kill was doing: its timing, its run log and its processes."""
+        listed = subprocess.run(
+            ["ps", "-A", "-o", "pid=,ppid=,pgid=,stat=,etime=,command="],
+            capture_output=True,
+            text=True,
+            errors="replace",
+        ).stdout.splitlines()
+        parts = {
+            file.name: file.read_text() if file.exists() else "absent\n"
+            for file in files
+        }
+        parts["processes"] = "".join(
+            f"{row}\n" for row in listed if row.split()[2] == str(group)
+        )
+        return "".join(f"--- {name}\n{text}" for name, text in parts.items())
+
+    def test_a_script_that_outlives_the_guard_fails_by_name_with_its_evidence(self):
+        with self.assertRaises(self.failureException) as failed:
+            self.invoke(status=0, stage_verdicts="kill", guard=0.5)
+        message = str(failed.exception)
+        self.assertIn("still running after 0.5 s", message)
+        for part in ("gate-timing.tsv", "tree-inputs-run-test-run.log", "processes"):
+            self.assertIn(f"--- {part}", message)
+        self.assertRegex(message, r"(?m)^ *\d+ .*control\.sh$")
+
+    def test_a_script_that_ends_as_the_guard_fires_still_fails_with_its_exit(self):
+        def ended(group, *files):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                stat = subprocess.run(
+                    ["ps", "-o", "stat=", "-p", str(group)],
+                    capture_output=True,
+                    text=True,
+                ).stdout
+                if stat.startswith("Z"):
+                    return "its evidence\n"
+                time.sleep(0.01)
+            self.fail("the script did not end")
+
+        with patch.object(type(self), "still_running", staticmethod(ended)):
+            with self.assertRaises(self.failureException) as failed:
+                self.invoke(status=143, guard=0.01)
+        message = str(failed.exception)
+        self.assertIn("still running after 0.01 s; it then exited 143", message)
+        self.assertIn("its evidence", message)
 
     def test_cleanup_survives_group_term(self):
         self.cleanup_assertions(signal.SIGTERM)
@@ -432,7 +493,7 @@ run_candidate() {
                     by_entry["checks/check-product-table-writes"][2], "failed"
                 )
                 self.assertEqual(by_entry["artifacts/build"][2], "passed")
-                skipped = by_entry["integration/e2e-naapp"]
+                skipped = by_entry["integration/_candidate-oats"]
                 self.assertEqual(skipped[2], "skipped")
                 self.assertEqual(skipped[9], "build FAILED, 0s")
                 self.assertTrue(all(Path(row[5]).is_file() for row in rows))
@@ -447,6 +508,13 @@ run_candidate() {
                     (retained / "test-egress/test-server/suite.log").is_file()
                 )
                 self.assertTrue((retained / "summary.tsv").is_file())
+                timing = (retained / "gate-timing.tsv").read_text().splitlines()
+                self.assertTrue(
+                    any(
+                        row.split("\t")[2:5] == ["phase", "candidate", "begin"]
+                        for row in timing
+                    )
+                )
                 self.assertEqual(
                     (retained / "test-egress/test-server/suite.log").read_bytes(),
                     (logs / "test-egress/test-server/suite.log").read_bytes(),
@@ -454,6 +522,73 @@ run_candidate() {
                 self.assertEqual(
                     (retained / "summary.tsv").read_bytes(),
                     (logs / "summary.tsv").read_bytes(),
+                )
+
+    def test_timing_copy_error_leaves_passing_unit_proof_intact(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            logs = root / "logs"
+            suite = logs / "test-egress/test-awid"
+            suite.mkdir(parents=True)
+            (logs / "run-id").write_text("test-run\n")
+            (logs / "unit.log").write_text("completed unit stage\n")
+            (logs / "wrapper-verdict.log").write_text("candidate gate cleanup PASSED\n")
+            (logs / "gate-timing.tsv").write_text("phase\tcandidate\tend\texit=0\n")
+            (logs / "summary.tsv").write_text(
+                "unit/test-awid\tPASSED\ttest-egress/test-awid/suite.log\t1s\t\n"
+                "unit\tPASSED\tunit.log\t2s\t\n"
+            )
+            (suite / "suite.log").write_text("1 passed\n")
+            ledger = root / "ledger.tsv"
+            ledger.touch()
+            result = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    """
+source "$ROOT/scripts/candidate-record.sh"
+cp() {
+  if [[ "$1" == "$LOG_DIR/gate-timing.tsv" ]]; then
+    printf 'planted timing copy error\n' >&2
+    return 1
+  fi
+  command cp "$@"
+}
+candidate_child_status=0
+finalize_candidate "$candidate_child_status"
+verdict=$?
+printf 'raw exit %s\n' "$candidate_child_status"
+exit "$verdict"
+""",
+                ],
+                env=dict(
+                    os.environ,
+                    ROOT=str(ROOT),
+                    LOG_DIR=str(logs),
+                    LEDGER_LOGS=str(root),
+                    LEDGER=str(ledger),
+                    KEY="tree-inputs",
+                    SOURCE_SHA="a" * 40,
+                    OWNER="control",
+                    pending="unit",
+                    started="start",
+                    run_id="test-run",
+                ),
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertIn("planted timing copy error", result.stderr)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("raw exit 0", result.stdout)
+            self.assertCountEqual(
+                [row.split("\t")[1:3] for row in ledger.read_text().splitlines()],
+                [["unit", "passed"], ["unit/test-awid", "passed"]],
+            )
+            retained = root / "tree-inputs-evidence-test-run"
+            for path in ("summary.tsv", "test-egress/test-awid/suite.log"):
+                self.assertEqual(
+                    (retained / path).read_bytes(), (logs / path).read_bytes()
                 )
 
     def test_reused_artifacts_still_prepare_integration_inputs(self):
@@ -469,7 +604,7 @@ run_candidate() {
             make.write_text(
                 '#!/bin/sh\nprintf \'%s\\n\' "$1" >> "$CALLS"\n'
                 'case "$1" in _candidate-node-deps) touch node-output;; build) touch cli-output;; '
-                "test-e2e) test -f node-output && test -f cli-output;; esac\n"
+                "_candidate-oats) test -f node-output && test -f cli-output;; esac\n"
             )
             make.chmod(0o755)
             logs = root / "logs"
@@ -491,7 +626,7 @@ run_candidate() {
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calls = (root / "calls").read_text().splitlines()
             self.assertEqual(calls[:2], ["_candidate-node-deps", "build"])
-            self.assertIn("test-e2e", calls)
+            self.assertIn("_candidate-oats", calls)
             self.assertFalse(any(c.startswith("_candidate-artifact-") for c in calls))
 
 

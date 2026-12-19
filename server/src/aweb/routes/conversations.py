@@ -1,6 +1,7 @@
 from __future__ import annotations
 from aweb.messaging.conversation_index import CONVERSATION_PAGE_SQL
 from aweb.messaging.mail_attribution import incoming_mail_sql
+from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
 
 import json
 from collections.abc import Mapping
@@ -195,7 +196,7 @@ async def unread_counts(
         WITH incoming AS MATERIALIZED (
             SELECT conversation_id, from_did, COUNT(*) AS n
             FROM {{{{tables.messages}}}} m
-            WHERE {incoming_mail_sql("$1")} AND read_at IS NULL
+            WHERE {incoming_mail_sql("$1")} AND {UNREAD_MAIL_SQL}
             GROUP BY conversation_id, from_did
         )
         SELECT peer.did AS participant_did, COALESCE(SUM(i.n), 0)::bigint AS unread_count

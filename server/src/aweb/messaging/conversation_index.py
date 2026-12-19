@@ -1,6 +1,7 @@
 """Read one participant's ordered conversation page before enriching it."""
 
-from aweb.messaging.mail_attribution import incoming_mail_sql
+from aweb.messaging.mail_attribution import exact_incoming_mail_sql
+from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
 
 
 def _chat_participants(session_id: str) -> str:
@@ -89,12 +90,12 @@ LEFT JOIN LATERAL (
     -- subject and 100-character preview separately through message IDs.
     WITH history AS MATERIALIZED (
         SELECT m.message_id, m.created_at, m.from_alias, m.from_did, m.to_alias, m.to_did,
-               m.read_at, {incoming_mail_sql("$1")} AS incoming
+               {UNREAD_MAIL_SQL} AS unread, {exact_incoming_mail_sql("$1")} AS incoming
         FROM {{{{tables.messages}}}} m
         WHERE p.kind = 'mail' AND m.conversation_id = p.row_id
         UNION ALL
         SELECT m.message_id, m.created_at, m.from_alias, m.from_did, m.to_alias, m.to_did,
-               m.read_at, {incoming_mail_sql("$1")} AS incoming
+               {UNREAD_MAIL_SQL} AS unread, {exact_incoming_mail_sql("$1")} AS incoming
         FROM {{{{tables.messages}}}} m
         WHERE p.kind = 'legacy' AND m.message_id = p.row_id
     )
@@ -103,7 +104,7 @@ LEFT JOIN LATERAL (
            LEFT(COALESCE(newest.body, ''), 100) AS preview,
            first.message_id AS first_message_id,
            CASE WHEN first.content_mode = 'encrypted_v2' THEN '' ELSE first.subject END AS title,
-           (SELECT count(*)::int FROM history WHERE incoming AND read_at IS NULL) AS unread_count,
+           (SELECT count(*)::int FROM history WHERE incoming AND unread) AS unread_count,
            CASE WHEN c.status = 'active' AND c.expires_at <= CURRENT_TIMESTAMP
                 THEN 'expired' ELSE c.status END AS status,
            labels.participants

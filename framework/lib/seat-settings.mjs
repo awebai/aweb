@@ -1,0 +1,112 @@
+/** What a start in an organisation's directory tells aweb.messaging (its host settings), from the
+ *  person's selected id, their membership of the team and this machine: the who and where of the
+ *  start's three checks (product spec section 14). The what, that the team offers the soul, is the
+ *  resolution's (lib/teams.mjs). Every answer is the pair's own aweb client's. */
+import { spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { isFrameworkPair } from "./framework-pair.mjs";
+import { MESSAGING } from "./organisation.mjs";
+import { PKG_ROOT } from "./version.mjs";
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const CLIENT_TIMEOUT_MS = 60_000;
+// The client selects its home only from its arguments, never from these.
+const SELECTORS = ["AWEB_IDENTITY_HOME", "AWEB_STANDING_IDENTITY_HOME"];
+const digest = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
+
+/** The client's one JSON answer, or why it gave none and that answer's code. */
+function ask(client, argv) {
+  const env = { ...process.env };
+  for (const k of SELECTORS) delete env[k];
+  const r = spawnSync(client, argv, { env, encoding: "utf8", timeout: CLIENT_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+  let json = null;
+  try { json = JSON.parse(r.stdout); } catch { json = null; }
+  if (r.status === 0 && json) return { json };
+  return { code: json?.error?.code, why: json?.error?.message || r.error?.message || String(r.stderr || "").trim() || `aweb answered ${r.status ?? r.signal}` };
+}
+
+const nativeClient = () => realpathSync(join(PKG_ROOT, "..", "aweb"));
+const stateDir = () => join(realpathSync(homedir()), ".config", "aw");
+/** The person's own current certificate in `team`, read at its registry and kept by its bytes: `{ person, kept,
+ *  sha256 }`, or `{ why, code }`. */
+function memberIn(team) {
+  const memberships = join(stateDir(), "memberships");
+  mkdirSync(memberships, { recursive: true, mode: 0o700 });
+  const exported = join(memberships, `${randomUUID()}.part`);
+  const [name, namespace] = team.split(":");
+  const { json, why, code } = ask(nativeClient(), ["id", "team", "fetch-cert", "--team", name, "--namespace", namespace, "--export", exported, "--json"]);
+  if (why) return { why, code };
+  const sha256 = digest(exported), kept = join(memberships, `${sha256}.json`);
+  renameSync(exported, kept);
+  return { person: json.person, kept, sha256 };
+}
+
+/** The name of each member `team` has or has had, read as `person`, whom nothing here asks to be at a terminal.
+ *  A member's who left is kept by the team's service, and its mail with it, so it is nobody else's. */
+export function namesIn(team, person) {
+  const { json, why } = ask(nativeClient(), ["id", "team", "members", "--team-id", team, "--include-revoked", "--human", person.did_aw, "--human-domain", person.domain, "--json"]);
+  if (why) throw fail("E_TEAM_MEMBERSHIP", `the names taken in ${team} could not be read: ${why}`);
+  return json.members.map((m) => m.alias);
+}
+
+/** The client's code for a person who holds no membership of the team. */
+const NO_MEMBERSHIP = "team_membership_missing";
+/** What a start that names no team joins, of the teams that offer its soul: the one the person is a member of.
+ *  `asked` is `[{ label, member }]`, each memberIn's answer; an answer that does not say whether they are one
+ *  chooses nothing. */
+export function chooseTeam(asked) {
+  const own = asked.filter((t) => !t.member.why);
+  const unread = asked.find((t) => t.member.why && t.member.code !== NO_MEMBERSHIP);
+  if (unread) throw fail("E_TEAM_MEMBERSHIP", `aweb could not tell whether you are in ${unread.label}: ${unread.member.why}${own.length ? `. To start it in a team you are in, add --team ${own[0].label}` : ""}`);
+  if (own.length === 1) return own[0];
+  if (own.length) throw fail("E_BAD_ARGS", `you are in ${own.map((t) => t.label).join(" and ")}: name the one this agent joins with --team`);
+  throw fail("E_TEAM_MEMBERSHIP", `you are in none of the teams that offer this soul: ${asked.map((t) => t.label).join(", ")}`);
+}
+/** chooseTeam over `teams` (a resolution's). */
+export const ownTeam = (teams) => chooseTeam(teams.map(({ label, team }) => ({ label, member: memberIn(team) })));
+
+/** aweb.messaging's settings for a start of `resolution` (lib/instance-resolution.mjs), and the person they are
+ *  for, or null when the soul takes no messaging. `member` is the person's membership, when ownTeam has read it. */
+export function seatSettings(resolution, member) {
+  if (resolution.slots.messaging !== MESSAGING) return null;
+  const team = resolution.defaultTeam?.team;
+  if (!team) throw fail("E_TEAM_NOT_ELIGIBLE", "no team offers this soul: list it under a team other than admin in aweb-org.yaml");
+  if (!isFrameworkPair()) throw fail("E_BAD_ARGS", "an agent joins its team through aweb: start it with aweb spawn");
+  const client = nativeClient(), state = stateDir();
+
+  // Who: the person's own current certificate in the team.
+  member ??= memberIn(team);
+  if (member.why) throw fail("E_TEAM_MEMBERSHIP", `you cannot start an agent in ${team}: ${member.why}`);
+  const { person } = member;
+
+  // Where: this machine is one that person added.
+  const machine = join(state, "machine");
+  const enrollment = join(machine, "id-chain.json");
+  if (!existsSync(enrollment)) throw fail("E_MACHINE_NOT_ADDED", "this machine is not yours yet: add it with aweb machine add");
+  const who = ask(client, ["--identity-home", machine, "who"]);
+  if (who.why) throw fail("E_MACHINE_NOT_ADDED", `this machine's id could not be checked: ${who.why}`);
+  if (who.json.outcome !== "nearest_human" || who.json.human_id !== person.did_aw) {
+    throw fail("E_MACHINE_NOT_ADDED", who.json.human_id ? `this machine was added by ${who.json.human_id}, not by you (${person.did_aw})` : `this machine's id does not answer to a person (${who.json.reason || who.json.outcome})`);
+  }
+  // How the team admits the agent: by its founder's home, its hosted service's invitation, or the key
+  // holder on its founder's computer.
+  let admission;
+  if (person.founder_home) admission = { team_founder_home: person.founder_home };
+  else if (person.hosted_team) {
+    const invitations = join(state, "invitations");
+    mkdirSync(invitations, { recursive: true, mode: 0o700 });
+    admission = { hosted_invitation_file: join(invitations, randomUUID()) };
+  } else admission = { team_key_holder: true };
+  const settings = {
+    enrollment_identity_home: machine, enrollment_id: who.json.id, enrollment_domain: who.json.domain,
+    enrollment_registry_url: person.registry_url, enrollment_person: person.did_aw,
+    enrollment_result: enrollment, enrollment_result_sha256: digest(enrollment),
+    client_path: client, client_sha256: digest(client),
+    membership_handback: member.kept, membership_handback_sha256: member.sha256,
+    ...admission,
+  };
+  return { settings, person };
+}

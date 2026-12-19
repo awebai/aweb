@@ -80,6 +80,7 @@ async def _setup_team(client, ns_signing_key, ns_controller_did, domain, team_na
         ns_controller_did,
         domain=domain,
         operation="create_team",
+        team_did_key=team_did_key,
         name=team_name,
     )
     resp = await client.post(

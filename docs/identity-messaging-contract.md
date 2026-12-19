@@ -73,9 +73,7 @@ or invalid row policy fails closed with the migration-required refusal. A mode
 change by the identity updates all those rows; a new membership inherits the
 current effective mode. Team ownership alone does not authorize a policy change.
 A global-scope row without a raw `did:aw` has no link to other memberships:
-its policy is its own explicit mode. Migration 056 backfills legacy NULL rows
-to `contacts_only` and preserves explicitly selected policies. The old rows
-were closed to delivery and their original policy cannot be recovered.
+its policy is its own explicit mode.
 This does not grant it authority to set an identity-wide policy.
 The identity-signed "my inbound mode" route uses the authenticated, AWID-bound
 `did:aw` for the change; a stored membership claim cannot select its write scope.
@@ -122,16 +120,29 @@ The modes are:
   and sender `did:aw`. Verified team membership does not authorize delivery.
   User-facing label: **Contacts only**.
 
+A global recipient may also opt in to a verified organization domain with
+`aweb contacts add --domain example.org`, inspect domain opt-ins with
+`aweb contacts list --domains`, or withdraw one with
+`aweb contacts remove --domain example.org`. The separate
+`/v1/contacts/domains` collection uses existing contacts read and write
+authority for the recipient's stable identity. An opt-in lasts until the
+recipient removes it. It applies to the exact domain across controller,
+namespace or registry changes. Each delivery still requires current
+authoritative evidence for its sender at that domain.
+
+Restricted inbound modes consider a domain only after the existing
+shared-team and exact-contact decisions. An active exact-address entry with
+a missing or different accepted binding prevents falling through to a domain
+opt-in for that address. Domain admission requires a message verified by the
+ordinary rules and a fresh authoritative binding of the concrete sender
+address, stable identity and current signing key. It matches the complete
+canonical domain. A subdomain, local alias, label or unavailable binding
+cannot supply this authorization. A domain-only delivery does not create an
+exact contact. `open` and the local participant rules retain their behavior.
+
+
 Rows without an explicit `inbound_mode` require migration and must fail with an
 explicit migration-required diagnostic rather than silently widening to open.
-
-Sending to a saved identity contact carries its stored DID constraint into the
-ordinary mail/chat address resolver. The resolver checks that constraint against
-its one selected identity before signing or delivery; the tool does not resolve
-an address once for a contact check and again without that identity binding.
-A mismatch requires explicit rebinding and cannot switch an existing chat to
-the address's replacement identity. Ordinary local visibility, address authority
-and pair-session reuse keep their existing owners.
 
 An authenticated global subject participates as its `did:aw`; its current
 `did:key` proves signatures and is not a second participant reference. Local
@@ -140,12 +151,10 @@ scope and continuation use that participant reference. Hosted plaintext signing
 keeps the original key in the signed payload without replacing the participant
 or stored author identity with that key.
 
-Migration 045 normalizes historical participant keys to a global DID only from
-an unambiguous current verified key binding. Duplicate participant rows merge
-without losing join/read state; signed message identity fields remain unchanged.
-The normalized participant retains its key as thread-local attribution evidence,
-not as another participant authority. An ambiguous verified mapping aborts the
-migration rather than guessing the owner.
+A participant row holds its global DID and may record the key it took part with
+(`current_did_key`) as thread-local attribution evidence, not as another
+participant authority. Signed message identity fields keep the key they were
+signed with.
 
 Inside a thread, canonical participant membership authorizes exact message reads
 as well as the whole thread. A message's original sender/recipient matches that

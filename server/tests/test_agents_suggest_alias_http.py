@@ -1,14 +1,21 @@
 """Agent HTTP consumers use the serving app, registry, PostgreSQL and Redis."""
 
 import asyncio
+import json
+import time
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 import pytest_asyncio
+
 from nacl.public import PrivateKey
 
+from aweb.alias_allocator import candidate_name_prefixes
 from aweb.embedding import OutboxRecoveryOwnership
+from aweb.routes.agents import _FREE_TEAM_NAME_PREFIXES
 from awid.e2ee_keys import (
     build_encryption_key_assertion,
     canonical_encryption_assertion,
@@ -159,29 +166,394 @@ async def test_suggest_alias_prefix_global_uses_namespace_names_and_user_prefix(
     }
 
 
+# A namespace under one address-list page, and one past two pages.
+SMALL_NAMESPACE = 20
+LARGE_NAMESPACE = 450
+OCCUPANCY_BATCH = 100
+
+
+async def _publish_names(env, domain, names):
+    """Register each name in domain through the registry, one identity each."""
+    registry = env.app.state.awid_registry_client
+    controller = await env.registry.ensure_namespace(domain=domain)
+    for name in names:
+        sk, _, did = _make_keypair()
+        stable = (await registry.register_did(did, sk)).did_aw
+        await registry.register_address(
+            domain, name, stable, bytes(controller), current_did_key=did
+        )
+
+
+async def _registry_traffic(env, payload):
+    """One suggestion's address reads, and the bytes they sent and received.
+
+    Authentication's own team and revocation reads are not the suggestion's.
+    """
+    transport = env.registry.transport
+    received = []
+
+    def is_address_read(request):
+        return "/addresses" in request.url.path
+
+    def observe(request, response):
+        if is_address_read(request):
+            received.append(len(response.content))
+
+    transport.calls.clear()
+    transport.fault = observe
+    try:
+        response = await _suggest(env, payload)
+    finally:
+        transport.fault = None
+    calls = [call for call in transport.calls if is_address_read(call)]
+    return response, {
+        "requests": len(calls),
+        "sent": sum(len(call.content) for call in calls),
+        "received": sum(received),
+    }
+
+
 @pytest.mark.asyncio
-async def test_patch_agent_workspace_accepts_canonical_role_name(privacy_app):
+async def test_suggest_alias_prefix_global_keeps_normalized_registry_names_held(
+    privacy_app,
+):
     env = privacy_app
-    await env.db.execute(
-        "UPDATE {{tables.workspaces}} SET role='developer',workspace_type='manual' WHERE workspace_id=$1",
-        env.actors["alice"].workspace,
-    )
-    response = await request_as(
-        env,
-        alias="alice",
-        method="PATCH",
-        path="/v1/agents/me",
-        payload={"role_name": "Reviewer"},
-    )
+    await _global_actor(env, address="example.test/maria")
+    await _publish_names(env, "example.test", ["Maria-Alice", "  maria-bob\t"])
+
+    response = await _suggest(env, {"scope": "global", "count": 1})
+
     assert response.status_code == 200, response.text
-    assert response.json()["role_name"] == "reviewer"
-    assert response.json()["role"] == "reviewer"
-    row = await env.db.fetch_one(
-        "SELECT role,workspace_type FROM {{tables.workspaces}} WHERE workspace_id=$1",
-        env.actors["alice"].workspace,
+    assert response.json()["names"] == [{"name": "maria-charlie"}]
+
+
+@pytest.mark.asyncio
+async def test_suggest_alias_prefix_global_registry_cost_does_not_grow_with_the_namespace(
+    privacy_app,
+):
+    env = privacy_app
+    await _global_actor(env, address="example.test/maria")
+    payload = {"scope": "global", "count": 2}
+    published = 0
+    traffic = {}
+    for size in (SMALL_NAMESPACE, LARGE_NAMESPACE):
+        await _publish_names(
+            env,
+            "example.test",
+            [f"other-{number:04d}" for number in range(published, size)],
+        )
+        published = size
+        response, traffic[size] = await _registry_traffic(env, payload)
+        assert response.status_code == 200, response.text
+        assert response.json()["names"] == [
+            {"name": "maria-alice"},
+            {"name": "maria-bob"},
+        ]
+
+    print(json.dumps(traffic))
+    assert traffic[SMALL_NAMESPACE]["requests"] == 1, traffic
+    assert traffic[LARGE_NAMESPACE] == traffic[SMALL_NAMESPACE], traffic
+
+
+@pytest.mark.asyncio
+async def test_suggest_alias_prefix_global_dense_held_candidates_take_one_request_per_batch(
+    privacy_app,
+):
+    env = privacy_app
+    await _global_actor(env, address="example.test/maria")
+    candidates = list(candidate_name_prefixes())
+    held = OCCUPANCY_BATCH + 50
+    await _publish_names(
+        env, "example.test", [f"maria-{name}" for name in candidates[:held]]
     )
-    assert row["role"] == "reviewer"
-    assert row["workspace_type"] == "manual"
+
+    started = time.perf_counter()
+    response, traffic = await _registry_traffic(env, {"scope": "global", "count": 1})
+    traffic["seconds"] = round(time.perf_counter() - started, 3)
+
+    print(json.dumps(traffic))
+    assert response.status_code == 200, response.text
+    assert response.json()["names"] == [{"name": f"maria-{candidates[held]}"}]
+    assert traffic["requests"] == 2, traffic
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (404, {"detail": "Namespace not found"}),
+        (200, {"occupied": []}),
+        # Every key answered, one answer not a boolean: only the type check
+        # refuses it, not the length check.
+        (200, {"occupied": [False] * (OCCUPANCY_BATCH - 1) + ["yes"]}),
+        (200, {}),
+    ],
+    ids=["unknown-namespace", "short-batch", "not-boolean", "no-answer"],
+)
+async def test_suggest_alias_prefix_global_never_reads_an_unanswered_batch_as_free(
+    privacy_app, answer
+):
+    env = privacy_app
+    await _global_actor(env, address="example.test/maria")
+    status, body = answer
+
+    def replace_occupancy(request, response):
+        if request.url.path.endswith("/addresses/occupancy"):
+            return httpx.Response(status, json=body)
+        return None
+
+    env.registry.transport.fault = replace_occupancy
+    try:
+        response = await _suggest(env, {"scope": "global", "count": 1})
+    finally:
+        env.registry.transport.fault = None
+
+    assert response.status_code == 503, response.text
+    assert response.json()["detail"] == "awid_registry_unavailable"
+
+
+# The cost of a suggestion must not depend on how many names exist. The size
+# test builds its world through the product at two sizes and requires the rows
+# the suggestion statement visits to stay small and not grow.
+SMALL_WORLD = 20
+LARGE_WORLD = 2_000
+
+
+async def _connect_members(env, aliases):
+    """Join each alias to the team through /v1/connect, as an installed client does."""
+    for alias in aliases:
+        sk, _, did = _make_keypair()
+        env.actors[alias] = SimpleNamespace(
+            sk=sk,
+            did=did,
+            certificate=_encode_certificate(
+                _make_certificate(
+                    env.team_sk,
+                    env.team_did,
+                    did,
+                    team_id=TEAM,
+                    alias=alias,
+                    identity_scope="local",
+                    certificate_id=f"member-{alias}",
+                )
+            ),
+        )
+        response = await request_as(
+            env,
+            alias=alias,
+            method="POST",
+            path="/v1/connect",
+            payload={"hostname": "test", "workspace_path": f"/members/{alias}"},
+        )
+        assert response.status_code == 200, response.text
+
+
+def _visited_rows(plan, relations=("agents", "workspaces")):
+    """Rows a plan read from the named tables, kept or filtered, over all loops."""
+    total = 0
+    stack = [plan[0]["Plan"]]
+    while stack:
+        node = stack.pop()
+        if node.get("Relation Name") in relations:
+            per_loop = (
+                node.get("Actual Rows", 0)
+                + node.get("Rows Removed by Filter", 0)
+                + node.get("Rows Removed by Index Recheck", 0)
+            )
+            total += per_loop * node.get("Actual Loops", 1)
+        stack.extend(node.get("Plans", []))
+    return total
+
+
+async def _suggestion_plan_rows(env, *, generic, count=2):
+    """Rows the suggestion statement visits under a custom or a generic plan."""
+    query = env.db.prepare_query(_FREE_TEAM_NAME_PREFIXES)
+    mode = "force_generic_plan" if generic else "force_custom_plan"
+    candidates = list(candidate_name_prefixes())
+    async with env.db.acquire() as conn:
+        await conn.execute(f"SET plan_cache_mode = {mode}")
+        await conn.execute(f"PREPARE suggestion_probe(text, text[], int) AS {query}")
+        try:
+            # EXPLAIN EXECUTE takes no bind parameters; these are fixed ASCII.
+            team = "'" + TEAM.replace("'", "''") + "'"
+            names = "ARRAY[" + ",".join(f"'{c}'" for c in candidates) + "]::text[]"
+            plan = await conn.fetchval(
+                "EXPLAIN (ANALYZE, FORMAT JSON) "
+                f"EXECUTE suggestion_probe({team}, {names}, {int(count)})"
+            )
+        finally:
+            await conn.execute("DEALLOCATE suggestion_probe")
+            await conn.execute("RESET plan_cache_mode")
+    return _visited_rows(json.loads(plan) if isinstance(plan, str) else plan)
+
+
+@pytest.mark.asyncio
+async def test_suggest_alias_prefix_keeps_the_admitted_alias_normalization(
+    privacy_app,
+):
+    env = privacy_app
+    await _only_alice(env)
+    # Signed connect admits any non-empty alias and stores it verbatim; the
+    # prefix rule strips and lowercases it in Python, as extract_name_prefix does.
+    await _connect_members(env, ["  Bob-dev", "\u212aate-dev"])
+
+    response = await _suggest(env, {"count": 3})
+
+    assert response.status_code == 200, response.text
+    # "  Bob-dev" holds bob; the Kelvin sign lowers to "k", so it holds kate.
+    assert response.json()["names"] == [
+        {"name": "charlie"},
+        {"name": "dave"},
+        {"name": "eve"},
+    ]
+    response = await _suggest(env, {"count": 9, "exclude": ["charlie"]})
+    assert response.status_code == 200, response.text
+    assert "kate" not in [n["name"] for n in response.json()["names"]]
+
+
+@pytest.mark.asyncio
+async def test_every_alias_row_stores_its_name_prefix(privacy_app):
+    env = privacy_app
+    # Writers store extract_name_prefix(alias) with the alias. The schema
+    # refuses a row without it, so no team can hold an alias of unknown prefix
+    # and suggestion has no unknown state to report.
+    nullable = await env.db.fetch_all(
+        "SELECT table_name FROM information_schema.columns"
+        " WHERE table_schema = $1 AND column_name = 'name_prefix'"
+        " AND table_name IN ('agents', 'workspaces') AND is_nullable = 'YES'",
+        env.db.schema,
+    )
+    backfill_state = await env.db.fetch_value(
+        "SELECT to_regclass($1) IS NOT NULL", f"{env.db.schema}.alias_prefix_backfill"
+    )
+
+    assert [row["table_name"] for row in nullable] == []
+    assert backfill_state is False
+
+
+@pytest.mark.asyncio
+async def test_suggest_alias_prefix_visits_a_fixed_number_of_rows_past_numbered_aliases(
+    privacy_app,
+):
+    env = privacy_app
+    await _only_alice(env)
+    # bob-<n> aliases hold the numbered prefixes bob-<n>, never bob itself,
+    # so the free candidate bob must not cost a visit per numbered alias.
+    await _connect_members(env, [f"bob-{n}" for n in range(SMALL_WORLD)])
+    await env.db.execute("ANALYZE {{tables.agents}}")
+    await env.db.execute("ANALYZE {{tables.workspaces}}")
+    small = [await _suggestion_plan_rows(env, generic=g) for g in (False, True)]
+    small_names = (await _suggest(env, {"count": 2})).json()["names"]
+
+    await _connect_members(env, [f"bob-{n}" for n in range(SMALL_WORLD, LARGE_WORLD)])
+    await env.db.execute("ANALYZE {{tables.agents}}")
+    await env.db.execute("ANALYZE {{tables.workspaces}}")
+    large = [await _suggestion_plan_rows(env, generic=g) for g in (False, True)]
+    large_names = (await _suggest(env, {"count": 2})).json()["names"]
+
+    assert small_names == large_names == [{"name": "bob"}, {"name": "charlie"}]
+    # Under custom and generic plans, rows visited stay bounded and do not grow
+    # with the team (a tiny table may be scanned outright; a large one never).
+    assert all(big <= little for big, little in zip(large, small)), (small, large)
+    assert max(small + large) < 100, (small, large)
+
+
+async def _plan_rows_by_mode(env, counts=(2, 100)):
+    await env.db.execute("ANALYZE {{tables.agents}}")
+    await env.db.execute("ANALYZE {{tables.workspaces}}")
+    return [
+        await _suggestion_plan_rows(env, generic=generic, count=count)
+        for count in counts
+        for generic in (False, True)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_suggest_alias_prefix_visits_a_fixed_number_of_rows_past_one_held_prefix(
+    privacy_app,
+):
+    env = privacy_app
+    await _only_alice(env)
+    # bob-dev-<n> all hold bob: many rows share one occupied prefix, so the
+    # probe for bob must stop at its first match whatever the plan mode.
+    await _connect_members(env, [f"bob-dev-{n}" for n in range(SMALL_WORLD)])
+    small = await _plan_rows_by_mode(env)
+    await _connect_members(
+        env, [f"bob-dev-{n}" for n in range(SMALL_WORLD, LARGE_WORLD)]
+    )
+    large = await _plan_rows_by_mode(env)
+
+    names = (await _suggest(env, {"count": 2})).json()["names"]
+    assert names == [{"name": "charlie"}, {"name": "dave"}]
+    # count 2 and 100, custom and generic: bounded and not growing.
+    assert all(big <= little for big, little in zip(large, small)), (small, large)
+    assert max(small + large) < 1_000, (small, large)
+
+
+async def _held_prefix_plan_rows(conn, rows):
+    """Rows the exact suggestion statement visits over one heavily held prefix.
+
+    Disposable relations with the agents name-prefix column and indexes, holding
+    `rows` live aliases that all hold bob. A plan control, not a product
+    write: only the distribution matters, and a world this size cannot be
+    built through connect inside a test.
+    """
+    for table in ("ctl_agents", "ctl_workspaces"):
+        await conn.execute(f"DROP TABLE IF EXISTS {table}")
+        await conn.execute(
+            f"CREATE TEMP TABLE {table} (team_id TEXT NOT NULL,"
+            ' name_prefix TEXT COLLATE "C" NOT NULL, deleted_at TIMESTAMPTZ)'
+        )
+        await conn.execute(
+            f"CREATE INDEX ON {table} (team_id, name_prefix) WHERE deleted_at IS NULL"
+        )
+    await conn.execute(
+        "INSERT INTO ctl_agents (team_id, name_prefix)"
+        " SELECT 'ctl', 'bob' FROM generate_series(1, $1::int)",
+        rows,
+    )
+    await conn.execute(
+        "INSERT INTO ctl_workspaces (team_id, name_prefix)"
+        " SELECT 'ctl', 'bob' FROM generate_series(1, $1::int)",
+        rows,
+    )
+    await conn.execute("ANALYZE ctl_agents")
+    await conn.execute("ANALYZE ctl_workspaces")
+    query = _FREE_TEAM_NAME_PREFIXES.replace("{{tables.agents}}", "ctl_agents").replace(
+        "{{tables.workspaces}}", "ctl_workspaces"
+    )
+    names = (
+        "ARRAY[" + ",".join(f"'{c}'" for c in candidate_name_prefixes()) + "]::text[]"
+    )
+    visited = []
+    for count in (2, 100):
+        for mode in ("force_custom_plan", "force_generic_plan"):
+            await conn.execute(f"SET plan_cache_mode = {mode}")
+            await conn.execute(f"PREPARE held_probe(text, text[], int) AS {query}")
+            try:
+                plan = await conn.fetchval(
+                    "EXPLAIN (ANALYZE, FORMAT JSON) "
+                    f"EXECUTE held_probe('ctl', {names}, {count})"
+                )
+            finally:
+                await conn.execute("DEALLOCATE held_probe")
+                await conn.execute("RESET plan_cache_mode")
+            parsed = json.loads(plan) if isinstance(plan, str) else plan
+            visited.append(_visited_rows(parsed, ("ctl_agents", "ctl_workspaces")))
+    return visited
+
+
+@pytest.mark.asyncio
+async def test_suggestion_plan_stops_at_the_first_match_of_a_held_prefix(
+    privacy_app,
+):
+    env = privacy_app
+    async with env.db.acquire() as conn:
+        small = await _held_prefix_plan_rows(conn, 2_000)
+        large = await _held_prefix_plan_rows(conn, 20_000)
+    # count 2 and 100, custom and generic: bounded and not growing.
+    assert all(big <= little for big, little in zip(large, small)), (small, large)
+    assert max(small + large) < 1_000, (small, large)
 
 
 @pytest.mark.asyncio
@@ -190,7 +562,7 @@ async def test_patch_agent_workspace_omission_preserves_concurrent_repo_binding(
 ):
     env = privacy_app
     await env.db.execute(
-        "UPDATE {{tables.workspaces}} SET role='developer',workspace_type='manual' WHERE workspace_id=$1",
+        "UPDATE {{tables.workspaces}} SET workspace_type='manual' WHERE workspace_id=$1",
         env.actors["alice"].workspace,
     )
     reached, resume = asyncio.Event(), asyncio.Event()
@@ -208,13 +580,13 @@ async def test_patch_agent_workspace_omission_preserves_concurrent_repo_binding(
 
     # Pause only scheduling after the actual SQL read; every result/write stays real.
     monkeypatch.setattr(env.db, "fetch_one", hold_read)
-    role_request = asyncio.create_task(
+    hostname_request = asyncio.create_task(
         request_as(
             env,
             alias="alice",
             method="PATCH",
             path="/v1/agents/me",
-            payload={"role_name": "Reviewer"},
+            payload={"hostname": "reviewer-host"},
         )
     )
     try:
@@ -229,15 +601,15 @@ async def test_patch_agent_workspace_omission_preserves_concurrent_repo_binding(
         assert repair.status_code == 200, repair.text
     finally:
         resume.set()
-        role = await asyncio.wait_for(role_request, 5)
-    assert role.status_code == 200, role.text
+        renamed = await asyncio.wait_for(hostname_request, 5)
+    assert renamed.status_code == 200, renamed.text
     row = await env.db.fetch_one(
-        "SELECT w.role,w.repo_id,w.workspace_type,r.canonical_origin "
+        "SELECT w.hostname,w.repo_id,w.workspace_type,r.canonical_origin "
         "FROM {{tables.workspaces}} w LEFT JOIN {{tables.repos}} r ON r.id=w.repo_id "
         "WHERE w.workspace_id=$1",
         env.actors["alice"].workspace,
     )
-    assert row["role"] == "reviewer"
+    assert row["hostname"] == "reviewer-host"
     assert str(row["repo_id"]) == repair.json()["repo_id"]
     assert row["workspace_type"] == "agent"
     assert row["canonical_origin"] == "github.com/acme/backend"

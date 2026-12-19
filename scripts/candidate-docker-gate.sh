@@ -97,25 +97,6 @@ if [[ "${1:-}" == --wait-for-disk && "$#" == 1 ]]; then
   wait_for_disk
   exit 0
 fi
-if [[ -z "$server_image_out" ]]; then
-# Library builds from the candidate checkout, with its awid and naapp-lib.
-[[ -z "${LIBRARY_E2E_LIBRARY_CONTEXT:-}" ]] \
-  || refuse "LIBRARY_E2E_LIBRARY_CONTEXT is not an input: Library builds from the candidate checkout"
-LIBRARY_E2E_BLUEPRINT_SRC="${LIBRARY_E2E_BLUEPRINT_SRC:-$ROOT/naapp/library/test-vectors/blueprints/team}"
-canonical_git_input() {
-  local name="$1" path="$2" top canonical
-  top="$(git -C "$path" rev-parse --show-toplevel 2>/dev/null)" \
-    || refuse "$name input is not a git checkout"
-  top="$(cd "$top" && pwd -P)"
-  canonical="$(cd "$path" && pwd -P)"
-  case "$canonical" in
-    "$top"|"$top"/*) ;;
-    *) refuse "$name input escapes its git checkout" ;;
-  esac
-  printf '%s\n' "$canonical"
-}
-LIBRARY_E2E_BLUEPRINT_SRC="$(canonical_git_input blueprints "$LIBRARY_E2E_BLUEPRINT_SRC")"
-fi
 run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 log_root="${AWEB_GATE_RUN_LOG_ROOT:-/tmp}"
 [[ "$log_root" == /* && -d "$log_root" ]] || refuse "AWEB_GATE_RUN_LOG_ROOT must be an existing absolute directory"
@@ -129,6 +110,8 @@ LOG_DIR="${log_root%/}/aweb-candidate-gate-$SOURCE_SHA-$run_id"
 # Focused pre-landing proof uses the same stages and ledger. Release candidates
 # always request the complete list and retain the origin/main requirement.
 CANDIDATE_STAGES="static checks user-paths unit artifacts integration"
+# Runs only when it is named: it needs a delivered release pair.
+NAMED_STAGES="installed-journeys"
 STAGES="${AWEB_CANDIDATE_STAGES:-}"
 [[ -z "$server_image_out" ]] || STAGES=artifacts
 REQUESTED="${STAGES:-$CANDIDATE_STAGES}"
@@ -148,7 +131,6 @@ if [[ -n "$server_image_out" ]]; then
   RELEASE_FILES=""
   release_listing=""
 else
-[[ -d "$LIBRARY_E2E_BLUEPRINT_SRC" ]] || refuse "blueprint input is missing"
 CLI_VERSION="${CLI_VERSION:-$(python3 "$ROOT/scripts/next_tag_version.py" aw-v)}"
 A2A_GATEWAY_VERSION="${A2A_GATEWAY_VERSION:-$(python3 "$ROOT/scripts/next_tag_version.py" a2a-gw-v)}"
 
@@ -158,20 +140,15 @@ A2A_GATEWAY_VERSION="${A2A_GATEWAY_VERSION:-$(python3 "$ROOT/scripts/next_tag_ve
 TREE="$(git -C "$ROOT" rev-parse 'HEAD^{tree}')"
 LEDGER="${AWEB_GATE_LEDGER:-$HOME/.cache/aweb-oss/candidate-gate-ledger.tsv}"
 external_inputs="CLI_VERSION=$CLI_VERSION"$'\n'"A2A_GATEWAY_VERSION=$A2A_GATEWAY_VERSION"$'\n'
-# The same tree must be requalified when the released client changes. Resolve
-# latest exactly once here, for every stage selection. Focused and full callers
-# must share a key so the full gate can reuse their completed stages.
-resolve_started=$SECONDS
-USER_PATHS_LATEST_METADATA="$(python3 "$ROOT/scripts/fetch_released_aw.py" --freeze-latest "$(dirname "$LEDGER")/released-aw-inputs")"
-USER_PATHS_RESOLVE_SECONDS=$((SECONDS - resolve_started))
-released_identity="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$USER_PATHS_LATEST_METADATA")"
-USER_PATHS_LATEST_SHA256="$released_identity"
-# Main's commit is not itself a gate input: the product-table check reads only
-# main's reviewed ceilings, so an unchanged tree reuses its pass until they change.
+# Key reuse by the parts of main that the static and checks stages read.
+FROZEN_AW_TREE="$(git -C "$ROOT" ls-tree "$SYNCHRONIZED_MAIN_SHA" -- cli/go/cmd/aw)"
+external_inputs+="FROZEN_AW_TREE=$FROZEN_AW_TREE"$'\n'
+# freshness holds aw's wake bundle to main's (check-wake-channel-core-bundle.sh).
+FROZEN_WAKE_BUNDLE="$(git -C "$ROOT" ls-tree "$SYNCHRONIZED_MAIN_SHA" -- cli/go/internal/wake/channel_core_runner_bundle.mjs)"
+external_inputs+="FROZEN_WAKE_BUNDLE=$FROZEN_WAKE_BUNDLE"$'\n'
 REVIEWED_PRODUCT_TABLE_CEILINGS="$(python3 "$ROOT/scripts/product_table_writes.py" --root "$ROOT" --reviewed-identity)" \
   || refuse "cannot read synchronized main's product-table ceilings. Synchronize main and start a new gate invocation."
 external_inputs+="REVIEWED_PRODUCT_TABLE_CEILINGS=$REVIEWED_PRODUCT_TABLE_CEILINGS"$'\n'
-external_inputs+="RELEASED_AW=$released_identity"$'\n'
 # A release gate takes the release command's built files: the integration lane
 # installs their server wheel under test. Their digests are a gate input, so a
 # pass with other files, or with none, is never reused for them.
@@ -184,22 +161,17 @@ if [[ -n "$RELEASE_FILES" ]]; then
     || refuse "AWEB_CANDIDATE_RELEASE_FILES is not one release's built files"
   external_inputs+="RELEASE_FILES=$(printf '%s\n' "$release_listing" | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"$'\n'
 fi
-input_identity() {
-  local name="$1" path="$2" default="$3" repo sha relative
-  repo="$(git -C "$path" rev-parse --show-toplevel)"
-  repo="$(cd "$repo" && pwd -P)"
-  [[ -z "$(git -C "$repo" status --porcelain --untracked-files=all)" ]] \
-    || refuse "$name input checkout is dirty"
-  sha="$(git -C "$repo" rev-parse HEAD)"
-  relative="${path#"$repo"}"
-  printf -v "${name}_input_sha" '%s' "$sha"
-  if [[ "$repo" != "$ROOT" ]]; then
-    external_inputs+="$name=$sha$relative"$'\n'
-  elif [[ "$path" != "$ROOT/$default" ]]; then
-    external_inputs+="$name=source$relative"$'\n'
-  fi
-}
-input_identity blueprints "$LIBRARY_E2E_BLUEPRINT_SRC" naapp/library/test-vectors/blueprints/team
+# A delivered installed pair is a gate input: its identity (stage_installed_pair.py manifest: the four pins and
+# what its receipt names of source, bundle, target and version, never its directory) is in the key, so a
+# changed pair cannot reuse a pass. No pair, no entry: earlier heads keep their keys. The stage that needs one is
+# refused without it here, before its failure could be recorded under the complete gate's key.
+if [[ -n "${AWEB_GATE_PAIR_DIR:-}" ]]; then
+  installed_pair_identity="$(python3 "$ROOT/scripts/stage_installed_pair.py" identity "$AWEB_GATE_PAIR_DIR")" \
+    || refuse "the delivered installed pair does not match its pins"
+  external_inputs+="INSTALLED_PAIR=$installed_pair_identity"$'\n'
+elif [[ " $REQUESTED " == *" installed-journeys "* ]]; then
+  refuse "installed-journeys needs a release pair: set AWEB_GATE_PAIR_DIR and its pins"
+fi
 fi
 gate_setting() {
   local name="$1" default="$2" value
@@ -207,6 +179,16 @@ gate_setting() {
   printf -v "$name" '%s' "$value"
   [[ "$value" == "$default" ]] || external_inputs+="$name=$value"$'\n'
 }
+# One installed case alone (installed_cases.py), while its journey step is worked on. It is a gate input, so its
+# pass is never reused for the whole lane, and stage_note marks every row and verdict the run records.
+stage_note=""
+if [[ -n "${AWEB_GATE_INSTALLED_CASE+set}" ]]; then
+  [[ "$REQUESTED" == installed-journeys ]] \
+    || refuse "AWEB_GATE_INSTALLED_CASE runs one installed case: request installed-journeys alone"
+  python3 "$ROOT/scripts/e2e/installed_cases.py" || refuse "AWEB_GATE_INSTALLED_CASE names no installed case"
+  external_inputs+="INSTALLED_CASE=$AWEB_GATE_INSTALLED_CASE"$'\n'
+  stage_note="case $AWEB_GATE_INSTALLED_CASE alone; not the installed lane"
+fi
 # The budget (GATE_CPUS, GATE_MEMORY_MIB, else the Docker engine's own size)
 # sizes the run. It is not a gate input: a pass at one size is the same pass at
 # another, so it stays out of the key and goes into the run's evidence.
@@ -214,7 +196,7 @@ read_budget() {
   local name value
   while IFS='=' read -r name value; do
     case "$name" in
-      GATE_CPUS|GATE_MEMORY_MIB|GATE_BUDGET_SOURCE|GATE_UNIT_CPUS|GATE_UNIT_MEMORY_MIB|GATE_LANE_SHARE_[A-Z_]*)
+      GATE_CPUS|GATE_MEMORY_MIB|GATE_BUDGET_SOURCE|GATE_UNIT_CPUS|GATE_UNIT_MEMORY_MIB|GATE_LANE_SHARE_[A-Z_]*|GATE_LANE_PRIOR_[A-Z_]*)
         [[ "$value" =~ ^[A-Za-z0-9=,._-]+$ ]] || refuse "unexpected gate budget value for $name"
         printf -v "$name" '%s' "$value" ;;
       *) refuse "unexpected gate budget output: $name" ;;
@@ -270,20 +252,25 @@ if [[ -n "$failed" ]]; then
   exit 1
 fi
 pending=""
+reused=""
 for stage in $REQUESTED; do
-  [[ " $CANDIDATE_STAGES " == *" $stage "* ]] || refuse "unknown stage '$stage'"
+  [[ " $CANDIDATE_STAGES $NAMED_STAGES " == *" $stage "* ]] || refuse "unknown stage '$stage'"
   if [[ "$(recorded "$stage" | cut -f3)" == passed ]]; then
+    reused="${reused:+$reused }$stage"
     printf 'gate: tree %s already passed %s; original log %s\n' "$TREE" "$stage" "$(recorded "$stage" | cut -f6)"
     if [[ "$stage" == user-paths ]]; then
-      # Reusing the proof must not hide its coverage gap in an otherwise green gate.
-      grep -E 'NOT COVERED: pending aweb-actu$|^incomplete: human paths not covered$' "$(recorded "$stage" | cut -f6)" || true
+      # Reusing the proof must not hide its coverage gap in an otherwise green
+      # gate: replay the passed run's pending list and its final coverage
+      # statement, as the line a fresh run prints.
+      grep -E '^pending through aweb: ' "$(recorded "$stage" | cut -f6)" || true
+      sed -n 's/^user-paths PASSED; /user-paths coverage: /p' "$(recorded "$stage" | cut -f6)"
     fi
   elif [[ " $pending " != *" $stage "* ]]; then
     pending="${pending:+$pending }$stage"
   fi
 done
 if [[ -z "$pending" ]]; then
-  printf 'gate: tree %s passed %s; no stages run\n' "$TREE" "$REQUESTED"
+  printf 'gate: tree %s passed %s; no stages run%s\n' "$TREE" "$REQUESTED" "${stage_note:+ ($stage_note)}"
   exit 0
 fi
 
@@ -328,7 +315,7 @@ suite_projects=(
   "$gate_run_id-user"
   "$gate_run_id-fed-auth"
   "aweb-fed-e2e-${SOURCE_SHA:0:12}${run_suffix}"
-  "$gate_run_id-library"
+  "$gate_run_id-cli"
 )
 # Install cleanup before the first Docker allocation. Logs outlive the run.
 : > "$LOG_DIR/owned-resources.tsv"
@@ -349,20 +336,17 @@ read_budget <<<"$plan_assignments"
   for lane in ${pending/static/}; do
     share="GATE_LANE_SHARE_$(printf '%s' "$lane" | tr 'a-z-' 'A-Z_')"
     printf 'lane_share\t%s\t%s\n' "$lane" "${!share}"
+    # A lane with no receipt yet is weighted by a declared prior (measured-work.json provisional_lanes):
+    # recorded beside its share, never as measured work.
+    prior="GATE_LANE_PRIOR_$(printf '%s' "$lane" | tr 'a-z-' 'A-Z_')"
+    [[ -z "${!prior:-}" ]] || printf 'lane_prior\t%s\t%s\tUNMEASURED\n' "$lane" "${!prior}"
   done
 } > "$LOG_DIR/budget.tsv"
 source "$ROOT/scripts/candidate-cleanup.sh"
 trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
-# The content-addressed input lives outside the resettable run logs. Retain a
-# checked copy in the mounted logs so the runner consumes the ledger's bytes.
-if [[ -n "${USER_PATHS_LATEST_METADATA:-}" ]]; then
-  cp "$USER_PATHS_LATEST_METADATA" "$LOG_DIR/released-aw.json"
-  USER_PATHS_LATEST_METADATA="$LOG_DIR/released-aw.json"
-  [[ "$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$USER_PATHS_LATEST_METADATA")" == "$USER_PATHS_LATEST_SHA256" ]] \
-    || refuse "released aw metadata changed after the ledger lookup"
-fi
+mark_gate phase source-preparation begin
 checkout="$work/aweb"
 [[ "$(git -C "$ROOT" rev-parse --verify 'refs/remotes/origin/main^{commit}')" == "$SYNCHRONIZED_MAIN_SHA" ]] \
   || refuse "synchronized origin/main changed or disappeared. Synchronize main and start a new gate invocation."
@@ -387,45 +371,21 @@ git -C "$checkout" diff --quiet && git -C "$checkout" diff --cached --quiet \
 [[ -z "$(git -C "$checkout" status --porcelain --untracked-files=all)" ]] \
   || refuse "cloned checkout contains untracked input"
 
-record_input() {
-  local name="$1" path="$2" repo sha tree
-  repo="$(git -C "$path" rev-parse --show-toplevel 2>/dev/null)" \
-    || refuse "$name input is not a git checkout"
-  [[ -z "$(git -C "$repo" status --porcelain --untracked-files=all)" ]] \
-    || refuse "$name input checkout is dirty"
-  sha="$(git -C "$repo" rev-parse HEAD)"
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || refuse "$name input has no exact SHA"
-  local selected="${name}_input_sha"
-  [[ "$sha" == "${!selected}" ]] || refuse "$name input changed after the ledger lookup"
-  printf '%s\n' "$sha" > "$LOG_DIR/$name-sha"
-  repo="$(cd "$repo" && pwd -P)"
-  tree="$sha"
-  [[ "$path" == "$repo" ]] || tree="$sha:${path#"$repo"/}"
-  mkdir -p "$work/inputs/$name"
-  chmod 0755 "$work/inputs" "$work/inputs/$name"
-  (
-    umask 0022
-    # Drain Git padding on BSD/GNU tar; pipefail still reports archive errors.
-    git -C "$repo" archive "$tree" | tar --ignore-zeros -xf - -C "$work/inputs/$name"
-  )
-}
-if [[ -z "$server_image_out" ]]; then
-record_input blueprints "$LIBRARY_E2E_BLUEPRINT_SRC"
-LIBRARY_E2E_BLUEPRINT_SRC="$work/inputs/blueprints"
-fi
 printf '%s\n' "$SOURCE_SHA" > "$LOG_DIR/source-sha"
-printf 'NOT RELEVANT: OSS packages do not bundle Library; it is built only for its activation journey.\n' \
-  > "$LOG_DIR/compatibility.txt"
+mark_gate phase source-preparation end
 
 python3 "$ROOT/scripts/candidate-host-pressure.py" capture "$LOG_DIR/host-before.json"
 # The published socket belongs to the Docker host, not the bridge runner.
 host_port_status=0
 if [[ " $pending " == *" checks "* ]]; then
+  mark_gate phase host-published-port begin
   AWEB_CANDIDATE_RESOURCE_LABEL="$resource_label" python3 \
     "$checkout/scripts/e2e/test_candidate_gate_docker_boundaries.py" \
     --image unused HostPublishedPortTests -v > "$LOG_DIR/host-published-port.log" 2>&1 \
     || host_port_status=$?
+  mark_gate phase host-published-port end "exit=$host_port_status"
 fi
+mark_gate phase image-preparation begin
 mkdir -p "$buildx_config"
 printf 'builder\t%s\n' "$builder_name" >> "$LOG_DIR/owned-resources.tsv"
 BUILDX_CONFIG="$buildx_config" docker buildx create \
@@ -448,10 +408,10 @@ fi
 BUILDX_CONFIG="$buildx_config" docker buildx build --builder "$builder_name" --load --pull \
   --build-arg USER_PATHS_SOURCE_TREE="$TREE" \
   --build-arg USER_PATHS_SOURCE_SHA="$SOURCE_SHA" \
-  --build-arg USER_PATHS_CLI_VERSION="$CLI_VERSION" \
   --label "aweb.candidate-gate=$resource_label" \
   -f "$checkout/candidate-gate/Dockerfile" -t "$IMAGE" "$checkout" \
   2>&1 | tee "$LOG_DIR/docker-build.log"
+mark_gate phase image-preparation end
 
 # Record the run's mutable inputs in the evidence (adoption compares them):
 # the resolved base-image digest and the tracked lock-set hash. Package
@@ -561,21 +521,25 @@ if [[ -n "$release_listing" ]]; then
     || refuse "the lanes' copy of the release files differs from the gated files"
   printf '%s\n' "$release_listing" > "$LOG_DIR/release-files.sha256"
 fi
+# The installed-journeys lane's admitted release pair, delivered by the gate's pair transport at
+# AWEB_GATE_PAIR_DIR with its pins: checked, then staged read-only on the bind root, where the lane and its
+# worlds' containers read it at the same path.
+installed_pair=""
+if [[ " $pending " == *" installed-journeys "* ]]; then
+  installed_pair="$docker_bind_root/installed-pair"
+  python3 "$ROOT/scripts/stage_installed_pair.py" stage "$AWEB_GATE_PAIR_DIR" "$installed_pair" \
+    || refuse "the delivered installed pair does not match its pins"
+fi
 socket_gid="$(docker run --rm \
   --label "aweb.candidate-gate=$resource_label" \
   --memory "$redis_memory" --pids-limit "$redis_pids" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   "$IMAGE" stat -c '%g' /var/run/docker.sock)"
-naapp_packages_text="$(make -s --no-print-directory -C "$ROOT" naapp-e2e-packages)"
-read -r -a naapp_packages <<<"$(printf '%s\n' "$naapp_packages_text" | tr '\n' ' ')"
-naapp_e2e_allocations=""
-for package in "${naapp_packages[@]}"; do
-  # These are container ports; no host socket is allocated or published.
-  naapp_e2e_allocations+="$package $gate_run_id-naapp-${package##*/} 8010 5432"$'\n'
-done
 for lane in $pending; do
+  mark_gate lane-setup "$lane" begin
   start_lane_services "$lane"
   seed_lane_workspace "$lane"
+  mark_gate lane-setup "$lane" end
 done
 
 # Runs one stage in its lane. The exit file is how the wrapper learns it ended,
@@ -583,7 +547,21 @@ done
 run_lane() {
   local lane="$1" name="$runner_name-$1" builder="$builder_name" lane_status=0
   local pg="$owned_network-$1-postgres" redis="$owned_network-$1-redis"
+  local -a pair_args=()
+  if [[ "$lane" == installed-journeys && -n "$installed_pair" ]]; then
+    pair_args=(
+      -e AWEB_GATE_PAIR_ARCHIVE_SHA256="$AWEB_GATE_PAIR_ARCHIVE_SHA256"
+      -e AWEB_GATE_PAIR_INSTALLER_SHA256="$AWEB_GATE_PAIR_INSTALLER_SHA256"
+      -e AWEB_GATE_PAIR_RECEIPT_SHA256="$AWEB_GATE_PAIR_RECEIPT_SHA256"
+      -e AWEB_GATE_PAIR_EXECUTABLE_SHA256="$AWEB_GATE_PAIR_EXECUTABLE_SHA256"
+      -v "$installed_pair:$installed_pair:ro"
+    )
+  fi
+  if [[ "$lane" == installed-journeys && -n "${AWEB_GATE_INSTALLED_CASE:-}" ]]; then
+    pair_args+=(-e AWEB_GATE_INSTALLED_CASE="$AWEB_GATE_INSTALLED_CASE")
+  fi
   printf 'runner\t%s\n' "$name" >> "$LOG_DIR/owned-resources.tsv"
+  mark_gate lane "$lane" begin
   docker run --rm --init \
     --name "$name" \
     --label "aweb.candidate-gate=$resource_label" \
@@ -614,13 +592,9 @@ run_lane() {
     -e GIT_CONFIG_VALUE_0="$checkout" \
     -e CLI_VERSION="${CLI_VERSION:-}" \
     -e A2A_GATEWAY_VERSION="${A2A_GATEWAY_VERSION:-}" \
-    -e LIBRARY_E2E_BLUEPRINT_SRC="$LIBRARY_E2E_BLUEPRINT_SRC" \
     -e CANDIDATE_LOG_DIR="$LOG_DIR" \
     -e AWEB_CANDIDATE_RELEASE_FILES="$lane_release_files" \
     -e CANDIDATE_HOST_PORT_STATUS="$host_port_status" \
-    -e USER_PATHS_LATEST_METADATA="${USER_PATHS_LATEST_METADATA:-}" \
-    -e USER_PATHS_LATEST_SHA256="${USER_PATHS_LATEST_SHA256:-}" \
-    -e USER_PATHS_RESOLVE_SECONDS="${USER_PATHS_RESOLVE_SECONDS:-0}" \
     -e CANDIDATE_RESOURCE_MANIFEST="$LOG_DIR/owned-resources.tsv" \
     -e BUILDX_CONFIG="$buildx_config" \
     -e BUILDX_BUILDER="$builder" \
@@ -635,9 +609,7 @@ run_lane() {
     -e AWEB_E2E_PROJECT="${suite_projects[1]}" \
     -e AWEB_FED_AUTH_PROJECT="${suite_projects[2]}" \
     -e AWEB_FED_E2E_PROJECT="${suite_projects[3]}" \
-    -e LIBRARY_E2E_PROJECT="${suite_projects[4]}" \
-    -e NAAPP_E2E_CONTAINER_NETWORK=1 \
-    -e NAAPP_E2E_ALLOCATIONS="$naapp_e2e_allocations" \
+    -e CLI_E2E_PROJECT="${suite_projects[4]}" \
     -e TEST_DB_HOST="$pg" \
     -e TEST_DB_PORT=5432 \
     -e TEST_DB_USER=postgres \
@@ -653,9 +625,11 @@ run_lane() {
     -v "$workspace_volume-$lane:$work" \
     -v "$docker_bind_root:$docker_bind_root" \
     -v "$LOG_DIR:$LOG_DIR" \
+    ${pair_args[@]+"${pair_args[@]}"} \
     -w "$checkout" \
     "$IMAGE" \
     bash scripts/candidate-suite.sh --summary "$LOG_DIR/lanes/$lane.tsv" "$lane" > "$LOG_DIR/lanes/$lane.out" 2>&1 || lane_status=$?
+  mark_gate lane "$lane" end "exit=$lane_status"
   printf '%s\n' "$lane_status" > "$LOG_DIR/lanes/$lane.exit"
 }
 
@@ -673,6 +647,7 @@ finish_lane() {
     return
   fi
   if [[ -n "$stopped_by" ]]; then
+    mark_gate lane "$lane" stopped "after $stopped_by FAILED"
     printf 'candidate: %s STOPPED (after %s FAILED)\n' "$lane" "$stopped_by"
     printf '%s\tSTOPPED\t-\t%ss\tafter %s FAILED\n' "$lane" "$(( SECONDS - lane_started ))" "$stopped_by" >> "$LOG_DIR/summary.tsv"
     printf 'candidate stage-verdict: %s STOPPED\n' "$lane"
@@ -697,6 +672,7 @@ if [[ " $pending " == *" static "* ]]; then
   if ! lane_passed static; then
     status=1
     for lane in $lanes; do
+      mark_gate lane "$lane" not-run 'static FAILED'
       printf 'candidate: %s NOT-RUN (static FAILED)\n' "$lane"
       printf '%s\tNOT-RUN\t-\t0s\tstatic FAILED\n' "$lane" >> "$LOG_DIR/summary.tsv"
     done
@@ -749,8 +725,8 @@ if [[ "$status" -ne 0 ]]; then
   printf 'candidate gate FAILED; logs: %s\n' "$LOG_DIR" | tee -a "$LOG_DIR/wrapper-verdict.log" >&2
   exit "$status"
 fi
-printf 'candidate gate PASSED at %s; logs: %s\n' \
-  "$SOURCE_SHA" "$LOG_DIR" | tee -a "$LOG_DIR/wrapper-verdict.log"
+printf 'candidate gate PASSED at %s; logs: %s%s\n' \
+  "$SOURCE_SHA" "$LOG_DIR" "${stage_note:+ ($stage_note)}" | tee -a "$LOG_DIR/wrapper-verdict.log"
 
 }
 
@@ -812,8 +788,10 @@ fi
 source "$ROOT/scripts/candidate-record.sh"
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 run_log="$LEDGER_LOGS/${KEY:0:12}-run-$run_id.log"
-wait_for_disk
 mkdir -- "$LOG_DIR" || refuse "could not allocate run logs: $LOG_DIR"
+mark_gate phase disk-admission begin
+wait_for_disk
+mark_gate phase disk-admission end
 output_pipe="$LOG_DIR/output.pipe"
 mkfifo "$output_pipe"
 if [[ -n "${AWEB_GATE_RUN_REGISTRY:-}" ]]; then
@@ -821,6 +799,10 @@ if [[ -n "${AWEB_GATE_RUN_REGISTRY:-}" ]]; then
 fi
 trap 'candidate_interrupted 130 INT' INT
 trap 'candidate_interrupted 143 TERM' TERM
+mark_gate phase candidate begin
+for stage in ${reused:-}; do
+  mark_gate lane "$stage" reused "$(recorded "$stage" | cut -f6)"
+done
 (trap '' INT TERM; record_stages_as_they_pass) < "$output_pipe" &
 candidate_writer=$!
 run_candidate > "$output_pipe" 2>&1 &
@@ -830,6 +812,7 @@ wait "$candidate_job"
 status=$?
 candidate_child_status=$status
 trap '' INT TERM
+mark_gate phase candidate end "exit=$status"
 finish_candidate_output
 if [[ "$status" == 0 && "$candidate_writer_status" != 0 ]]; then status=1; fi
 finalize_candidate "$status"

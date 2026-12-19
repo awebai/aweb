@@ -104,6 +104,7 @@ async def test_go_fetch_refuses_unrevoked_certificate_after_controller_rotation(
         await registry.rotate_team_key(
             "example.test",
             TEAM_NAME,
+            expected_team_did_key=env.team_did,
             new_team_did_key=replacement_did,
             namespace_controller_signing_key=env.namespace_sk,
         )

@@ -5,9 +5,8 @@ TEST_EGRESS_RUNNER ?= python3 $(abspath scripts/test-egress/native.py) --
 SERVER_TEST_WORKERS ?= $(or $(AWEB_SERVER_TEST_WORKERS),0)
 SERVER_PYTEST_PARALLEL = $(if $(filter-out 0,$(SERVER_TEST_WORKERS)),-n $(SERVER_TEST_WORKERS) --dist loadscope --max-worker-restart=0,)
 
-.PHONY: help clean test test-shipping production-awid-sync test-server naapp-sync typecheck-naapp test-naapp test-awid test-awid-pooler test-key-holder test-hermes-platform test-hermes-platform-source test-cli test-cli-auth-v2 test-node-deps test-channel test-channel-core test-wake-channel-core-bundle test-channel-core-process-guard test-pi-extension candidate-gate test-candidate-ledger release-candidate release-publish release test-sot-source-inventories test-vector-provenance test-federation-error-reference regenerate-federation-error-reference test-cli-reference regenerate-cli-reference test-mcp-tools-reference prepare-oats-test-root check-oats-launch-environment-contract check-oats-pi-launch-order test-oats test-oats-proof-helpers test-tmux-guard test-a2a test-e2e test-federation-harness test-federation-e2e test-a2a-gateway-e2e test-team-deployment-e2e check-a2a-copy-guardrails build \
+.PHONY: help clean test test-shipping production-awid-sync test-server test-awid test-awid-pooler test-key-holder test-mailbox-verifier test-hermes-platform test-hermes-platform-standing test-hermes-platform-source test-cli test-cli-auth-v2 test-node-deps test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-channel-core-process-guard test-pi-extension test-pi-standing candidate-gate test-candidate-ledger release-candidate release-publish release test-sot-source-inventories test-vector-provenance test-federation-error-reference regenerate-federation-error-reference test-cli-reference regenerate-cli-reference test-mcp-tools-reference prepare-oats-test-root check-oats-launch-environment-contract check-oats-pi-launch-order test-oats test-oats-proof-helpers test-tmux-guard test-a2a test-e2e test-e2e-controls test-e2e-oss-journey test-federation-harness test-federation-e2e test-federation-authority-e2e test-federation-oss-e2e test-native-federation-e2e test-a2a-gateway-e2e check-a2a-copy-guardrails build \
 	freshness check-go-vulnerability-audit check-node-audit test-go-vulnerability-audit \
-	e2e-library-stack e2e-library-stack-up e2e-library-stack-seed e2e-library-stack-down \
 	awid-prod-verify awid-prod-dump awid-prod-restore awid-prod-migrate \
 	check-aw-commit-repo-stamp check-cli-go-tidy check-cli-release-vcs-stamps \
 	test-channel-integration \
@@ -49,13 +48,17 @@ help:
 	@echo "  test-server  Run server tests"
 	@echo "  test-awid    Run awid service tests"
 	@echo "  test-key-holder Run the key holder's tests (PostgreSQL and REDIS_URL)"
+	@echo "  test-mailbox-verifier Run the mailbox verifier's tests (a local SMTP server; no database)"
 	@echo "  test-hermes-platform Run the Hermes plugin's tests on Hermes's own locked environment (release precondition)"
+	@echo "  test-hermes-platform-standing Run the standing Hermes plugin's tests on the same environment"
 	@echo "  test-cli     Run CLI tests"
 	@echo "  test-cli-released-home  Verify the prepared released aw against the current home reader"
 	@echo "  test-channel Run channel tests"
 	@echo "  test-channel-core Run channel-core tests"
 	@echo "  test-channel-core-process-guard Run the multi-process DeliveryStore guard (release path)"
 	@echo "  test-pi-extension Run pi-extension tests"
+	@echo "  test-pi-standing Run the standing Pi edition's tests"
+	@echo "  check-aw-frozen Check the frozen aw CLI against origin/main before review"
 	@echo "  test-sot-source-inventories Verify canonical SOT tables and REST routers against source"
 	@echo "  test-vector-provenance Enforce root-only public conformance vectors and consumer paths"
 	@echo "  test-federation-error-reference Verify generated stable error/status/retryability reference"
@@ -75,14 +78,12 @@ help:
 	@echo "  check-go-vulnerability-audit Audit Go dependencies (pinned toolchain)"
 	@echo "  test-a2a     Run A2A conformance, gateway, AWID lookup, and CLI command gates"
 	@echo "  test-oats-proof-helpers Run attached-principal proof filesystem guard tests"
-	@echo "  test-tmux-guard Run the guarded tmux migration and PATH-alias regressions"
+	@echo "  test-tmux-guard Run the tmux guard refusal and PATH-alias regressions"
 	@echo "  test-e2e     Run the end-to-end user journey and its mutation guard (requires Docker)"
 	@echo "  test-federation-harness Validate the 51-row direct-core historical inventory and mutations"
 	@echo "  test-federation-e2e Run the direct/non-ingress historical topology and OSS federation journeys (requires Docker)"
 	@echo "  test-a2a-gateway-e2e Run the A2A gateway Docker journey against real aweb+awid"
 	@echo "  check-a2a-copy-guardrails Block premature A2A trust/E2EE copy"
-	@echo "  e2e-library-stack             Bring up awid+aweb+Library, seed aweb.team, verify, tear down (requires Docker + ../library + ../blueprints)"
-	@echo "  e2e-library-stack-up / -seed / -down  Drive the combined stack step by step"
 	@echo ""
 	@echo "  awid-prod-verify    Print awid prod table row counts"
 	@echo "  awid-prod-dump      Dump awid prod data to /tmp (--column-inserts)"
@@ -101,36 +102,13 @@ help:
 	@echo "  release-publish TAG=<tag>             publish one local tag without GitHub Actions"
 	@echo "  clean        Remove all build artifacts and caches"
 
-.PHONY: e2e-naapp e2e-folio-wakes naapp-e2e-packages
-# A new package joins the integration gate by joining this list.
-NAAPP_E2E_PACKAGES := naapp/folio naapp/library
-
-naapp-e2e-packages:
-	@printf '%s\n' $(NAAPP_E2E_PACKAGES)
-
-e2e-naapp: export PATH := $(CURDIR)/cli/go:$(PATH)
-e2e-naapp:
-	bash scripts/check-naapp-e2e-aw.sh
-	@set -eu; for package in $(NAAPP_E2E_PACKAGES); do \
-		if [ -n "$${NAAPP_E2E_ALLOCATIONS:-}" ]; then \
-			allocation=$$(printf '%s\n' "$$NAAPP_E2E_ALLOCATIONS" | awk -v package="$$package" '$$1 == package { print $$2, $$3, $$4 }'); \
-			[ -n "$$allocation" ] || { echo "missing allocation for $$package" >&2; exit 1; }; \
-			set -- $$allocation; \
-			registry_origin="http://$${AWEB_DOCKER_PUBLISHED_HOST:-127.0.0.1}:$$2"; \
-			if [ "$${NAAPP_E2E_CONTAINER_NETWORK:-}" = 1 ]; then \
-				registry_origin="http://$$(python3 scripts/candidate-network.py hostname "$$1" awid):8010"; \
-			fi; \
-			AWID_PUBLIC_ORIGINS="http://awid:8010,$$registry_origin" \
-			NAAPP_E2E_PROJECT="$$1" NAAPP_E2E_AWID_PORT="$$2" NAAPP_E2E_POSTGRES_PORT="$$3" \
-			NAAPP_E2E_HOST="$${AWEB_DOCKER_PUBLISHED_HOST:-127.0.0.1}" \
-			$(MAKE) -C "$$package" e2e; \
-		else \
-			$(MAKE) -C "$$package" e2e; \
-		fi; \
-	done
-
+.PHONY: e2e-folio-wakes e2e-folio-wakes-native
 e2e-folio-wakes:
 	bash scripts/e2e-folio-wakes.sh
+
+# The same lane with the native aweb client on the normal registry profile.
+e2e-folio-wakes-native:
+	FOLIO_WAKES_NATIVE_ONLY=1 bash scripts/e2e-folio-wakes.sh
 
 build: sync-doc-copies
 	cd cli/go && $(MAKE) build
@@ -139,20 +117,21 @@ build: sync-doc-copies
 #
 # These cheap committed-source controls run first on every ordinary test run.
 # The expensive complete release proof is owned by the clean local-Docker gate.
-test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-hermes-platform-source test-cli test-channel test-channel-core test-wake-channel-core-bundle test-pi-extension test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
+test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-mailbox-verifier test-hermes-platform-source test-cli test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-pi-standing test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
 
 # Discover the host/script controls together, including generators that import
 # the server's MCP registration. Use the locked server environment rather than
 # whichever Python happens to be installed on the host.
-.PHONY: test-scripts prepare-released-kernel-test
-prepare-released-kernel-test:
-	@if [ ! -f /opt/user-paths/released-oats/node_modules/@awebai/oats/bin/oats.mjs ]; then \
-		npm ci --ignore-scripts --no-audit --no-fund --prefix candidate-gate/released-oats; \
-	fi
-
-test-scripts: prepare-released-kernel-test
+.PHONY: test-scripts
+test-scripts:
 	PYTHONPYCACHEPREFIX=/tmp/pycache uv run --frozen --project server python -m unittest discover -s scripts -p 'test_*.py' -v
 	PYTHONPYCACHEPREFIX=/tmp/pycache uv run --frozen --project server python -m unittest discover -s scripts/test-egress -p 'test_*.py' -v
+
+.PHONY: check-aw-frozen
+check-aw-frozen:
+	@git diff --quiet origin/main -- cli/go/cmd/aw || { \
+		printf '%s\n' 'aw is frozen; port the code into aweb instead' >&2; exit 1; \
+	}
 
 # Package configurations own rules; the root owner compares raw findings once.
 # AST-only test-state ceiling; no package preparation, services or network.
@@ -193,7 +172,7 @@ test-uv-cache:
 	python3 -m unittest discover -s scripts -p "test_uv_cache.py" -v
 
 # AWID metadata is repeated in every committed Python lock that takes the in-repo
-# awid (awid, server, naapp-lib and each naapp). Check them all without repair,
+# awid (awid and server). Check them all without repair,
 # then prove stale and missing dependent-lock entries are rejected.
 test-python-locks: test-uv-cache
 	bash scripts/check-python-locks.sh
@@ -342,10 +321,6 @@ production-awid-sync:
 test-server-local:
 	python3 scripts/test_server_local.py
 
-.PHONY: test-user-paths-local
-test-user-paths-local:
-	python3 scripts/test_user_paths_local.py
-
 # The trust-web cases the code decides differently from the model (filed
 # disagreements, held out of the gate). Fails while any of them disagrees. It
 # needs disposable PostgreSQL and Redis: on a Mac only inside the isolated
@@ -364,53 +339,19 @@ test-server: production-awid-sync
 	cd server && uv sync --frozen
 	set -eu; cd server; build_dir=$$(mktemp -d); trap 'rm -rf "$$build_dir"' EXIT; \
 		uv build --out-dir "$$build_dir"
-	@# Parallel workers use one aw by path: build it once unless one is given.
+	@# Parallel workers use one aw and one aweb by path: build each once unless one is given.
 	set -eu; aw_dir=$$(mktemp -d); trap 'rm -rf "$$aw_dir"' EXIT; \
 	if [ -z "$${AW_TEST_CLI_BINARY:-}" ] && [ "$(SERVER_TEST_WORKERS)" != 0 ]; then \
 		(cd cli/go && go build -o "$$aw_dir/aw" ./cmd/aw); export AW_TEST_CLI_BINARY="$$aw_dir/aw"; \
 	fi; \
+	if [ -z "$${AWEB_TEST_CLI_BINARY:-}" ] && [ "$(SERVER_TEST_WORKERS)" != 0 ]; then \
+		(cd cli/go && go build -o "$$aw_dir/aweb" ./aweb/cmd/aweb); export AWEB_TEST_CLI_BINARY="$$aw_dir/aweb"; \
+	fi; \
 	cd server && UV_OFFLINE=1 PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q $(SERVER_PYTEST_PARALLEL)
-
-# The naapp packages the candidate gate covers. Each provides `make lint` and
-# `make test`: the checks stage lints them, and the isolated unit stage runs
-# their suites against its Postgres. A package joins by being added here.
-# UV_FROZEN keeps the gate on each committed lock, a lock the run changed fails
-# it, and the suites run offline.
-NAAPP_PACKAGES := naapp-lib naapp/folio naapp/library naapp/secrets naapp/logs
-
-naapp-packages:
-	@printf '%s\n' $(NAAPP_PACKAGES)
-
-# Installs each package's locked dependencies, for a runner that then goes offline.
-naapp-sync:
-	set -e; for package in $(NAAPP_PACKAGES); do \
-		uv sync --frozen --project $$package; \
-	done
-
-typecheck-naapp:
-	set -e; for package in $(NAAPP_PACKAGES); do \
-		echo "=== typecheck $$package ==="; \
-		UV_FROZEN=1 $(MAKE) -C $$package typecheck; \
-		git diff --exit-code -- $$package/uv.lock; \
-	done
-
-test-naapp: production-awid-sync
-	set -e; for package in $(NAAPP_PACKAGES); do \
-		echo "=== test $$package ==="; \
-		uv sync --frozen --project $$package; \
-		UV_FROZEN=1 UV_OFFLINE=1 PYTHONPYCACHEPREFIX=/tmp/pycache \
-			NAAPP_REQUIRE_TEST_DATABASE=1 LIBRARY_REQUIRE_TEST_DATABASE=1 $(TEST_EGRESS_RUNNER) $(MAKE) -C $$package test; \
-		git diff --exit-code -- $$package/uv.lock; \
-	done
 
 test-awid: production-awid-sync
 	cd awid && uv sync --frozen
 	cd awid && PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q
-
-.PHONY: check-secrets-shards
-check-secrets-shards:
-	uv sync --frozen --project naapp/secrets
-	$(MAKE) -C naapp/secrets check-shards
 
 # The key holder runs its own registry from awid_service against real
 # PostgreSQL and the Redis at REDIS_URL.
@@ -418,20 +359,33 @@ test-key-holder:
 	cd key-holder && uv sync --frozen
 	cd key-holder && PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q
 
+# The mailbox verifier mails through a real SMTP server its tests start on
+# loopback, and keeps its own SQLite store.
+test-mailbox-verifier:
+	cd mailbox-verifier && uv sync --frozen
+	cd mailbox-verifier && PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q
+
 # The Hermes revision the plugin is checked against. Cloud's
 # candidate-gate/Dockerfile.hermes pins the same one; move both together.
 HERMES_SOURCE_SHA := 3b421578588243f920886e6fe79a6faa87ea026e
 HERMES_CACHE ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/aweb-oss/hermes-$(HERMES_SOURCE_SHA)
 HERMES_PLATFORM_TESTS := test_adapter test_content_boundary test_hermes_lifecycle test_home_notice test_startup_health test_team_policy test_live_chat test_live_delivery
+HERMES_PLATFORM_STANDING_TESTS := test_stdio_wire test_adapter test_content_boundary test_hermes_lifecycle test_home_notice test_startup_health test_team_policy test_live_chat test_live_delivery
 
 # The Hermes plugin's controls that need no Hermes run in the server's locked
 # environment, in make test and the gate.
+# $(call HERMES_SOURCE_RUN,<package directory>,<test modules>)
+define HERMES_SOURCE_RUN
+cd server && for test in $(2); do \
+		PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync \
+			python -m unittest discover -s ../packages/$(1)/tests -p "$$test.py" -v || exit 1; \
+	done
+endef
+
 test-hermes-platform-source:
 	cd server && uv sync --frozen
-	cd server && for test in test_fixture_registry test_probe_timing test_hermes_output; do \
-		PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync \
-			python -m unittest discover -s ../packages/hermes-aweb-platform/tests -p "$$test.py" -v || exit 1; \
-	done
+	$(call HERMES_SOURCE_RUN,hermes-aweb-platform,test_fixture_registry test_probe_timing test_hermes_output)
+	$(call HERMES_SOURCE_RUN,hermes-aweb-platform-standing,test_probe_timing test_hermes_output)
 
 # The Hermes plugin's tests on Hermes's own frozen environment, built once per
 # pinned revision under the user's cache. Hermes supports Python 3.14 only and
@@ -441,8 +395,9 @@ test-hermes-platform-source:
 # deleted here. The live tests skip unless their environment is set. The
 # tests run with HERMES_HOME unset and HOME at a new empty directory, which
 # must still be empty afterwards: the suite never acts on a real Hermes home.
-test-hermes-platform:
-	set -e; dir="$(HERMES_CACHE)"; \
+# $(call HERMES_PLATFORM_RUN,<package directory>,<test modules>)
+define HERMES_PLATFORM_RUN
+set -e; dir="$(HERMES_CACHE)"; \
 	if [ ! -f "$$dir/.aweb-hermes-ready" ]; then \
 		if [ -e "$$dir" ]; then \
 			echo "incomplete Hermes environment at $$dir: remove it and rerun" >&2; exit 1; \
@@ -456,14 +411,22 @@ test-hermes-platform:
 	test "$$(git -C "$$dir" rev-parse HEAD)" = "$(HERMES_SOURCE_SHA)"; \
 	home="$$(mktemp -d "$${TMPDIR:-/tmp}/aweb-hermes-test-home.XXXXXX")"; \
 	status=0; \
-	cd packages/hermes-aweb-platform; \
-	for test in $(HERMES_PLATFORM_TESTS); do \
+	cd packages/$(1); \
+	for test in $(2); do \
 		env -u HERMES_HOME HOME="$$home" PYTHONPYCACHEPREFIX=/tmp/pycache "$$dir/.venv/bin/python" -m unittest discover -s tests -p "$$test.py" -v || { status=1; break; }; \
 	done; \
 	if [ -n "$$(ls -A "$$home")" ]; then \
 		echo "the Hermes plugin tests wrote under HOME ($$home):" >&2; (cd "$$home" && find . -mindepth 1 | sort) >&2; status=1; \
 	fi; \
 	exit $$status
+endef
+
+test-hermes-platform:
+	$(call HERMES_PLATFORM_RUN,hermes-aweb-platform,$(HERMES_PLATFORM_TESTS))
+
+# The standing edition's tests, on the same environment.
+test-hermes-platform-standing:
+	$(call HERMES_PLATFORM_RUN,hermes-aweb-platform-standing,$(HERMES_PLATFORM_STANDING_TESTS))
 
 # awid's database session tests through a real transaction-mode PgBouncer.
 test-awid-pooler:
@@ -479,8 +442,13 @@ test-cli: production-awid-sync
 	cd cli/go && go mod download
 	cd awid && uv sync --frozen
 	# A short, canonical temp root avoids macOS /var symlinks and socket limits.
-	cd cli/go && TMPDIR="$$(python3 -c 'import os; print(os.path.realpath("/tmp"))')" \
-		GOCACHE=/tmp/go-build $(TEST_EGRESS_RUNNER) go test ./... -count=1 -timeout 20m
+	# The frozen aw's main-only tests need main's service, so they run in main's
+	# gate, not here (scripts/frozen-aw-main-only-tests.txt).
+	skip="$$(scripts/frozen-aw-skip.sh)" && cd cli/go && \
+		packages="$$(go list ./...)" && \
+		TMPDIR="$$(python3 -c 'import os; print(os.path.realpath("/tmp"))')" \
+		GOCACHE=/tmp/go-build $(TEST_EGRESS_RUNNER) go test $$(printf '%s\n' "$$packages" | grep -vx 'github.com/awebai/aw/cmd/aw') ./cmd/aw \
+		-skip "$$skip" -count=1 -timeout 20m
 
 # The candidate image prepares the locked old writer before the unit stage.
 # A native run can point this target at a separately prepared artifact directory.
@@ -517,16 +485,33 @@ test-cli-auth-v2:
 # test-node-deps and prepare-server-node, which test_server_local_node.py runs.
 include $(dir $(lastword $(MAKEFILE_LIST)))mk/node.mk
 
-test-channel test-channel-core test-pi-extension test-wake-channel-core-bundle: test-node-deps
+test-channel test-channel-core test-pi-extension test-pi-standing test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle: test-node-deps
 
-# aw wake embeds a committed channel-core build; it must match the source that
-# the channel plugin and pi extension ship. The self-test proves it can fail.
+# aw wake embeds a committed channel-core build. aw is frozen, so the bundle
+# must equal origin/main's. The self-test proves the check can fail.
 test-wake-channel-core-bundle:
 	bash scripts/check-wake-channel-core-bundle.sh
 	bash scripts/check-wake-channel-core-bundle.sh --self-test
 
+test-aweb-channel-stdio-bundle:
+	bash scripts/check-aweb-channel-stdio-bundle.sh
+	bash scripts/check-aweb-channel-stdio-bundle.sh --self-test
+
+# aweb's wake embeds its own channel-core build, which must equal a fresh build
+# of its current entry and channel-core source. The self-test proves the check
+# can fail.
+test-aweb-wake-runner-bundle:
+	bash scripts/check-aweb-channel-stdio-bundle.sh --artifact wake-runner
+	bash scripts/check-aweb-channel-stdio-bundle.sh --artifact wake-runner --self-test
+
 test-channel:
 	cd packages/channel && $(TEST_EGRESS_RUNNER) npm test
+
+# The standing seats' Claude Code plugin (aweb-channel-standing), beside the aw
+# channel: its own package, plugin ID and MCP server.
+test-channel-standing:
+	cd packages/channel-standing && $(TEST_EGRESS_RUNNER) npm test
+	bash scripts/check-aweb-channel-plugin.sh
 
 # packages/channel/package.json excludes test/integration.test.ts from `npm test`, so
 # `make test` never ran the one test that drives Channel against a REAL aweb
@@ -552,6 +537,9 @@ test-channel-core-process-guard:
 
 test-pi-extension:
 	cd packages/pi-extension && $(TEST_EGRESS_RUNNER) npm test
+
+test-pi-standing:
+	cd packages/pi-standing && $(TEST_EGRESS_RUNNER) npm test
 
 prepare-oats-test-root:
 	@if [ "$(abspath $(OATS_TEST_ROOT))" = "$(abspath $(OATS_PINNED_ROOT))" ]; then \
@@ -580,7 +568,7 @@ test-oats-proof-helpers: prepare-oats-test-root
 	OATS_TEST_ROOT="$(OATS_TEST_ROOT)" python3 scripts/e2e/test_oats_pinned_checkout.py
 
 test-tmux-guard:
-	PATH="$(CURDIR)/scripts/guard-bin:$$PATH" ./scripts/test-migrate-agent-tmux.sh
+	PATH="$(CURDIR)/scripts/guard-bin:$$PATH" ./scripts/test-tmux-guard.sh
 
 test-a2a:
 	cd cli/go && GOCACHE=/tmp/go-build go test ./internal/conformance ./internal/a2a ./internal/a2agw ./awid ./tools/a2a-gateway-check-workspace -count=1 -timeout 20m
@@ -588,53 +576,45 @@ test-a2a:
 	cd awid && uv run pytest tests/test_a2a_publication_route.py -q
 	./scripts/check-a2a-copy-guardrails.sh
 
-test-e2e:
+test-e2e: test-e2e-controls test-e2e-oss-journey
+
+# The OSS journey's offline command-stream and mutation-wrapper controls, and
+# the Docker network, exit-status, timeout and link guards that every journey
+# network (scripts/journey-network.sh) relies on.
+test-e2e-controls:
 	python3 scripts/test_controller_key_absence_guard.py
 	python3 scripts/test_oss_user_journey.py
 	AWEB_TEST_DOCKER_NETWORK=1 python3 scripts/test_candidate_network.py ComposeNetworkTests ComposeExitStatusTests ComposeTimeoutTests NetworkLinkGuardDockerTests
+
+# The released aw's OSS journey and its controller-key mutation guard. The
+# released aw pairs with the frozen registry (docs/awid-controller-requests.md,
+# "Rollout and measurement"), so these run in main's gate.
+test-e2e-oss-journey:
 	./scripts/e2e-oss-user-journey.sh
 	./scripts/test-e2e-controller-key-absence-guard.sh
 
-test-federation-e2e:
+test-federation-e2e: test-federation-authority-e2e test-federation-oss-e2e
+
+test-federation-authority-e2e:
 	PATH="$(CURDIR)/scripts/guard-bin:$$PATH" ./scripts/e2e-federation-authority.sh
+
+# The released aw's federation and cross-registry journeys, or with a
+# release's built files, the federation journey on that release's server wheel.
+test-federation-oss-e2e:
 	if [ -n "$$AWEB_CANDIDATE_RELEASE_FILES" ]; then ./scripts/e2e-federation-release-wheel.sh; else ./scripts/e2e-oss-federation.sh; fi
 	./scripts/e2e-cross-registry-messaging.sh
+
+# Native aweb on two federating servers and one standing AWID registry
+# (scripts/e2e/native_federation.py). Its evidence goes to the candidate's log
+# directory when there is one.
+test-native-federation-e2e:
+	NATIVE_FEDERATION_EVIDENCE="$${NATIVE_FEDERATION_EVIDENCE:-$${CANDIDATE_LOG_DIR:+$$CANDIDATE_LOG_DIR/native-federation}}" python3 scripts/e2e/native_federation.py
 
 test-a2a-gateway-e2e:
 	./scripts/e2e-a2a-gateway-docker.sh
 
-# The team deployment journey (deploy/team) on this Docker host: every image
-# from this clean checkout into TEAM_DEPLOYMENT_REGISTRY (a disposable local
-# registry), then the journey in a run directory of its own. With
-# OATS_SOURCE, a clean OATS checkout at its pinned commit, the agents and
-# their egress too.
-TEAM_DEPLOYMENT_REGISTRY ?= localhost:5000
-TEAM_DEPLOYMENT_PROJECT ?= teamcompose
-test-team-deployment-e2e:
-	@test -n "$(TEAM_DEPLOYMENT_RUN_DIR)" || { echo "TEAM_DEPLOYMENT_RUN_DIR is required: a new directory for this run" >&2; exit 2; }
-	mkdir -p "$(TEAM_DEPLOYMENT_RUN_DIR)"
-	./scripts/e2e/team-deployment-images.sh "$(TEAM_DEPLOYMENT_REGISTRY)" "$(TEAM_DEPLOYMENT_RUN_DIR)/images.txt" $(OATS_SOURCE)
-	uv run --project naapp/secrets python scripts/e2e/team_deployment_journey.py \
-		--run-dir "$(TEAM_DEPLOYMENT_RUN_DIR)/journey" --project "$(TEAM_DEPLOYMENT_PROJECT)" \
-		--images "$(TEAM_DEPLOYMENT_RUN_DIR)/images.txt" $(if $(OATS_SOURCE),--oats-source "$(OATS_SOURCE)")
-
 check-a2a-copy-guardrails:
 	./scripts/check-a2a-copy-guardrails.sh
-
-# ---- combined e2e stack: awid + aweb + Library, seeded ----------------------
-# Requires Docker and sibling ../library + ../blueprints checkouts.
-# See docs/e2e-library-stack.md.
-e2e-library-stack:
-	./scripts/e2e-library-stack.sh all
-
-e2e-library-stack-up:
-	./scripts/e2e-library-stack.sh up
-
-e2e-library-stack-seed:
-	./scripts/e2e-library-stack.sh seed
-
-e2e-library-stack-down:
-	./scripts/e2e-library-stack.sh down
 
 # ---- awid production DB lifecycle (Neon) ------------------------------------
 # All targets default to ./.env.awid-production. Override with ENV_FILE=...
@@ -684,22 +664,19 @@ check-cli-release-vcs-stamps:
 
 # ── awid.ai static-site deployment ─────────────────────────────────
 
-# Infrastructure acceptance for changes to the entry point (real Docker).
-.PHONY: test-naapp-e2e
-test-naapp-e2e:
-	python3 scripts/test_naapp_e2e.py
-
 test-candidate-ledger:
 	bash scripts/candidate-docker-gate.sh --check-disk
-	$(MAKE) test-naapp-e2e
 	python3 scripts/test_candidate_make_environment.py
 	python3 scripts/test_candidate_server_image.py
 	python3 scripts/test_candidate_gate_ledger.py
 
 # The one aw the unit suites use. Workers take it by path and never build.
+# It also prepares the run's module cache with every declared dependency, so
+# the offline lanes that build cmd/aw's tests find the test-only modules too.
 _candidate-unit-aw:
 	@mkdir -p "$$CANDIDATE_LOG_DIR/unit-aw"
 	cd cli/go && go build -o "$$CANDIDATE_LOG_DIR/unit-aw/aw" ./cmd/aw
+	cd cli/go && go mod download
 
 # The unit suites, each in its own isolated runner, within unit's CPU share:
 # docker.py divides it by the measured work (candidate-gate/measured-work.json).
@@ -773,10 +750,8 @@ _candidate-channel-version:
 	@test "$(CHANNEL_VERSION)" = "$(CHANNEL_PLUGIN_VERSION)" || \
 		(echo "channel package.json != plugin.json"; exit 1)
 
-_candidate-node-deps:
-	cd packages/channel-core && npm ci --no-audit --no-fund
-	cd packages/channel && npm ci --no-audit --no-fund
-	cd packages/pi-extension && npm ci --no-audit --no-fund
+# Use the shared locked workspace setup, including every channel-core adapter.
+_candidate-node-deps: test-node-deps
 
 _candidate-unit-channel:
 	cd packages/channel && $(TEST_EGRESS_RUNNER) npm test
@@ -784,8 +759,10 @@ _candidate-unit-channel:
 _candidate-unit-channel-core:
 	cd packages/channel-core && $(TEST_EGRESS_RUNNER) npm test
 
+# Both Pi editions: @awebai/pi and @awebai/pi-standing.
 _candidate-unit-pi:
 	cd packages/pi-extension && $(TEST_EGRESS_RUNNER) npm test
+	cd packages/pi-standing && $(TEST_EGRESS_RUNNER) npm test
 
 _candidate-oats: check-oats-launch-environment-contract check-oats-pi-launch-order
 	PATH="$(CURDIR)/cli/go:$(CURDIR)/packages/pi-extension/node_modules/.bin:$$PATH" OATS_TEST_ROOT="$(OATS_TEST_ROOT)" node --test oats/test/*.test.mjs
@@ -820,6 +797,8 @@ _candidate-artifact-pi:
 	@mkdir -p /tmp/aweb-candidate-gate
 	cd packages/pi-extension && npm run build
 	cd packages/pi-extension && npm pack --ignore-scripts --pack-destination /tmp/aweb-candidate-gate
+	cd packages/pi-standing && npm run build
+	cd packages/pi-standing && npm pack --ignore-scripts --pack-destination /tmp/aweb-candidate-gate
 
 _candidate-artifact-skills: sync-doc-copies
 	@mkdir -p /tmp/aweb-candidate-gate
@@ -838,9 +817,9 @@ _candidate-artifact-a2a-image:
 		--output type=oci,dest=/tmp/aweb-candidate-gate/a2a-gateway.oci.tar cli/go
 	test -s /tmp/aweb-candidate-gate/a2a-gateway.oci.tar
 
-# Real-stack CLI/Library journey retained in the fixed local release gate.
+# Real-stack CLI journey retained in the fixed local release gate.
 cli-e2e:
-	COMPOSE_BAKE="$${LIBRARY_E2E_COMPOSE_BAKE:-}" $(MAKE) -C cli e2e
+	COMPOSE_BAKE="$${CLI_E2E_COMPOSE_BAKE:-}" $(MAKE) -C cli e2e
 
 # Turns on the repository's hooks: .githooks/pre-commit formats staged Python
 # and Go at every commit. Run once per clone.
@@ -879,12 +858,70 @@ test-egress-controls:
 	python3 scripts/test-egress/test_dns.py -v
 	python3 -m unittest discover -s scripts/test-egress -p test_native.py -v
 
-# The shared page renderer is packaged in the Python wheel. Rebuild from its
-# exact npm lock and compare without rewriting committed bytes.
-.PHONY: check-page-renderer-bundle
-check-page-renderer-bundle:
-	cd naapp-lib/renderer && npm ci --ignore-scripts && node build.mjs --check
+# The installed journeys: the admitted release pair, installed as a customer installs it, through every required
+# customer case, each in its own world (scripts/e2e/installed_lane.py). The gate stages the pair read-only at
+# $$AWEB_DOCKER_BIND_ROOT/installed-pair; the lane works beside it, and copies only its public record to the
+# candidate log directory.
+.PHONY: e2e-installed-journeys
+e2e-installed-journeys:
+	PYTHONPYCACHEPREFIX=/tmp/pycache uv run --frozen --project server python scripts/e2e/installed_lane.py \
+		"$${AWEB_DOCKER_BIND_ROOT:?}/installed-pair" "$${AWEB_DOCKER_BIND_ROOT:?}/installed-journeys" \
+		"$${CANDIDATE_LOG_DIR:-/tmp/aweb-installed-journeys-evidence}/installed-journeys"
 
 .PHONY: e2e-user-paths
 e2e-user-paths:
 	USER_PATHS_EVIDENCE="$${CANDIDATE_LOG_DIR:-/tmp/aweb-user-paths-evidence}/user-paths" bash scripts/e2e-user-paths.sh
+
+# The Hermes stage's client image: the tree-labelled runtime image
+# (CANDIDATE_GATE_IMAGE) with Hermes at HERMES_SOURCE_SHA on uv's pinned
+# CPython, its packages at uv.lock's hashes. This build is the stage's only
+# network use.
+.PHONY: user-paths-hermes-image
+user-paths-hermes-image:
+	@test -n "$(CANDIDATE_GATE_IMAGE)" || (echo "CANDIDATE_GATE_IMAGE is required"; exit 2)
+	@test -n "$(USER_PATHS_HERMES_IMAGE)" || (echo "USER_PATHS_HERMES_IMAGE is required"; exit 2)
+	docker build --build-arg RUNTIME_IMAGE="$(CANDIDATE_GATE_IMAGE)" \
+		--build-arg HERMES_SOURCE_SHA=$(HERMES_SOURCE_SHA) \
+		-f scripts/e2e/user_paths_hermes.Dockerfile -t "$(USER_PATHS_HERMES_IMAGE)" scripts/e2e
+
+# The standing Hermes plugin's live probes on one disposable user-path stack,
+# whose client runs USER_PATHS_HERMES_IMAGE. The run itself needs no network.
+.PHONY: e2e-user-paths-hermes
+e2e-user-paths-hermes:
+	@test -n "$(USER_PATHS_HERMES_IMAGE)" || (echo "USER_PATHS_HERMES_IMAGE is required"; exit 2)
+	USER_PATHS_EVIDENCE="$${CANDIDATE_LOG_DIR:-/tmp/aweb-user-paths-evidence}/user-paths-hermes" \
+		USER_PATHS_HERMES_IMAGE="$(USER_PATHS_HERMES_IMAGE)" HERMES_SOURCE_SHA=$(HERMES_SOURCE_SHA) \
+		python3 scripts/e2e/user_paths_hermes_stack.py
+
+# The attended user-path run's client image: the tree-labelled runtime image
+# (CANDIDATE_GATE_IMAGE) with a D-Bus session bus and the Secret Service
+# keyring a person's native commands need. This build is the run's only
+# network use.
+.PHONY: user-paths-attended-image
+user-paths-attended-image:
+	@test -n "$(CANDIDATE_GATE_IMAGE)" || (echo "CANDIDATE_GATE_IMAGE is required"; exit 2)
+	@test -n "$(USER_PATHS_ATTENDED_IMAGE)" || (echo "USER_PATHS_ATTENDED_IMAGE is required"; exit 2)
+	docker build --build-arg RUNTIME_IMAGE="$(CANDIDATE_GATE_IMAGE)" \
+		-f scripts/e2e/user_paths_attended.Dockerfile -t "$(USER_PATHS_ATTENDED_IMAGE)" scripts/e2e
+
+# The attended customer-stack run on one disposable user-path stack, whose
+# client runs USER_PATHS_ATTENDED_IMAGE: it prepares the customer, prints the
+# attendee's sheet and holds until the run owner releases it or the hold
+# times out. Its aweb is the pinned pair (USER_PATHS_ATTENDED_PAIR, the
+# directory of a build receipt, at USER_PATHS_ATTENDED_PAIR_BUNDLE and
+# USER_PATHS_ATTENDED_PAIR_SOURCE), installed before the customer; before the
+# hold it also prepares the workspace and the counterpart, and after a
+# release it spawns the seat and sends its first mail. The run itself needs no
+# network.
+.PHONY: e2e-user-paths-attended
+e2e-user-paths-attended:
+	@test -n "$(USER_PATHS_ATTENDED_IMAGE)" || (echo "USER_PATHS_ATTENDED_IMAGE is required"; exit 2)
+	@test -n "$(USER_PATHS_ATTENDED_PAIR)" || (echo "USER_PATHS_ATTENDED_PAIR (the pair's build directory) is required"; exit 2)
+	@test -n "$(USER_PATHS_ATTENDED_PAIR_BUNDLE)" || (echo "USER_PATHS_ATTENDED_PAIR_BUNDLE is required"; exit 2)
+	@test -n "$(USER_PATHS_ATTENDED_PAIR_SOURCE)" || (echo "USER_PATHS_ATTENDED_PAIR_SOURCE is required"; exit 2)
+	USER_PATHS_EVIDENCE="$${CANDIDATE_LOG_DIR:-/tmp/aweb-user-paths-evidence}/user-paths-attended" \
+		USER_PATHS_ATTENDED_IMAGE="$(USER_PATHS_ATTENDED_IMAGE)" \
+		USER_PATHS_ATTENDED_PAIR="$(USER_PATHS_ATTENDED_PAIR)" \
+		USER_PATHS_ATTENDED_PAIR_BUNDLE="$(USER_PATHS_ATTENDED_PAIR_BUNDLE)" \
+		USER_PATHS_ATTENDED_PAIR_SOURCE="$(USER_PATHS_ATTENDED_PAIR_SOURCE)" \
+		python3 scripts/e2e/user_paths_attended_stack.py

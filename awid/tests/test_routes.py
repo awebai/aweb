@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 
+from awid.address_names import address_name_key
 from awid.did import did_from_public_key, generate_keypair, stable_id_from_did_key
 
 
@@ -44,12 +45,13 @@ async def test_registry_routes_read_from_awid_schema(client, awid_db_infra):
     await db.execute(
         """
         INSERT INTO {{tables.public_addresses}}
-            (address_id, namespace_id, name, did_aw, created_at)
-        VALUES ($1, $2, $3, $4, $5)
+            (address_id, namespace_id, name, name_key, did_aw, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6)
         """,
         address_id,
         namespace_id,
         "support",
+        address_name_key("support"),
         did_aw,
         now,
     )

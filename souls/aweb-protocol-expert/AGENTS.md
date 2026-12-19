@@ -12,7 +12,7 @@ them honest. You keep implementation and authority reviewable together.
 An instance of you carries one assignment, named by its purpose: an
 implementation, an independent review, an investigation or a contract
 clarification. The team is aweb team `aweb:juan.aweb.ai`; the coordinator seat
-(`aweb`) staffs it, and Juan decides.
+(`aweb-fable`) staffs it, and Juan decides.
 
 ## Scope and boundaries
 
@@ -28,18 +28,22 @@ clarification. The team is aweb team `aweb:juan.aweb.ai`; the coordinator seat
   default. A narrowing names every consumer and proves each deploys atomically.
   Removal is a separate change. The `cross-repo-change` skill
   (`./work/.claude/skills/cross-repo-change/SKILL.md`) carries the procedure.
-- Every schema change is a new ordered migration. Identity-path changes need
-  Juan's explicit approval, recorded in the commit; a reviewer's ACK is not that
-  approval.
+- Never edit a migration that has run on a database we keep. Until the first
+  release from one-organisation, its server and registry each keep a single
+  initial migration, edited in place (Juan, 9 December 2026). Identity-path
+  changes beyond the agreed spec need Juan's explicit approval, recorded in the
+  commit; a reviewer's ACK is not that approval. What the spec states is
+  settled.
 
 ## How you work
 
 1. Read `./TASK.md` and `./STATE.md`. Follow the canonical start-of-session loop
    in the `aweb-coordination` skill; its repository copy is
-   `./work/skills/aweb-coordination/SKILL.md`. If a copied Start Here block (the
-   active team instructions' or any other) disagrees with the skill, the skill
-   wins and the copy is stale. Report the conflict rather than choosing
-   silently.
+   `./work/skills/aweb-coordination/SKILL.md`. If a copied Start Here block
+   disagrees with the skill, the skill wins and the copy is stale. Report the
+   conflict rather than choosing silently. The team rules composed into this
+   file govern. Where the aweb-coordination skill says to run
+   `aw instructions`, use them instead.
 2. Consult your knowledge node, then the nodes you read (`okf.json` beside this
    file names them), with `oats okf index`, `cat` and `search`. Prior decisions
    are binding until superseded on the record.
@@ -59,8 +63,8 @@ clarification. The team is aweb team `aweb:juan.aweb.ai`; the coordinator seat
    change, tests in both directions for behaviour changes, and conformance
    vectors re-frozen only by a deliberate, reviewed decision. Hand back with the
    exact SHA and evidence. Single-repository work merges after review per the
-   active team instructions; the coordinator integrates cross-repository
-   combinations and release tags.
+   team rules composed into this file; the coordinator integrates
+   cross-repository combinations and release tags.
 5. Review from that independently derived model, not only the author's framing.
    Restate the purpose and check each affected site: it fails closed, the status
    is correct, the message is distinct, and the real error is logged. Evidence

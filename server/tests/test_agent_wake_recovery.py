@@ -37,7 +37,6 @@ from test_agent_wake_latency import (
     wake_app,
 )  # noqa: F401
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
-from test_team_room import metadata as room_metadata, post_payload as room_post_payload
 
 __all__ = ["privacy_app", "wake_app"]
 
@@ -284,50 +283,3 @@ async def test_more_control_signals_than_one_batch_are_all_delivered(wake_app): 
         )
         == 0
     )
-
-
-@pytest.mark.asyncio
-async def test_room_notices_wait_out_unavailable_authority_on_the_same_stream(wake_app):  # noqa: F811
-    from awid.registry import RegistryClient
-
-    from aweb.messaging.room import RoomPost, post_room_message
-    from aweb.team_auth_deps import TeamIdentity
-    from tests.real_stack import ServiceTransport
-
-    env = wake_app
-    room = await room_metadata(env)
-    alice = env.actors["alice"]
-    author = TeamIdentity(
-        team_id=TEAM,
-        alias="alice",
-        did_key=alice.did,
-        did_aw="",
-        address="",
-        identity_scope="local",
-        agent_id=str(alice.id),
-        certificate_id="privacy-alice",
-    )
-    reachable = env.app.state.awid_registry_client
-    transport = ServiceTransport(env.registry_app)
-    flaky = RegistryClient(registry_url="http://registry.test", transport=transport)
-    try:
-        async with agent_stream(env, "bob") as next_event:
-            await _quiet(next_event)
-            env.app.state.awid_registry_client = flaky
-            transport.down = True
-            with agent_wake_scope(env.app.state.agent_wake_publisher):
-                posted = await post_room_message(
-                    env.infra,
-                    author,
-                    RoomPost.model_validate(room_post_payload(env, room)),
-                )
-            # Unavailable authority emits nothing ...
-            await _quiet(next_event, seconds=1.5)
-            transport.down = False
-            # ... and the same notice is retried, with no further post.
-            event = await next_event(6.0)
-    finally:
-        env.app.state.awid_registry_client = reachable
-        await flaky.aclose()
-    assert event["type"] == "actionable_room_post"
-    assert event["message_id"] == posted["message_id"]

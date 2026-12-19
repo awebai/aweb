@@ -453,8 +453,8 @@ owner/admin role, database operator, grant time and revocation time. Changes
 and their content-free operator audit commit together. Revoking or demoting
 the last owner requires an explicit `--force`. A revoked grant stops authorizing
 new mutation transactions; an already-authorized transaction holds its grant
-until commit. Certificate membership and member-writable agent/workspace role
-labels or prompt-role bundles do not confer this authority. Internal-auth
+until commit. Certificate membership does not confer this authority; only the
+server-owned owner/admin grants above do. Internal-auth
 hosts must provide their own policy; no internal actor is guessed into a DID.
 
 Grants are keyed by the member's `did:key`. After a member rotates keys, the
@@ -464,8 +464,7 @@ the operator should also revoke the grant for the old key.
 
 ## Installation identity and transactional reader
 
-Migration `035_team_app_installation_identity` adds an opaque, unique
-`installation_id`, a positive `BIGINT` generation, install state, per-install
+`team_app_installs` carries an opaque, unique `installation_id`, a positive `BIGINT` generation, install state, per-install
 `origin_verified`, a bounded verification error code and exact pinned manifest
 bytes. State is `pending_origin_verification`, `active` or `uninstalled`.
 Active rows require origin verification and bytes matching their pinned SHA-256

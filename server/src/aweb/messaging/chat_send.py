@@ -70,6 +70,7 @@ from aweb.messaging.delivery_policy import (
     DeliveryAttempt,
     DeliverySender,
     authorize_delivery,
+    domain_authority_for_message,
 )
 from aweb.event_types import MutationEventType
 from aweb.message_events import ChatMessageSentContext
@@ -119,7 +120,6 @@ from aweb.messaging.recipient_lookup import (
 from aweb.messaging.recipient_bindings import signed_recipient_matches
 from aweb.messaging.kinds import MessageKind
 from aweb.messaging.recipients import (
-    RecipientIdentityBinding,
     resolve_address_recipient,
 )
 from aweb.messaging.runtime import MessagingRuntime
@@ -447,6 +447,7 @@ async def deliver_federated_chat(
         await authorize_message_delivery(
             db,
             registry_client=runtime.registry_client,
+            domain_authority=domain_authority_for_message(runtime, payload),
             recipient_agent=local,
             sender_did=sender_routing_did,
             sender_address=sender_address,
@@ -744,7 +745,7 @@ async def _stored_exact_chat_send(
     """Acknowledge one accepted artifact after ordinary request validation.
 
     Receiver-Wide Replay And Contact Compatibility
-    (docs/identity-messaging-contract.md:366-374) exempts exact plaintext retries
+    (docs/identity-messaging-contract.md:368-376) exempts exact plaintext retries
     from age only. The shared owner decides sameness; this adapter retains chat
     request binding, current sender key and encrypted expiry checks.
     """
@@ -1122,7 +1123,6 @@ async def _resolve_named_recipients(
     to_addresses: list[str],
     signed_payload: str | None = None,
     signature: str | None = None,
-    recipient_binding: RecipientIdentityBinding | None = None,
 ) -> list[Mapping[str, Any]]:
     actor_dids = participant_dids(auth)
     resolved: dict[str, Mapping[str, Any]] = {}
@@ -1192,7 +1192,6 @@ async def _resolve_named_recipients(
             address=address,
             source=source,
             kind=MessageKind.CHAT,
-            binding=recipient_binding,
             signed_payload=signed_payload,
             signature=signature,
         )
@@ -1229,6 +1228,7 @@ async def _preflight_named_chat(
             await authorize_message_delivery(
                 db,
                 registry_client=runtime.registry_client,
+                domain_authority=runtime.contact_domain_reader,
                 recipient_agent=row,
                 sender_did=actor_did,
                 sender_address=sender_address,
@@ -1396,7 +1396,6 @@ async def resolve_chat_targets(
     source: str,
     *,
     session_selection: ChatSessionSelection = ChatSessionSelection.REQUEST_DEFAULT,
-    recipient_binding: RecipientIdentityBinding | None = None,
 ) -> ChatTarget:
     """Resolve whom a send reaches, before any of it is stored.
 
@@ -1442,7 +1441,6 @@ async def resolve_chat_targets(
         to_addresses=selector.to_addresses,
         signed_payload=selector.signed_payload,
         signature=selector.signature,
-        recipient_binding=recipient_binding,
     )
     new_local_plaintext_send = (
         session_selection is ChatSessionSelection.REQUEST_DEFAULT
@@ -1567,6 +1565,7 @@ async def _resolve_session_target(
             await authorize_message_delivery(
                 db,
                 registry_client=runtime.registry_client,
+                domain_authority=runtime.contact_domain_reader,
                 recipient_agent=policy_recipient,
                 sender_did=actor_did,
                 sender_address=sender_address,
@@ -1626,11 +1625,16 @@ async def _dispatch_chat(
 
 
 async def _authorize_local_chat_commit(
-    db, *, auth: MessagingAuth, target: ChatTarget, runtime: MessagingRuntime
+    db,
+    *,
+    auth: MessagingAuth,
+    target: ChatTarget,
+    runtime: MessagingRuntime,
+    payload: CreateSessionRequest | SendMessageRequest,
 ) -> None:
     """Hold native policy rows through the write, using the one delivery rule.
 
-    Global And Local Identities (docs/identity-messaging-contract.md:68-99) applies current
+    Global And Local Identities (docs/identity-messaging-contract.md:68-109) applies current
     policy even to a
     stored participant. Raw claim matches provide locks/policy only; a new
     send retains its independently admitted recipient identity and route.
@@ -1669,6 +1673,7 @@ async def _authorize_local_chat_commit(
                 sender=sender,
                 attempt=attempt,
                 registry_client=runtime.registry_client,
+                domain_authority=domain_authority_for_message(runtime, payload),
             )
     if attempt is DeliveryAttempt.STORED_ROUTE:
         await require_agent_chat(
@@ -1692,7 +1697,7 @@ async def _send_local_chat(
             async with db.get_manager("aweb").transaction() as tx:
                 send_db = TransactionInfra(db, tx)
                 await _authorize_local_chat_commit(
-                    send_db, auth=auth, target=target, runtime=runtime
+                    send_db, auth=auth, target=target, runtime=runtime, payload=payload
                 )
                 sent = await _dispatch_chat(
                     send_db,
@@ -1707,7 +1712,7 @@ async def _send_local_chat(
         async with db.get_manager("aweb").transaction() as tx:
             send_db = TransactionInfra(db, tx)
             await _authorize_local_chat_commit(
-                send_db, auth=auth, target=target, runtime=runtime
+                send_db, auth=auth, target=target, runtime=runtime, payload=payload
             )
             stored = await _stored_exact_chat_send(
                 send_db,
