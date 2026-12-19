@@ -239,6 +239,7 @@ func configureStandingClient(c *aweb.Client, signed standinghome.SignedService, 
 		DeliveryTeamRegistry: teamRegistry,
 		DIDKey:               &awid.DIDKeyResolver{},
 		Registry:             registry,
+		External:             &awid.StrictFederationExternalResolver{},
 		Pin:                  &awid.PinResolver{Store: pins},
 		Team:                 &awid.TeamRosterResolver{Client: c.Client, TeamID: service.Team},
 	})

@@ -84,21 +84,30 @@ type strictKeyResponse struct {
 }
 
 func (r *StrictFederationExternalResolver) FetchEvidence(ctx context.Context, address string, generation int64, checkpoint *StrictFederationCheckpoint) (*StrictFederationExternalEvidence, error) {
-	return r.fetchEvidence(ctx, address, generation, checkpoint, "sender_identity_not_found")
+	ev, _, err := r.fetchEvidenceWithOrigin(ctx, address, generation, checkpoint, "sender_identity_not_found")
+	return ev, err
 }
 
 // FetchContactEvidence resolves a contact target, preserving sender semantics for log evidence.
 func (r *StrictFederationExternalResolver) FetchContactEvidence(ctx context.Context, address string, generation int64, checkpoint *StrictFederationCheckpoint) (*StrictFederationExternalEvidence, error) {
-	return r.fetchEvidence(ctx, address, generation, checkpoint, "recipient_identity_not_found")
+	ev, _, err := r.fetchEvidenceWithOrigin(ctx, address, generation, checkpoint, "recipient_identity_not_found")
+	return ev, err
 }
 
-func (r *StrictFederationExternalResolver) fetchEvidence(ctx context.Context, address string, generation int64, checkpoint *StrictFederationCheckpoint, notFoundReason string) (*StrictFederationExternalEvidence, error) {
+// FetchContactEvidenceWithOrigin resolves a contact target via strict external
+// federation discovery and also returns the discovered external registry origin
+// (when discovery succeeded) so callers can report every registry asked on miss.
+func (r *StrictFederationExternalResolver) FetchContactEvidenceWithOrigin(ctx context.Context, address string, generation int64, checkpoint *StrictFederationCheckpoint) (*StrictFederationExternalEvidence, string, error) {
+	return r.fetchEvidenceWithOrigin(ctx, address, generation, checkpoint, "recipient_identity_not_found")
+}
+
+func (r *StrictFederationExternalResolver) fetchEvidenceWithOrigin(ctx context.Context, address string, generation int64, checkpoint *StrictFederationCheckpoint, notFoundReason string) (*StrictFederationExternalEvidence, string, error) {
 	canonical, err := CanonicalFederationAddress(address)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if generation < 1 || r == nil {
-		return nil, federationReason("sender_registry_unresolvable")
+		return nil, "", federationReason("sender_registry_unresolvable")
 	}
 	txtResolver := r.TXTResolver
 	if txtResolver == nil {
@@ -119,11 +128,12 @@ func (r *StrictFederationExternalResolver) fetchEvidence(ctx context.Context, ad
 		r.OriginContext,
 	)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	parsedOrigin, err := url.Parse(authority.RegistryOrigin)
+	registryOrigin := authority.RegistryOrigin
+	parsedOrigin, err := url.Parse(registryOrigin)
 	if err != nil || parsedOrigin.Hostname() == "" {
-		return nil, federationReason("sender_registry_origin_forbidden")
+		return nil, registryOrigin, federationReason("sender_registry_origin_forbidden")
 	}
 	hostResolver := r.HostResolver
 	if hostResolver == nil {
@@ -131,7 +141,7 @@ func (r *StrictFederationExternalResolver) fetchEvidence(ctx context.Context, ad
 	}
 	addresses, err := hostResolver.LookupNetIP(ctx, "ip", parsedOrigin.Hostname())
 	if err != nil {
-		return nil, federationReason("sender_registry_unavailable")
+		return nil, registryOrigin, federationReason("sender_registry_unavailable")
 	}
 	values := make([]string, 0, len(addresses))
 	for _, value := range addresses {
@@ -142,7 +152,7 @@ func (r *StrictFederationExternalResolver) fetchEvidence(ctx context.Context, ad
 		isolatedFederationHTTP(parsedOrigin.Hostname(), r.OriginContext),
 	)
 	if err != nil {
-		return nil, err
+		return nil, registryOrigin, err
 	}
 	factory := r.HTTPFactory
 	if factory == nil {
@@ -150,19 +160,19 @@ func (r *StrictFederationExternalResolver) fetchEvidence(ctx context.Context, ad
 			return NewPinnedFederationHTTPClient(origin, ips, generation, r.TLSConfig)
 		}
 	}
-	client, err := factory(authority.RegistryOrigin, approved, generation)
+	client, err := factory(registryOrigin, approved, generation)
 	if err != nil {
-		return nil, err
+		return nil, registryOrigin, err
 	}
 	defer client.CloseIdleConnections()
 
 	var namespace strictNamespaceResponse
-	if err := strictFederationGetJSON(ctx, client, authority.RegistryOrigin, "/v1/namespaces/"+url.PathEscape(domain), &namespace, notFoundReason); err != nil {
-		return nil, err
+	if err := strictFederationGetJSON(ctx, client, registryOrigin, "/v1/namespaces/"+url.PathEscape(domain), &namespace, notFoundReason); err != nil {
+		return nil, registryOrigin, err
 	}
 	namespaceDomain, domainErr := canonicalFederationDomain(namespace.Domain)
 	if domainErr != nil || namespaceDomain != domain || namespace.ControllerDID == "" {
-		return nil, federationReason("sender_address_did_mismatch")
+		return nil, registryOrigin, federationReason("sender_address_did_mismatch")
 	}
 	if authority.Selection == "dns" && namespace.ControllerDID != authority.ControllerDID {
 		// Decode a witness only for unequal inherited keys: legacy same-key children need none.
@@ -171,52 +181,52 @@ func (r *StrictFederationExternalResolver) fetchEvidence(ctx context.Context, ad
 			DNSName: authority.AuthorityName, Inherited: authority.Inherited}
 		if !authority.Inherited || json.Unmarshal(namespace.Delegation, &delegation) != nil ||
 			verifyIDNamespaceAuthority(domain, dnsAuthority, namespace.ControllerDID, delegation) != nil {
-			return nil, federationReason("sender_address_did_mismatch")
+			return nil, registryOrigin, federationReason("sender_address_did_mismatch")
 		}
 	}
 	if _, err := ExtractPublicKey(namespace.ControllerDID); err != nil {
-		return nil, federationReason("sender_registry_protocol_invalid")
+		return nil, registryOrigin, federationReason("sender_registry_protocol_invalid")
 	}
 	statement, err := NewFederationAuthorityStatement(map[string]interface{}{
 		"authority_name":    authority.AuthorityName,
 		"controller_did":    namespace.ControllerDID,
 		"inherited":         authority.Inherited,
 		"registry_explicit": authority.RegistryExplicit,
-		"registry_origin":   authority.RegistryOrigin,
+		"registry_origin":   registryOrigin,
 		"selection":         authority.Selection,
 		"version":           "awid-v1",
 	})
 	if err != nil {
-		return nil, federationReason("sender_registry_protocol_invalid")
+		return nil, registryOrigin, federationReason("sender_registry_protocol_invalid")
 	}
 
 	var addressRow strictAddressResponse
 	addressPath := "/v1/namespaces/" + url.PathEscape(domain) + "/addresses/" + url.PathEscape(name)
-	if err := strictFederationGetJSON(ctx, client, authority.RegistryOrigin, addressPath, &addressRow, notFoundReason); err != nil {
-		return nil, err
+	if err := strictFederationGetJSON(ctx, client, registryOrigin, addressPath, &addressRow, notFoundReason); err != nil {
+		return nil, registryOrigin, err
 	}
 	addressDomain, domainErr := canonicalFederationDomain(addressRow.Domain)
 	if domainErr != nil || addressDomain != domain || addressRow.Name != name || addressRow.DIDAW == "" || addressRow.CurrentDIDKey == "" {
-		return nil, federationReason("sender_address_did_mismatch")
+		return nil, registryOrigin, federationReason("sender_address_did_mismatch")
 	}
 	if addressRow.Delivery == nil || strings.TrimSpace(addressRow.Delivery.Origin) == "" {
-		return nil, federationReason("sender_route_missing")
+		return nil, registryOrigin, federationReason("sender_route_missing")
 	}
 	canonicalDelivery, err := canonicalServerOrigin(addressRow.Delivery.Origin)
 	if err != nil || canonicalDelivery != addressRow.Delivery.Origin {
-		return nil, federationReason("sender_registry_protocol_invalid")
+		return nil, registryOrigin, federationReason("sender_registry_protocol_invalid")
 	}
 
 	var keyRow strictKeyResponse
 	keyPath := "/v1/did/" + url.PathEscape(addressRow.DIDAW) + "/key"
-	if err := strictFederationGetJSON(ctx, client, authority.RegistryOrigin, keyPath, &keyRow, notFoundReason); err != nil {
-		return nil, err
+	if err := strictFederationGetJSON(ctx, client, registryOrigin, keyPath, &keyRow, notFoundReason); err != nil {
+		return nil, registryOrigin, err
 	}
 	if keyRow.DIDAW != addressRow.DIDAW {
-		return nil, federationReason("sender_address_did_mismatch")
+		return nil, registryOrigin, federationReason("sender_address_did_mismatch")
 	}
 	if keyRow.CurrentDIDKey != addressRow.CurrentDIDKey {
-		return nil, federationReason("sender_current_key_mismatch")
+		return nil, registryOrigin, federationReason("sender_current_key_mismatch")
 	}
 
 	var verified *StrictFederationVerifiedLog
@@ -224,9 +234,9 @@ func (r *StrictFederationExternalResolver) fetchEvidence(ctx context.Context, ad
 		if checkpoint != nil {
 			switch {
 			case keyRow.LogHead.Seq < checkpoint.Seq:
-				return nil, federationReason("sender_did_log_rollback")
+				return nil, registryOrigin, federationReason("sender_did_log_rollback")
 			case keyRow.LogHead.Seq == checkpoint.Seq && keyRow.LogHead.EntryHash != checkpoint.EntryHash:
-				return nil, federationReason("sender_did_log_split_view")
+				return nil, registryOrigin, federationReason("sender_did_log_split_view")
 			}
 		}
 		var cached *VerifiedLogHead
@@ -241,7 +251,7 @@ func (r *StrictFederationExternalResolver) fetchEvidence(ctx context.Context, ad
 		}, cached, time.Now())
 		if outcome == StableIdentityHardError {
 			_ = verifyErr // diagnostics are deliberately not exposed across federation.
-			return nil, federationReason("sender_did_log_invalid")
+			return nil, registryOrigin, federationReason("sender_did_log_invalid")
 		}
 		if outcome == StableIdentityVerified && head != nil {
 			verified = &StrictFederationVerifiedLog{
@@ -253,15 +263,15 @@ func (r *StrictFederationExternalResolver) fetchEvidence(ctx context.Context, ad
 	if verified == nil {
 		var entries []DidKeyEvidence
 		logPath := "/v1/did/" + url.PathEscape(addressRow.DIDAW) + "/log"
-		if err := strictFederationGetJSON(ctx, client, authority.RegistryOrigin, logPath, &entries, "sender_identity_not_found"); err != nil {
+		if err := strictFederationGetJSON(ctx, client, registryOrigin, logPath, &entries, "sender_identity_not_found"); err != nil {
 			if IsFederationReason(err, "sender_identity_not_found") || IsFederationReason(err, "sender_registry_unavailable") {
-				return nil, federationReason("sender_identity_unverifiable")
+				return nil, registryOrigin, federationReason("sender_identity_unverifiable")
 			}
-			return nil, err
+			return nil, registryOrigin, err
 		}
 		verified, err = VerifyStrictFederationDIDLog(ctx, addressRow.DIDAW, entries, addressRow.CurrentDIDKey, checkpoint)
 		if err != nil {
-			return nil, err
+			return nil, registryOrigin, err
 		}
 	}
 
@@ -274,7 +284,7 @@ func (r *StrictFederationExternalResolver) fetchEvidence(ctx context.Context, ad
 		AuthorityStatementDigest:  statement.Digest,
 		Inherited:                 authority.Inherited,
 		RegistryExplicit:          authority.RegistryExplicit,
-		RegistryOrigin:            authority.RegistryOrigin,
+		RegistryOrigin:            registryOrigin,
 		AddressID:                 addressRow.AddressID,
 		DIDAW:                     addressRow.DIDAW,
 		CurrentDIDKey:             addressRow.CurrentDIDKey,
@@ -282,7 +292,7 @@ func (r *StrictFederationExternalResolver) fetchEvidence(ctx context.Context, ad
 		AuthorityGeneration:       generation,
 		ApprovedIPs:               approved,
 		VerifiedLog:               verified,
-	}, nil
+	}, registryOrigin, nil
 }
 
 func strictFederationGetJSON(ctx context.Context, client *http.Client, origin, path string, out interface{}, notFoundReason string) error {
