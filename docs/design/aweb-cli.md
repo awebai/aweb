@@ -2136,6 +2136,13 @@ through the same issue-and-register owner. `--founder-home` refuses
 person or membership supplies team authority, and no key is copied into a
 standing home.
 
+A command signing as the own-domain founder holds the founder home's shared
+lock while it opens and checks the original identity and subject key. It
+releases the lock before returning the signer and rechecks the person's record
+at each signature. A long-running command such as `aweb mail sync` can then
+run beside an operation that needs the founder home exclusively.
+`FounderStatus` keeps the shared lock for its current-founder check.
+
 The founder makes another team of the domain from the same home: `aweb id
 team create --name N --namespace <domain> --founder-home HOME`. It is the
 standing home's create, signed with the founding's retained namespace
