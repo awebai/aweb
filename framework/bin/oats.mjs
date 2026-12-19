@@ -3888,9 +3888,12 @@ async function sessionCmd() {
       // --resume (feature session-resume): the recorded launch as it is, in the home's last conversation;
       // refused with a launch choice before anything of the home is read.
       const resume = args.includes("--resume");
-      if (resume) {
+      const cont = args.includes("--continue");
+      if (resume && cont) bad("choose --resume or --continue, not both");
+      if (resume || cont) {
+        const flagName = cont ? "--continue" : "--resume";
         const chosen = ["--launch-config", "--harness", "--model", "--yolo", "--no-yolo", "--reselect-launch", "--launch-choice"].filter((f) => args.some((a) => a === f || a.startsWith(`${f}=`)));
-        if (chosen.length) bad(`--resume runs the launch this home recorded; it cannot be combined with ${chosen.join(", ")}; nothing was read or started`);
+        if (chosen.length) bad(`${flagName} runs the launch this home recorded; it cannot be combined with ${chosen.join(", ")}; nothing was read or started`);
       }
       // Refuse before launch selection or live-team discovery can prepare this home. Every start
       // reads it again under the home's lifecycle claim (lib/core.mjs startClaimed), so beside an
@@ -3898,8 +3901,8 @@ async function sessionCmd() {
       // left to the claim. A resume is always refused under the claim.
       if (!resume && !upgradeHoldsClaim(home)) assertNoPartialUpgrade(home);
       // Feature launch-choices: this start's own choices, over the ones the home records.
-      const launchChoices = resume ? undefined : launchChoiceFlags();
-      const opts = { model: model || undefined, launchConfig, harness, yolo: yoloFlag(), ...(launchChoices !== undefined ? { launchChoices } : {}), ...(resume ? {} : await homeSandboxSourceOf(home)), ...(reselectLaunch ? { reselectLaunch: true, launchOffered: await homeLaunchOffered(home, { named: harness !== undefined }) } : {}), ...(resume ? { resume: true } : {}), env: process.env, ...(await homeLiveTeams(home)) };
+      const launchChoices = (resume || cont) ? undefined : launchChoiceFlags();
+      const opts = { model: model || undefined, launchConfig, harness, yolo: yoloFlag(), ...(launchChoices !== undefined ? { launchChoices } : {}), ...((resume || cont) ? {} : await homeSandboxSourceOf(home)), ...(reselectLaunch ? { reselectLaunch: true, launchOffered: await homeLaunchOffered(home, { named: harness !== undefined }) } : {}), ...(resume ? { resume: true } : {}), ...(cont ? { continue: true } : {}), env: process.env, ...(await homeLiveTeams(home)) };
       if (args[1] === "restart") {
         const grace = flag("stop-grace");
         if (grace !== undefined) { if (grace === true || !/^\d+$/.test(String(grace)) || Number(grace) < 1 || Number(grace) > 300) bad("--stop-grace needs a number of seconds (1..300) to wait for the harness after SIGTERM"); opts.stopGraceMs = Number(grace) * 1000; }
@@ -5278,8 +5281,9 @@ if (cmd === "spawn") { const task = spawnTaskAsFlag(args); if (task.problem) cmd
 // A deprecated alias of the related-work flag or verb (lib/command-flags.mjs SAME_WORK_ALIASES) works as the
 // new spelling, and says so once on stderr, never in a --json answer: before it runs or is sent to a host.
 { const deprecated = sameWorkDeprecation(rawArgs); if (deprecated) process.stderr.write(`oats: ${deprecated}\n`); }
-// Session resume is local only (#1559, D1): a server resumes its own instances.
+// Session resume and continue are local only (#1559, D1): a server manages its own instances.
 if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && args.includes("--resume")) cmdFail("E_BAD_ARGS", RESUME_LOCAL_ONLY);
+if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && args.includes("--continue")) cmdFail("E_BAD_ARGS", "--continue is local only: run it on the deployment host");
 if (AWEB_COMMANDS.has(cmd) && isFrameworkPair()) requireOrganisation();
 if (cmd === "status" && flag("server") !== undefined && args.includes("--watch")) cmdFail("E_BAD_ARGS", "--watch is of this machine's instances: it takes no --server");
 if (flag("server") !== undefined && ROUTED_COMMANDS.has(cmd)) await serverRouteCmd();
