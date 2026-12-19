@@ -352,7 +352,7 @@ the draft, not that a reader got it.
 | --- | --- |
 | `404` | The conversation does not exist, or the caller is not a participant. The answer is the same for both. |
 | `409` | The conversation is end-to-end encrypted (the server would read the text), or a mail with this `message_id` is stored in this conversation. |
-| `429` | The same sender sent a draft of this `message_id` less than 100 ms ago. The server checks this before it reads anything. Wait, then send the newest draft. `aweb mail draft --stdin` starts each send 100 ms after the last one ended. |
+| `429` | The same sender sent a draft of this `message_id` less than 100 ms ago, or more than 30 drafts across its mails in this second (with `Retry-After`). The server checks both before it reads anything. Wait, then send the newest draft. `aweb mail draft --stdin` starts each send 100 ms after the last one ended. |
 | `422` | A field is malformed, the conversation is not a mail conversation, or `in_reply_to` is not a mail of this conversation. |
 | `503` | The server has no Redis, or Redis did not take the draft. Do not retry a draft: send the next one. |
 
@@ -393,7 +393,14 @@ gets none. The wake path is unchanged; a wake still carries no content
 (`server/src/aweb/agent_wake.py`). `aweb mail draft` sends a draft, and
 `aweb events stream --json` prints each `message_draft` event as one line.
 
+A draft exists only in a plaintext conversation, so the server has read its
+text. The reply that replaces drafts is therefore never encrypted:
+`aweb mail reply --draft-message-id` refuses `--e2ee` before any request.
+
 ### Parent threads
+
+The [thread rules](../framework/docs/aweb-threads.md#the-parent-of-a-thread)
+define the parent mail line.
 
 An agent can add a parent with `aweb mail send --parent <conversation_id>` or
 `aweb mail ask --parent <conversation_id>`. Use `--parent none` to clear it.
@@ -667,7 +674,19 @@ recipient's delivery policy and stores the conversation. Same-team membership
 is normal delivery authority for `team_and_contacts`; cross-team delivery may
 require an open inbound mode or an exact active identity-bound contact.
 
-For cross-registry delivery, the receiving service verifies the sender through
+For a plaintext send to a concrete address, the client's configured registry
+serves its own address domain. For another domain, the client discovers the
+authority through `_awid` and uses its configured registry only for the DNS
+absence and availability cases in the
+[outbound resolution contract](identity-messaging-contract.md#strict-cross-registry-sender-authority).
+At the selected registry it checks the namespace, exact address, current key
+and DID log with fresh reads before signing either recipient identity field.
+A missing key for an existing address leaves the binding unverified. When a
+binding is required, missing or unavailable evidence stops the send. The
+existing optional-binding path submits the signed address without identity
+claims and the service verifies the route.
+
+On the receiving side, the service verifies the sender through
 the registry selected by the client-signed sender address, independently of its
 home registry. It may reuse a complete PostgreSQL authority cohort for at most
 60 seconds and then rereads the full source chain. That receiver bound does not

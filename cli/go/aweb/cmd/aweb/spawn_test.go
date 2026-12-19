@@ -147,13 +147,46 @@ func TestSpawnHandsEveryArgumentToTheFramework(t *testing.T) {
 
 // The other everyday verbs reach the framework as spawn does.
 func TestTheEverydayVerbsReachTheFramework(t *testing.T) {
-	for _, args := range [][]string{{"status"}, {"stop", "helper-1"}, {"start", "helper-1", "--resume"}, {"retire", "helper-1"}} {
+	for _, args := range [][]string{
+		{"status"}, {"stop", "helper-1"}, {"start", "helper-1", "--resume"}, {"retire", "helper-1"},
+		{"session", "input", "--home", "/agents/helper/instances/helper-1", "--text-file", "/tmp/line"},
+		{"session", "inspect", "--home", "/agents/helper/instances/helper-1", "--json"},
+	} {
 		oats, record := recordingOats(t)
 
 		handedOff(t, oats, t.TempDir(), "", nil, args...)
 
 		if got := recordedArgs(t, record); !reflect.DeepEqual(got, args) {
 			t.Fatalf("framework argv = %q, want %q", got, args)
+		}
+	}
+}
+
+// Of the framework's session commands, aweb hands over input and inspect
+// alone: the others are refused before the framework runs.
+func TestSessionHandsOverOnlyInputAndInspect(t *testing.T) {
+	for _, args := range [][]string{
+		{"session"},
+		{"session", "start", "--home", "/agents/helper/instances/helper-1"},
+		{"session", "restart", "--home", "/agents/helper/instances/helper-1"},
+		{"session", "attach", "--home", "/agents/helper/instances/helper-1"},
+		{"session", "--home", "/agents/helper/instances/helper-1", "input"},
+		{"session", "--json", "input", "--home", "/agents/helper/instances/helper-1"},
+	} {
+		framework, record := recordingFramework(t)
+		useFramework(t, framework)
+		var out, errOut bytes.Buffer
+
+		code := runCLI(args, &out, &errOut)
+
+		if code == 0 {
+			t.Fatalf("%q: exit = 0, want a refusal", args)
+		}
+		if _, err := os.Stat(record); !os.IsNotExist(err) {
+			t.Fatalf("%q: the framework ran: %v", args, err)
+		}
+		if !strings.Contains(errOut.String(), "aweb session takes input or inspect") {
+			t.Fatalf("%q: stderr = %q, want the usage of aweb session", args, errOut.String())
 		}
 	}
 }
