@@ -170,10 +170,16 @@ test("a collector that does not answer [] to []: a failure, every process reaped
 
 test("a collector that fails: the failure carries its exit code and output", async (t) => {
   const reaper = reaperFor(t);
-  const at = fixtures(t, { "throws.mjs": `throw new Error("fixture: collector import failed");` });
+  const at = fixtures(t, { "throws.mjs": `
+const error = new Error("fixture: collector import failed");
+error.stack += "\\n" + "    at fixture stack frame\\n".repeat(40) + "fixture: collector stack end";
+throw error;
+` });
   const r = await runBackendProbe(reaper, EXE, { bin: BIN, collector: at("throws.mjs"), readyMs: 20_000, exitMs: 5000, collectorMs: 20_000 });
   assert.equal(r.ok, false);
   assert.match(r.detail, /^collector failed \(exit 1\): [^]*fixture: collector import failed/);
+  assert.match(r.detail, /fixture: collector stack end/);
+  assert.ok(r.detail.length <= "collector failed (exit 1): ".length + 500);
   assertReaped(r, reaper, ["backend", "collector"]);
 });
 

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Sequence
 
+from awid.external_authority import RegistryAuthority
 from awid.federation_errors import FederationAuthorityError
 from awid.identity_log_verify import IdentityCheckpoint
 
@@ -52,6 +53,17 @@ class AuthoritySecurityToken:
     did_aw: str
     checkpoint_revision: int
     cohort_generation: int
+
+
+def registry_authority_from_cohort(row) -> RegistryAuthority:
+    return RegistryAuthority(
+        selection=row["authority_selection"],
+        authority_name=row["authority_name"],
+        controller_did=row["controller_did"],
+        inherited=row["inherited"],
+        registry_explicit=row["registry_explicit"],
+        registry_origin=row["registry_origin"],
+    )
 
 
 _COHORT_COMPARE_FIELDS = (
