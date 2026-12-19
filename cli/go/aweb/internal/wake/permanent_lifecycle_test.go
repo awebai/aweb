@@ -37,19 +37,39 @@ func permanentBrokerFixture(t *testing.T, store *Store) Config {
 		ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t),
 		AcceptRegistration: func([]byte) error { return nil },
 		AuthorizePermanentReceive: func(_ context.Context, reg Registration, _ bool) (PermanentReceive, error) {
-			raw, err := json.Marshal(reg.Permanent)
+			raw, err := json.Marshal(permanentTestTarget(reg, store.Dir()))
 			return PermanentReceive{
 				SubjectID: "fixture-resident", GrantID: reg.Permanent.GrantID, Target: raw,
 				Open: func(context.Context, time.Time) (awid.EventSource, error) { return &oneEventSource{}, nil },
 			}, err
 		},
 		AuthorizePermanentOutcome: func(_ context.Context, reg Registration, target json.RawMessage) error {
-			if !sameDocument(target, reg.Permanent) {
+			if !sameDocument(target, permanentTestTarget(reg, store.Dir())) {
 				return errors.New("wrong historical target")
 			}
 			return nil
 		},
 	}
+}
+
+func permanentTestTarget(reg Registration, stateDir string) storedPermanentTarget {
+	target := storedPermanentTarget{
+		RunID: reg.Permanent.RunID, GrantID: reg.Permanent.GrantID, RuntimeHome: reg.Home,
+		GrantHome: reg.PrimaryIdentityHome, StateDir: stateDir, Kind: "permanent-run", Version: 1,
+	}
+	target.Binding.Organization = "fixture.test"
+	target.Binding.TeamID = reg.ReceiveIdentities[0].TeamID
+	target.Binding.Name = "resident"
+	target.Binding.Soul = "fixture"
+	target.Binding.OwnerDID = "fixture-owner"
+	target.Binding.Address = "fixture.test/resident"
+	target.Binding.ResidentDID = "fixture-resident"
+	target.Binding.DefinitionCommit = "fixture-definition"
+	target.Binding.RegistryURL = "https://registry.fixture.test"
+	target.Binding.ServiceURL = "https://api.fixture.test/api"
+	target.Client.Path = filepath.Join(stateDir, "aweb")
+	target.Client.SHA256 = strings.Repeat("a", 64)
+	return target
 }
 
 func permanentTestStore(t *testing.T) *Store {
@@ -96,9 +116,9 @@ func TestPermanentBrokerRejectsInvalidOrFullHistoryBeforeAdmission(t *testing.T)
 		if err != nil {
 			return proof, err
 		}
-		proof.Target, err = json.Marshal(map[string]string{
-			"run_id": reg.Permanent.RunID, "grant_id": reg.Permanent.GrantID, "padding": strings.Repeat("x", permanentHistoryMax),
-		})
+		target := permanentTestTarget(reg, store.Dir())
+		target.Binding.Soul = strings.Repeat("x", permanentHistoryMax)
+		proof.Target, err = json.Marshal(target)
 		return proof, err
 	}
 	b, err := NewBroker(cfg)
@@ -227,7 +247,7 @@ func (c permanentCancelAtJoin) Deadline() (time.Time, bool) {
 }
 
 func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
-	for _, mode := range []string{"joined", "incomplete", "history-lost", "history-directory-lost", "history-ambiguous", "joined-target-ambiguous"} {
+	for _, mode := range []string{"joined", "incomplete", "history-lost", "history-directory-lost", "history-ambiguous", "joined-target-ambiguous", "joined-target-unknown"} {
 		t.Run(mode, func(t *testing.T) {
 			store := permanentTestStore(t)
 			cfg := permanentBrokerFixture(t, store)
@@ -250,7 +270,7 @@ func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
 				return r.Status == "ready" && expected != nil
 			})
 			ctx := t.Context()
-			join := mode == "joined" || mode == "joined-target-ambiguous"
+			join := mode == "joined" || strings.HasPrefix(mode, "joined-target-")
 			if !join {
 				base, cancel := context.WithCancel(ctx)
 				defer cancel()
@@ -269,14 +289,18 @@ func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
 			}
 			stop()
 			var ambiguous string
-			if mode == "joined-target-ambiguous" {
+			if strings.HasPrefix(mode, "joined-target-") {
 				journal, err := store.readPermanentHistory()
 				if err != nil {
 					t.Fatal(err)
 				}
 				key := permanentStopKey(reg)
 				record := journal.Records[key]
-				record.Target = json.RawMessage(`{"run_id":"crossed",` + strings.TrimPrefix(string(record.Target), "{"))
+				extra := `{"run_id":"crossed",`
+				if mode == "joined-target-unknown" {
+					extra = `{"unknown":{},`
+				}
+				record.Target = json.RawMessage(extra + strings.TrimPrefix(string(record.Target), "{"))
 				journal.Records[key] = record
 				if err := store.writePermanentHistory(journal); err != nil {
 					t.Fatal(err)
@@ -329,8 +353,12 @@ func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
 				if raw, err := os.ReadFile(reopened.permanentHistoryPath()); err != nil || string(raw) != ambiguous {
 					t.Fatalf("reopen changed ambiguous retained history: %v", err)
 				}
-				if _, err := b.RegisterExclusive(reg); err == nil {
+				successor := permanentTestRegistration(reg.Home, "00000000-0000-0000-0000-000000000031", "00000000-0000-0000-0000-000000000032")
+				if _, err := b.RegisterExclusive(successor); err == nil {
 					t.Fatal("ambiguous history allowed same-home reuse")
+				}
+				if err := reopened.CheckStandingMutation(reg.Home); err == nil {
+					t.Fatal("ambiguous history allowed ordinary offline reuse")
 				}
 				return
 			}

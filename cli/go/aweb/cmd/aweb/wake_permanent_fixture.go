@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -138,13 +137,15 @@ func configurePermanentWakeFixture(cfg *wake.Config, stateDir string) error {
 		return proof, nil
 	}
 	cfg.AuthorizePermanentOutcome = func(ctx context.Context, reg wake.Registration, target json.RawMessage) error {
+		if err := reg.ValidatePermanentReceiver(); err != nil {
+			return err
+		}
+		if err := wake.CheckPermanentOutcomeTarget(target, reg.Home, reg.Permanent.RunID, reg.Permanent.GrantID, reg.ReceiveIdentities[0].TeamID); err != nil {
+			return err
+		}
 		var original permanentWakeReceipt
 		if err := json.Unmarshal(target, &original); err != nil {
 			return err
-		}
-		canonical, err := json.Marshal(original)
-		if err != nil || !bytes.Equal(target, canonical) {
-			return fmt.Errorf("the stored permanent wake target is not the exact canonical receipt")
 		}
 		if err := checkStore(); err != nil {
 			return err

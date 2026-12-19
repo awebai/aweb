@@ -55,6 +55,13 @@ func TestPermanentWakeReceiptBindsExactStore(t *testing.T) {
 		return receipt
 	}
 	receipt := checked()
+	target, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wake.CheckPermanentOutcomeTarget(target, home, runID, grantID, receipt.Binding.TeamID); err != nil {
+		t.Fatalf("native receipt differs from the history schema: %v", err)
+	}
 	reg := wake.Registration{
 		Home: home, PrimaryIdentityHome: grantHome, Delivery: wake.DeliverySession, RuntimeDelivery: wake.RuntimeDeliveryExternalSession,
 		Permanent: &wake.PermanentReceiverKey{RunID: runID, GrantID: grantID},
