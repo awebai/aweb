@@ -39,7 +39,7 @@ type storedPermanentTarget struct {
 
 // CheckPermanentOutcomeTarget checks the same receipt for history, reuse and
 // replay, including fields that are unrelated to the captured receiver key.
-func CheckPermanentOutcomeTarget(raw json.RawMessage, home, runID, grantID, teamID string) error {
+func CheckPermanentOutcomeTarget(raw json.RawMessage, stateDir, home, runID, grantID, teamID string) error {
 	refusal := errors.New("the retained permanent wake target has ambiguous or mismatched authority")
 	var target storedPermanentTarget
 	if json.Unmarshal(raw, &target) != nil {
@@ -49,7 +49,7 @@ func CheckPermanentOutcomeTarget(raw json.RawMessage, home, runID, grantID, team
 	if err != nil || !bytes.Equal(raw, canonical) {
 		return refusal
 	}
-	if target.Kind != "permanent-run" || target.Version != 1 || target.RuntimeHome != home ||
+	if target.Kind != "permanent-run" || target.Version != 1 || target.StateDir != stateDir || target.RuntimeHome != home ||
 		target.RunID != runID || target.GrantID != grantID || target.Binding.TeamID != teamID ||
 		target.GrantHome != filepath.Join(home, permanentGrantHome) {
 		return refusal

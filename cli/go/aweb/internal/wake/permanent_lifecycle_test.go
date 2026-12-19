@@ -247,7 +247,7 @@ func (c permanentCancelAtJoin) Deadline() (time.Time, bool) {
 }
 
 func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
-	for _, mode := range []string{"joined", "incomplete", "history-lost", "history-directory-lost", "history-ambiguous", "joined-target-ambiguous", "joined-target-unknown"} {
+	for _, mode := range []string{"joined", "incomplete", "history-lost", "history-directory-lost", "history-ambiguous", "joined-target-ambiguous", "joined-target-unknown", "joined-target-crossed-store"} {
 		t.Run(mode, func(t *testing.T) {
 			store := permanentTestStore(t)
 			cfg := permanentBrokerFixture(t, store)
@@ -300,7 +300,18 @@ func TestPermanentBrokerStopOutcomeAcrossRestart(t *testing.T) {
 				if mode == "joined-target-unknown" {
 					extra = `{"unknown":{},`
 				}
-				record.Target = json.RawMessage(extra + strings.TrimPrefix(string(record.Target), "{"))
+				if mode == "joined-target-crossed-store" {
+					target := permanentTestTarget(reg, tempHome(t, "another-store"))
+					record.Target, err = json.Marshal(target)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := store.savePermanentStop(record); err == nil {
+						t.Fatal("a crossed store target could be saved")
+					}
+				} else {
+					record.Target = json.RawMessage(extra + strings.TrimPrefix(string(record.Target), "{"))
+				}
 				journal.Records[key] = record
 				if err := store.writePermanentHistory(journal); err != nil {
 					t.Fatal(err)

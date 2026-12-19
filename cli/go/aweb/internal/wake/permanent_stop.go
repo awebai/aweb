@@ -53,12 +53,12 @@ func (s *Store) loadPermanentStop(reg Registration) (*permanentStopRecord, error
 	return &record, nil
 }
 
-func (r permanentStopRecord) validate() error {
+func (r permanentStopRecord) validate(stateDir string) error {
 	reg := r.Registration
 	if err := reg.ValidatePermanentReceiver(); err != nil {
 		return err
 	}
-	if err := CheckPermanentOutcomeTarget(r.Target, reg.Home, reg.Permanent.RunID, reg.Permanent.GrantID, reg.ReceiveIdentities[0].TeamID); err != nil {
+	if err := CheckPermanentOutcomeTarget(r.Target, stateDir, reg.Home, reg.Permanent.RunID, reg.Permanent.GrantID, reg.ReceiveIdentities[0].TeamID); err != nil {
 		return err
 	}
 	switch r.Phase {
@@ -88,7 +88,7 @@ func (s *Store) savePermanentStop(record permanentStopRecord) error {
 	if err := record.Registration.ValidatePermanentReceiver(); err != nil {
 		return err
 	}
-	if err := record.validate(); err != nil {
+	if err := record.validate(s.Dir()); err != nil {
 		return err
 	}
 	history, err := s.readPermanentHistory()

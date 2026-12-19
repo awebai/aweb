@@ -85,7 +85,7 @@ func (s *Store) readPermanentHistory() (permanentHistory, error) {
 	}
 	for key, record := range history.Records {
 		reg := record.Registration
-		if reg.ValidatePermanentReceiver() != nil || permanentStopKey(reg) != key || record.validate() != nil {
+		if reg.ValidatePermanentReceiver() != nil || permanentStopKey(reg) != key || record.validate(s.Dir()) != nil {
 			return history, errors.New("the original permanent wake history has a mismatched receiver")
 		}
 	}

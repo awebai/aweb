@@ -59,7 +59,7 @@ func TestPermanentWakeReceiptBindsExactStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := wake.CheckPermanentOutcomeTarget(target, home, runID, grantID, receipt.Binding.TeamID); err != nil {
+	if err := wake.CheckPermanentOutcomeTarget(target, store, home, runID, grantID, receipt.Binding.TeamID); err != nil {
 		t.Fatalf("native receipt differs from the history schema: %v", err)
 	}
 	reg := wake.Registration{

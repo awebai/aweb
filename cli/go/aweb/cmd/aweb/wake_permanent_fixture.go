@@ -140,7 +140,7 @@ func configurePermanentWakeFixture(cfg *wake.Config, stateDir string) error {
 		if err := reg.ValidatePermanentReceiver(); err != nil {
 			return err
 		}
-		if err := wake.CheckPermanentOutcomeTarget(target, reg.Home, reg.Permanent.RunID, reg.Permanent.GrantID, reg.ReceiveIdentities[0].TeamID); err != nil {
+		if err := wake.CheckPermanentOutcomeTarget(target, stateDir, reg.Home, reg.Permanent.RunID, reg.Permanent.GrantID, reg.ReceiveIdentities[0].TeamID); err != nil {
 			return err
 		}
 		var original permanentWakeReceipt
