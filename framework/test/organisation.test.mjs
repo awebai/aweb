@@ -399,7 +399,14 @@ process.stdin.on('data', keys => {
 
 test("aweb spawns and stops a soul that declares Antigravity", { timeout: 60_000 }, async (t) => {
   const org = organisation(t);
-  const dir = join(org.dir, "wrapped-workspace-".repeat(12));
+  const trailingSpaceInstance = "trailing-space-workspace";
+  const workspaceDirectory = "wrapped-workspace-".repeat(8);
+  const pathWithInstance = join(org.dir, workspaceDirectory, "agents", "helper", "instances", trailingSpaceInstance);
+  // The fixture has an 80-column pane and wraps the path at 77. Put the extra
+  // space on its own row regardless of the runner's temporary directory.
+  const wrapColumns = 77;
+  const padding = (wrapColumns - pathWithInstance.length % wrapColumns) % wrapColumns;
+  const dir = join(org.dir, workspaceDirectory + "x".repeat(padding));
   mkdirSync(dir);
   const souls = repository(org.base, "souls", {
     souls: ["helper"],
@@ -591,7 +598,7 @@ process.on('SIGUSR2', () => {
   } }));
   for (const [instance, args, advice] of [
     ["wrong-workspace", [], /Antigravity.*workspace-trust/s],
-    ["trailing-space-workspace", [], /Antigravity.*workspace-trust/s],
+    [trailingSpaceInstance, [], /Antigravity.*workspace-trust/s],
     ["blocked-claude", ["--launch-config", "fixture-claude"], /Claude is not ready.*run claude once and sign in/s],
   ]) {
     const blockedLaunch = run("spawn", "helper", "--team", "product", "--name", instance, ...args, "--json");
@@ -601,9 +608,10 @@ process.on('SIGUSR2', () => {
     assert.match(error.message, advice);
     assert.deepEqual(error.details.launchPrompts.answers, []);
     assert.equal(existsSync(join(error.details.home, "agy-keys")), false);
-    if (instance === "trailing-space-workspace") {
+    if (instance === trailingSpaceInstance) {
       const rows = JSON.parse(readFileSync(join(error.details.home, "agy-trust-rows.json"), "utf8"));
       assert.equal(rows.join(""), error.details.home + " ");
+      assert.equal(rows.at(-1), " ");
     }
   }
 

@@ -88,7 +88,11 @@ export function matchAntigravityTrust(text, { workspace, width, entries = ANTIGR
   const pathStart = titleRow + (rows[titleRow + 1] === "" ? 2 : 1);
   const pathRows = workspaceRowCount(rows.slice(pathStart), workspace, width);
   if (!pathRows) return null;
-  const promptRows = rows.slice(pathStart + pathRows).filter(row => !RULE_ROW.test(row));
+  const afterWorkspace = rows.slice(pathStart + pathRows);
+  // A printed whitespace-only row can continue a path that ends at the wrap
+  // column. An empty separator has no printed characters.
+  if (/^\s+$/u.test(afterWorkspace[0] ?? "")) return null;
+  const promptRows = afterWorkspace.filter(row => !RULE_ROW.test(row));
   if (promptRows.length && isAntigravityStatusRow(collapse(promptRows.at(-1)))) promptRows.pop();
   const prompt = squeeze(promptRows.join(""));
   return entries.find((entry) => {
