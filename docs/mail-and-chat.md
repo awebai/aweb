@@ -410,10 +410,10 @@ field, `thread_act`:
 |---|---|---|
 | `{"act":"ask","choices":["Red","Blue"]}` | the agent, to its person | no question is open and the thread is not resolved |
 | `{"act":"answer","choice":2,"question":"MESSAGE_ID","text":"Blue"}` | the person asked | that question is open, and `text` is its choice of that number |
-| none: a plain mail | the person asked | a question to them is open: their words answer it |
+| none: a plain mail | the person asked, to the asker | a question to them is open: their words answer it |
 | `{"act":"withdraw","question":"MESSAGE_ID"}` | the agent that asked | that question is open |
 | `{"act":"resolve"}`, `{"act":"reopen"}` | either participant | no question is open and the requested state differs |
-| `{"act":"resolve"}` | the person asked | a question to them is open: it drops the question and resolves the thread |
+| `{"act":"resolve"}` | the person asked, to the asker | a question to them is open: it drops the question and resolves the thread |
 
 Choices are numbered from 1. There are one to five, all different, each one
 line of at most 200 printable characters. The field is canonical JSON, as the
@@ -421,20 +421,18 @@ payload is: one with another field, a name given twice or a value spelled
 otherwise is no act, and the mail is ordinary mail. A typed "2" is ordinary
 mail too: it takes no choice.
 
-**An answer in words (this fork).** While a question is open, the next plain
-mail in the thread that the person asked signed closes it: the question is
-`answered`, with no `choice`, and `closed_by` names that mail. So the person
-answers with any client that sends mail, a question never keeps its thread
-from being resolved once the person has written, and the agent has the next
-move. The agent receives the words as ordinary mail. When they do not answer
+**An answer in words.** While a question is open, the next plain mail the
+person asked signs to its asker in the thread closes it. The question is
+`answered`, with no `choice`, and `closed_by` names that mail. A client that
+signs both parties can send this as ordinary mail. The agent receives the
+words as ordinary mail. When they do not answer
 the question, it asks again. The asker's own plain mail leaves its question
 open, and so does a plain mail that came before the question. A choice after
 the words is refused `question_closed`. A client that does not know this rule
 still reads the question as open until the agent withdraws it.
 
-**A dropped question (this fork).** The person asked may resolve the thread
-while the question to them is open, with no answer: no act of the person ends
-in a refusal for a question that an agent asked. Their resolve is the same
+**A dropped question.** The person asked may resolve the thread while the
+question to them is open. They send the resolve to the asker. It is the same
 mail as any resolve (`{"act":"resolve"}`, the body `Resolved.`). It closes the
 question as `dropped`, and `closed_by` and the thread's `resolved_by` both
 name that mail. `dropped` is not `answered`: the agent has no answer and goes

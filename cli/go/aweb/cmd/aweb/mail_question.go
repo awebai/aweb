@@ -113,7 +113,7 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage, binding 
 				// The person's own words answer the question asked of them.
 				switch message.VerificationStatus {
 				case awid.Verified, awid.VerifiedCustodial:
-					if sender, _ := message.SignedMailParties(); sender == open.person.stableID {
+					if sender, recipient := message.SignedMailParties(); sender == open.person.stableID && recipient == open.asker.id() {
 						open.State, open.ClosedBy = questionAnswered, id
 					}
 				case awid.Failed, awid.VerifiedLegacy:
@@ -201,12 +201,13 @@ func (s *threadState) apply(id string, act *awid.SignedThreadAct) bool {
 	case awid.ThreadResolve, awid.ThreadReopen:
 		resolved := act.Act == awid.ThreadResolve
 		// The person asked may resolve over their open question: that drops it.
-		drops := open != nil && resolved && open.person.is(sender)
+		recipient := threadIdentity{act.ToDID, act.ToStableID}
+		drops := open != nil && resolved && open.person.is(sender) && open.asker.is(recipient)
 		if (open != nil && !drops) || s.Resolved == resolved {
 			return false
 		}
 		peer := s.resolutionPeer(sender.id())
-		if peer == "" || (len(s.Questions) == 0 && peer != (threadIdentity{act.ToDID, act.ToStableID}).id()) {
+		if peer == "" || (len(s.Questions) == 0 && peer != recipient.id()) {
 			return false
 		}
 		if drops {
