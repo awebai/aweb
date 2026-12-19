@@ -76,6 +76,14 @@ func TestFoundersFirstOrganisationStartUsesTheHolder(t *testing.T) {
 	}
 	start := founderSeatStart(t, ctx, founder, team, nil)
 
+	// Keep the person's signer open across the holder's exclusive founder-home
+	// operation, as a long-running mail command would.
+	signer, err := orgcreate.OpenFounderPerson(ctx, selection.Home, selection.Domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer signer.Close()
+
 	// The holder signs through the published service. The fixture exercises the
 	// protocol with the founder, enrolled machine and holder under one test account.
 	holderCtx, stop := context.WithCancel(ctx)
@@ -85,6 +93,9 @@ func TestFoundersFirstOrganisationStartUsesTheHolder(t *testing.T) {
 	first := start("founder-first", "false")
 	if !first.Result.OK || first.Receipt.Steps["connect"].State != "done" || first.Receipt.Binding["person"] != selection.ID {
 		t.Fatalf("first seat: %+v", first)
+	}
+	if did, _, err := signer.Sign([]byte("after the holder admitted the seat"), "check the retained founder signer"); err != nil || did != signer.DIDKey {
+		t.Fatalf("founder signer after admission: %s, %v", did, err)
 	}
 	refused := start("founder-first", "false")
 	refused.requireUnconnected(t, nameTaken)
