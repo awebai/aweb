@@ -3,7 +3,7 @@ import "../scripts/test-file-tmpdir.mjs";
 // Real git remotes and the real CLI; the directory holds nothing but the file.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -20,16 +20,18 @@ import { unsubmittedPaste } from "../lib/session-input-lock.mjs";
 
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
 
-test("organisation start selects delegated admission for an own-domain team", () => {
+test("organisation start selects delegated admission for an own-domain team", (t) => {
   const state = mkdtempSync(join(tmpdir(), "admission-"));
+  t.after(() => rmSync(state, { recursive: true, force: true }));
   const founder = { founder_home: join(state, "founding") };
   assert.deepEqual(admissionSettings(founder, state), { team_key_holder: true });
   assert.deepEqual(admissionSettings({}, state), { team_key_holder: true });
   assert.equal(existsSync(join(state, "invitations")), false);
 });
 
-test("organisation start selects the invitation route for a hosted team", () => {
+test("organisation start selects the invitation route for a hosted team", (t) => {
   const state = mkdtempSync(join(tmpdir(), "admission-"));
+  t.after(() => rmSync(state, { recursive: true, force: true }));
   const route = admissionSettings({ hosted_team: true }, state);
   assert.deepEqual(Object.keys(route), ["hosted_invitation_file"]);
   assert.ok(route.hosted_invitation_file.startsWith(join(state, "invitations") + "/"));

@@ -39,7 +39,11 @@ class GitFixture:
         git(self.repo, "fetch", "origin")
         (self.repo / "scripts").mkdir()
         (self.repo / "scripts/candidate-suite.sh").write_text(
+            'all_stages="static checks user-paths unit artifacts integration"\n'
             "checks() {\n run lint-fixture\n}\n"
+        )
+        (self.repo / "scripts/candidate-docker-gate.sh").write_text(
+            'CANDIDATE_STAGES="static checks user-paths unit artifacts integration"\n'
         )
         (self.repo / "Makefile").write_text(
             'lint-fixture:\n\t@echo "All checks passed!"\n'

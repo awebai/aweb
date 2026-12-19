@@ -111,7 +111,11 @@ func readTeamLeaveRequest(signed []byte) (*agentLeaveRequest, error) {
 		return nil, seatBindingInputRefusal("request.certificate: %v", err)
 	}
 	signature, err := signaturewire.DecodeStdStrict(encoded)
-	if err != nil || !ed25519.Verify(key, []byte(teamLeaveRequestType+text), signature) {
+	if err != nil || !signaturewire.Verify(signaturewire.Proof{
+		PublicKey: key,
+		Payload:   []byte(teamLeaveRequestType + text),
+		Signature: signature,
+	}) {
 		return nil, seatBindingMismatch("the request is not signed by the agent whose certificate it carries")
 	}
 	digest := sha256.Sum256(signed)
