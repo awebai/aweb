@@ -652,3 +652,67 @@ func TestCrossRegistryOptionalBindingRetainsServerRouting(t *testing.T) {
 		t.Fatalf("signed target = %q, binding = %q/%q", envelope.To, envelope.ToStableID, envelope.ToDID)
 	}
 }
+
+func TestCrossRegistryRecipientUsesConfiguredPinWhenAllowed(t *testing.T) {
+	for _, tc := range []struct {
+		name, identityDomain, dnsOutcome string
+		wantPin                          bool
+	}{
+		{"own domain ignores DNS", "alpha.example.com", "refused", true},
+		{"foreign domain without a record", "home.example.com", "nxdomain", true},
+		{"addressless home without a record", "", "nxdomain", true},
+		{"temporary discovery failure", "home.example.com", "servfail", true},
+		{"DNS timeout", "home.example.com", "timeout", true},
+		{"unreachable DNS resolver", "home.example.com", "unreachable", true},
+		{"connection refused by DNS transport", "home.example.com", "connection_refused", true},
+		{"refused DNS response", "home.example.com", "refused", false},
+		{"malformed DNS response", "home.example.com", "malformed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newCrossRegistryFixture(t, false, false)
+			const address = "alpha.example.com/alice"
+			transport, err := fx.resolver.External.HTTPFactory(fx.extOrigin, nil, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pinReads := 0
+			pin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				pinReads++
+				resp, err := transport.Transport.RoundTrip(req)
+				if err != nil {
+					t.Errorf("fixture evidence: %v", err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				defer resp.Body.Close()
+				w.WriteHeader(resp.StatusCode)
+				_, _ = io.Copy(w, resp.Body)
+			}))
+			defer pin.Close()
+			if err := fx.resolver.Registry.TrustRegistryOrigin(pin.URL); err != nil {
+				t.Fatal(err)
+			}
+			if tc.identityDomain == "" {
+				err = fx.resolver.Registry.SetFallbackRegistryURL(pin.URL)
+			} else {
+				err = fx.resolver.Registry.SetIdentityRegistryURL(pin.URL, tc.identityDomain)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			fx.resolver.External.TXTResolver = crossRegistryStubTXT{
+				"_awid.alpha.example.com": {Outcome: tc.dnsOutcome},
+			}
+			got, err := fx.resolver.ResolveRecipient(context.Background(), address)
+			if !tc.wantPin {
+				if !IsFederationReason(err, "sender_registry_discovery_failed") || pinReads != 0 {
+					t.Fatalf("lookup = %+v, %v, pin reads = %d", got, err, pinReads)
+				}
+				return
+			}
+			if err != nil || got.DID != fx.rotatedDIDKey || got.StableID != fx.didAW || got.RegistryURL != pin.URL || pinReads != 4 {
+				t.Fatalf("lookup = %+v, %v, pin evidence reads = %d, want all four fresh reads", got, err, pinReads)
+			}
+		})
+	}
+}

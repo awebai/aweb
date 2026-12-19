@@ -270,8 +270,9 @@ func (r *ChainResolver) resolveIdentifier(ctx context.Context, identifier string
 	return identity, nil
 }
 
-// ResolveRecipient binds an outbound address using fresh evidence from the
-// recipient namespace's authority, even when that authority is the home registry.
+// ResolveRecipient binds an outbound address using the configured own-domain
+// pin or its foreign authority, with a configured fallback on DNS absence
+// or availability failures. All three cases require fresh evidence.
 func (r *ChainResolver) ResolveRecipient(ctx context.Context, identifier string) (*ResolvedIdentity, error) {
 	_, _, teamMember := splitTeamMemberReference(identifier)
 	if r.External == nil || teamMember || !strings.Contains(identifier, "/") {
@@ -280,7 +281,7 @@ func (r *ChainResolver) ResolveRecipient(ctx context.Context, identifier string)
 
 	// No checkpoint is carried across sends. The receiving service independently
 	// checks the binding when admitting the message.
-	evidence, origin, err := r.External.FetchContactEvidenceWithOrigin(ctx, identifier, 1, nil)
+	evidence, origin, err := r.External.fetchEvidenceWithOrigin(ctx, identifier, 1, nil, "recipient_identity_not_found", true, r.Registry)
 	if err == nil {
 		pub, keyErr := ExtractPublicKey(evidence.CurrentDIDKey)
 		if keyErr != nil {
