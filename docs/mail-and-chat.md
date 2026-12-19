@@ -74,6 +74,13 @@ The output includes a `message_id` and `conversation_id`. Preserve both in
 machine integrations: the message id identifies one immutable item; the
 conversation id identifies the thread and its stored participant route.
 
+`aweb mail send --to-did DID --subject TITLE --body-file FILE` can start a
+plaintext thread with one verified member of the sending team. The client
+checks the member's current key at the address namespace's registry. For an
+addressless member, it checks the sending agent's verified responsible person
+at the agent's identity registry. The current key must match the team's active
+certificate. Use a concrete address for encrypted first contact.
+
 ### Continuing a thread
 
 Answer in the conversation: `aw mail reply <message_id> --body-file <file>`. Start a new thread only for a new topic: `aw mail send --to <recipient> --subject <subject> --body-file <file>`.
