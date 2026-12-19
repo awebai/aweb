@@ -145,6 +145,24 @@ func TestMailReplyRefusesE2EEWithADamagedKeyringBeforeAnyRequest(t *testing.T) {
 	}
 }
 
+// Live drafts exist only in a plaintext conversation, so the server has read
+// their text: a reply that replaces them is never sent encrypted. Asking for
+// both is refused before any request.
+func TestMailReplyRefusesADraftMessageIDWithE2EEBeforeAnyRequest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	home, key, requests := unconfirmedHome(t, ctx, w)
+	addKey(t, ctx, home, key)
+	r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", home.Root, "--team", w.teamID, "mail", "reply", "m-1", "--e2ee",
+		"--draft-message-id", "8f0c8c1e-6a4e-4d47-9a51-6c6f1b1d2a10", "--body-file", bodyFile(t, "x"), "--json")
+	if r.exit != 2 || !strings.Contains(string(r.stdout), "plaintext") || requests() != 0 {
+		t.Fatalf("--e2ee with --draft-message-id: exit %d, %d requests; stdout=%s", r.exit, requests(), r.stdout)
+	}
+}
+
 // Replying to mail this identity sent is refused with aw's guidance to
 // continue the conversation instead; a subject is refused before any request.
 func TestMailReplyRefusesOwnMailAndASubject(t *testing.T) {

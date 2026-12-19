@@ -352,7 +352,7 @@ the draft, not that a reader got it.
 | --- | --- |
 | `404` | The conversation does not exist, or the caller is not a participant. The answer is the same for both. |
 | `409` | The conversation is end-to-end encrypted (the server would read the text), or a mail with this `message_id` is stored in this conversation. |
-| `429` | The same sender sent a draft of this `message_id` less than 100 ms ago. The server checks this before it reads anything. Wait, then send the newest draft. `aweb mail draft --stdin` starts each send 100 ms after the last one ended. |
+| `429` | The same sender sent a draft of this `message_id` less than 100 ms ago, or more than 30 drafts across its mails in this second (with `Retry-After`). The server checks both before it reads anything. Wait, then send the newest draft. `aweb mail draft --stdin` starts each send 100 ms after the last one ended. |
 | `422` | A field is malformed, the conversation is not a mail conversation, or `in_reply_to` is not a mail of this conversation. |
 | `503` | The server has no Redis, or Redis did not take the draft. Do not retry a draft: send the next one. |
 
@@ -392,6 +392,10 @@ Drafts stay on the server that took them: a participant on another aweb server
 gets none. The wake path is unchanged; a wake still carries no content
 (`server/src/aweb/agent_wake.py`). `aweb mail draft` sends a draft, and
 `aweb events stream --json` prints each `message_draft` event as one line.
+
+A draft exists only in a plaintext conversation, so the server has read its
+text. The reply that replaces drafts is therefore never encrypted:
+`aweb mail reply --draft-message-id` refuses `--e2ee` before any request.
 
 ### Questions in a thread
 
