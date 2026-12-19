@@ -425,7 +425,7 @@ async def list_agents(
 
     rows = await aweb_db.fetch_all(
         f"""
-        SELECT a.agent_id, a.team_id, a.certificate_id, a.alias, a.did_key,
+        SELECT a.agent_id, a.certificate_id, a.alias, a.did_key,
                projected.did_aw, projected.address,
                a.human_name, a.agent_type, a.human_verified_key, a.identity_scope,
                a.inbound_mode, a.status,

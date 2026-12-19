@@ -672,8 +672,8 @@ async def members_in_standing(
 
     current_membership's standing rule for a listing: one standing read for
     the team, never one per member (docs/identity-messaging-contract.md:93-96).
-    Each row carries team_id and certificate_id; an unavailable read fails
-    closed as it does for one member.
+    Each row carries certificate_id; an unavailable read fails closed as it
+    does for one member.
     """
     certificate_ids = {
         cid for row in rows if (cid := str(row.get("certificate_id") or "").strip())
@@ -681,12 +681,26 @@ async def members_in_standing(
     standings = await read_certificate_standings(
         registry_client, team_id, certificate_ids, request=request
     )
-    return [
-        row
-        for row in rows
-        if not (cid := str(row.get("certificate_id") or "").strip())
-        or _with_certificate_standing(row, team_id, cid, standings[cid]).get("team_id")
-    ]
+    listed = []
+    for row in rows:
+        cid = str(row.get("certificate_id") or "").strip()
+        if not cid:
+            listed.append(row)
+            continue
+        standing = standings[cid]
+        if standing.state is CertificateStandingState.UNAVAILABLE:
+            _with_certificate_standing(row, team_id, cid, standing)  # raises 503
+        if standing.state is CertificateStandingState.ACTIVE:
+            listed.append(row)
+    if len(listed) < len(rows):
+        # Revocation keeps the runtime row (docs/aweb-sot.md:1564-1567), so a
+        # listing meets it on every request: one line, not one per member.
+        logger.debug(
+            "Listing for %s omits %d members not in standing",
+            team_id,
+            len(rows) - len(listed),
+        )
+    return listed
 
 
 def _with_certificate_standing(
