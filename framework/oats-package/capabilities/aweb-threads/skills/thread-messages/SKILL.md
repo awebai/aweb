@@ -18,9 +18,11 @@ in the choices. Use the pinned client.
 "$AWEB_STANDING_CLIENT" mail answer <question_message_id> <choice>
 ```
 
-The person answers in the app or with the answer command. Read the
-verified answer in the thread. A reply in words may settle the matter.
-If it does, withdraw the question as its author.
+The person can pick a choice in the app or with the answer command.
+Their verified plain reply in the thread also closes the question.
+If their words leave the decision open, respond and ask again.
+
+Withdraw a question that is still open when you no longer need the answer.
 
 ```bash
 "$AWEB_STANDING_CLIENT" mail withdraw <question_message_id>

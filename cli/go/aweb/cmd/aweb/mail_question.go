@@ -19,6 +19,8 @@ const (
 	questionOpen      = "open"
 	questionAnswered  = "answered"
 	questionWithdrawn = "withdrawn"
+	// The person asked resolved the thread and gave no answer.
+	questionDropped = "dropped"
 )
 
 // threadState is what a thread's signed mail says of its questions, read the
@@ -36,7 +38,9 @@ type threadState struct {
 }
 
 // threadQuestion is one question of a thread. ClosedBy is the message that
-// answered or withdrew it.
+// answered, withdrew or dropped it. An answered question with no Choice was
+// answered in words: ClosedBy is the person's mail that says them. A dropped
+// question's ClosedBy is the person's resolution of the thread.
 type threadQuestion struct {
 	MessageID string   `json:"message_id"`
 	To        string   `json:"to"`
@@ -108,6 +112,26 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage, binding 
 					}
 				}
 			}
+			if open := state.open(); open != nil {
+				// The person's own words answer the question asked of them.
+				switch message.VerificationStatus {
+				case awid.Verified, awid.VerifiedCustodial:
+					if sender, recipient := message.SignedMailParties(); sender == open.person.stableID && recipient == open.asker.id() {
+						open.State, open.ClosedBy = questionAnswered, id
+					}
+				case awid.Failed, awid.VerifiedLegacy:
+				default:
+					if message.FromStableID == open.person.stableID {
+						// It may be their answer: what comes after it waits for it.
+						state.Unknown = fmt.Sprintf("message %s cannot be checked (%s)", id, message.VerificationStatus)
+					}
+				}
+				if state.Unknown != "" {
+					break
+				}
+			}
+			// A mail the server repeats after a later question is no answer to it.
+			counted[id] = true
 			continue
 		}
 		if message.VerificationStatus == awid.Failed || message.VerificationStatus == awid.VerifiedLegacy {
@@ -179,12 +203,18 @@ func (s *threadState) apply(id string, act *awid.SignedThreadAct) bool {
 		open.State, open.ClosedBy = questionWithdrawn, id
 	case awid.ThreadResolve, awid.ThreadReopen:
 		resolved := act.Act == awid.ThreadResolve
-		if open != nil || s.Resolved == resolved {
+		// The person asked may resolve over their open question: that drops it.
+		recipient := threadIdentity{act.ToDID, act.ToStableID}
+		drops := open != nil && resolved && open.person.is(sender) && open.asker.is(recipient)
+		if (open != nil && !drops) || s.Resolved == resolved {
 			return false
 		}
 		peer := s.resolutionPeer(sender.id())
-		if peer == "" || (len(s.Questions) == 0 && peer != (threadIdentity{act.ToDID, act.ToStableID}).id()) {
+		if peer == "" || (len(s.Questions) == 0 && peer != recipient.id()) {
 			return false
+		}
+		if drops {
+			open.State, open.ClosedBy = questionDropped, id
 		}
 		s.Resolved = resolved
 		if resolved {
@@ -426,7 +456,8 @@ func newMailAskCmd() *cobra.Command {
 		Long: "Ask the person you answer to a question, with up to five choices.\n\n" +
 			"It starts a thread titled by --subject, or asks in the thread --conversation-id\n" +
 			"names, which has one open question at a time. The person answers with a choice,\n" +
-			"or replies; their answer arrives as mail.",
+			"or in words: their next mail in the thread closes the question. Either way the\n" +
+			"answer arrives as mail. If their words did not answer it, ask again.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var parentID string
@@ -564,8 +595,13 @@ func questionThread(ctx context.Context, c messaging, questionID string) (string
 // closedRefusal says how a question was closed, to who would close it
 // otherwise.
 func closedRefusal(question *threadQuestion) error {
-	if question.State == questionAnswered {
+	switch {
+	case question.State == questionAnswered && question.Choice == 0:
+		return refuse("question_closed", "this question is answered already, in words: message %s", question.ClosedBy)
+	case question.State == questionAnswered:
 		return refuse("question_closed", "this question is answered already: %d. %s", question.Choice, question.Choices[question.Choice-1])
+	case question.State == questionDropped:
+		return refuse("question_closed", "this question was dropped: its thread was resolved without an answer")
 	}
 	return refuse("question_closed", "this question was withdrawn")
 }
@@ -578,7 +614,10 @@ func newMailAnswerCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "answer <message-id> <choice>",
 		Short: "Answer a question sent to you, by the number of a choice",
-		Args:  cobra.ExactArgs(2),
+		Long: "Answer a question sent to you, by the number of a choice.\n\n" +
+			"To answer in words, write in its thread (aweb mail reply, or aweb mail send\n" +
+			"--conversation-id): your next mail there closes the question.",
+		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := commandContext(cmd)
 			c, err := newContinuationClient(ctx, cmd, keysUnused)
@@ -678,13 +717,18 @@ func newMailWithdrawCmd() *cobra.Command {
 // newMailResolveCmd marks a thread resolved, or, with reopen, no longer.
 func newMailResolveCmd(reopen bool) *cobra.Command {
 	var human, humanDomain string
-	use, short, act, body := "resolve", "Mark a thread resolved when it has no open question", awid.ThreadResolve, "Resolved."
+	use, short, act, body := "resolve", "Mark a thread resolved", awid.ThreadResolve, "Resolved."
+	long := "Mark a thread resolved.\n\n" +
+		"An agent's open question keeps the agent from it: the agent withdraws the\n" +
+		"question first. The person asked may resolve over it: that drops the question,\n" +
+		"which then reads as dropped, not as answered."
 	if reopen {
-		use, short, act, body = "reopen", "Reopen a resolved thread", awid.ThreadReopen, "Reopened."
+		use, short, long, act, body = "reopen", "Reopen a resolved thread", "", awid.ThreadReopen, "Reopened."
 	}
 	cmd := &cobra.Command{
 		Use:   use + " <conversation-id>",
 		Short: short,
+		Long:  long,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := commandContext(cmd)
@@ -702,8 +746,10 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 			if err := unknownThread(state); err != nil {
 				return err
 			}
-			if state.open() != nil {
-				return refuse("question_open", "this thread has an open question: %s", state.open().MessageID)
+			// The person asked is never refused for their own open question: their
+			// resolve drops it, and their reopen finds the thread open already.
+			if open := state.open(); open != nil && !open.person.is(c.identity()) {
+				return refuse("question_open", "this thread has an open question: %s", open.MessageID)
 			}
 			req, err := threadMail(conversationID, messages, awid.ThreadAct{Act: act}, body)
 			if err != nil {
@@ -760,9 +806,15 @@ func formatThreadState(state threadState) string {
 		case questionOpen:
 			fmt.Fprintf(&sb, "Open question %s\n%sAnswer it with: aweb mail answer %s <number>\n", id, numberedChoices(question.Choices), id)
 		case questionAnswered:
+			if question.Choice == 0 {
+				fmt.Fprintf(&sb, "Question %s was answered in words: message %s\n", id, termtext.Line(question.ClosedBy))
+				continue
+			}
 			fmt.Fprintf(&sb, "Question %s was answered: %d. %s\n", id, question.Choice, question.Choices[question.Choice-1])
 		case questionWithdrawn:
 			fmt.Fprintf(&sb, "Question %s was withdrawn.\n", id)
+		case questionDropped:
+			fmt.Fprintf(&sb, "Question %s was dropped: the thread was resolved without an answer.\n", id)
 		}
 	}
 	if state.Resolved {

@@ -229,9 +229,18 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 	} else if p != nil {
 		return newPersonMessaging(ctx, cmd, p, use)
 	}
-	home, err := selectedHome(cmd)
+	home, err := selectedMessagingHome(cmd)
 	if err != nil {
 		return messaging{}, err
+	}
+	if home.State == standinghome.StateGrantSeat {
+		// A seat holds no keyring: it would encrypt and decrypt through its
+		// resident's custody, never with keys of its own.
+		c, service, err := grantSeatClient(ctx, home, selectedTeam(cmd))
+		if err != nil {
+			return messaging{}, err
+		}
+		return messaging{Client: c, Service: service, Home: home}, nil
 	}
 	var keys *standinghome.EncryptionKey
 	keyring := false

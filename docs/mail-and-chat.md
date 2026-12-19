@@ -341,9 +341,33 @@ is authenticated like a mail send (a grant needs `mail.send`).
 | `message_id` | The ID that the final mail will have. The author chooses it before the first draft and sends the mail with the same `message_id`. |
 | `in_reply_to` | The mail of this conversation that the draft answers. Required. |
 | `seq` | 1 for the first draft of a `message_id`, then one more for each draft. |
-| `kind` | `text` (default): the whole text of the mail so far. `thinking`: one line that says what the author does now; a new line replaces the one before. |
-| `text` | The whole text so far, never a delta. At most 32 KiB. |
+| `kind` | What the draft is: one of the kinds in the table below, and no other (`422`). Default `text`. |
+| `text` | The whole text so far, never a delta. At most 32 KiB. Empty for a mark. For a `step`, one line of at most 120 characters, or empty. |
 | `final` | `true` on the last draft of a `message_id`. Default `false`. |
+
+A reader knows what a draft is from its `kind`, never from the order or the
+time of the drafts. All the drafts of one `message_id` share one place on the
+reader's screen. That place holds two things: the mail so far, and one status.
+A `text` draft is the mail so far and replaces the `text` draft before. A
+draft of every other kind is a status: it says what the author does now,
+replaces the status before, and leaves the mail so far as it is.
+
+| `kind` | What it is | `text` | What a reader may show |
+| --- | --- | --- | --- |
+| `text` | The mail so far. | The whole text of the mail so far. | That text, as the mail being written, until the mail arrives. |
+| `thinking` | One line that the author wrote about what it does now. | The line. | The line, as plain text, as the status. |
+| `model_thinking` | The thinking of the author's model, as the model's service gives it. It is never part of the mail. | The whole thinking text so far of the model's present step. | That text, as plain text and apart from the mail, as the status. |
+| `step` | The author started one step of work with a tool. | The author's own description of the step: one line of plain text, at most 120 characters, or empty. | The line, as plain text, as the status; for an empty line, the reader's own words for a step of work. |
+| `received` | A mark: the author has the mail that the draft answers, and has not read it yet. | Empty. | The reader's own words that the mail was received. |
+| `thinking_started` | A mark: the author's model thinks now, when it starts on the mail and again when a step has its result. | Empty. | The reader's own words that the author is thinking. |
+
+The server takes these kinds and no other. A mark says only that a thing
+happened: it has no text and is never `final` (`422`). A `step` is never
+`final`, and its text has no line break or control character (the Unicode
+categories Cc, Zl and Zp) and at most 120 characters (`422`). The text of a
+`step` is the author's words about the step, never the command that runs, its
+input or its result. A status can come after a `text` draft: the author wrote
+part of the mail and is working again.
 
 The answer is `202` with `{"status": "accepted"}`. It means that the server took
 the draft, not that a reader got it.
@@ -382,7 +406,12 @@ author is the participant that it expects, and never treats it as a mail.
 Rules for a reader:
 
 - Use an event only when its `seq` is above the last `seq` that it used for
-  that `message_id`. A slow stream gets only the newest draft of each mail.
+  that `message_id`. A slow stream gets only the newest `text` draft and the
+  newest status of each mail.
+- Show the newest status with the mail so far. A newer `text` draft with more
+  text ends the status: the author writes the mail again.
+- Show the text of a `thinking`, `model_thinking` or `step` draft as plain
+  text, never as markup or a link.
 - When the mail with that `message_id` arrives, it replaces the draft. Ignore
   every later draft of that ID.
 - After `final`, wait for the mail a short time (10 s is enough) and then drop
@@ -427,24 +456,46 @@ about that parent's links.
 
 ### Questions in a thread
 
-An agent asks the person it answers to a question with up to five choices, and
-the person's signed choice answers it. `aweb mail ask`, `answer`, `withdraw`,
-`resolve` and `reopen` each send one ordinary plain mail in the thread. Its
-body says in words what it does, for a reader that knows no more, and its
-signed payload carries one more field, `thread_act`:
+An agent asks the person it answers to a question with up to five choices. The
+person answers it with a signed choice, or in words: their next plain mail in
+the thread. `aweb mail ask`, `answer`, `withdraw`, `resolve` and `reopen` each
+send one ordinary plain mail in the thread. Its body says in words what it
+does, for a reader that knows no more, and its signed payload carries one more
+field, `thread_act`:
 
 | `thread_act` | Who | Counts when |
 |---|---|---|
 | `{"act":"ask","choices":["Red","Blue"]}` | the agent, to its person | no question is open and the thread is not resolved |
 | `{"act":"answer","choice":2,"question":"MESSAGE_ID","text":"Blue"}` | the person asked | that question is open, and `text` is its choice of that number |
+| none: a plain mail | the person asked, to the asker | a question to them is open: their words answer it |
 | `{"act":"withdraw","question":"MESSAGE_ID"}` | the agent that asked | that question is open |
 | `{"act":"resolve"}`, `{"act":"reopen"}` | either participant | no question is open and the requested state differs |
+| `{"act":"resolve"}` | the person asked, to the asker | a question to them is open: it drops the question and resolves the thread |
 
 Choices are numbered from 1. There are one to five, all different, each one
 line of at most 200 printable characters. The field is canonical JSON, as the
 payload is: one with another field, a name given twice or a value spelled
 otherwise is no act, and the mail is ordinary mail. A typed "2" is ordinary
-mail too.
+mail too: it takes no choice.
+
+**An answer in words.** While a question is open, the next plain mail the
+person asked signs to its asker in the thread closes it. The question is
+`answered`, with no `choice`, and `closed_by` names that mail. A client that
+signs both parties can send this as ordinary mail. The agent receives the
+words as ordinary mail. When they do not answer
+the question, it asks again. The asker's own plain mail leaves its question
+open, and so does a plain mail that came before the question. A choice after
+the words is refused `question_closed`. A client that does not know this rule
+still reads the question as open until the agent withdraws it.
+
+**A dropped question.** The person asked may resolve the thread while the
+question to them is open. They send the resolve to the asker. It is the same
+mail as any resolve (`{"act":"resolve"}`, the body `Resolved.`). It closes the
+question as `dropped`, and `closed_by` and the thread's `resolved_by` both
+name that mail. `dropped` is not `answered`: the agent has no answer and goes
+on without one. The asker is still refused `question_open`: it withdraws its
+question before it resolves. A reopen leaves the question dropped, and the
+agent may ask again.
 
 The server retains the original signed mail in thread history. It classifies
 verified resolve and reopen notices with the exact state-only body and the
@@ -464,7 +515,8 @@ order, and from signed content alone:
 - `verified` and `verified_custodial` mail counts. `failed` and
   `verified_legacy` mail does not. An act with any other status is not settled:
   the thread's state is unknown from there, and nothing that depends on it is
-  sent.
+  sent. The same holds for a plain mail that names the person asked as its
+  sender while a question to them is open: it may be their answer.
 - Before a question has been asked, a resolution or reopen must name both
   parties in its signed payload. The participant-authorized conversation
   index supplies the two native participant IDs. Verified ordinary mail must
@@ -486,8 +538,10 @@ nothing that needs a person's own confirmation.
 that set the current resolution. Read that mail for its author and timestamp.
 Reopening clears `resolved_by`. Each question has its `message_id`, `to`
 (the addressee's stable ID), `text`, `choices`, and `state` (`open`,
-`answered` or `withdrawn`). `closed_by` names the answer or withdrawal and
-`choice` gives the selected number on an answer.
+`answered`, `withdrawn` or `dropped`). `closed_by` names the answer, the
+withdrawal or the resolve that dropped it, and `choice` gives the selected
+number on an answer. An answered question with no
+`choice` was answered in words: read the mail that `closed_by` names.
 
 `text` comes from the signed body with the exact numbered suffix for its
 signed choices removed. If the body lacks that suffix, `text` is null and
