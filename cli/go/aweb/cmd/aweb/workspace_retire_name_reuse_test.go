@@ -89,7 +89,7 @@ func TestWorkspaceRetireFounderReleasesTheNameForAFreshSeat(t *testing.T) {
 		t.Fatal(err)
 	}
 	const body = "Keep this in the old conversation."
-	sent := runCommandLine(t, resolver, peer.Root, "mail", "send", "--to", "seat-agent", "--subject", "First incarnation",
+	sent := runCommandLine(t, resolver, peer.Root, "mail", "send", "--to", "seat-agent", "--subject", "Before retirement",
 		"--body", body, "--team", team.ID).thread(t)
 	show := func(home string) commandRun {
 		return runCommandLine(t, resolver, home, "mail", "show", "--conversation-id", sent.ConversationID, "--team", team.ID)
