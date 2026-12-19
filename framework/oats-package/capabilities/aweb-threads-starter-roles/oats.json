@@ -1,0 +1,13 @@
+{
+  "capability": "aweb.threads-starter-roles",
+  "version": "0.1.0",
+  "description": "Optional starter roles and routing for organisations that choose them.",
+  "compatibility": {
+    "oats": ">=0.71.0-0"
+  },
+  "requires": [],
+  "requiresLayers": [
+    "messaging"
+  ],
+  "inject": "injects/starter-roles.md"
+}
