@@ -438,6 +438,69 @@ describe("channel-core dispatchAgentEvent", () => {
     expect(rosterRequests).toHaveBeenCalledTimes(1);
   });
 
+  test("shares a live roster within an inbox presentation and reads it again for the next one", async () => {
+    const teamID = "backend:acme.com";
+    const seed = b64ToBytes(vectors.seed);
+    const carolSeed = new Uint8Array(32).fill(7);
+    const carolDID = computeDIDKey(ed.getPublicKey(carolSeed));
+    const members = [
+      { alias: "alice", did_key: vectors.did, identity_scope: "local" },
+      { alias: "carol", did_key: carolDID, identity_scope: "local" },
+    ];
+    const rosterReads = vi.fn()
+      .mockResolvedValueOnce({ team_id: teamID, agents: members })
+      .mockResolvedValueOnce({ team_id: teamID, agents: [members[1]], has_more: true })
+      .mockResolvedValueOnce({ team_id: teamID, agents: [members[1]] });
+    async function batch(prefix: string) {
+      return Promise.all([members[0], members[0], members[1]].map(async (member, index) => {
+        const env: MessageEnvelope = {
+          from: member.alias, from_did: member.did_key, to: self.alias, to_did: self.did,
+          type: "mail", subject: "Roster", body: "A teammate's message",
+          timestamp: "2025-01-01T00:00:00Z", message_id: `${prefix}-${index}`,
+        };
+        return {
+          message_id: env.message_id, from_alias: member.alias, to_alias: self.alias,
+          from_did: env.from_did, to_did: self.did, subject: env.subject, body: env.body,
+          priority: "normal", created_at: env.timestamp, signing_key_id: member.did_key,
+          signed_payload: canonicalJSON(env), signature: await signMessage(index === 2 ? carolSeed : seed, env),
+        };
+      }));
+    }
+    const inboxReads = vi.fn()
+      .mockResolvedValueOnce({ messages: [] })
+      .mockResolvedValueOnce({ messages: await batch("full") })
+      .mockResolvedValueOnce({ messages: await batch("partial") })
+      .mockResolvedValueOnce({ messages: await batch("removed") });
+    const client = {
+      hasTeamCertificateAuth: (selected: string) => selected === teamID,
+      get: vi.fn((path: string) => path === "/v1/agents" ? rosterReads(path) : inboxReads(path)),
+      getFresh: rosterReads,
+      post: vi.fn().mockResolvedValue(undefined),
+    };
+    const manager = new SenderTrustManager(client as never, {} as never, teamID, self.did, self.stableID);
+    manager.verifyResponsibility = verifyLegacyResponsibility;
+    const statuses: string[] = [];
+    const options = {
+      client: client as never, pinStore: new PinStore(), trust: manager, self,
+      onAwakening: (awakening: ChannelAwakening) => { statuses.push(awakening.meta.trust_status); },
+    };
+    const event = { type: "mail_message" } satisfies AgentEvent;
+    const dispatched = new Set<string>();
+
+    await dispatchAgentEvent(options, dispatched, event);
+    expect(rosterReads).not.toHaveBeenCalled();
+    for (const [index, expected] of [
+      ["verified", "verified", "verified"],
+      ["verification_stale", "verification_stale", "verified"],
+      ["identity_mismatch", "identity_mismatch", "verified"],
+    ].entries()) {
+      await dispatchAgentEvent(options, dispatched, event);
+      expect(rosterReads).toHaveBeenCalledTimes(index + 1);
+      expect(rosterReads).toHaveBeenLastCalledWith("/v1/agents");
+      expect(statuses.splice(0)).toEqual(expected);
+    }
+  });
+
   test("acks mail after channel delivery succeeds", async () => {
     const onAwakening = vi.fn();
     const traces: Array<Record<string, unknown>> = [];
@@ -827,13 +890,13 @@ describe("channel-core dispatchAgentEvent", () => {
       })
     ));
     const trustInternals = trustAfterReload as unknown as {
-      resolveAgentMeta(address: string): Promise<unknown>;
+      resolveAgentMeta(address: string, forceRefresh?: boolean, roster?: unknown): Promise<unknown>;
     };
     const originalResolveAgentMeta = trustInternals.resolveAgentMeta.bind(trustAfterReload);
     const resolutionLockStates: boolean[] = [];
-    vi.spyOn(trustInternals, "resolveAgentMeta").mockImplementation(async (address) => {
+    vi.spyOn(trustInternals, "resolveAgentMeta").mockImplementation(async (...args) => {
       resolutionLockStates.push(lockHeld);
-      return originalResolveAgentMeta(address);
+      return originalResolveAgentMeta(...args);
     });
     const prepareMetadata = vi.spyOn(trustAfterReload, "resolveTrustMetadata");
 
@@ -1270,10 +1333,7 @@ describe("channel-core dispatchAgentEvent", () => {
     const localDecrypt = { mailMessage: vi.fn(async () => { throw new Error("must not run"); }) };
     const client = {
       hasTeamCertificateAuth: (teamID: string) => teamID === "backend:acme.com",
-      get: vi.fn(async (path: string) => path === "/v1/agents" ? {
-        team_id: "backend:acme.com",
-        agents: [{ alias: "alice", did_key: vectors.did, identity_scope: "local" }],
-      } : {
+      get: vi.fn(async () => ({
         messages: [{
           message_id: env.message_id,
           from_agent_id: "agent-1",
@@ -1295,8 +1355,11 @@ describe("channel-core dispatchAgentEvent", () => {
           message_version: 1,
           encrypted_envelope: null,
         }],
-      }),
-      getFresh: vi.fn(),
+      })),
+      getFresh: vi.fn(async () => ({
+        team_id: "backend:acme.com",
+        agents: [{ alias: "alice", did_key: vectors.did, identity_scope: "local" }],
+      })),
       post: vi.fn().mockResolvedValue(undefined),
     };
     const authenticatedTrust = new SenderTrustManager(
@@ -1321,8 +1384,8 @@ describe("channel-core dispatchAgentEvent", () => {
     );
 
     expect(localDecrypt.mailMessage).not.toHaveBeenCalled();
-    expect(client.get).toHaveBeenCalledWith("/v1/agents");
-    expect(client.getFresh).not.toHaveBeenCalled();
+    expect(client.get).not.toHaveBeenCalledWith("/v1/agents");
+    expect(client.getFresh).toHaveBeenCalledExactlyOnceWith("/v1/agents");
     expect(onAwakening).toHaveBeenCalledWith(expect.objectContaining<Partial<ChannelAwakening>>({
       kind: "mail",
       content: env.body,
@@ -2049,10 +2112,7 @@ describe("channel-core dispatchAgentEvent", () => {
     const wrongRecipientSignature = await signMessage(b64ToBytes(vectors.seed), wrongRecipientEnv);
     const client = {
       hasTeamCertificateAuth: (teamID: string) => teamID === "backend:acme.com",
-      get: vi.fn(async (path: string) => path === "/v1/agents" ? {
-        team_id: "backend:acme.com",
-        agents: [{ alias: "alice", did_key: rosterDID, identity_scope: "local" }],
-      } : {
+      get: vi.fn(async () => ({
         messages: [{
           message_id: env.message_id,
           conversation_id: "legacy-conversation",
@@ -2069,8 +2129,11 @@ describe("channel-core dispatchAgentEvent", () => {
           signing_key_id: vectors.did,
           signed_payload: canonicalJSON(env),
         }],
-      }),
-      getFresh: vi.fn(),
+      })),
+      getFresh: vi.fn(async () => ({
+        team_id: "backend:acme.com",
+        agents: [{ alias: "alice", did_key: rosterDID, identity_scope: "local" }],
+      })),
       post: vi.fn().mockResolvedValue(undefined),
     };
     const trust = new SenderTrustManager(
@@ -2087,8 +2150,8 @@ describe("channel-core dispatchAgentEvent", () => {
       { type: "mail_message", message_id: env.message_id } satisfies AgentEvent,
     );
 
-    expect(client.get).toHaveBeenCalledWith("/v1/agents");
-    expect(client.getFresh).not.toHaveBeenCalled();
+    expect(client.get).not.toHaveBeenCalledWith("/v1/agents");
+    expect(client.getFresh).toHaveBeenCalledExactlyOnceWith("/v1/agents");
     expect(onAwakening).toHaveBeenCalledWith(expect.objectContaining<Partial<ChannelAwakening>>({
       meta: expect.objectContaining({ trust_status: "identity_mismatch", verified: "false" }),
     }));
