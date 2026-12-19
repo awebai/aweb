@@ -43,7 +43,7 @@ def _limits(monkeypatch, app, bucket, *, address, signer):
 
 def _spent(limiter) -> dict[str, int]:
     """The hits each ``bucket:key`` holds, leaving out those taken back."""
-    return {name: count for name, (_, count) in limiter._counts.items() if count}
+    return {name: entry[1] for name, entry in limiter._counts.items() if entry[1]}
 
 
 def _address_spent(limiter) -> list[str]:

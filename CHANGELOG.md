@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- AWID's default in-process rate limiter keeps each count until its own window
+  ends. A minute-bucket read used to prune hour-long counts too, so one cheap
+  read a minute reset limits such as 10 registrations an hour.
 - Live drafts of a mail (this fork). `POST
   /v1/messages/conversations/{conversation_id}/draft` shows the other
   participants of a mail conversation a mail while its author writes it: the
