@@ -104,9 +104,12 @@ func (c *Client) signEnvelope(ctx context.Context, env *MessageEnvelope) (signed
 		env.From = c.address
 	}
 	env.Timestamp = time.Now().UTC().Format(time.RFC3339)
-	msgID, err := GenerateUUID4()
-	if err != nil {
-		return signedFields{}, err
+	msgID := strings.TrimSpace(env.ChosenMessageID)
+	if msgID == "" {
+		var err error
+		if msgID, err = GenerateUUID4(); err != nil {
+			return signedFields{}, err
+		}
 	}
 	env.MessageID = msgID
 

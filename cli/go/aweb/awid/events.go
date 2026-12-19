@@ -15,9 +15,13 @@ import (
 type AgentEventType string
 
 const (
-	AgentEventConnected        AgentEventType = "connected"
-	AgentEventActionableMail   AgentEventType = "actionable_mail"
-	AgentEventActionableChat   AgentEventType = "actionable_chat"
+	AgentEventConnected      AgentEventType = "connected"
+	AgentEventActionableMail AgentEventType = "actionable_mail"
+	AgentEventActionableChat AgentEventType = "actionable_chat"
+	// AgentEventMessageDraft is a mail that its author is still writing
+	// (docs/mail-and-chat.md, "Live drafts of a mail"). It is unsigned and
+	// never stored: the mail with the same message ID replaces it.
+	AgentEventMessageDraft     AgentEventType = "message_draft"
 	AgentEventWorkAvailable    AgentEventType = "work_available"
 	AgentEventClaimUpdate      AgentEventType = "claim_update"
 	AgentEventClaimRemoved     AgentEventType = "claim_removed"
@@ -64,6 +68,11 @@ type AgentEvent struct {
 	ProducerIntent string          `json:"producer_delivery_intent,omitempty"`
 	Payload        map[string]any  `json:"payload,omitempty"`
 	Text           string          `json:"text,omitempty"`
+	// The fields of a message_draft; Text is its whole text so far.
+	InReplyTo string `json:"in_reply_to,omitempty"`
+	Seq       int    `json:"seq,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Final     bool   `json:"final,omitempty"`
 }
 
 func (e AgentEvent) IsActionableCoordination() bool {
@@ -280,6 +289,35 @@ func parseAgentEvent(eventName, data string) (AgentEvent, bool, error) {
 			SessionID:      payload.SessionID,
 			UnreadCount:    payload.UnreadCount,
 			SenderWaiting:  payload.SenderWaiting,
+		}, true, nil
+
+	case AgentEventMessageDraft:
+		var payload struct {
+			ConversationID string `json:"conversation_id"`
+			MessageID      string `json:"message_id"`
+			InReplyTo      string `json:"in_reply_to"`
+			Seq            int    `json:"seq"`
+			Kind           string `json:"kind"`
+			Text           string `json:"text"`
+			Final          bool   `json:"final"`
+			FromDID        string `json:"from_did"`
+			FromStableID   string `json:"from_stable_id"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return AgentEvent{}, false, fmt.Errorf("parse message_draft event: %w", err)
+		}
+		return AgentEvent{
+			Type:           AgentEventMessageDraft,
+			Raw:            raw,
+			ConversationID: payload.ConversationID,
+			MessageID:      payload.MessageID,
+			InReplyTo:      payload.InReplyTo,
+			Seq:            payload.Seq,
+			Kind:           payload.Kind,
+			Text:           payload.Text,
+			Final:          payload.Final,
+			FromDID:        payload.FromDID,
+			FromStableID:   payload.FromStableID,
 		}, true, nil
 
 	case AgentEventWorkAvailable:
