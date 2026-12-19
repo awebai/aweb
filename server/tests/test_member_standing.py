@@ -326,6 +326,73 @@ def test_idle_renewal_at_the_unchanged_cut_admits_again(registry, member_key):
     )
 
 
+def test_a_full_deny_view_renews_then_refuses_until_it_reaches_the_refused_cut(
+    registry, member_key
+):
+    view = FeedView(
+        issuer=registry.issuer, registry_key=registry.verify_key, max_denies=1
+    )
+    handle = registry.new_handle()
+    registry.invalidate(registry.new_handle())
+    view.apply(registry.range(0, observed=OBSERVED), now=_at(OBSERVED))
+    renewed = OBSERVED + timedelta(seconds=40)
+    idle = registry.range(1, observed=renewed)
+    raw = registry.statement(
+        cut=1, handle=handle, observed=renewed, member_did_key=member_key
+    )
+    statement = _verify(registry, raw, member_key)
+    view.apply(idle, now=_at(renewed))
+    view.admit(statement, now=_at(renewed), generation=view.generation)
+
+    registry.invalidate(handle)
+    valid_next = registry.range(1, observed=renewed)
+    _refused(
+        StandingRefusalReason.BAD_RANGE,
+        lambda: view.apply(valid_next, now=_at(renewed)),
+    )
+    view.apply(idle, now=_at(renewed))
+    assert view.resume_after() == 1
+    _refused(
+        StandingRefusalReason.INCOMPLETE,
+        lambda: view.admit(statement, now=_at(renewed), generation=view.generation),
+    )
+
+    # The earlier deny has expired, but the matching statement is still live.
+    recovered = OBSERVED + timedelta(minutes=30, seconds=1)
+    view.apply(registry.range(1, observed=recovered), now=_at(recovered))
+    assert view.resume_after() == 2
+    _refused(
+        StandingRefusalReason.DENIED,
+        lambda: view.admit(statement, now=_at(recovered), generation=view.generation),
+    )
+    current = _verify(
+        registry,
+        registry.statement(
+            cut=2,
+            handle=registry.new_handle(),
+            observed=recovered,
+            member_did_key=member_key,
+        ),
+        member_key,
+    )
+    view.admit(current, now=_at(recovered), generation=view.generation)
+
+
+def test_unqualified_time_cannot_free_space_for_another_deny(registry):
+    view = FeedView(
+        issuer=registry.issuer, registry_key=registry.verify_key, max_denies=1
+    )
+    registry.invalidate(registry.new_handle())
+    view.apply(registry.range(0, observed=OBSERVED), now=None)
+    registry.invalidate(registry.new_handle())
+    later = OBSERVED + timedelta(minutes=31)
+    _refused(
+        StandingRefusalReason.BAD_RANGE,
+        lambda: view.apply(registry.range(1, observed=later), now=_at(later)),
+    )
+    assert view.resume_after() == 1
+
+
 def test_observation_ahead_of_the_clock_refused(registry, member_key):
     statement = _verify(
         registry,

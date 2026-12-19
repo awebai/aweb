@@ -25,6 +25,7 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+from awid.log import canonical_server_origin
 from awid.team_certificate import (
     CheckedTeamCertificate,
     TeamCertificateError,
@@ -56,6 +57,7 @@ from aweb.team_auth import certificate_refusal
 logger = logging.getLogger(__name__)
 
 RETRY_AFTER_SECONDS = "5"
+MAX_NAMED_REGISTRY_DENIES = 20_000
 
 _UNAVAILABLE = frozenset(
     {
@@ -128,8 +130,10 @@ class StandingFeeds:
         reader_for: Callable[[str], object] | None = None,
         pins: Mapping[str, bytes] | None = None,
         poll_interval: float = 5.0,
+        home: str | None = None,
     ) -> None:
         self.clock = clock
+        self._home = home
         self._reader_for = reader_for
         self._pins = dict(pins or {})
         self._poll_interval = poll_interval
@@ -143,11 +147,13 @@ class StandingFeeds:
         """The issuer's follower, starting one in the background if none."""
         follower = self._followers.get(issuer)
         if follower is None and self._reader_for is not None:
+            kept = issuer == self._home or issuer in self._pins
             follower = FeedFollower(
                 issuer=issuer,
                 reader=self._reader_for(issuer),
                 clock=self.clock,
                 pinned_key=self._pins.get(issuer),
+                max_denies=None if kept else MAX_NAMED_REGISTRY_DENIES,
             )
             self._followers[issuer] = follower
             self._tasks[issuer] = asyncio.get_running_loop().create_task(
@@ -406,4 +412,5 @@ def build_standing_feeds(registry_client) -> StandingFeeds:
         ),
         reader_for=lambda issuer: RegistryFeedReader(registry_client, issuer),
         pins=member_standing_key_pins(),
+        home=canonical_server_origin(registry_client.registry_url),
     )
