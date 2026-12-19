@@ -661,6 +661,34 @@ async def current_membership(
     )
 
 
+async def members_in_standing(
+    registry_client,
+    team_id: str,
+    rows: list[Mapping[str, Any]],
+    *,
+    request: Request | None = None,
+) -> list[Mapping[str, Any]]:
+    """The rows of one team whose admitting certificate is in standing.
+
+    current_membership's standing rule for a listing: one standing read for
+    the team, never one per member (docs/identity-messaging-contract.md:93-96).
+    Each row carries team_id and certificate_id; an unavailable read fails
+    closed as it does for one member.
+    """
+    certificate_ids = {
+        cid for row in rows if (cid := str(row.get("certificate_id") or "").strip())
+    }
+    standings = await read_certificate_standings(
+        registry_client, team_id, certificate_ids, request=request
+    )
+    return [
+        row
+        for row in rows
+        if not (cid := str(row.get("certificate_id") or "").strip())
+        or _with_certificate_standing(row, team_id, cid, standings[cid]).get("team_id")
+    ]
+
+
 def _with_certificate_standing(
     row: Mapping[str, Any],
     team_id: str,

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from aweb.member_team_key import current_member_sql
+from aweb.member_team_key import current_member_sql, members_in_standing
 
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 from aweb.application_state import application_registry_client
@@ -425,7 +425,8 @@ async def list_agents(
 
     rows = await aweb_db.fetch_all(
         f"""
-        SELECT a.agent_id, a.alias, a.did_key, projected.did_aw, projected.address,
+        SELECT a.agent_id, a.team_id, a.certificate_id, a.alias, a.did_key,
+               projected.did_aw, projected.address,
                a.human_name, a.agent_type, a.human_verified_key, a.identity_scope,
                a.inbound_mode, a.status,
                e.encryption_key_id,
@@ -469,6 +470,15 @@ async def list_agents(
         ORDER BY a.alias
         """,
         identity.team_id,
+    )
+    # The roster is what a reader verifies a same-team sender against
+    # (docs/trust-model.md:617-625), so a revoked admitting certificate is not
+    # a current member here either.
+    rows = await members_in_standing(
+        application_registry_client(request.app.state),
+        identity.team_id,
+        rows,
+        request=request,
     )
 
     # Redis or grant activity can make any workspace of a listed agent the newest.
