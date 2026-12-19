@@ -813,6 +813,24 @@ current key, and DID log (`federation_external_registry.go`), and binds both
 registry holds the address, the client refuses before sending with a plain
 error naming the address and the registries that were asked.
 
+The signed payload's `from` must be the name the service gives the sender
+(`server/src/aweb/messaging/sender_address.py`): its address, or, for a team
+member with no address of its own, its team address `<team domain>/<alias>`.
+A mail that leaves the service by federation is refused when `from` is
+another name (`Federation signed_payload from does not match`,
+`server/src/aweb/federation/envelope.py`). So for a mail to an address in
+another namespace, such a member signs its team address in `from`
+(`teamAddressOutsideNamespace` in `cli/go/aweb/awid/client.go`). A mail inside
+the team's own namespace, by name or by address, signs what it signed before.
+Only mail does this today; chat does not.
+
+A sender with no did:aw (a team member known only by its did:key) still
+cannot open a conversation on another server: the receiving service accepts
+such a sender only on a conversation that it already stores
+(`local_sender_route_mismatch`, `server/src/aweb/routes/federation.py`). A
+first mail to another server needs a sender with a did:aw and an address
+published in a registry that the receiving service can discover.
+
 On the receiving side, the service verifies the sender through
 the registry selected by the client-signed sender address, independently of its
 home registry. It may reuse a complete PostgreSQL authority cohort for at most

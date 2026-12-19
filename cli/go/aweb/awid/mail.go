@@ -259,6 +259,11 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 	from := c.address
 	if c.canAttachPlainMessageSignature() {
 		from = c.signedPayloadFrom(identityTarget, payload.ToAlias != "" && !strings.Contains(payload.ToAlias, "/"))
+		// A mail to another organisation signs the name the service gives
+		// this sender there; a mail inside the organisation is unchanged.
+		if teamAddress := c.teamAddressOutsideNamespace(payload.ToAddress); teamAddress != "" {
+			from = teamAddress
+		}
 	}
 	sf, err := c.signEnvelope(ctx, &MessageEnvelope{
 		From:                          from,

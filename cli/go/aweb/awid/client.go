@@ -339,6 +339,8 @@ type Client struct {
 	plainMessageSigner      PlainMessageSigner // optional local custody signer for grant-backed plaintext mail/chat
 	custodySubject          custodySubject     // durable subject metadata for custody proof construction
 	certAlias               string             // certificate alias, used for signed payloads in cert-auth mode
+	certIdentityScope       string             // certificate identity scope ("local" or "global"), normalised
+	certMemberDIDAW         string             // certificate member did:aw, empty for a local identity
 	address                 string             // namespace/alias, used in signed envelopes
 	e2eeSenderAddress       string             // explicit address for E2EE envelopes; empty for addressless local/team identities
 	e2eeSenderAddressSet    bool
@@ -442,6 +444,8 @@ func NewWithCertificate(baseURL string, signingKey ed25519.PrivateKey, cert *Tea
 	c.teamCertHeader = certHeader
 	c.teamID = cert.Team
 	c.certAlias = strings.TrimSpace(cert.Alias)
+	c.certIdentityScope = NormalizeIdentityScope(cert.IdentityScope)
+	c.certMemberDIDAW = strings.TrimSpace(cert.MemberDIDAW)
 	return c, nil
 }
 
@@ -586,6 +590,43 @@ func (c *Client) signedPayloadFrom(identityTarget, preferAlias bool) string {
 		return strings.TrimSpace(c.did)
 	}
 	return from
+}
+
+// teamAddressOutsideNamespace is the sender address that a mail to `to`
+// signs in its `from` when `to` is an address in another namespace (another
+// organisation) and this client is a team member with no address of its own.
+// Otherwise it is empty, and the mail signs what signedPayloadFrom gives.
+//
+// The service names such a sender by its team address, `<team domain>/<alias>`
+// (server/src/aweb/messaging/sender_address.py, sender_address), and a mail
+// that leaves the service by federation must sign exactly that name
+// (server/src/aweb/federation/envelope.py, _enforce_signed_payload_binding).
+// A mail that stays on the service accepts it too: the service allows the
+// sender's alias, address, did:key or did:aw
+// (server/src/aweb/messaging/mail_send.py, _validate_signed_mail_payload).
+// A mail inside the team's own namespace is not touched, so its signed bytes
+// stay as they are. A global identity with a did:aw and no address is not
+// touched either: the service names it by no address at all.
+func (c *Client) teamAddressOutsideNamespace(to string) string {
+	if c == nil || strings.TrimSpace(c.address) != "" || c.certAlias == "" || c.teamCertificateHeader() == "" {
+		return ""
+	}
+	if c.certIdentityScope == IdentityModeGlobal && (c.certMemberDIDAW != "" || strings.TrimSpace(c.stableID) != "") {
+		return ""
+	}
+	teamDomain, _, err := ParseTeamID(c.teamID)
+	if err != nil {
+		return ""
+	}
+	to = strings.TrimSpace(to)
+	if _, _, member := splitTeamMemberReference(to); member {
+		return ""
+	}
+	domain, _, ok := splitRegistryAddress(to)
+	if !ok || domain == teamDomain {
+		return ""
+	}
+	return teamDomain + "/" + c.certAlias
 }
 
 // SetStableID sets the client's stable identifier (did:aw:...) for use
