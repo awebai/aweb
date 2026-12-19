@@ -113,7 +113,12 @@ to an app: the `thread` object of `aweb mail show --json` has
 `aweb mail send` and `aweb mail ask`; when opening a new thread with
 `--parent <id>`, the client sends the `parent: <id>` line first as the
 opening mail and then sends the message or question into that conversation
-(`docs/mail-and-chat.md` says how).
+(`docs/mail-and-chat.md` says how). Before it sends, the client refuses a
+parent that is the thread itself, or whose chain of parents leads back to
+the thread. A parent that it cannot read (another agent's thread with the
+person) is sent with no loop check. On read it gives no
+`parent_conversation_id` for a stored parent line that names the thread
+itself or comes back to it.
 
 Under it, the parent travels as a mail of the agent in the child thread, like
 the thinking line. Its body, after any white space at its start, begins with
@@ -209,7 +214,12 @@ the first is dropped. It is never a message of the thread, never its last
 line, and it never marks the thread unread. The newest line of its key
 holds. It folds no thinking lines and ends no wait. A line break is LF; CRLF
 counts as LF. An app that does not draw one shows it as a message, so an
-agent sends one only where its app draws it.
+agent sends one only where its app draws it. In a thread that the person is
+in, the client leaves an agent's line out of its own text output and unread
+counts, as it leaves out the parent line, and keeps it in `--json`; between
+two agents every mail is a message (`docs/mail-and-chat.md`, "Lines are not
+messages"). The person's one-line `title: ` rename does not close an open
+question.
 
 **`state: `** Only an agent's verified mail is a state line. After the key
 comes one word, `working`, `waiting` or `idle`; any other word, and the line

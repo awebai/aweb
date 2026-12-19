@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"unicode"
 
@@ -57,21 +58,6 @@ func parseParentLine(body string) (value string, valid bool, isParentLine bool) 
 		return v, true, true
 	}
 	return "", false, true
-}
-
-// hasAnyParentLine reports whether any decrypted message in messages has a body
-// starting with the parent-line wire prefix. Callers use it to skip resolving
-// the person's identity when a thread or inbox holds no parent lines at all.
-func hasAnyParentLine(messages []awid.InboxMessage) bool {
-	for _, msg := range messages {
-		if msg.DecryptError != "" {
-			continue
-		}
-		if _, _, ok := parseParentLine(msg.Body); ok {
-			return true
-		}
-	}
-	return false
 }
 
 // resolveThreadPersonID returns personID when known, or else the addressee of
@@ -138,13 +124,16 @@ func isAgentParentLine(msg awid.InboxMessage, personID string) bool {
 	return ok
 }
 
-// filterVisibleMessages returns messages with agent parent lines omitted,
-// preserving order.
-func filterVisibleMessages(messages []awid.InboxMessage, personID string) []awid.InboxMessage {
+// filterVisibleMessages returns messages with their lines (isThreadLine)
+// omitted, preserving order. oneThread says that messages are one thread's,
+// so a line in it is hidden also when it is not the person's own mail
+// (personInThread); an inbox's messages are of many threads.
+func filterVisibleMessages(messages []awid.InboxMessage, personID string, oneThread bool) []awid.InboxMessage {
 	personID = resolveThreadPersonID(messages, personID)
+	inThread := oneThread && personInThread(messages, personID)
 	out := make([]awid.InboxMessage, 0, len(messages))
 	for _, msg := range messages {
-		if isAgentParentLine(msg, personID) {
+		if isThreadLine(msg, personID, inThread) {
 			continue
 		}
 		out = append(out, msg)
@@ -185,10 +174,10 @@ func (m messaging) threadPersonID(ctx context.Context) string {
 }
 
 // applyVisibleThreadSummary adjusts a conversation's unread count and last
-// message summary when its full message list contains hidden agent parent
-// lines. Only incoming unread parent lines (not sent by reader) are subtracted
-// from item.UnreadCount, because the server's unread_count counts only
-// incoming unread mail.
+// message summary when its full message list contains lines (isThreadLine).
+// Only incoming unread lines (not sent by reader) are subtracted from
+// item.UnreadCount, because the server's unread_count counts only incoming
+// unread mail.
 func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.InboxMessage, personID string, reader threadIdentity) {
 	if len(messages) == 0 {
 		return
@@ -197,9 +186,10 @@ func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.Inbo
 	if personID == "" {
 		return
 	}
+	inThread := personInThread(messages, personID)
 	unreadHidden := 0
 	for _, msg := range messages {
-		if msg.ReadAt == nil && !isMessageFrom(msg, reader) && isAgentParentLine(msg, personID) {
+		if msg.ReadAt == nil && !isMessageFrom(msg, reader) && isThreadLine(msg, personID, inThread) {
 			unreadHidden++
 		}
 	}
@@ -210,11 +200,11 @@ func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.Inbo
 			item.UnreadCount = 0
 		}
 	}
-	if !isAgentParentLine(messages[len(messages)-1], personID) {
+	if !isThreadLine(messages[len(messages)-1], personID, inThread) {
 		return
 	}
 	for i := len(messages) - 1; i >= 0; i-- {
-		if isAgentParentLine(messages[i], personID) {
+		if isThreadLine(messages[i], personID, inThread) {
 			continue
 		}
 		last := messages[i]
@@ -228,4 +218,102 @@ func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.Inbo
 		return
 	}
 	item.LastMessagePreview = ""
+}
+
+// maxParentWalk bounds a walk up a chain of parents: a chain that is longer
+// than this is taken as one with no loop.
+const maxParentWalk = 32
+
+// storedParentOf is the parent that the newest parent line of conversationID
+// names, as this identity reads it, with no check for a loop. The error is the
+// service's own, so a caller can tell a conversation that it cannot read.
+func storedParentOf(ctx context.Context, c messaging, conversationID string) (string, error) {
+	messages, err := readConversation(ctx, c, conversationID)
+	if err != nil {
+		return "", err
+	}
+	personID := ""
+	if hasAnyThreadLine(messages) {
+		personID = c.threadPersonID(ctx)
+	}
+	return threadStateOfForPerson(conversationID, messages, [2]string{}, personID).ParentConversationID, nil
+}
+
+// checkParent refuses, before any mail is sent, a --parent value that cannot
+// be the parent of the thread conversationID ("" for a thread that is not
+// opened yet): the thread itself, or a thread whose own chain of parents
+// leads back to conversationID (a loop). "none" and "" pass. A parent that
+// this identity cannot read passes too, with no walk: it is most often
+// another agent's thread with the person (a lead's thread under the
+// coordinator's), and the service answers 404 to a reader that is not in a
+// conversation, also when it exists. So nothing is known of its chain, and a
+// reader drops a loop that it can see (settleParent). A parent further up the
+// chain that cannot be read ends the walk the same way.
+func checkParent(ctx context.Context, c messaging, conversationID, parent string) error {
+	if parent == "" || parent == "none" {
+		return nil
+	}
+	if parent == conversationID {
+		return refuse("parent_is_thread", "--parent %s is this thread itself, and a thread cannot be its own parent; nothing was sent", parent)
+	}
+	next, err := storedParentOf(ctx, c, parent)
+	if err != nil {
+		if code, ok := awid.HTTPStatusCode(err); ok && (code == 403 || code == 404) {
+			return nil
+		}
+		return fmt.Errorf("read the parent thread %s: %w; nothing was sent", parent, err)
+	}
+	if conversationID == "" {
+		// A thread that is not opened yet is no thread's parent: no loop.
+		return nil
+	}
+	seen := map[string]bool{parent: true}
+	for hops := 0; next != "" && hops < maxParentWalk; hops++ {
+		if next == conversationID {
+			return refuse("parent_loop", "--parent %s would make a loop: its own chain of parents leads back to this thread; nothing was sent", parent)
+		}
+		if seen[next] {
+			// A loop further up, which this thread is not in.
+			return nil
+		}
+		seen[next] = true
+		if next, err = storedParentOf(ctx, c, next); err != nil {
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// settleParent takes the parent away from state when the chain of parents
+// that starts at it comes back to conversationID: such a thread reads as a
+// top thread ("The parent of a thread": no thread becomes its own parent,
+// directly or through others). A thread that only points into a loop keeps
+// its parent. known holds the stored parents already read (conversation ID to
+// parent), and gets each one that this reads; it may be nil. A thread that
+// cannot be read ends the walk, and the parent stays.
+func settleParent(ctx context.Context, c messaging, conversationID string, state *threadState, known map[string]string) {
+	next := state.ParentConversationID
+	seen := map[string]bool{}
+	for hops := 0; next != "" && hops < maxParentWalk; hops++ {
+		if next == conversationID {
+			state.ParentConversationID = ""
+			return
+		}
+		if seen[next] {
+			return
+		}
+		seen[next] = true
+		parent, ok := known[next]
+		if !ok {
+			read, err := storedParentOf(ctx, c, next)
+			if err != nil {
+				return
+			}
+			parent = read
+			if known != nil {
+				known[next] = read
+			}
+		}
+		next = parent
+	}
 }

@@ -329,7 +329,7 @@ func TestThreadStateParentAndQuestions(t *testing.T) {
 		if state.ParentConversationID != "" {
 			t.Fatalf("unknown person should fail visible and set nothing, got %q", state.ParentConversationID)
 		}
-		if visible := filterVisibleMessages([]awid.InboxMessage{m1, p1}, ""); len(visible) != 2 {
+		if visible := filterVisibleMessages([]awid.InboxMessage{m1, p1}, "", true); len(visible) != 2 {
 			t.Fatalf("unknown person should fail visible and keep both messages, got %d", len(visible))
 		}
 	})
@@ -351,19 +351,19 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 	personID := "did:aw:person"
 	agentMsg := awid.InboxMessage{
 		MessageID: "m1", ConversationID: "conv-1",
-		FromAlias: "agent", FromStableID: "did:aw:agent",
+		FromAlias: "agent", FromStableID: "did:aw:agent", ToStableID: personID,
 		Subject: "Work", Body: "Hello there", CreatedAt: "2026-12-18T10:00:00Z",
 		VerificationStatus: awid.Verified,
 	}
 	agentParent := awid.InboxMessage{
 		MessageID: "m2", ConversationID: "conv-1",
-		FromAlias: "agent", FromStableID: "did:aw:agent",
+		FromAlias: "agent", FromStableID: "did:aw:agent", ToStableID: personID,
 		Subject: "Re: Work", Body: "parent: " + testParentUUID1, CreatedAt: "2026-12-18T10:00:01Z",
 		VerificationStatus: awid.Verified,
 	}
 	agentBadParent := awid.InboxMessage{
 		MessageID: "m3", ConversationID: "conv-1",
-		FromAlias: "agent", FromStableID: "did:aw:agent",
+		FromAlias: "agent", FromStableID: "did:aw:agent", ToStableID: personID,
 		Subject: "Re: Work", Body: "parent: invalid-still-hidden", CreatedAt: "2026-12-18T10:00:02Z",
 		VerificationStatus: awid.Verified,
 	}
@@ -375,7 +375,7 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 	}
 
 	all := []awid.InboxMessage{agentMsg, agentParent, agentBadParent, personParentText}
-	visible := filterVisibleMessages(all, personID)
+	visible := filterVisibleMessages(all, personID, true)
 	if len(visible) != 2 || visible[0].MessageID != "m1" || visible[1].MessageID != "m4" {
 		t.Fatalf("filterVisibleMessages kept %+v, want [m1, m4]", visible)
 	}

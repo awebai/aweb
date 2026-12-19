@@ -45,7 +45,8 @@ Say in the body what led to it. A thread has one open question at a time; ask
 the next in it with `--conversation-id <id>` in place of `--subject`.
 
 The person answers with a choice or in words. Their next mail in the thread
-closes your question, whatever it says. If their words did not answer it,
+closes your question, whatever it says; only a rename (a mail that is one
+`title: ` line) does not. If their words did not answer it,
 answer what they wrote and ask again. If you no longer need the answer before
 they wrote, withdraw it: `mail withdraw <message-id>`. When the matter is
 finished: `mail resolve <conversation-id>`.

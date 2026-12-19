@@ -23,8 +23,9 @@
 #
 # The script prints no key and no file of an identity home. Each check is
 # PASS, FAIL, or NEEDS-PERSON: a check that only the person of A can make
-# (mail ask asks only that person), not run, listed apart, and covered by the
-# tests that the doc names. Exit: 0 when no check failed, 1 when one failed,
+# (mail ask asks only that person, and a line is hidden only in a thread that
+# a person is in), not run, listed apart, and covered by the tests that the
+# doc names. Exit: 0 when no check failed, 1 when one failed,
 # 2 when the run was refused before its first mail, 3 when a step of the
 # script itself failed (an ERROR line: not the client's fault, but the run
 # proves less). NEEDS-PERSON does not change the exit. A FAIL always means
@@ -728,9 +729,9 @@ scenario_3() {
   begin 3 "A thread opened with mail ask --subject --parent"
   if ((!CAN_ASK)); then
     ask_needs "the first mail of mail ask --subject --parent is the parent line" "TestOpeningMailAskParentFirstAndFailureRecovery"
-    ask_needs "parent_conversation_id of the question's thread, from both sides" "TestAgentThreadParentSendAndAsk, the asker's side only (the person's side is a gap)"
-    ask_needs "the question is open, from both sides" "TestAgentThreadParentSendAndAsk, the asker's side only; TestAgentAsksItsPerson, both sides, with no parent"
-    ask_needs "unread of the person is 1, not 2" "no test for mail ask (a gap); TestAgentThreadParentSendAndAsk covers it for mail send"
+    ask_needs "parent_conversation_id of the question's thread, from both sides" "TestAgentThreadParentSendAndAsk, the asker's side; TestPersonReadsAThreadAskedWithAParent, the person's side"
+    ask_needs "the question is open, from both sides" "TestAgentThreadParentSendAndAsk, the asker's side; TestPersonReadsAThreadAskedWithAParent, the person's side; TestAgentAsksItsPerson, both sides, with no parent"
+    ask_needs "unread of the person is 1, not 2" "TestPersonReadsAThreadAskedWithAParent; TestAgentThreadParentSendAndAsk covers it for mail send"
     return
   fi
   parent_thread 1 || return
@@ -793,7 +794,7 @@ scenario_4() {
 # --- 5. Parents that cannot be ------------------------------------------------------------------
 
 scenario_5() {
-  begin 5 "A parent that is the thread itself, a loop, no conversation"
+  begin 5 "A parent that is the thread itself, a loop, one that A cannot read"
   local self x y none n0 n1 who RC_SEND
   open_thread "$B_NAME" "scratch $RUN 5 own parent" "$(body "5, a thread made its own parent")"
   self=$CONV
@@ -839,23 +840,20 @@ scenario_5() {
     fail "open the two threads of the loop" "exit $RC: $(words)"
   fi
 
-  open_thread "$B_NAME" "scratch $RUN 5 no conversation" "$(body "5, a parent that is no conversation")"
+  open_thread "$B_NAME" "scratch $RUN 5 no conversation" "$(body "5, a parent that A cannot read")"
   none=$CONV
   if is_uuid "$none"; then
+    # A parent that A cannot read is sent: the service answers 404 also for
+    # another agent's thread with the person, the usual parent of a lead's
+    # thread, so the client cannot tell it from no conversation. A reader
+    # that cannot read it either keeps it; the app drops a parent that is no
+    # thread of the person.
     local ghost
     ghost=$(q uuid)
     as_a mail send --conversation-id "$none" --parent "$ghost" --json
-    RC_SEND=$RC
-    local said
-    if ((RC != 0)); then said="refused: $(words)"; else said="sent, exit 0"; fi
+    ran "a parent that A cannot read is sent" "$none"
     for who in A B; do
-      local got
-      got=$(parent_of "$who" "$none")
-      if ((RC_SEND != 0)) || [[ $got != "$ghost" ]]; then
-        pass "a parent that is no conversation, from $who's side: no such parent (the client: $said; parent read: $(val "$got"))"
-      else
-        fail "a parent that is no conversation, from $who's side" "the client sent the line and reads $ghost, which is no conversation, as the parent" "$none"
-      fi
+      eq "a parent that A cannot read, from $who's side: read as sent" "$ghost" "$(parent_of "$who" "$none")" "$none"
     done
     show_json A "$none"
     n0=$(q msgcount "$SHOW")
@@ -989,15 +987,19 @@ scenario_7() {
 
 # --- 8. The quiet lines ----------------------------------------------------------------------------
 
+# A line is no message only in a thread that a person is in. A and B are two
+# agents, so here each line is a message: it shows, it counts, and --json
+# keeps it. That a line is hidden in a thread with the person is a check that
+# only the person can make.
 scenario_8() {
-  begin 8 "Thinking, points, state and title lines are no messages"
-  local c base_unread base_count kind line first who
+  begin 8 "Thinking, points, state and title lines between two agents are messages"
+  local c unread count kind line first who
   open_thread "$B_NAME" "scratch $RUN 8 quiet lines" "$(body "8, the one message of this thread")"
   c=$CONV
   ran "open the thread" "$c"
   is_uuid "$c" || return
-  base_unread=$(unread_of_b "$c")
-  eq "unread of B before the lines" 1 "$base_unread" "$c"
+  unread=$(unread_of_b "$c")
+  eq "unread of B before the lines" 1 "$unread" "$c"
   for kind in thinking points state title; do
     case $kind in
       thinking) line="thinking: scratch $RUN checks the quiet lines" ;;
@@ -1006,18 +1008,20 @@ scenario_8() {
       title) line="title: scratch $RUN quiet lines, renamed" ;;
     esac
     first=${line%%$'\n'*}
-    base_count=$(inbox_count_b)
+    count=$(inbox_count_b)
     send_in "$c" "$line"
     ran "A sends a $kind line" "$c"
+    unread=$((unread + 1)) count=$((count + 1))
     for who in A B; do
       show_text "$who" "$c"
-      ok "the $kind line is no message in $who's text output" "$(grep -qF "$first" <<<"$TEXT" && echo 0 || echo 1)" "the text shows '$first' ($VISIBLE messages shown)" "$c"
+      ok "between two agents the $kind line is a message in $who's text output" "$(grep -qF "$first" <<<"$TEXT" && echo 1 || echo 0)" "the text leaves it out ($VISIBLE messages shown)" "$c"
     done
-    eq "unread of B after the $kind line" "$base_unread" "$(unread_of_b "$c")" "$c"
-    eq "B's inbox --count-only after the $kind line" "$base_count" "$(inbox_count_b)" "$c"
+    eq "unread of B after the $kind line" "$unread" "$(unread_of_b "$c")" "$c"
+    eq "B's inbox --count-only after the $kind line" "$count" "$(inbox_count_b)" "$c"
     show_json B "$c"
     eq "the $kind line is in messages of B's --json" 1 "$(q body_count "$SHOW" "$line")" "$c"
   done
+  needs_person "the lines are no message, no unread and never the last line in a thread with the person" "not run: a line is hidden only in a thread that a person is in, and the script sends nothing to a person; covered by TestLinesAreNotMessages (mail_lines_test.go)"
 }
 
 # --- 9. An opening that stops half way ---------------------------------------------------------------
@@ -1225,7 +1229,7 @@ scenario_12() {
   run_as "$seat" mail threads --limit 100 --json
   threads_before=$(keep threads-before.json)
   eq "the thread is in $SPAWN_NAME's threads" 1 "$(q has_thread "$threads_before" "$c")" "$c"
-  needs_person "an open question stays open after stop, start --continue and refresh" "not run: an agent's mail ask asks only the person it answers to, and the script sends nothing to a person; covered by no test (a gap)"
+  needs_person "an open question stays open after stop, start --continue and refresh" "not run: an agent's mail ask asks only the person it answers to, and the script sends nothing to a person; covered by TestOpenQuestionOutlivesARestart (mail_lines_test.go), which runs new commands from the same home and not the framework's verbs"
 
   run_lc "" stop "$SPAWN_NAME" --no-recursive --dir "$DIR" --json
   ran "aweb stop $SPAWN_NAME --no-recursive"

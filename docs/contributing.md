@@ -120,11 +120,12 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   the retire at the end can only reach an agent of this run.
 - **What it checks.** Scenarios 1 to 10 of Task task-d13-21: open a thread, a
   child (`--parent`), a thread opened by `mail ask`, re-parent and
-  `--parent none`, parents that cannot be (the thread itself, a loop, no
-  conversation: the client must refuse them or read no parent, by "The parent
-  of a thread" in `framework/docs/aweb-threads.md`), questions and answers,
-  resolve and reopen, the quiet lines (no message in the text output, no
-  unread, but in `--json`), an opening that stops after its parent line, and
+  `--parent none`, parents that cannot be (the thread itself, a loop: the
+  client must refuse them or read no parent, by "The parent of a thread" in
+  `framework/docs/aweb-threads.md`), a parent that A cannot read (sent, and
+  read as sent), questions and answers, resolve and reopen, the quiet lines
+  (between two agents each is a message: in the text output, in the unread
+  counts and in `--json`), an opening that stops after its parent line, and
   a service that cannot be reached (a copy of A's home with
   `aweb_url: http://127.0.0.1:9`, deleted after). Each state is read from
   both sides with `mail show --json`, `mail threads --state --json` and
@@ -135,24 +136,27 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
 - **`NEEDS-PERSON` is a third state.** `mail ask` asks only the person the
   home answers to (`aweb who`'s `human_id`), by design, and for an agent of
   an organisation that is a person, never B. So the ask checks run only when
-  A's person is B. Else each prints `NEEDS-PERSON` with the client's words,
-  nothing is sent, and the end of the run lists those checks apart: the run
-  proves nothing of them, and the exit code does not count them. The Go tests
+  A's person is B; else each prints `NEEDS-PERSON` with the client's words,
+  and nothing is sent. A line is hidden only in a thread that a person is in,
+  so that check is always `NEEDS-PERSON` between A and B. The end of the run
+  lists those checks apart: the run proves nothing of them, and the exit code
+  does not count them. The Go tests
   of `cli/go/aweb/cmd/aweb` cover them instead, against a local registry and
   service that the tests start (`stack_test.go`):
 
   | Check | Covered by |
   |---|---|
   | The first mail of `mail ask --subject --parent` is the parent line | `TestOpeningMailAskParentFirstAndFailureRecovery` (`mail_parent_test.go`) |
-  | The parent of a thread opened by `mail ask`, from both sides | `TestAgentThreadParentSendAndAsk` (`mail_question_test.go`), the asker's side only |
-  | The question is open, from both sides | `TestAgentAsksItsPerson`; with `--parent`, `TestAgentThreadParentSendAndAsk`, the asker's side only |
-  | The person's unread count is 1 after `mail ask --parent` | none (for `mail send --parent`: `TestAgentThreadParentSendAndAsk`) |
+  | The parent of a thread opened by `mail ask`, from both sides | `TestAgentThreadParentSendAndAsk` (`mail_question_test.go`), the asker's side; `TestPersonReadsAThreadAskedWithAParent` (`mail_lines_test.go`), the person's side |
+  | The question is open, from both sides | `TestAgentAsksItsPerson`; with `--parent`, `TestAgentThreadParentSendAndAsk` and `TestPersonReadsAThreadAskedWithAParent` |
+  | The person's unread count is 1 after `mail ask --parent` | `TestPersonReadsAThreadAskedWithAParent` (for `mail send --parent`: `TestAgentThreadParentSendAndAsk`) |
   | A second question while one is open is refused | `TestAgentAsksItsPerson` |
   | The answer by a choice, from both sides | `TestAgentAsksItsPerson` |
   | The answer in words: the person's next mail closes the question | `TestPersonAnswersInWords` |
   | Withdraw, from both sides | `TestAgentAsksItsPerson` |
   | Resolve is refused while a question is open | `TestAgentAsksItsPerson` |
-  | An open question stays open after `stop`, `start --continue` and `refresh` | none |
+  | An open question stays open after `stop`, `start --continue` and `refresh` | `TestOpenQuestionOutlivesARestart` (`mail_lines_test.go`): new commands from the same home, not the framework's verbs |
+  | The quiet lines are no message in a thread with the person | `TestLinesAreNotMessages` (`mail_lines_test.go`) |
 - **The lifecycle commands** run from `--dir` without `--identity-home`, which
   aweb refuses before a framework verb. `spawn --for-thread` sends its
   starting line from the home that `AWEB_STANDING_IDENTITY_HOME` names, so the

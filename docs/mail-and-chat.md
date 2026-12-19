@@ -570,9 +570,10 @@ answers with any client that sends mail, a question never keeps its thread
 from being resolved once the person has written, and the agent has the next
 move. The agent receives the words as ordinary mail. When they do not answer
 the question, it asks again. The asker's own plain mail leaves its question
-open, and so does a plain mail that came before the question. A choice after
-the words is refused `question_closed`. A client that does not know this rule
-still reads the question as open until the agent withdraws it.
+open, and so does a plain mail that came before the question. A mail of the person whose
+whole body is one `title: ` line is a rename, an act, and leaves the question open ("Lines
+are not messages"). A choice after the words is refused `question_closed`. A client that
+does not know this rule still reads the question as open until the agent withdraws it.
 
 **A dropped question (this fork).** The person asked may resolve the thread
 while the question to them is open, with no answer: no act of the person ends
@@ -650,8 +651,40 @@ message with `--conversation-id <id>` rather than repeating the opening command.
 existing `--conversation-id` or with `--parent none`, the parent line is sent after the
 message (or alone when no body is given). On read, `thread` carries `parent_conversation_id` (absent when none or
 cleared by `none`); a person's mail starting with `parent: ` is a normal message and sets
-nothing. Agent parent lines are hidden from `mail show` text, `mail inbox` text, unread
-counts, and `mail threads` summaries, while remaining in `--json` `messages`.
+nothing.
+
+Before any mail goes out, `--parent <conversation_id>` is refused (exit 2, nothing sent) when
+the parent is the thread itself (`parent_is_thread`), or when the parent's own chain of
+parents leads back to the thread (`parent_loop`). The check reads the parent and walks up its
+parents, at most 32. A parent that this identity cannot read is sent with no walk: it is most
+often another agent's thread with the person (a lead's thread under the coordinator's), and
+the service answers 404 to a reader that is not in a conversation, also when it exists. A
+parent further up that cannot be read ends the walk the same way. A value that is not a
+lowercase conversation UUID or `none` is a usage error. `--parent none` is always allowed. A parent line that an older client stored, which names the thread itself
+or whose chain comes back to the thread, gives no `parent_conversation_id` in `mail show`
+and `mail threads --state`: such a thread reads as a top thread. A thread that only points
+into a loop keeps its parent.
+
+**Lines are not messages.** The threads rules define mails whose body, after any white space
+at its start, begins with a key, a colon and one space: `parent: `, `thinking: `, `points: `,
+`state: `, `starting: `, `title: `, `moved: `, `agent: ` and `task: ` (the one list is
+`threadLineKeys` in `cli/go/aweb/cmd/aweb/mail_lines.go`). An agent's such mail is a line,
+and so is the person's rename: a mail of the person whose whole body, trimmed, is one
+`title: ` line. Any other mail of the person is a message, also one that starts with a key.
+A line is a line only in a thread that the person is in: the person sent or got that mail,
+or, for a reader of the whole thread (`mail show`, `mail threads`), the thread holds a mail
+of the person. Between two agents every mail is a message, also one that starts with a key,
+so `mail inbox`, which marks what it shows read, never hides an agent's mail from another.
+A line is left out of the text of `mail show`, `mail inbox` and `mail threads`, out of every
+unread count (`mail inbox --count-only`, `unread_count` of `mail threads`), and is never a
+thread's last line, with one exception: plain `mail threads` (without `--state`) reads a
+thread only when it has unread mail or its last mail looks like a parent line, so a thread
+with no unread mail whose last mail is another line keeps that line as its preview there.
+A line closes no open question, as the parent line does not. The person's rename is an act,
+so it does not close one either: the person's next real mail does. In `--json`, `messages`
+keeps every line.
+When the person cannot be established, nothing is left out. `aweb mail sync` sends every
+mail as it is: the program that reads it applies the rules itself.
 
 ### Inbox and read state
 

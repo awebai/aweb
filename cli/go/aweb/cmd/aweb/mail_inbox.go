@@ -79,9 +79,9 @@ func newMailInboxCmd() *cobra.Command {
 }
 
 // countUnreadMail is aw's (cli/go/cmd/aw/mail.go): the unread inbox walked in
-// pages of 200, refusing a continuation that repeats or is empty. Hidden agent
-// parent lines are not counted as messages. personID is resolved lazily only
-// when an unread message looks like a parent line.
+// pages of 200, refusing a continuation that repeats or is empty. A line
+// (isThreadLine) is not counted as a message. personID is resolved lazily
+// only when an unread message looks like a line.
 func countUnreadMail(ctx context.Context, client *aweb.Client, personID func() string) (int, error) {
 	count := 0
 	cursor := ""
@@ -101,7 +101,7 @@ func countUnreadMail(ctx context.Context, client *aweb.Client, personID func() s
 		}
 		for _, msg := range page.Messages {
 			if !awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) {
-				if _, _, looksLikeParent := parseParentLine(msg.Body); looksLikeParent && personID != nil && isAgentParentLine(msg, personID()) {
+				if threadLineKey(msg.Body) != "" && personID != nil && isThreadLine(msg, personID(), false) {
 					continue
 				}
 			}
@@ -149,12 +149,12 @@ func listMailInbox(ctx context.Context, cmd *cobra.Command, showAll bool, limit 
 		continuation.human, continuation.humanDomain = cmd.Flag("human").Value.String(), cmd.Flag("human-domain").Value.String()
 	}
 	personID := ""
-	if hasAnyParentLine(resp.Messages) {
+	if hasAnyThreadLine(resp.Messages) {
 		personID = c.threadPersonID(ctx)
 	}
 	if err := printOutput(cmd, resp, func(v any) string {
 		visible := *v.(*awid.InboxResponse)
-		visible.Messages = filterVisibleMessages(visible.Messages, personID)
+		visible.Messages = filterVisibleMessages(visible.Messages, personID, false)
 		return formatMailInbox(&visible, continuation)
 	}); err != nil {
 		return fmt.Errorf("present mail inbox: %w", err)
