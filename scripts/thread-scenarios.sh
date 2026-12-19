@@ -86,7 +86,12 @@ done
 # only by a reviewed change, when its own text (its AGENTS.md and the
 # capabilities of its soul.yaml) was read and found to start no mail, thread,
 # attention claim or agent by itself; the change says where it was checked.
-# Empty today. Every soul that was read for it (19 December 2026) can write by
+# One soul today: scratch-quiet (universe/souls/scratch-quiet, a test soul made
+# for this script; Joan's yes of 19 December 2026). Its text says: no mail, no
+# thread, no agent, no command; `[no reply]` in a mail turn. Checked live on 19
+# December 2026 with build 0.0.0-dev.46cf172c: one agent of it wrote `Quiet.` at
+# its start, got one mail that asked for an answer, wrote `[no reply]`, and sent
+# nothing. Every other soul that was read for it (19 December 2026) can write by
 # itself at its start:
 # - weasley and moody (hermione/souls), constellation-developer and
 #   constellation-reviewer (constellation/souls): "If you were started with no
@@ -98,7 +103,7 @@ done
 #   AGENTS.md, but the team rules (universe/capabilities/team-rules) and
 #   oats.core, which every soul of reyero.io has, tell an agent that needs a
 #   person to ask its person, and on the new aweb that is a mail ask.
-QUIET_SOULS=()
+QUIET_SOULS=(scratch-quiet)
 if ((LIFECYCLE)); then
   [[ $DIR == /* && -d $DIR ]] || refuse "--with-lifecycle needs --dir, the organisation's folder, as an absolute path"
   [[ -n $SOUL ]] || refuse "--with-lifecycle needs --soul, the soul to spawn"
