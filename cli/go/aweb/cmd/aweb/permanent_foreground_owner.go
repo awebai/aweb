@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -85,7 +86,14 @@ func newPermanentForegroundOwner(home standinghome.Home, custody permanentForegr
 		return permanentRunOwner{
 			resolver: resolver, actorDID: actor.ID, foregroundCustody: custody, confirmActor: checkActor,
 			retainActor: func(effect func() error) error {
-				return personlocal.WithRetainedSelection(actor, effect)
+				err := personlocal.WithRetainedSelection(actor, effect)
+				var selection *personlocal.SelectionError
+				if errors.As(err, &selection) && selection.Code == "selected_person_mismatch" {
+					return &personlocal.SelectionError{
+						Code: selection.Code, Message: "The selected person changed before the permanent run's " + operation + " could proceed.", Cause: err,
+					}
+				}
+				return err
 			},
 			lookup: func(resident, team string) (permanentResidentSelection, error) {
 				key := permanentResidentKey{identity: resident, team: team}

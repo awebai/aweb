@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -26,15 +27,20 @@ import (
 type ControlOp string
 
 const (
-	OpRegister          ControlOp = "register"
-	OpRegisterExclusive ControlOp = "register-exclusive"
-	OpDeregister        ControlOp = "deregister"
-	OpDeregisterManaged ControlOp = "deregister-managed"
-	OpPause             ControlOp = "pause"
-	OpResume            ControlOp = "resume"
-	OpStatus            ControlOp = "status"
-	OpPermanentReceiver ControlOp = "permanent-receiver"
+	OpRegister              ControlOp = "register"
+	OpRegisterExclusive     ControlOp = "register-exclusive"
+	OpDeregister            ControlOp = "deregister"
+	OpDeregisterManaged     ControlOp = "deregister-managed"
+	OpPause                 ControlOp = "pause"
+	OpResume                ControlOp = "resume"
+	OpStatus                ControlOp = "status"
+	OpPermanentReceiver     ControlOp = "permanent-receiver"
+	OpAttachResidentCustody ControlOp = "attach-resident-custody"
 )
+
+// ResidentCustodyControl handles the private, two-step attachment on the
+// existing machine service socket. The native owner verifies both peers.
+type ResidentCustodyControl func(context.Context, net.Conn, io.Reader, json.RawMessage) error
 
 // ControlRequest is one line of JSON sent to the daemon.
 type ControlRequest struct {
@@ -44,6 +50,7 @@ type ControlRequest struct {
 	Receiver        *ManagedReceiver         `json:"receiver,omitempty"`
 	PermanentRun    *PermanentRecoveryTarget `json:"permanent_run,omitempty"`
 	CloseUnadmitted bool                     `json:"close_unadmitted,omitempty"`
+	CustodyBinding  json.RawMessage          `json:"custody_binding,omitempty"`
 }
 
 // ControlResponse is the daemon's single-line answer.
@@ -156,6 +163,19 @@ func handleControlConn(ctx context.Context, b *Broker, conn net.Conn) {
 	var req ControlRequest
 	if err := json.Unmarshal(line, &req); err != nil {
 		writeControlResponse(conn, ControlResponse{Error: "malformed control request"})
+		return
+	}
+	if req.Op == OpAttachResidentCustody {
+		if b.cfg.AttachResidentCustody == nil || len(req.CustodyBinding) == 0 {
+			writeControlResponse(conn, ControlResponse{Error: "resident custody requires the installed machine owner"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		_ = conn.SetDeadline(time.Now().Add(time.Minute))
+		if err := b.cfg.AttachResidentCustody(ctx, conn, reader, req.CustodyBinding); err != nil {
+			writeControlResponse(conn, ControlResponse{Error: err.Error()})
+		}
 		return
 	}
 	if req.Op == OpDeregisterManaged {

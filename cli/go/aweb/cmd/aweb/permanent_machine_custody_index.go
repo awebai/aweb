@@ -1,0 +1,233 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/atomicfile"
+	"github.com/awebai/aw/aweb/internal/localcustody"
+	"github.com/awebai/aw/aweb/internal/pathpreflight"
+	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+)
+
+const machineCustodyIndexLimit = 1024 * 1024
+const machineCustodyIndexMarker = "aweb-machine-custody-v1\n"
+
+func selectedMachineCustodyOwner(ctx context.Context) (personlocal.Selection, error) {
+	machine, err := machineHomePath()
+	if err != nil {
+		return personlocal.Selection{}, err
+	}
+	actor, err := personlocal.Selected()
+	if err != nil {
+		return personlocal.Selection{}, err
+	}
+	if _, err := addedMachine(ctx, machine, actor.ID, &awid.NetTXTResolver{}); err != nil {
+		return personlocal.Selection{}, err
+	}
+	return actor, nil
+}
+
+// This index locates dependencies for the unit. Their phases and release
+// remain in the original resident run intent.
+type machineCustodyDependency struct {
+	ResidentHome string               `json:"resident_home"`
+	Request      permanentRunRequest  `json:"request"`
+	Endpoint     permanentRunCustody  `json:"endpoint"`
+	Previous     *permanentRunCustody `json:"previous,omitempty"`
+	Device       uint64               `json:"device"`
+	Inode        uint64               `json:"inode"`
+}
+
+type machineCustodyIndex struct {
+	Version int                                 `json:"version"`
+	Drain   string                              `json:"drain,omitempty"`
+	Runs    map[string]machineCustodyDependency `json:"runs"`
+}
+
+func machineCustodyIndexLock(dir string) (func(), error) {
+	if err := localcustody.Check(dir, true); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "machine-custody.lock")
+	if err := pathpreflight.PreflightFile(path, "machine custody lock", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
+		return nil, err
+	}
+	lock, err := awconfig.TryLockExclusive(path)
+	if err != nil {
+		return nil, fmt.Errorf("lock the installed custody owner: %w", err)
+	}
+	return func() { _ = lock.Close() }, nil
+}
+
+func readMachineCustodyIndex(dir string) (machineCustodyIndex, error) {
+	var index machineCustodyIndex
+	if err := checkMachineCustodyIndexMarker(dir); err != nil {
+		return index, err
+	}
+	path := filepath.Join(dir, "machine-custody.json")
+	raw, err := readSeatBindingPrivateFileBytes(path, machineCustodyIndexLimit)
+	if err != nil {
+		return index, err
+	}
+	if err := json.Unmarshal(raw, &index); err != nil || index.Version != 1 || index.Runs == nil ||
+		(index.Drain != "" && !permanentRunUUID.MatchString(index.Drain)) {
+		return index, errors.New("the original machine custody index is invalid")
+	}
+	canonical, err := json.Marshal(index)
+	if err != nil || !bytes.Equal(raw, append(canonical, '\n')) {
+		return index, errors.New("the original machine custody index is ambiguous")
+	}
+	for id, dep := range index.Runs {
+		if id != dep.Request.RunID || dep.Request.validate() != nil || !dep.Endpoint.valid() ||
+			dep.Inode == 0 || !filepath.IsAbs(dep.ResidentHome) || filepath.Clean(dep.ResidentHome) != dep.ResidentHome {
+			return index, errors.New("the original machine custody index has an invalid dependency")
+		}
+		if dep.Previous != nil && (!dep.Previous.valid() || dep.Previous.Socket != dep.Endpoint.Socket ||
+			dep.Previous.CertificateID != dep.Endpoint.CertificateID) {
+			return index, errors.New("the original machine custody index has a crossed prior incarnation")
+		}
+	}
+	return index, nil
+}
+
+func readMachineCustodyAdmission(dir string) (machineCustodyIndex, error) {
+	index, err := readMachineCustodyIndex(dir)
+	if err == nil && index.Drain != "" {
+		err = errors.New("the installed machine owner is draining resident custody")
+	}
+	return index, err
+}
+
+func checkMachineCustodyIndexMarker(dir string) error {
+	marker, err := readSeatBindingPrivateFileBytes(filepath.Join(dir, "machine-custody.initialized"), 128)
+	if err != nil {
+		return err
+	}
+	if string(marker) != machineCustodyIndexMarker {
+		return errors.New("the original machine custody index marker is invalid")
+	}
+	return nil
+}
+
+func initializeMachineCustodyIndex(dir string) error {
+	if _, err := os.Lstat(filepath.Join(dir, "machine-custody.json")); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("cannot recreate the marker of a previously initialized custody index")
+	}
+	return atomicfile.WriteExclusive(filepath.Join(dir, "machine-custody.initialized"), []byte(machineCustodyIndexMarker), 0o600)
+}
+
+func writeMachineCustodyIndex(dir string, index machineCustodyIndex) error {
+	raw, err := json.Marshal(index)
+	if err != nil {
+		return err
+	}
+	if len(raw)+1 > machineCustodyIndexLimit {
+		return errors.New("the original machine custody index is full")
+	}
+	writer := atomicfile.Options{Mode: 0o600, ParentMode: 0o700}
+	return writer.Write(filepath.Join(dir, "machine-custody.json"), append(raw, '\n'))
+}
+
+func (dep machineCustodyDependency) closed() error {
+	home, err := standinghome.Resolve("", &dep.ResidentHome)
+	if err != nil || home.Root != dep.ResidentHome || home.State != standinghome.StateStanding {
+		return errors.New("the original custody resident is unavailable")
+	}
+	intent, err := lockPermanentRun(home, dep.Request, false)
+	if err != nil {
+		return err
+	}
+	defer intent.close()
+	if intent.Custody != nil && !dep.matches(*intent.Custody) {
+		return errors.New("the original run has a different custody reference")
+	}
+	if !intent.closed() {
+		return errors.New("the original run still depends on custody")
+	}
+	return nil
+}
+
+func (dep machineCustodyDependency) matches(ref permanentRunCustody) bool {
+	return ref == dep.Endpoint || dep.Previous != nil && ref == *dep.Previous
+}
+
+// Fence the management action before reading any run lock. The persisted
+// fence survives a lost reply from the underlying service manager.
+func beginMachineCustodyDrain(dir string, initialize bool, authorize func(func() error) error) (func(bool) error, error) {
+	unlock, err := machineCustodyIndexLock(dir)
+	if err != nil {
+		return nil, err
+	}
+	index, err := readMachineCustodyIndex(dir)
+	firstUse := initialize && errors.Is(err, os.ErrNotExist) && errors.Is(checkMachineCustodyIndexMarker(dir), os.ErrNotExist)
+	if err != nil && !firstUse {
+		unlock()
+		return nil, err
+	}
+	if index.Drain != "" {
+		unlock()
+		return nil, errors.New("an earlier machine custody drain is still unresolved")
+	}
+	err = authorize(func() error {
+		if firstUse {
+			if err := initializeMachineCustodyIndex(dir); err != nil {
+				return err
+			}
+			index = machineCustodyIndex{Version: 1, Runs: map[string]machineCustodyDependency{}}
+		}
+		token, err := awid.GenerateUUID4()
+		if err != nil {
+			return err
+		}
+		index.Drain = token
+		return writeMachineCustodyIndex(dir, index)
+	})
+	unlock()
+	if err != nil {
+		return nil, err
+	}
+	finish := func(completed bool) error {
+		if !completed {
+			return nil
+		}
+		return finishMachineCustodyDrain(dir, index.Drain, true)
+	}
+	for id, dep := range index.Runs {
+		if err := dep.closed(); err != nil {
+			return nil, errors.Join(
+				fmt.Errorf("resident custody remains in use by run %s: %w", id, err),
+				finishMachineCustodyDrain(dir, index.Drain, false),
+			)
+		}
+	}
+	return finish, nil
+}
+
+func finishMachineCustodyDrain(dir, drain string, clear bool) error {
+	unlock, err := machineCustodyIndexLock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	index, err := readMachineCustodyIndex(dir)
+	if err != nil {
+		return err
+	}
+	if index.Drain != drain {
+		return errors.New("the installed custody drain changed")
+	}
+	index.Drain = ""
+	if clear {
+		index.Runs = map[string]machineCustodyDependency{}
+	}
+	return writeMachineCustodyIndex(dir, index)
+}

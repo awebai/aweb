@@ -89,10 +89,19 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 			}
 			defer func() { _ = lock.Release() }()
 
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			if *stateDir == "" && (permanentFixture == nil || !*permanentFixture) {
+				cfg.Store = store
+				if err := configureMachineCustody(ctx, &cfg, proof); err != nil {
+					logf("resident custody unavailable in the wake process: %v", err)
+				}
+			}
 			broker, err := wake.NewBroker(wake.Config{
 				AuthorizePermanentReceive: cfg.AuthorizePermanentReceive,
 				AuthorizePermanentOutcome: cfg.AuthorizePermanentOutcome,
 				RecoverPermanentMint:      cfg.RecoverPermanentMint,
+				AttachResidentCustody:     cfg.AttachResidentCustody,
 				Store:                     store,
 				Session:                   &session.ExecClient{Node: interpreter.Path, Launcher: proof.Launcher},
 				Framework:                 framework,
@@ -112,9 +121,6 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 			if err != nil {
 				return err
 			}
-
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
 
 			controlErr, err := wake.StartControl(ctx, broker)
 			if err != nil {

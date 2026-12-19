@@ -96,7 +96,7 @@ func managedCustodyParent(ctx context.Context) (int, error) {
 	host := wakeservice.Host{
 		GOOS: runtime.GOOS, UID: os.Getuid(), User: current.Username, Home: current.HomeDir, Systemd: wakeservice.SystemdRuns,
 	}
-	if err := (wakeservice.Service{Host: host}).VerifyManagedPID(ctx, parent); err != nil {
+	if err := (wakeservice.Service{Host: host}).VerifyManagedPID(ctx, parent, executable); err != nil {
 		return 0, err
 	}
 	return parent, nil

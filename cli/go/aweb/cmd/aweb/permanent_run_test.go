@@ -43,6 +43,10 @@ func TestPermanentForegroundCustodyOrdering(t *testing.T) {
 	testPermanentRun(t, "custody")
 }
 
+func TestPermanentMachineCustodyDrain(t *testing.T) {
+	testPermanentRun(t, "machine-drain")
+}
+
 // Each top-level test leases a fresh real registry rate limit allowance.
 func testPermanentRun(t *testing.T, mode string) {
 	t.Setenv("HOME", canonicalDir(t))
@@ -150,6 +154,87 @@ func testPermanentRun(t *testing.T, mode string) {
 		if got := refusalCode(err); got != code {
 			t.Fatalf("want %s, got %q (%v)", code, got, err)
 		}
+	}
+
+	if mode == "machine-drain" {
+		dir := canonicalDir(t)
+		authorizedFixture := func(effect func() error) error { return effect() }
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		finish, err := beginMachineCustodyDrain(dir, true, authorizedFixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readMachineCustodyAdmission(dir); err == nil {
+			t.Fatal("admission crossed the persisted first-use drain")
+		}
+		if err := finish(true); err != nil {
+			t.Fatal(err)
+		}
+		run := makeRun(t, 54)
+		run.GrantHome = run.grantHome()
+		intent, err := lockPermanentRun(home, run.permanentRunRequest, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := intent.sessionKey(); err != nil {
+			_ = intent.close()
+			t.Fatal(err)
+		}
+		_ = intent.close()
+		index, err := readMachineCustodyAdmission(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed, err := standinghome.LoadSignedService(home, binding.TeamID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		index.Runs[run.RunID] = machineCustodyDependency{
+			ResidentHome: home.Root, Request: run.permanentRunRequest, Inode: 1,
+			Endpoint: permanentRunCustody{
+				Socket: filepath.Join(dir, "custody.sock"), ServiceID: "95f3eec0-9b4e-4874-ae72-000000000051",
+				CertificateID: signed.Certificate.CertificateID,
+			},
+		}
+		if err := writeMachineCustodyIndex(dir, index); err != nil {
+			t.Fatal(err)
+		}
+		// The unit's dependency was durable, but the attaching process
+		// exited before writing the resident intent's endpoint reference.
+		if _, err := beginMachineCustodyDrain(dir, false, authorizedFixture); err == nil {
+			t.Fatal("a locator whose original run has no attachment yet allowed shutdown")
+		}
+		reopened, err := readMachineCustodyAdmission(dir)
+		if err != nil || reopened.Runs[run.RunID].Endpoint != index.Runs[run.RunID].Endpoint {
+			t.Fatalf("the blocked drain changed the original locator: %v", err)
+		}
+		publish(true, strings.Repeat("2", 40))
+		if closed, err := release(run, ""); err != nil || closed.Status != "absent" || len(grants(t)) != 0 {
+			t.Fatalf("exact staged release offline after withdrawal: %+v %v", closed, err)
+		}
+		finish, err = beginMachineCustodyDrain(dir, false, authorizedFixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readMachineCustodyAdmission(dir); err == nil {
+			t.Fatal("a new attachment reached a draining incarnation")
+		}
+		if err := finish(true); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err = readMachineCustodyAdmission(dir)
+		if err != nil || len(reopened.Runs) != 0 {
+			t.Fatalf("successful drain did not discharge the exact closed dependency: %v", err)
+		}
+		if err := os.Rename(filepath.Join(dir, "machine-custody.json"), filepath.Join(dir, "retained-index.json")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := beginMachineCustodyDrain(dir, true, authorizedFixture); err == nil {
+			t.Fatal("a missing previously used index permitted reinitialization")
+		}
+		return
 	}
 
 	if mode == "custody" {

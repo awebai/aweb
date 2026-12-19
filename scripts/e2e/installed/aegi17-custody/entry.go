@@ -39,6 +39,7 @@ type residentBinding struct {
 	Registry      string `json:"registry"`
 	Base          string `json:"base"`
 	Socket        string `json:"socket"`
+	ServiceID     string `json:"service_id,omitempty"`
 }
 
 func main() {
@@ -101,9 +102,15 @@ func serveResidentCustody(ctx context.Context, expected residentBinding) error {
 		return err
 	}
 	defer listener.Close()
-	serviceID, err := awid.GenerateUUID4()
-	if err != nil {
-		return err
+	serviceID := expected.ServiceID
+	if managedCustody != "true" {
+		var err error
+		serviceID, err = awid.GenerateUUID4()
+		if err != nil {
+			return err
+		}
+	} else if serviceID == "" {
+		return errors.New("the machine unit omitted the custody service incarnation")
 	}
 	custody := &custodyService{
 		residentHome: expected.Home, socketPath: socket, serviceID: serviceID, now: time.Now,

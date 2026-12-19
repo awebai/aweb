@@ -35,8 +35,9 @@ const (
 
 	// marker is in every unit this package writes, and only those are
 	// changed or removed.
-	marker     = "Written by aweb wake service install"
-	markerLine = marker + "; rerun it to update this unit, and aweb wake service remove to remove it."
+	marker        = "Written by aweb wake service install"
+	markerLine    = marker + "; rerun it to update this unit, and aweb wake service remove to remove it."
+	custodyMarker = "Owns paired resident custody."
 
 	commandLimit = 30 * time.Second
 	// unloadLimit is past launchd's default ExitTimeOut (20 s), after which
@@ -88,10 +89,13 @@ type Daemon struct {
 // and Commit are the broker it runs, and Broker asks the one that answers.
 type Service struct {
 	Host
-	Program []string
-	Version string
-	Commit  string
-	Broker  func() (Daemon, error)
+	Program        []string
+	Version        string
+	Commit         string
+	Broker         func() (Daemon, error)
+	Custody        bool
+	CustodyDrain   func(context.Context, bool) (finish func(completed bool) error, err error)
+	trustedManager bool
 }
 
 // Status is what the manager and the broker say of the service.
@@ -156,6 +160,7 @@ func (s Service) Install(ctx context.Context) (started bool, warnings []string, 
 	if err != nil {
 		return false, nil, err
 	}
+	s.trustedManager = s.Custody || strings.Contains(installed, custodyMarker)
 	pid := s.pid(ctx)
 	broker, err := s.Broker()
 	if err != nil {
@@ -167,6 +172,14 @@ func (s Service) Install(ctx context.Context) (started bool, warnings []string, 
 	warnings = s.warnings(ctx)
 	if installed == text && s.runs(broker, pid) {
 		return false, warnings, nil
+	}
+	finish, err := s.beforeCustodyChange(ctx, installed)
+	if err != nil {
+		return false, warnings, err
+	}
+	defer func() { err = errors.Join(err, finish(started && err == nil)) }()
+	if (s.Custody || strings.Contains(installed, custodyMarker)) && s.pid(ctx) != pid {
+		return false, warnings, fail(CodeManager, "the custody unit process changed during drain")
 	}
 	if installed != text {
 		if err := s.write(text); err != nil {
@@ -194,31 +207,38 @@ func (s Service) runs(broker Daemon, pid int) bool {
 	return broker.Running && pid != 0 && broker.PID == pid && broker.Version == s.Version && broker.Commit == s.Commit
 }
 
-// VerifyManagedPID proves that the manager reports this exact process for
-// the unit we installed. It can run before the broker opens its socket.
-func (s Service) VerifyManagedPID(ctx context.Context, pid int) error {
-	if err := s.supported(); err != nil {
-		return err
+func (s Service) beforeCustodyChange(ctx context.Context, installed string) (func(bool) error, error) {
+	protected := strings.Contains(installed, custodyMarker)
+	if !protected && !s.Custody {
+		return func(bool) error { return nil }, nil
 	}
-	installed, err := s.installed()
-	if err != nil {
-		return err
+	if s.CustodyDrain == nil {
+		return nil, fail(CodeManager, "the machine custody drain is unavailable")
 	}
-	if installed == "" || pid <= 0 || s.pid(ctx) != pid {
-		return fail(CodeUnsupervised, "resident custody requires the running aweb machine unit")
-	}
-	return nil
+	return s.CustodyDrain(ctx, !protected)
 }
 
 // Remove stops the service and removes its unit, and reports whether there
 // was one.
-func (s Service) Remove(ctx context.Context) (bool, error) {
+func (s Service) Remove(ctx context.Context) (removed bool, err error) {
 	if err := s.supported(); err != nil {
 		return false, err
 	}
 	installed, err := s.installed()
 	if err != nil || installed == "" {
 		return false, err
+	}
+	if strings.Contains(installed, custodyMarker) {
+		s.trustedManager = true
+		pid := s.pid(ctx)
+		finish, err := s.beforeCustodyChange(ctx, installed)
+		if err != nil {
+			return false, err
+		}
+		defer func() { err = errors.Join(err, finish(removed && err == nil)) }()
+		if s.pid(ctx) != pid {
+			return false, fail(CodeManager, "the custody unit process changed during drain")
+		}
 	}
 	if s.GOOS == "darwin" {
 		if s.run(ctx, "launchctl", "print", s.launchdTarget()).err == nil {
@@ -333,15 +353,23 @@ var (
 // running: a unit that keeps exiting is loaded.
 func (s Service) pid(ctx context.Context) int {
 	if s.GOOS == "darwin" {
-		out := s.run(ctx, "launchctl", "print", s.launchdTarget()).out
+		query := s.run(ctx, "launchctl", "print", s.launchdTarget())
+		if query.err != nil {
+			return 0
+		}
+		out := query.out
 		if match := launchdPID.FindStringSubmatch(out); match != nil && launchdRunning.MatchString(out) {
 			pid, _ := strconv.Atoi(match[1])
 			return pid
 		}
 		return 0
 	}
+	query := s.run(ctx, "systemctl", "--user", "show", "-p", "ActiveState,SubState,MainPID", Label+".service")
+	if query.err != nil {
+		return 0
+	}
 	values := map[string]string{}
-	for _, line := range strings.Split(s.run(ctx, "systemctl", "--user", "show", "-p", "ActiveState,SubState,MainPID", Label+".service").out, "\n") {
+	for _, line := range strings.Split(query.out, "\n") {
 		key, value, _ := strings.Cut(line, "=")
 		values[key] = value
 	}
@@ -371,6 +399,10 @@ func (s Service) warnings(ctx context.Context) []string {
 
 // unit is the unit's text: Program, with PATH its only environment.
 func (s Service) unit() (string, error) {
+	description := markerLine
+	if s.Custody {
+		description += " " + custodyMarker
+	}
 	path := s.searchPath()
 	for _, value := range append([]string{path, s.Home}, s.Program...) {
 		if value == "" || strings.ContainsFunc(value, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
@@ -384,7 +416,7 @@ func (s Service) unit() (string, error) {
 		}
 		return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- ` + markerLine + ` -->
+<!-- ` + description + ` -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -414,7 +446,7 @@ func (s Service) unit() (string, error) {
 		// systemd expands $ in ExecStart= and not in Environment=.
 		program[i] = strings.ReplaceAll(systemdQuoted(arg), "$", "$$")
 	}
-	return `# ` + markerLine + `
+	return `# ` + description + `
 [Unit]
 Description=aweb wake broker
 
@@ -468,6 +500,9 @@ type result struct {
 // run runs a manager's command with PATH, HOME and what systemctl --user
 // and loginctl find the user's manager by.
 func (s Service) run(ctx context.Context, command string, args ...string) result {
+	if s.trustedManager {
+		return s.runCustodyManager(ctx, command, args...)
+	}
 	ctx, cancel := context.WithTimeout(ctx, commandLimit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, command, args...)

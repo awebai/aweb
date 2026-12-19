@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standingwake"
 	"github.com/awebai/aw/aweb/internal/wake"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
@@ -166,6 +167,16 @@ func wakeServiceOf(executable string, framework frameworkbundle.Framework) (wake
 		return wakeservice.Service{}, err
 	}
 	service.Program = []string{executable, "wake", "run", "--framework-bin", proof.Launcher, "--framework-node", node.Path}
+	companion := filepath.Join(proof.Root, "aweb-resident-custody")
+	helper, err := os.Lstat(companion)
+	if err == nil {
+		if !helper.Mode().IsRegular() || helper.Mode().Perm()&0o100 == 0 {
+			return wakeservice.Service{}, refuse(wake.CodeServicePath, "the resident custody companion is not an executable in the verified pair")
+		}
+		service.Custody = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return wakeservice.Service{}, err
+	}
 	return service, nil
 }
 
@@ -183,6 +194,25 @@ func bareWakeService() (wakeservice.Service, error) {
 		Host:    wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: name, Home: home, Systemd: wakeservice.SystemdRuns},
 		Version: version,
 		Commit:  commit,
+		CustodyDrain: func(ctx context.Context, initialize bool) (func(bool) error, error) {
+			if os.Getenv(standingwake.EnvVar) != "" {
+				return nil, refuse("wake_service_state_dir", "the resident custody unit uses the machine's default wake store")
+			}
+			store, err := wakeStore("", false)
+			if err != nil {
+				return nil, err
+			}
+			if store == nil {
+				return nil, refuse("permanent_custody_unavailable", "The machine's original custody store is unavailable.")
+			}
+			actor, err := selectedMachineCustodyOwner(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return beginMachineCustodyDrain(store.Dir(), initialize, func(effect func() error) error {
+				return personlocal.WithRetainedSelection(actor, effect)
+			})
+		},
 		Broker: func() (wakeservice.Daemon, error) {
 			status, _, controlErr, err := wakeStatus("", "", "", func() time.Time { return time.Now().UTC() })
 			if err != nil || controlErr != nil {

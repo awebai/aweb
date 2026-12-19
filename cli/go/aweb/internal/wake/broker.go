@@ -52,9 +52,10 @@ const (
 
 // Config configures a Broker.
 type Config struct {
-	Store       *Store
-	Session     session.Client
-	ChannelCore *ChannelCoreRunner
+	Store                 *Store
+	Session               session.Client
+	ChannelCore           *ChannelCoreRunner
+	AttachResidentCustody ResidentCustodyControl
 
 	// OpenStream builds the event stream source for one identity home. It is
 	// injected so the broker can be tested with no server and no credentials,

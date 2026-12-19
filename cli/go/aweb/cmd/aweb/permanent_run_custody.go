@@ -84,6 +84,10 @@ func (o permanentRunOwner) admitForegroundCustody(ctx context.Context, selection
 // obtained from the verified custody helper. The service ID refers to that
 // startup under the selected resident, certificate and mounted service.
 func checkPermanentCustody(ctx context.Context, selection permanentResidentSelection, signed standinghome.SignedService) error {
+	return checkPermanentCustodyPeer(ctx, selection, signed, 0)
+}
+
+func checkPermanentCustodyPeer(ctx context.Context, selection permanentResidentSelection, signed standinghome.SignedService, expectedPID int) error {
 	socket := selection.CustodySocket
 	if socket == "" && selection.CustodyServiceID == "" && selection.CustodyServiceURL == "" {
 		return nil
@@ -100,7 +104,16 @@ func checkPermanentCustody(ctx context.Context, selection permanentResidentSelec
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var dialer net.Dialer
-			return dialer.DialContext(ctx, "unix", socket)
+			conn, err := dialer.DialContext(ctx, "unix", socket)
+			if err != nil || expectedPID == 0 {
+				return conn, err
+			}
+			pid, err := foregroundConnectionPeer(conn.(*net.UnixConn))
+			if err != nil || pid != expectedPID {
+				_ = conn.Close()
+				return nil, refuse("permanent_custody_mismatch", "The custody socket belongs to another process.")
+			}
+			return conn, nil
 		},
 	}
 	defer transport.CloseIdleConnections()

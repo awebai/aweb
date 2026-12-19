@@ -174,9 +174,14 @@ func nativeForegroundOwner(input io.Reader) error {
 	if err != nil {
 		return err
 	}
-	// The independently verified ordinary helper callback is supplied by the
-	// native owner integration. The existing release operation needs none.
-	open, err := newPermanentForegroundOwner(home, nil)
+	var custody permanentForegroundCustody
+	if startup.Verb == "spawn" {
+		companion := filepath.Join(filepath.Dir(self), "framework", "aweb-resident-custody")
+		if info, err := os.Lstat(companion); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o100 != 0 {
+			custody = foregroundMachineCustody
+		}
+	}
+	open, err := newPermanentForegroundOwner(home, custody)
 	if err != nil {
 		return err
 	}
