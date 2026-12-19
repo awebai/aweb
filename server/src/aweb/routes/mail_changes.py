@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from datetime import datetime, timezone
 import json
@@ -12,6 +13,7 @@ from awid.registry import RegistryError
 from awid.team_ids import parse_team_id
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from starlette.responses import StreamingResponse
+from starlette.types import Message, Send
 
 from aweb.application_state import (
     RegistryClientUnavailable,
@@ -39,6 +41,43 @@ from aweb.team_auth_deps import get_team_identity
 router = APIRouter()
 _HEARTBEAT_SECONDS = 15
 _RETRY = {"Retry-After": "5"}
+
+
+class _MailChangeDeadlineReached(Exception):
+    pass
+
+
+class _MailChangeResponse(StreamingResponse):
+    def __init__(self, stream: AsyncGenerator[str, None], deadline: float):
+        self._stream = _bounded_changes(stream, deadline)
+        self._deadline = deadline
+        super().__init__(
+            self._stream,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    async def stream_response(self, send: Send) -> None:
+        async def bounded_send(message: Message) -> None:
+            remaining = self._deadline - elapsed()
+            if message.get("more_body") and not remaining > 0:
+                raise _MailChangeDeadlineReached
+            # At expiry, a writable transport can still finish with an empty EOF.
+            timeout = asyncio.timeout(max(0.0, remaining))
+            try:
+                async with timeout:
+                    await send(message)
+            except TimeoutError:
+                if not timeout.expired():
+                    raise
+                raise _MailChangeDeadlineReached from None
+
+        # Cancellation during a write can leave the iterator suspended at a yield.
+        async with aclosing(self._stream):
+            try:
+                await super().stream_response(bounded_send)
+            except _MailChangeDeadlineReached:
+                return
 
 
 @router.get("/v1/messages/changes")
@@ -89,11 +128,7 @@ async def mail_changes(
     stream = _changes(
         request, db, hub, identity, actor_id, domain, team, issuer, expires
     )
-    return StreamingResponse(
-        _bounded_changes(stream, expires),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return _MailChangeResponse(stream, expires)
 
 
 async def _bounded_changes(stream, deadline: float):

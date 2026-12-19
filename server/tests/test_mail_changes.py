@@ -2,6 +2,8 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from time import monotonic
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -69,6 +71,8 @@ def opening(monkeypatch):
             assert not hub._subscribers
 
     return SimpleNamespace(
+        identity=identity,
+        actor_id=actor_id,
         clock=clock,
         key=key,
         hub=hub,
@@ -125,6 +129,98 @@ async def test_mail_change_opening_preserves_terminal_authorization(opening):
         )
         with pytest.raises(StopAsyncIteration):
             await anext(stream)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stalled", [True, False], ids=["stalled", "healthy"])
+async def test_mail_change_response_deadline_bounds_transport(
+    opening, monkeypatch, stalled
+):
+    identity = opening.identity
+    identity.agent_id = str(opening.actor_id)
+    identity.team_id = "team:test.example"
+    identity.did_key = "person-key"
+    identity.verified_team_did_key = "team-key"
+    identity.grant = None
+    identity.certificate_id = "certificate"
+    opening.key = mail_change_scope(
+        identity.team_id, identity.agent_id, identity.did_aw
+    )
+    request = SimpleNamespace(
+        state=SimpleNamespace(
+            identity_kind=SimpleNamespace(
+                is_human=True, did_aw=identity.did_aw, did_key=identity.did_key
+            ),
+            member_standing=(
+                None,
+                SimpleNamespace(
+                    team=SimpleNamespace(
+                        statement=SimpleNamespace(issuer="https://issuer.test")
+                    ),
+                    certificate=SimpleNamespace(
+                        team_did_key=identity.verified_team_did_key
+                    ),
+                ),
+            ),
+        ),
+        app=SimpleNamespace(state=SimpleNamespace(mail_change_hub=opening.hub)),
+    )
+    monkeypatch.setattr(route, "elapsed", monotonic)
+    monkeypatch.setattr(route, "require_member_standing", lambda: True)
+    monkeypatch.setattr(route, "has_verified_team_certificate", lambda _: True)
+    monkeypatch.setattr(route, "STREAM_MAX_DURATION_SECONDS", 0.25)
+
+    async def status(*_args):
+        return monotonic(), None
+
+    monkeypatch.setattr(route, "_fresh_status", status)
+    response = await route.mail_changes(
+        request,
+        deadline=(datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat(),
+        db=None,
+        identity=identity,
+    )
+    ready = asyncio.Event()
+    release = asyncio.Event()
+    delivered = []
+
+    async def send(message):
+        if message.get("body", b"").startswith(b"event: ready\n"):
+            ready.set()
+            if stalled:
+                await release.wait()
+            else:
+                opening.hub._dispatch(f"{opening.key}:{opening.message_id}")
+        delivered.append(message)
+
+    async def receive():
+        await asyncio.Future()
+
+    task = asyncio.create_task(
+        response({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send)
+    )
+    try:
+        await asyncio.wait_for(ready.wait(), 1)
+        done, _ = await asyncio.wait({task}, timeout=1)
+        assert task in done, "the transport kept the response open after its deadline"
+        await task
+        assert opening.hub._stream_count == 0
+        assert not opening.hub._subscribers
+        if stalled:
+            assert [message["type"] for message in delivered] == ["http.response.start"]
+        else:
+            _, ready_frame, change_frame, eof = delivered
+            assert ready_frame["body"] == b"event: ready\ndata: {}\n\n"
+            assert change_frame["body"].startswith(b"event: mail_change\n")
+            assert str(opening.message_id).encode() in change_frame["body"]
+            assert eof == {
+                "type": "http.response.body",
+                "body": b"",
+                "more_body": False,
+            }
+    finally:
+        release.set()
+        await task
 
 
 @pytest.mark.asyncio
