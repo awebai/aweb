@@ -541,7 +541,16 @@ recipient's delivery policy and stores the conversation. Same-team membership
 is normal delivery authority for `team_and_contacts`; cross-team delivery may
 require an open inbound mode or an exact active identity-bound contact.
 
-For cross-registry delivery, the receiving service verifies the sender through
+For cross-registry delivery, the sending client first asks its home registry
+for a recipient address (`domain/name`). When the home registry does not hold
+that domain (404), the client discovers the recipient domain's registry via
+strict `_awid.<domain>` DNS TXT discovery, verifies the namespace, address,
+current key, and DID log (`federation_external_registry.go`), and binds both
+`to_did` and `to_stable_id` in the signed payload before sending. When no
+registry holds the address, the client refuses before sending with a plain
+error naming the address and the registries that were asked.
+
+On the receiving side, the service verifies the sender through
 the registry selected by the client-signed sender address, independently of its
 home registry. It may reuse a complete PostgreSQL authority cohort for at most
 60 seconds and then rereads the full source chain. That receiver bound does not

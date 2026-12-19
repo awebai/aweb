@@ -68,6 +68,10 @@ func (e *RecipientResolutionError) Error() string {
 	if e.Err == nil {
 		return fmt.Sprintf("resolve recipient %q for signed %s", e.Target, msgType)
 	}
+	var crossErr *CrossRegistryNotFoundError
+	if errors.As(e.Err, &crossErr) {
+		return fmt.Sprintf("resolve recipient %q for signed %s: %s. Nothing was sent", e.Target, msgType, crossErr.Error())
+	}
 	if code, ok := HTTPStatusCode(e.Err); ok && code == http.StatusNotFound && isRoutableAddressTarget(e.Target) {
 		return fmt.Sprintf("resolve recipient %q for signed %s: %s (%v)", e.Target, msgType, UnreachableAddressText(e.Target), e.Err)
 	}
@@ -137,9 +141,16 @@ func (c *Client) signEnvelope(ctx context.Context, env *MessageEnvelope) (signed
 	// resolves the address, as released aw does, so a local seat does not
 	// depend on the registry answering.
 	if c.resolver != nil && env.ToDID == "" && bindingTarget != "" && !storedRouteGlobalTarget {
-		identity, err := c.resolver.Resolve(ctx, bindingTarget)
+		var identity *ResolvedIdentity
+		var err error
+		if rr, ok := c.resolver.(RecipientIdentityResolver); ok {
+			identity, err = rr.ResolveRecipient(ctx, bindingTarget)
+		} else {
+			identity, err = c.resolver.Resolve(ctx, bindingTarget)
+		}
 		if err != nil {
-			if bindingRequired {
+			var crossErr *CrossRegistryNotFoundError
+			if bindingRequired || errors.As(err, &crossErr) {
 				return signedFields{}, &RecipientResolutionError{Target: bindingTarget, MessageType: env.Type, Err: err}
 			}
 			identity = nil
