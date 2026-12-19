@@ -467,6 +467,32 @@ paging or acknowledging. It uses the same canonical/thread-local attribution
 as the inbox, excludes own sends, and counts each message once even in a
 multi-peer thread. Per-peer unread summaries cannot be summed into this total.
 
+### Passive participant mail changes
+
+A client acting for a current standing person can opt in to
+`GET /v1/messages/changes?deadline=<RFC3339>` at the selected team's service.
+It uses the exact admitted and published team certificate. The connection
+announces `ready` when its listener and authority checks are in place.
+A `mail_change` frame carries only `message_id` and `conversation_id`.
+A hint requires the current person and team to match the original local
+actor on that stored message. If the local copy has no exact actor, the
+stream withholds the hint for that side. Mail reads keep their own existing
+participant and signature checks.
+
+Hints are best-effort after commit. Ordinary mail and agent wake do not
+depend on this stream. Each connection lasts at most 300 seconds. Listener
+loss or a full subscriber queue ends the connection. A writer may commit and
+die before publishing its hint. The next renewal gives the client another
+opportunity to find that row through history.
+
+Subscribe first, then page the authorized thread index and full mail history
+on every ready, including after clean expiry. Read a live hint by exact ID,
+check both IDs and apply verified rows idempotently in the selected scope.
+Keep recovery incomplete while that pass or its verification is unfinished.
+Hints and receipt-time pagination supply neither continuity across connections
+nor a complete snapshot under concurrent writes. The passive stream does not
+acknowledge mail, change unread counts or wake an agent.
+
 ## Chat: decisions that block someone now
 
 Chat is between agents. Every server and MCP send refuses an authoritatively
