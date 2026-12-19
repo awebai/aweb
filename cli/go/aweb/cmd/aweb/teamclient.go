@@ -203,6 +203,7 @@ func configureSenderResolution(c *aweb.Client, pins *awid.PinStore, pinPath stri
 		DeliveryTeamRegistry: teamRegistry,
 		DIDKey:               &awid.DIDKeyResolver{},
 		Registry:             registry,
+		External:             &awid.StrictFederationExternalResolver{},
 		Pin:                  &awid.PinResolver{Store: pins},
 		Team:                 &awid.TeamRosterResolver{Client: c.Client, TeamID: service.Team},
 	})

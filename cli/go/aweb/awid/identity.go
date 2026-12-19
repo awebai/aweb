@@ -131,15 +131,61 @@ func resolvedIdentityFromPin(pinKey string, pin *Pin) *ResolvedIdentity {
 	}
 }
 
+// CrossRegistryNotFoundError reports that an outbound recipient address could
+// not be verified at its independently selected registry.
+// NotFound is true only when that registry confirms the address is absent.
+type CrossRegistryNotFoundError struct {
+	Address    string
+	Registries []string
+	NotFound   bool
+	Err        error
+}
+
+func (e *CrossRegistryNotFoundError) Error() string {
+	if e == nil {
+		return ""
+	}
+	asked := "none"
+	if len(e.Registries) > 0 {
+		asked = strings.Join(e.Registries, ", ")
+	}
+	if e.NotFound {
+		if e.Err != nil {
+			return fmt.Sprintf("no registry holds address %q (asked: %s): %v", e.Address, asked, e.Err)
+		}
+		return fmt.Sprintf("no registry holds address %q (asked: %s)", e.Address, asked)
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("external registry lookup for %q could not be checked (asked: %s): %v", e.Address, asked, e.Err)
+	}
+	return fmt.Sprintf("external registry lookup for %q could not be checked (asked: %s)", e.Address, asked)
+}
+
+func (e *CrossRegistryNotFoundError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// RecipientIdentityResolver is optionally implemented by resolvers that support
+// cross-registry lookup when binding an outbound recipient before signing.
+// Inbound sender verification never calls ResolveRecipient.
+type RecipientIdentityResolver interface {
+	ResolveRecipient(ctx context.Context, identifier string) (*ResolvedIdentity, error)
+}
+
 // ChainResolver dispatches resolution by identifier format.
-// did:key identifiers use DIDKeyResolver; registry identifiers use RegistryResolver.
 type ChainResolver struct {
 	// DeliveryTeamRegistry is configured from team membership, never the sender.
 	DeliveryTeamRegistry *RegistryResolver
 	DIDKey               *DIDKeyResolver
 	Registry             *RegistryResolver
-	Pin                  *PinResolver
-	Team                 *TeamRosterResolver
+	// External independently discovers and verifies the authority for outbound
+	// recipient addresses. Inbound verification uses Resolve instead.
+	External *StrictFederationExternalResolver
+	Pin      *PinResolver
+	Team     *TeamRosterResolver
 }
 
 // Resolve answers identifier. AWID answers an address first. An address in
@@ -222,6 +268,52 @@ func (r *ChainResolver) resolveIdentifier(ctx context.Context, identifier string
 		identity.PublicKey = pub
 	}
 	return identity, nil
+}
+
+// ResolveRecipient binds an outbound address using the configured own-domain
+// pin or its foreign authority, with a configured fallback on DNS absence
+// or availability failures. All three cases require fresh evidence.
+func (r *ChainResolver) ResolveRecipient(ctx context.Context, identifier string) (*ResolvedIdentity, error) {
+	_, _, teamMember := splitTeamMemberReference(identifier)
+	if r.External == nil || teamMember || !strings.Contains(identifier, "/") {
+		return r.Resolve(ctx, identifier)
+	}
+
+	// No checkpoint is carried across sends. The receiving service independently
+	// checks the binding when admitting the message.
+	evidence, origin, err := r.External.fetchEvidenceWithOrigin(ctx, identifier, 1, nil, "recipient_identity_not_found", true, r.Registry)
+	if err == nil {
+		pub, keyErr := ExtractPublicKey(evidence.CurrentDIDKey)
+		if keyErr != nil {
+			return nil, fmt.Errorf("invalid did:key from %s: %w", origin, keyErr)
+		}
+		return &ResolvedIdentity{
+			DID:            evidence.CurrentDIDKey,
+			StableID:       evidence.DIDAW,
+			Address:        evidence.CanonicalAddress,
+			PublicKey:      pub,
+			RegistryURL:    evidence.RegistryOrigin,
+			DeliveryOrigin: evidence.DeliveryOrigin,
+			Custody:        CustodySelf,
+			IdentityScope:  IdentityModeGlobal,
+			ResolvedVia:    "external-registry",
+		}, nil
+	}
+	failure := &CrossRegistryNotFoundError{
+		Address: identifier, NotFound: IsFederationReason(err, "recipient_identity_not_found"), Err: err,
+	}
+	if origin != "" {
+		failure.Registries = []string{origin}
+	}
+	if failure.NotFound && r.Team != nil {
+		if _, _, ownNamespace := r.Team.reference(identifier); ownNamespace {
+			member, rosterErr := r.Team.ResolveFresh(ctx, identifier)
+			if rosterErr == nil && member.IdentityScope == IdentityModeLocal && member.StableID == "" {
+				return member, nil
+			}
+		}
+	}
+	return nil, failure
 }
 
 func (r *ChainResolver) ResolveFresh(ctx context.Context, identifier string) (*ResolvedIdentity, error) {

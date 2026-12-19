@@ -550,11 +550,11 @@ def _moved_kinds(
 
 
 @asynccontextmanager
-async def _wake_subscription(hub, keys: list[str]):
+async def _wake_subscription(hub, keys: list[str], draft_keys: list[str]):
     if hub is None:
         yield None
         return
-    async with hub.subscribe(keys) as subscription:
+    async with hub.subscribe(keys, draft_keys=draft_keys) as subscription:
         yield subscription
 
 
@@ -586,6 +586,9 @@ async def _sse_agent_events(
     State is read from Postgres at open, then again only for the kinds a wake
     names, or whose wake counter moved at the slow reconcile. Disconnects are
     found by the failed write of a heartbeat or event, not by probing.
+
+    A live draft (``message_draft``) is the one event that is not state: it is
+    passed on as it arrives, before any read, and it is never read again.
     """
     aweb_db = db.get_manager("aweb")
     aid = UUID(agent_id)
@@ -658,7 +661,9 @@ async def _sse_agent_events(
         return emitted
 
     async with _wake_subscription(
-        wake_hub, _stream_wake_keys(identity, viewer_dids)
+        wake_hub,
+        _stream_wake_keys(identity, viewer_dids),
+        [did_wake_key(did) for did in viewer_dids],
     ) as subscription:
         keys = list(subscription.keys) if subscription is not None else []
         marks = (
@@ -728,11 +733,16 @@ async def _sse_agent_events(
                 yield grant_terminal_sse(reason)
                 return
 
+            drafted = False
             if subscription is not None:
                 batch = subscription.take()
                 pending |= batch.kinds
                 if batch.resync:
                     pending |= set(STREAM_KINDS)
+                for draft in batch.drafts:
+                    if agent_event_allowed(identity, draft):
+                        yield _sse_frame(draft)
+                        drafted = True
             if monotonic() >= next_reconcile_at:
                 next_reconcile_at = monotonic() + EVENTS_RECONCILE_INTERVAL
                 if subscription is None:
@@ -809,7 +819,7 @@ async def _sse_agent_events(
                     delivered = True
 
             heartbeat_now = datetime.now(timezone.utc)
-            if delivered:
+            if delivered or drafted:
                 last_heartbeat_at = heartbeat_now
             elif (
                 heartbeat_now - last_heartbeat_at

@@ -138,6 +138,15 @@ file is an `oats-local.yaml`, or that has neither (`E_LOCAL_MISSING`), and
 record is not of an organisation's directory, such as one OATS made there
 before it became one (`E_HOME_MISMATCH`).
 
+`aweb session input --home <home> --text-file <file>` types a line into the
+session of an organisation's agent, and `aweb session inspect --home <home>`
+says whether that session is there and runs. They are the framework's own
+[`session` commands](execution-targets.md); `aweb` hands over these two alone.
+They name the agent by its home, so they run from any directory, as aweb's wake
+service does: the organisation is the one whose directory holds the home. They
+refuse a home that is in no organisation's directory, or whose record is not
+the organisation's (`E_HOME_MISMATCH`), and `--server` (`E_BAD_ARGS`).
+
 A spawn there also locks the packages and makes `agents/`, as `oats sync` does.
 The file is refused as a whole, with each problem's line (`E_ORG_INVALID`), when
 it is malformed, when two repositories have the same last name, or when an

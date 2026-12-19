@@ -52,7 +52,29 @@ var frameworkVerbs = map[string]string{
 	"status": "The agents here, and whether each runs",
 	"stop":   "Stop an agent",
 	"start":  "Start a stopped agent again",
-	"retire": "Retire a local agent or end a permanent agent run and its grant",
+	"retire": "Retire an agent (its id ends and its home is removed), or end a permanent agent's run and its grant",
+	// Only the subcommands in frameworkSessionVerbs are handed over.
+	"session": "Type a line into an agent's session, or inspect the session",
+}
+
+// frameworkSessionVerbs are the subcommands of the framework's `session` that
+// aweb hands over: what a wake needs to reach an agent's one home, and to see
+// that its session is there. The others start, restart or attach a session,
+// which here are `aweb start`, `aweb stop` and the app.
+var frameworkSessionVerbs = map[string]bool{"input": true, "inspect": true}
+
+// checkFrameworkArgs refuses, before the framework runs, a framework command
+// that aweb does not hand over: a `session` subcommand outside
+// frameworkSessionVerbs.
+func checkFrameworkArgs(verb string, args []string) error {
+	if verb != "session" {
+		return nil
+	}
+	// The framework reads the subcommand right after the verb, so aweb does too.
+	if len(args) == 0 || !frameworkSessionVerbs[args[0]] {
+		return usage("aweb session takes input or inspect: aweb session input --home HOME --text-file FILE, aweb session inspect --home HOME")
+	}
+	return nil
 }
 
 // newFrameworkCommand is the framework's own verb, such as `aweb spawn`
@@ -145,6 +167,9 @@ func runFrameworkCommand(verb string, args []string) error {
 }
 
 func handoffFrameworkCommand(verb string, args []string, owner *permanentForegroundStartup) error {
+	if err := checkFrameworkArgs(verb, args); err != nil {
+		return err
+	}
 	framework, err := foregroundFramework()
 	if err != nil {
 		return refuse(codeFrameworkRefused, "%v", err)

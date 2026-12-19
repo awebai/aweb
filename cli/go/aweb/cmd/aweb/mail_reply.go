@@ -17,6 +17,11 @@ import (
 // title is its first message's subject (aw's, cli/go/cmd/aw/mail.go:28).
 const mailTitleFixedText = "A conversation's title is fixed. To change the subject, start a new thread: aweb mail send --to <recipient> --subject <subject>"
 
+// draftsWerePlaintext refuses an encrypted reply that would replace live
+// drafts: drafts exist only in a plaintext conversation, so the server has
+// already read their text (docs/mail-and-chat.md, "Live drafts of a mail").
+const draftsWerePlaintext = "Live drafts are plaintext: the server has read their text, so the reply that replaces them is not encrypted. Reply without --e2ee, or send an encrypted reply without --draft-message-id"
+
 // maxBodyFileBytes bounds --body-file, as aw does (cli/go/cmd/aw/plugin.go:950).
 const maxBodyFileBytes int64 = 10 << 20
 
@@ -26,7 +31,7 @@ const maxBodyFileBytes int64 = 10 << 20
 // The client is the team client; aw's identity-only fallback for a rotated
 // global key, and its local communication logs, are not in this client.
 func newMailReplyCmd() *cobra.Command {
-	var subject, body, bodyFile, priority, human, humanDomain string
+	var subject, body, bodyFile, priority, human, humanDomain, draftMessageID string
 	var e2ee, plaintext bool
 	cmd := &cobra.Command{
 		Use:   "reply <message-id>",
@@ -46,6 +51,13 @@ func newMailReplyCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("e2ee") && plaintext {
 				return errors.New("--e2ee and --plaintext are mutually exclusive")
+			}
+			draftMessageID = strings.TrimSpace(draftMessageID)
+			if cmd.Flags().Changed("draft-message-id") && !awid.IsUUID(draftMessageID) {
+				return errors.New("--draft-message-id takes the message ID of the live drafts that this reply replaces")
+			}
+			if draftMessageID != "" && e2ee {
+				return errors.New(draftsWerePlaintext)
 			}
 			text, err := resolveMailBody(body, bodyFile)
 			if err != nil {
@@ -77,6 +89,9 @@ func newMailReplyCmd() *cobra.Command {
 				sourceEncryption.State = awid.ConversationEncrypted
 			}
 			decision := mailContinuation(cmd, c.Client, sourceEncryption, choice)
+			if draftMessageID != "" && decision.Encrypt {
+				return errors.New(draftsWerePlaintext)
+			}
 			if decision.Encrypt {
 				if err := c.prepareToEncrypt(ctx); err != nil {
 					return err
@@ -93,6 +108,8 @@ func newMailReplyCmd() *cobra.Command {
 				Priority:       awid.MessagePriority(priority),
 				EncryptE2EE:    decision.Encrypt,
 				E2EEInherited:  decision.Inherited,
+				// The mail that replaces its live drafts has their message ID.
+				MessageID: draftMessageID,
 			}
 			if decision.Encrypt && source.Encrypted != nil {
 				if source.MessageID != messageID {
@@ -124,6 +141,7 @@ func newMailReplyCmd() *cobra.Command {
 	cmd.Flags().StringVar(&body, "body", "", "Body (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the message body from this file")
 	cmd.Flags().StringVar(&priority, "priority", "normal", "Priority: low|normal|high|urgent")
+	cmd.Flags().StringVar(&draftMessageID, "draft-message-id", "", "Send this reply with the message ID of its live drafts (aweb mail draft), so that it replaces them")
 	cmd.Flags().BoolVar(&plaintext, "plaintext", false, "Send explicit server-readable plaintext mail, even when replying to encrypted mail")
 	cmd.Flags().BoolVar(&e2ee, "e2ee", false, "Send E2E encrypted mail (default for an encrypted source); fails closed if encryption keys are missing")
 	addPersonFlags(cmd, &human, &humanDomain, "Reply")

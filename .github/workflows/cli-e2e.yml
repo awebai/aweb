@@ -9,6 +9,7 @@ name: CLI e2e
 
 on:
   pull_request:
+    branches-ignore: [one-organisation]
     paths:
       - "cli/**"
       - "docker-compose.e2e.yml"

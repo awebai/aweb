@@ -3,11 +3,12 @@ import "../scripts/test-file-tmpdir.mjs";
 // Real git remotes and the real CLI; the directory holds nothing but the file.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment, writeFixtureExecutable } from "./helpers/v2-deployment.mjs";
+import { waitUntil } from "./helpers/host-fixture.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -17,6 +18,7 @@ import { STANDING_PLUGIN } from "../lib/launch-prompt-fixtures.mjs";
 import { admissionSettings, chooseTeam } from "../lib/seat-settings.mjs";
 import { addSchedule, readState, tickWorkspace, withHostLock } from "../lib/schedule.mjs";
 import { unsubmittedPaste } from "../lib/session-input-lock.mjs";
+import { readStartExited } from "../lib/session-end.mjs";
 
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
 
@@ -321,7 +323,7 @@ process.stdin.on('data', keys => {
   const interactive = succeeded(...spawnArgs, "--name", "interactive").home;
   assert.equal(records(interactive, "launches.jsonl")[0].executable, fallback);
   assert.equal(records(interactive, "launches.jsonl")[0].argv.includes("--dangerously-skip-permissions"), false);
-  send(interactive);
+  assert.equal(send(interactive).result?.home, interactive);
   await waitFor(interactive, "received.txt");
   assert.equal(contents(interactive, "received.txt"), "Fixture mail is waiting.");
   const before = contents(interactive, "keys.txt");
@@ -399,7 +401,14 @@ process.stdin.on('data', keys => {
 
 test("aweb spawns and stops a soul that declares Antigravity", { timeout: 60_000 }, async (t) => {
   const org = organisation(t);
-  const dir = join(org.dir, "wrapped-workspace-".repeat(12));
+  const trailingSpaceInstance = "trailing-space-workspace";
+  const workspaceDirectory = "wrapped-workspace-".repeat(8);
+  const pathWithInstance = join(org.dir, workspaceDirectory, "agents", "helper", "instances", trailingSpaceInstance);
+  // The fixture has an 80-column pane and wraps the path at 77. Put the extra
+  // space on its own row regardless of the runner's temporary directory.
+  const wrapColumns = 77;
+  const padding = (wrapColumns - pathWithInstance.length % wrapColumns) % wrapColumns;
+  const dir = join(org.dir, workspaceDirectory + "x".repeat(padding));
   mkdirSync(dir);
   const souls = repository(org.base, "souls", {
     souls: ["helper"],
@@ -591,7 +600,7 @@ process.on('SIGUSR2', () => {
   } }));
   for (const [instance, args, advice] of [
     ["wrong-workspace", [], /Antigravity.*workspace-trust/s],
-    ["trailing-space-workspace", [], /Antigravity.*workspace-trust/s],
+    [trailingSpaceInstance, [], /Antigravity.*workspace-trust/s],
     ["blocked-claude", ["--launch-config", "fixture-claude"], /Claude is not ready.*run claude once and sign in/s],
   ]) {
     const blockedLaunch = run("spawn", "helper", "--team", "product", "--name", instance, ...args, "--json");
@@ -601,9 +610,10 @@ process.on('SIGUSR2', () => {
     assert.match(error.message, advice);
     assert.deepEqual(error.details.launchPrompts.answers, []);
     assert.equal(existsSync(join(error.details.home, "agy-keys")), false);
-    if (instance === "trailing-space-workspace") {
+    if (instance === trailingSpaceInstance) {
       const rows = JSON.parse(readFileSync(join(error.details.home, "agy-trust-rows.json"), "utf8"));
       assert.equal(rows.join(""), error.details.home + " ");
+      assert.equal(rows.at(-1), " ");
     }
   }
 
@@ -734,6 +744,71 @@ test("an agent OATS made in the directory, before it was an organisation's, is r
   }
 });
 
+test("session input and inspect reach an agent of an organisation by its home, from any directory, and no other agent", async (t) => {
+  const w = await beside(t);
+  assert.equal(spawnHelper(w).error, undefined);
+  const ours = join(w.dir, "agents", "helper", "instances", "helper-1"), line = join(w.fx.base, "line.txt");
+  writeFileSync(line, "A line.\n");
+  // aweb's wake service runs these from its own directory: the organisation is the home's.
+  for (const cwd of [w.dir, w.fx.base]) assert.equal(w.aweb(["session", "inspect", "--home", ours], { cwd }).ok, true, cwd);
+  const SESSION = [["session", "inspect"], ["session", "input", "--text-file", line]];
+  const missing = join(ours, "..", "missing");
+  const { result: absent } = w.aweb(["session", "inspect", "--home", missing], { cwd: w.fx.base });
+  assert.equal(absent?.present, false);
+  assert.equal(absent.state, "stopped");
+  // An agent of OATS, where OATS runs: also from the organisation's directory.
+  for (const cwd of [w.dir, w.fx.dep]) {
+    for (const args of SESSION) {
+      const { error } = w.aweb([...args, "--home", w.theirs], { cwd });
+      assert.equal(error?.code, "E_HOME_MISMATCH", `${args.join(" ")} in ${cwd}`);
+      assert.match(error.message, /is not an agent of an organisation/);
+    }
+  }
+  for (const args of SESSION) assert.equal(w.aweb([...args, "--home", ours, "--server", "elsewhere"]).error?.code, "E_BAD_ARGS", args.join(" "));
+  w.untouched();
+});
+
+test("aweb session requires a managed organization home", async (t) => {
+  const w = await beside(t);
+  assert.equal(spawnHelper(w).error, undefined);
+  const ours = join(w.dir, "agents", "helper", "instances", "helper-1");
+  const line = join(w.fx.base, "line.txt");
+  writeFileSync(line, "A line.\n");
+  const record = readFileSync(join(ours, "instance.json"), "utf8");
+  const unmanaged = [
+    join(w.dir, "scratch", "helper", "instances", "helper-1"),
+    join(w.dir, "agents", "helper", "output", "helper-1"),
+  ];
+  for (const home of unmanaged) {
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, "instance.json"), record);
+  }
+  const unrecorded = join(ours, "..", "unrecorded");
+  mkdirSync(unrecorded);
+  const linked = join(ours, "..", "linked");
+  symlinkSync(unmanaged[0], linked);
+  for (const home of [...unmanaged, unrecorded, linked]) {
+    for (const args of [["session", "inspect"], ["session", "input", "--text-file", line]]) {
+      const { error } = w.aweb([...args, "--home", home]);
+      assert.equal(error?.code, "E_HOME_MISMATCH", `${args.join(" ")} at ${home}`);
+    }
+  }
+});
+
+test("session input and inspect refuse an agent OATS made in the directory, before it was an organisation's", async (t) => {
+  const w = await beside(t), here = { cwd: w.fx.dep };
+  renameSync(join(w.dir, "aweb-org.yaml"), join(w.fx.dep, "aweb-org.yaml"));
+  renameSync(join(w.fx.dep, "oats-local.yaml"), join(w.fx.base, "oats-local.yaml"));
+  const line = join(w.fx.base, "line.txt");
+  writeFileSync(line, "A line.\n");
+  for (const args of [["session", "inspect"], ["session", "input", "--text-file", line]]) {
+    const { error } = w.aweb([...args, "--home", w.theirs], here);
+    assert.equal(error?.code, "E_HOME_MISMATCH", args.join(" "));
+    assert.match(error.message, /is not an agent of this organisation/);
+  }
+  w.untouched();
+});
+
 test("aweb's agents have a tmux session of their own, whatever OATS's is", async (t) => {
   const w = await beside(t);
   const theirs = JSON.parse(readFileSync(join(w.theirs, "instance.json"), "utf8")).tmux.session;
@@ -798,7 +873,12 @@ test("spawn and status say nothing that means something only to OATS", async (t)
   assert.equal(run("spawn", "helper", "--team", "product", "--no-launch"), "helper-1 is ready. To start it: aweb start helper-1\n");
   assert.equal(run("status"), "  helper\n      helper in souls.\n      • helper-1  idle\n");
   const said = run("spawn", "helper", "--team", "product");
-  const { tmux } = JSON.parse(readFileSync(join(w.dir, "agents", "helper", "instances", "helper-2", "instance.json"), "utf8"));
+  const home = join(w.dir, "agents", "helper", "instances", "helper-2");
+  const { startId, tmux } = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
+  // Spawn returns when the pane is allocated. Let the native recorder and the
+  // inert harness finish before the fixture takes down tmux.
+  await waitUntil(() => readStartExited(home) !== null, "the spawned fixture harness to exit");
+  assert.deepEqual(readStartExited(home), { startId, status: 0 });
   assert.equal(said, `helper-2 is running. To talk to it:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\nTo leave it running, press Ctrl-b, then d.\n`);
 });
 
@@ -829,7 +909,7 @@ process.stdin.on("data", (d) => { if (d.includes(13)) process.stdout.write("\\x1
 
 test("aweb's commands give a person aweb's own usage", async (t) => {
   const w = await beside(t);
-  for (const verb of ["spawn", "status", "stop", "start", "retire"]) {
+  for (const verb of ["spawn", "status", "stop", "start", "retire", "session"]) {
     const r = spawnSync(process.execPath, [LAUNCHER, verb, "--help"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, new RegExp(`^Usage:\\n  aweb ${verb}\\b`));
