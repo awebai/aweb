@@ -177,8 +177,16 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 				t.Errorf("without a signed answer: exit %d, %s%s", run.exit, run.stdout, run.stderr)
 				return
 			}
-			if out := run.refusal(t); out["code"] != codeSeatBindingUnavailable || !strings.Contains(out["message"].(string), file) {
+			out := run.refusal(t)
+			if out["code"] != codeSeatBindingUnavailable || !strings.Contains(out["message"].(string), file) {
 				t.Errorf("without a signed answer: %v", out)
+			}
+			// A start passes this message to whoever started the agent, often the founder on
+			// the holder's own computer: it says the holder did not answer and how to see why.
+			for _, says := range []string{"did not answer within 60s", "aweb wake service status", "aweb wake service install"} {
+				if message, _ := out["message"].(string); !strings.Contains(message, says) {
+					t.Errorf("without a signed answer, the message does not say %q: %s", says, message)
+				}
 			}
 		}
 		t.Run("expires while the service answers", func(t *testing.T) {

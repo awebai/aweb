@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A start whose team's key holder never answers now says why: once the
+  60-second request ends, `aweb id team add-member --key-holder` (and the
+  start that runs it) says the holder's computer did not answer, and that
+  `aweb wake service status` and `aweb wake service install` on that computer
+  show and start the holder. The code (`seat_binding_unavailable`) and the
+  retry of the same admission are unchanged.
+
 - Live drafts of a mail (this fork). `POST
   /v1/messages/conversations/{conversation_id}/draft` shows the other
   participants of a mail conversation a mail while its author writes it: the

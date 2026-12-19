@@ -358,7 +358,7 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 		return guardedAdmitOutput{}, &refusal{code: codeKeyHolderWaiting, exit: 1,
 			message: fmt.Sprintf("Waiting for %s to let this agent into %s. If it is off, start the agent again when it is on.", whose, b.Team.Name)}
 	}
-	return guardedAdmitOutput{}, seatBindingUnavailable("No signed answer from %s for this admission. Retry the same admission with --expected-binding-file %q. If the answer stays unavailable, ask the team's key holder to reconcile the retained request.", whose, file)
+	return guardedAdmitOutput{}, seatBindingUnavailable("No signed answer for this admission: %s did not answer within %.0fs. Its key holder is off, or cannot reach the team's service. On that computer, `aweb wake service status` says whether the holder runs, and `aweb wake service install` starts it. Retry the same admission with --expected-binding-file %q once it runs. If the answer stays unavailable, ask the team's key holder to reconcile the retained request.", whose, teamAdmissionRequestLife.Seconds(), file)
 }
 
 // teamAdmissionAsked is the service's answer to a request.
