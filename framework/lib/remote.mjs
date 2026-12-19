@@ -2109,6 +2109,58 @@ function resolveAt(parsed, at) {
   return null;
 }
 
+/** Whether `ancestorOid` is a Git ancestor of `descendantOid` in the cached repository for
+ *  `refText`. Returns true (confirmed ancestor), false (confirmed not an ancestor), or null
+ *  when either commit cannot be inspected or ancestry cannot be established (for example, an
+ *  offline shallow cache). When the cached bare repo is shallow (`--depth=1`) and online,
+ *  deepens commit history (blobless) under the cache write lock so `merge-base --is-ancestor`
+ *  has the commit graph. */
+export async function isAncestorCommit(refText, ancestorOid, descendantOid, options = {}) {
+  if (typeof ancestorOid !== "string" || typeof descendantOid !== "string" || !ancestorOid || !descendantOid) return null;
+  if (ancestorOid === descendantOid) return true;
+  try {
+    const ref = parseRepoRef(refText);
+    const { repo } = await ensureCommit(ref, ancestorOid, options);
+    await ensureCommit(ref, descendantOid, options);
+    const exec = options.exec ?? runGit;
+    const check = async () => {
+      try {
+        await exec(["--git-dir", repo.dir, "merge-base", "--is-ancestor", ancestorOid, descendantOid], { timeout: GIT_TIMEOUT_MS });
+        return true;
+      } catch (e) {
+        if (e?.status === 1 || e?.code === 1) return false;
+        return null;
+      }
+    };
+    const first = await check();
+    if (first === true) return true;
+    // A shallow remote cache (--depth=1) grafts each fetched commit without parents.
+    if (existsSync(join(repo.dir, "shallow"))) {
+      const session = sessionOf(options);
+      if (session?.offline) return null;
+      const deepened = await withCacheWriteLock(ref, repo.dir, "fetch", session, async () => {
+        if (!existsSync(join(repo.dir, "shallow"))) return true;
+        try {
+          await exec(["--git-dir", repo.dir, "fetch", "--no-tags", "--filter=blob:none", "--unshallow", ref.url, descendantOid], { timeout: GIT_TIMEOUT_MS });
+          return true;
+        } catch {
+          try {
+            await exec(["--git-dir", repo.dir, "fetch", "--no-tags", "--unshallow", ref.url, descendantOid], { timeout: GIT_TIMEOUT_MS });
+            return true;
+          } catch {
+            return false;
+          }
+        }
+      });
+      if (!deepened) return null;
+      return await check();
+    }
+    return first;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * at: undefined → remote default branch (ls-remote --symref HEAD); a full OID; or a tag/branch name.
  * → { key, url, commit, ref, observedAt } | throws E_REMOTE_UNREADABLE { url, reason }.

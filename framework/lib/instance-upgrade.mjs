@@ -66,7 +66,8 @@ import {
   kernelCompatibility,
   resolveSoul,
 } from "./resolve.mjs";
-import { fetchLockedPackage, readLock, writeFileAtomic } from "./packages.mjs";
+import { fetchLockedPackage, readLock, resolvePackages, writeFileAtomic } from "./packages.mjs";
+import { compareSemver } from "./semver.mjs";
 import { loadLocal, memberSoulPath, memberRowByKey } from "./workspace.mjs";
 import { sameRepo } from "./repo-moves.mjs";
 import { copyTreeSafe, treeDisagreement } from "./tree-copy.mjs";
@@ -567,8 +568,8 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
   // Applying (and non-`--members` plans) still requires a stopped home.
   if (!(planOnly && members && !opts.undo)) stopped(home, name, opts);
   const homeChangedSinceSpawn = retirementHomeChanged(home, { transientHomePaths: own ? [".oats-start.lock"] : [] });
-  const deployment = dirname(root),
-    lock = readLock(deployment);
+  const deployment = dirname(root);
+  let lock = readLock(deployment);
   const scratch = mkdtempSync(join(tmpdir(), "oats-upgrade-plan-"));
   try {
     const modules = [],
@@ -617,6 +618,27 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       soulPlan = null;
     if (members && !opts.undo) {
       const local = loadLocal(deployment).local;
+      // In an organisation directory, oats.framework comes from the running build's
+      // bound pair in memory, never from a stale oats-lock.json written by an older
+      // agent's spawn (and --plan writes nothing to oats-lock.json).
+      if (local.organisation) {
+        const catalog = opts.catalog ?? officialPackageCatalog();
+        const catPkgs = catalog?.packages && typeof catalog.packages === "object" ? catalog.packages : catalog;
+        const pair = catPkgs?.["oats.framework"]?.pair;
+        if (pair && typeof pair.version === "string" && typeof pair.commit === "string") {
+          const lockedFw = lock?.packages?.["oats.framework"];
+          if (!lockedFw || lockedFw.commit !== pair.commit || lockedFw.version !== pair.version) {
+            const resolved = await resolvePackages(
+              { packages: { "oats.framework": pair.version } },
+              { catalog, lock, remoteOptions: opts.remoteOptions },
+            );
+            lock = {
+              ...lock,
+              packages: { ...(lock.packages || {}), ...resolved.lock.packages },
+            };
+          }
+        }
+      }
       discovery = await discoverOrStandalone(local, {
         deployment,
         lock,
@@ -797,6 +819,31 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
         }
         const pkg = packages.get(pkgid),
           cap = lockedCapability(id, pkgid, entry, pkg.capabilities);
+        if (members) {
+          const fromVer = typeof recorded.from?.version === "string" ? recorded.from.version : null;
+          const toVer = typeof entry.version === "string" ? entry.version : null;
+          const cmp = fromVer && toVer ? compareSemver(toVer, fromVer) : null;
+          if (cmp !== null && cmp < 0) {
+            throw fail(
+              "E_UPGRADE_DOWNGRADE",
+              `${id}: refusing to downgrade from ${fromVer} @ ${recorded.commit.slice(0, 12)} to ${toVer} @ ${entry.commit.slice(0, 12)}`,
+              { capability: id, package: pkgid, from: { version: fromVer, commit: recorded.commit }, to: { version: toVer, commit: entry.commit } },
+            );
+          }
+          if ((cmp === null || cmp === 0) && recorded.commit && entry.commit !== recorded.commit) {
+            const forward = await remote.isAncestorCommit(pkg.ref, recorded.commit, entry.commit, opts.remoteOptions);
+            if (forward !== true) {
+              const why = forward === false
+                ? `refusing to move from ${fromVer ?? "unknown"} @ ${recorded.commit.slice(0, 12)} to ${toVer ?? "unknown"} @ ${entry.commit.slice(0, 12)} (target is not a descendant of the recorded commit)`
+                : `refusing to move from ${fromVer ?? "unknown"} @ ${recorded.commit.slice(0, 12)} to ${toVer ?? "unknown"} @ ${entry.commit.slice(0, 12)} (commit ancestry could not be verified)`;
+              throw fail(
+                "E_UPGRADE_DOWNGRADE",
+                `${id}: ${why}`,
+                { capability: id, package: pkgid, from: { version: fromVer, commit: recorded.commit }, to: { version: toVer, commit: entry.commit } },
+              );
+            }
+          }
+        }
         next = {
           name: id,
           from: {

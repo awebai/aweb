@@ -153,8 +153,13 @@ member capabilities to match the soul's present list when those capabilities
 declare no lifecycle hooks and fill no provider slot (adding or removing a
 capability with any hook or provider slot refuses the whole plan with
 `E_UPGRADE_REFUSED` — respawn instead). `--members --plan` is read-only and
-works on a running home too; applying still requires a stopped home. `oats
-status` drift clears after the move. Start and restart keep the recorded
+works on a running home too; applying still requires a stopped home. In an
+organisation directory (`aweb-org.yaml`), `--members` resolves `oats.framework`
+from the running build's own bound `pair` in memory rather than trusting a
+stale `oats-lock.json`, and refuses any package downgrade (lower semver, or
+same semver whose target commit is not a Git descendant of the recorded commit)
+with `E_UPGRADE_DOWNGRADE`. `oats status` drift clears after the move. Start
+and restart keep the recorded
 copies; when they lag the lock they report drift and print the stop/upgrade
 command.
 

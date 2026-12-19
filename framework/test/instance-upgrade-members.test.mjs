@@ -4,13 +4,14 @@ import "../scripts/test-file-tmpdir.mjs";
  *  refuses hook-bearing or slot-filling additions/removals, and supports full `--undo`. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { CLI, v2Deployment, git } from "./helpers/v2-deployment.mjs";
 import { briefingCore } from "./helpers/briefing-core.mjs";
 import { recordLaunch } from "./helpers/recorded-tmux-server.mjs";
-import { contentDigest } from "../lib/remote.mjs";
+import { contentDigest, createReadSession, isAncestorCommit } from "../lib/remote.mjs";
 import { writeLock } from "../lib/packages.mjs";
 import { planUpgrade, applyUpgrade } from "../lib/instance-upgrade.mjs";
 
@@ -522,4 +523,213 @@ test("instance upgrade --members: soul-body-only move applies and undoes cleanly
   );
   assert.equal(readFileSync(join(home, "AGENTS.md"), "utf8"), beforeAgents);
   assert.equal(json(join(home, "instance.json")).workspace.soul.commit, initialCommit);
+});
+
+test("instance upgrade --members: refuses semver and same-semver ancestor downgrades with E_UPGRADE_DOWNGRADE", async (t) => {
+  const { fx, initialCommit: c1 } = memberFixture(t, {
+    soulBody: "# Dev\n",
+  });
+  const digest1 = contentDigest(join(fx.member, "core-package"));
+  // Commit a second commit c2 on the same base semver (1.0.0+c2) so c1 is an ancestor of c2.
+  fx.commit({ "core-package/capabilities/oats.core/injects/instance-boundary.md": "Boundary v2\n" });
+  const c2 = git(fx.member, "rev-parse", "HEAD");
+  const digest2 = contentDigest(join(fx.member, "core-package"));
+  const lockAt = (version, commit, integrity) =>
+    writeLock(fx.dep, {
+      lockfileVersion: 3,
+      packages: {
+        "acme.core": {
+          source: `git:${fx.key}@main`,
+          url: fx.ref,
+          path: "core-package",
+          version,
+          commit,
+          integrity,
+          capabilities: ["oats.core"],
+        },
+      },
+    });
+  // Spawn at c2 (1.0.0+c2).
+  lockAt(`1.0.0+${c2.slice(0, 12)}`, c2, digest2);
+  await fx.spawn("dev", { name: "seat", noLaunch: true });
+
+  // 1) Same-semver downgrade to ancestor commit c1 must be refused with E_UPGRADE_DOWNGRADE naming oats.core.
+  lockAt(`1.0.0+${c1.slice(0, 12)}`, c1, digest1);
+  await assert.rejects(
+    fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true })),
+    (e) => e.code === "E_UPGRADE_DOWNGRADE" && e.message.includes("oats.core"),
+  );
+
+  // 2) Lower semver downgrade (0.9.0) must be refused with E_UPGRADE_DOWNGRADE naming oats.core.
+  lockAt("0.9.0", c1, digest1);
+  await assert.rejects(
+    fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true })),
+    (e) => e.code === "E_UPGRADE_DOWNGRADE" && e.message.includes("oats.core"),
+  );
+
+  // 3) Forward move to descendant commit c3 (1.0.0+c3) is allowed.
+  fx.commit({ "core-package/capabilities/oats.core/injects/instance-boundary.md": "Boundary v3\n" });
+  const c3 = git(fx.member, "rev-parse", "HEAD");
+  const digest3 = contentDigest(join(fx.member, "core-package"));
+  lockAt(`1.0.0+${c3.slice(0, 12)}`, c3, digest3);
+  const forwardPlan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true }));
+  assert.equal(forwardPlan.modules.length, 1);
+  assert.equal(forwardPlan.modules[0].capability, "oats.core");
+  assert.equal(forwardPlan.modules[0].to.commit, c3);
+});
+
+test("instance upgrade --members: organisation uses running build pair over stale oats-lock.json and --plan writes nothing", async (t) => {
+  const { fx } = memberFixture(t, {
+    soulBody: "# Dev\n",
+  });
+  // Publish oats.framework at core-package and set messaging: none on dev so only oats.core is needed.
+  fx.commit({
+    "souls/dev/soul.yaml": { yaml: { schemaVersion: 2, name: "dev", description: "dev fixture soul.", work: "directory", messaging: "none", capabilities: { "oats.core": { from: "package" } } } },
+    "core-package/oats-package.json": { json: { package: "oats.framework", version: "1.32.0", capabilities: ["capabilities/oats.core"] } },
+  });
+  const fwC1 = git(fx.member, "rev-parse", "HEAD");
+  const fwDigest1 = contentDigest(join(fx.member, "core-package"));
+
+  fx.commit({ "core-package/capabilities/oats.core/injects/instance-boundary.md": "Boundary c2\n" });
+  const fwC2 = git(fx.member, "rev-parse", "HEAD");
+  const fwDigest2 = contentDigest(join(fx.member, "core-package"));
+
+  fx.commit({ "core-package/capabilities/oats.core/injects/instance-boundary.md": "Boundary c3\n" });
+  const fwC3 = git(fx.member, "rev-parse", "HEAD");
+
+  const repoUrl = pathToFileURL(join(fx.base, "remotes/ws.git")).href;
+  const makeCatalog = (pairCommit) => ({
+    packages: {
+      "oats.framework": {
+        url: repoUrl,
+        path: "core-package",
+        ref: "v1.32.0",
+        pair: { version: `1.32.0+${pairCommit.slice(0, 12)}`, commit: pairCommit },
+      },
+    },
+  });
+
+  // Switch to an organisation directory (aweb-org.yaml), lock at fwC2, and spawn seat at fwC2.
+  rmSync(join(fx.dep, "oats-local.yaml"));
+  writeFileSync(join(fx.dep, "aweb-org.yaml"), `organization: proof.example\nrepositories: [${repoUrl}]\nteams:\n  admin: {}\n  main:\n    souls: [dev]\n`);
+  writeLock(fx.dep, {
+    lockfileVersion: 3,
+    packages: {
+      "oats.framework": {
+        source: "catalog:oats.framework",
+        url: repoUrl,
+        path: "core-package",
+        version: `1.32.0+${fwC2.slice(0, 12)}`,
+        commit: fwC2,
+        integrity: fwDigest2,
+        capabilities: ["oats.core"],
+      },
+    },
+  });
+  await fx.spawn("dev", { name: "seat", team: "main", noLaunch: true });
+
+  // Simulate an older running build overwriting oats-lock.json with older fwC1.
+  writeLock(fx.dep, {
+    lockfileVersion: 3,
+    packages: {
+      "oats.framework": {
+        source: "catalog:oats.framework",
+        url: repoUrl,
+        path: "core-package",
+        version: `1.32.0+${fwC1.slice(0, 12)}`,
+        commit: fwC1,
+        integrity: fwDigest1,
+        capabilities: ["oats.core"],
+      },
+    },
+  });
+  const lockBefore = readFileSync(join(fx.dep, "oats-lock.json"), "utf8");
+
+  // Running build at newer fwC3 plans moving oats.core fwC2 -> fwC3 and writes nothing to oats-lock.json.
+  const plan = await fx.inEnv(() =>
+    planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true, catalog: makeCatalog(fwC3) }),
+  );
+  assert.equal(plan.modules.length, 1);
+  assert.equal(plan.modules[0].capability, "oats.core");
+  assert.equal(plan.modules[0].from.commit, fwC2);
+  assert.equal(plan.modules[0].to.commit, fwC3);
+  assert.equal(readFileSync(join(fx.dep, "oats-lock.json"), "utf8"), lockBefore, "--plan must not modify oats-lock.json");
+
+  // Running build at older fwC1 refuses with E_UPGRADE_DOWNGRADE naming oats.core.
+  await assert.rejects(
+    fx.inEnv(() =>
+      planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true, catalog: makeCatalog(fwC1) }),
+    ),
+    (e) => e.code === "E_UPGRADE_DOWNGRADE" && e.message.includes("oats.core"),
+  );
+  assert.equal(readFileSync(join(fx.dep, "oats-lock.json"), "utf8"), lockBefore, "refused --plan must not modify oats-lock.json");
+});
+
+test("instance upgrade --members: shallow --depth 1 cache deepens for forward move, refuses backward, and unverifiable ancestry fails closed", async (t) => {
+  const { fx, initialCommit: c1 } = memberFixture(t, { soulBody: "# Dev\n" });
+  const digest1 = contentDigest(join(fx.member, "core-package"));
+  fx.commit({ "core-package/capabilities/oats.core/injects/instance-boundary.md": "Boundary v2\n" });
+  const c2 = git(fx.member, "rev-parse", "HEAD");
+  const digest2 = contentDigest(join(fx.member, "core-package"));
+  fx.commit({ "core-package/capabilities/oats.core/injects/instance-boundary.md": "Boundary v3\n" });
+  const c3 = git(fx.member, "rev-parse", "HEAD");
+  const digest3 = contentDigest(join(fx.member, "core-package"));
+
+  const lockAt = (version, commit, integrity) =>
+    writeLock(fx.dep, {
+      lockfileVersion: 3,
+      packages: {
+        "acme.core": {
+          source: `git:${fx.key}@main`,
+          url: fx.ref,
+          path: "core-package",
+          version,
+          commit,
+          integrity,
+          capabilities: ["oats.core"],
+        },
+      },
+    });
+  lockAt(`1.0.0+${c2.slice(0, 12)}`, c2, digest2);
+  const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
+
+  // Locate the cached bare repo for fx.ref and confirm it is shallow (--depth=1).
+  const cacheRoot = fx.remoteOptions.cacheDir;
+  const cachedDirs = readdirSync(cacheRoot).map((d) => join(cacheRoot, d)).filter((p) => existsSync(join(p, "HEAD")));
+  assert.equal(cachedDirs.length, 1, `expected 1 cached bare repo in ${cacheRoot}`);
+  const cacheRepo = cachedDirs[0];
+  // Ensure c2 and c3 are fetched shallowly so `shallow` exists before the ancestry check.
+  git(cacheRepo, "fetch", "--depth=1", fx.ref, c1);
+  git(cacheRepo, "fetch", "--depth=1", fx.ref, c2);
+  git(cacheRepo, "fetch", "--depth=1", fx.ref, c3);
+  assert.equal(existsSync(join(cacheRepo, "shallow")), true, "cache repo must be shallow before test");
+
+  // 1) Offline with a shallow cache: isAncestorCommit returns null (not false).
+  const offlineAns = await isAncestorCommit(fx.ref, c2, c3, { ...fx.remoteOptions, session: createReadSession({ offline: true }) });
+  assert.equal(offlineAns, null, "offline shallow cache must return null (unverifiable)");
+
+  // 2) Online shallow cache: forward move c2 -> c3 deepens and succeeds.
+  lockAt(`1.0.0+${c3.slice(0, 12)}`, c3, digest3);
+  const forwardPlan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true }));
+  assert.equal(forwardPlan.modules.length, 1);
+  assert.equal(forwardPlan.modules[0].to.commit, c3);
+  assert.equal(existsSync(join(cacheRepo, "shallow")), false, "cache repo was deepened");
+
+  // 3) Backward move c2 -> c1 on deepened cache is refused with E_UPGRADE_DOWNGRADE.
+  lockAt(`1.0.0+${c1.slice(0, 12)}`, c1, digest1);
+  await assert.rejects(
+    fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true })),
+    (e) => e.code === "E_UPGRADE_DOWNGRADE" && e.message.includes("oats.core") && /not a descendant/.test(e.message),
+  );
+
+  // 4) Unverifiable ancestry (recorded commit does not exist in any repo): fails closed with "could not be verified".
+  const metaPath = join(home, "instance.json");
+  const meta = json(metaPath);
+  meta.modules["oats.core"].commit = "deadbeef".repeat(5);
+  writeFileSync(metaPath, JSON.stringify(meta, null, 2) + "\n");
+  lockAt(`1.0.0+${c3.slice(0, 12)}`, c3, digest3);
+  await assert.rejects(
+    fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true })),
+    (e) => e.code === "E_UPGRADE_DOWNGRADE" && e.message.includes("oats.core") && /could not be verified/.test(e.message),
+  );
 });
