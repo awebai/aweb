@@ -131,7 +131,28 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   `aweb_url: http://127.0.0.1:9`, deleted after). Each state is read from
   both sides with `mail show --json`, `mail threads --state --json` and
   `mail inbox`. `--with-lifecycle` adds 11 (`spawn --for-thread`) and 12
-  (`stop`, `start --continue`, `refresh`).
+  (`stop`, `start --continue`, `refresh`). Scenario 13 is a mail to an agent
+  that is busy; it runs no check against the service (`COVERED`, below).
+- **`COVERED` is a fourth state:** a check that needs an agent that is in a
+  turn while the mail comes, and stays in it. A real agent ends its turn when
+  its model decides, so the script cannot make one, also with
+  `--with-lifecycle`. Each such check names the repository's test that covers
+  it; the end of the run lists them apart, and the exit code does not count
+  them:
+
+  | Check (scenario 13) | Covered by |
+  |---|---|
+  | A mail that comes while the agent is in a turn is given to it after that turn, in order | `framework/test/aweb-messaging-stream-bridge.test.mjs`: "the first task, a chat and a typed line are turns whose text reaches nobody; turns keep their order" and "a mail that waits behind a turn outlives a stop" |
+  | A mail that waits is not lost when the agent is stopped or refreshed in its turn: the next start gives it, after its own prompt, one time | the same file: "a mail that waits behind a turn outlives a stop: the next bridge in the home gives it to Claude, in order, and one time" |
+  | A mail that the channel hands over again while it waits is one turn | the same file: "a mail that the channel hands over again while it waits is one turn" |
+  | Marking a mail read when the service answers 503 is tried again, also across a stop | the same file: "marking a mail read is tried again when the service fails, and across a stop" |
+  | A mail whose fetch fails (503) is presented by the next replay of unread mail, one time | `packages/channel-core/test/channel_core_dispatch.test.ts`: "a mail whose fetch fails is not marked handed over, and the next unread replay presents it once" |
+  | A mail of the agent's person that waits goes before the agents' mails; each keeps its order, also across a stop | `framework/test/aweb-messaging-stream-bridge.test.mjs`: "a mail of the seat's person that waits goes first: the person's keep their order, and so do the others" |
+  | A mail of the person that comes while two agents' mails wait goes first, and the two keep their order | the same file: "a person's mail that comes while two agents' mails wait goes first, and the two keep their order" |
+  | A turn that the agent starts by itself (a background task ended) answers no mail, and no mail is given while it runs | the same file: "a turn that Claude starts by itself answers nobody, and the bridge gives no mail while it runs" |
+  | A mail that the agent takes in the middle of a turn of its own is answered by what follows only | the same file: "a mail that Claude takes in the middle of a turn of its own: only what Claude writes after it took it is the answer" |
+  | An agent that is told to stop is given no more mail: what waits stays for the next start | the same file: "a bridge that stops gives Claude nothing more: a mail that waits stays in the home" |
+  | One time: a mail that the agent read and did not take before a stop is given again; a mail it took is not | the same file: "one time: a mail that Claude read and did not take before a stop is given again; a mail it took is not" |
 - **A check that the client cannot do is a `FAIL`,** not a skip, with the
   client's own words.
 - **`NEEDS-PERSON` is a third state.** `mail ask` asks only the person the

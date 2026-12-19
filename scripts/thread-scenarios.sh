@@ -25,10 +25,12 @@
 # PASS, FAIL, or NEEDS-PERSON: a check that only the person of A can make
 # (mail ask asks only that person, and a line is hidden only in a thread that
 # a person is in), not run, listed apart, and covered by the tests that the
-# doc names. Exit: 0 when no check failed, 1 when one failed,
+# doc names. COVERED is a check that needs an agent in a turn, which the
+# script cannot make: not run, listed apart, and covered by the repository's
+# test that the line names. Exit: 0 when no check failed, 1 when one failed,
 # 2 when the run was refused before its first mail, 3 when a step of the
 # script itself failed (an ERROR line: not the client's fault, but the run
-# proves less). NEEDS-PERSON does not change the exit. A FAIL always means
+# proves less). NEEDS-PERSON and COVERED do not change the exit. A FAIL always means
 # that the client did a wrong thing.
 
 set -uo pipefail
@@ -385,14 +387,14 @@ body_file() {
 
 # --- Checks ----------------------------------------------------------------------
 
-SCN='' NCHK=0 TOTAL_PASS=0 TOTAL_FAIL=0 TOTAL_NEED=0 TOTAL_ERROR=0
-declare -a ORDER=() NEED_LIST=()
-declare -A TITLE=() NPASS=() NFAIL=() NNEED=()
+SCN='' NCHK=0 TOTAL_PASS=0 TOTAL_FAIL=0 TOTAL_NEED=0 TOTAL_ERROR=0 TOTAL_COVERED=0
+declare -a ORDER=() NEED_LIST=() COVERED_LIST=()
+declare -A TITLE=() NPASS=() NFAIL=() NNEED=() NCOVERED=()
 
 begin() {
   SCN=$1 NCHK=0
   ORDER+=("$1")
-  TITLE[$1]=$2 NPASS[$1]=0 NFAIL[$1]=0 NNEED[$1]=0
+  TITLE[$1]=$2 NPASS[$1]=0 NFAIL[$1]=0 NNEED[$1]=0 NCOVERED[$1]=0
   printf '\n== %s. %s\n' "$1" "$2"
 }
 
@@ -423,6 +425,15 @@ needs_person() {
   NNEED[$SCN]=$((NNEED[$SCN] + 1))
   NEED_LIST+=("$SCN.$NCHK $1")
   printf 'NEEDS-PERSON %s.%s %s: %s\n' "$SCN" "$NCHK" "$1" "$2"
+}
+
+# covered <what> <the repository's test that covers it>: a check that needs an
+# agent in a turn, which the script cannot make; not run.
+covered() {
+  NCHK=$((NCHK + 1)) TOTAL_COVERED=$((TOTAL_COVERED + 1))
+  NCOVERED[$SCN]=$((NCOVERED[$SCN] + 1))
+  COVERED_LIST+=("$SCN.$NCHK $1: $2")
+  printf 'COVERED %s.%s %s: %s\n' "$SCN" "$NCHK" "$1" "$2"
 }
 
 # script_error <what> <why>: a step of the script itself failed, not the
@@ -1267,6 +1278,36 @@ scenario_12() {
   ok "$SPAWN_NAME takes a mail after the refresh" "$([[ -n $(wait_read "$c" "$m" "$WAKE_WAIT") ]] && echo 1 || echo 0)" "the mail is still unread after ${WAKE_WAIT}s" "$c"
 }
 
+# --- 13. A mail to an agent that is busy --------------------------------------------------------------
+#
+# A mail that comes while the agent is in a turn waits in the agent's stream
+# bridge until that turn ends (Joan's mail to the coordinator on 19 December
+# 2026 waited 7 minutes; a developer's, hours). A check needs an agent that is
+# in a turn while the mail comes, and stays in it: a real agent ends its turn
+# when its model decides, so the script cannot make one, also with
+# --with-lifecycle. The tests of the bridge make one, with a stand-in Claude
+# that is in a turn for as long as the test says
+# (framework/test/aweb-messaging-stream-bridge.test.mjs), and the channel's
+# test makes the service fail.
+
+BRIDGE_TEST=framework/test/aweb-messaging-stream-bridge.test.mjs
+CHANNEL_TEST=packages/channel-core/test/channel_core_dispatch.test.ts
+
+scenario_13() {
+  begin 13 "a mail to an agent that is busy"
+  covered "a mail that comes while the agent is in a turn is given to it after that turn, in order" "$BRIDGE_TEST, 'the first task, a chat and a typed line are turns whose text reaches nobody; turns keep their order' and 'a mail that waits behind a turn outlives a stop'"
+  covered "a mail that waits is not lost when the agent is stopped or refreshed in its turn: the next start gives it, after its own prompt, one time" "$BRIDGE_TEST, 'a mail that waits behind a turn outlives a stop: the next bridge in the home gives it to Claude, in order, and one time'"
+  covered "a mail that the channel hands over again while it waits is one turn" "$BRIDGE_TEST, 'a mail that the channel hands over again while it waits is one turn'"
+  covered "marking a mail read when the service answers 503 is tried again, also across a stop" "$BRIDGE_TEST, 'marking a mail read is tried again when the service fails, and across a stop'"
+  covered "a mail whose fetch fails (503) is presented by the next replay of unread mail, one time" "$CHANNEL_TEST, 'a mail whose fetch fails is not marked handed over, and the next unread replay presents it once'"
+  covered "a mail of the agent's person that waits goes before the agents' mails; each keeps its order, also across a stop" "$BRIDGE_TEST, 'a mail of the seat's person that waits goes first: the person's keep their order, and so do the others'"
+  covered "a mail of the person that comes while two agents' mails wait goes first, and the two keep their order" "$BRIDGE_TEST, 'a person's mail that comes while two agents' mails wait goes first, and the two keep their order'"
+  covered "a turn that the agent starts by itself (a background task ended) answers no mail, and no mail is given while it runs" "$BRIDGE_TEST, 'a turn that Claude starts by itself answers nobody, and the bridge gives no mail while it runs'"
+  covered "a mail that the agent takes in the middle of a turn of its own is answered by what follows only" "$BRIDGE_TEST, 'a mail that Claude takes in the middle of a turn of its own: only what Claude writes after it took it is the answer'"
+  covered "an agent that is told to stop is given no more mail: what waits stays for the next start" "$BRIDGE_TEST, 'a bridge that stops gives Claude nothing more: a mail that waits stays in the home'"
+  covered "one time: a mail that the agent read and did not take before a stop is given again; a mail it took is not" "$BRIDGE_TEST, 'one time: a mail that Claude read and did not take before a stop is given again; a mail it took is not'"
+}
+
 # --- The run ---------------------------------------------------------------------------------------
 
 if want 1; then scenario_1; fi
@@ -1279,6 +1320,7 @@ if want 7; then scenario_7; fi
 if want 8; then scenario_8; fi
 if want 9; then scenario_9; fi
 if want 10; then scenario_10; fi
+if want 13; then scenario_13; fi
 if ((LIFECYCLE)); then
   if want 11; then scenario_11; fi
   if want 12; then scenario_12; fi
@@ -1287,15 +1329,19 @@ fi
 begin end "Resolve the run's threads, retire its agents"
 cleanup
 
-printf '\n%-6s %-76s %5s %5s %13s\n' "" "Scenario" PASS FAIL NEEDS-PERSON
+printf '\n%-6s %-76s %5s %5s %13s %8s\n' "" "Scenario" PASS FAIL NEEDS-PERSON COVERED
 for key in "${ORDER[@]}"; do
-  printf '%-6s %-76.76s %5d %5d %13d\n' "$key" "${TITLE[$key]}" "${NPASS[$key]}" "${NFAIL[$key]}" "${NNEED[$key]}"
+  printf '%-6s %-76.76s %5d %5d %13d %8d\n' "$key" "${TITLE[$key]}" "${NPASS[$key]}" "${NFAIL[$key]}" "${NNEED[$key]}" "${NCOVERED[$key]:-0}"
 done
-printf '%-6s %-76s %5d %5d %13d\n' "" "Total" "$TOTAL_PASS" "$TOTAL_FAIL" "$TOTAL_NEED"
+printf '%-6s %-76s %5d %5d %13d %8d\n' "" "Total" "$TOTAL_PASS" "$TOTAL_FAIL" "$TOTAL_NEED" "$TOTAL_COVERED"
 if ((TOTAL_NEED > 0)); then
   printf '\nNot run: %d checks need the person of A (mail ask asks only that person). This run proves nothing of them;\n' "$TOTAL_NEED"
   printf 'docs/contributing.md, "Thread scenarios", names the test that covers each.\n'
   for line in "${NEED_LIST[@]}"; do printf '  NEEDS-PERSON %s\n' "$line"; done
+fi
+if ((TOTAL_COVERED > 0)); then
+  printf '\nNot run: %d checks need an agent in a turn, which the script cannot make. The repository test that each line names covers it:\n' "$TOTAL_COVERED"
+  for line in "${COVERED_LIST[@]}"; do printf '  COVERED %s\n' "$line"; done
 fi
 need_note=''
 ((TOTAL_NEED == 0)) || need_note="; $TOTAL_NEED checks need the person and were not run"

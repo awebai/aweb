@@ -1899,6 +1899,57 @@ describe("channel-core dispatchAgentEvent", () => {
     expect(client.post).not.toHaveBeenCalled();
   });
 
+  // The service answered 503 `database_unavailable` for some minutes on 19 December 2026. A mail
+  // whose fetch fails is not marked as handed over, so the stream's next replay of unread mail
+  // (each stream opens with it) presents it: it is tried again, and not dropped.
+  test("a mail whose fetch fails is not marked handed over, and the next unread replay presents it once", async () => {
+    const onAwakening = vi.fn();
+    const deliveryStore = await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "aweb-channel-test-")), "delivered.json"));
+    const unread = {
+      messages: [{
+        message_id: "mail-503",
+        conversation_id: "conv-503",
+        from_agent_id: "agent-1",
+        from_alias: "alice",
+        from_address: "acme.com/alice",
+        to_alias: "eve",
+        subject: "hello",
+        body: "still here",
+        priority: "normal",
+        created_at: "2025-01-01T00:00:00Z",
+      }],
+    };
+    const client = {
+      get: vi.fn()
+        .mockRejectedValueOnce(new Error("aweb: http 503 database_unavailable"))
+        .mockResolvedValue(unread),
+      post: vi.fn().mockResolvedValue(undefined),
+    };
+    const options = {
+      client: client as never,
+      pinStore: new PinStore(),
+      trust,
+      self,
+      deliveryStore,
+      mailAcknowledgment: "manual" as const,
+      onAwakening,
+    };
+    const event = { type: "mail_message", message_id: "mail-503", conversation_id: "conv-503" } satisfies AgentEvent;
+    const dispatched = new Set<string>();
+
+    await expect(dispatchAgentEvent(options, dispatched, event)).rejects.toThrow("503");
+    expect(onAwakening).not.toHaveBeenCalled();
+    expect(deliveryStore.has("mail:conv-503:mail-503")).toBe(false);
+
+    // The replay of the next stream, and one more after it.
+    await dispatchAgentEvent(options, dispatched, event);
+    await dispatchAgentEvent(options, dispatched, event);
+    expect(onAwakening).toHaveBeenCalledTimes(1);
+    expect(onAwakening.mock.calls[0][0]).toEqual(expect.objectContaining({ kind: "mail", content: "still here" }));
+    expect(deliveryStore.has("mail:conv-503:mail-503")).toBe(true);
+    expect(client.post).not.toHaveBeenCalled();
+  });
+
   test("manual chat acknowledgment presents a chat once and leaves it unread", async () => {
     const onAwakening = vi.fn();
     const deliveryStore = await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "aweb-channel-test-")), "delivered.json"));

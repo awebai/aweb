@@ -21,13 +21,23 @@
 //   is the description that Claude gives a command or a subagent's task, one line, and never the
 //   command, the call's input or its result; a call of another tool is a step with no text.
 //   When the calls that run have their results, a `thinking_started` mark follows: the model
-//   thinks about them.
+//   thinks about them;
+// - a mail or a chat message that comes while Claude is in a turn waits until the turns before it
+//   ended. While it waits, and until it is marked read, it is also a file in the home
+//   (`.aweb-stream/waiting/`), so that a stop of the bridge loses none: the next start gives Claude
+//   the waiting messages, in order, after its own prompt (WaitingStore). A message of the seat's
+//   own person is given before the others that wait (fromPerson);
+// - Claude also starts turns of its own, when a background task ends: each turn of Claude's starts
+//   with `system/init` and ends with `result`. The bridge gives Claude nothing while any turn runs,
+//   and a turn of its own answers nobody. Claude echoes each message when it takes it
+//   (`--replay-user-messages`, with the message's `uuid`): the bridge's turn starts there, and
+//   only what Claude writes after it is the turn's text.
 //
 // What it can show early is what Claude's API streams: the text of an answer. The text after a
 // tool call arrives in one piece. (docs/aweb-messaging.md, "The stream form".)
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -51,6 +61,11 @@ export function isStreamBridge(path) {
 
 export const THINKING = "thinking: ";
 export const NO_REPLY = "[no reply]";
+/** The quiet line that a turn on a mail of the person sends when it answers nothing
+ *  (`reyero.app-threads`, "A thread's state"): the agent read it, and nothing follows. `read`
+ *  changes no state of the thread: the newest state line holds, and an `idle` would erase a
+ *  `state: waiting` that the agent sent in the same turn. */
+export const READ_LINE = "state: read";
 /** The longest text a draft carries (the server's limit, docs/mail-and-chat.md). */
 export const MAX_DRAFT_TEXT_BYTES = 32 * 1024;
 /** The shortest time between two drafts of one mail. */
@@ -73,7 +88,16 @@ const REMEMBERED_MAIL_EVENTS = 500;
 /** Lines typed into the bridge's terminal within this time are one turn (a paste). */
 const TYPED_SETTLE_MS = 150;
 const CLIENT_TIMEOUT_MS = 60_000;
+/** How long the bridge waits before it tries again to mark a message read, one delay for each
+ *  failed try; the last delay repeats while the bridge runs. A message that is not marked read
+ *  stays unread on the service, and its sender sees that nobody took it. */
+export const ACK_RETRY_MS = [5_000, 15_000, 60_000, 300_000];
+/** A message that could not be marked read for this long is not tried again. */
+export const ACK_GIVE_UP_MS = 7 * 24 * 60 * 60 * 1000;
 const STOP_GRACE_MS = 5_000;
+/** How long the start waits for `aweb who` before it gives Claude anything, so that a message of
+ *  the person that waited across a stop goes first. */
+const PERSON_WAIT_MS = 5_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** What Claude is told, after its own instructions. */
@@ -301,12 +325,114 @@ export function stepWords(call) {
 const clock = () => new Date().toTimeString().slice(0, 8);
 const oneLine = (text, max = 300) => { const line = String(text).replace(/\s+/g, " ").trim(); return line.length > max ? `${line.slice(0, max)}…` : line; };
 
+/** The key of a message that the bridge marks read itself (a mail, a chat message), or null. */
+export const heldKey = (awakening) => (markReadArgs(awakening) ? `${awakening.kind}:${awakening.meta.message_id}` : null);
+
+/**
+ * Whether an awakening is a message of the seat's own person: a mail or a chat message that the
+ * channel verified, whose ID chain ends in a person's certificate (`kind: "human"`: the sender
+ * is the person, not an agent that the person answers for), and that person is the seat's own
+ * (`humanId`, from `aweb who --json`). A message that only says so in its text or its `from` is
+ * not.
+ */
+export function fromPerson(awakening, humanId) {
+  if (!humanId || (awakening.kind !== "mail" && awakening.kind !== "chat") || awakening.meta.verified !== "true") return false;
+  let responsibility;
+  try { responsibility = JSON.parse(awakening.meta.responsibility ?? ""); } catch { return false; }
+  return responsibility?.outcome === "nearest_human" && responsibility.kind === "human"
+    && responsibility.identity_valid === true && responsibility.human_id === humanId;
+}
+
+/**
+ * The bridge's record of each message that the seat's channel handed it and that is not marked
+ * read yet: one file each in the agent's home, `.aweb-stream/waiting/<time>-<n>.json`, mode 0600
+ * in a folder of mode 0700. It holds the text as the channel handed it over: for an encrypted mail,
+ * the decrypted text.
+ *
+ * Why: the seat's channel counts a message as handed over the moment the bridge has its line, and
+ * does not present it again (its delivery store, 24 h); the service keeps it unread until the
+ * bridge marks it read. A message waits in the bridge while Claude is in a turn, and a turn can
+ * last hours. Kept only in memory, every message that waited was lost when the bridge stopped
+ * (`aweb stop`, a refresh, a crash), with no trace: the channel presented it again only after
+ * its 24 h, and only while it was among the newest 50 unread (seen on 19 December 2026).
+ *
+ * A record is `waiting` until Claude says that it took the message (its echo of the message's
+ * `uuid`): a start of the bridge gives it to Claude again, in the order of the names. Then it is
+ * `given`, and it is removed when the message is marked read. A start never gives a `given`
+ * record again: it only marks it read.
+ *
+ * One time, at a crash: the side is "never twice, once Claude took it". A message that Claude
+ * took is in Claude's conversation, which a start with `--resume` keeps, so a second giving would
+ * be a second turn for one message. A message that Claude did not take is given again: Claude
+ * ends with the bridge, and only the bridge sends a reply, so a message that the old Claude read
+ * from its input and did not echo has no answer anywhere. The one gap: a crash between Claude's
+ * echo and the bridge's write of `given` (the same moment of one process) gives it again.
+ *
+ * A record that cannot be written is said on the terminal, and the message still waits in memory.
+ */
+export class WaitingStore {
+  #dir; #say; #seq = 0;
+  constructor(dir, say) { this.#dir = dir; this.#say = say; }
+
+  /** The records an earlier run left, oldest first. A file that is not a record is named and left. */
+  load() {
+    let names;
+    try { names = readdirSync(this.#dir); } catch (error) {
+      if (error.code !== "ENOENT") this.#say(`the waiting messages could not be read: ${oneLine(error.message)}`);
+      return [];
+    }
+    const records = [];
+    for (const name of names.sort()) {
+      const file = join(this.#dir, name);
+      // A write that did not end: the record before it is whole, or there was none.
+      if (name.endsWith(".tmp")) { rmSync(file, { force: true }); continue; }
+      if (!name.endsWith(".json")) continue;
+      try {
+        const value = JSON.parse(readFileSync(file, "utf8"));
+        const awakening = readAwakening(JSON.stringify(value?.awakening ?? null));
+        if (!awakening || !heldKey(awakening) || (value.state !== "waiting" && value.state !== "given")) throw new Error("it is not a record of the bridge");
+        records.push({ file, state: value.state, since: Date.parse(value.since) || 0, awakening });
+      } catch (error) {
+        this.#say(`the waiting message ${name} could not be read, and is left in place: ${oneLine(error.message)}`);
+      }
+    }
+    return records;
+  }
+
+  /** A new `waiting` record of a message, at `at` (ms). */
+  add(awakening, at) {
+    const record = { file: join(this.#dir, `${String(at).padStart(16, "0")}-${String(++this.#seq).padStart(6, "0")}.json`), state: "waiting", since: at, awakening };
+    this.#write(record);
+    return record;
+  }
+
+  /** The record's message is with Claude now. */
+  give(record) { record.state = "given"; this.#write(record); }
+
+  remove(record) {
+    try { rmSync(record.file, { force: true }); } catch (error) { this.#say(`the record ${record.file} could not be removed: ${oneLine(error.message)}`); }
+  }
+
+  #write(record) {
+    const { kind, content, meta } = record.awakening;
+    const tmp = `${record.file}.tmp`;
+    try {
+      mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
+      writeFileSync(tmp, `${JSON.stringify({ state: record.state, since: new Date(record.since).toISOString(), awakening: { kind, content, meta } })}\n`, { mode: 0o600 });
+      renameSync(tmp, record.file);
+    } catch (error) {
+      rmSync(tmp, { force: true });
+      this.#say(`the record of ${kind} ${meta.message_id} could not be written (${oneLine(error.message)}): a stop of the bridge loses it`);
+    }
+  }
+}
+
 /**
  * Runs the bridge until Claude ends, and resolves with the exit status.
  * `io`: `{ stdin, stdout, stderr }` of the bridge's terminal. `spawnChild` and `timers` are
  * injected by tests.
  */
-export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process, receivedWaitMs = RECEIVED_WAIT_MS }) {
+export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process, receivedWaitMs = RECEIVED_WAIT_MS, ackRetryMs = ACK_RETRY_MS }) {
   const launch = readBridgeArgs(argv);
   const say = (text) => io.stdout.write(`[${clock()}] ${text}\n`);
   let seat, claudePath, draftArgs, thinkingOptions;
@@ -317,16 +443,23 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
   const clientArgs = (args) => ["--identity-home", seat.identityHome, ...args];
   const scratch = mkdtempSync(join(tmpdir(), "aweb-stream-"));
   const unsent = join(cwd, ".aweb-stream", "unsent");
+  const store = new WaitingStore(join(cwd, ".aweb-stream", "waiting"), say);
 
   return new Promise((resolve) => {
     let ended = false, stopping = false;
     const turns = [];
-    let current = null, messages = 0;
+    // `claudeTurn`: a turn of Claude's runs, the bridge's or Claude's own (from `init` to `result`).
+    // `humanId`: the seat's person, once `aweb who` said it; `asked`: its first answer came, or
+    // the start stopped waiting for it (learnPerson).
+    // `echoes`: this Claude echoed a message it took; `noEcho`: it ran a turn for a message and
+    // did not echo it, so each turn after a message is that message's (see the `result` line).
+    let current = null, messages = 0, claudeTurn = false, humanId = "", asked = false, echoes = false, noEcho = false;
 
     // ---- Claude, warm ----
-    const claude = spawnChild(claudePath, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose", ...launch.args, ...thinkingOptions],
+    const claude = spawnChild(claudePath, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--replay-user-messages", ...launch.args, ...thinkingOptions],
       { cwd, env, stdio: ["pipe", "pipe", "inherit"] });
-    const toClaude = (text) => claude.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`);
+    // Claude echoes the message with this `uuid` when it takes it (`--replay-user-messages`).
+    const toClaude = (text, uuid) => claude.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: text }, uuid })}\n`);
 
     // ---- the seat's client: one run at a time, in order, so a thread's mails keep their order ----
     let clientRuns = Promise.resolve();
@@ -361,16 +494,116 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
 
     // ---- one turn ----
     const startNext = () => {
-      if (current || ended || turns.length === 0) return;
-      const turn = turns.shift();
+      // Nothing is given while a turn of Claude's runs, its own included, nor once the bridge
+      // stops: what waits then stays in the home, for the next start.
+      if (current || ended || stopping || claudeTurn || !asked || turns.length === 0) return;
+      // The start's own prompt first, then the seat's person. The person's messages keep their
+      // order, and so do the others.
+      const first = turns[0].prompt ? 0 : turns.findIndex((turn) => turn.awakening && fromPerson(turn.awakening, humanId));
+      const [turn] = turns.splice(Math.max(first, 0), 1);
       // The turn's drafts go on under the ID of the mail's `received` mark, when it has one.
-      current = { ...turn, text: new ReplyText(), seq: turn.mark?.seq ?? 0, shown: turn.mark ? { kind: "received", text: "" } : null, mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
+      current = { ...turn, uuid: randomUUID(), taken: false, initSeen: false, early: [], text: new ReplyText(), seq: turn.mark?.seq ?? 0, shown: turn.mark ? { kind: "received", text: "" } : null, mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
       messages = 0;
       say(current.label);
-      if (current.read) runClient(current.read, "marking it read");
-      toClaude(current.input);
+      toClaude(current.input, current.uuid);
+    };
+    // Claude echoed the message: it took it, and the turn starts here. From here a later start of
+    // the bridge never gives it again, and it is marked read.
+    const took = (turn) => {
+      turn.taken = true;
+      messages = 0;
+      if (turn.record) store.give(turn.record);
+      if (turn.read) markRead(turn.read, turn.record, turn.key);
     };
     const enqueue = (turn) => { turns.push(turn); startNext(); };
+
+    // ---- what the bridge holds: every message it marks read itself, from the channel's line
+    // until it is marked read (WaitingStore). The key keeps a message that the channel hands over
+    // again from being a second turn. ----
+    const held = new Map();
+    const retryTimers = new Set();
+    const release = (record, key) => { if (record) store.remove(record); if (key) held.delete(key); };
+    // The message is marked read when Claude takes it. A try that fails is made again, on a timer
+    // while the bridge runs, and at the next start from its record.
+    // A try that failed is made again after ackRetryMs[attempt], while the bridge runs.
+    const later = (what, attempt, again) => {
+      const wait = ackRetryMs[Math.min(attempt, ackRetryMs.length - 1)];
+      say(`${what} is tried again in ${Math.max(1, Math.round(wait / 1000))} s`);
+      const timer = setTimer(() => { retryTimers.delete(timer); if (!ended) again(); }, wait);
+      retryTimers.add(timer);
+    };
+    const markRead = (read, record, key, attempt = 0) => {
+      runClient(read, "marking it read").then((result) => {
+        if (result.ok) return release(record, key);
+        if (ended) return;
+        if (record && now() - record.since > ACK_GIVE_UP_MS) {
+          say(`${read.join(" ")}: not marked read for ${Math.round(ACK_GIVE_UP_MS / 86_400_000)} days; it is not tried again`);
+          return release(record, key);
+        }
+        later("marking it read", attempt, () => markRead(read, record, key, attempt + 1));
+      });
+    };
+    // A turn on a mail of the person that answers nothing: one quiet line, so that the reader's
+    // app does not wait for an answer that never comes. Tried again as the read mark is, while the
+    // bridge runs.
+    const sendReadLine = (messageId, file = bodyFile(`${randomUUID()}.md`, `${READ_LINE}\n`), since = now(), attempt = 0) => {
+      runClient(["mail", "reply", messageId, "--body-file", file], "sending the read line").then((result) => {
+        if (result.ok) { say(`the read line went to ${messageId}`); return rmSync(file, { force: true }); }
+        if (ended) return;
+        if (now() - since > ACK_GIVE_UP_MS) { rmSync(file, { force: true }); return say(`the read line to ${messageId} is not tried again`); }
+        later("sending the read line", attempt, () => sendReadLine(messageId, file, since, attempt + 1));
+      });
+    };
+    /** The turn of an awakening of the seat's channel, or of a record that waited across a stop. */
+    const turnOf = (awakening, mark, record, why = "") => {
+      const target = replyTarget(awakening);
+      const from = awakening.meta.from ? ` from ${oneLine(awakening.meta.from, 80)}` : "";
+      return { label: `${why}${awakening.kind}${from}${awakening.meta.message_id ? ` (${awakening.meta.message_id})` : ""}${target ? "" : ": its text reaches nobody"}`,
+        target, mark, read: markReadArgs(awakening), input: awakeningTurn(awakening), record, key: heldKey(awakening), awakening };
+    };
+
+    // ---- whether this Claude can say when it takes a message: its help lists the flag. A Claude
+    // that does not know the flag ends at once ("unknown option"); this line says why. ----
+    const checkEcho = () => {
+      let help = "", settled = false;
+      const child = spawnChild(claudePath, ["--help"], { cwd, env, stdio: ["ignore", "pipe", "ignore"] });
+      child.stdout.on("data", (chunk) => { if (help.length < 262_144) help += chunk; });
+      const timer = setTimer(() => child.kill("SIGKILL"), CLIENT_TIMEOUT_MS);
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimer(timer);
+        if (!ended && !help.includes("--replay-user-messages")) say("this Claude's help does not list --replay-user-messages: the bridge cannot see when Claude takes a message, and takes each turn after a message as that message's turn");
+      };
+      child.once("error", done);
+      child.once("close", done);
+    };
+
+    // ---- who the seat's person is: their messages go first. Until it is known, messages wait in
+    // the order they came. ----
+    const learnPerson = (attempt = 0) => {
+      const child = spawnChild(seat.client, clientArgs(["who", "--json"]), { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+      let answer = "", diagnostic = "", settled = false;
+      child.stdout.on("data", (chunk) => { answer = (answer + chunk).slice(-65_536); });
+      child.stderr.on("data", (chunk) => { diagnostic = (diagnostic + chunk).slice(-2000); });
+      const timer = setTimer(() => child.kill("SIGKILL"), CLIENT_TIMEOUT_MS);
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimer(timer);
+        let who = null;
+        if (ok) try { who = JSON.parse(answer); } catch { /* not an answer */ }
+        if (who?.outcome === "nearest_human" && who.identity_valid === true && typeof who.human_id === "string" && who.human_id) humanId = who.human_id;
+        if (!asked) { asked = true; startNext(); }
+        if (humanId || ended) return;
+        const wait = ackRetryMs[Math.min(attempt, ackRetryMs.length - 1)];
+        say(`the seat's person is not known (${oneLine(diagnostic) || "the answer names no person"}): messages wait in the order they came; asked again in ${Math.max(1, Math.round(wait / 1000))} s`);
+        const retry = setTimer(() => { retryTimers.delete(retry); if (!ended) learnPerson(attempt + 1); }, wait);
+        retryTimers.add(retry);
+      };
+      child.once("error", (error) => { diagnostic = error.message; done(false); });
+      child.once("close", (code) => done(code === 0));
+    };
 
     const mailThinking = (turn, lines) => {
       for (const line of lines.slice(turn.mailed)) {
@@ -437,7 +670,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (turn.target) {
         const read = showDraft(turn, true);
         if (read.answer) sendReply(turn, read.answer);
-        else say(read.noReply ? "no reply" : "the turn wrote no reply");
+        else {
+          say(read.noReply ? "no reply" : "the turn wrote no reply");
+          // A turn that ended in an error read nothing to its end: the reader's app keeps waiting.
+          if (!result.is_error && fromPerson(turn.awakening, humanId)) sendReadLine(turn.target.messageId);
+        }
       }
       startNext();
     };
@@ -463,12 +700,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       });
     };
 
-    createInterface({ input: claude.stdout }).on("line", (line) => {
-      let message;
-      try { message = JSON.parse(line); } catch { return; }
-      const turn = current;
-      if (!turn || !message || typeof message !== "object") return;
-      if (message.type === "result") { finishTurn(message); return; }
+    // A line of Claude's stream in the bridge's turn.
+    const turnLine = (turn, message) => {
       // A subagent's text is not the agent's reply, and its calls are not the agent's steps.
       if (message.parent_tool_use_id) return;
       if (message.type === "assistant" || message.type === "user") {
@@ -505,6 +738,59 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         turn.text.close(`${messages}:${event.index}`);
         textChanged(turn);
       }
+    };
+
+    createInterface({ input: claude.stdout }).on("line", (line) => {
+      let message;
+      try { message = JSON.parse(line); } catch { return; }
+      if (!message || typeof message !== "object") return;
+      // Every turn of Claude's starts with `init` and ends with `result`: the bridge's, and a turn
+      // that Claude starts by itself when a background task ends.
+      if (message.type === "system" && message.subtype === "init") {
+        claudeTurn = true;
+        if (!current) say("Claude started a turn of its own: its text reaches nobody");
+        else if (!current.taken && noEcho) took(current);
+        else if (!current.taken) { current.initSeen = true; current.early = []; }
+        return;
+      }
+      if (message.type === "result") {
+        claudeTurn = false;
+        if (current?.taken) { finishTurn(message); return; }
+        // A turn ran after the bridge gave its message, and Claude never echoed a message yet:
+        // this Claude does not echo. The turn is the message's (as before the echo was read),
+        // and so is each turn after a message from now on. A Claude that echoes echoes every
+        // message it takes, so there a turn with no echo is one of Claude's own.
+        if (current?.initSeen && !echoes) {
+          noEcho = true;
+          say(`Claude did not echo the message (${current.label}): this Claude does not say when it takes a message (--replay-user-messages), so each turn that runs after a message is taken as that message's turn, as before; a turn that Claude starts by itself at that moment answers the message`);
+          const turn = current;
+          took(turn);
+          for (const early of turn.early) turnLine(turn, early);
+          finishTurn(message);
+          return;
+        }
+        // A turn of Claude's own ended. A message that the bridge gave and Claude did not take yet
+        // is Claude's next turn.
+        io.stdout.write("\n");
+        say("Claude's own turn ended");
+        startNext();
+        return;
+      }
+      if (message.type === "user" && message.isReplay === true) {
+        if (current && !current.taken && message.uuid === current.uuid) { echoes = true; took(current); }
+        return;
+      }
+      // Before Claude took the bridge's message, what it writes is of a turn of its own: shown
+      // here, and sent nowhere. Where Claude takes the message in the middle of such a turn, only
+      // what follows is the answer. Until this Claude has echoed a message, the lines of a turn
+      // that ran after the bridge gave one are kept: it may be a Claude that does not echo.
+      if (!current?.taken) {
+        if (current?.initSeen && !echoes) current.early.push(message);
+        const event = message.type === "stream_event" && !message.parent_tool_use_id ? message.event : null;
+        if (event?.type === "content_block_delta" && event.delta?.type === "text_delta" && typeof event.delta.text === "string") io.stdout.write(event.delta.text);
+        return;
+      }
+      turnLine(current, message);
     });
 
     // ---- a mail's event: the `received` mark, before the mail itself ----
@@ -554,11 +840,18 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
           if (state?.type === "stream_state") say(`mail stream: ${oneLine(state.state ?? "")}${state.detail ? ` (${oneLine(state.detail)})` : ""}`);
           return;
         }
-        const target = replyTarget(awakening);
-        const mark = awakening.kind === "mail" && awakening.meta.message_id ? takeMark(awakening.meta.message_id, target) : null;
-        const from = awakening.meta.from ? ` from ${oneLine(awakening.meta.from, 80)}` : "";
-        enqueue({ label: `${awakening.kind}${from}${awakening.meta.message_id ? ` (${awakening.meta.message_id})` : ""}${target ? "" : ": its text reaches nobody"}`,
-          target, mark, read: markReadArgs(awakening), input: awakeningTurn(awakening) });
+        const mark = awakening.kind === "mail" && awakening.meta.message_id ? takeMark(awakening.meta.message_id, replyTarget(awakening)) : null;
+        const key = heldKey(awakening);
+        if (key && held.has(key)) {
+          // The channel handed it over again (its store lost it, or its mark expired while the
+          // message was not marked read): the bridge has it already.
+          if (mark) endMark(awakening.meta.message_id, mark);
+          say(`${awakening.kind} ${awakening.meta.message_id} came again: the bridge has it already`);
+          return;
+        }
+        const record = key ? store.add(awakening, now()) : null;
+        if (key) held.set(key, record);
+        enqueue(turnOf(awakening, mark, record));
       });
       child.once("error", (error) => { diagnostic = error.message; });
       child.once("close", (code, signal) => {
@@ -596,7 +889,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const finish = (status) => {
       if (ended) return;
       ended = true;
-      for (const timer of [channelTimer, typedTimer, current?.timer, ...[...received.values()].map((mark) => mark.timer)]) if (timer) clearTimer(timer);
+      for (const timer of [channelTimer, typedTimer, current?.timer, ...[...received.values()].map((mark) => mark.timer), ...retryTimers]) if (timer) clearTimer(timer);
       typedLines.close();
       stopChild(channel);
       for (const [name, handler] of handlers) signals.removeListener(name, handler);
@@ -617,13 +910,32 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     claude.stdin.on("error", () => {});
     claude.once("error", (error) => { io.stderr.write(`aweb stream bridge: could not start ${claudePath}: ${error.message}\n`); finish(1); });
     claude.once("close", (code, signal) => {
-      say(`Claude ended (${signal ? `signal ${signal}` : `exit code ${code}`})${current?.target ? `; the mail ${current.target.messageId} has no reply` : ""}`);
+      const left = !current?.target ? "" : current.taken ? `; the mail ${current.target.messageId} has no reply` : `; Claude did not take the mail ${current.target.messageId}: the next start gives it again`;
+      say(`Claude ended (${signal ? `signal ${signal}` : `exit code ${code}`})${left}`);
       finish(code ?? 1);
     });
 
     say(`aweb stream bridge: Claude is ${claudePath}; mail to this agent is answered here, and each answer is shown to its reader while it is written`);
     if (launch.dropped.length) say(`not passed to Claude (the bridge is the channel): ${launch.dropped.join(", ")}`);
-    if (launch.prompt.trim()) enqueue({ label: "the first task: its text reaches nobody", target: null, read: null, input: launch.prompt });
+    learnPerson();
+    checkEcho();
+    const askWait = setTimer(() => { retryTimers.delete(askWait); if (!asked) { asked = true; startNext(); } }, PERSON_WAIT_MS);
+    retryTimers.add(askWait);
+    if (launch.prompt.trim()) enqueue({ label: "the first task: its text reaches nobody", target: null, read: null, input: launch.prompt, prompt: true });
+    // What an earlier run of the bridge in this home held when it stopped: the messages that
+    // waited are given to Claude now, in their order (the person's first), after the start's own
+    // prompt and before any new one; the messages that Claude took are only marked read.
+    for (const record of store.load()) {
+      const key = heldKey(record.awakening);
+      if (held.has(key)) { store.remove(record); continue; }
+      held.set(key, record);
+      if (record.state === "given") {
+        say(`${record.awakening.kind} ${record.awakening.meta.message_id} was with Claude before the stop and is not marked read yet: it is marked read now`);
+        markRead(markReadArgs(record.awakening), record, key);
+      } else {
+        enqueue(turnOf(record.awakening, null, record, "waited across a stop: "));
+      }
+    }
     startChannel();
   });
 }
