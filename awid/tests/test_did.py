@@ -9,6 +9,7 @@ import pytest
 
 from awid.log import identity_state_hash, log_entry_payload
 from awid.e2ee_keys import encryption_key_id
+from awid.identity_log_verify import verify_identity_log
 from awid.signing import canonical_json_bytes, sign_message
 from awid_service.routes import did as did_routes
 
@@ -184,6 +185,13 @@ async def test_register_did_accepts_identity_only_vector(
     log_payload = log_response.json()
     assert len(log_payload) == 1
     assert log_payload[0]["operation"] == "register_did"
+    verified_log = verify_identity_log(
+        did_aw=body["did_aw"],
+        entries=log_payload,
+        expected_current_did_key=body["new_did_key"],
+    )
+    assert verified_log.entry_hash == register_vector["entry_hash"]
+    assert verified_log.state_hash == expected_state_hash
 
     full_path = f"/v1/did/{body['did_aw']}/full"
     full_response = await client.get(
