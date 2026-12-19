@@ -82,6 +82,7 @@ async def test_migrated_pair_group_and_single_keep_exact_history_and_empty_stays
 
     assert await chat_coverage_upgrade.apply() == [COVERAGE_MIGRATION]
     assert await chat_coverage_upgrade.apply() == []
+    await chat_coverage_upgrade.apply_through_head()
     assert [
         dict(row)
         for row in await env.db.fetch_all(
@@ -220,6 +221,7 @@ async def test_blank_legacy_party_retains_history_without_aborting_valid_coverag
         assert old.status_code == expected_status, old.text
     assert await chat_coverage_upgrade.apply() == [COVERAGE_MIGRATION]
     assert await chat_coverage_upgrade.apply() == []
+    await chat_coverage_upgrade.apply_through_head()
     assert (
         await env.db.fetch_all(
             "SELECT * FROM {{tables.chat_participants}} WHERE session_id=$1 ORDER BY participant_id",
@@ -264,6 +266,7 @@ async def test_only_newest_uncovered_pair_is_active_and_older_history_remains_re
     older, old_message = await _legacy_pair(env, created_at=at)
     newer, _ = await _legacy_pair(env, created_at=at + timedelta(days=1))
     assert await chat_coverage_upgrade.apply() == [COVERAGE_MIGRATION]
+    await chat_coverage_upgrade.apply_through_head()
     rows = await env.db.fetch_all(
         "SELECT conversation_id,status FROM {{tables.conversations}} WHERE conversation_id=ANY($1::uuid[])",
         [older, newer],
@@ -310,6 +313,7 @@ async def test_active_canonical_pair_wins_over_newer_uncovered_pair(
         created_at=datetime.now(timezone.utc) + timedelta(days=1),
     )
     assert await chat_coverage_upgrade.apply() == [COVERAGE_MIGRATION]
+    await chat_coverage_upgrade.apply_through_head()
     assert (
         await env.db.fetch_value(
             "SELECT status FROM {{tables.conversations}} WHERE conversation_id=$1",

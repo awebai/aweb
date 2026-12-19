@@ -25,6 +25,15 @@ class StagedAwebUpgrade:
         result = await self.manager.apply_pending_migrations()
         return [migration["filename"] for migration in result["applied"]]
 
+    async def apply_through_head(self) -> list[str]:
+        """Applies every migration after the target, as a deployment's upgrade
+        does before the current code serves."""
+        for migration in sorted(MIGRATIONS.glob("*.sql")):
+            if migration.name > self.target:
+                copyfile(migration, self.staged / migration.name)
+        result = await self.manager.apply_pending_migrations()
+        return [migration["filename"] for migration in result["applied"]]
+
 
 @asynccontextmanager
 async def stage_aweb_upgrade(shared_pool, staged: Path, target: str):
