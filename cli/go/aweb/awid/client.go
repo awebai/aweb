@@ -154,7 +154,13 @@ func (c *Client) signEnvelope(ctx context.Context, env *MessageEnvelope) (signed
 			identity, err = c.resolver.Resolve(ctx, bindingTarget)
 		}
 		if err != nil {
-			if bindingRequired {
+			// A cross-registry miss refuses even when the binding is
+			// optional (#17): no registry holds the address, so nothing
+			// is sent. Upstream (5d7290e2) routes such a mail by the
+			// server instead; this fork keeps the refusal until that is
+			// decided.
+			var crossErr *CrossRegistryNotFoundError
+			if bindingRequired || errors.As(err, &crossErr) {
 				return signedFields{}, &RecipientResolutionError{Target: bindingTarget, MessageType: env.Type, Err: err}
 			}
 			identity = nil

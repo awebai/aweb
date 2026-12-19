@@ -921,7 +921,11 @@ and DID log with fresh reads before signing either recipient identity field.
 A missing key for an existing address leaves the binding unverified. When a
 binding is required, missing or unavailable evidence stops the send. The
 existing optional-binding path submits the signed address without identity
-claims and the service verifies the route.
+claims and the service verifies the route. One case stops the send also when
+the binding is optional: no registry holds the address (a cross-registry
+miss, `CrossRegistryNotFoundError`), and nothing is sent. This fork keeps
+that refusal from its #17; upstream's client routes such a mail by the
+service instead.
 
 The signed payload's `from` must be the name the service gives the sender
 (`server/src/aweb/messaging/sender_address.py`): its address, or, for a team

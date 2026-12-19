@@ -50,6 +50,13 @@ if (argv.includes("who")) {
   console.log(JSON.stringify({ id: "did:key:z6MkS", domain: "acme.com", identity_valid: true })); process.exit(0);
 }
 if (argv.includes("show-server")) { console.log(JSON.stringify({ status: "ok", team_id: "crew:acme.com", server_url: "https://app.acme.com/api", registry_url: "https://r.acme.com" })); process.exit(0); }
+// A retire's workspace delete answers a confirmed release, as the real client does when it retired
+// and revoked exactly the seat's member certificate (lib/seat-retire.mjs needs that answer).
+if (argv.includes("workspace") && argv.includes("delete")) {
+  const workspace = argv[argv.indexOf("delete") + 1], certificate = argv[argv.indexOf("--expect-certificate") + 1];
+  console.log(JSON.stringify({ identity_deleted: true, alias_released: true, release: { effect: "retire_member", outcome: "confirmed", code: "retired_and_revoked", team_id: "crew:acme.com", subject: { did: "did:key:z6MkS" }, target: { workspace_id: workspace, certificate_id: certificate } } }));
+  process.exit(0);
+}
 if (!argv.includes("--expected-binding-file")) process.exit(0);
 const bytes = readFileSync(argv[argv.indexOf("--expected-binding-file") + 1]);
 const f = JSON.parse(bytes);
@@ -223,7 +230,9 @@ test("a refresh moves an older build's agent to the running build's client: its 
   const retireCalls = h.calls().slice(spawnCalls + moveCalls.length);
   assert.ok(retireCalls.length > 0 && retireCalls.every((c) => c.client === "new"), "the retire ran the new client");
   assert.ok(retireCalls.some((c) => c.argv.slice(0, 2).join(" ") === "wake deregister"));
-  assert.ok(retireCalls.some((c) => c.argv.includes("remove-member")));
+  // A connected seat's membership ends with its workspace: one delete retires and revokes it
+  // (lib/seat-retire.mjs).
+  assert.ok(retireCalls.some((c) => c.argv.includes("workspace") && c.argv.includes("delete") && c.argv.includes("--retire-member")));
   assert.equal(existsSync(home), false, "the retire finished");
 });
 
