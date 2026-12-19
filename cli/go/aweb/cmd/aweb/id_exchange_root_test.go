@@ -224,7 +224,7 @@ func TestRootReceiveBindsTheRequestAndShowsItsOwnFingerprint(t *testing.T) {
 	if out.RequestID != requestID || out.State != awid.IDRequestPending || out.Fingerprint != want {
 		t.Fatalf("received %+v want fingerprint %s", out, want)
 	}
-	listed, err := listIDChildRequests(h.asRoot())
+	listed, err := listIDChildRequests(context.Background(), h.asRoot())
 	if err != nil || len(listed) != 1 || listed[0].RequestID != requestID {
 		t.Fatalf("pending %+v (%v)", listed, err)
 	}
@@ -293,7 +293,7 @@ func TestRootApproveSignsNothingWithoutCurrentStatus(t *testing.T) {
 func TestRootRefuseSignsNothingAndEndsTheRequest(t *testing.T) {
 	h := newRootHarness(t, "https://registry.example.com")
 	_, requestID := h.received("agent")
-	if err := executeIDChildRefuse(h.asRoot(), requestID); err != nil {
+	if err := executeIDChildRefuse(context.Background(), h.asRoot(), requestID); err != nil {
 		t.Fatal(err)
 	}
 	if state := h.state(requestID).Request.State; state != awid.IDRequestFailed {

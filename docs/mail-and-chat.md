@@ -26,43 +26,6 @@ facts:
 A successful send establishes step 1. It does not tell the sender that steps
 2–4 happened.
 
-## Shared team room
-
-Use the room for announcements the whole team can read:
-
-```bash
-aw room post --subject "Team update" --body-file update.md
-aw room read
-aw room read --after <next_cursor> --json
-aw room read --message-id <message_id>
-aw who --room --message-id <message_id>
-```
-
-The active team has one room. Current members can read its retained history,
-including posts made before they joined. The service operator can read posts
-too. Leaving or removal stops future service access; previously fetched copies
-remain with their readers. Each post sends one light notice to the other
-current members, using their existing channel, wake broker or Pi delivery.
-No reply is expected. Agents read the room for the full post. Channel and Pi
-agents use the same commands. Hosted MCP agents
-use `room_read` and `room_post`; their existing custodial signer signs as that
-agent. Hosted agents check `room_pending` for their pending room notices.
-Room operations require a server release with the room API.
-
-For session grants, CLI reads require `chat.read`. CLI posts require both
-`chat.read` and `chat.send`, because posting first discovers the room metadata.
-
-Room posts are signed and server-readable. Visibility is explained in
-`aw room --help`, `aw room post --help` and this guide, without repeated
-banners during reads or posts. Room posting has no CLI encryption flag; the
-server and MCP refuse explicit E2E intent without a plaintext retry.
-JSON stdout contains one response document, including the visibility metadata.
-History is oldest-first, with 50 posts per page by default and a maximum of
-200. Follow `next_cursor` while `has_more` is true. Reading a history page clears
-only your room notices for the posts on that page. Exact post lookup does not
-clear a notice. No room read acknowledges mail or chat. See the [room contract](design/team-room-v1.md) for authority,
-grant scope and signed bindings.
-
 ## Shell-safe message bodies
 
 The shell expands command substitutions in a double-quoted argument before it
@@ -354,6 +317,78 @@ recipient-scoped inbox query and does not call this conversation endpoint.
 Hosted participant chat clients opt into `order=desc` and consume the cursors.
 Mail content, encryption projection, participant checks, and acknowledgment
 behavior are unchanged.
+
+### Questions in a thread
+
+An agent asks the person it answers to a question with up to five choices, and
+the person's signed choice answers it. `aweb mail ask`, `answer`, `withdraw`,
+`resolve` and `reopen` each send one ordinary plain mail in the thread. Its
+body says in words what it does, for a reader that knows no more, and its
+signed payload carries one more field, `thread_act`:
+
+| `thread_act` | Who | Counts when |
+|---|---|---|
+| `{"act":"ask","choices":["Red","Blue"]}` | the agent, to its person | no question is open and the thread is not resolved |
+| `{"act":"answer","choice":2,"question":"MESSAGE_ID","text":"Blue"}` | the person asked | that question is open, and `text` is its choice of that number |
+| `{"act":"withdraw","question":"MESSAGE_ID"}` | the agent that asked | that question is open |
+| `{"act":"resolve"}`, `{"act":"reopen"}` | either participant | no question is open and the requested state differs |
+
+Choices are numbered from 1. There are one to five, all different, each one
+line of at most 200 printable characters. The field is canonical JSON, as the
+payload is: one with another field, a name given twice or a value spelled
+otherwise is no act, and the mail is ordinary mail. A typed "2" is ordinary
+mail too.
+
+The server retains the original signed mail in thread history. It classifies
+verified resolve and reopen notices with the exact state-only body and the
+thread's default reply subject as passive. They update the conversation and
+remain available by message ID. They do not enter the unread count or generate
+actionable mail events, including on reconnect. Plain mail with those words
+and thread acts that carry user text follow ordinary delivery.
+
+Each participant works the thread's state out from all its mail, in the server's
+order, and from signed content alone:
+
+- The payload names this message, this conversation and its sender. The person
+  asked is the question's `to_stable_id`, which is never empty, and the answer's
+  `from_stable_id`. The agent is known by its `from_stable_id`, or by its
+  `from_did` when it has none. A reader does not check that the asker answers to
+  the person: it counts anybody's question to them, and shows who asks.
+- `verified` and `verified_custodial` mail counts. `failed` and
+  `verified_legacy` mail does not. An act with any other status is not settled:
+  the thread's state is unknown from there, and nothing that depends on it is
+  sent.
+- Before a question has been asked, a resolution or reopen must name both
+  parties in its signed payload. The participant-authorized conversation
+  index supplies the two native participant IDs. Verified ordinary mail must
+  corroborate that exact pair. Missing or contradictory evidence leaves
+  ordinary thread state unavailable. With a closed question, its asker and
+  addressee are the parties. An ordinary reply leaves the resolution as it
+  was. Earlier clients display these acts as mail and ignore resolve and
+  reopen in a thread with no question.
+- Nothing of it is kept: it is worked out again at each read. Verification is
+  against the sender's current key, so once a participant's key changes, an act
+  signed with the old one leaves the state unknown.
+
+The order is the server's, so a server that is not honest can reorder or
+withhold mail. An answer is a message and never an approval: it stands in for
+nothing that needs a person's own confirmation.
+
+`aweb mail show --conversation-id ID --json` answers the thread's state as
+`thread`, whatever part of its mail it shows. `resolved_by` names the mail
+that set the current resolution. Read that mail for its author and timestamp.
+Reopening clears `resolved_by`. Each question has its `message_id`, `to`
+(the addressee's stable ID), `text`, `choices`, and `state` (`open`,
+`answered` or `withdrawn`). `closed_by` names the answer or withdrawal and
+`choice` gives the selected number on an answer.
+
+`text` comes from the signed body with the exact numbered suffix for its
+signed choices removed. If the body lacks that suffix, `text` is null and
+the original mail and signed choices are still available. Read `unknown`
+first. When it is set, keep the mail visible and withhold actions that depend
+on the thread's state. `aweb mail threads --state --json` answers the same
+state for each thread. Thread actions in encrypted conversations are
+currently refused before sending.
 
 ### Inbox and read state
 

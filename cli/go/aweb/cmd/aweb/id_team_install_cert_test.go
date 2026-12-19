@@ -95,6 +95,7 @@ func (w *teamWorld) addSeat(t *testing.T, ctx context.Context, alias string, key
 // membership are recorded as aw records them, with no service yet, and the
 // seat then connects and reads its team's roster.
 func TestIDTeamFetchCertAdmitsAFreshSeat(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	world := newServiceTeam(t, ctx)
@@ -428,6 +429,7 @@ func TestIDTeamInstallCertThroughTheBinary(t *testing.T) {
 // the same checks and is written under the same lock, keeping the seat's
 // service. --force does not take a certificate the checks refuse.
 func TestIDTeamFetchCertForceReplacesARenewedCertificate(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	world := newServiceTeam(t, ctx)

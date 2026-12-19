@@ -1,0 +1,336 @@
+//go:build unix
+
+package frameworkbundle
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// fakeNode writes an executable that answers --version with version, standing
+// in for an interpreter of that version.
+func fakeNode(t *testing.T, dir, version string) string {
+	t.Helper()
+	path := filepath.Join(dir, "node")
+	script := "#!/bin/sh\nif [ \"$1\" = --version ] && [ $# -eq 1 ]; then printf '%s\\n' '" + version + "'; exit 0; fi\nexit 9\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmod(t, path, 0o755)
+	return path
+}
+
+func TestSupportedNodeIsTheFrameworksEnginesRange(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../framework/package.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Engines struct {
+			Node string `json:"node"`
+		} `json:"engines"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Engines.Node != SupportedNode {
+		t.Fatalf("framework engines.node %q, SupportedNode %q", manifest.Engines.Node, SupportedNode)
+	}
+}
+
+func TestCheckNodeAdmitsEachVersionInRangeAndRefusesTheRest(t *testing.T) {
+	cases := []struct {
+		version string
+		ok      bool
+	}{
+		{"v22.13.0", true},
+		{"v22.23.5", true},
+		{"v23.4.0", true},
+		{"v26.14.0", true},
+		{"v22.12.0", false},
+		{"v23.3.0", false},
+		{"v21.99.99", false},
+		{"v20.18.0", false},
+		{"v24.0.0-nightly20260101", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.version, func(t *testing.T) {
+			node := fakeNode(t, canonicalTempDir(t), tc.version)
+			got, err := CheckNode(node)
+			if tc.ok {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.Path != node || got.Version != strings.TrimPrefix(tc.version, "v") {
+					t.Fatalf("interpreter %+v", got)
+				}
+				return
+			}
+			wantRefusal(t, err, StepInterpreter, "E_NODE_UNSUPPORTED")
+			if !strings.Contains(err.Error(), SupportedNode) {
+				t.Fatalf("refusal %q does not name the range", err)
+			}
+			var refusal *Refusal
+			_ = errors.As(err, &refusal)
+			if refusal.Reason != "E_NODE_UNSUPPORTED" {
+				t.Fatalf("reason %q", refusal.Reason)
+			}
+		})
+	}
+}
+
+func TestCheckNodeRefusesAnUnusableInterpreter(t *testing.T) {
+	cases := []struct {
+		name   string
+		node   func(t *testing.T, dir string) string
+		detail string
+	}{
+		{"relative", func(t *testing.T, dir string) string { return "node" }, "is not an absolute path"},
+		{"missing", func(t *testing.T, dir string) string { return filepath.Join(dir, "node") }, "does not exist"},
+		{"not executable", func(t *testing.T, dir string) string {
+			node := fakeNode(t, dir, "v22.13.0")
+			chmod(t, node, 0o644)
+			return node
+		}, "is not an executable regular file"},
+		{"a directory", func(t *testing.T, dir string) string {
+			node := filepath.Join(dir, "node")
+			if err := os.Mkdir(node, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return node
+		}, "is not an executable regular file"},
+		{"an answer without the v", func(t *testing.T, dir string) string { return fakeNode(t, dir, "22.13.0") }, "did not answer a Node.js version"},
+		{"an empty answer", func(t *testing.T, dir string) string { return fakeNode(t, dir, "") }, "did not answer a Node.js version"},
+		{"a word for an answer", func(t *testing.T, dir string) string { return fakeNode(t, dir, "vnext") }, "did not answer a Node.js version"},
+		{"no version answer", func(t *testing.T, dir string) string {
+			node := filepath.Join(dir, "node")
+			if err := os.WriteFile(node, []byte("#!/bin/sh\nexit 3\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			chmod(t, node, 0o755)
+			return node
+		}, "did not answer --version"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := CheckNode(tc.node(t, canonicalTempDir(t)))
+			wantRefusal(t, err, StepInterpreter, tc.detail)
+			var refusal *Refusal
+			_ = errors.As(err, &refusal)
+			if refusal.Reason != "" || strings.Contains(err.Error(), ReasonNodeUnsupported) {
+				t.Fatalf("an unusable interpreter is reported as an unsupported version: %v (reason %q)", err, refusal.Reason)
+			}
+		})
+	}
+}
+
+// A probe whose descendant keeps the answer pipe open is bounded by the time
+// limit and its wait delay, not by the descendant's lifetime.
+func TestCheckNodeProbeIsBoundedWhenADescendantHoldsTheAnswer(t *testing.T) {
+	dir := canonicalTempDir(t)
+	node := filepath.Join(dir, "node")
+	script := "#!/bin/sh\necho v22.13.0\n(sleep 60) &\nexit 0\n"
+	if err := os.WriteFile(node, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmod(t, node, 0o755)
+	started := time.Now()
+	_, _ = CheckNode(node)
+	if elapsed := time.Since(started); elapsed > nodeProbeTimeout+nodeProbeWaitDelay+2*time.Second {
+		t.Fatalf("the probe took %s, past its limit", elapsed)
+	}
+}
+
+// A pinned interpreter whose path now resolves elsewhere is retargeted, and is
+// refused before it runs.
+func TestCheckNodeRefusesARetargetedPath(t *testing.T) {
+	dir := canonicalTempDir(t)
+	first := filepath.Join(dir, "first")
+	second := filepath.Join(dir, "second")
+	for _, d := range []string{first, second} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pinned := fakeNode(t, first, "v22.13.0")
+	if _, err := CheckNode(pinned); err != nil {
+		t.Fatalf("the pinned interpreter before the retarget: %v", err)
+	}
+	ran := filepath.Join(dir, "ran")
+	other := filepath.Join(second, "node")
+	if err := os.WriteFile(other, []byte("#!/bin/sh\ntouch '"+ran+"'\necho v22.13.0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(pinned); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, pinned); err != nil {
+		t.Fatal(err)
+	}
+	_, err := CheckNode(pinned)
+	wantRefusal(t, err, StepInterpreter, "is not its canonical path")
+	if _, statErr := os.Stat(ran); statErr == nil {
+		t.Fatal("the retargeted interpreter ran")
+	}
+}
+
+// An admissible replacement at the same canonical path, as an upgrade by its
+// owner leaves it, passes the recheck.
+func TestCheckNodeAdmitsAReplacementAtTheSamePath(t *testing.T) {
+	dir := canonicalTempDir(t)
+	node := fakeNode(t, dir, "v22.13.0")
+	if _, err := CheckNode(node); err != nil {
+		t.Fatal(err)
+	}
+	fakeNode(t, dir, "v24.11.0")
+	got, err := CheckNode(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != "24.11.0" {
+		t.Fatalf("version %q", got.Version)
+	}
+}
+
+func TestCheckNodeRefusesUnsafeOwnershipOrPermissions(t *testing.T) {
+	t.Run("group-writable interpreter", func(t *testing.T) {
+		node := fakeNode(t, canonicalTempDir(t), "v22.13.0")
+		chmod(t, node, 0o775)
+		_, err := CheckNode(node)
+		wantRefusal(t, err, StepInterpreter, "is writable by another user")
+	})
+	t.Run("other-writable interpreter", func(t *testing.T) {
+		node := fakeNode(t, canonicalTempDir(t), "v22.13.0")
+		chmod(t, node, 0o757)
+		_, err := CheckNode(node)
+		wantRefusal(t, err, StepInterpreter, "is writable by another user")
+	})
+	t.Run("group-writable controlling directory", func(t *testing.T) {
+		dir := filepath.Join(canonicalTempDir(t), "Cellar")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		inner := filepath.Join(dir, "node", "22.13.0", "bin")
+		if err := os.MkdirAll(inner, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		node := fakeNode(t, inner, "v22.13.0")
+		// The operator's own group, which is not macOS's admin group.
+		if err := os.Chown(dir, -1, os.Getegid()); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS == "darwin" && os.Getegid() == macOSAdminGroup {
+			t.Skip("the operator's group is the admin group")
+		}
+		chmod(t, dir, 0o775)
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		_, err := CheckNode(node)
+		wantRefusal(t, err, StepInterpreter, dir+" is writable by another user")
+	})
+	t.Run("owned by another user", func(t *testing.T) {
+		node := fakeNode(t, canonicalTempDir(t), "v22.13.0")
+		err := checkNodeOwnership(node, uint32(os.Geteuid())+1)
+		wantRefusal(t, err, StepInterpreter, "is owned by uid")
+	})
+}
+
+// Homebrew's layout on macOS: a directory above the interpreter the admin
+// group may write. Nothing else may be group-writable, and the bundle's own
+// directories never.
+func TestCheckNodeDirectoryAdmitsTheMacOSAdminGroupOnly(t *testing.T) {
+	const operator, other, staff = 501, 502, 20
+	cases := []struct {
+		name   string
+		goos   string
+		uid    uint32
+		gid    uint32
+		mode   uint32
+		detail string
+	}{
+		{"the operator's, admin group", "darwin", operator, macOSAdminGroup, 0o775, ""},
+		{"root's, admin group", "darwin", 0, macOSAdminGroup, 0o775, ""},
+		{"another group", "darwin", operator, staff, 0o775, "is writable by another user"},
+		{"admin group and others", "darwin", operator, macOSAdminGroup, 0o777, "is writable by another user"},
+		{"another user's, admin group", "darwin", other, macOSAdminGroup, 0o775, "is owned by uid"},
+		{"gid 80 on Linux", "linux", operator, macOSAdminGroup, 0o775, "is writable by another user"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stat syscall.Stat_t
+			if err := syscall.Lstat(canonicalTempDir(t), &stat); err != nil {
+				t.Fatal(err)
+			}
+			stat.Uid, stat.Gid = tc.uid, tc.gid
+			stat.Mode = stat.Mode&^0o777 | typedMode(stat.Mode, tc.mode)
+			err := checkNodeDirectory(tc.goos, "/d", stat, operator)
+			if tc.detail == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			wantRefusal(t, err, StepOwnership, tc.detail)
+		})
+	}
+	t.Run("the bundle's directories keep the rule", func(t *testing.T) {
+		var stat syscall.Stat_t
+		if err := syscall.Lstat(canonicalTempDir(t), &stat); err != nil {
+			t.Fatal(err)
+		}
+		stat.Uid, stat.Gid = operator, macOSAdminGroup
+		stat.Mode = stat.Mode&^0o777 | typedMode(stat.Mode, 0o775)
+		wantRefusal(t, checkControllingDirectory("/d", stat, operator), StepOwnership, "is writable by another user")
+	})
+}
+
+// On a Mac whose operator is an admin, the whole check admits a Node.js below
+// such a directory, and the bundle's digest still refuses one.
+func TestCheckNodeAdmitsHomebrewsLayout(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	cellar := filepath.Join(canonicalTempDir(t), "Cellar")
+	inner := filepath.Join(cellar, "node", "22.13.0", "bin")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(cellar, -1, macOSAdminGroup); err != nil {
+		t.Skipf("the operator cannot give a directory to the admin group: %v", err)
+	}
+	node := fakeNode(t, inner, "v22.13.0")
+	chmod(t, cellar, 0o775)
+	if _, err := CheckNode(node); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Digest(inner)
+	wantRefusal(t, err, StepOwnership, cellar+" is writable by another user")
+	chmod(t, node, 0o775)
+	_, err = CheckNode(node)
+	wantRefusal(t, err, StepInterpreter, "is writable by another user")
+}
+
+// typedMode is mode in the type of like, which differs by platform.
+func typedMode[M ~uint16 | ~uint32](like M, mode uint32) M { return M(mode) }
+
+// The version probe runs with an environment built from nothing, so an
+// inherited NODE_OPTIONS cannot load code into it.
+func TestCheckNodeProbesWithAnEmptyEnvironment(t *testing.T) {
+	dir := canonicalTempDir(t)
+	node := filepath.Join(dir, "node")
+	script := "#!/bin/sh\nif [ -n \"$NODE_OPTIONS\" ] || [ -n \"$HOME\" ]; then echo v1.0.0; exit 0; fi\necho v22.13.0\n"
+	if err := os.WriteFile(node, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmod(t, node, 0o755)
+	t.Setenv("NODE_OPTIONS", "--require /nonexistent/inject.js")
+	if _, err := CheckNode(node); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -6,11 +6,13 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // Without a standing home there is nothing to deliver to: refused before node
@@ -129,16 +132,52 @@ func (w *wakeWorld) boundSeat(name, base, teamService string) string {
 	}); err != nil {
 		w.t.Fatal(err)
 	}
+	// The channel's requests carry the statement the home keeps, so a test
+	// channel asks no registry for one.
+	if base == teamService {
+		keepStanding(w.t, resolvedHome(w.t, root), channelTeam)
+	}
 	return root
 }
 
-// recordingService records the paths of the requests it is sent, and the
-// team each signed request's certificate names.
+// Every team request of the channel carries the home's member standing in
+// its signed payload (docs/team-auth-envelope-v2.md): the stream and the
+// presence heartbeat.
+func TestChannelStdioRequestsCarryTheirMemberStanding(t *testing.T) {
+	w := newWakeWorld(t)
+	bound, frozen := newRecordingService(t), newRecordingService(t)
+	seat := w.boundSeat("seat", bound.URL+"/mount", bound.URL+"/mount")
+	_, _, stderr := w.runChannel(seat, frozen, 8*time.Second, os.Getenv("PATH"))
+	signed, err := standinghome.LoadSignedService(resolvedHome(t, seat), channelTeam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept any
+	if err := json.Unmarshal([]byte(signed.Membership.Standing.Statement), &kept); err != nil {
+		t.Fatal(err)
+	}
+	paths := bound.seen()
+	for _, want := range []string{"/mount/v1/events/stream", "/mount/v1/agents/heartbeat"} {
+		if !slices.Contains(paths, want) {
+			t.Fatalf("no request to %s: %v (stderr %q)", want, paths, stderr)
+		}
+	}
+	for i, carried := range bound.standing() {
+		if !reflect.DeepEqual(carried, []any{kept}) {
+			t.Fatalf("%s carried standing %v, not the home's %v", paths[i], carried, kept)
+		}
+	}
+}
+
+// recordingService records the paths of the requests it is sent, the team
+// each signed request's certificate names, and the standing it carries.
 type recordingService struct {
 	URL   string
 	mu    sync.Mutex
 	paths []string
 	teams []string
+	// payloads are the requests' signed payloads.
+	payloads []map[string]any
 }
 
 func newRecordingService(t *testing.T) *recordingService {
@@ -158,7 +197,12 @@ func newRecordingService(t *testing.T) *recordingService {
 				team = cert.Team
 			}
 		}
+		var payload map[string]any
+		if data, err := base64.RawURLEncoding.DecodeString(r.Header.Get("X-AWEB-Signed-Payload")); err == nil {
+			_ = json.Unmarshal(data, &payload)
+		}
 		service.mu.Lock()
+		service.payloads = append(service.payloads, payload)
 		service.paths = append(service.paths, r.URL.Path)
 		service.teams = append(service.teams, team)
 		service.mu.Unlock()
@@ -173,6 +217,16 @@ func (s *recordingService) signedAs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.teams...)
+}
+
+func (s *recordingService) standing() []any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []any{}
+	for _, payload := range s.payloads {
+		out = append(out, payload["standing"])
+	}
+	return out
 }
 
 func (s *recordingService) seen() []string {
@@ -190,22 +244,31 @@ func (w *wakeWorld) startChannel(home string, frozen *recordingService, wait tim
 
 func (w *wakeWorld) startChannelWithPath(home string, frozen *recordingService, wait time.Duration, path string) (int, string) {
 	w.t.Helper()
+	exit, _, stderr := w.runChannel(home, frozen, wait, path)
+	return exit, stderr
+}
+
+// runChannel is startChannelWithPath that also answers what the channel wrote
+// on stdout.
+func (w *wakeWorld) runChannel(home string, frozen *recordingService, wait time.Duration, path string, env ...string) (int, string, string) {
+	w.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, awebBinary(w.t), "channel", "stdio", "--identity-home", home)
 	cmd.Dir = w.instance
-	// Stop it as an integration would: an interrupt, then the pipes close.
-	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
-	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = []string{"HOME=" + w.home, "PATH=" + path,
 		"AWEB_URL=" + frozen.URL, "AWID_REGISTRY_URL=" + frozen.URL, "AWEB_IDENTITY_HOME=" + w.frozen, "AW_BIN=/nonexistent/aw"}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	cmd.Env = append(cmd.Env, env...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	defer stdin.Close()
+	// Stop it as an integration would: an interrupt, then its input closes.
+	// The channel's node reads its input, and ends when that does.
+	cmd.Cancel = func() error { return errors.Join(cmd.Process.Signal(os.Interrupt), stdin.Close()) }
+	cmd.WaitDelay = 5 * time.Second
 	exit := 0
 	if err := cmd.Run(); err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
@@ -214,7 +277,178 @@ func (w *wakeWorld) startChannelWithPath(home string, frozen *recordingService, 
 			w.t.Fatal(err)
 		}
 	}
-	return exit, stderr.String()
+	return exit, stdout.String(), stderr.String()
+}
+
+// Each change of the stream's state is a typed line on stdout, beside the
+// awakenings (packages/channel-core/src/stdio_wire.ts): a service that answers
+// 503 leaves the stream disconnected, and the reader is told so in a line it
+// can never take for an awakening.
+func TestChannelStdioWritesTheStreamStateAsATypedLine(t *testing.T) {
+	w := newWakeWorld(t)
+	bound, frozen := newRecordingService(t), newRecordingService(t)
+	seat := w.boundSeat("seat", bound.URL+"/mount", bound.URL+"/mount")
+	_, stdout, stderr := w.runChannel(seat, frozen, 8*time.Second, os.Getenv("PATH"))
+	var states []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("stdout line is not JSON: %q (stdout %q, stderr %q)", line, stdout, stderr)
+		}
+		if record["type"] != "stream_state" {
+			t.Fatalf("a failing stream wrote a line that is not its state: %q", line)
+		}
+		states = append(states, record)
+	}
+	if len(states) == 0 || states[0]["state"] != "disconnected" {
+		t.Fatalf("no disconnected state line on stdout: %q (stderr %q)", stdout, stderr)
+	}
+	retry, ok := states[0]["retry_in_ms"].(float64)
+	if !ok || retry <= 0 || retry != float64(int64(retry)) {
+		t.Fatalf("the disconnected line carries no retry in whole milliseconds: %v", states[0])
+	}
+	if !strings.Contains(stderr, "aweb: event stream disconnected") {
+		t.Fatalf("stderr lost its text diagnostic: %q", stderr)
+	}
+}
+
+// mailService serves one mail to a standing seat: the event stream announces
+// it, the roster names its sender, and the inbox returns it with a signature
+// that does not verify, so the channel withholds its content.
+func newMailService(t *testing.T) string {
+	t.Helper()
+	sender := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	senderDID := awid.ComputeDIDKey(sender.Public().(ed25519.PublicKey))
+	// Copied from internal/wake/signed_message_test.go (signedMessageFrom),
+	// with a zero signature: a message that claims bob and does not verify.
+	payload := map[string]any{"type": "mail", "subject": "", "body": "withheld body", "from": "bob", "from_did": senderDID,
+		"message_id": "mail-1", "conversation_id": "conv-1", "timestamp": "2026-01-01T00:00:00Z"}
+	canonical, err := awid.CanonicalJSONValue(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := map[string]any{"message_id": "mail-1", "conversation_id": "conv-1", "from_alias": "bob", "body": "withheld body",
+		"created_at": "2026-01-01T00:00:00Z", "from_did": senderDID, "signed_payload": canonical,
+		"signature": base64.RawStdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/mount/v1/events/stream":
+			rw.Header().Set("Content-Type", "text/event-stream")
+			rw.WriteHeader(http.StatusOK)
+			_, _ = rw.Write([]byte("event: connected\ndata: {\"agent_id\":\"a-1\",\"team_id\":\"" + channelTeam + "\"}\n\n" +
+				"event: actionable_mail\ndata: {\"message_id\":\"mail-1\",\"conversation_id\":\"conv-1\",\"from_alias\":\"bob\",\"wake_mode\":\"prompt\"}\n\n"))
+			rw.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case r.Method == http.MethodGet && r.URL.Path == "/mount/v1/agents":
+			_ = json.NewEncoder(rw).Encode(map[string]any{"team_id": channelTeam, "agents": []map[string]any{{
+				"alias": "bob", "did_key": senderDID, "identity_scope": "local"}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/mount/v1/messages/inbox":
+			_ = json.NewEncoder(rw).Encode(map[string]any{"messages": []map[string]any{message}})
+		default:
+			rw.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return "http://" + listener.Addr().String()
+}
+
+// A standing seat reads its mail with its own client and home: the withheld
+// notice teaches the aweb binary that runs the channel, with the seat's home,
+// quoted, and never aw.
+func TestChannelStdioTeachesTheBoundClientInAWithheldNotice(t *testing.T) {
+	w := newWakeWorld(t)
+	base, frozen := newMailService(t), newRecordingService(t)
+	seat := w.boundSeat("seat", base+"/mount", base+"/mount")
+	_, stdout, stderr := w.runChannel(seat, frozen, 10*time.Second, os.Getenv("PATH"))
+	var notice string
+	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		var record struct {
+			Kind    string            `json:"kind"`
+			Content string            `json:"content"`
+			Meta    map[string]string `json:"meta"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.Kind == "mail" && record.Meta["content_withheld"] == "true" {
+			notice = record.Content
+		}
+	}
+	if notice == "" {
+		t.Fatalf("no withheld mail awakening on stdout: %q (stderr %q)", stdout, stderr)
+	}
+	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'" }
+	want := "To read it deliberately, use " + quote(awebBinary(t)) + " --identity-home " + quote(seat) + " mail "
+	if !strings.Contains(notice, want) || strings.Contains(notice, "use aw ") || strings.Contains(notice, "withheld body") {
+		t.Fatalf("withheld notice does not teach the bound client and home:\n%s\nwant it to contain %q", notice, want)
+	}
+}
+
+// newChatService serves one unread chat message to a standing seat, and records
+// the requests that mark it read.
+func newChatService(t *testing.T) (string, func() []string) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var read []string
+	server := &http.Server{Handler: http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/mount/v1/events/stream":
+			rw.Header().Set("Content-Type", "text/event-stream")
+			rw.WriteHeader(http.StatusOK)
+			_, _ = rw.Write([]byte("event: connected\ndata: {\"agent_id\":\"a-1\",\"team_id\":\"" + channelTeam + "\"}\n\n" +
+				"event: actionable_chat\ndata: {\"message_id\":\"chat-1\",\"session_id\":\"sess-1\",\"from_alias\":\"bob\",\"wake_mode\":\"prompt\"}\n\n"))
+			rw.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case r.Method == http.MethodGet && r.URL.Path == "/mount/v1/agents":
+			_ = json.NewEncoder(rw).Encode(map[string]any{"team_id": channelTeam, "agents": []map[string]any{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/mount/v1/chat/sessions/sess-1/messages":
+			_ = json.NewEncoder(rw).Encode(map[string]any{"messages": []map[string]any{{"message_id": "chat-1", "conversation_id": "sess-1",
+				"from_agent": "bob", "body": "hello", "timestamp": "2026-01-01T00:00:00Z", "sender_leaving": false}}})
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/mount/v1/chat/"):
+			mu.Lock()
+			read = append(read, r.URL.Path)
+			mu.Unlock()
+			_, _ = rw.Write([]byte("{}"))
+		default:
+			rw.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return "http://" + listener.Addr().String(), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), read...)
+	}
+}
+
+// The channel marks a chat read when it writes it out, unless its reader says
+// it marks chat read itself.
+func TestChannelStdioLeavesChatUnreadForAReaderThatMarksIt(t *testing.T) {
+	for _, c := range []struct {
+		env  []string
+		want []string
+	}{
+		{nil, []string{"/mount/v1/chat/sessions/sess-1/read"}},
+		{[]string{"AWEB_CHANNEL_CHAT_READ=manual"}, nil},
+	} {
+		w := newWakeWorld(t)
+		base, read := newChatService(t)
+		seat := w.boundSeat("seat", base+"/mount", base+"/mount")
+		_, stdout, stderr := w.runChannel(seat, newRecordingService(t), 8*time.Second, os.Getenv("PATH"), c.env...)
+		if !strings.Contains(stdout, `"kind":"chat"`) {
+			t.Fatalf("env %v: no chat awakening on stdout: %q (stderr %q)", c.env, stdout, stderr)
+		}
+		if got := read(); !slices.Equal(got, c.want) {
+			t.Fatalf("env %v: the channel marked chat read with %v, want %v", c.env, got, c.want)
+		}
+	}
 }
 
 // A crossed binding, a team naming another service than workspace.yaml, is

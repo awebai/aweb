@@ -240,6 +240,24 @@ func (c *RegistryClient) GetTeam(
 	return &out, nil
 }
 
+// GetTeamWithSigner is GetTeam signed with GetTeam's path signature by a
+// member whose key stays in interactive custody, as
+// FetchTeamCertificateWithSigner signs the certificate fetch.
+func (c *RegistryClient) GetTeamWithSigner(ctx context.Context, registryURL, domain, name, did string, sign InteractiveSigner) (*RegistryTeam, error) {
+	domain = canonicalizeDomain(domain)
+	name = strings.TrimSpace(name)
+	path := "/v1/namespaces/" + urlPathEscape(domain) + "/teams/" + urlPathEscape(name)
+	headers, err := interactiveSignedPathHeaders(http.MethodGet, path, did, sign, "read team "+domain+"/"+name)
+	if err != nil {
+		return nil, err
+	}
+	var out RegistryTeam
+	if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, headers, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // DeleteTeam removes a team after the caller has already revoked any active
 // certificates. Auth: namespace controller DIDKey signature.
 func (c *RegistryClient) DeleteTeam(
@@ -373,6 +391,13 @@ func (c *RegistryClient) FetchTeamCertificateHeaderWithSigner(ctx context.Contex
 	return cert, header, err
 }
 
+// FetchTeamCertificateStandingWithSigner is FetchTeamCertificateStanding
+// for a holder whose key signs through an interactive signer as did.
+func (c *RegistryClient) FetchTeamCertificateStandingWithSigner(ctx context.Context, registryURL, domain, name, certificateID, did string, sign InteractiveSigner) (*TeamCertificate, json.RawMessage, error) {
+	cert, _, standing, err := c.fetchTeamCertificateStanding(ctx, registryURL, domain, name, certificateID, did, sign)
+	return cert, standing, err
+}
+
 // FetchTeamCertificateStanding keeps the optional statement from the same
 // holder-authenticated read that fetches and verifies the exact certificate.
 func (c *RegistryClient) FetchTeamCertificateStanding(ctx context.Context, registryURL, domain, name, certificateID string, key ed25519.PrivateKey) (*TeamCertificate, json.RawMessage, error) {
@@ -452,6 +477,20 @@ func (c *RegistryClient) ListCertificates(
 	activeOnly bool,
 	signingKey ed25519.PrivateKey,
 ) ([]RegistryCertificate, error) {
+	return c.listCertificates(ctx, registryURL, domain, name, activeOnly, func(path string) (map[string]string, error) {
+		return optionalSignedPathHeaders(http.MethodGet, path, signingKey), nil
+	})
+}
+
+// ListCertificatesWithSigner is ListCertificates signed by a member whose key
+// stays in interactive custody, as GetTeamWithSigner signs the team's read.
+func (c *RegistryClient) ListCertificatesWithSigner(ctx context.Context, registryURL, domain, name string, activeOnly bool, did string, sign InteractiveSigner) ([]RegistryCertificate, error) {
+	return c.listCertificates(ctx, registryURL, domain, name, activeOnly, func(path string) (map[string]string, error) {
+		return interactiveSignedPathHeaders(http.MethodGet, path, did, sign, "list the members of "+strings.TrimSpace(name)+":"+canonicalizeDomain(domain))
+	})
+}
+
+func (c *RegistryClient) listCertificates(ctx context.Context, registryURL, domain, name string, activeOnly bool, headers func(path string) (map[string]string, error)) ([]RegistryCertificate, error) {
 	domain = canonicalizeDomain(domain)
 	name = strings.TrimSpace(name)
 	teamID := BuildTeamID(domain, name)
@@ -468,8 +507,12 @@ func (c *RegistryClient) ListCertificates(
 		if cursor != "" {
 			path += "&cursor=" + urlQueryEscape(cursor)
 		}
+		signed, err := headers(path)
+		if err != nil {
+			return nil, err
+		}
 		var out certificateListResponse
-		if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, optionalSignedPathHeaders(http.MethodGet, path, signingKey), nil, &out); err != nil {
+		if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, signed, nil, &out); err != nil {
 			return nil, err
 		}
 		certificates = append(certificates, out.Certificates...)
@@ -549,8 +592,30 @@ func (c *RegistryClient) ResolveTeamMember(
 		return nil, fmt.Errorf("alias is required")
 	}
 	path := "/v1/namespaces/" + urlPathEscape(domain) + "/teams/" + urlPathEscape(name) + "/members/" + urlPathEscape(alias)
+	return c.resolveTeamMember(ctx, registryURL, path, optionalSignedPathHeaders(http.MethodGet, path, signingKey))
+}
+
+// ResolveTeamMemberWithSigner is ResolveTeamMember for a member whose key
+// signs through an interactive signer as did, as a self-held person's does:
+// a private team's member read needs the member's signature.
+func (c *RegistryClient) ResolveTeamMemberWithSigner(ctx context.Context, registryURL, domain, name, alias, did string, sign InteractiveSigner) (*TeamMemberReference, error) {
+	domain = canonicalizeDomain(domain)
+	name = strings.TrimSpace(name)
+	alias = strings.TrimSpace(alias)
+	if domain == "" || name == "" || alias == "" {
+		return nil, fmt.Errorf("domain, team name and alias are required")
+	}
+	path := "/v1/namespaces/" + urlPathEscape(domain) + "/teams/" + urlPathEscape(name) + "/members/" + urlPathEscape(alias)
+	headers, err := interactiveSignedPathHeaders(http.MethodGet, path, did, sign, "read member "+alias+" of "+name+":"+domain)
+	if err != nil {
+		return nil, err
+	}
+	return c.resolveTeamMember(ctx, registryURL, path, headers)
+}
+
+func (c *RegistryClient) resolveTeamMember(ctx context.Context, registryURL, path string, headers map[string]string) (*TeamMemberReference, error) {
 	var out TeamMemberReference
-	if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, optionalSignedPathHeaders(http.MethodGet, path, signingKey), nil, &out); err != nil {
+	if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, headers, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

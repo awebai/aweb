@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 from aweb.application_state import application_registry_client
 from aweb.certificate_auth import VerifiedCertificateGeneration
+from aweb.config import require_member_standing
 from aweb.controller_import import VerifiedControllerImportMember
 from aweb.coordination.workspace_registry import ensure_repo
 from aweb.deps import get_db
@@ -1047,10 +1048,12 @@ def _with_id_standing(
     team, connect carries [ID statement] only as the source of the handle it
     records. Without one the row records no handle and ordinary admission
     refuses until a live connect records it. A same-issuer connect records
-    none.
+    none, and nor does a server that does not require member standing: reading
+    the statement would start following the other registry's feed, which nothing
+    there uses.
     """
-    if identity is None:
-        return None
+    if identity is None or not require_member_standing():
+        return identity
     identity_issuer = cross_issuer_identity_registry(
         team_issuer=team_issuer,
         identity_issuer=identity.issuer,

@@ -64,28 +64,14 @@ func loadStandingRegistrations(store *wake.Store) (standingRegistrations, error)
 		if canonical, err := wake.CanonicalHome(fields.Home); err == nil {
 			key = canonical
 		}
-		if err := checkRegistrationDocument(data); err != nil {
-			out.Rejected[key] = rejectedRegistration{Diagnosis: refusalCode(err) + ": " + refusalMessage(err), IdentityHomes: storedIdentityHomes(data)}
-			continue
-		}
-		var stored wake.Registration
-		if err := json.Unmarshal(data, &stored); err != nil {
-			out.Faults = append(out.Faults, wake.RegistrationFault{Path: path, Error: err.Error()})
-			continue
-		}
-		registration, err := stored.Normalized()
+		registration, err := standingRegistration(data)
 		if err != nil {
-			// The released rules refuse its bindings: it names a home, so
-			// it is reported and excluded like any rejected registration.
-			out.Rejected[key] = rejectedRegistration{Diagnosis: codeWakeBindingUnverified + ": " + err.Error(), IdentityHomes: storedIdentityHomes(data)}
-			continue
-		}
-		if err := verifyIdentityRecords(registration); err != nil {
-			out.Rejected[key] = rejectedRegistration{Diagnosis: codeWakeBindingUnverified + ": " + refusalMessage(err), IdentityHomes: storedIdentityHomes(data)}
-			continue
-		}
-		if err := verifyBindingTeams(registration); err != nil {
-			out.Rejected[key] = rejectedRegistration{Diagnosis: refusalCode(err) + ": " + refusalMessage(err), IdentityHomes: storedIdentityHomes(data)}
+			var rejected *refusal
+			if errors.As(err, &rejected) {
+				out.Rejected[key] = rejectedRegistration{Diagnosis: refusalCode(err) + ": " + refusalMessage(err), IdentityHomes: storedIdentityHomes(data)}
+			} else {
+				out.Faults = append(out.Faults, wake.RegistrationFault{Path: path, Error: err.Error()})
+			}
 			continue
 		}
 		out.Accepted = append(out.Accepted, registration)
@@ -97,6 +83,41 @@ func loadStandingRegistrations(store *wake.Store) (standingRegistrations, error)
 		return out.Accepted[i].Home < out.Accepted[j].Home
 	})
 	return out, nil
+}
+
+// standingRegistration judges one stored registration document as the
+// standing client does: its raw members first, with the checks register
+// applies, then the released decoding and normalization, its identity records
+// and its team claims. A refusal rejects the document; any other error is a
+// fault.
+func standingRegistration(data []byte) (wake.Registration, error) {
+	if err := checkRegistrationDocument(data); err != nil {
+		return wake.Registration{}, refuse(refusalCode(err), "%s", refusalMessage(err))
+	}
+	var stored wake.Registration
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return wake.Registration{}, err
+	}
+	registration, err := stored.Normalized()
+	if err != nil {
+		// The released rules refuse its bindings: it names a home, so it is
+		// reported and excluded like any rejected registration.
+		return wake.Registration{}, refuse(codeWakeBindingUnverified, "%s", err.Error())
+	}
+	if err := verifyIdentityRecords(registration); err != nil {
+		return wake.Registration{}, refuse(codeWakeBindingUnverified, "%s", refusalMessage(err))
+	}
+	if err := verifyBindingTeams(registration); err != nil {
+		return wake.Registration{}, refuse(refusalCode(err), "%s", refusalMessage(err))
+	}
+	return registration, nil
+}
+
+// acceptStandingRegistration is the standing acceptance the exclusive
+// register owners apply to a stored document before answering it as held.
+func acceptStandingRegistration(data []byte) error {
+	_, err := standingRegistration(data)
+	return err
 }
 
 // storedIdentityHomes lists the identity homes a stored registration names,
@@ -226,6 +247,19 @@ func registerInStandingStore(store *wake.Store, reg wake.Registration) error {
 		return err
 	}
 	return store.ResetInstanceLifecycle(reg.Home)
+}
+
+// registerExclusiveInStandingStore registers, with the daemon stopped, a home
+// that has no registration. A home the store already holds exactly so, by a
+// document the standing loader accepts, is answered held, with nothing
+// written; one registered otherwise is refused with wake.ErrHomeRegistered
+// and kept.
+func registerExclusiveInStandingStore(store *wake.Store, reg wake.Registration) (bool, error) {
+	held, err := store.HoldsRegistration(reg, acceptStandingRegistration)
+	if err != nil || held {
+		return held, err
+	}
+	return false, registerInStandingStore(store, reg)
 }
 
 // bindingKey names one receive stream: its identity home and team.

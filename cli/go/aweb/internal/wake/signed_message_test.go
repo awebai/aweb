@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -83,7 +84,7 @@ func TestBundledHoldsInvalidSenderUntilVerified(t *testing.T) {
 	identity := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read", "mail.send"})
 	reg := Registration{Home: root, IdentityHome: identity, Delivery: DeliverySession}
 	awCommand := writeFakeAW(t, root, "")
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: writeFakeOATS(t, root, inputPath), AWCommand: awCommand})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), Framework: frameworktest.Write(t, writeFakeOATS(t, root, inputPath)), AWCommand: awCommand})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	event := awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "held-mail"}

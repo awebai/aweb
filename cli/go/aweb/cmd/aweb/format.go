@@ -70,6 +70,18 @@ func preferredIdentityDisplayLabel(alias string, address string, stableID string
 	return strings.TrimSpace(fallback)
 }
 
+// senderLabel is who a message is from, for a person reading it: their
+// address, or the name the service knows them by beside their ID, since the
+// name is the service's word and the ID is what their signature is checked
+// against.
+func senderLabel(alias, address, stableID, did string) string {
+	label := preferredIdentityDisplayLabel("", address, stableID, did, alias)
+	if alias = strings.TrimSpace(alias); alias == "" || strings.TrimSpace(address) != "" || label == alias {
+		return label
+	}
+	return alias + " (" + label + ")"
+}
+
 // writeMailReplyHint is aw's (cli/go/cmd/aw/format.go:259-266), naming this
 // client: it says once how to reply when any listed message has an id.
 func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage) {
@@ -84,9 +96,9 @@ func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage) {
 // inboxContinuation is what aw's inbox continuation line repeats: the
 // selection flags as given, --show-all, and a non-default --limit.
 type inboxContinuation struct {
-	team, identityHome string
-	showAll            bool
-	limit              int
+	team, identityHome, human, humanDomain string
+	showAll                                bool
+	limit                                  int
 }
 
 // formatMailInbox is aw's (cli/go/cmd/aw/format.go:193-248), naming this
@@ -109,7 +121,7 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 			subj = " — " + subj
 		}
 		tags := formatVerificationTag(msg.VerificationStatus) + formatContactTag(msg.IsContact)
-		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(preferredIdentityDisplayLabel(msg.FromAlias, msg.FromAddress, msg.FromStableID, msg.FromDID, "")), subj, tags, messageText(msg.Body, msg.DecryptError)))
+		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.FromAlias, msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
 		for _, attachment := range msg.Attachments {
 			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
 		}
@@ -129,6 +141,8 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 			}{
 				{name: "team", value: continuation.team},
 				{name: "identity-home", value: continuation.identityHome},
+				{name: "human", value: continuation.human},
+				{name: "human-domain", value: continuation.humanDomain},
 			} {
 				if value := strings.TrimSpace(selection.value); value != "" {
 					sb.WriteString(" --" + selection.name + " " + shellQuoteIfNeeded(value))
@@ -193,7 +207,7 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string) string {
 			subj = " — " + subj
 		}
 		tags := formatVerificationTag(msg.VerificationStatus) + formatContactTag(msg.IsContact)
-		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(preferredIdentityDisplayLabel(msg.FromAlias, msg.FromAddress, msg.FromStableID, msg.FromDID, "")), subj, tags, messageText(msg.Body, msg.DecryptError)))
+		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.FromAlias, msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
 		for _, attachment := range msg.Attachments {
 			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
 		}
@@ -210,7 +224,7 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string) string {
 
 func formatChatEventLine(m chat.Event) string {
 	tags := formatVerificationTag(m.VerificationStatus) + formatContactTag(m.IsContact)
-	from := preferredIdentityDisplayLabel(m.FromAgent, m.FromAddress, m.FromStableID, m.FromDID, "")
+	from := senderLabel(m.FromAgent, m.FromAddress, m.FromStableID, m.FromDID)
 	ts := ""
 	if m.Timestamp != "" {
 		if t, err := time.Parse(time.RFC3339, m.Timestamp); err == nil {

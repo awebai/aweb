@@ -212,3 +212,31 @@ func TestPinnedRegistryAdmitsIsolatedHostsOnlyInIsolatedDevelopment(t *testing.T
 		t.Fatal("isolated development must not admit a non-isolated host")
 	}
 }
+
+// Each refusal of a DNS-selected registry tells a private registry's operator
+// the native way to permit contact with that exact origin for the command,
+// and that doing so leaves the standing home's pin as it is. It names no
+// command native does not have.
+func TestPrivateRegistryRefusalsAdviseTheSupportedOptIn(t *testing.T) {
+	t.Setenv("APP_ENV", "")
+	advice := "for a private self-hosted registry you operate or trust, set AWID_REGISTRY_URL=<origin> for this command to permit contact with that origin; this does not change the standing home's registry pin"
+	for _, tc := range []struct {
+		name, url string
+		answers   []string
+	}{
+		{"named by address", "https://93.184.216.34", nil},
+		{"non-public answer", "https://registry.example.com", []string{"10.0.0.1"}},
+		{"plain http", "http://registry.example.com", []string{"93.184.216.34"}},
+	} {
+		var lookups atomic.Int32
+		client := NewAWIDRegistryClient(nil, nil)
+		client.Resolver.pinnedHTTPClient = newPinnedRegistryHTTPClient(staticLookup(map[string][]string{"registry.example.com": tc.answers}, &lookups), false, nil)
+		_, _, err := client.GetNamespaceAt(context.Background(), tc.url, "example.com")
+		if err == nil {
+			t.Fatalf("%s: the registry was not refused", tc.name)
+		}
+		if !strings.HasSuffix(err.Error(), advice) || strings.Contains(err.Error(), "registry-trust") {
+			t.Fatalf("%s: refused with %q", tc.name, err)
+		}
+	}
+}

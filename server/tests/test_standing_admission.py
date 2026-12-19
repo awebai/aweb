@@ -8,6 +8,7 @@ coordination's mapping (401 standing_required and standing_invalid, 403
 standing_denied, 503 standing_unavailable with Retry-After).
 """
 
+import time
 from datetime import datetime, timedelta
 
 import pytest
@@ -382,7 +383,6 @@ def _clock(sources: "Sources", ceiling: float = 0.5):
 def test_without_a_time_owner_the_clock_is_unqualified():
     from awid.standing_clock import QualifiedClock
 
-    # The production default: no source profile is configured yet.
     assert QualifiedClock()() is None
 
 
@@ -557,6 +557,38 @@ async def test_a_configured_origin_pin_reaches_the_production_follower(monkeypat
         follower = feeds.follower("https://registry.example")
         assert follower.pinned
         assert follower.registry_key == bytes(key.verify_key)
+    finally:
+        await feeds.aclose()
+        await registry_client.aclose()
+
+
+@pytest.mark.skipif(
+    not hasattr(time, "CLOCK_BOOTTIME"), reason="the server's elapsed clock is Linux's"
+)
+@pytest.mark.asyncio
+async def test_the_production_feeds_read_the_kernels_clock(monkeypatch):
+    from awid.registry import RegistryClient
+    from awid.standing_clock import ClockEvidence
+
+    from aweb import standing_admission
+
+    monkeypatch.setattr(
+        standing_admission,
+        "kernel_clock_evidence",
+        lambda: ClockEvidence(
+            utc_at_acquisition=OBSERVED.timestamp(),
+            error_bound=standing_admission.KERNEL_CLOCK_CEILING - 0.01,
+            acquired_at=time.clock_gettime(time.CLOCK_BOOTTIME),
+            drift_bound=0.0,
+            provenance="a synchronised kernel",
+        ),
+    )
+    registry_client = RegistryClient(registry_url="https://registry.example")
+    feeds = standing_admission.build_standing_feeds(registry_client)
+    try:
+        now = feeds.clock()
+        assert now is not None
+        assert now.provenance == "a synchronised kernel"
     finally:
         await feeds.aclose()
         await registry_client.aclose()

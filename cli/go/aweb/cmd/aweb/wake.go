@@ -361,7 +361,7 @@ func checkRegistrationDocument(data []byte) error {
 }
 
 func newWakeCommand() *cobra.Command {
-	cmd := &cobra.Command{Use: "wake", Short: "The standing wake broker"}
+	cmd := &cobra.Command{Use: "wake", Short: "Wake agents when mail arrives for them"}
 	// Flag and argument errors are refusals too: exit 2 with the envelope.
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usage("%v", err) })
 	noArgs := func(_ *cobra.Command, args []string) error {
@@ -376,14 +376,17 @@ func newWakeCommand() *cobra.Command {
 	}
 
 	var (
-		home, identityHome, delivery, runtimeDelivery, primaryIdentityHome, backend, registrationJSON string
-		receiveIdentityJSON                                                                           []string
+		home, identityHome, delivery, runtimeDelivery, primaryIdentityHome, backend, registrationJSON, expectedBindingFile string
+		receiveIdentityJSON                                                                                                []string
 	)
 	register := &cobra.Command{
 		Use:   "register",
 		Short: "Register an instance home with the standing wake broker",
 		Args:  noArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
+			if c.Flags().Changed("expected-binding-file") {
+				return runGuardedWakeRegister(c, expectedBindingFile, registrationJSON, stateDir)
+			}
 			var reg wake.Registration
 			if strings.TrimSpace(registrationJSON) != "" {
 				data, err := readJSONSource(registrationJSON)
@@ -464,6 +467,7 @@ func newWakeCommand() *cobra.Command {
 	register.Flags().StringArrayVar(&receiveIdentityJSON, "receive-identity-json", nil, "JSON receive identity binding; repeat for multi-identity broker receive")
 	register.Flags().StringVar(&registrationJSON, "registration-json", "", "Read the complete wake registration JSON from this file, or '-' for stdin")
 	register.Flags().StringVar(&backend, "backend", "", "Terminal backend hint: tmux or herdr")
+	register.Flags().StringVar(&expectedBindingFile, "expected-binding-file", "", "The seat binding's guarded wake effect: register the connected seat as --registration-json names it, once (needs --json)")
 	stateDirFlag(register)
 
 	var (
@@ -601,6 +605,6 @@ func newWakeCommand() *cobra.Command {
 			return &refusal{code: "error", message: err.Error(), exit: 1}
 		}
 	}
-	cmd.AddCommand(register, deregister, pause, resume, status, runCmd)
+	cmd.AddCommand(register, deregister, pause, resume, status, runCmd, newWakeServiceCommand())
 	return cmd
 }

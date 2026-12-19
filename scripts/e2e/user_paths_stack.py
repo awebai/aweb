@@ -15,6 +15,7 @@ from user_paths_result import PENDING_THROUGH_AWEB, qualification
 
 REPO = Path(__file__).resolve().parents[2]
 CLIENT_USER = f"{os.getuid()}:{os.getgid()}"
+CLIENT_HOME = "/home/user-paths"
 PROJECT = "aweb-user-paths-" + uuid.uuid4().hex[:12]
 EVIDENCE = Path(
     os.environ.get(
@@ -117,6 +118,7 @@ def configuration(dns=None):
         AWEB_HOST="0.0.0.0",
         AWEB_PORT="8000",
         AWEB_FEDERATION_TEST="1",
+        AWEB_REQUIRE_REGISTERED_CERTIFICATES="true",
         APP_ENV="development",
     )
     services = {
@@ -192,7 +194,12 @@ def configuration(dns=None):
             image=LOCAL_IMAGES["runtime"],
             user=CLIENT_USER,
             entrypoint=["sleep", "infinity"],
-            environment={"APP_ENV": "development"},
+            # CLIENT_USER has no passwd entry, so the default HOME is /, which
+            # it cannot write; aweb keeps its trust store under HOME and
+            # reports a sender stale when it cannot save a pin. The client's
+            # HOME is a tmpfs, shared by the lane's actors and gone with it.
+            environment={"APP_ENV": "development", "HOME": CLIENT_HOME},
+            tmpfs=[f"{CLIENT_HOME}:mode=1777"],
             volumes=[f"{WORK}:/work", "identities:/identities"],
         ),
     }
@@ -267,8 +274,10 @@ def start_stack():
 def prepare_container_inputs() -> None:
     (WORK / "dns").mkdir()
     (WORK / "dns").chmod(0o755)
+    # The test zone logs every query with its answer's code to the service
+    # log, the evidence of which names a client asked for and when.
     (WORK / "dns/Corefile").write_text(
-        "test:53 {\n file /zones/test.zone { reload 1s }\n}\n.:53 {\n forward . 127.0.0.11\n}\n"
+        "test:53 {\n log\n file /zones/test.zone { reload 1s }\n}\n.:53 {\n forward . 127.0.0.11\n}\n"
     )
     (WORK / "dns/test.zone").write_text(EMPTY_ZONE)
     (WORK / "init.sql").write_text(
@@ -316,24 +325,18 @@ def conclude(seconds, cleanup_errors, *, stack_started, invocation_failed):
     return result
 
 
-def main():
-    status = 1
-    begin()
-
-    # A gate timeout/interrupt must reach the same owned cleanup as a failure.
-    def interrupted(signum, _frame):
-        raise InterruptedError(f"user-paths interrupted by signal {signum}")
-
-    signal.signal(signal.SIGTERM, interrupted)
-    signal.signal(signal.SIGINT, interrupted)
+def admit_local_images(runtime_ref, missing):
+    """The run's local images: runtime_ref, which must carry this source
+    tree's prepared user-path inputs, and the stack's PostgreSQL and Redis.
+    Nothing is pulled or retried; a missing or unprepared image fails the run
+    before anything is allocated, with the message missing when runtime_ref
+    is unset."""
     try:
         with phase("local-images"):
-            if not RUNTIME_REF:
-                raise RuntimeError(
-                    "infrastructure: USER_PATHS_RUNTIME_IMAGE/CANDIDATE_GATE_IMAGE is missing; prepare the candidate image before running user-paths"
-                )
+            if not runtime_ref:
+                raise RuntimeError(missing)
             for role, reference in [
-                ("runtime", RUNTIME_REF),
+                ("runtime", runtime_ref),
                 ("postgres", "postgres:17"),
                 ("redis", "redis:7"),
             ]:
@@ -364,6 +367,72 @@ def main():
             "user-paths infrastructure prerequisite failed; no pull or retry attempted: "
             + str(error)
         ) from error
+
+
+def owned_cleanup(evidence):
+    """Everything the run owns, released: each of evidence's (description,
+    action) pairs keeps what it names before anything is removed, then the
+    services' logs are kept, the stack is taken down, no container, network
+    or volume of the project remains and the scratch homes are removed. A
+    failed step is recorded and the next one still runs. -> the failures."""
+    cleanup_errors = []
+
+    def cleanup_action(description, action):
+        try:
+            action()
+        except Exception as error:
+            cleanup_errors.append(description + ": " + str(error))
+
+    with phase("cleanup"):
+        for description, action in evidence:
+            cleanup_action(description, action)
+        cleanup_action(
+            "logs",
+            lambda: (EVIDENCE / "services.log").write_text(
+                compose("logs", "--no-color", capture=True, timeout=15).stdout
+            ),
+        )
+        cleanup_action(
+            "compose down",
+            lambda: compose("down", "-v", "--remove-orphans", timeout=45),
+        )
+        for resource, command in [
+            ("container", ["ps", "-aq"]),
+            ("network", ["network", "ls", "-q"]),
+            ("volume", ["volume", "ls", "-q"]),
+        ]:
+
+            def check_absent():
+                remaining = run(
+                    "docker",
+                    *command,
+                    "--filter",
+                    "label=com.docker.compose.project=" + PROJECT,
+                    capture=True,
+                    timeout=10,
+                ).stdout.strip()
+                if remaining:
+                    raise RuntimeError(f"owned {resource} remains: {remaining}")
+
+            cleanup_action(resource + " absence", check_absent)
+        cleanup_action("scratch homes", lambda: shutil.rmtree(WORK))
+    return cleanup_errors
+
+
+def main():
+    status = 1
+    begin()
+
+    # A gate timeout/interrupt must reach the same owned cleanup as a failure.
+    def interrupted(signum, _frame):
+        raise InterruptedError(f"user-paths interrupted by signal {signum}")
+
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGINT, interrupted)
+    admit_local_images(
+        RUNTIME_REF,
+        "infrastructure: USER_PATHS_RUNTIME_IMAGE/CANDIDATE_GATE_IMAGE is missing; prepare the candidate image before running user-paths",
+    )
     prepare_container_inputs()
     source_sha = run("git", "rev-parse", "HEAD", capture=True).stdout.strip()
     (EVIDENCE / "source-sha.txt").write_text(source_sha + "\n")
@@ -398,53 +467,17 @@ def main():
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-        cleanup_errors = []
 
-        def cleanup_action(description, action):
-            try:
-                action()
-            except Exception as error:
-                cleanup_errors.append(description + ": " + str(error))
+        # The case results only: member homes hold private keys.
+        def keep_results():
+            (EVIDENCE / "aweb").mkdir(exist_ok=True)
+            shutil.copy2(WORK / "aweb/results.json", EVIDENCE / "aweb")
 
-        with phase("cleanup"):
-            # The case results only: member homes hold private keys.
-            if (WORK / "aweb/results.json").exists():
-
-                def keep_results():
-                    (EVIDENCE / "aweb").mkdir(exist_ok=True)
-                    shutil.copy2(WORK / "aweb/results.json", EVIDENCE / "aweb")
-
-                cleanup_action("aweb evidence", keep_results)
-            cleanup_action(
-                "logs",
-                lambda: (EVIDENCE / "services.log").write_text(
-                    compose("logs", "--no-color", capture=True, timeout=15).stdout
-                ),
-            )
-            cleanup_action(
-                "compose down",
-                lambda: compose("down", "-v", "--remove-orphans", timeout=45),
-            )
-            for resource, command in [
-                ("container", ["ps", "-aq"]),
-                ("network", ["network", "ls", "-q"]),
-                ("volume", ["volume", "ls", "-q"]),
-            ]:
-
-                def check_absent():
-                    remaining = run(
-                        "docker",
-                        *command,
-                        "--filter",
-                        "label=com.docker.compose.project=" + PROJECT,
-                        capture=True,
-                        timeout=10,
-                    ).stdout.strip()
-                    if remaining:
-                        raise RuntimeError(f"owned {resource} remains: {remaining}")
-
-                cleanup_action(resource + " absence", check_absent)
-            cleanup_action("scratch homes", lambda: shutil.rmtree(WORK))
+        cleanup_errors = owned_cleanup(
+            [("aweb evidence", keep_results)]
+            if (WORK / "aweb/results.json").exists()
+            else []
+        )
         TIMINGS["total"] = round(time.monotonic() - START, 3)
         (EVIDENCE / "timings.json").write_text(json.dumps(TIMINGS, indent=2) + "\n")
         result = conclude(

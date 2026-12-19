@@ -47,13 +47,16 @@ func importRegisteredSubject(ctx context.Context, home standinghome.Home, r *req
 		return idParentImportOutput{}, err
 	}
 	signer := r.signer("register its did:aw at " + registryURL)
-	err = registry.RegisterIdentitySigned(ctx, registryURL, r.didKey, r.id, signer)
-	var already *awid.AlreadyRegisteredError
-	if errors.As(err, &already) && already.ExistingDIDKey == r.didKey {
-		err = nil
-	}
-	if err != nil {
-		return idParentImportOutput{}, fmt.Errorf("register %s (run import again to retry): %w", r.id, err)
+	// An identity created at this registry is registered there already.
+	if record := r.standing.record; record.RegistryStatus != "registered" || !awid.SameRegistryOrigin(record.RegistryURL, registryURL) {
+		err = registry.RegisterIdentitySigned(ctx, registryURL, r.didKey, r.id, signer)
+		var already *awid.AlreadyRegisteredError
+		if errors.As(err, &already) && already.ExistingDIDKey == r.didKey {
+			err = nil
+		}
+		if err != nil {
+			return idParentImportOutput{}, fmt.Errorf("register %s (run import again to retry): %w", r.id, err)
+		}
 	}
 	invitationID := outgoing.InvitationID
 	receipt, err := registry.RegisterIDCertificateAt(ctx, registryURL, chain, signer, nil, &invitationID)

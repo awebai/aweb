@@ -14,6 +14,8 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
+	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -43,13 +45,17 @@ type rootSelection struct {
 // personSelection is aw's --human DID --human-domain D selector, with the
 // person's keychain and terminal.
 type personSelection struct {
-	ID       string
-	Domain   string
+	ID     string
+	Domain string
+	// Address is the email they signed in with, where a service holds their
+	// account.
+	Address  string
 	Keychain awid.HumanKeyStore
 	Prompt   awid.PassphrasePrompt
 	Terminal func() error
 	Confirm  awid.ConfirmPrompt
 	Show     io.Writer
+	retained *personlocal.Selection
 }
 
 // childIssuer is aw's issuer (cmd/aw/id_child.go:155-288) for the three
@@ -81,14 +87,14 @@ type childIssuer struct {
 	close     func()
 }
 
-func selectChildIssuer(sel issuerSelection, resolver awid.TXTResolver) (*childIssuer, error) {
+func selectChildIssuer(ctx context.Context, sel issuerSelection, resolver awid.TXTResolver) (*childIssuer, error) {
 	switch {
 	case sel.Root != nil && sel.Person != nil:
 		return nil, usage("--as-root and --human name different issuers; choose one")
 	case sel.Root != nil:
 		return selectRootIssuer(sel.Home, sel.Root, resolver)
 	case sel.Person != nil:
-		return selectPersonIssuer(sel.Person, resolver)
+		return selectPersonIssuer(ctx, sel.Person, resolver)
 	}
 	return selectAgentIssuer(sel.Home, resolver)
 }
@@ -214,10 +220,13 @@ func selectAgentIssuer(home standinghome.Home, resolver awid.TXTResolver) (*chil
 // selectPersonIssuer is aw's --human issuer (cmd/aw/id_child.go:186-205,
 // id_create_parent.go:53-114): a registered person's record and installed
 // chain, as aw's `id human init` and parent import leave them, and their
-// keychain signer. Status comes from the record's registry through
+// signer. A person the retained selection names exactly signs through that
+// selected custody, a hosted sign-in or a founder's original; any other
+// person signs through their keychain, unlocked at the first signature
+// (personCustody). Status comes from the record's registry through
 // registrysel, as every standing read does. The issuer lock is aw's, beside
 // the person's invitations (cmd/aw/id_child.go:696-708).
-func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIssuer, error) {
+func selectPersonIssuer(ctx context.Context, p *personSelection, resolver awid.TXTResolver) (*childIssuer, error) {
 	if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.Domain) == "" {
 		return nil, usage("--human and --human-domain are both required")
 	}
@@ -251,11 +260,21 @@ func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIs
 	if strings.TrimSpace(selected.record.RegistryURL) == "" {
 		return nil, usage("human %s records no registry, so its chain cannot be checked before it issues", selected.record.StableID)
 	}
-	show := p.Show
-	if show == nil {
-		show = os.Stderr
+	custody := &personCustody{}
+	named, err := selectionNames(id, domain)
+	if err != nil {
+		return nil, err
 	}
-	session := newHumanSigningSession(selected.record, p.Keychain, p.Prompt, show)
+	if named {
+		if custody, err = openPersonCustody(ctx, p); err != nil {
+			return nil, err
+		}
+	}
+	session, err := custody.session(p, selected)
+	if err != nil {
+		custody.close()
+		return nil, err
+	}
 	session.operation = "issue a child as human " + selected.record.StableID
 	session.watchSignals()
 	issuer := &childIssuer{
@@ -279,7 +298,10 @@ func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIs
 			return nil
 		},
 		person: p,
-		close:  session.close,
+		close: func() {
+			session.close()
+			custody.close()
+		},
 	}
 	// The first signature may wait on the passphrase prompt, so the person's
 	// selection is checked again after it, before the signature is used.
@@ -315,14 +337,7 @@ func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIs
 // lock, cmd/aw/id_child.go:696-708), held by each writer of the person's
 // records on this machine.
 func humanRecordLock(dir string) func(write func() error) error {
-	return func(write func() error) error {
-		lock, err := awconfig.LockExclusive(awconfig.IdentityInvitationsDir(dir) + ".lock")
-		if err != nil {
-			return fmt.Errorf("lock the issuer's records: %w", err)
-		}
-		defer lock.Close()
-		return write()
-	}
+	return func(write func() error) error { return personmembership.Lock(dir, write) }
 }
 
 type humanParent struct {
@@ -332,7 +347,7 @@ type humanParent struct {
 }
 
 // loadHumanParent is aw's (cmd/aw/id_create_parent.go:53-76): a registered
-// person on this machine, with an installed chain.
+// person on this machine, with an installed chain, which is a human's.
 func loadHumanParent(domain, id string) (*humanParent, error) {
 	rec, err := awconfig.LoadHumanRecord(domain, id)
 	if err != nil {
@@ -354,6 +369,13 @@ func loadHumanParent(domain, id string) (*humanParent, error) {
 	}
 	if chain == nil {
 		return nil, fmt.Errorf("human %s has no installed chain in %s", id, dir)
+	}
+	installed, err := awid.IDChainFromBundle(chain.Bundle)
+	if err != nil {
+		return nil, err
+	}
+	if installed.Leaf().Kind() != awid.IDCertificateKindHuman {
+		return nil, fmt.Errorf("human %s's chain is not a human's", id)
 	}
 	return &humanParent{record: rec, dir: dir, chain: chain.Bundle}, nil
 }

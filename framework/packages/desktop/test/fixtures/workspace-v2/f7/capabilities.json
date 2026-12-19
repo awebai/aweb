@@ -1,0 +1,339 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "result": {
+    "capabilitiesApi": 1,
+    "workspace": {
+      "name": "northwind",
+      "key": "local//fixture/base/fx/remotes/agents.git",
+      "commit": "535e5d7c4a7e869e05effd2db237a8de943f2d9e"
+    },
+    "capabilities": [
+      {
+        "name": "nw-brand-voice",
+        "origin": "member local//fixture/base/fx/remotes/marketing.git @ 7e58b046",
+        "kind": "member",
+        "repoKey": "local//fixture/base/fx/remotes/marketing.git",
+        "commit": "7e58b0464dd457a3d81663f6cfe83778d17f2747",
+        "team": "marketing",
+        "private": false,
+        "path": "capabilities/nw-brand-voice",
+        "layer": null,
+        "version": "0.0.0-workspace",
+        "description": "Northwind brand voice guidance and tone checks.",
+        "skills": [
+          "tone-check"
+        ],
+        "commands": [],
+        "hooks": [],
+        "file": {
+          "path": "capabilities/nw-brand-voice/oats.json",
+          "url": null
+        },
+        "tree": "b2de0dd6daf228a44af00ea35addd399f10d8db2"
+      },
+      {
+        "name": "nw-campaign-metrics",
+        "origin": "member local//fixture/base/fx/remotes/marketing.git @ 7e58b046",
+        "kind": "member",
+        "repoKey": "local//fixture/base/fx/remotes/marketing.git",
+        "commit": "7e58b0464dd457a3d81663f6cfe83778d17f2747",
+        "team": "marketing",
+        "private": false,
+        "path": "capabilities/nw-campaign-metrics",
+        "layer": null,
+        "version": "0.0.0-workspace",
+        "description": "Queries the ads APIs for campaign metrics.",
+        "skills": [
+          "campaign-report"
+        ],
+        "commands": [
+          "report"
+        ],
+        "hooks": [],
+        "file": {
+          "path": "capabilities/nw-campaign-metrics/oats.json",
+          "url": null
+        },
+        "tree": "76071eb09d2174a75bb4ce4911ffbed5bacc2d15"
+      },
+      {
+        "name": "nw-deploy",
+        "origin": "package nw.tools v0.4.0",
+        "kind": "package",
+        "package": "nw.tools",
+        "version": "0.4.0",
+        "commit": "18e3c359a4f4c2209ddc0cef5d53b8c01a756aa0",
+        "team": "unassigned",
+        "private": false,
+        "layer": null,
+        "description": "Deploys Northwind services; carries an executable (bin/nw-deploy.mjs).",
+        "skills": [
+          "deploy"
+        ],
+        "commands": [
+          "apply",
+          "plan"
+        ],
+        "hooks": [],
+        "file": {
+          "path": "oats-package/capabilities/nw-deploy/oats.json",
+          "url": null
+        },
+        "tree": null
+      },
+      {
+        "name": "nw-house-style",
+        "origin": "member local//fixture/base/fx/remotes/agents.git @ 535e5d7c",
+        "kind": "member",
+        "repoKey": "local//fixture/base/fx/remotes/agents.git",
+        "commit": "535e5d7c4a7e869e05effd2db237a8de943f2d9e",
+        "team": "global",
+        "private": false,
+        "path": "capabilities/nw-house-style",
+        "layer": null,
+        "version": "0.0.0-workspace",
+        "description": "Northwind house style for every agent's prose.",
+        "skills": [],
+        "commands": [],
+        "hooks": [],
+        "file": {
+          "path": "capabilities/nw-house-style/oats.json",
+          "url": null
+        },
+        "tree": "1485909a6a47609555f820dd66be69dc8816c0b6"
+      },
+      {
+        "name": "nw-lint",
+        "origin": "package nw.tools v0.4.0",
+        "kind": "package",
+        "package": "nw.tools",
+        "version": "0.4.0",
+        "commit": "18e3c359a4f4c2209ddc0cef5d53b8c01a756aa0",
+        "team": "unassigned",
+        "private": false,
+        "layer": null,
+        "description": "House lint rules for Northwind repositories.",
+        "skills": [
+          "lint"
+        ],
+        "commands": [],
+        "hooks": [],
+        "file": {
+          "path": "oats-package/capabilities/nw-lint/oats.json",
+          "url": null
+        },
+        "tree": null
+      },
+      {
+        "name": "nw-platform-runbook",
+        "origin": "member local//fixture/base/fx/remotes/platform.git @ f745ac02",
+        "kind": "member",
+        "repoKey": "local//fixture/base/fx/remotes/platform.git",
+        "commit": "f745ac02fe85fb957583d59a5f4e38b1c754d753",
+        "team": "engineering",
+        "private": true,
+        "path": "capabilities/nw-platform-runbook",
+        "layer": null,
+        "version": "0.0.0-workspace",
+        "description": "Platform on-call runbook: only platform's own souls use it.",
+        "skills": [],
+        "commands": [],
+        "hooks": [],
+        "file": {
+          "path": "capabilities/nw-platform-runbook/oats.json",
+          "url": null
+        },
+        "tree": "9bb285e33155935d23484936abce0b0415bc16fa"
+      },
+      {
+        "name": "nw-release-tooling",
+        "origin": "member local//fixture/base/fx/remotes/agents.git @ 535e5d7c",
+        "kind": "member",
+        "repoKey": "local//fixture/base/fx/remotes/agents.git",
+        "commit": "535e5d7c4a7e869e05effd2db237a8de943f2d9e",
+        "team": "engineering",
+        "private": false,
+        "path": "capabilities/nw-release-tooling",
+        "layer": null,
+        "version": "0.0.0-workspace",
+        "description": "Northwind release checklist, changelog and tag automation.",
+        "skills": [
+          "cut-release"
+        ],
+        "commands": [
+          "cut",
+          "verify"
+        ],
+        "hooks": [],
+        "file": {
+          "path": "capabilities/nw-release-tooling/oats.json",
+          "url": null
+        },
+        "tree": "c9b65f383f024e37cc0b56aaa0c55250ff23dd24"
+      },
+      {
+        "name": "nw-tools-dev",
+        "origin": "member local//fixture/base/fx/remotes/nw-tools.git @ 18e3c359",
+        "kind": "member",
+        "repoKey": "local//fixture/base/fx/remotes/nw-tools.git",
+        "commit": "18e3c359a4f4c2209ddc0cef5d53b8c01a756aa0",
+        "team": "engineering",
+        "private": false,
+        "path": "capabilities/nw-tools-dev",
+        "layer": null,
+        "version": "0.0.0-workspace",
+        "description": "Developer conventions for working on the nw.tools package itself.",
+        "skills": [
+          "package-conventions"
+        ],
+        "commands": [],
+        "hooks": [],
+        "file": {
+          "path": "capabilities/nw-tools-dev/oats.json",
+          "url": null
+        },
+        "tree": "1468b79e6802caee0e41b0b28c339cdf0aec9bea"
+      },
+      {
+        "name": "nw-warehouse-access",
+        "origin": "member local//fixture/base/fx/remotes/data.git @ 6a3610af",
+        "kind": "member",
+        "repoKey": "local//fixture/base/fx/remotes/data.git",
+        "commit": "6a3610af7b70fd32717565479f8ccc971d94a68c",
+        "team": "engineering",
+        "private": false,
+        "path": "capabilities/nw-warehouse-access",
+        "layer": null,
+        "version": "0.0.0-workspace",
+        "description": "Read access to the Northwind warehouse.",
+        "skills": [
+          "query-warehouse"
+        ],
+        "commands": [
+          "query"
+        ],
+        "hooks": [],
+        "file": {
+          "path": "capabilities/nw-warehouse-access/oats.json",
+          "url": null
+        },
+        "tree": "fed0ed51b1e0f15febca876946cb7d909a847220"
+      },
+      {
+        "name": "nw.chat",
+        "origin": "package nw.chat v0.1.0",
+        "kind": "package",
+        "package": "nw.chat",
+        "version": "0.1.0",
+        "commit": "0a05de5297cf6a63f1fbe9c09586fdfc7f3e8376",
+        "team": "unassigned",
+        "private": false,
+        "layer": "messaging",
+        "description": "Stand-in messaging provider without the teams contract (no settings.join, no team operations).",
+        "skills": [],
+        "commands": [],
+        "hooks": [],
+        "file": {
+          "path": "oats-package/capabilities/nw-chat/oats.json",
+          "url": null
+        },
+        "tree": null
+      },
+      {
+        "name": "oats.aweb",
+        "origin": "package oats.aweb v1.16.0",
+        "kind": "package",
+        "package": "oats.aweb",
+        "version": "1.16.0",
+        "commit": "52657b677551c9de14d9d6c9417a41653d1ea3cf",
+        "team": "unassigned",
+        "private": false,
+        "layer": "messaging",
+        "description": "Messaging layer via aweb: per-instance team identities, explicit joined teams with live receive, native aw mail/chat skills and the cross-machine team roster.",
+        "skills": [
+          "aweb-identity",
+          "aweb-messaging",
+          "aweb-team-membership",
+          "oats-aweb"
+        ],
+        "commands": [
+          "binding-bind",
+          "binding-check",
+          "binding-normalize",
+          "join",
+          "leave",
+          "roster",
+          "setup",
+          "teams"
+        ],
+        "hooks": [
+          "launch",
+          "retire",
+          "spawn"
+        ],
+        "file": {
+          "path": "oats-package/capabilities/oats-aweb/oats.json",
+          "url": null
+        },
+        "tree": null
+      },
+      {
+        "name": "oats.core",
+        "origin": "package oats.framework v1.1.3",
+        "kind": "package",
+        "package": "oats.framework",
+        "version": "1.1.3",
+        "commit": "b80344dcafd4b614e58bb8dc5d766eca9ea0403c",
+        "team": "unassigned",
+        "private": false,
+        "layer": null,
+        "description": "Explicit OATS operation, soul discovery and lifecycle guidance; no fundamental-layer or executable authority.",
+        "skills": [
+          "oats-operate"
+        ],
+        "commands": [],
+        "hooks": [],
+        "file": {
+          "path": "oats-package/capabilities/oats-core/oats.json",
+          "url": null
+        },
+        "tree": null
+      },
+      {
+        "name": "oats.okf",
+        "origin": "package oats.okf v2.1.3",
+        "kind": "package",
+        "package": "oats.okf",
+        "version": "2.1.3",
+        "commit": "6c9742aa531b9be30fcb5fe8753c456b5a64f910",
+        "team": "unassigned",
+        "private": false,
+        "layer": "knowledge",
+        "description": "External OKF bases with owned nodes and immutable reader views (fixture edition).",
+        "skills": [
+          "okf"
+        ],
+        "commands": [
+          "binding-bind",
+          "binding-check",
+          "binding-normalize",
+          "harvest",
+          "inspect",
+          "reindex",
+          "status"
+        ],
+        "hooks": [
+          "retire",
+          "spawn"
+        ],
+        "file": {
+          "path": "oats-package/capabilities/oats-okf/oats.json",
+          "url": null
+        },
+        "tree": null
+      }
+    ],
+    "problems": []
+  }
+}

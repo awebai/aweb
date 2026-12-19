@@ -33,12 +33,12 @@ run_step() {
   mark_suite step "$stage/$target" begin
   if "$@"; then
     mark_suite step "$stage/$target" end "exit=0"
-    target_result "$target" PASSED "$((SECONDS-started))"
+    target_result "$target" PASSED "$((SECONDS-started))" "${step_note:-}"
   else
     status=$?
     mark_suite step "$stage/$target" end "exit=$status"
     if [[ "$stage_status" == 0 ]]; then stage_status=$status; fi
-    target_result "$target" FAILED "$((SECONDS-started))" "exit $status"
+    target_result "$target" FAILED "$((SECONDS-started))" "exit $status${step_note:+; $step_note}"
   fi
 }
 
@@ -60,7 +60,7 @@ run() {
 # The unit suites. scripts/test-egress/docker.py runs every suite concurrently
 # in its own runner, with its own Postgres and Redis.
 unit_suites() {
-  printf '%s\n' test-server test-awid test-key-holder
+  printf '%s\n' test-server test-awid test-key-holder test-mailbox-verifier
   printf '%s\n' test-cli test-cli-auth-v2 _candidate-unit-channel _candidate-unit-channel-core _candidate-unit-pi
 }
 if [[ "${1:-}" == "--list-unit-suites" ]]; then
@@ -80,10 +80,12 @@ if [[ "${1:-}" == "--isolated-suite" ]]; then
 fi
 
 all_stages="static checks user-paths unit artifacts integration"
+# Runs only when it is named: it needs a delivered release pair.
+named_stages="installed-journeys"
 requested="${1:-$all_stages}"
 selected=" "
 for stage in $requested; do
-  case "$stage" in static|checks|user-paths|unit|artifacts|integration) ;; *) echo "unknown candidate stage: $stage" >&2; exit 2;; esac
+  case "$stage" in static|checks|user-paths|installed-journeys|unit|artifacts|integration) ;; *) echo "unknown candidate stage: $stage" >&2; exit 2;; esac
   selected+="$stage "
 done
 
@@ -127,6 +129,12 @@ checks() {
 user-paths() {
   run e2e-user-paths
 }
+# One case alone (installed_cases.py) says so on its target's row and its stage's.
+installed_note="${AWEB_GATE_INSTALLED_CASE:+case $AWEB_GATE_INSTALLED_CASE alone; not the installed lane}"
+installed-journeys() {
+  local step_note="$installed_note"
+  run e2e-installed-journeys
+}
 unit() {
   prepare_node
   run _candidate-unit-aw
@@ -156,12 +164,19 @@ integration() {
   run _candidate-oats
   run _candidate-oats-proof-helpers
   run test-tmux-guard
-  run test-a2a-gateway-e2e
-  run test-channel-integration
-  run test-e2e
-  run test-federation-e2e
-  run cli-e2e
-  run e2e-folio-wakes
+  # The native journeys and the guards they share. The released aw's lanes
+  # (test-a2a-gateway-e2e, test-channel-integration, test-e2e-oss-journey,
+  # test-federation-oss-e2e, cli-e2e, e2e-folio-wakes) pair with the frozen
+  # registry (docs/awid-controller-requests.md, "Rollout and measurement") and
+  # run in main's gate.
+  run test-e2e-controls
+  run test-federation-authority-e2e
+  # A release's built server wheel keeps its federation journey.
+  if [[ -n "${AWEB_CANDIDATE_RELEASE_FILES:-}" ]]; then
+    run test-federation-oss-e2e
+  fi
+  run test-native-federation-e2e
+  run e2e-folio-wakes-native
   run test-npm-exact-publish
   run test-pypi-exact-publish
   run test-oci-exact-publish
@@ -183,7 +198,7 @@ prepare_cli() {
 suite_status=0
 static_failed=0
 : > "$summary"
-for stage in $all_stages; do
+for stage in $all_stages $named_stages; do
   [[ "$selected" == *" $stage "* ]] || continue
   if [[ "$static_failed" == 1 ]]; then
     mark_suite stage "$stage" not-run 'static FAILED'
@@ -213,6 +228,7 @@ for stage in $all_stages; do
     coverage="$(cat "$log_dir/user-paths/coverage-summary.txt")"
     printf 'user-paths coverage: %s\n' "$coverage"
   fi
+  if [[ "$stage" == installed-journeys ]]; then coverage="$installed_note"; fi
   printf '%s\t%s\t%s.log\t%ss\t%s\n' "$stage" "$result" "$stage" "$((SECONDS-started))" "$coverage" >> "$summary"
   # The wrapper records a passed stage in the ledger when it reads this line.
   printf 'candidate stage-verdict: %s %s\n' "$stage" "$result"

@@ -29,6 +29,10 @@ Optional environment:
 - `AWID_PORT` default `8010`
 - `AWID_DB_SCHEMA` default `awid`
 - `AWID_RATE_LIMIT_BACKEND` default `redis`
+- `AWID_RATE_LIMITS` sets this deployment's own rate limits, as comma-separated
+  `name=requests` pairs. Unset, every limit keeps its default. A mistake in it
+  prevents startup. See
+  [rate limits for a company behind one address](../docs/awid-sot.md#rate-limits-for-a-company-behind-one-address).
 - `AWID_PUBLIC_ORIGINS` comma-separated canonical external registry origins
   used by covering controller requests. Request or proxy headers do not
   configure the trusted origin.
@@ -43,6 +47,9 @@ Optional environment:
   client IPs for rate limits. Configured proxy peers are trusted first-party
   callers, including private services on Render; they may choose their rate
   attribution. Keep Uvicorn's `FORWARDED_ALLOW_IPS` at its loopback default.
+  `*` is allowed only where the only way in from the internet is a proxy that
+  replaces `X-Forwarded-For`, and only the operator's own services can reach
+  the registry directly.
   See [client IP rate attribution](../docs/awid-sot.md#client-ip-rate-attribution)
   for the full trust boundary and fallback behavior.
 - `AWID_SERVICE_TOKEN` optional for standalone AWID, but required when AWID

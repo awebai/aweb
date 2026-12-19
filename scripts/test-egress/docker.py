@@ -324,6 +324,7 @@ def main():
             "test-server",
             "test-awid",
             "test-key-holder",
+            "test-mailbox-verifier",
             "test-cli",
             "test-channel",
             "test-channel-core",

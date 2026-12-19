@@ -25,10 +25,10 @@ import (
 // injected. A private self-hosted registry is therefore named by
 // AWID_REGISTRY_URL.
 
-// RegistryTrustCommand is the CLI repair for a stored registry origin.
-const RegistryTrustCommand = "aw id registry-trust"
-
-const privateRegistryAdvice = "for a private self-hosted registry, set AWID_REGISTRY_URL for this command or run " + RegistryTrustCommand + " <origin>"
+// privateRegistryAdvice names AWID_REGISTRY_URL as what it is here: permission
+// to contact one exact origin for the command, not a choice of the standing
+// home's registry.
+const privateRegistryAdvice = "for a private self-hosted registry you operate or trust, set AWID_REGISTRY_URL=<origin> for this command to permit contact with that origin; this does not change the standing home's registry pin"
 
 // registryHostLookup resolves a registry host name.
 type registryHostLookup func(ctx context.Context, host string) ([]netip.Addr, error)

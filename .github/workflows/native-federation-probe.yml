@@ -1,0 +1,43 @@
+name: Native federation probe
+
+# A review-ref probe: it runs only when an exact reviewed commit is pushed to
+# probe/native-federation, holds no secret, and is required by no gate.
+on:
+  push:
+    branches: [probe/native-federation]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-federation-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: Native federation provisioning and absent-route control
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout aweb
+        uses: actions/checkout@v7
+
+      # Docker Hub's anonymous pull limit, as the federation job routes it.
+      - name: Route Docker Hub pulls through a mirror
+        run: |
+          sudo mkdir -p /etc/docker
+          echo '{"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker
+
+      - name: Run the native federation probe
+        env:
+          NATIVE_FEDERATION_EVIDENCE: ${{ runner.temp }}/native-federation-evidence
+        run: python3 scripts/e2e/native_federation.py
+
+      - name: Keep the probe's evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-federation-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/native-federation-evidence
+          if-no-files-found: error

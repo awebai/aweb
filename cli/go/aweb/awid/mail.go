@@ -50,6 +50,9 @@ type SendMessageRequest struct {
 	// ConfirmedRecipient is what the sender's team roster names for ToAlias;
 	// it is signed, never sent as a selector.
 	ConfirmedRecipient *ConfirmedRecipient `json:"-"`
+	// ThreadAct is what the mail does in its thread; only a plain mail that
+	// this client signs carries one.
+	ThreadAct *ThreadAct `json:"-"`
 
 	NewConversation bool `json:"new_conversation,omitempty"`
 }
@@ -173,6 +176,9 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		signedToDID = strings.TrimSpace(payload.ConfirmedRecipient.DID)
 		signedToStableID = strings.TrimSpace(payload.ConfirmedRecipient.StableID)
 	}
+	if payload.ThreadAct != nil && (!payload.ThreadAct.Valid() || payload.EncryptE2EE || !c.canSignMessages()) {
+		return nil, errors.New("aweb: a thread act is sent only in a plain mail this identity signs; nothing was sent")
+	}
 	if payload.EncryptE2EE {
 		if err := c.prepareE2EEMail(ctx, &payload, identityTarget, initialConversationID, hasRecipient); err != nil {
 			return nil, err
@@ -197,6 +203,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		Subject:                       payload.Subject,
 		Body:                          payload.Body,
 		ConversationID:                strings.TrimSpace(payload.ConversationID),
+		ThreadAct:                     payload.ThreadAct,
 		RequireRecipientBinding:       strings.TrimSpace(payload.ToAddress) != "" && c.requireRecipientBinding,
 		AllowStoredRouteGlobalBinding: initialConversationID != "" && !payload.NewConversation,
 	})
@@ -422,6 +429,20 @@ func (c *Client) e2eeMailRecipient(ctx context.Context, payload *SendMessageRequ
 		}
 		return c.e2eeRecipientFromAgent(ctx, agent)
 	}
+	// A local teammate's key is the one the team's agent list holds for its
+	// exact did:key, as for the same teammate named by alias; the identity
+	// resolver holds no key for a did:key registered nowhere. A continuation
+	// of a conversation with a local teammate names it this way.
+	if did := strings.TrimSpace(payload.ToDID); isLocalDIDKey(did) &&
+		strings.TrimSpace(payload.ToStableID) == "" && strings.TrimSpace(payload.ToAddress) == "" {
+		agent, ok, err := c.localTeammateByDIDKey(ctx, did)
+		if err != nil {
+			return E2EERecipientKey{}, err
+		}
+		if ok {
+			return c.e2eeRecipientFromAgent(ctx, agent)
+		}
+	}
 	target := strings.TrimSpace(payload.ToAddress)
 	if target == "" {
 		target = strings.TrimSpace(payload.ToStableID)
@@ -477,6 +498,21 @@ func (c *Client) e2eeRecipientAgent(ctx context.Context, agentID, alias string) 
 		return participant, nil
 	}
 	return AgentView{}, errors.New("recipient agent not found")
+}
+
+// localTeammateByDIDKey is the team agent list's local member (no did:aw)
+// with exactly this did:key, if there is one.
+func (c *Client) localTeammateByDIDKey(ctx context.Context, did string) (AgentView, bool, error) {
+	resp, err := c.ListAgents(ctx)
+	if err != nil {
+		return AgentView{}, false, err
+	}
+	for _, agent := range resp.Agents {
+		if strings.TrimSpace(agent.DIDKey) == did && strings.TrimSpace(agent.DIDAW) == "" {
+			return agent, true, nil
+		}
+	}
+	return AgentView{}, false, nil
 }
 
 type mailConversationTarget struct {
@@ -784,6 +820,8 @@ type InboxParams struct {
 type MailConversationParams struct {
 	ConversationID string
 	Limit          int
+	// Cursor is a previous page's NextCursor.
+	Cursor string
 	// KeepUndecryptable is as for InboxParams.
 	KeepUndecryptable bool
 }
@@ -798,8 +836,13 @@ func (c *Client) MailConversationWithParams(ctx context.Context, p MailConversat
 		return nil, errors.New("aweb: conversation_id is required")
 	}
 	path := "/v1/messages/conversations/" + urlPathEscape(conversationID)
+	sep := "?"
 	if p.Limit > 0 {
-		path += "?limit=" + itoa(p.Limit)
+		path += sep + "limit=" + itoa(p.Limit)
+		sep = "&"
+	}
+	if cursor := strings.TrimSpace(p.Cursor); cursor != "" {
+		path += sep + "cursor=" + urlQueryEscape(cursor)
 	}
 	var out InboxResponse
 	if err := c.Get(ctx, path, &out); err != nil {

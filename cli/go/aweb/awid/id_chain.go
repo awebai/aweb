@@ -140,7 +140,7 @@ func planIDStatusRequest(bundle map[string]any, subject IDChainSubject, domain s
 		if domain == "" {
 			return nil, idCertificateRefusal(IDRefusalEvidenceUnavailable)
 		}
-		if !idCertificateDomain(domain) {
+		if !IDCertificateDomain(domain) {
 			return nil, idCertificateRefusal(IDRefusalInvalidDomain)
 		}
 		return &idChainPlan{domain: domain, ids: []string{subject.ID}}, nil

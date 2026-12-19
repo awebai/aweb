@@ -1,0 +1,334 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "result": {
+    "workspaceStatusApi": 1,
+    "workspace": {
+      "name": "northwind",
+      "key": "local//fixture/base/fx/remotes/agents.git",
+      "url": "/fixture/base/fx/remotes/agents.git",
+      "commit": "535e5d7c4a7e869e05effd2db237a8de943f2d9e",
+      "observedAt": "2026-09-26T20:13:55.993Z",
+      "local": "/fixture/base/northwind-workspace/oats-local.yaml",
+      "teams": [
+        "global",
+        "engineering",
+        "marketing"
+      ],
+      "file": {
+        "path": "oats-workspace.yaml",
+        "url": null
+      }
+    },
+    "members": [
+      {
+        "key": "local//fixture/base/fx/remotes/agents.git",
+        "name": "agents",
+        "commit": "535e5d7c4a7e869e05effd2db237a8de943f2d9e",
+        "confirmed": true,
+        "status": "confirmed",
+        "detail": null,
+        "team": "global",
+        "souls": [
+          "release-manager",
+          "support-triager"
+        ],
+        "capabilities": [
+          "nw-house-style",
+          "nw-release-tooling"
+        ],
+        "publishes": null,
+        "url": null,
+        "membershipFile": {
+          "path": "oats-membership.yaml",
+          "url": null
+        }
+      },
+      {
+        "key": "local//fixture/base/fx/remotes/platform.git",
+        "name": "platform",
+        "commit": "f745ac02fe85fb957583d59a5f4e38b1c754d753",
+        "confirmed": true,
+        "status": "confirmed",
+        "detail": null,
+        "team": "engineering",
+        "souls": [
+          "platform-engineer",
+          "platform-reviewer"
+        ],
+        "capabilities": [
+          "nw-platform-runbook"
+        ],
+        "publishes": null,
+        "url": null,
+        "membershipFile": {
+          "path": "oats-membership.yaml",
+          "url": null
+        }
+      },
+      {
+        "key": "local//fixture/base/fx/remotes/data.git",
+        "name": "data",
+        "commit": "6a3610af7b70fd32717565479f8ccc971d94a68c",
+        "confirmed": true,
+        "status": "confirmed",
+        "detail": null,
+        "team": "engineering",
+        "souls": [
+          "data-analyst"
+        ],
+        "capabilities": [
+          "nw-warehouse-access"
+        ],
+        "publishes": null,
+        "url": null,
+        "membershipFile": {
+          "path": "oats-membership.yaml",
+          "url": null
+        }
+      },
+      {
+        "key": "local//fixture/base/fx/remotes/marketing.git",
+        "name": "marketing",
+        "commit": "7e58b0464dd457a3d81663f6cfe83778d17f2747",
+        "confirmed": true,
+        "status": "confirmed",
+        "detail": null,
+        "team": "marketing",
+        "souls": [
+          "campaign-writer",
+          "positioning-analyst"
+        ],
+        "capabilities": [
+          "nw-brand-voice",
+          "nw-campaign-metrics"
+        ],
+        "publishes": null,
+        "url": null,
+        "membershipFile": {
+          "path": "oats-membership.yaml",
+          "url": null
+        }
+      },
+      {
+        "key": "local//fixture/base/fx/remotes/nw-tools.git",
+        "name": "nw-tools",
+        "commit": "18e3c359a4f4c2209ddc0cef5d53b8c01a756aa0",
+        "confirmed": true,
+        "status": "confirmed",
+        "detail": null,
+        "team": "engineering",
+        "souls": [
+          "tools-expert"
+        ],
+        "capabilities": [
+          "nw-tools-dev"
+        ],
+        "publishes": {
+          "package": "nw.tools",
+          "version": "0.4.0"
+        },
+        "url": null,
+        "membershipFile": {
+          "path": "oats-membership.yaml",
+          "url": null
+        }
+      }
+    ],
+    "packages": [
+      {
+        "id": "nw.chat",
+        "version": "0.1.0",
+        "source": "git:local//fixture/base/fx/remotes/pkg-chat.git@v0.1.0",
+        "commit": "0a05de5297cf6a63f1fbe9c09586fdfc7f3e8376",
+        "integrity": "sha256-f1021844f28d07ccd8f66398726ce73eb893fd277f2268aeb1a2a6ad9db90e75",
+        "capabilities": [
+          "nw.chat"
+        ],
+        "souls": [],
+        "latest": null
+      },
+      {
+        "id": "nw.tools",
+        "version": "0.4.0",
+        "source": "git:local//fixture/base/fx/remotes/nw-tools.git@v0.4.0",
+        "commit": "18e3c359a4f4c2209ddc0cef5d53b8c01a756aa0",
+        "integrity": "sha256-4a0ee48230d65cc6c0b9d0c9a3883e64182cfc7b2410e4f5839bacf551fcf1cf",
+        "capabilities": [
+          "nw-deploy",
+          "nw-lint"
+        ],
+        "souls": [],
+        "latest": null
+      },
+      {
+        "id": "oats.aweb",
+        "version": "1.16.0",
+        "source": "git:local//fixture/base/fx/remotes/oats-aweb.git@v1.16.0",
+        "commit": "52657b677551c9de14d9d6c9417a41653d1ea3cf",
+        "integrity": "sha256-c8694810410bb250ffc5f46bb27ad3f16a3421626964529b176906defde2ca11",
+        "capabilities": [
+          "oats.aweb"
+        ],
+        "souls": [],
+        "latest": null
+      },
+      {
+        "id": "oats.framework",
+        "version": "1.1.3",
+        "source": "catalog:oats.framework",
+        "commit": "b80344dcafd4b614e58bb8dc5d766eca9ea0403c",
+        "integrity": "sha256-8f69a58cef42b8b3a1ab3edbd5eeb15793acb7ed5f23b4604bcf3b8303bc3903",
+        "capabilities": [
+          "oats.core"
+        ],
+        "souls": [],
+        "latest": null
+      },
+      {
+        "id": "oats.okf",
+        "version": "2.1.3",
+        "source": "catalog:oats.okf",
+        "commit": "6c9742aa531b9be30fcb5fe8753c456b5a64f910",
+        "integrity": "sha256-8df2d930614743f3b973e405461aa4d73fc40dc6a5887ff32a177f8d59e244cb",
+        "capabilities": [
+          "oats.okf"
+        ],
+        "souls": [],
+        "latest": null
+      }
+    ],
+    "declaredPackages": [
+      "nw.chat",
+      "nw.tools",
+      "oats.aweb",
+      "oats.framework",
+      "oats.okf"
+    ],
+    "unsynced": [],
+    "stale": [],
+    "external": [
+      {
+        "source": "file:///fixture/base/fx/remotes/experts.git@3c606e09ea25c9976d9c8371d48e9737564e6896",
+        "soul": "security-reviewer",
+        "team": "unassigned"
+      }
+    ],
+    "problems": [],
+    "warnings": [
+      {
+        "code": "unmapped-team-label",
+        "label": "global",
+        "souls": [
+          "release-manager",
+          "support-triager"
+        ],
+        "paths": [
+          "local//fixture/base/fx/remotes/agents.git:souls/release-manager/soul.yaml#/team",
+          "local//fixture/base/fx/remotes/agents.git:souls/support-triager/soul.yaml#/team"
+        ],
+        "message": "team \"global\" has no messaging.byTeam entry; its souls (release-manager, support-triager) fall back to the workspace's default team for it"
+      },
+      {
+        "code": "unmapped-team-label",
+        "label": "marketing",
+        "souls": [
+          "campaign-writer",
+          "positioning-analyst"
+        ],
+        "paths": [
+          "local//fixture/base/fx/remotes/marketing.git:souls/campaign-writer/soul.yaml#/team",
+          "local//fixture/base/fx/remotes/marketing.git:souls/positioning-analyst/soul.yaml#/team"
+        ],
+        "message": "team \"marketing\" has no messaging.byTeam entry; its souls (campaign-writer, positioning-analyst) fall back to the workspace's default team for it"
+      }
+    ],
+    "automations": {
+      "host": null,
+      "snapshot": null,
+      "rows": []
+    },
+    "defaults": {
+      "slots": {
+        "knowledge": {
+          "name": "oats.okf",
+          "from": "package"
+        },
+        "messaging": {
+          "name": "oats.aweb",
+          "from": "package"
+        },
+        "tasks": "none"
+      },
+      "capabilities": [
+        {
+          "name": "nw-house-style",
+          "from": "local//fixture/base/fx/remotes/agents.git",
+          "off": false
+        },
+        {
+          "name": "oats.core",
+          "from": "package",
+          "off": false
+        }
+      ],
+      "byTeam": {
+        "engineering": {
+          "capabilities": [
+            {
+              "name": "nw-release-tooling",
+              "from": "local//fixture/base/fx/remotes/agents.git",
+              "off": false
+            }
+          ]
+        },
+        "marketing": {
+          "capabilities": [
+            {
+              "name": "nw-brand-voice",
+              "from": "local//fixture/base/fx/remotes/marketing.git",
+              "off": false
+            }
+          ]
+        }
+      }
+    },
+    "clones": [
+      {
+        "key": "local//fixture/base/fx/remotes/agents.git",
+        "name": "agents",
+        "path": "/fixture/base/northwind-workspace/agents-repo",
+        "rule": "convention"
+      },
+      {
+        "key": "local//fixture/base/fx/remotes/platform.git",
+        "name": "platform",
+        "path": "/fixture/base/northwind-workspace/platform",
+        "rule": "convention"
+      },
+      {
+        "key": "local//fixture/base/fx/remotes/data.git",
+        "name": "data",
+        "path": "/fixture/base/northwind-workspace/data",
+        "rule": "convention"
+      },
+      {
+        "key": "local//fixture/base/fx/remotes/marketing.git",
+        "name": "marketing",
+        "path": "/fixture/base/northwind-workspace/marketing",
+        "rule": "convention"
+      },
+      {
+        "key": "local//fixture/base/fx/remotes/nw-tools.git",
+        "name": "nw-tools",
+        "path": "/fixture/base/northwind-workspace/nw-tools",
+        "rule": "convention"
+      }
+    ],
+    "disabledSouls": [],
+    "lock": {
+      "path": "/fixture/base/northwind-workspace/oats-lock.json",
+      "lockfileVersion": 3
+    }
+  }
+}

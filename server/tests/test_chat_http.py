@@ -2201,15 +2201,19 @@ async def test_receive_federated_chat_rejects_closed_or_mismatched_conversation(
         closed = await client.post("/v1/federation/messages", json=payload)
     assert closed.status_code == 409, closed.text
     assert closed.json()["reason"] == "federation_conversation_invalid"
-    delivery_count = await aweb_cloud_db.aweb_db.fetch_value(
+    stored = await aweb_cloud_db.aweb_db.fetch_value(
+        "SELECT COUNT(*) FROM {{tables.chat_messages}} WHERE message_id = $1",
+        UUID(payload["envelope"]["message_id"]),
+    )
+    receipts = await aweb_cloud_db.aweb_db.fetch_value(
         """
         SELECT COUNT(*)
-        FROM {{tables.federated_message_deliveries}}
-        WHERE message_type = 'chat' AND message_id = $1
+        FROM {{tables.message_ingress_receipts}}
+        WHERE storage_kind = 'chat' AND message_id = $1
         """,
         UUID(payload["envelope"]["message_id"]),
     )
-    assert delivery_count == 0
+    assert (stored, receipts) == (0, 0)
     mismatched_conversation_id = await _registered_history(
         world, make_payload=_federated_chat_payload
     )
@@ -2239,15 +2243,19 @@ async def test_receive_federated_chat_rejects_closed_or_mismatched_conversation(
         )
     assert mismatched.status_code == 409, mismatched.text
     assert mismatched.json()["reason"] == "federation_conversation_invalid"
-    mismatch_delivery_count = await aweb_cloud_db.aweb_db.fetch_value(
+    stored = await aweb_cloud_db.aweb_db.fetch_value(
+        "SELECT COUNT(*) FROM {{tables.chat_messages}} WHERE message_id = $1",
+        UUID(mismatched_payload["envelope"]["message_id"]),
+    )
+    receipts = await aweb_cloud_db.aweb_db.fetch_value(
         """
         SELECT COUNT(*)
-        FROM {{tables.federated_message_deliveries}}
-        WHERE message_type = 'chat' AND message_id = $1
+        FROM {{tables.message_ingress_receipts}}
+        WHERE storage_kind = 'chat' AND message_id = $1
         """,
         UUID(mismatched_payload["envelope"]["message_id"]),
     )
-    assert mismatch_delivery_count == 0
+    assert (stored, receipts) == (0, 0)
 
 
 @pytest.mark.asyncio

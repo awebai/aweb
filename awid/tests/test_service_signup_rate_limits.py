@@ -1,4 +1,4 @@
-"""Real signed signup writes retain public IP budgets and exempt trusted services."""
+"""Real signed signup writes spend their signer's budget and exempt trusted services."""
 
 from __future__ import annotations
 
@@ -177,6 +177,12 @@ async def test_signup_writes_exempt_only_matching_service_token(
     )
     monkeypatch.setattr(app.state, "rate_limiter", MemoryFixedWindowRateLimiter())
     monkeypatch.setattr(ratelimit_module.time, "time", lambda: 1800000000.0)
+    bucket = (
+        "certificate_register" if operation.startswith("certificate_") else operation
+    )
+    monkeypatch.setitem(
+        ratelimit_module._BUCKET_DEFAULTS, f"{bucket}_signer", (limit, 3600)
+    )
     headers = (
         {}
         if credential == "missing"
@@ -202,7 +208,7 @@ async def test_signup_writes_exempt_only_matching_service_token(
     count = await db.fetch_value(f"SELECT COUNT(*) FROM {{{{tables.{table}}}}}")
     assert count - before == limit + (credential == "valid")
 
-    # Exempt calls neither consume nor reset the ordinary public IP window.
+    # Exempt calls neither consume nor reset the signer's window.
     if credential == "valid":
         for attempt in range(100, 100 + limit):
             response = await _post(client, build, attempt, {})

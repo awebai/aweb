@@ -383,3 +383,25 @@ func formatChatPending(v any) string {
 
 	return sb.String()
 }
+
+// formatChatRead is aw's (cli/go/cmd/aw/chat.go:582-589).
+func formatChatRead(v any) string {
+	resp, ok := v.(*awid.ChatMarkReadResponse)
+	if !ok || resp == nil {
+		return ""
+	}
+	return fmt.Sprintf("Marked %d chat message(s) read\n", resp.MessagesMarked)
+}
+
+// formatChatExtendWait is aw's (cli/go/cmd/aw/format.go:760-770).
+func formatChatExtendWait(v any) string {
+	result := v.(*chat.ExtendWaitResult)
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Sent extend-wait to %s\n", result.TargetAgent))
+	sb.WriteString(fmt.Sprintf("Message: %s\n", termtext.Block(result.Message)))
+	if result.ExtendsWaitSeconds > 0 {
+		minutes := result.ExtendsWaitSeconds / 60
+		sb.WriteString(fmt.Sprintf("%s's wait extended by %d min\n", result.TargetAgent, minutes))
+	}
+	return sb.String()
+}

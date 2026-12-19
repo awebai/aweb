@@ -1,4 +1,10 @@
-"""The namespace controller's signed projection of an applied definition."""
+"""The namespace controller's signed projection of an applied definition.
+
+It carries configuration only: the teams, their machines, permanent-agent
+configuration and operation assignments. Membership is held by the registry
+alone, through team certificates (docs/awid-sot.md, "Public organisation
+record").
+"""
 
 from __future__ import annotations
 
@@ -14,12 +20,12 @@ from awid.signing import canonical_json_bytes
 
 class PermanentAgent(TypedDict):
     did_aw: str
+    # Configured ownership only: not proof of the owner's membership.
     owner_did_aw: NotRequired[str]
 
 
 class OrganisationTeam(TypedDict):
     team_id: str
-    people: list[str]
     machine_ids: list[str]
     permanent_agents: list[PermanentAgent]
     operations: list[str]
@@ -32,7 +38,6 @@ class OrganisationRecord(TypedDict):
     definition_commit: str | None
     every_agent_answers_to_a_person: bool
     admin_team_id: str
-    admitted_people: list[str]
     teams: list[OrganisationTeam]
 
 
@@ -105,7 +110,6 @@ def validate_organisation_record(value: Any, *, domain: str) -> OrganisationReco
             "definition_commit",
             "every_agent_answers_to_a_person",
             "admin_team_id",
-            "admitted_people",
             "teams",
         },
     )
@@ -120,17 +124,12 @@ def validate_organisation_record(value: Any, *, domain: str) -> OrganisationReco
     if type(record["every_agent_answers_to_a_person"]) is not bool:
         raise ValueError("invalid organisation record person rule")
     admin = _team_id(record["admin_team_id"], domain)
-    admitted = _unique(
-        [_did_aw(person) for person in _items(record["admitted_people"])]
-    )
     teams = []
     operations: list[str] = []
-    declared_agents: set[str] = set()
-    owners: set[str] = set()
     for value in _items(record["teams"]):
         team = _object(
             value,
-            {"team_id", "people", "machine_ids", "permanent_agents", "operations"},
+            {"team_id", "machine_ids", "permanent_agents", "operations"},
         )
         team_id = _team_id(team["team_id"], domain)
         teams.append(team_id)
@@ -138,9 +137,6 @@ def validate_organisation_record(value: Any, *, domain: str) -> OrganisationReco
             _identifier(operation, _OPERATION)
             for operation in _items(team["operations"])
         )
-        people = _unique([_did_aw(person) for person in _items(team["people"])])
-        if not people <= admitted:
-            raise ValueError("organisation team person was not admitted")
         _unique(
             [
                 _identifier(machine, _MACHINE_ID)
@@ -152,14 +148,10 @@ def validate_organisation_record(value: Any, *, domain: str) -> OrganisationReco
             agent = _object(value, {"did_aw"}, optional=frozenset({"owner_did_aw"}))
             agents.append(_did_aw(agent["did_aw"]))
             if "owner_did_aw" in agent:
-                owners.add(_did_aw(agent["owner_did_aw"]))
-        declared_agents.update(_unique(agents))
-        if team_id == admin and not (people or agents):
-            raise ValueError("organisation admin team has no members")
+                _did_aw(agent["owner_did_aw"])
+        _unique(agents)
     if admin not in _unique(teams):
         raise ValueError("organisation admin team is missing")
-    if not owners <= admitted | declared_agents:
-        raise ValueError("organisation permanent agent owner is absent from the record")
     _unique(operations)
     return cast(OrganisationRecord, record)
 

@@ -74,6 +74,17 @@ type seatBindingSoul struct{ ID, ResolutionRevision string }
 
 type seatBindingRef struct{ Path, SHA256 string }
 
+type seatBindingSeat struct{ DIDKey string }
+
+// seatBindingAdmission is r4 §3's Admission.
+type seatBindingAdmission struct {
+	TeamID, RegistryURL, MemberDIDKey, CertificateID, CertificateSHA256 string
+	OwnerReceipt                                                        seatBindingRef
+	// Intent is the admit intent a hand-off's seat handed off, which binds
+	// the receipt to this start's own attempt; only a hand-off names one.
+	Intent *seatBindingRef
+}
+
 type seatBindingIssuer struct {
 	IdentityHome, ID, Domain, RegistryURL string
 	// DIDKey is "" only in a resolve's candidate, where it may be null.
@@ -84,7 +95,14 @@ type seatBindingDelivery struct{ Mode, RuntimeOwner, PrimaryIdentityHome string 
 
 type seatBindingTeam struct {
 	ID, Namespace, Name, RegistryURL, ReaderHome, AdmissionHome, ServiceOrigin, APIBase string
-	Delivery                                                                            seatBindingDelivery
+	// Admission is controller for released bindings; hosted has no local T;
+	// handoff names no admitter, and the holder of the team key answers it.
+	Admission string
+	// ReaderPerson and ReaderDomain are the team's reader when the binding
+	// names no reader home: the bound person, at the issuer's domain, which
+	// the person's chain is held to.
+	ReaderPerson, ReaderDomain string
+	Delivery                   seatBindingDelivery
 }
 
 type seatBinding struct {
@@ -111,31 +129,44 @@ type seatBindingInput struct {
 	expected map[string]any
 }
 
-// The check stages of r4 §3, with the members each carries beside surface,
-// mode, stage and binding. This client checks before_create; the other stages
-// are recognised and refused before any read.
+// The check stages, with the members each carries beside surface, mode, stage
+// and binding: before_create alone, as the later stages' checks are made by
+// the commands that follow them.
 var seatBindingCheckStages = map[string][]string{
-	"before_create":     {"membership"},
-	"before_issue":      {"seat", "membership"},
-	"before_admission":  {"seat", "membership"},
-	"before_activation": {"seat", "admission"},
+	"before_create": {"membership"},
 }
 
 // readSeatBindingInput reads an expected-binding file under its file policy
 // and parses it as exactly one of the closed input forms.
 func readSeatBindingInput(path string) (seatBindingInput, error) {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || len(path) > seatBindingMaxPathBytes {
-		return seatBindingInput{}, seatBindingInputRefusal("--expected-binding-file must be an absolute, clean path")
-	}
-	raw, err := readSeatBindingFileBytes(path, seatBindingInputMaxBytes)
-	if err != nil {
-		return seatBindingInput{}, seatBindingInputRefusal("read the expected-binding file: %v", err)
-	}
-	object, err := parseSeatBindingObject(raw, "the expected-binding file")
+	_, object, err := readSeatBindingFile(path)
 	if err != nil {
 		return seatBindingInput{}, err
 	}
 	return seatBindingInputFrom(object)
+}
+
+// readSeatBindingFile reads an expected-binding file under its file policy:
+// its exact bytes, and the one strict JSON object they hold.
+func readSeatBindingFile(path string) ([]byte, map[string]any, error) {
+	return readSeatBindingFileWithin(path, seatBindingInputMaxBytes)
+}
+
+// readSeatBindingFileWithin is readSeatBindingFile with limit as its bound
+// on the file's size.
+func readSeatBindingFileWithin(path string, limit int) ([]byte, map[string]any, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || len(path) > seatBindingMaxPathBytes {
+		return nil, nil, seatBindingInputRefusal("--expected-binding-file must be an absolute, clean path")
+	}
+	raw, err := readSeatBindingFileBytes(path, limit)
+	if err != nil {
+		return nil, nil, seatBindingInputRefusal("read the expected-binding file: %v", err)
+	}
+	object, err := parseSeatBindingObject(raw, "the expected-binding file")
+	if err != nil {
+		return nil, nil, err
+	}
+	return raw, object, nil
 }
 
 // parseSeatBindingObject parses raw, the document named name, as one strict
@@ -269,20 +300,51 @@ func seatBindingInputFrom(object map[string]any) (seatBindingInput, error) {
 		if err := checkSeatBindingSurface(object["surface"]); err != nil {
 			return seatBindingInput{}, err
 		}
-		if stage != "before_create" {
-			return seatBindingInput{}, seatBindingInputRefusal("stage %s is not checked by this client", stage)
-		}
 		binding, err := seatBindingFrom(object["binding"], "binding", false)
 		if err != nil {
 			return seatBindingInput{}, err
 		}
+		input := seatBindingInput{mode: mode, stage: stage, binding: binding}
 		membership, err := seatBindingRefFrom(object["membership"], "membership")
 		if err != nil {
 			return seatBindingInput{}, err
 		}
-		return seatBindingInput{mode: mode, stage: stage, binding: binding, membership: &membership}, nil
+		input.membership = &membership
+		return input, nil
 	}
 	return seatBindingInput{}, seatBindingInputRefusal("mode %q is not resolve or check", object["mode"])
+}
+
+// seatBindingAdmissionFrom reads a closed Admission.
+func seatBindingAdmissionFrom(value any) (*seatBindingAdmission, error) {
+	members := []string{"team_id", "registry_url", "member_did_key", "certificate_id", "certificate_sha256", "owner_receipt"}
+	object, _ := value.(map[string]any)
+	_, named := object["intent"]
+	if named {
+		members = append(members, "intent")
+	}
+	f := newSeatBindingFields(value, "admission", members...)
+	a := &seatBindingAdmission{
+		TeamID: f.text("team_id", seatBindingMaxIDBytes), RegistryURL: f.registryURL("registry_url"),
+		MemberDIDKey: f.didKey("member_did_key", false), CertificateID: f.text("certificate_id", seatBindingMaxIDBytes),
+		CertificateSHA256: f.hash("certificate_sha256"),
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	receipt, err := seatBindingRefFrom(f.object["owner_receipt"], "admission.owner_receipt")
+	if err != nil {
+		return nil, err
+	}
+	a.OwnerReceipt = receipt
+	if named {
+		intent, err := seatBindingRefFrom(f.object["intent"], "admission.intent")
+		if err != nil {
+			return nil, err
+		}
+		a.Intent = &intent
+	}
+	return a, nil
 }
 
 // closedMembers requires value to be an object holding exactly members.
@@ -491,11 +553,37 @@ func seatBindingFrom(value any, where string, candidate bool) (seatBinding, erro
 	}
 	b.Enrollment = enrollment
 
-	team := newSeatBindingFields(f.object["team"], where+".team", "id", "namespace", "name", "registry_url", "reader_home", "admission_home", "service_origin", "api_base", "delivery")
+	teamMembers := []string{"id", "namespace", "name", "registry_url", "reader_home", "admission_home", "service_origin", "api_base", "delivery"}
+	teamObject, _ := f.object["team"].(map[string]any)
+	_, selectedAdmission := teamObject["admission"]
+	if selectedAdmission {
+		teamMembers = append(teamMembers, "admission")
+	}
+	team := newSeatBindingFields(f.object["team"], where+".team", teamMembers...)
 	b.Team = seatBindingTeam{
 		ID: team.text("id", seatBindingMaxIDBytes), Namespace: team.domain("namespace"), Name: team.text("name", seatBindingMaxNameBytes),
-		RegistryURL: team.registryURL("registry_url"), ReaderHome: team.path("reader_home"), AdmissionHome: team.path("admission_home"),
+		RegistryURL: team.registryURL("registry_url"), Admission: "controller",
 		ServiceOrigin: team.text("service_origin", seatBindingMaxURLBytes), APIBase: team.text("api_base", seatBindingMaxURLBytes),
+	}
+	if teamObject["reader_home"] == nil {
+		b.Team.ReaderPerson, b.Team.ReaderDomain = b.Person, b.Issuer.Domain
+	} else {
+		b.Team.ReaderHome = team.path("reader_home")
+	}
+	if selectedAdmission {
+		b.Team.Admission = team.oneOf("admission", "controller", "hosted", "handoff")
+	}
+	switch b.Team.Admission {
+	case "hosted":
+		if teamObject["admission_home"] != nil {
+			team.refuse("admission_home", "must be null for hosted admission: the team key stays with its service")
+		}
+	case "handoff":
+		if teamObject["admission_home"] != nil {
+			team.refuse("admission_home", "must be null for a hand-off admission: the binding names no admitter")
+		}
+	default:
+		b.Team.AdmissionHome = team.path("admission_home")
 	}
 	if team.err == nil {
 		if name, err := teamName(b.Team.Name); err != nil || name != b.Team.Name {

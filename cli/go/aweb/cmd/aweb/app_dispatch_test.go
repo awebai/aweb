@@ -56,7 +56,14 @@ func signingResident(t *testing.T, origin string) (standinghome.Home, ed25519.Pr
 func standingResident(t *testing.T, origin string) (standinghome.Home, ed25519.PrivateKey, string) {
 	t.Helper()
 	home, key := signingResident(t, origin)
-	signed, err := standinghome.LoadSignedService(home, dispatchTeam)
+	return home, key, keepStanding(t, home, dispatchTeam)
+}
+
+// keepStanding keeps a registry-signed member statement for the home's exact
+// certificate in team, as one acquired from its registry, and answers it.
+func keepStanding(t *testing.T, home standinghome.Home, team string) string {
+	t.Helper()
+	signed, err := standinghome.LoadSignedService(home, team)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +93,7 @@ func standingResident(t *testing.T, origin string) (standinghome.Home, ed25519.P
 	if err := standinghome.StoreMemberStanding(home, signed, evidence); err != nil {
 		t.Fatal(err)
 	}
-	return home, key, string(statement)
+	return string(statement)
 }
 
 func helpHome(t *testing.T, origin string) standinghome.Home {

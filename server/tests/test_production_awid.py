@@ -51,7 +51,24 @@ async def _member_of_a_team_on_the_production_release(
     )
     registry_db = await test_db_factory.create_db(suffix="production_awid")
     async with running_production_registry(registry_db.config.get_dsn()) as registry:
-        await registry.add_team(team_id, team_did)
+        # The release expects its own clients' create_team, which signs the
+        # team's name alone (docs/awid-controller-requests.md).
+        controller = await registry.ensure_namespace(domain="example.test")
+        await registry._client()._controller_write(
+            "POST",
+            "/v1/namespaces/example.test/teams",
+            registry_url=REGISTRY_URL,
+            domain="example.test",
+            operation="create_team",
+            signing_key=controller,
+            claims={"name": team_name},
+            body={
+                "name": team_name,
+                "display_name": team_name,
+                "team_did_key": team_did,
+                "visibility": "public",
+            },
+        )
         await registry.add_certificate(certificate, team_key=SigningKey(team_sk))
         registry_client = RegistryClient(
             registry_url=REGISTRY_URL, transport=registry.transport

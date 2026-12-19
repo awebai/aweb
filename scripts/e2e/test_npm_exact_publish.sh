@@ -157,10 +157,19 @@ function sleep(ms, signal) {
 SENTINEL='aweb-channel-core-security/did-log-genesis-bound-v2+full-log-v1+pinstore-fail-closed-v1'
 SKILLS="$(node "$ROOT/scripts/skill-packaging.mjs" list)"
 
+# The standing Pi edition runs its seat's bound client; its bundle carries
+# that client's markers and none of an in-process event stream.
+PI_STANDING_MARKERS='AWEB_STANDING_CLIENT
+"channel", "stdio"
+"mail", "ack"
+decrypted === "false"'
+
 make_profile_fixture() {
   # $1 profile, then flags: --no-sentinel, --drop-skill <name>, --extra-skill <name>
   local profile="$1"; shift
   local sentinel="$SENTINEL" drop='' extra='' plugin=coherent markers="$CHANNEL_MARKERS" unsafe_merge='' mcp_name='aweb-channel' pi_skills=''
+  local dependencies=''
+  [[ "$profile" == "pi-standing" ]] && markers="$PI_STANDING_MARKERS"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --no-sentinel) sentinel=''; shift ;;
@@ -190,6 +199,15 @@ make_profile_fixture() {
         ;;
       --unsafe-decrypt-merge) unsafe_merge='Object.assign(msg, decrypted)'; shift ;;
       --pi-skills) pi_skills="$2"; shift 2 ;;
+      --drop-standing-ack)
+        markers="$(printf '%s\n' "$markers" | grep -v '"mail", "ack"')"
+        shift
+        ;;
+      --own-event-stream)
+        markers="$(printf '%s\nevent stream heartbeat timed out\n' "$markers")"
+        shift
+        ;;
+      --aw-dependency) dependencies='"dependencies": {"@awebai/aw": "^1.36.35"},'; shift ;;
     esac
   done
   rm -rf "$tmp/prof"; mkdir -p "$tmp/prof/dist"
@@ -214,7 +232,7 @@ make_profile_fixture() {
         missing) ;;
       esac
       ;;
-    pi)
+    pi|pi-standing)
       printf '%s\n%s\n' "$markers" "$unsafe_merge" > "$tmp/prof/dist/index.js"
       files='"dist", "README.md"'
       ;;
@@ -247,6 +265,7 @@ make_profile_fixture() {
   "version": "1.2.3",
   $main
   $pi_metadata
+  $dependencies
   "files": [$files]
 }
 EOF
@@ -283,6 +302,12 @@ profile_case "pi profile refuses trust-field overwrite merge" pi refuse "overwri
 profile_case "pi profile refuses missing local stream deadline" pi refuse "local event-stream deadline" --drop-local-deadline
 profile_case "pi profile refuses missing inactivity watchdog" pi refuse "byte-inactivity watchdog" --drop-inactivity-watchdog
 profile_case "pi profile refuses missing settled backoff cleanup" pi refuse "backoff abort-listener cleanup" --drop-backoff-cleanup
+profile_case "pi-standing profile accepts coherent fixture" pi-standing ok ""
+profile_case "pi-standing profile refuses bundled skills" pi-standing refuse "skills" --extra-skill extra-skill
+profile_case "pi-standing profile refuses acknowledgment outside the bound client" pi-standing refuse "acknowledgment through the client" --drop-standing-ack
+profile_case "pi-standing profile refuses an event stream of its own" pi-standing refuse "second event stream" --own-event-stream
+profile_case "pi-standing profile refuses a dependency on aw" pi-standing refuse "@awebai/aw" --aw-dependency
+profile_case "pi profile still accepts its aw dependency" pi ok "" --aw-dependency
 profile_case "skills profile accepts shipped set" skills ok ""
 profile_case "skills profile refuses hidden skills discovery" skills refuse "pi.skills" --pi-skills '[]'
 profile_case "pi profile refuses automatic skills discovery" pi refuse "pi.skills" --pi-skills '["./skills"]'

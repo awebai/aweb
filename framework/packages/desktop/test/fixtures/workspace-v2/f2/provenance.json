@@ -1,0 +1,169 @@
+{
+  "source": "oats-desktop-engineer for the Desktop F2b slice (main, packages-no-approval); test/fixtures/northwind/build.mjs; capture-f2b.mjs",
+  "kernel": "0.25.9",
+  "redactions": [
+    "<base> (capture scratch) → /fixture/base",
+    "<oats> (checkout) → /fixture/oats"
+  ],
+  "files": {
+    "onboard": {
+      "argv": [
+        "oats",
+        "onboard",
+        "<base>/northwind-workspace",
+        "--workspace",
+        "<base>/fx/remotes/agents.git",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.25.9",
+      "sourceSha256": "f6d2375cba92e6eea286428b5118807503c5f8f31c4b43e9a466e2a178554df5",
+      "fixtureSha256": "51f7e9ba3b7ec348b555a8e58db283d6367e2b0592a1d45c0b7fa511ad3decd3"
+    },
+    "onboard-bad-ref": {
+      "argv": [
+        "oats",
+        "onboard",
+        "<base>/northwind-workspace",
+        "--workspace",
+        "not a repo ref",
+        "--json"
+      ],
+      "exit": 1,
+      "kernel": "0.25.9",
+      "sourceSha256": "b45e76424b3fe438db6f16f7cad1bdf97d78bb07c30b7d2a0fed110114b72f6c",
+      "fixtureSha256": "836d65421efdaa34391294fd50d7ea6a513a0e9b80d4b40a8a97733e2da7a718"
+    },
+    "onboard-unreadable": {
+      "argv": [
+        "oats",
+        "onboard",
+        "<base>/other-workspace",
+        "--workspace",
+        "<base>/fx/remotes/missing.git",
+        "--json"
+      ],
+      "exit": 1,
+      "kernel": "0.25.9",
+      "sourceSha256": "c76ac940dbd105eb9dadb3534e94961fb6d9e0f844e80641f71c9e804613cafe",
+      "fixtureSha256": "42b13b724eada72b989caa54fbb6db8888b637439a043af4b1d4bd8877e9d046"
+    },
+    "onboard-again": {
+      "argv": [
+        "oats",
+        "onboard",
+        "<base>/northwind-workspace",
+        "--workspace",
+        "<base>/fx/remotes/agents.git",
+        "--json"
+      ],
+      "exit": 1,
+      "kernel": "0.25.9",
+      "sourceSha256": "395cb69aae9cf91c8ce55de4c9c69d848d006531616013714ba811685eb53cbe",
+      "fixtureSha256": "f67e84e273b2d66906a9617ee12b7a94b7b085e011f02c303034abf6a6d208ab"
+    },
+    "sync-current": {
+      "argv": [
+        "oats",
+        "sync",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.25.9",
+      "sourceSha256": "a730c0ed98805af8a55e402f5474f440249487dfb139ff5413ad2d88dcc405ba",
+      "fixtureSha256": "cd810a2161ffed6ade909c36f7fa92d7adb3830eafb0b0848981a1980ff25ebc"
+    },
+    "sync-moved": {
+      "argv": [
+        "oats",
+        "sync",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.25.9",
+      "sourceSha256": "f9888c4051fe27885d98452466c12b5fedb9a46e1fa6363ce57f429c17290c99",
+      "fixtureSha256": "861e5ad9e513c83cd1c29168551a7f290dc40bcfcead75b7e47df01da992c7d7"
+    },
+    "sync-integrity": {
+      "argv": [
+        "oats",
+        "sync",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 1,
+      "kernel": "0.25.9",
+      "sourceSha256": "c16cea00f68b084697995439577a597472011587860a1c793469c698d6dc3192",
+      "fixtureSha256": "9cd7e751996f10a4f2734903b8d959dbd10be63824125590e484cfd0e19a0a21"
+    },
+    "capabilities": {
+      "argv": [
+        "oats",
+        "capabilities",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.25.9",
+      "sourceSha256": "71de7a7883284e2e44fc9dab6c3d1bf25c5e59d004c54804a787a7e9d76ac30b",
+      "fixtureSha256": "52b9488e7d42a33e696528f63f19fac093cd789fa7c087cde824e1ab9685391f"
+    },
+    "capabilities-moved": {
+      "argv": [
+        "oats",
+        "capabilities",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.25.9",
+      "sourceSha256": "25d01597a1d2c8f203079b72fdd28a17e66e30e551f6a0a0733e978d7bbd7f43",
+      "fixtureSha256": "2d8c25c012b60b88ddea4e6324669385f46727a3fd537d957424dd5cbd714d96"
+    },
+    "workspace-status": {
+      "argv": [
+        "oats",
+        "workspace",
+        "status",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.25.9",
+      "sourceSha256": "e2d2dcbddc3a28944eab91676a460d5a412a567d0e3283dfaf7c6ab8ee24f2b2",
+      "fixtureSha256": "53e991c33ea1a71333bf014d6ce16976f99d444241f8cb2b90592e1044fcf143"
+    },
+    "status": {
+      "argv": [
+        "oats",
+        "status",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.25.9",
+      "sourceSha256": "4274d1b52805028370c053ee673159e79af96ec27fc55960326e1fc9cbfc4569",
+      "fixtureSha256": "a95aaa9201389f88b05df2521b727a861d7176a8aee5dedbc97e7a240bbb4a12"
+    },
+    "version": {
+      "argv": [
+        "oats",
+        "version",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.25.9",
+      "sourceSha256": "0bd83f9d671e6f21fee1d4caaab08114bda91be024a64838a6232cfd6816a93c",
+      "fixtureSha256": "717ad377e020a309fd99cb37b6c031c548f8cbbce95466e6d4e39292173bbb45"
+    }
+  }
+}

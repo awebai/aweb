@@ -1,0 +1,19 @@
+# The walk's own world around docker-compose.own.yml: its DNS, and a test CA
+# in place of a public one.
+x-world: &world
+  dns: ["${WALK_DNS}"]
+  environment:
+    SSL_CERT_FILE: /walk/ca.pem
+  volumes:
+    - ${WALK_DIR}/ca.pem:/walk/ca.pem:ro
+services:
+  front:
+    volumes:
+      - ${WALK_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${WALK_DIR}:/walk:ro
+  awid: *world
+  aweb: *world
+networks:
+  default:
+    name: own-servers-walk
+    external: true

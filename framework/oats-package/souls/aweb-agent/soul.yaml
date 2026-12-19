@@ -1,0 +1,7 @@
+schemaVersion: 2
+name: aweb-agent
+description: The agent that comes with aweb. It adds a soul or a team to your organisation when you ask.
+# ./work is the organisation's directory, which holds aweb-org.yaml.
+work: workspace
+knowledge: none
+tasks: none

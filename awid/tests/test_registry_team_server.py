@@ -12,7 +12,7 @@ import pytest_asyncio
 import httpx
 from nacl.signing import SigningKey
 
-from awid import team_server_record
+from awid import ratelimit, team_server_record
 from awid.did import did_from_public_key
 from awid.registry import RegistryClient, RegistryError
 from awid.ratelimit import AWID_SERVICE_TOKEN_HEADER, MemoryFixedWindowRateLimiter
@@ -270,8 +270,11 @@ async def test_publish_sends_service_token_to_configured_registry(database_url):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("credential", ["ordinary", "invalid-token", "trusted-service"])
 async def test_publish_limit_preserves_only_trusted_service_exemption(
-    database_url, credential
+    database_url, credential, monkeypatch
 ):
+    # The first publish counts against the team; each time the record is sent
+    # again, against the address.
+    monkeypatch.setitem(ratelimit._BUCKET_DEFAULTS, "team_server_publish", (29, 3600))
     key = SigningKey.generate()
     body = signed_team_server_record(
         TEAM_ID, key, server_url=SERVER_URL, issued_at=datetime.now(UTC)

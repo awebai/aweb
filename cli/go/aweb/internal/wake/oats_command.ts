@@ -7,14 +7,22 @@ export interface OATSEnvelope {
 }
 
 
+// FrameworkCommand is the proved framework launcher and the pinned host
+// interpreter that runs it: the launcher is never run through its shebang or
+// found on PATH.
+export interface FrameworkCommand {
+  node: string;
+  launcher: string;
+}
+
 // Await close even on timeout/abort: callers must not accumulate live commands
 // or open pipes while delivery retries.
-export function runOATS(bin: string, args: string[], input = "", options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<OATSEnvelope> {
+export function runOATS(framework: FrameworkCommand, args: string[], input = "", options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<OATSEnvelope> {
   return new Promise((resolve, reject) => {
     const signal = options.signal;
     if (signal?.aborted) { reject(new Error("oats command aborted")); return; }
     const hasInput = input.length > 0;
-    const child = spawn(bin, args, { stdio: [hasInput ? "pipe" : "ignore", "pipe", "pipe"] });
+    const child = spawn(framework.node, [framework.launcher, ...args], { stdio: [hasInput ? "pipe" : "ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let failure: Error | undefined;

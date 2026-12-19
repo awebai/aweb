@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from contextlib import suppress
 from pathlib import Path
 from unittest.mock import patch
 
@@ -31,6 +32,7 @@ class CandidateInterruption(unittest.TestCase):
         parent_only=False,
         late_summary=False,
         stage_verdicts="",
+        guard=3,
     ):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -182,12 +184,71 @@ run_candidate() {
             if during_cleanup:
                 (logs / "release").touch()
         try:
-            stdout, stderr = process.communicate(timeout=3)
+            stdout, stderr = process.communicate(timeout=guard)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
+            evidence = self.still_running(
+                process.pid,
+                logs / "gate-timing.tsv",
+                root / "ledger-logs/tree-inputs-run-test-run.log",
+            )
+            # A script that ended meanwhile leaves a group that cannot be killed: its own exit says so.
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
             stdout, stderr = process.communicate(timeout=3)
+            self.fail(
+                f"still running after {guard} s; it then exited {process.returncode}\n"
+                f"{evidence}--- output\n{stdout}{stderr}"
+            )
         rows = [line.split("\t") for line in ledger.read_text().splitlines()]
         return process.returncode, rows, logs, stdout + stderr
+
+    @staticmethod
+    def still_running(group, *files):
+        """What a script the guard is about to kill was doing: its timing, its run log and its processes."""
+        listed = subprocess.run(
+            ["ps", "-A", "-o", "pid=,ppid=,pgid=,stat=,etime=,command="],
+            capture_output=True,
+            text=True,
+            errors="replace",
+        ).stdout.splitlines()
+        parts = {
+            file.name: file.read_text() if file.exists() else "absent\n"
+            for file in files
+        }
+        parts["processes"] = "".join(
+            f"{row}\n" for row in listed if row.split()[2] == str(group)
+        )
+        return "".join(f"--- {name}\n{text}" for name, text in parts.items())
+
+    def test_a_script_that_outlives_the_guard_fails_by_name_with_its_evidence(self):
+        with self.assertRaises(self.failureException) as failed:
+            self.invoke(status=0, stage_verdicts="kill", guard=0.5)
+        message = str(failed.exception)
+        self.assertIn("still running after 0.5 s", message)
+        for part in ("gate-timing.tsv", "tree-inputs-run-test-run.log", "processes"):
+            self.assertIn(f"--- {part}", message)
+        self.assertRegex(message, r"(?m)^ *\d+ .*control\.sh$")
+
+    def test_a_script_that_ends_as_the_guard_fires_still_fails_with_its_exit(self):
+        def ended(group, *files):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                stat = subprocess.run(
+                    ["ps", "-o", "stat=", "-p", str(group)],
+                    capture_output=True,
+                    text=True,
+                ).stdout
+                if stat.startswith("Z"):
+                    return "its evidence\n"
+                time.sleep(0.01)
+            self.fail("the script did not end")
+
+        with patch.object(type(self), "still_running", staticmethod(ended)):
+            with self.assertRaises(self.failureException) as failed:
+                self.invoke(status=143, guard=0.01)
+        message = str(failed.exception)
+        self.assertIn("still running after 0.01 s; it then exited 143", message)
+        self.assertIn("its evidence", message)
 
     def test_cleanup_survives_group_term(self):
         self.cleanup_assertions(signal.SIGTERM)
@@ -543,7 +604,7 @@ exit "$verdict"
             make.write_text(
                 '#!/bin/sh\nprintf \'%s\\n\' "$1" >> "$CALLS"\n'
                 'case "$1" in _candidate-node-deps) touch node-output;; build) touch cli-output;; '
-                "test-e2e) test -f node-output && test -f cli-output;; esac\n"
+                "_candidate-oats) test -f node-output && test -f cli-output;; esac\n"
             )
             make.chmod(0o755)
             logs = root / "logs"
@@ -565,7 +626,7 @@ exit "$verdict"
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calls = (root / "calls").read_text().splitlines()
             self.assertEqual(calls[:2], ["_candidate-node-deps", "build"])
-            self.assertIn("test-e2e", calls)
+            self.assertIn("_candidate-oats", calls)
             self.assertFalse(any(c.startswith("_candidate-artifact-") for c in calls))
 
 

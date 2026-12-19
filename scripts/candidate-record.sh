@@ -115,7 +115,7 @@ commit_passed_stage() {
     *) return 1 ;;
   esac
   printf '%s\n' "$stage" >> "$LOG_DIR/recorded-stages" || return 1
-  record_candidate_row "$stage" passed "$stage_log"
+  record_candidate_row "$stage" passed "$stage_log" "${stage_note:-}"
 }
 candidate_stage_passed() {
   local stage="$1" summary="$2" log="$3"
@@ -172,7 +172,7 @@ finalize_candidate() {
     if [[ " $eligible " == *" $stage "* ]] && candidate_stage_passed "$stage" "$retained/summary.tsv" "$stage_log"; then
       commit_passed_stage "$stage" "$stage_log" "$retained" || return 1
     elif [[ "$interrupted" == 0 ]]; then
-      record_candidate_row "$stage" failed "$stage_log" || return 1
+      record_candidate_row "$stage" failed "$stage_log" "${stage_note:-}" || return 1
       status=1
     fi
   done

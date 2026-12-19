@@ -25,7 +25,7 @@ from messaging_actor_support import admit_messaging_actor, register_messaging_te
 from test_dashboard_privacy import TEAM, privacy_stack
 from test_identity_grants import _grant_headers, _session_keypair
 from test_messages_http import _signed_team_headers
-from test_team_room import admit_room_member
+from team_member_http import admit_team_member
 from test_workspace_liveness_http import (
     GrantHeartbeatRoute,
     _root_last_seen,
@@ -60,7 +60,7 @@ async def test_warm_roster_uses_three_statements_and_one_pool_checkout(
     roster_stack, shared_test_pool, monkeypatch
 ):
     env = roster_stack
-    await admit_room_member(env, alias="alice")
+    await admit_team_member(env, alias="alice")
     await roster(env)
     statements, checkouts = [], []
 
@@ -99,8 +99,8 @@ async def test_roster_projects_presence_for_listed_agent_workspaces(
     roster_stack, monkeypatch
 ):
     env = roster_stack
-    await admit_room_member(env, alias="alice")
-    await admit_room_member(env, alias="carol")
+    await admit_team_member(env, alias="alice")
+    await admit_team_member(env, alias="carol")
     async with env.db.transaction() as tx:
         assert (
             await apply_agent_disposition_on(
@@ -169,8 +169,8 @@ async def test_roster_checks_distinct_grant_issuer_with_configured_registration(
 ):
     env = roster_stack
     monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", str(required).lower())
-    issuer = await admit_room_member(env, alias="alice")
-    viewer = await admit_room_member(env, alias="bob")
+    issuer = await admit_team_member(env, alias="alice")
+    viewer = await admit_team_member(env, alias="bob")
     grant_id = await _send_grant_heartbeat(env, path=GrantHeartbeatRoute.WORKSPACE)
     grant_seen = await env.db.fetch_value(
         "SELECT last_seen_at FROM {{tables.identity_grant_liveness}} WHERE grant_id=$1",
@@ -360,7 +360,7 @@ async def test_liveness_batches_twenty_two_live_issuers_by_team(
 async def test_listening_roster_keeps_the_newest_activity_source(roster_stack, newest):
     env = roster_stack
     actor = env.actors["alice"]
-    await admit_room_member(env, alias="alice")
+    await admit_team_member(env, alias="alice")
     sources = [name for name in ("grant", "redis", "sql") if name != newest] + [newest]
     times = {}
     try:
@@ -403,7 +403,7 @@ async def test_listening_roster_keeps_the_newest_activity_source(roster_stack, n
 async def test_invalid_newest_grant_does_not_hide_older_valid_activity(roster_stack):
     env = roster_stack
     actor = env.actors["alice"]
-    await admit_room_member(env, alias="alice")
+    await admit_team_member(env, alias="alice")
     older = await _send_grant_heartbeat(env, path=GrantHeartbeatRoute.WORKSPACE)
     newer = await _send_grant_heartbeat(env, path=GrantHeartbeatRoute.WORKSPACE)
     expected = await env.db.fetch_value(

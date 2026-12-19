@@ -210,21 +210,46 @@ unchanged. ID-status reads are public and spend only the source-IP budget;
 there is no signed caller-key budget.
 Every registry route with an IP limiter accepts this rate-only exemption.
 Missing, wrong or unconfigured service credentials retain the public budgets.
-Public callers keep the existing 10/hour DID, namespace and team creation
-limits and 30/hour encryption-key, certificate and address registration limits.
-Visibility changes and team deletion allow 300/hour and certificate revocation
-1000/hour per IP: each already needs a controller signature, so the public
-budget only stops a runaway client. Principal-attestation record publishes
-allow 3000/hour per IP before authentication, and 2500/hour per team, charged
-only after the team-controller signature verifies, so unauthenticated traffic
-cannot spend a team's allowance. A 1,000-certificate backfill, about 2,000
-records, fits within one hour.
 It never authorizes a write, and must not be shared with
 clients or sent to a discovered external registry. Missing credentials use the
 normal visibility and public-IP rules. A wrong presented credential grants no
 private read access, uses those limits, and emits the stable
 `awid_service_credential_rejected` telemetry event without logging the secret.
 An unconfigured deployment accepts no token and keeps the public-IP limits.
+
+**What a signed write counts against.** A write counts against whoever signed
+it once the registry has verified that signer's authority, and not against the
+address it came from: a company behind one address has one address but many
+teams and identities. Until then, and if the check fails, it counts against
+the address, whose limit also refuses it before the check. A verified write
+refused for its content is still the signer's. A signer past its own limit is
+answered 429, nothing is written, and the refusal counts against the address.
+
+| Signer | Operations | Per hour |
+| --- | --- | --- |
+| The team | `certificate_register`, `certificate_revoke` | 1000 |
+| | `attestation_record_publish` | 2500 |
+| | `team_update` | 300 |
+| | `team_server_publish` | 30 |
+| The namespace | `address_register`, `address_update`, `address_delete`, `address_reassign`, `address_atomic_claim` | 1000 |
+| | `team_create`, `team_delete` | 300 |
+| | `team_rotate`, `namespace_update`, `namespace_rotate` | 30 |
+| | `namespace_delete` | 10 |
+| The identity | `did_update`, `did_encryption_key_publish` | 30 |
+| The issuing identity | `id_certificate_register` | 300 |
+| The revoking identity or namespace | `id_certificate_revoke` | 300 |
+
+By address, a verified signer's operations allow 300 an hour, `certificate_revoke`
+1000 and `attestation_record_publish` 3000.
+
+These always count against the address: DID registration and namespace
+registration (10 an hour each), because anybody can make keys and the registry
+holds no signer for them yet; an ID certificate issued by a namespace, whose
+limit would otherwise be shared by everyone enrolling under that domain;
+`namespace_reverify`, which is unsigned; A2A publications; and a repeat of an
+ID certificate or team-server record the registry already holds, or another
+assertion for an encryption key it already holds, because somebody other than
+its signer can send one.
 
 Each exempted request increments a process-local counter for its fixed bucket
 name. AWID emits `event=awid_service_exempt metric=awid_service_exempt
@@ -233,6 +258,25 @@ providing positive evidence that the shared credential matches without logging
 every request. Values are cumulative per bucket for that application process
 and reset on restart; they are not per-event increments or a cross-worker total.
 The event contains no credential, client IP or identity.
+
+### Rate limits for a company behind one address
+
+Public reads count against the address they come from, and an office has one.
+`AWID_RATE_LIMITS` sets a deployment's own limits by name, as comma-separated
+`name=requests` pairs. Each replaces how many requests that limit allows in its
+window; the window, a minute for reads and an hour for writes, stays. An unknown
+name, a name set twice or a number below 1 prevents startup.
+
+This value serves fifty people behind one address, all adding a machine,
+starting an agent and reading mail in the same minute:
+
+```
+AWID_RATE_LIMITS=id_certificate_status=600,certificate_status=1200,certificate_fetch=600,certificate_list=600,team_get=600,team_server_get=600,revocation_list=600,did_key=600,did_register=200
+```
+
+The limits still apply, so an unauthenticated caller at that address is refused
+past them. `did_register` is an hour's limit: raising it lets one address
+register that many identities.
 
 ### Client IP rate attribution
 
@@ -257,7 +301,10 @@ membership is not independent ingress authentication. This model requires the
 private network to be restricted to the operator's services; an operator with
 untrusted private callers needs a different ingress trust boundary. The ASGI
 host must preserve the socket peer: keep Uvicorn's `FORWARDED_ALLOW_IPS` at its
-loopback default rather than adding private ranges or `*`.
+loopback default rather than adding private ranges or `*`. The one exception
+is `*` where the only way in from the internet is a proxy that replaces
+`X-Forwarded-For`, and only the operator's own services can reach the registry
+directly, as in `server/docker-compose.own.yml`.
 
 This selects rate-limit buckets only. Service-token exemptions and route
 authentication and write authority are unchanged. The Cloud resolver remains
@@ -337,14 +384,14 @@ This does not revoke team credentials or every stored-controller registry write.
 The selected registry publishes the organisation's signed, applied record for
 its DNS-backed namespace. Anyone can read and verify it without access to the
 definition repository. The record carries identifiers, never display names or
-addresses. For a short name mapped to a `did:aw` in `aweb-humans.yaml`, it
-publishes only the `did:aw`. The record lists the teams in the applied
-definition, with the people placed in each team and its declared machines and
-permanent agents. A team's members in the record are its people and declared
-permanent agents. Started agents stay out of the definition and record even
-when they hold a team certificate. Record size follows definition size. An
-admitted identity can come from any issuer. Team keys and team-signed
-certificates still govern exact membership.
+addresses. It lists the teams in the applied definition, with each team's
+declared machines, its permanent agents' configuration and its operations. It
+carries no membership and no people: who is in each team, people and agents,
+is held only by the registry, through team keys and team-signed certificates.
+Declaring a permanent agent in the record does not admit it, and an agent's
+configured owner is a reference in that configuration, not a statement that
+the owner is a member. Started agents stay out of the definition and record
+even when they hold a team certificate. Record size follows definition size.
 
 The namespace controller signs the organisation record under the current
 namespace authority. Hosted and self-hosted organisations use the same record
@@ -355,14 +402,29 @@ copy alone does not establish that it is still the current applied record.
 
 `aw org create` establishes the initial public state. `aw org apply`, run by
 an admin or an automation authorised by the admin team, applies the reviewed
-definition with the existing controller and team authorities. The registry
-reports a commit as matching only once its authorised changes are applied,
-and makes the signed record and the matching commit visible together. A merged
-file, incomplete apply or unauthorised request cannot advance that commit.
-Readers that use the record for membership also verify the matching certificates
-and current invalidation evidence under the applicable membership contract.
+definition with the existing controller and team authorities. The definition
+is read either from a Git commit or from a file outside Git; both receive the
+same checks and signature. The registry makes the signed record and its
+`definition_commit` visible together, only once the authorised change is
+applied. A merged file, incomplete apply or unauthorised request cannot advance
+the record. The signed applied record, not a Git commit, is the evidence that
+the configuration exists.
+The record establishes signed configuration only. A reader that relies on
+membership, including a configured owner's current membership, verifies it
+separately from the matching certificates and current invalidation evidence
+under the applicable membership contract.
 
 #### Organisation record wire
+
+Fresh founding uses the additive `organisation_record_create_only: true` field
+beside `organisation_record` in the covering controller-signed namespace PATCH.
+The registry checks and writes under the same namespace row lock, refusing any
+already-published record with HTTP 409 `organisation_already_founded`, including
+an identical replay. A caller reconciles a lost answer by verifying the current
+original record; it never retries through a replacing PATCH. The flag without a
+record is invalid. Registries predating this closed-field extension refuse the
+unknown field; there is no replacing fallback. Ordinary authorised apply omits
+the flag and retains its existing update behavior.
 
 The existing public `GET /v1/namespaces/{domain}` includes
 `organisation_record` when a record is published. Its value is exactly
@@ -375,27 +437,25 @@ in either object or its nested objects.
 | `v` | Integer `1` |
 | `domain` | Exact canonical DNS namespace |
 | `issuer` | Canonical origin of the selected registry |
-| `definition_commit` | Full lowercase Git object ID (40 or 64 hex digits), or `null` before a commit is applied |
+| `definition_commit` | Full lowercase Git object ID (40 or 64 hex digits) of the commit the applied definition was read from, or `null` when the record has no Git provenance: the initial record that `aw org create` publishes, or a definition applied from a file outside Git |
 | `every_agent_answers_to_a_person` | Boolean giving the applied configuration. The definition defaults to `true`. Registry validation does not depend on its value. |
 | `admin_team_id` | Canonical `name:domain` ID of a team in `teams` |
-| `admitted_people` | Array of admitted `did:aw` IDs |
-| `teams` | Array of objects containing exactly `team_id`, `people`, `machine_ids`, `permanent_agents` and `operations` |
+| `teams` | Array of objects containing exactly `team_id`, `machine_ids`, `permanent_agents` and `operations` |
 
-Each `team_id` is canonical and in the record's namespace. The `people`
-array contains IDs in `admitted_people`. Machine IDs are opaque declaration
-identifiers matching `[a-z0-9][a-z0-9_-]{0,127}`. Include only machine
-IDs declared for that team in the applied definition. Each permanent agent is an
-object containing its `did_aw` and, when declared, its `owner_did_aw`. An
-`owner_did_aw` names an ID in `admitted_people` or a permanent agent declared
-in any team in the record. Each array has unique IDs, using `team_id` for
-teams and `did_aw` for permanent agents. Array order is retained in the
-signed bytes.
+Each `team_id` is canonical and in the record's namespace. Machine IDs are
+opaque declaration identifiers matching `[a-z0-9][a-z0-9_-]{0,127}`. Include
+only machine IDs declared for that team in the applied definition. Each
+permanent agent is an object containing its `did_aw` and, when configured, its
+`owner_did_aw`, a canonical `did:aw`. The record does not check the owner
+against anything else in it: whether the owner is a member is a registry fact.
+Each array has unique IDs, using `team_id` for teams and `did_aw` for
+permanent agents. Array order is retained in the signed bytes.
 
-The admin team has at least one person or declared permanent agent. An
-agent-headed organisation declares its first admin in the admin team's
-`permanent_agents` array. `aw org check`, `plan` and `apply` enforce the
-configured rule from the definition, and the service's creation lanes enforce
-the applied rule.
+The admin team's membership is held by the registry: organisation creation
+places the creator in it. The record names the admin team but cannot show its
+members, so an admin team with no declared permanent agents is well formed.
+`aw org check`, `plan` and `apply` enforce the configured person rule from the
+definition, and the service's creation lanes enforce the applied rule.
 
 `operations` contains the operation names assigned to that team in the
 applied definition. The array is empty when the team has no explicit
@@ -1013,8 +1073,8 @@ GET    /v1/namespaces/{domain}/teams/{name}/revocations
 PUT    /v1/namespaces/{domain}/teams/{name}/server
        Publish the team's aweb.team-server/1 record.
        Auth: the record's own signature by the CURRENT team key; no request
-       signature. Own team_server_publish public-IP bucket: 30 publishes per
-       hour; trusted service publishes are exempt.
+       signature. 30 new records per team per hour (team_server_publish);
+       trusted service publishes are exempt.
        Body: { "record": { "v": 1, "type": "aweb.team-server",
                            "team_id": "backend:acme.com",
                            "team_did_key": "did:key:z6Mk...",
@@ -1077,9 +1137,8 @@ PUT    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/person
        (409 record_not_newer). Custody needs an active certificate with that
        member_did_key and a custodian registered with at least one issuer key
        (409 custodian_not_registered) and is immutable apart from a re-sign
-       after rotation (409 custody_immutable). Rate limits: 3000/hour per IP
-       before authentication and 2500/hour per team after it; the trusted
-       service token is exempt from both.
+       after rotation (409 custody_immutable). Rate limit: 2500/hour per
+       team; the trusted service token is exempt.
 
 GET    /v1/namespaces/{domain}/teams/{name}/custodians/{custodian_id}
 GET    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/custody
@@ -1446,7 +1505,11 @@ range. Caches and relays preserve the observation time.
 For new ordinary effects, the qualified current time must be at or after the
 observation and before both the statement's expiry and the observation plus
 30 seconds. An unprovable time,
-unapplied or stale observation, or unresolved gap refuses. Fetching or
+unapplied or stale observation, or unresolved gap refuses. The aweb server's
+qualified current time is the Linux kernel's clock, read with `adjtimex(2)`,
+within the kernel's own bound on its error. It is unprovable while the kernel
+says that the clock is not synchronised, inside a leap second, where that
+bound is over 1.25 seconds, and on any other system. Fetching or
 following the feed happens outside ordinary request verification. Already
 admitted work may finish. The same feed response establishes idle freshness
 and carries invalidations. Recovery and positive local rows use authoritative
@@ -1647,6 +1710,19 @@ client obtained it. `CachedRegistryClient.id_chain_evidence(bundle, subject,
 `RegistryClient.fetch_id_certificate_status(domain, request)` is the raw POST,
 which raises.
 
+`RegistryClient.fetch_namespace_epochs(domain, *, registry_origin=None)` sends
+the namespace-only request `{v: 1, domain, ids: []}` the same way and returns a
+`NamespaceEpochSnapshot` (`awid/src/awid/id_certificates.py`): the returned
+domain, `observed_at`, the ordered epochs (`seq`, `did_key`, `registered_at`,
+`retired_at`, `continuity`) under the namespace epoch rules of
+[id-certificates.md](id-certificates.md), the single open epoch,
+the delegation when served, and the local monotonic time acquisition began.
+A 503 raises `NamespaceEpochsError` with code `evidence_unavailable`; an answer
+that is not a valid snapshot of exactly that domain (with empty `identities`
+and `missing`) raises code `evidence_malformed`; any other refusal raises its
+`RegistryError`. The snapshot is evidence only: its consumer binds it to the
+selected controller, delegation, DNS, pin and freshness rules.
+
 - `domain` is always supplied by the caller. A chainless local subject, or a
   request the verifier would refuse before reading evidence (another domain,
   an oversized bundle), does no DNS or HTTP work and gets evidence without an
@@ -1831,8 +1907,9 @@ records their checksums. Any schema change after an applied migration is a new
 forward migration.
 
 `001_registry.sql` creates the whole schema on a new database: the DID log;
-namespaces, with their address-route delivery origin and their parent domain
-and parent controller key for ancestor delegation; addresses; replacement
+namespaces, with their address-route delivery origin, their parent domain
+and parent controller key for ancestor delegation, and their published signed
+organisation record; addresses; replacement
 announcements; teams and their certificate records, with canonical
 `identity_scope`; identity-signed **public** encryption key assertions and
 their custody signal (no private encryption keys are stored); digest-bound A2A

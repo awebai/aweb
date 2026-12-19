@@ -3,6 +3,7 @@ package wake
 import (
 	"context"
 	"encoding/json"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,7 +14,6 @@ import (
 	"time"
 
 	awid "github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/wake/session"
 	"github.com/awebai/aw/aweb/run"
 )
 
@@ -48,7 +48,8 @@ func TestPersistentRefusalBacksOffAndResumeRecovers(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var opens []time.Time
-	broker, cancel := liveBroker(t, Config{Store: store, Session: &session.ExecClient{Bin: oats}, ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), OpenStream: func(context.Context, string, string) (run.EventStreamOpener, error) {
+	framework := frameworktest.Write(t, oats)
+	broker, cancel := liveBroker(t, Config{Store: store, Session: frameworkSession(framework), Framework: framework, ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), OpenStream: func(context.Context, string, string) (run.EventStreamOpener, error) {
 		return func(context.Context, time.Time) (awid.EventSource, error) {
 			mu.Lock()
 			opens = append(opens, time.Now())

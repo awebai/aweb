@@ -206,7 +206,7 @@ func (r *TeamRosterResolver) resolve(ctx context.Context, identifier string, for
 	if !ok || r.Client == nil {
 		return nil, fmt.Errorf("TeamRosterResolver: unsupported team member reference %q", identifier)
 	}
-	if strings.TrimSpace(r.Client.teamID) != teamID || len(r.Client.signingKey) == 0 {
+	if strings.TrimSpace(r.Client.teamID) != teamID || (len(r.Client.signingKey) == 0 && r.Client.interactiveSigner == nil) {
 		return nil, errors.New("TeamRosterResolver: authenticated team access is required")
 	}
 	if strings.TrimSpace(r.Client.teamCertHeader) == "" && strings.TrimSpace(r.Client.grantID) == "" {

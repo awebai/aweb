@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ecdh"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,22 +20,30 @@ import (
 )
 
 func newMailCommand() *cobra.Command {
-	mail := &cobra.Command{Use: "mail", Short: "Mail for the selected home's team"}
+	mail := &cobra.Command{Use: "mail", Short: "Send and read your team's mail"}
 	mail.AddCommand(newMailShowCmd())
 	mail.AddCommand(newMailReplyCmd())
 	mail.AddCommand(newMailSendCmd())
 	mail.AddCommand(newMailInboxCmd())
 	mail.AddCommand(newMailThreadsCmd())
+	mail.AddCommand(newMailAckCmd())
+	mail.AddCommand(newMailAskCmd())
+	mail.AddCommand(newMailAnswerCmd())
+	mail.AddCommand(newMailWithdrawCmd())
+	mail.AddCommand(newMailResolveCmd(false))
+	mail.AddCommand(newMailResolveCmd(true))
 	return mail
 }
 
 // newMailShowCmd is aw's `mail show` (cli/go/cmd/aw/mail.go:952-1040): one
 // exact message by --message-id, or a conversation by --conversation-id,
 // windowed by --limit from its oldest message, read with the team client and
-// decrypted with the home's own keys, printed as aw's InboxResponse. aw's
-// --envelope export is not in this client.
+// decrypted with the home's own keys, printed as aw's InboxResponse. With
+// --envelope, the one exact message is exported for `aweb verify` as aw
+// exports it: its original signed bytes and adjacent ID presentation.
 func newMailShowCmd() *cobra.Command {
-	var messageID, conversationID string
+	var messageID, conversationID, human, humanDomain string
+	var envelope bool
 	var limit int
 	cmd := &cobra.Command{
 		Use:   "show",
@@ -48,15 +57,26 @@ func newMailShowCmd() *cobra.Command {
 			if conversationID != "" && messageID != "" {
 				return errors.New("--conversation-id and --message-id are mutually exclusive")
 			}
+			if envelope && messageID == "" {
+				return errors.New("--envelope exports one exact message: pass --message-id")
+			}
 			ctx := commandContext(cmd)
 			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {
 				return err
 			}
+			defer c.Close()
 			if messageID != "" {
 				resp, err := c.Message(ctx, messageID)
 				if err != nil {
 					return fmt.Errorf("show message %s: %w", messageID, err)
+				}
+				if envelope {
+					export, err := exportMailEnvelope(resp.Messages, messageID)
+					if err != nil {
+						return err
+					}
+					return json.NewEncoder(cmd.OutOrStdout()).Encode(export)
 				}
 				return printOutput(cmd, resp, formatMailExactMessage)
 			}
@@ -70,12 +90,25 @@ func newMailShowCmd() *cobra.Command {
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" && notice != "" {
 				fmt.Fprintln(cmd.ErrOrStderr(), strings.TrimSpace(notice))
 			}
-			return printOutput(cmd, resp, func(any) string { return formatMailShowResponse(resp, notice) })
+			state := threadState{Questions: []threadQuestion{}}
+			if len(resp.Messages) > 0 {
+				// The window may leave out what closed a question.
+				if _, read, err := readThread(ctx, c, conversationID, nil); err != nil {
+					state.Unknown = err.Error()
+				} else {
+					state = read
+				}
+			}
+			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
+				return formatMailShowResponse(resp, notice) + formatThreadState(state)
+			})
 		},
 	}
 	cmd.Flags().StringVar(&conversationID, "conversation-id", "", "Mail conversation to inspect")
 	cmd.Flags().StringVar(&messageID, "message-id", "", "Exact message to show")
+	cmd.Flags().BoolVar(&envelope, "envelope", false, "With --message-id, export the message's original signed envelope and ID presentation for aweb verify")
 	cmd.Flags().IntVar(&limit, "limit", 200, "For --conversation-id, max messages from the OLDEST end; exact --message-id reads are not windowed")
+	addPersonFlags(cmd, &human, &humanDomain, "Read")
 	return cmd
 }
 
@@ -183,6 +216,11 @@ func newContinuationClient(ctx context.Context, cmd *cobra.Command, use keyUse) 
 }
 
 func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, build func(context.Context, standinghome.Home, string, ...localCheck) (*aweb.Client, standinghome.Service, error)) (messaging, error) {
+	if p, err := actingPerson(cmd); err != nil {
+		return messaging{}, err
+	} else if p != nil {
+		return newPersonMessaging(ctx, cmd, p, use)
+	}
 	home, err := selectedHome(cmd)
 	if err != nil {
 		return messaging{}, err
@@ -212,12 +250,36 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 
 // messaging is a team client with the home's keys set, the keys, nil when the
 // home has none or the command reads none, and the checked service binding
-// the client was built for.
+// the client was built for. For a person (newPersonMessaging) there is no
+// home and no keys, person is the command's signing session and standing the
+// client's member standing source, which signs through that session.
 type messaging struct {
 	*aweb.Client
-	Keys    *standinghome.EncryptionKey
-	Service standinghome.Service
-	Home    standinghome.Home
+	Keys     *standinghome.EncryptionKey
+	Service  standinghome.Service
+	Home     standinghome.Home
+	person   *humanSigningSession
+	standing *teamStandingSource
+}
+
+// Close ends a person's signing session, wiping their unlocked key; a
+// standing home's client holds nothing to close.
+func (m messaging) Close() {
+	if m.person != nil {
+		m.person.close()
+	}
+}
+
+// describeMail names, for a person, what a mail command's signatures are
+// for, as aw's setHumanMailOperation does
+// (cmd/aw/human_participation.go:440-446): the recipient, the subject and the
+// body's digest. Other commands keep their command path, and a selected
+// custody, which shows no signature, needs no name for one.
+func (m messaging) describeMail(recipient, subject, body string) {
+	if m.person != nil {
+		sum := sha256.Sum256([]byte(body))
+		m.person.operation = fmt.Sprintf("mail to %q; subject %q; body sha256 %.12x", recipient, subject, sum)
+	}
 }
 
 // validatePublishedEncryptionKey is aw's (cli/go/cmd/aw/id_encryption_key.go):
@@ -241,17 +303,15 @@ func validatePublishedEncryptionKey(assertion *awid.EncryptionKeyAssertion, did,
 }
 
 // loadReadKeys reads the home's active encryption key, and whether the home
-// has a keyring at all. With no keyring, nothing is decrypted; with a valid
+// has a keyring at all. With no keyring, nothing is decrypted, and a message
+// that is encrypted says so itself: aw warns on every read. With a valid
 // keyring that names no active key, its retained keys still open stored mail
-// by the wrap's key ID. Either way a reading command warns, as aw does, and a
-// command that will set up the key does not. A keyring that is present but
+// by the wrap's key ID, and a reading command warns, as aw does; a command
+// that will set up the key does not. A keyring that is present but
 // whose files are missing, linked or wrong is refused
 // (cli/go/cmd/aw/mail.go:621-650).
 func loadReadKeys(cmd *cobra.Command, home standinghome.Home, warn bool) (active *standinghome.EncryptionKey, keyring bool, err error) {
 	if _, err := os.Lstat(filepath.Join(home.Root, standinghome.KeyringFile)); errors.Is(err, fs.ErrNotExist) {
-		if warn {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: E2E decryption unavailable: %s has no encryption keys\n", home.Root)
-		}
 		return nil, false, nil
 	}
 	key, err := standinghome.LoadActiveEncryptionKey(home.Root)

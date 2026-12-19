@@ -1,0 +1,288 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "result": {
+    "modules": [
+      {
+        "name": "nw-deploy",
+        "from": {
+          "kind": "package",
+          "package": "nw.tools",
+          "version": "0.4.0",
+          "commit": "6226e8c72802d045432961bbaada4c254c4c8e10",
+          "integrity": "sha256-4a0ee48230d65cc6c0b9d0c9a3883e64182cfc7b2410e4f5839bacf551fcf1cf",
+          "repoKey": "local//fixture/base/fx/remotes/nw-tools.git"
+        },
+        "layer": null,
+        "private": false,
+        "changedSince": null
+      },
+      {
+        "name": "nw-house-style",
+        "from": {
+          "kind": "member",
+          "repoKey": "local//fixture/base/fx/remotes/agents.git",
+          "commit": "8f6232aebf29ba3ae56c3a0590814cd996e113ec"
+        },
+        "layer": null,
+        "private": false,
+        "changedSince": null
+      },
+      {
+        "name": "nw-release-tooling",
+        "from": {
+          "kind": "member",
+          "repoKey": "local//fixture/base/fx/remotes/agents.git",
+          "commit": "8f6232aebf29ba3ae56c3a0590814cd996e113ec"
+        },
+        "layer": null,
+        "private": false,
+        "changedSince": null
+      },
+      {
+        "name": "nw.messaging",
+        "from": {
+          "kind": "package",
+          "package": "nw.messaging",
+          "version": "0.1.0",
+          "commit": "1592d4451868eeb57e2a3dbe4676a38c8a074eef",
+          "integrity": "sha256-c62e68b32b799b9050526fcf39c4ffaa9de5df986db0fb8e8e0faf12e2a6c23b",
+          "repoKey": "local//fixture/base/fx/remotes/pkg-messaging.git"
+        },
+        "layer": "messaging",
+        "private": false,
+        "changedSince": null
+      },
+      {
+        "name": "oats.core",
+        "from": {
+          "kind": "package",
+          "package": "oats.framework",
+          "version": "1.1.3",
+          "commit": "b80344dcafd4b614e58bb8dc5d766eca9ea0403c",
+          "integrity": "sha256-8f69a58cef42b8b3a1ab3edbd5eeb15793acb7ed5f23b4604bcf3b8303bc3903",
+          "repoKey": "local//fixture/base/fx/remotes/pkg-framework.git"
+        },
+        "layer": null,
+        "private": false,
+        "changedSince": null
+      },
+      {
+        "name": "oats.okf",
+        "from": {
+          "kind": "package",
+          "package": "oats.okf",
+          "version": "2.1.3",
+          "commit": "6c9742aa531b9be30fcb5fe8753c456b5a64f910",
+          "integrity": "sha256-8df2d930614743f3b973e405461aa4d73fc40dc6a5887ff32a177f8d59e244cb",
+          "repoKey": "local//fixture/base/fx/remotes/pkg-okf.git"
+        },
+        "layer": "knowledge",
+        "private": false,
+        "changedSince": null
+      }
+    ],
+    "team": "engineering",
+    "resolution": "9029316d9885220678099498",
+    "declRevision": "fe6c77710b4ebb48eb210c3d",
+    "payloadRevision": "f2524b6f2dde521acfc46766",
+    "workspace": "local//fixture/base/fx/remotes/agents.git",
+    "standalone": false,
+    "providers": {},
+    "settings": {
+      "nw-deploy": {},
+      "nw-house-style": {},
+      "nw-release-tooling": {},
+      "nw.messaging": {
+        "identity": {
+          "mode": "local"
+        },
+        "private": "per-human",
+        "channels": [
+          "northwind-eng"
+        ]
+      },
+      "oats.core": {},
+      "oats.okf": {
+        "harvest-runtime": "pi",
+        "owns": "release-manager",
+        "reads": [
+          "platform-engineer",
+          "data-analyst"
+        ]
+      }
+    },
+    "settingsOrigins": {
+      "nw-deploy": {},
+      "nw-house-style": {},
+      "nw-release-tooling": {},
+      "nw.messaging": {
+        "/identity/mode": {
+          "kind": "manifest-default",
+          "at": "oats.json#/settings/identity/default"
+        },
+        "/private": {
+          "kind": "workspace",
+          "at": "oats-workspace.yaml#/messaging"
+        },
+        "/channels": {
+          "kind": "soul",
+          "at": "soul.yaml#/messaging"
+        }
+      },
+      "oats.core": {},
+      "oats.okf": {
+        "/harvest-runtime": {
+          "kind": "manifest-default",
+          "at": "oats.json#/settings/harvest-runtime/default"
+        },
+        "/owns": {
+          "kind": "soul",
+          "at": "soul.yaml#/knowledge"
+        },
+        "/reads": {
+          "kind": "soul",
+          "at": "soul.yaml#/knowledge"
+        }
+      }
+    },
+    "spawnPreviewApi": 2,
+    "preview": true,
+    "agent": "release-manager",
+    "kind": "persistent",
+    "instance": "release-manager-api-v2",
+    "home": "/fixture/base/northwind-workspace/agents/release-manager/instances/release-manager-api-v2",
+    "repo": "/fixture/base/northwind-workspace/agents-repo",
+    "work": "worktree",
+    "subject": {
+      "soul": "release-manager",
+      "agentsRoot": "/fixture/base/northwind-workspace/agents",
+      "dir": "/fixture/base/northwind-workspace"
+    },
+    "decision": {
+      "instance": "release-manager-api-v2",
+      "home": "/fixture/base/northwind-workspace/agents/release-manager/instances/release-manager-api-v2",
+      "branch": "agents/release-manager-api-v2",
+      "base": {
+        "ref": "HEAD",
+        "oid": "8f6232aebf29ba3ae56c3a0590814cd996e113ec"
+      },
+      "effective": {
+        "repo": "/fixture/base/northwind-workspace/agents-repo",
+        "work": "worktree",
+        "runtime": "pi",
+        "model": null,
+        "launchConfig": null,
+        "yolo": null,
+        "backend": "tmux",
+        "childSpawns": true,
+        "relation": null,
+        "providers": {
+          "nw-deploy": {},
+          "nw-house-style": {},
+          "nw-release-tooling": {},
+          "nw.messaging": {
+            "identity": {
+              "mode": "local"
+            },
+            "private": "per-human",
+            "channels": [
+              "northwind-eng"
+            ]
+          },
+          "oats.core": {},
+          "oats.okf": {
+            "harvest-runtime": "pi",
+            "owns": "release-manager",
+            "reads": [
+              "platform-engineer",
+              "data-analyst"
+            ]
+          }
+        }
+      },
+      "resolution": "9029316d9885220678099498",
+      "revision": "562c2f6bfcdb591bf2f2d23c"
+    },
+    "preflight": {
+      "status": "complete",
+      "budgetMs": 20000,
+      "elapsedMs": 54
+    },
+    "backendStatus": {
+      "name": "tmux",
+      "installed": true,
+      "started": false
+    },
+    "runtime": "pi",
+    "model": null,
+    "modelSource": "native default",
+    "launchConfig": null,
+    "backend": "tmux",
+    "branch": "agents/release-manager-api-v2",
+    "base": {
+      "ref": "HEAD",
+      "oid": "8f6232aebf29ba3ae56c3a0590814cd996e113ec"
+    },
+    "worktree": "/fixture/base/northwind-workspace/agents/release-manager/instances/release-manager-api-v2/work",
+    "relation": null,
+    "parentInstance": null,
+    "policy": {
+      "childSpawns": {
+        "allowed": true,
+        "origin": {
+          "kind": "default",
+          "detail": "no declaration: children allowed"
+        }
+      }
+    },
+    "executable": "/fixture/base/bin/pi",
+    "capabilities": [
+      {
+        "name": "nw-deploy",
+        "origin": "package:nw.tools@0.4.0"
+      },
+      {
+        "name": "nw-house-style",
+        "origin": "member:local//fixture/base/fx/remotes/agents.git@8f6232aebf29ba3ae56c3a0590814cd996e113ec"
+      },
+      {
+        "name": "nw-release-tooling",
+        "origin": "member:local//fixture/base/fx/remotes/agents.git@8f6232aebf29ba3ae56c3a0590814cd996e113ec"
+      },
+      {
+        "name": "nw.messaging",
+        "origin": "package:nw.messaging@0.1.0"
+      },
+      {
+        "name": "oats.core",
+        "origin": "package:oats.framework@1.1.3"
+      },
+      {
+        "name": "oats.okf",
+        "origin": "package:oats.okf@2.1.3"
+      }
+    ],
+    "skills": [
+      "release-checklist",
+      {
+        "name": "deploy",
+        "source": "module:nw-deploy"
+      },
+      {
+        "name": "cut-release",
+        "source": "module:nw-release-tooling"
+      },
+      {
+        "name": "oats-operate",
+        "source": "module:oats.core"
+      },
+      {
+        "name": "okf",
+        "source": "module:oats.okf"
+      }
+    ],
+    "task": null,
+    "soulFetched": true
+  }
+}

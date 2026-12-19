@@ -7,6 +7,7 @@ import logging
 import re
 import uuid
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -24,7 +25,7 @@ from awid.id_certificates import (
     verify_id_certificate,
 )
 from awid.did import validate_stable_id
-from awid.ratelimit import rate_limit_dep
+from awid.ratelimit import count_signer, rate_limit_dep
 from awid_service.deps import get_db, get_domain_verifier
 from awid_service.id_chains import check_chain_structure
 from awid_service.id_registration import register_certificate
@@ -239,6 +240,7 @@ async def register_id_certificate(
             signer=signer,
             dns_authority=dns_authority,
             clock=app_clock(request.app),
+            count_issuer=partial(count_signer, request),
         )
     except IdentityTreeRefusal as refused:
         raise _refusal(refused.code, refused.status) from refused
@@ -276,6 +278,7 @@ async def revoke_id_certificate(
             signer=signer,
             dns_authority=dns_authority,
             clock=app_clock(request.app),
+            count_revoker=partial(count_signer, request),
         )
     except IdentityTreeRefusal as refused:
         raise _refusal(refused.code, refused.status) from refused

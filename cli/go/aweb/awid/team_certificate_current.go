@@ -36,6 +36,17 @@ func currentCertificateRefusal(code CurrentTeamCertificateCode, cause error) err
 	return &CurrentTeamCertificateError{Code: code, cause: cause}
 }
 
+// describedCause is a refusal's own message that keeps the failure it
+// describes, so a caller can tell it by type, never by its text.
+type describedCause struct {
+	message string
+	cause   error
+}
+
+func (c describedCause) Error() string { return c.message }
+
+func (c describedCause) Unwrap() error { return c.cause }
+
 type registryCertificateState string
 
 const (
@@ -69,10 +80,20 @@ func (c *RegistryClient) CheckCurrentTeamCertificate(ctx context.Context, check 
 		}
 	}
 	status, err := c.GetTeamCertificateStatus(ctx, check.RegistryURL, domain, name, cert.CertificateID)
+	return CheckTeamCertificateStatus(check, status, err)
+}
+
+// CheckTeamCertificateStatus is CheckCurrentTeamCertificate on a status
+// already read at check's registry, or the error that read ended in.
+func CheckTeamCertificateStatus(check CurrentTeamCertificateCheck, status *TeamCertificateStatus, err error) error {
+	cert := check.Certificate
 	if err != nil {
 		var registryErr *RegistryError
 		if errors.As(err, &registryErr) && registryErr.StatusCode == http.StatusNotFound {
-			return currentCertificateRefusal(CurrentCertificateUnregistered, fmt.Errorf("the registry at %s holds no certificate %s of %s; ask the team's owner to register its current certificate", check.RegistryURL, cert.CertificateID, cert.Team))
+			return currentCertificateRefusal(CurrentCertificateUnregistered, describedCause{
+				message: fmt.Sprintf("the registry at %s holds no certificate %s of %s; ask the team's owner to register its current certificate", check.RegistryURL, cert.CertificateID, cert.Team),
+				cause:   err,
+			})
 		}
 		return currentCertificateRefusal(CurrentCertificateUnavailable, fmt.Errorf("read certificate %s of %s at %s: %w; retry when the registry is available", cert.CertificateID, cert.Team, check.RegistryURL, err))
 	}

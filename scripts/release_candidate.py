@@ -24,6 +24,7 @@ MANIFESTS = {
     "awid-v": "awid/pyproject.toml",
     "channel-v": "packages/channel/package.json",
     "pi-v": "packages/pi-extension/package.json",
+    "pi-standing-v": "packages/pi-standing/package.json",
     "skills-v": "packages/claude-skills/package.json",
 }
 

@@ -102,7 +102,7 @@ export function terminalInputSafeText(text: string): string {
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F]/g, "");
 }
 
-function quotedAbsolutePath(path: string): string | undefined {
+export function quotedAbsolutePath(path: string): string | undefined {
   // Do not strip a path into a different valid path. Refuse terminal controls
   // (including line separators) before shell quoting the exact absolute path.
   if (!path.startsWith("/") || /[\x00-\x1F\x7F-\u009F\u2028\u2029]/.test(path)) return undefined;

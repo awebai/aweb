@@ -41,7 +41,7 @@ test("accepts bundled dependencies resolved through channel-core at their locked
   const expectedTransitiveVersion = ownerLock.packages["node_modules/tldts-core"].version;
   const coreRoot = realpathSync(path.join(repoRoot, "packages", "channel-core"));
   const checkerOutput = output(result);
-  for (const bundledPackage of ["packages/channel", "packages/pi-extension"]) {
+  for (const bundledPackage of ["packages/channel", "packages/pi-extension", "packages/pi-standing"]) {
     assert.ok(checkerOutput.includes(`${bundledPackage}: @awebai/channel-core -> ${coreRoot}`));
     assert.ok(checkerOutput.includes(`${bundledPackage}: js-yaml@${expectedVersion} `));
     assert.ok(

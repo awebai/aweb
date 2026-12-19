@@ -1,0 +1,15 @@
+{
+  "retired": "dev-pi-checkout-kstub-mstub",
+  "agent": "dev",
+  "retention": null,
+  "worktreeRemoved": false,
+  "branchDeleted": false,
+  "removedDir": true,
+  "capabilityMeta": {
+    "golden.messaging": {
+      "retired": true,
+      "ran": "retire",
+      "alias": "dev-pi-checkout-kstub-mstub"
+    }
+  }
+}

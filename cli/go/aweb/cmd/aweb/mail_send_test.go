@@ -222,6 +222,47 @@ func TestMailSendContinuesAConversation(t *testing.T) {
 	}
 }
 
+// An encrypted conversation between local teammates, continued with
+// --conversation-id and no flag, stays encrypted to the teammate's published
+// key, the key the team's agent list holds for that exact did:key, as the
+// --to alias send and the reply find it
+// (docs/e2e-messaging-contract.md: a continuation inherits encryption).
+func TestMailSendContinuesAnEncryptedConversationWithALocalTeammate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, _ := member(t, ctx, w, "alice")
+	bob, _, _ := member(t, ctx, w, "bob")
+	run := func(home standinghome.Home, args ...string) awebRun {
+		return runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+			append([]string{"--identity-home", home.Root, "--team", w.teamID}, args...)...)
+	}
+	if r := run(alice, "id", "encryption-key", "setup", "--json"); r.exit != 0 {
+		t.Fatalf("alice's key setup: exit %d; stdout=%s", r.exit, r.stdout)
+	}
+	source := decodeSend(t, run(bob, "mail", "send", "--e2ee", "--to", "alice", "--subject", "sealed", "--body-file", bodyFile(t, "start"), "--json"))
+	r := run(bob, "mail", "send", "--conversation-id", source.ConversationID, "--body-file", bodyFile(t, "more"), "--json")
+	if r.exit != 0 {
+		t.Fatalf("continuing the encrypted conversation: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+	sent := decodeSend(t, r)
+	shown := run(alice, "mail", "show", "--message-id", sent.MessageID, "--json")
+	var read struct {
+		Messages []struct {
+			Body               string `json:"body"`
+			ContentMode        string `json:"content_mode"`
+			VerificationStatus string `json:"verification_status"`
+		} `json:"messages"`
+	}
+	if shown.exit != 0 || json.Unmarshal(shown.stdout, &read) != nil || len(read.Messages) != 1 {
+		t.Fatalf("alice's read: exit %d; stdout=%s", shown.exit, shown.stdout)
+	}
+	if got := read.Messages[0]; got.Body != "more" || got.ContentMode != awid.ContentModeEncryptedV2 || got.VerificationStatus != "verified" {
+		t.Fatalf("alice read %+v", got)
+	}
+}
+
 // A name that is no member of the team is refused with aw's guidance.
 func TestMailSendRefusesAnUnknownAlias(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -231,8 +272,32 @@ func TestMailSendRefusesAnUnknownAlias(t *testing.T) {
 	alice, _, _ := member(t, ctx, w, "alice")
 	r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
 		"--identity-home", alice.Root, "--team", w.teamID, "mail", "send", "--to", "nobody", "--subject", "s", "--body-file", bodyFile(t, "x"), "--json")
-	if r.exit != 2 || !strings.Contains(string(r.stdout), "nobody") {
+	if r.exit != 2 {
 		t.Fatalf("an unknown alias: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+	requireNamedRecipientRefusal(t, r, "nobody")
+}
+
+// requireNamedRecipientRefusal requires the --json refusal of a send the
+// service could not deliver to name the recipient in its message, beside the
+// service's own status and sentence.
+func requireNamedRecipientRefusal(t *testing.T, r awebRun, recipient string) {
+	t.Helper()
+	var refusal struct {
+		Error struct {
+			Code       string `json:"code"`
+			Message    string `json:"message"`
+			HTTPStatus int    `json:"http_status"`
+			Detail     string `json:"detail"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(r.stdout, &refusal); err != nil {
+		t.Fatalf("refusal is not JSON: %v; stdout=%s stderr=%s", err, r.stdout, r.stderr)
+	}
+	got := refusal.Error
+	if !strings.Contains(got.Message, recipient) || got.Code != "http_error" || got.HTTPStatus != http.StatusNotFound ||
+		got.Detail == "" || strings.Contains(got.Detail, recipient) {
+		t.Fatalf("the refusal must name %s beside the service's 404 and sentence: %+v", recipient, got)
 	}
 }
 
@@ -287,9 +352,10 @@ func TestMailSendConfirmsAnAliasByTheLiveRoster(t *testing.T) {
 	w.admit(t, ctx, "carol", carolKey)
 	r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
 		"--identity-home", alice.Root, "--team", w.teamID, "mail", "send", "--to", "carol", "--subject", "s", "--body-file", bodyFile(t, "to carol"), "--json")
-	if r.exit != 2 || !strings.Contains(string(r.stdout), didOf(carolKey)) {
+	if r.exit != 2 {
 		t.Fatalf("an alias only the live roster names: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
 	}
+	requireNamedRecipientRefusal(t, r, didOf(carolKey))
 }
 
 // publishedKeyID is the encryption key ID the team's roster publishes for

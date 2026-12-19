@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/spf13/cobra"
 )
 
@@ -25,6 +29,14 @@ type versionAnswer struct {
 	CommitRepo string `json:"commit_repo"`
 	Built      string `json:"built"`
 }
+
+// stepLimitEnvVar is how long, in milliseconds, the starter of a seat
+// binding's step lets it run before ending it (the seat start's runNative).
+const stepLimitEnvVar = "AWEB_STEP_LIMIT_MS"
+
+// stepReserve is what a step keeps of that limit, after any wait, for the
+// rest of its reads and its write.
+const stepReserve = 20 * time.Second
 
 var errVersionOutput = errors.New("write version output")
 
@@ -44,6 +56,13 @@ func runCLI(args []string, out, errOut io.Writer) int {
 	root.SetArgs(args)
 	// newRootCommand sets the root's output to its tracked stdout.
 	stdout := root.OutOrStdout().(*trackedWriter)
+	if code, dispatched, err := dispatchFrameworkCommand(root, args); dispatched {
+		if err == nil {
+			return code
+		}
+		globals, _ := frameworkCommandGlobals(args)
+		return reportCommandError(root, stdout, err, globals.json)
+	}
 	if code, dispatched, err := dispatchInstalledApp(root, args, stdout); dispatched {
 		if err == nil {
 			return code
@@ -63,17 +82,35 @@ func runCLI(args []string, out, errOut io.Writer) int {
 func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	var jsonOutput bool
 	root := &cobra.Command{
-		Use:           "aweb",
-		Short:         "aweb CLI for the standing service",
+		Use:   "aweb",
+		Short: "Work with your teams and their agents",
+		Long: "Work with your teams and their agents.\n\n" +
+			"Start here:\n" +
+			"  aweb auth login you@example.com    sign in\n" +
+			"  aweb org create NAME               make an organisation, or\n" +
+			"  aweb team join                     join one you were invited to\n" +
+			"  aweb machine add                   let your agents run on this computer",
 		SilenceErrors: true,
 		SilenceUsage:  true,
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			// A seat binding's step waits out the registry's rate limit: one it
+			// ends midway leaves a half-made agent. A step that is not told its
+			// limit does not wait, as it could be ended in its write.
+			if !cmd.Flags().Changed("expected-binding-file") {
+				return
+			}
+			if ms, err := strconv.ParseUint(os.Getenv(stepLimitEnvVar), 10, 31); err == nil {
+				limit := time.Duration(ms) * time.Millisecond
+				cmd.SetContext(awid.WithRegistryReadWait(cmd.Context(), time.Now().Add(limit-stepReserve)))
+			}
+		},
 	}
 	stdout := &trackedWriter{w: out}
 	root.SetOut(stdout)
 	root.SetErr(errOut)
 	root.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
-	root.PersistentFlags().String("identity-home", "", "Use this absolute identity directory for commands that select an identity")
-	root.PersistentFlags().String("team", "", "Canonical AWID team id for team requests; defaults to the home's active team")
+	root.PersistentFlags().String("identity-home", "", "Act as the agent whose identity directory this is (an absolute path)")
+	root.PersistentFlags().String("team", "", "The team, as NAME:DOMAIN; yours when not given")
 	root.AddCommand(&cobra.Command{
 		Use:   "version",
 		Short: "Print version information",
@@ -97,15 +134,25 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	})
 
 	root.AddCommand(newWhoCmd())
+	root.AddCommand(newVerifyCmd())
 	root.AddCommand(newIDCommand())
+	root.AddCommand(newTeamCommand())
+	root.AddCommand(newOrgCommand())
+	root.AddCommand(foundercli.NewAuthCommand(teamServiceResolver))
 	root.AddCommand(newInitCommand())
 	root.AddCommand(newChannelCommand())
 	root.AddCommand(newWakeCommand())
 	root.AddCommand(newWorkspaceCommand())
 	root.AddCommand(newMailCommand())
 	root.AddCommand(newChatCommand())
+	root.AddCommand(newInboundModeCmd())
+	root.AddCommand(newContactsCmd())
 	root.AddCommand(newEventsCommand())
 	root.AddCommand(newPluginCommand())
+	for verb := range frameworkVerbs {
+		root.AddCommand(newFrameworkCommand(verb))
+	}
+	root.AddCommand(newMachineCommand())
 	return root
 }
 

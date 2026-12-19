@@ -12,7 +12,7 @@ from test_messages_http import (
     _make_certificate,
     _signed_team_headers,
 )
-from test_team_room import admit_room_member
+from team_member_http import admit_team_member
 
 __all__ = ["privacy_app"]
 
@@ -55,7 +55,7 @@ async def _warm_inbox_registration_cost(privacy_app, monkeypatch, history, *, en
     env = privacy_app
     monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "false")
     for alias in ("alice", "bob"):
-        await admit_room_member(env, alias=alias)
+        await admit_team_member(env, alias=alias)
     alice, bob = env.actors["alice"], env.actors["bob"]
     wire = json.dumps(
         {"to_did": bob.did, "subject": "bounded", "body": "same stored mail"}

@@ -51,6 +51,9 @@ var afterUnaddressedRegistration func() error
 type unaddressedCreate struct {
 	RegistryURL string
 	Registry    *awid.RegistryClient
+	// Guarded is a guarded local create's: the home also holds its retained
+	// attempt (SeatCreateFile), written before the creation's own record.
+	Guarded bool
 }
 
 // newUnaddressedCreate is a --no-address creation at the operator's named
@@ -72,7 +75,7 @@ func executeUnaddressedCreate(ctx context.Context, home standinghome.Home, c una
 	statePath := filepath.Join(root, standinghome.CreateAttemptFile)
 	local := c.Registry == nil
 	existing := func() map[string]any {
-		if didKey, ok := keyOnlyIdentity(root); local && ok {
+		if didKey, ok := keyOnlyIdentity(root, false); local && ok {
 			return map[string]any{"status": "already_exists", "did_key": didKey, "identity_home": root}
 		}
 		return nil
@@ -120,8 +123,7 @@ func executeUnaddressedCreate(ctx context.Context, home standinghome.Home, c una
 		status = "resumed"
 	}
 	result := map[string]any{"status": status, "did_key": didKey, "identity_home": root}
-	identity := &awconfig.WorktreeIdentity{DID: didKey, Custody: awid.CustodySelf, IdentityScope: awid.IdentityModeLocal,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+	identity := keyOnlyIdentityRecord(didKey)
 	if !local {
 		stableID := awid.ComputeStableID(public)
 		if err := registerUnaddressedIdentity(ctx, c, key, didKey, stableID); err != nil {
@@ -158,11 +160,18 @@ func executeUnaddressedCreate(ctx context.Context, home standinghome.Home, c una
 	return result, nil
 }
 
+// keyOnlyIdentityRecord is the identity.yaml of a local identity: a
+// self-custodial did:key registered nowhere.
+func keyOnlyIdentityRecord(didKey string) *awconfig.WorktreeIdentity {
+	return &awconfig.WorktreeIdentity{DID: didKey, Custody: awid.CustodySelf, IdentityScope: awid.IdentityModeLocal,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+}
+
 // registerUnaddressedIdentity registers stableID's mapping to didKey at
 // c.RegistryURL and confirms it there.
 func registerUnaddressedIdentity(ctx context.Context, c unaddressedCreate, key ed25519.PrivateKey, didKey, stableID string) error {
 	// An earlier run may already have registered it; the read-back decides.
-	_, err := c.Registry.RegisterIdentity(ctx, c.RegistryURL, didKey, stableID, key)
+	err := c.Registry.RegisterIdentitySigned(ctx, c.RegistryURL, didKey, stableID, awid.KeySigner(key))
 	var registered *awid.AlreadyRegisteredError
 	if err != nil && !errors.As(err, &registered) {
 		return fmt.Errorf("register %s at %s: %w", stableID, c.RegistryURL, err)
@@ -215,8 +224,9 @@ func ownedByCreation(root, name string) bool {
 
 // keyOnlyIdentity is the did:key of the complete local identity root holds,
 // when root holds exactly that: its identity file, its key, the creation lock
-// and the home's own files, and nothing else.
-func keyOnlyIdentity(root string) (string, bool) {
+// and the home's own files, and nothing else. A guarded create's home may
+// also hold its retained attempt and the local create's own record.
+func keyOnlyIdentity(root string, guarded bool) (string, bool) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return "", false
@@ -224,6 +234,10 @@ func keyOnlyIdentity(root string) (string, bool) {
 	for _, entry := range entries {
 		switch entry.Name() {
 		case "identity.yaml", "signing.key", standinghome.CreateAttemptFile + ".lock":
+		case standinghome.SeatCreateFile, standinghome.CreateAttemptFile:
+			if !guarded {
+				return "", false
+			}
 		default:
 			if !ownedByCreation(root, entry.Name()) {
 				return "", false
@@ -259,7 +273,7 @@ func unaddressedHomeRefusal(root string, c unaddressedCreate, statePath string) 
 	}
 	// The home holds nothing this creation did not write: its lock, and once
 	// marked, its state and key.
-	owned := map[string]bool{standinghome.CreateAttemptFile + ".lock": true}
+	owned := map[string]bool{standinghome.CreateAttemptFile + ".lock": true, standinghome.SeatCreateFile: c.Guarded}
 	if resumed {
 		owned[standinghome.CreateAttemptFile], owned["signing.key"] = true, true
 	}

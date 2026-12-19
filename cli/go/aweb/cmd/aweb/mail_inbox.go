@@ -22,7 +22,7 @@ import (
 func newMailInboxCmd() *cobra.Command {
 	var countOnly, showAll bool
 	var limit int
-	var cursor string
+	var cursor, human, humanDomain string
 	cmd := &cobra.Command{
 		Use:   "inbox",
 		Short: "List inbox messages (unread only by default)",
@@ -54,6 +54,7 @@ func newMailInboxCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			defer c.Close()
 			count, err := countUnreadMail(ctx, c.Client)
 			if err != nil {
 				return err
@@ -74,6 +75,7 @@ func newMailInboxCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&showAll, "show-all", false, "Show all messages including already-read")
 	cmd.Flags().IntVar(&limit, "limit", 50, "Max messages per page")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from next_cursor in a previous inbox response")
+	addPersonFlags(cmd, &human, &humanDomain, "Read")
 	return cmd
 }
 
@@ -118,6 +120,7 @@ func listMailInbox(ctx context.Context, cmd *cobra.Command, showAll bool, limit 
 	if err != nil {
 		return err
 	}
+	defer c.Close()
 	resp, err := c.Inbox(ctx, awid.InboxParams{
 		UnreadOnly:        !showAll,
 		Limit:             limit,
@@ -133,6 +136,9 @@ func listMailInbox(ctx context.Context, cmd *cobra.Command, showAll bool, limit 
 	}
 	if flag := cmd.Flag("identity-home"); flag != nil {
 		continuation.identityHome = flag.Value.String()
+	}
+	if personRequested(cmd) {
+		continuation.human, continuation.humanDomain = cmd.Flag("human").Value.String(), cmd.Flag("human-domain").Value.String()
 	}
 	if err := printOutput(cmd, resp, func(v any) string { return formatMailInbox(v.(*awid.InboxResponse), continuation) }); err != nil {
 		return fmt.Errorf("present mail inbox: %w", err)

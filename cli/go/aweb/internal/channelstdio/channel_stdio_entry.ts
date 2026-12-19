@@ -1,7 +1,8 @@
 // The standing client's channel on stdio: channel-core's own loop, as the
 // Claude Code channel runs it (packages/channel/src/index.ts main()), with
 // each awakening written as one JSON line on stdout instead of an MCP
-// notification. aweb embeds its build and runs it with node, as aw embeds
+// notification, and each change of the event stream's state as a typed line
+// (packages/channel-core/src/stdio_wire.ts). aweb embeds its build and runs it with node, as aw embeds
 // the wake runner (cli/go/internal/wake/channel_core_runner.go).
 //
 // Like the wake runner, it writes no receive receipt: a standing home holds
@@ -12,7 +13,9 @@ import {
   createChannelCredentialReload,
   createLocalAWDecryptProvider,
   createLocalAWPinStoreWriter,
+  createLocalAWStandingSource,
   createRegistryResolver,
+  formatEventStreamState,
   loadPinStore,
   loadSessionPinStore,
   resolveConfig,
@@ -20,6 +23,8 @@ import {
   SenderTrustManager,
   startChannelLoop,
   startPresenceHeartbeat,
+  stdioAwakening,
+  streamStateLine,
 } from "../../../../../packages/channel-core/src/index.js";
 
 // Init is aweb's description of this run: the selected standing home, the
@@ -71,7 +76,7 @@ async function main(): Promise<void> {
     return { ...loaded, registryURL: init.registry };
   };
   const config = await load();
-  const client = createChannelClient(config);
+  const client = createChannelClient(config, createLocalAWStandingSource({ workdir, awCommand: init.aw_command, identityHome: init.identity_home, teamID: config.teamID }));
   const abort = new AbortController();
   process.once("SIGINT", () => abort.abort());
   process.once("SIGTERM", () => abort.abort());
@@ -97,15 +102,27 @@ async function main(): Promise<void> {
     trust,
     self,
     signal: abort.signal,
-    // Writing the line is the presentation: the reader owns the agent.
+    // Each change of the stream's state is also a typed line, for the
+    // reader's status (packages/channel-core/src/stdio_wire.ts). It is not
+    // an awakening: the refusal that starts an episode is presented on its
+    // own, as the channel loop's awakening. stderr keeps the text.
+    onStreamState: (state) => {
+      process.stdout.write(`${JSON.stringify(streamStateLine(state))}\n`);
+      if (state.state !== "connected") console.error(formatEventStreamState(state));
+    },
+    // Writing the line is the presentation: the reader owns the agent. A
+    // command the awakening teaches names this seat's client and home.
     onAwakening: (awakening) => new Promise<void>((resolve, reject) => {
-      process.stdout.write(`${JSON.stringify(awakening)}\n`, (error) => (error ? reject(error) : resolve()));
+      const line = stdioAwakening(awakening, { client: init.aw_command, identityHome: init.identity_home });
+      process.stdout.write(`${JSON.stringify(line)}\n`, (error) => (error ? reject(error) : resolve()));
     }),
     // The integration acks mail itself once it has handled the message
     // (aweb mail ack), so refused or failed mail stays unread and can be
     // recovered from the inbox. The delivery store keeps this channel from
-    // presenting it again. Chat is marked read on presentation, as core does.
+    // presenting it again. Chat is marked read on presentation, as core does,
+    // unless the integration says it marks that itself too (aweb chat read).
     mailAcknowledgment: "manual",
+    chatAcknowledgment: process.env.AWEB_CHANNEL_CHAT_READ === "manual" ? "manual" : "delivery",
     deliveryStorePath: init.delivery_store_path,
     undeliveredLogPath: init.undelivered_log_path,
     localDecrypt: createLocalAWDecryptProvider({ workdir, awCommand: init.aw_command, identityHome: init.identity_home, teamID: config.teamID }),

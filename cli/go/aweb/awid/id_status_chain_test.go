@@ -158,3 +158,36 @@ func TestARegisteredHeadIsReadOnlyFromWholeFreshStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestCurrentNamespaceEpochRequiresTheWholeFreshAuthority(t *testing.T) {
+	current := normalEvidence(t, nil)
+	epochs := current.Status["namespace"].(map[string]any)["epochs"].([]any)
+	wantKey := epochs[len(epochs)-1].(map[string]any)["did_key"]
+	for _, mode := range []string{"current", "stale", "unanchored", "malformed", "other_domain", "absent"} {
+		t.Run(mode, func(t *testing.T) {
+			e := normalEvidence(t, nil)
+			domain := "example.com"
+			switch mode {
+			case "absent":
+				e = nil
+			case "stale":
+				age := 61.0
+				e.AgeSeconds = &age
+			case "unanchored":
+				e.NamespaceAuthority = nil
+			case "malformed":
+				delete(e.Status, "identities")
+			case "other_domain":
+				domain = "other.example"
+			}
+			epoch, err := CurrentNamespaceEpoch(e, domain)
+			if mode == "current" {
+				if err != nil || epoch.Sequence != len(epochs) || epoch.DIDKey != wantKey {
+					t.Fatalf("current epoch: %+v %v", epoch, err)
+				}
+			} else if err == nil {
+				t.Fatalf("%s supplied current authority: %+v", mode, epoch)
+			}
+		})
+	}
+}

@@ -15,6 +15,11 @@ from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
 
 from aweb_naapp.hooks.owner_act_nonces import MIGRATIONS_MODULE, MIGRATIONS_PATH
 
+from .thread_state_notices import (
+    classify_stored_thread_state_notices,
+    has_unclassified_thread_state_notices,
+)
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -49,17 +54,20 @@ class AppliedNativeMigrations:
 @dataclass(frozen=True)
 class PendingNativeMigrations:
     pending: tuple[NativeMigration, ...]
+    pending_thread_state_notices: bool = False
 
     @property
     def ready(self) -> bool:
         """Whether every module in the native migration inventory is applied."""
-        return not self.pending
+        return not self.pending and not self.pending_thread_state_notices
 
     @property
     def message(self) -> str:
         """Describe the migration readiness result with an actionable missing-module list."""
         if self.ready:
             return "Native migrations are current."
+        if self.pending_thread_state_notices:
+            return "Pending thread state notice classification. Run apply_native_migrations(db) before serving traffic."
         names = ", ".join(
             f"{item.module_name}/{item.filename}" for item in self.pending
         )
@@ -115,6 +123,8 @@ async def apply_native_migrations(db: AsyncDatabaseManager) -> AppliedNativeMigr
     for module in native_migration_modules():
         try:
             result = await _manager(db, module).apply_pending_migrations()
+            if module.module_name == "aweb-aweb":
+                await classify_stored_thread_state_notices(db)
         except Exception as exc:
             logger.exception("Native migration apply failed for %s", module.module_name)
             raise NativeMigrationError(
@@ -157,4 +167,13 @@ async def pending_native_migrations(
         pending.extend(
             NativeMigration(module.module_name, item.filename) for item in migrations
         )
-    return PendingNativeMigrations(tuple(pending))
+    if pending:
+        return PendingNativeMigrations(tuple(pending))
+    try:
+        pending_notices = await has_unclassified_thread_state_notices(db)
+    except Exception as exc:
+        logger.exception(
+            "Could not check classification of stored thread state notices"
+        )
+        raise NativeMigrationError(operation="check", module_name="aweb-aweb") from exc
+    return PendingNativeMigrations((), pending_thread_state_notices=pending_notices)

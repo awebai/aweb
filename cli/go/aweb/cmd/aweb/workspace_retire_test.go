@@ -54,7 +54,7 @@ func countDeletes(t *testing.T) *atomic.Int32 {
 	return &sent
 }
 
-func certificateStatus(t *testing.T, ctx context.Context, world *serviceTeam, certificateID string) string {
+func certificateStatus(t *testing.T, ctx context.Context, world *teamWorld, certificateID string) string {
 	t.Helper()
 	status, err := world.registry.GetTeamCertificateStatus(ctx, world.stack.RegistryURL, world.domain, world.team, certificateID)
 	if err != nil {
@@ -105,7 +105,7 @@ func TestWorkspaceRetireConfirms(t *testing.T) {
 	if !filepath.IsAbs(out.ReceiptPath) {
 		t.Fatalf("receipt path %q is not absolute", out.ReceiptPath)
 	}
-	if got := certificateStatus(t, ctx, world, cert.CertificateID); got != "revoked" {
+	if got := certificateStatus(t, ctx, world.teamWorld, cert.CertificateID); got != "revoked" {
 		t.Fatalf("certificate status %s, want revoked", got)
 	}
 
@@ -178,7 +178,7 @@ func TestWorkspaceRetireResumesAnUnconfirmedRevocation(t *testing.T) {
 		t.Fatalf("retire with the revocation failing: %v, want a retained result with exit 1", err)
 	}
 	wantRelease(t, out, "unknown", "retired_revocation_pending", workspaceID, cert.CertificateID)
-	if got := certificateStatus(t, ctx, world, cert.CertificateID); got != "active" {
+	if got := certificateStatus(t, ctx, world.teamWorld, cert.CertificateID); got != "active" {
 		t.Fatalf("certificate status %s after a failed revocation", got)
 	}
 
@@ -215,7 +215,7 @@ func TestWorkspaceRetireKeepsAnUnconfirmedCleanup(t *testing.T) {
 	if err != nil || !strings.Contains(string(receipt), `"identity_deleted":false`) {
 		t.Fatalf("the prepared receipt: %s, %v", receipt, err)
 	}
-	if got := certificateStatus(t, ctx, world, cert.CertificateID); got != "active" {
+	if got := certificateStatus(t, ctx, world.teamWorld, cert.CertificateID); got != "active" {
 		t.Fatalf("certificate status %s after an unconfirmed cleanup", got)
 	}
 }
@@ -642,7 +642,7 @@ func TestWorkspaceRetireRecoversALostDeleteResponse(t *testing.T) {
 	if !errors.As(err, &typed) || typed.code != "workspace_cleanup_incomplete" || typed.exit != 1 || retireReleaseOf(typed).Outcome != "unknown" {
 		t.Fatalf("the lost response: %#v", err)
 	}
-	if got := certificateStatus(t, ctx, world, cert.CertificateID); got != "active" {
+	if got := certificateStatus(t, ctx, world.teamWorld, cert.CertificateID); got != "active" {
 		t.Fatalf("certificate status %s after the lost response", got)
 	}
 
@@ -654,7 +654,7 @@ func TestWorkspaceRetireRecoversALostDeleteResponse(t *testing.T) {
 	if !out.IdentityDeleted || !out.AliasReleased || out.DeletedAt == "" {
 		t.Fatalf("recovered retirement %+v", out)
 	}
-	if got := certificateStatus(t, ctx, world, cert.CertificateID); got != "revoked" {
+	if got := certificateStatus(t, ctx, world.teamWorld, cert.CertificateID); got != "revoked" {
 		t.Fatalf("certificate status %s, want revoked", got)
 	}
 	if got := sent.Load(); got != 2 {

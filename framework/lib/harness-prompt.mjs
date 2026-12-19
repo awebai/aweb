@@ -1,0 +1,56 @@
+/** lib/harness-prompt.mjs — whether the harness in an agent's pane waits for a message, read before
+ *  anything is typed into it (lib/session-input.mjs): an Enter over a prompt of the harness's own
+ *  answers that prompt, and a permission prompt's first choice is Yes.
+ *
+ *  Claude Code says so itself: while it runs it keeps `<config folder>/sessions/<pid>.json`, whose
+ *  `status` is `idle` at its input line, `shell` there with a background command still running,
+ *  `busy` during a turn, and `waiting` while it shows a permission prompt, a question, or any menu
+ *  or dialog a person opened (seen on Claude Code 2.1.334). No other harness says: null, as for a
+ *  Claude whose file cannot be found or read. */
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+/** The processes of a pane, its own first, then its descendants, nearest first; its own alone when
+ *  the process table cannot be read. */
+function paneProcesses(panePid, exec) {
+  const found = [panePid];
+  let rows = [];
+  try {
+    rows = exec("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 10000, maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] })
+      .split("\n").map((line) => line.trim().split(/\s+/));
+  } catch { /* the pane's own process is still one to look for */ }
+  for (let i = 0; i < found.length; i++) {
+    for (const [pid, ppid] of rows) if (ppid === found[i] && !found.includes(pid)) found.push(pid);
+  }
+  return found;
+}
+
+/** A reader of what the harness of the home recorded in `meta` says → a function of the pane's own
+ *  process id, giving `{ status, waitingFor, since }` (`since` changes whenever `status` is set
+ *  again) or null when it does not say. */
+export function harnessPrompt(meta, { exec = execFileSync, env = process.env } = {}) {
+  if (meta?.harness !== "claude") return () => null;
+  const launch = meta.launch ?? {};
+  const folders = [launch.env?.CLAUDE_CONFIG_DIR, launch.hooks?.env?.CLAUDE_CONFIG_DIR, env.CLAUDE_CONFIG_DIR, join(homedir(), ".claude")]
+    .filter((folder) => typeof folder === "string" && folder);
+  const readFile = (path) => {
+    try {
+      const said = JSON.parse(readFileSync(path, "utf8"));
+      return said?.kind === "interactive" && typeof said.status === "string" && Number.isFinite(said.statusUpdatedAt) ? { status: said.status, waitingFor: said.waitingFor, since: said.statusUpdatedAt } : null;
+    } catch { return null; }
+  };
+  let file;
+  return (panePid) => {
+    if (file) return readFile(file);
+    if (!/^\d+$/.test(panePid ?? "")) return null;
+    for (const pid of paneProcesses(panePid, exec)) {
+      for (const folder of folders) {
+        const path = join(folder, "sessions", `${pid}.json`), said = readFile(path);
+        if (said) { file = path; return said; }
+      }
+    }
+    return null;
+  };
+}
