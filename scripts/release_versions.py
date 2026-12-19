@@ -11,7 +11,7 @@ NPM_VERSION = rf"{SEMVER}(?:-rc\.[1-9][0-9]*)?"
 TAG_PATTERN = re.compile(
     rf"^(?:(server-v|awid-service-v|awid-v)({PYTHON_VERSION})"
     rf"|(aw-v)({NPM_VERSION})"
-    rf"|(channel-v|pi-v|skills-v|a2a-gw-v)({SEMVER}))$"
+    rf"|(channel-v|pi-v|pi-standing-v|skills-v|a2a-gw-v)({SEMVER}))$"
 )
 
 

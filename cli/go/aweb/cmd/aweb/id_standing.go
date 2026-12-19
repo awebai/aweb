@@ -33,7 +33,10 @@ type idStatementSource struct {
 	mu       sync.Mutex
 	identity *awconfig.WorktreeIdentity
 	chain    map[string]any
-	key      ed25519.PrivateKey
+	// memberDID is the holder's key, which signs the read through sign: the
+	// home's own key, or a person's signing session.
+	memberDID string
+	sign      awid.InteractiveSigner
 	// registry is the identity's registry, selected by the caller, never by
 	// a response.
 	registry string
@@ -50,7 +53,14 @@ type idStatementSource struct {
 }
 
 func newIDStatementSource(identity *awconfig.WorktreeIdentity, chain map[string]any, key ed25519.PrivateKey, registry string, client *awid.RegistryClient, resolver awid.TXTResolver) *idStatementSource {
-	return &idStatementSource{identity: identity, chain: chain, key: key, registry: registry, client: client, resolver: resolver}
+	sign := func(payload []byte, _ string) (string, []byte, error) { return awid.KeySigner(key)(payload) }
+	return &idStatementSource{identity: identity, chain: chain, memberDID: awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)), sign: sign, registry: registry, client: client, resolver: resolver}
+}
+
+// newPersonIDStatementSource is the source of a self-held person, whose key
+// memberDID signs through their command-scoped signing session.
+func newPersonIDStatementSource(identity *awconfig.WorktreeIdentity, chain map[string]any, memberDID string, sign awid.InteractiveSigner, registry string, resolver awid.TXTResolver) *idStatementSource {
+	return &idStatementSource{identity: identity, chain: chain, memberDID: memberDID, sign: sign, registry: registry, resolver: resolver}
 }
 
 // newKeptIDStatementSource is the source of a bound home's ordinary client:
@@ -84,7 +94,7 @@ func (s *idStatementSource) Statement(ctx context.Context, teamRegistry string) 
 	if err != nil {
 		return nil, true, err
 	}
-	memberDID := awid.ComputeDIDKey(s.key.Public().(ed25519.PublicKey))
+	memberDID := s.memberDID
 	if s.usable(s.cached, digest, memberDID) {
 		return s.cached, true, nil
 	}
@@ -99,7 +109,7 @@ func (s *idStatementSource) Statement(ctx context.Context, teamRegistry string) 
 	if err := client.Resolver.TrustRegistryOrigin(s.registry); err != nil {
 		return nil, true, err
 	}
-	mapping, err := client.GetDIDFull(ctx, s.registry, registered.ID(), s.key)
+	mapping, err := client.GetDIDFullWithSigner(ctx, s.registry, registered.ID(), memberDID, s.sign)
 	if err != nil {
 		return nil, true, fmt.Errorf("read the identity's ID statement: %w", err)
 	}

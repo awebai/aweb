@@ -6,6 +6,7 @@ import {
   createChannelClient,
   createLocalAWDecryptProvider,
   createLocalAWPinStoreWriter,
+  createLocalAWStandingSource,
   createRegistryResolver,
   createTerminalAwakeningHandler,
   normalizeTerminalReadiness,
@@ -20,7 +21,8 @@ import {
 interface InitLine {
   type: "init";
   home: string;
-  oatsBin?: string;
+  node?: string;
+  launcher?: string;
   awCommand?: string;
   paused?: boolean;
   bindings: BindingConfig[];
@@ -144,7 +146,10 @@ async function observeStartupPresence(observer: StartupPresenceObserver): Promis
 
 async function start(init: InitLine): Promise<void> {
   paused = Boolean(init.paused);
-  const oatsBin = init.oatsBin || process.env.AW_WAKE_OATS_BIN || "oats";
+  // The broker proved the launcher and the interpreter before it started this
+  // runner, and the runner runs no other.
+  if (!init.node || !init.launcher) throw new Error("the init line names no proved framework launcher and interpreter, and the runner runs no other");
+  const framework = { node: init.node, launcher: init.launcher };
   // The runner runs only the exact aw executable the broker names, never
   // one found on PATH.
   if (!init.awCommand) throw new Error("the init line names no aw executable, and the runner runs no other");
@@ -156,7 +161,7 @@ async function start(init: InitLine): Promise<void> {
     if (abort.signal.aborted) throw new Error("runner generation stopped");
     status({ readiness_waiting: "inspect_start" });
     try {
-      const envelope = await runOATS(oatsBin, ["session", "inspect", "--home", home, "--json"], "", { signal: abort.signal });
+      const envelope = await runOATS(framework, ["session", "inspect", "--home", home, "--json"], "", { signal: abort.signal });
       if (abort.signal.aborted) throw new Error("runner generation stopped");
       const observation = envelope.result;
       if (typeof observation?.present !== "boolean"
@@ -193,7 +198,7 @@ async function start(init: InitLine): Promise<void> {
       }
     },
     async input(home: string, text: string): Promise<void> {
-      const envelope = await runOATS(oatsBin, ["session", "input", "--home", home, "--json"], text);
+      const envelope = await runOATS(framework, ["session", "input", "--home", home, "--json"], text);
       if (!envelope.result?.submitted) throw new Error("oats session input did not report submitted:true");
       lastInputAt = new Date().toISOString();
       status({ delivered: true });
@@ -218,7 +223,7 @@ async function start(init: InitLine): Promise<void> {
     const config = await resolveConfig(init.home, { identityHome: binding.identity_home, teamID: binding.team_id });
     const grantScopes = new Set(config.grantScopes || []);
     bindingCapabilities.set(binding.binding_id, { grant: config.authMode === "grant", scopes: grantScopes });
-    const client = createChannelClient(config);
+    const client = createChannelClient(config, createLocalAWStandingSource({ workdir: init.home, awCommand, identityHome: binding.identity_home, teamID: config.teamID }));
     const pinStore = await loadPinStore(binding.pin_store_path);
     const trust = new SenderTrustManager(client, createRegistryResolver(config), config.teamID, config.did, config.stableID);
     const deliveryStore = await DeliveryStore.load(binding.delivery_store_path);
@@ -285,11 +290,6 @@ async function main(): Promise<void> {
           continue;
         }
         if ((type === "actionable_chat" || type === "chat_message") && !capabilities.scopes.has("chat.read")) {
-          lastError = "grant lacks chat.read";
-          status({ binding_id: msg.binding_id, error: lastError });
-          continue;
-        }
-        if ((type === "actionable_room_post" || type === "room_post") && !capabilities.scopes.has("chat.read")) {
           lastError = "grant lacks chat.read";
           status({ binding_id: msg.binding_id, error: lastError });
           continue;

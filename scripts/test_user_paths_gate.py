@@ -135,6 +135,8 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/id-grant/mint",
                 "aweb/id-grant/list-show-revoke",
                 "aweb/plugin/install-refusals",
+                "aweb/org/own-domain-founding",
+                "aweb/org/proof-requested-refused",
             ],
         )
         build = dict(case="aweb/version/head-build", status="PASSED")

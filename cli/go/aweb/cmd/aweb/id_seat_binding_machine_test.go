@@ -38,7 +38,7 @@ func TestSeatBindingMachineFacts(t *testing.T) {
 	person := w.Person.StableID
 
 	t.Run("the machine directly under the recorded person", func(t *testing.T) {
-		facts, err := checkSeatBindingMachine(ctx, issuer, person, w.Resolver)
+		facts, err := machineFactsNow(ctx, issuer, person, w.Resolver)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +66,7 @@ func TestSeatBindingMachineFacts(t *testing.T) {
 	t.Run("an open machine key takes the machine's actual key", func(t *testing.T) {
 		open := issuer
 		open.DIDKey = ""
-		facts, err := checkSeatBindingMachine(ctx, open, person, w.Resolver)
+		facts, err := machineFactsNow(ctx, open, person, w.Resolver)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,7 +106,7 @@ func TestSeatBindingMachineFacts(t *testing.T) {
 	for name, cross := range crossed {
 		t.Run(name, func(t *testing.T) {
 			bound, boundPerson := cross(issuer)
-			_, err := checkSeatBindingMachine(ctx, bound, boundPerson, w.Resolver)
+			_, err := machineFactsNow(ctx, bound, boundPerson, w.Resolver)
 			requireSeatBindingRefusal(t, err, codeSeatBindingMismatch, 2)
 		})
 	}
@@ -137,7 +137,7 @@ func TestSeatBindingMachineFacts(t *testing.T) {
 			t.Fatal(err)
 		}
 		agent := seatBindingIssuer{IdentityHome: standing.Root, ID: self.id, Domain: w.Domain, RegistryURL: w.Stack.RegistryURL, DIDKey: self.record.DID}
-		_, err = checkSeatBindingMachine(ctx, agent, person, w.Resolver)
+		_, err = machineFactsNow(ctx, agent, person, w.Resolver)
 		requireSeatBindingRefusal(t, err, codeSeatBindingMismatch, 2)
 	})
 }
@@ -152,7 +152,7 @@ func TestSeatBindingMachineFactsRefuseALeafThatIsNoLongerTheRegisteredHead(t *te
 		t.Fatalf("import of the second certificate: %v", err)
 	}
 	issuer := machineIssuer(t, machine, imported.ID, w)
-	if _, err := checkSeatBindingMachine(ctx, issuer, w.Person.StableID, w.Resolver); err != nil {
+	if _, err := machineFactsNow(ctx, issuer, w.Person.StableID, w.Resolver); err != nil {
 		t.Fatalf("the machine while its leaf is the head: %v", err)
 	}
 	// A copy of the machine holding the first certificate: issued to the same
@@ -166,6 +166,6 @@ func TestSeatBindingMachineFactsRefuseALeafThatIsNoLongerTheRegisteredHead(t *te
 		t.Fatal(err)
 	}
 	issuer.IdentityHome = stale.Root
-	_, err = checkSeatBindingMachine(ctx, issuer, w.Person.StableID, w.Resolver)
+	_, err = machineFactsNow(ctx, issuer, w.Person.StableID, w.Resolver)
 	requireSeatBindingRefusal(t, err, codeSeatBindingMismatch, 2)
 }

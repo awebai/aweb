@@ -28,6 +28,7 @@ from awid.dns_auth import (
 from awid.dns_auth import validate_did_key as _validate_did_key
 from awid.pagination import encode_cursor, validate_pagination_params
 from awid.ratelimit import (
+    count_signer,
     AWID_SERVICE_TOKEN_HEADER,
     rate_limit_dep,
     trusted_service_token_matches,
@@ -122,6 +123,7 @@ async def _require_namespace_controller(
         raise HTTPException(
             status_code=403, detail="Only the namespace controller can manage teams"
         )
+    await count_signer(request, f"namespace:{domain}")
     return caller_did
 
 
@@ -160,6 +162,7 @@ async def _require_team_controller(
         raise HTTPException(
             status_code=403, detail="Only the team controller can perform this action"
         )
+    await count_signer(request, f"team:{row['team_uuid']}")
     return caller_did, row
 
 
@@ -1728,6 +1731,8 @@ async def publish_team_server(
                 return body
             if verified.issued_at <= stored["issued_at"]:
                 raise _team_server_refusal("not_newer")
+        # Anyone can resend a published record, so only a new one is the team's.
+        await count_signer(request, f"team:{team['team_uuid']}")
         await tx.execute(
             """
             INSERT INTO {{tables.team_server_records}} (

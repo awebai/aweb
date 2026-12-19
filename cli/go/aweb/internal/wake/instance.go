@@ -10,7 +10,6 @@ import (
 	"time"
 
 	awid "github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/wake/session"
 )
 
 // instanceRunner owns one registered instance: its durable state, its inspect
@@ -305,12 +304,8 @@ func (r *instanceRunner) run(ctx context.Context) {
 			r.recordRegistrationError(fmt.Errorf("wake cannot name its own executable for the delivery worker, so it starts none: %w", err))
 			return
 		}
-		oatsBin := (&session.ExecClient{}).ResolveBin()
-		if resolver, ok := r.broker.cfg.Session.(interface{ ResolveBin() string }); ok {
-			oatsBin = resolver.ResolveBin()
-		}
 		newChild := r.broker.cfg.ChannelCore.StartChild(ctx, reg, channelCoreChildConfig{
-			OatsBin: oatsBin, AWCommand: awCommand, PinStorePath: r.broker.cfg.PinStorePath, AdmissionSize: 256, Paused: paused, Generation: generation, Log: r.broker.cfg.Log,
+			Framework: r.broker.cfg.Framework, AWCommand: awCommand, PinStorePath: r.broker.cfg.PinStorePath, AdmissionSize: 256, Paused: paused, Generation: generation, Log: r.broker.cfg.Log,
 			OnLiveness: func(at time.Time, state, inspectErr string) {
 				r.recordChildLiveness(generation, at, state, inspectErr)
 			},

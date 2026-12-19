@@ -70,7 +70,7 @@ func exportWrite(path string, data []byte) error {
 func (w seatBindingMembershipWorld) export(t *testing.T, ctx context.Context, person *personSelection, resolver awid.TXTResolver) (string, teamExportCertOutput, error) {
 	t.Helper()
 	path := filepath.Join(canonicalDir(t), "membership.json")
-	out, err := executeTeamExportCert(ctx, person, w.op.domain, "crew", w.handback.CertificateID, path, resolver, exportWrite)
+	out, err := executeTeamExportCert(ctx, person, w.op.domain, "crew", w.handback.CertificateID, "", path, resolver, exportWrite)
 	return path, out, err
 }
 
@@ -111,7 +111,7 @@ func TestTeamExportCert(t *testing.T) {
 		if !reflect.DeepEqual(treeOf(t, w.machine.Root), decoy) {
 			t.Fatal("the export changed the ambient standing home")
 		}
-		if _, _, err := checkSeatBindingMembership(ctx, handbackRef(t, raw), w.binding, resolver); err != nil {
+		if _, _, err := membershipFactsNow(ctx, handbackRef(t, raw), w.binding, resolver); err != nil {
 			t.Fatalf("the preflight refused the export: %v", err)
 		}
 	})
@@ -119,14 +119,14 @@ func TestTeamExportCert(t *testing.T) {
 	t.Run("an ordinary relative path is written at the absolute path it was checked as", func(t *testing.T) {
 		dir := canonicalDir(t)
 		t.Chdir(dir)
-		out, err := executeTeamExportCert(ctx, person(), w.op.domain, "crew", w.handback.CertificateID, "./exports/./membership.json", resolver, exportWrite)
+		out, err := executeTeamExportCert(ctx, person(), w.op.domain, "crew", w.handback.CertificateID, "", "./exports/./membership.json", resolver, exportWrite)
 		if err == nil || !strings.Contains(err.Error(), "no such file") {
 			t.Fatalf("a missing directory: %+v, %v", out, err)
 		}
 		if err := os.Mkdir(filepath.Join(dir, "exports"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		out, err = executeTeamExportCert(ctx, person(), w.op.domain, "crew", w.handback.CertificateID, "./exports/./membership.json", resolver, exportWrite)
+		out, err = executeTeamExportCert(ctx, person(), w.op.domain, "crew", w.handback.CertificateID, "", "./exports/./membership.json", resolver, exportWrite)
 		want := filepath.Join(dir, "exports", "membership.json")
 		if err != nil || out.ExportPath != want {
 			t.Fatalf("exported %+v (%v), want export_path %s", out, err, want)
@@ -238,7 +238,7 @@ func TestTeamExportCertRefusesACertificateThatIsNotThePersonsGlobalMembership(t 
 				t.Fatal(err)
 			}
 			path := filepath.Join(canonicalDir(t), "membership.json")
-			_, err = executeTeamExportCert(ctx, w.person.personAtTerminal(true, nil).Person, w.op.domain, "crew", added.CertificateID, path, resolver, exportWrite)
+			_, err = executeTeamExportCert(ctx, w.person.personAtTerminal(true, nil).Person, w.op.domain, "crew", added.CertificateID, "", path, resolver, exportWrite)
 			if err == nil {
 				t.Fatal("exported a certificate that is not the person's global membership")
 			}
@@ -257,7 +257,7 @@ func TestTeamExportCertWriteFaults(t *testing.T) {
 	w := newSeatBindingMembershipWorld(t, ctx)
 	resolver := w.op.stack.TXTResolver()
 	export := func(path string, write func(string, []byte) error) (teamExportCertOutput, error) {
-		return executeTeamExportCert(ctx, w.person.personAtTerminal(true, nil).Person, w.op.domain, "crew", w.handback.CertificateID, path, resolver, write)
+		return executeTeamExportCert(ctx, w.person.personAtTerminal(true, nil).Person, w.op.domain, "crew", w.handback.CertificateID, "", path, resolver, write)
 	}
 
 	t.Run("an existing destination", func(t *testing.T) {
@@ -301,7 +301,7 @@ func TestTeamExportCertWriteFaults(t *testing.T) {
 			}
 			return []byte(personPassphrase), nil
 		}
-		out, err := executeTeamExportCert(ctx, selected, w.op.domain, "crew", w.handback.CertificateID, path, resolver, exportWrite)
+		out, err := executeTeamExportCert(ctx, selected, w.op.domain, "crew", w.handback.CertificateID, "", path, resolver, exportWrite)
 		var refused *refusal
 		if !errors.As(err, &refused) || refused.code != "export_path" || out != (teamExportCertOutput{}) {
 			t.Fatalf("got %+v, %v; want an export_path refusal", out, err)
@@ -343,6 +343,7 @@ func TestTeamExportCertWriteFaults(t *testing.T) {
 // export itself is refused: here, at no terminal, before the person's record
 // is read.
 func TestTeamFetchCertExportSelectorGuards(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
 	decoy := filepath.Join(canonicalDir(t), "decoy")
 	if err := standinghome.WriteMarker(decoy); err != nil {
 		t.Fatal(err)
@@ -360,7 +361,7 @@ func TestTeamFetchCertExportSelectorGuards(t *testing.T) {
 		"empty person selectors":             {[]string{"--human", "", "--human-domain", ""}, "--human and --human-domain are both required"},
 		"an empty --human":                   {[]string{"--human", ""}, "--human and --human-domain are both required"},
 		"an empty --human-domain":            {[]string{"--human-domain", ""}, "--human and --human-domain are both required"},
-		"--export without a person":          {[]string{"--export", path}, "needs both --human and --human-domain"},
+		"--export with no person selected":   {[]string{"--export", path}, "no person is selected"},
 		"--export with --human alone":        {[]string{"--export", path, "--human", person}, "needs both --human and --human-domain"},
 		"--export with --human-domain alone": {[]string{"--export", path, "--human-domain", "person.example"}, "needs both --human and --human-domain"},
 		"--export with --identity-home":      {[]string{"--export", path, "--human", person, "--human-domain", "person.example", "--identity-home", decoy}, "takes no --identity-home"},
@@ -616,10 +617,10 @@ func TestTeamExportCertRefusesAnOversizedMembership(t *testing.T) {
 	}
 }
 
-// The person must be a current human under their own domain's authority: a
-// machine recorded as a person is refused, and so is the person once their
-// ID certificate is revoked, though their team certificate still stands.
-func TestTeamExportCertRefusesAPersonWhoIsNotACurrentHuman(t *testing.T) {
+// A machine recorded as a person exports nothing. A person whose ID
+// certificate is revoked can still export, since their team certificate
+// stands, but the export starts no seat: whoever uses it checks the person.
+func TestTeamExportCertOfAPersonWhoIsNotACurrentHuman(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w := newSeatBindingMembershipWorld(t, ctx)
@@ -662,7 +663,7 @@ func TestTeamExportCertRefusesAPersonWhoIsNotACurrentHuman(t *testing.T) {
 		requireNoFile(t, path)
 	})
 
-	t.Run("a person whose ID certificate is revoked", func(t *testing.T) {
+	t.Run("a person whose ID certificate is revoked exports, and no seat is started with it", func(t *testing.T) {
 		dir, err := awconfig.HumanRecordDir(w.op.domain, w.person.Person.StableID)
 		if err != nil {
 			t.Fatal(err)
@@ -675,14 +676,17 @@ func TestTeamExportCertRefusesAPersonWhoIsNotACurrentHuman(t *testing.T) {
 		if _, err := w.op.registry(t).RevokeIDCertificateAt(ctx, w.op.stack.RegistryURL, w.op.domain, w.person.Person.StableID, awid.KeySigner(w.op.controller), &head, nil); err != nil {
 			t.Fatalf("revoke the person: %v", err)
 		}
-		prompted := false
-		selected := w.person.personAtTerminal(true, nil).Person
-		selected.Prompt = func(string) ([]byte, error) { prompted = true; return []byte(personPassphrase), nil }
-		path, _, err := w.export(t, ctx, selected, resolver)
-		if err == nil || prompted {
-			t.Fatalf("exported (%v) or prompted (%v) for a revoked person", err, prompted)
+		path, _, err := w.export(t, ctx, w.person.personAtTerminal(true, nil).Person, resolver)
+		if err != nil {
+			t.Fatalf("export: %v", err)
 		}
-		requireNoFile(t, path)
+		run := w.preflight(t, writeSeatBindingJSON(t, map[string]any{
+			"surface": seatBindingTestSurface(), "mode": "check", "stage": "before_create", "binding": w.bindingJSON(t),
+			"membership": map[string]any{"path": path, "sha256": fileSHA256(t, path)},
+		}))
+		if refused := run.refusal(t); refused["code"] != codeSeatBindingMismatch || run.exit != 2 {
+			t.Fatalf("before_create with a revoked person's export: exit %d, %v", run.exit, refused)
+		}
 	})
 }
 
@@ -708,7 +712,7 @@ func TestTeamExportCertRefusesAPersonWhosePinIsNotTheTeamNamespaces(t *testing.T
 		value: "awid=v1; controller=" + didOf(world.teamNamespaceKey) + "; registry=" + teamPin + ";",
 	}
 	path := filepath.Join(canonicalDir(t), "membership.json")
-	_, err = executeTeamExportCert(ctx, selected, world.teamDomain, "crew", "c1", path, named, exportWrite)
+	_, err = executeTeamExportCert(ctx, selected, world.teamDomain, "crew", "c1", "", path, named, exportWrite)
 	if err == nil || prompted || !strings.Contains(err.Error(), "registry") {
 		t.Fatalf("exported (%v) or prompted (%v) at a registry the team namespace does not name", err, prompted)
 	}

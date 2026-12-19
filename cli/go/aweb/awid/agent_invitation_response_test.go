@@ -148,6 +148,7 @@ func TestAgentInvitationReplyClosedCodes(t *testing.T) {
 	}{
 		{awid.AgentInvitationMint, 400, "malformed"}, {awid.AgentInvitationMint, 401, "request_unauthenticated"},
 		{awid.AgentInvitationMint, 403, "starter_not_a_current_member"}, {awid.AgentInvitationMint, 409, "commitment_mismatch"},
+		{awid.AgentInvitationMint, 409, "team_not_in_service_custody"},
 		{awid.AgentInvitationMint, 409, "human_condition_mismatch"}, {awid.AgentInvitationMint, 409, "invitation_already_outstanding"},
 		{awid.AgentInvitationMint, 503, "evidence_unavailable"},
 		{awid.AgentInvitationInspect, 400, "malformed"}, {awid.AgentInvitationInspect, 404, "invitation_unknown"},
@@ -359,5 +360,12 @@ func TestAgentInvitationReplyOutstandingCodeDisclosesNoResult(t *testing.T) {
 	}
 	if _, ok := refused.AdmittedClaim(); ok {
 		t.Fatal("opaque refusal became admitted")
+	}
+}
+
+func TestAgentInvitationCustodyRefusalDisclosesNoResult(t *testing.T) {
+	for _, extra := range []string{"invite_id", "admission_id", "certificate_id", "token", "token_prefix"} {
+		fields := map[string]any{"code": "team_not_in_service_custody", extra: "must-not-be-disclosed"}
+		requireInvalidInvitationReply(t, awid.AgentInvitationMint, 409, invitationReplyJSON(t, fields))
 	}
 }

@@ -7,6 +7,7 @@
   "bin": "./dist/index.js",
   "files": [
     "dist",
+    "hooks",
     ".claude-plugin",
     ".mcp.json",
     "README.md",

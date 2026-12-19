@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	awid "github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,10 +15,9 @@ import (
 
 func TestChildFatalWhileAliveRestarts(t *testing.T) {
 	root := t.TempDir()
-	writeFakeNode(t, root, "#!/bin/sh\ntrap 'exit 0' TERM\nprintf '{\"type\":\"status\",\"fatal\":true,\"last_error\":\"expired grant\"}\\n'\nwhile IFS= read -r line; do :; done\n")
+	framework := writeFakeNode(t, "#!/bin/sh\ntrap 'exit 0' TERM\nprintf '{\"type\":\"status\",\"fatal\":true,\"last_error\":\"expired grant\"}\\n'\nwhile IFS= read -r line; do :; done\n")
 	store, _ := NewStore(filepath.Join(root, "state"))
-	t.Setenv("PATH", root)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: root}, channelCoreChildConfig{RestartBackoffMin: time.Hour, RestartBackoffMax: time.Hour, ShutdownTimeout: 200 * time.Millisecond})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: root}, channelCoreChildConfig{Framework: framework, RestartBackoffMin: time.Hour, RestartBackoffMax: time.Hour, ShutdownTimeout: 200 * time.Millisecond})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool {
 		return st.RestartCount == 1 && strings.Contains(st.LastExit, "expired grant")
@@ -27,10 +27,9 @@ func TestChildFatalWhileAliveRestarts(t *testing.T) {
 func TestChildBlockedStdinDoesNotBlockStopOrOffers(t *testing.T) {
 	baseline, countOK := openFDCount(t)
 	root := t.TempDir()
-	writeFakeNode(t, root, "#!/bin/sh\ntrap '' TERM\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nexec /bin/sleep 30\n")
+	framework := writeFakeNode(t, "#!/bin/sh\ntrap '' TERM\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nexec /bin/sleep 30\n")
 	store, _ := NewStore(filepath.Join(root, "state"))
-	t.Setenv("PATH", root)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: root}, channelCoreChildConfig{AdmissionSize: 2, ShutdownTimeout: 200 * time.Millisecond})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: root}, channelCoreChildConfig{Framework: framework, AdmissionSize: 2, ShutdownTimeout: 200 * time.Millisecond})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	for i := 0; i < 100; i++ {
@@ -58,10 +57,9 @@ func TestChildBlockedStdinDoesNotBlockStopOrOffers(t *testing.T) {
 
 func TestChildGracefulStopDrainsFinalStatus(t *testing.T) {
 	root := t.TempDir()
-	writeFakeNode(t, root, "#!/bin/sh\ntrap '' TERM\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do\n case \"$line\" in *shutdown*) printf '{\"type\":\"status\",\"last_input_at\":\"2026-09-30T18:00:00Z\",\"stopped\":true}\\n'; exit 0;; esac\ndone\n")
+	framework := writeFakeNode(t, "#!/bin/sh\ntrap '' TERM\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do\n case \"$line\" in *shutdown*) printf '{\"type\":\"status\",\"last_input_at\":\"2026-09-30T18:00:00Z\",\"stopped\":true}\\n'; exit 0;; esac\ndone\n")
 	store, _ := NewStore(filepath.Join(root, "state"))
-	t.Setenv("PATH", root)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: root}, channelCoreChildConfig{ShutdownTimeout: 200 * time.Millisecond})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: root}, channelCoreChildConfig{Framework: framework, ShutdownTimeout: 200 * time.Millisecond})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	child.Stop()
@@ -101,10 +99,9 @@ func TestBundledFatalExitsWithStdinStillOpen(t *testing.T) {
 func TestChildStopKillsOwnedGrandchild(t *testing.T) {
 	root := t.TempDir()
 	pidPath := filepath.Join(root, "grandchild.pid")
-	writeFakeNode(t, root, "#!/bin/sh\ntrap '' TERM\n/bin/sleep 30 &\nprintf '%s' \"$!\" > "+shellQuoteForTest(pidPath)+"\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwait\n")
+	framework := writeFakeNode(t, "#!/bin/sh\ntrap '' TERM\n/bin/sleep 30 &\nprintf '%s' \"$!\" > "+shellQuoteForTest(pidPath)+"\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwait\n")
 	store, _ := NewStore(filepath.Join(root, "state"))
-	t.Setenv("PATH", root)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: root}, channelCoreChildConfig{ShutdownTimeout: 200 * time.Millisecond})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: root}, channelCoreChildConfig{Framework: framework, ShutdownTimeout: 200 * time.Millisecond})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	data, err := os.ReadFile(pidPath)
@@ -131,7 +128,7 @@ func TestBundledStopFinishesAcceptedInputAndDeliveryMark(t *testing.T) {
 	server := mailServer(t, "finish accepted input")
 	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read"})
 	reg := Registration{Home: root, IdentityHome: grantHome, Delivery: DeliverySession}
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), Framework: frameworktest.Write(t, oats), AWCommand: writeFakeAW(t, root, "")})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-1"})

@@ -166,7 +166,7 @@ func invitationRefusalAllowed(operation AgentInvitationOperation, status int, co
 	case 403:
 		return code == "starter_not_a_current_member"
 	case 409:
-		return code == "commitment_mismatch" || code == "human_condition_mismatch" || code == "invitation_already_outstanding"
+		return code == "commitment_mismatch" || code == "human_condition_mismatch" || code == "invitation_already_outstanding" || code == "team_not_in_service_custody"
 	case 503:
 		return code == "evidence_unavailable"
 	}

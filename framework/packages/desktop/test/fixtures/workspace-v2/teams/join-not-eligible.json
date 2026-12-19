@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "error": {
+    "code": "E_TEAM_NOT_ELIGIBLE",
+    "message": "messaging:join: E_TEAM_NOT_ELIGIBLE: marketing is not an eligible team label for this instance (eligible: dev, reviewers)",
+    "details": {
+      "exit": 1,
+      "envelope": {
+        "schemaVersion": 1,
+        "ok": false,
+        "error": {
+          "code": "E_TEAM_NOT_ELIGIBLE",
+          "message": "E_TEAM_NOT_ELIGIBLE: marketing is not an eligible team label for this instance (eligible: dev, reviewers)"
+        }
+      }
+    }
+  }
+}

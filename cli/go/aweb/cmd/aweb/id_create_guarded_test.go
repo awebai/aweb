@@ -270,13 +270,11 @@ func TestGuardedLocalCreate(t *testing.T) {
 				effect["membership"].(map[string]any)["sha256"] = fileSHA256(t, writeSeatBindingJSON(t, map[string]any{"x": 1}))
 				return seat
 			}, codeSeatBindingInput, 2},
-			// The reader home records no registry for a team it never read:
-			// an unread fact, not a verified absence.
-			{"a team the reader home does not know", func(t *testing.T, effect map[string]any, seat string) string {
+			{"another team than the membership's", func(t *testing.T, effect map[string]any, seat string) string {
 				team := effect["binding"].(map[string]any)["team"].(map[string]any)
 				team["name"], team["id"] = "other", awid.BuildTeamID(w.op.domain, "other")
 				return seat
-			}, codeSeatBindingUnavailable, 1},
+			}, codeSeatBindingMismatch, 2},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				binding, seat := fresh(t)
@@ -289,12 +287,11 @@ func TestGuardedLocalCreate(t *testing.T) {
 		}
 	})
 
-	t.Run("unavailable authority refuses before anything is written", func(t *testing.T) {
+	t.Run("creates with no registry or DNS answering", func(t *testing.T) {
 		binding, seat := fresh(t)
 		file := writeSeatBindingJSON(t, w.createEffect(t, binding, guardedAttempt))
 		run := runCommandLine(t, failingTXTResolver{}, seat, "id", "create", "--local", "--expected-binding-file", file)
-		requireGuardRefusal(t, run, codeSeatBindingUnavailable, 1)
-		requireNoFile(t, seat)
+		requireGuardedCreated(t, run, file, seat, "created")
 	})
 }
 
@@ -378,11 +375,10 @@ func TestGuardedLocalCreateInitialization(t *testing.T) {
 		}{
 			{"person", func(e map[string]any) { e["binding"].(map[string]any)["person"] = w.binding.Issuer.ID }, w.op.stack.TXTResolver(), codeSeatBindingMismatch, 2},
 			{"membership", func(e map[string]any) { e["membership"].(map[string]any)["sha256"] = strings.Repeat("0", 64) }, w.op.stack.TXTResolver(), codeSeatBindingInput, 2},
-			{"unread team", func(e map[string]any) {
+			{"another team", func(e map[string]any) {
 				team := e["binding"].(map[string]any)["team"].(map[string]any)
 				team["name"], team["id"] = "other", awid.BuildTeamID(w.op.domain, "other")
-			}, w.op.stack.TXTResolver(), codeSeatBindingUnavailable, 1},
-			{"unavailable DNS", func(map[string]any) {}, failingTXTResolver{}, codeSeatBindingUnavailable, 1},
+			}, w.op.stack.TXTResolver(), codeSeatBindingMismatch, 2},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				binding, seat := fresh(t)
@@ -584,57 +580,6 @@ func TestGuardedLocalCreateKilledLockRecovery(t *testing.T) {
 	}
 	t.Logf("helper termination: %s", exit.ProcessState)
 	requireGuardedCreated(t, w.guardedCreate(t, seat, file), file, seat, "resumed")
-}
-
-type guardedCreateTXTFunc func(context.Context, string) ([]string, error)
-
-func (f guardedCreateTXTFunc) LookupTXT(ctx context.Context, name string) ([]string, error) {
-	return f(ctx, name)
-}
-
-func TestGuardedLocalCreateCheckDeadline(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	w := newSeatBindingMembershipWorld(t, ctx)
-	for _, name := range []string{"default budget", "earlier caller deadline"} {
-		t.Run(name, func(t *testing.T) {
-			binding, seat := w.freshCreateBinding(t)
-			file := writeSeatBindingJSON(t, w.createEffect(t, binding, guardedAttempt))
-			effect, raw, err := readSeatBindingCreateEffect(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			callCtx, stop := context.WithCancel(context.Background())
-			if name == "earlier caller deadline" {
-				stop()
-				callCtx, stop = context.WithTimeout(context.Background(), 50*time.Millisecond)
-			}
-			defer stop()
-			observed := false
-			resolver := guardedCreateTXTFunc(func(readCtx context.Context, query string) ([]string, error) {
-				deadline, ok := readCtx.Deadline()
-				if !ok || time.Until(deadline) > time.Minute {
-					t.Fatal("authority read did not receive the total one-minute budget")
-				}
-				observed = true
-				answers, err := w.op.stack.TXTResolver().LookupTXT(readCtx, query)
-				if err != nil {
-					return nil, err
-				}
-				if name == "default budget" {
-					stop()
-				}
-				<-readCtx.Done() // hold this actual DNS reply until the budget ends
-				return answers, readCtx.Err()
-			})
-			_, err = executeGuardedLocalCreate(callCtx, freshHomeAt(t, seat), effect, raw, resolver)
-			if !observed || refusalCode(err) != codeSeatBindingUnavailable {
-				t.Fatalf("deadline refusal: %v", err)
-			}
-			requireNoFile(t, seat)
-			requireGuardedCreated(t, w.guardedCreate(t, seat, file), file, seat, "created")
-		})
-	}
 }
 
 // failingTXTResolver answers no DNS read.

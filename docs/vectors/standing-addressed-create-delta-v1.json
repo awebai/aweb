@@ -1,0 +1,40 @@
+{
+  "contract": "aw-framework",
+  "edition": "standing",
+  "delta": "operator-addressed-create",
+  "version": 1,
+  "base": {
+    "file": "docs/vectors/standing-integration-contract-v1.json",
+    "sha256": "2bd9e77f4551c56df66fd0161e65e3dbc6f0b287f967201c4f5b6634559d20df",
+    "entry": "id_create_addressed"
+  },
+  "owner": "docs/design/aweb-cli.md#addressed-create-with-a-separate-controller-home",
+  "argv": ["CLIENT", "--identity-home", "H", "id", "create", "--name", "N", "--domain", "D", "--controller-home", "C", "--json"],
+  "authority": "The operator can read the prepared controller in C. D's _awid record proves that controller and its pinned registry. H and C are separate standing-home paths.",
+  "answer": "The id_create_addressed answer. The identity and signing-key paths are in H.",
+  "cases": [
+    "A fresh destination and the current controller in C create and claim the exact address at the pinned registry, with no key or record written in C.",
+    "The wrong controller refuses before creating H or writing at the registry.",
+    "Recovery after an accepted claim returns the exact original subject with the original arguments.",
+    "Recovery with a different controller home holding the same controller key refuses and keeps the original attempt.",
+    "A grant home refuses as either the destination or the controller."
+  ],
+  "existing_founding": {
+    "argv": ["CLIENT", "--identity-home", "H", "id", "create", "--name", "N", "--domain", "D", "--founder-home", "F", "--json"],
+    "authority": "The explicit custodian holds the original namespace controller under the completed founding's lock. The namespace and pinned registry must already agree with D's _awid record.",
+    "cases": [
+      "An organized domain created with ordinary founding claims the exact address without copying a controller or reading the founder's person key.",
+      "A crossed domain, a missing founder namespace, an implicit or mixed authority choice, and a recognized worker invocation refuse.",
+      "The same explicit founder home recovers an interrupted exact claim. It does not replace the namespace delivery default."
+    ]
+  },
+  "founder_delivery_origin": {
+    "argv": ["CLIENT", "id", "namespace", "set-delivery-origin", "--domain", "D", "--origin", "O", "--founder-home", "F", "--json"],
+    "authority": "The completed founding's original namespace controller and pin, selected exclusively and checked against current D.",
+    "cases": [
+      "An explicit change sets the default for inheriting addresses. An identical retry reads back unchanged and sends no write.",
+      "A crossed domain, missing or mixed authority choice, or an API mount in place of O refuses without updating delivery.",
+      "Addressed creation and later admission leave any existing default untouched."
+    ]
+  }
+}

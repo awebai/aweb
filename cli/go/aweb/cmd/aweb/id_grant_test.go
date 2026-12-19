@@ -179,6 +179,7 @@ type grantWorld struct {
 
 func newGrantWorld(t *testing.T, env ...string) *grantWorld {
 	t.Helper()
+	t.Setenv("HOME", canonicalDir(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	t.Cleanup(cancel)
 	bin := buildAweb(t, ctx)

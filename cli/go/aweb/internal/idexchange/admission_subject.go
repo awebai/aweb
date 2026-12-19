@@ -33,15 +33,9 @@ func (s AdmissionSubject) PreparationHashes() ([32]byte, [32]byte) {
 // adapter for the fixed-at-mint subject (CB:322,744; aweb27de6fd3), with the
 // existing request/import/current-verifier owners, not a new artifact format.
 func PrepareAdmissionSubject(requestRaw, responseRaw []byte, creator string, evidence *awid.IDChainEvidence) (AdmissionSubject, error) {
-	request, err := awid.DecodeIDCertificateRequest(requestRaw)
+	request, err := agentRequest(requestRaw, creator)
 	if err != nil {
 		return AdmissionSubject{}, err
-	}
-	if request.Kind() != awid.IDCertificateKindAgent || request.Parent().Kind() != awid.IDParentKindIdentity {
-		return AdmissionSubject{}, &awid.IDCertificateError{Code: string(awid.IDRefusalInvalidShape)}
-	}
-	if creator == "" || request.Parent().ID() != creator {
-		return AdmissionSubject{}, &awid.IDCertificateError{Code: string(awid.IDRefusalRequestBindingMismatch)}
 	}
 	// Canonical parsing alone does not bind a response to the proved request.
 	// This owner checks correlation, subject/domain/parent/kind and current
@@ -65,6 +59,54 @@ func PrepareAdmissionSubject(requestRaw, responseRaw []byte, creator string, evi
 	return AdmissionSubject{
 		subject: subject,
 		chain:   chain, creator: request.Parent().ID(), domain: request.Domain(),
+		requestHash: sha256.Sum256(requestRaw), responseHash: sha256.Sum256(responseRaw),
+	}, nil
+}
+
+// agentRequest is the agent's certificate request in raw, made to creator.
+func agentRequest(raw []byte, creator string) (awid.IDCertificateRequestView, error) {
+	request, err := awid.DecodeIDCertificateRequest(raw)
+	if err != nil {
+		return request, err
+	}
+	if request.Kind() != awid.IDCertificateKindAgent || request.Parent().Kind() != awid.IDParentKindIdentity {
+		return request, &awid.IDCertificateError{Code: string(awid.IDRefusalInvalidShape)}
+	}
+	if creator == "" || request.Parent().ID() != creator {
+		return request, &awid.IDCertificateError{Code: string(awid.IDRefusalRequestBindingMismatch)}
+	}
+	return request, nil
+}
+
+// OfferedAdmissionSubject is the subject PrepareAdmissionSubject prepares,
+// checked against the two files alone: the response answers the request, and
+// its chain is well formed and signed for the requested key. It reads no
+// registry, so it does not say that the subject is current; whoever admits
+// the subject checks that.
+func OfferedAdmissionSubject(requestRaw, responseRaw []byte, creator string) (AdmissionSubject, error) {
+	request, err := agentRequest(requestRaw, creator)
+	if err != nil {
+		return AdmissionSubject{}, err
+	}
+	response, err := awid.DecodeIDCertificateResponse(responseRaw)
+	if err != nil {
+		return AdmissionSubject{}, err
+	}
+	leaf := response.Chain().Leaf()
+	if response.RequestID() != request.RequestID() || leaf.ID() != request.ID() || leaf.Domain() != request.Domain() ||
+		leaf.Kind() != request.Kind() || leaf.Parent().Kind() != request.Parent().Kind() || leaf.Parent().ID() != creator {
+		return AdmissionSubject{}, &awid.IDCertificateError{Code: string(awid.IDRefusalRequestBindingMismatch)}
+	}
+	// Decoding has verified each signature against the key its certificate
+	// names. With no evidence the verifier checks the chain's structure and
+	// subject, then stops for want of it.
+	subject := awid.IDChainSubject{ID: request.ID(), DIDKey: request.SubjectKey()}
+	if verdict := awid.CheckIDChain(response.Chain().Bundle(), subject, nil, request.Domain()); verdict.Refusal != awid.IDRefusalEvidenceUnavailable {
+		return AdmissionSubject{}, &awid.IDCertificateError{Code: string(verdict.Refusal)}
+	}
+	return AdmissionSubject{
+		subject: subject,
+		chain:   response.Chain(), creator: creator, domain: request.Domain(),
 		requestHash: sha256.Sum256(requestRaw), responseHash: sha256.Sum256(responseRaw),
 	}, nil
 }

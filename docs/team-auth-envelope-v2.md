@@ -149,6 +149,10 @@ checks that no applied deny matches the handle at or after the statement's
 cut. A same-issuer connect records no new handle. Ordinary requests cannot
 initialize the handle on the row.
 
+Before the cutover, connect does not read `standing`, records no handle and
+follows no other registry's feed. After it, a member with such an identity
+connects again before its first ordinary request.
+
 ## Compatibility: compact v1
 
 Version 2 above is the current protocol for new clients. When

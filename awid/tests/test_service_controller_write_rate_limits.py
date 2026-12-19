@@ -1,4 +1,4 @@
-"""Controller-signed team writes retain public IP budgets and exempt trusted services."""
+"""Controller-signed team writes spend their signer's budget and exempt trusted services."""
 
 from __future__ import annotations
 
@@ -141,7 +141,9 @@ async def test_controller_writes_exempt_only_matching_service_token(
 ):
     build, effect = await _controller_operation(client, controller_identity, operation)
     limit = LIMITS[operation]
-    monkeypatch.setitem(ratelimit_module._BUCKET_DEFAULTS, operation, (limit, 3600))
+    monkeypatch.setitem(
+        ratelimit_module._BUCKET_DEFAULTS, f"{operation}_signer", (limit, 3600)
+    )
     app = client._transport.app
     monkeypatch.setattr(
         app.state, "awid_service_token", None if credential == "unconfigured" else TOKEN
@@ -177,7 +179,7 @@ async def test_controller_writes_exempt_only_matching_service_token(
     else:
         assert after - before == limit + (credential == "valid")
 
-    # Exempt calls neither consume nor reset the ordinary public IP window.
+    # Exempt calls neither consume nor reset the signer's window.
     if credential == "valid":
         for attempt in range(100, 100 + limit):
             response = await _send(client, build, attempt, {})
@@ -221,9 +223,8 @@ async def test_service_allowance_does_not_authorize_controller_writes(
     assert await db.fetch_value(effect) != before
 
 
-def test_controller_write_limits_bound_only_a_runaway_client():
-    """Visibility, deletion and revocation already need the controller's
-    signature, so the public per-IP budget only stops a runaway client."""
-    assert ratelimit_module._BUCKET_DEFAULTS["team_update"] == (300, 3600)
-    assert ratelimit_module._BUCKET_DEFAULTS["team_delete"] == (300, 3600)
-    assert ratelimit_module._BUCKET_DEFAULTS["certificate_revoke"] == (1000, 3600)
+def test_every_signer_limit_belongs_to_an_operation_limited_by_address():
+    buckets = ratelimit_module._BUCKET_DEFAULTS
+    for bucket in buckets:
+        if bucket.endswith("_signer"):
+            assert bucket.removesuffix("_signer") in buckets

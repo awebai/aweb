@@ -49,11 +49,34 @@ type teamAddMemberOutput struct {
 
 func newTeamAddMemberCmd() *cobra.Command {
 	var request teamAddMemberRequest
+	var admitBinding, founderHome string
+	var keyHolder bool
 	cmd := &cobra.Command{
 		Use:   "add-member",
 		Short: "Add a member by signing and registering its team certificate",
-		Args:  cobra.NoArgs,
+		Long: "Add a member by signing and registering its team certificate.\n\n" +
+			"For an addressed member of an own domain, --founder-home selects the completed\n" +
+			"founding's protected home that holds the team key. Use --member DOMAIN/NAME\n" +
+			"and select that domain with --namespace and the team with --team.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedAdmit(cmd, admitBinding, founderHome, keyHolder, request)
+			}
+			if keyHolder {
+				return usage("--key-holder asks for a seat binding's hand-off: pass the admit effect with --expected-binding-file")
+			}
+			if cmd.Flags().Changed("founder-home") {
+				if err := checkFounderAddressedAdmission(cmd, founderHome, request); err != nil {
+					return err
+				}
+				resolver := teamServiceResolver
+				out, err := addTeamMember(cmd.Context(), request, resolver, founderTeamController(founderHome, resolver))
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatTeamAddMember)
+			}
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
@@ -75,11 +98,69 @@ func newTeamAddMemberCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.DIDAW, "did-aw", "", "Optional stable did:aw when using --did")
 	cmd.Flags().StringVar(&request.Address, "address", "", "Optional member address when using --did --global")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
+	cmd.Flags().StringVar(&admitBinding, "expected-binding-file", "", "A seat binding's admit effect: admit the seat once, keeping its certificate before the only POST")
+	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Use the founding's retained team key for an addressed member or the guarded admin-team hand-off")
+	cmd.Flags().BoolVar(&keyHolder, "key-holder", false, "With --expected-binding-file, ask the holder of the team's key to answer the binding's hand-off, as the machine that issued the seat")
 	return cmd
 }
 
-// executeTeamAddMember signs and registers the certificate request names.
+func checkFounderAddressedAdmission(cmd *cobra.Command, home string, request teamAddMemberRequest) error {
+	if marker := agentRuntimeMarker(); marker != "" {
+		return usage("an agent runtime cannot use the founder's team key to add a member (%s is set)", marker)
+	}
+	if err := founderHomeSelection(cmd); err != nil {
+		return err
+	}
+	if strings.TrimSpace(home) == "" {
+		return usage("--founder-home must name the completed founding's protected home")
+	}
+	for _, flag := range []string{"did", "did-aw", "name", "address", "local", "global", "key-holder"} {
+		if cmd.Flags().Changed(flag) {
+			return usage("addressed admission with --founder-home does not take --%s", flag)
+		}
+	}
+	domain, name, err := parseAddress(request.Member)
+	if err != nil || domain == "" || name == "" || strings.Contains(name, "/") ||
+		domain != awconfig.NormalizeDomain(request.Namespace) || request.Member != domain+"/"+name {
+		return usage("--founder-home requires a canonical --member DOMAIN/NAME in --namespace")
+	}
+	return nil
+}
+
+// executeTeamAddMember signs and registers the certificate request names,
+// with the team key home holds (homeTeamController).
 func executeTeamAddMember(ctx context.Context, home standinghome.Home, request teamAddMemberRequest, resolver awid.TXTResolver) (teamAddMemberOutput, error) {
+	return addTeamMember(ctx, request, resolver, homeTeamController(home, request.Registry, "add-member", resolver))
+}
+
+// teamControllerSource selects the controller for domain/team, and the key
+// that signs member address reads, none when there is none; close releases
+// what it opened.
+type teamControllerSource func(ctx context.Context, domain, team string) (controller teamController, lookupKey ed25519.PrivateKey, close func(), err error)
+
+// homeTeamController is the standing home's source: the team key the home
+// holds and the team's registry it records or explicit names
+// (selectTeamController), and the home's own key for address reads, as aw
+// signs them.
+func homeTeamController(home standinghome.Home, explicit, operation string, resolver awid.TXTResolver) teamControllerSource {
+	return func(ctx context.Context, domain, team string) (teamController, ed25519.PrivateKey, func(), error) {
+		controller, err := selectTeamController(ctx, home, domain, team, explicit, operation, resolver)
+		if err != nil {
+			return teamController{}, nil, nil, err
+		}
+		var lookupKey ed25519.PrivateKey
+		if key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key")); err == nil {
+			lookupKey = key
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return teamController{}, nil, nil, fmt.Errorf("load signing key: %w", err)
+		}
+		return controller, lookupKey, func() {}, nil
+	}
+}
+
+// addTeamMember signs and registers the certificate request names, with the
+// controller source selects for the team.
+func addTeamMember(ctx context.Context, request teamAddMemberRequest, resolver awid.TXTResolver, source teamControllerSource) (teamAddMemberOutput, error) {
 	team := strings.ToLower(strings.TrimSpace(request.Team))
 	domain := awconfig.NormalizeDomain(request.Namespace)
 	member := strings.TrimSpace(request.Member)
@@ -121,18 +202,12 @@ func executeTeamAddMember(ctx context.Context, home standinghome.Home, request t
 	}
 	teamID := awid.BuildTeamID(domain, team)
 
-	controller, err := selectTeamController(ctx, home, domain, team, request.Registry, "add-member", resolver)
+	controller, lookupKey, closeController, err := source(ctx, domain, team)
 	if err != nil {
 		return teamAddMemberOutput{}, err
 	}
+	defer closeController()
 	teamKey, pin, registry := controller.key, controller.pin, controller.registry
-	// aw signs address reads with the home's key when it has one.
-	var lookupKey ed25519.PrivateKey
-	if key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key")); err == nil {
-		lookupKey = key
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return teamAddMemberOutput{}, fmt.Errorf("load signing key: %w", err)
-	}
 
 	if member != "" {
 		memberDomain, memberName, err := parseAddress(member)

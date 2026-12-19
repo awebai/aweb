@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/awebai/aw/aweb/awid"
@@ -78,6 +79,42 @@ func admissionFixture(t *testing.T, global bool, status string) ([]byte, []byte,
 		"domain": leaf["domain"], "dns_name": "_awid." + leaf["domain"].(string), "inherited": false, "controller_key": controller,
 	}}
 	return requestRaw, responseRaw, creator, evidence
+}
+
+// An offered subject is the same one preparation yields, from the two files
+// alone: they must be each other's, the creator's, and a well-signed chain
+// for the requested key. Whether it is current is the admitter's to check.
+func TestOfferedAdmissionSubjectIsTheFilesOwn(t *testing.T) {
+	raw, response, creator, evidence := admissionFixture(t, false, "normal")
+	want, err := PrepareAdmissionSubject(raw, response, creator, evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := OfferedAdmissionSubject(raw, response, creator)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("the offered subject %+v (%v), want %+v", got.Subject(), err, want.Subject())
+	}
+	_, other, _, _ := admissionFixture(t, true, "normal")
+	if _, err := OfferedAdmissionSubject(raw, other, creator); err == nil {
+		t.Fatal("another agent's response was offered")
+	}
+	if _, err := OfferedAdmissionSubject(raw, response, "did:aw:another"); awid.IDCertificateErrorCode(err) != "request_binding_mismatch" {
+		t.Fatalf("another creator's request: %v", err)
+	}
+	var forged map[string]any
+	if err := json.Unmarshal(response, &forged); err != nil {
+		t.Fatal(err)
+	}
+	certificates := forged["chain"].(map[string]any)["certificates"].([]any)
+	leaf, issuer := certificates[1].(map[string]any), certificates[0].(map[string]any)
+	leaf["signature"] = issuer["signature"]
+	badly, err := json.Marshal(forged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OfferedAdmissionSubject(raw, badly, creator); err == nil {
+		t.Fatal("a certificate its issuer did not sign was offered")
+	}
 }
 
 func TestPrepareAdmissionSubjectUsesCurrentBoundIdentity(t *testing.T) {

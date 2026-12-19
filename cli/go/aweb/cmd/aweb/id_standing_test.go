@@ -460,6 +460,7 @@ func recordedHome(t *testing.T, member crossIssuerMember, teamID, identity, team
 // command client then carries [team, ID]: each statement read from its own
 // pin, the team's from the membership's and the ID's from the identity's.
 func TestCrossIssuerRecordedHomeConnectsAndCarriesBothStatements(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	world := newCrossIssuerWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api")
@@ -503,6 +504,7 @@ func TestCrossIssuerRecordedHomeConnectsAndCarriesBothStatements(t *testing.T) {
 // read serves both. What it reuses is checked again, and what it publishes is
 // checked against the selection as it stands under the home's lock.
 func TestCrossIssuerIDStatementIsReusedAcrossClients(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	world := newCrossIssuerWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api")

@@ -56,6 +56,8 @@ REQUIRED_CASES = [
     "aweb/id-grant/mint",
     "aweb/id-grant/list-show-revoke",
     "aweb/plugin/install-refusals",
+    "aweb/org/own-domain-founding",
+    "aweb/org/proof-requested-refused",
 ]
 PENDING_THROUGH_AWEB = [
     "mail: cross-server",

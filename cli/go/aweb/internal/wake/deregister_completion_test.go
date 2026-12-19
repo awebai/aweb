@@ -35,9 +35,8 @@ func TestManagedDeregisterCLIRejectsPendingStop(t *testing.T) {
 	store := standingTempStore(t)
 	home := tempHome(t, "receiver")
 	identity := standingIdentityHome(t, home)
-	writeFakeNode(t, root, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do :; done\n")
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t)})
+	framework := writeFakeNode(t, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do :; done\n")
+	broker, cancel := liveBroker(t, Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t)})
 	defer cancel()
 	if err := broker.Register(Registration{Home: home, IdentityHome: identity, Delivery: DeliverySession}); err != nil {
 		t.Fatal(err)
@@ -67,7 +66,7 @@ func TestManagedDeregisterCLIRejectsPendingStop(t *testing.T) {
 	go ServeControl(ctx, broker)
 	waitFor(t, "control ready", func() bool { _, err := Call(store.SocketPath(), ControlRequest{Op: OpStatus}); return err == nil })
 	cmd := exec.Command(bin, "wake", "deregister", "--home", home, "--state-dir", store.Dir(), "--json", "--require-managed-stop", "--expect-registration", expectPath)
-	cmd.Env = append(os.Environ(), "AW_NO_UPDATE_CHECK=1", "AWEB_IDENTITY_HOME=")
+	cmd.Env = append(os.Environ(), "HOME="+root, "AW_NO_UPDATE_CHECK=1", "AWEB_IDENTITY_HOME=")
 	type result struct {
 		out []byte
 		err error
@@ -178,12 +177,11 @@ func managedReceiverFixture(t *testing.T) (*Broker, *Store, ManagedReceiver, *Ch
 	t.Helper()
 	root := t.TempDir()
 	pidPath := filepath.Join(root, "grandchild.pid")
-	writeFakeNode(t, root, "#!/bin/sh\n/bin/sleep 30 &\nprintf '%s' \"$!\" > "+shellQuoteForTest(pidPath)+"\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do :; done\n")
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	framework := writeFakeNode(t, "#!/bin/sh\n/bin/sleep 30 &\nprintf '%s' \"$!\" > "+shellQuoteForTest(pidPath)+"\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do :; done\n")
 	store := standingTempStore(t)
 	home := tempHome(t, "managed")
 	identity := standingIdentityHome(t, home)
-	b, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t)})
+	b, cancel := liveBroker(t, Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t)})
 	t.Cleanup(cancel)
 	if err := b.Register(Registration{Home: home, IdentityHome: identity, Delivery: DeliverySession}); err != nil {
 		t.Fatal(err)
@@ -518,7 +516,7 @@ func TestManagedDeregisterCLIExportAndPositiveReceipt(t *testing.T) {
 	waitFor(t, "control ready", func() bool { _, err := Call(store.SocketPath(), ControlRequest{Op: OpStatus}); return err == nil })
 	run := func(args ...string) ([]byte, error) {
 		cmd := exec.Command(bin, args...)
-		cmd.Env = append(os.Environ(), "AW_NO_UPDATE_CHECK=1", "AWEB_IDENTITY_HOME=")
+		cmd.Env = append(os.Environ(), "HOME="+root, "AW_NO_UPDATE_CHECK=1", "AWEB_IDENTITY_HOME=")
 		return cmd.CombinedOutput()
 	}
 	out, err := run("wake", "status", "--state-dir", store.Dir(), "--json")

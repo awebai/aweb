@@ -379,7 +379,13 @@ func resolveLiveTeamMemberAliasTarget(ctx context.Context, c messaging, targetAl
 	if err := registry.Resolver.TrustRegistryOrigin(c.Service.Registry); err != nil {
 		return liveTeamMemberAliasTarget{}, false, err
 	}
-	member, err := registry.ResolveTeamMember(ctx, c.Service.Registry, domain, team, targetAlias, c.SigningKey())
+	var member *awid.TeamMemberReference
+	if sign := c.InteractiveSigner(); c.SigningKey() == nil && sign != nil {
+		// A self-held person's key signs through their session.
+		member, err = registry.ResolveTeamMemberWithSigner(ctx, c.Service.Registry, domain, team, targetAlias, c.DID(), sign)
+	} else {
+		member, err = registry.ResolveTeamMember(ctx, c.Service.Registry, domain, team, targetAlias, c.SigningKey())
+	}
 	if err != nil {
 		var registryErr *awid.RegistryError
 		if errors.As(err, &registryErr) && registryErr.StatusCode == http.StatusNotFound {

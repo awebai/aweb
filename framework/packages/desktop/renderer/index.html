@@ -1,0 +1,98 @@
+<!doctype html>
+<html data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self' 'sha256-0Jdk9tmT9Tt8cjZwiacnC7eiFpnP3st50xHv+9r+lAw='; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
+  <title>OATS Desktop</title>
+  <script type="importmap">
+  { "imports": {
+      "marked": "../node_modules/marked/lib/marked.esm.js",
+      "dompurify": "../node_modules/dompurify/dist/purify.es.mjs",
+      "highlight.js": "./vendor/highlight.mjs"
+  } }
+  </script>
+  <link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css" />
+  <link rel="stylesheet" href="theme.css" />
+  <link rel="stylesheet" href="shell.css" />
+  <link rel="stylesheet" href="loading.css" />
+  <script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="../node_modules/@xterm/addon-webgl/lib/addon-webgl.js"></script>
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <!-- The sidebar (the Desktop UI rework, slice 1): the head (the Workspace heading and Add local workspace…), the
+           list of workspaces, the pinned destinations (Home, Workspace, Automations), the instances and New instance
+           after them, then the foot: how many instances need you and Keyboard shortcuts (?). -->
+      <div class="side-head">
+        <span id="ws-heading" class="ws-heading">Workspaces</span>
+        <button id="ws-add-open" class="ws-add-open side-icon-button icon-button" type="button" aria-label="Add local workspace…" title="Add local workspace…"></button>
+      </div>
+      <!-- The workspace list (workspace-switcher.mjs): always shown, one row per workspace, a list of buttons. -->
+      <section id="ws-list" class="ws-list" aria-labelledby="ws-heading">
+        <div id="ws-options" class="ws-options"></div>
+      </section>
+      <nav id="nav" aria-label="Main views"></nav>
+      <section id="instance-roster" aria-label="Agents">
+        <div class="ctx-head"><span>Agents</span><span class="ctx-count"></span></div>
+        <div class="ctx-list"></div>
+        <!-- New agent (Quick Open, the spawn flow) at the end of the roster, as the prototype has it (slice 3d). -->
+        <button id="sidebar-spawn" type="button" data-action="app.quickOpenSouls"></button>
+      </section>
+      <!-- The foot (sidebar-foot.mjs): "N need you" (hidden at 0; it focuses the first such row), then at the right
+           ? (Keyboard shortcuts). Hide sidebar is Ctrl+Shift+B and the palette's. -->
+      <div id="nav-foot">
+        <div id="sidebar-bar" role="group" aria-label="Sidebar tools">
+          <button id="sidebar-need-you" type="button" hidden></button>
+          <button id="sidebar-help" class="side-icon-button icon-button" type="button" data-action="app.shortcuts"
+                  title="Keyboard shortcuts" aria-label="Keyboard shortcuts"><span aria-hidden="true">?</span></button>
+        </div>
+      </div>
+    </aside>
+    <div id="workbench">
+    <main id="main">
+      <!-- Spec B: a closed sidebar or panel leaves nothing behind; these reopen them from the top bar's two ends. -->
+      <button id="show-sidebar" class="main-edge-control" type="button" data-action="sidebar.toggle" hidden
+              title="Show sidebar" aria-label="Show sidebar" aria-controls="sidebar" aria-expanded="false"><span data-shell-icon="sidebar" aria-hidden="true"></span></button>
+      <div id="tabstrip">
+        <div id="tabbar-row">
+          <div id="tabbar" role="tablist" aria-label="Open terminals and artifacts"></div>
+          <div id="tab-actions" hidden>
+          <button id="split-right" type="button" data-action="split.vertical"
+                  title="Split terminal right (side by side)" aria-label="Split terminal right"><span data-shell-icon="splitRight" aria-hidden="true"></span></button>
+          <button id="split-down" type="button" data-action="split.horizontal"
+                  title="Split terminal down (stacked)" aria-label="Split terminal down"><span data-shell-icon="splitDown" aria-hidden="true"></span></button>
+          </div>
+        </div>
+      </div>
+      <div id="stagehost"></div>
+      <div id="tabhost" style="display:none"></div>
+      <button id="show-panel" class="main-edge-control" type="button" data-action="panel.toggle" hidden
+              title="Show instance panel" aria-label="Show instance panel" aria-controls="context-panel" aria-expanded="false"><span data-shell-icon="panel" aria-hidden="true"></span><span class="main-edge-dot" aria-hidden="true" hidden></span></button>
+    </main>
+    <aside id="context-panel" aria-label="Selection details" hidden></aside>
+    </div>
+  </div>
+  <div id="ws-modal" class="ws-modal" hidden>
+    <section class="ws-dialog" role="dialog" aria-modal="true" aria-labelledby="ws-dialog-title" aria-describedby="ws-dialog-status">
+      <header class="ws-dialog-head">
+        <div><span class="side-kicker">OATS desktop</span><h2 id="ws-dialog-title">Add local workspace</h2></div>
+        <button id="ws-dialog-close" class="icon-button" type="button" aria-label="Close Add local workspace" data-shell-icon="close"></button>
+      </header>
+      <p class="ws-dialog-intro">Choose a discovered OATS workspace or browse for another folder.</p>
+      <input id="ws-suggestion-search" type="search" placeholder="Filter suggestions…" autocomplete="off" aria-label="Filter suggested OATS workspaces">
+      <p id="ws-dialog-status" class="ws-dialog-status" aria-live="polite" tabindex="-1"></p>
+      <div id="ws-suggestions" class="ws-suggestions" role="group" aria-label="Suggested OATS workspaces"></div>
+      <footer class="ws-dialog-foot">
+        <button id="ws-browse" class="secondary" type="button">Browse…</button>
+        <span class="ws-dialog-spacer"></span>
+        <button id="ws-cancel" class="secondary" type="button">Cancel</button>
+        <button id="ws-confirm" class="primary" type="button" hidden disabled>Onboard</button>
+      </footer>
+    </section>
+  </div>
+  <script type="module" src="shell.mjs"></script>
+</body>
+</html>

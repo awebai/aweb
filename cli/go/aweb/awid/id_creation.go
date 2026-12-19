@@ -109,7 +109,7 @@ func DecodeIDCreationInvitation(raw []byte) (*IDCreationInvitation, error) {
 // Validate checks the invitation shape and registered-person parent selector.
 // It does not establish expiry, availability or the parent's current authority.
 func (inv *IDCreationInvitation) Validate() error {
-	if inv == nil || !idCertificateIsUUID(inv.ID) || !idCertificateDomain(inv.Domain) || inv.Name == "" || (inv.IdentityScope != "local" && inv.IdentityScope != "global") || len(inv.Parent) != 2 || inv.Parent["kind"] != "identity" || !idCertificateIDValid(inv.Parent["id"], false) {
+	if inv == nil || !idCertificateIsUUID(inv.ID) || !IDCertificateDomain(inv.Domain) || inv.Name == "" || (inv.IdentityScope != "local" && inv.IdentityScope != "global") || len(inv.Parent) != 2 || inv.Parent["kind"] != "identity" || !idCertificateIDValid(inv.Parent["id"], false) {
 		return fmt.Errorf("invalid creation invitation")
 	}
 	id, ok := inv.Parent["id"].(string)

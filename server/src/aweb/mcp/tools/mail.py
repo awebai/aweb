@@ -10,6 +10,7 @@ from aweb.messaging.kinds import MessagePriority
 from aweb.mcp.tools.errors import messaging_tool
 from aweb.messaging.sender_membership import SenderMembership, sender_memberships
 from aweb.messaging.mail_attribution import incoming_mail_sql
+from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
 
 from aweb.identity_auth_deps import participant_dids
 
@@ -476,7 +477,7 @@ async def check_mail(
                encrypted_envelope
         FROM {{{{tables.messages}}}} m
         WHERE {incoming_mail_sql("$1")}
-          AND ($2::bool IS FALSE OR read_at IS NULL)
+          AND ($2::bool IS FALSE OR {UNREAD_MAIL_SQL})
         ORDER BY created_at DESC
         LIMIT $3
         """,

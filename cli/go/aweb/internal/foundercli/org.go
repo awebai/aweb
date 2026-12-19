@@ -1,0 +1,141 @@
+package foundercli
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/personmembership"
+	"github.com/spf13/cobra"
+	"strings"
+)
+
+func AddFlags(cmd *cobra.Command, create bool) {
+	cmd.Flags().String("root-domain", "", "Exact own-domain namespace; no hosted login is required")
+	cmd.Flags().String("registry", "", "Registry origin (prepare defaults to "+orgcreate.DefaultFounderRegistry+"; create checks saved/DNS selection)")
+	cmd.Flags().String("home", "", "Protected founder setup directory (default: with your other keys, outside this directory)")
+	cmd.Flags().String("member-name", "", "Your name in the organisation's teams (default: yours from your email address, or your account on this computer)")
+	if create {
+		cmd.Flags().String("controller-key", "", "Protected Ed25519 PEM namespace-controller key file (direct create)")
+		cmd.Flags().String("founder-key", "", "Protected Ed25519 PEM founder-subject key file (direct create)")
+		cmd.Flags().String("admin-key", "", "Protected Ed25519 PEM initial admin-team key file (direct create)")
+		cmd.Flags().String("founder-id", "", "Fresh founder did:aw matching --founder-key (otherwise derived)")
+		cmd.Flags().Bool("prove-human", false, "Require creation-time authenticator evidence; refuse explicitly when unavailable")
+	}
+}
+func Options(cmd *cobra.Command, name, identityHome string) (orgcreate.Options, error) {
+	get := func(flag string) string { s, _ := cmd.Flags().GetString(flag); return s }
+	o := orgcreate.Options{Domain: get("root-domain"), Name: strings.TrimSpace(name), Registry: get("registry"), Home: get("home"), ControllerKey: get("controller-key"), FounderKey: get("founder-key"), AdminKey: get("admin-key"), FounderID: get("founder-id"), MemberName: get("member-name")}
+	o.ProveHuman, _ = cmd.Flags().GetBool("prove-human")
+	if strings.TrimSpace(o.Domain) == "" {
+		return o, fmt.Errorf("--root-domain DOMAIN is required for own-domain founding")
+	}
+	if identityHome != "" {
+		return o, fmt.Errorf("--identity-home selects an acting identity; use --home for the fresh founder setup")
+	}
+	if cmd.Flags().Changed("name") {
+		return o, fmt.Errorf("Supply the organisation name as NAME, without --name, on the own-domain path")
+	}
+	// Resolve policy options in Prepare/Create, whose typed result goes through
+	// WriteAnswer. Returning a policy refusal here would lose its code in the
+	// root's generic usage/error reporter. Flag/usage checks above stay here.
+	return o, nil
+}
+
+// formatAnswer is a founding's answer in words; what failed is the error's
+// to say.
+func formatAnswer(out orgcreate.Result) string {
+	var b strings.Builder
+	if out.Status == "created" {
+		settings := "Its settings are in aweb-org.yaml, in this directory."
+		if out.DefinitionMissing {
+			settings = "Its settings have changed since you made it: put your copy of its aweb-org.yaml in this directory."
+		}
+		fmt.Fprintf(&b, "%s is ready, at %s. %s\n", out.Name, out.Domain, settings)
+		if out.Selection != nil {
+			fmt.Fprintln(&b, out.Selection.Message)
+		}
+		if out.KeysDirectory != "" {
+			fmt.Fprintf(&b, "Its keys are in %s. Back them up, and keep them private: whoever has them controls it.\n", out.KeysDirectory)
+		}
+		if out.Service != "" {
+			fmt.Fprintf(&b, "Its teams are served at %s.\n", out.Service)
+		} else if out.KeysDirectory != "" {
+			fmt.Fprintf(&b, "\nNothing serves its teams yet, so no agent can start in them. To have a server of yours do it, run this with its address:\n\n  %s --service https://YOUR-SERVER\n", out.FinishCommand)
+			return b.String()
+		}
+		b.WriteString("\nNext, so your agents can run on this computer:\n\n  aweb machine add\n")
+		if out.MainTeamID != "" {
+			fmt.Fprintf(&b, "\nThen start your first one:\n\n  aweb spawn %s\n", orgcreate.FirstSoul)
+		}
+	} else if out.Code == "dns_pending" {
+		if out.Name != "" {
+			fmt.Fprintf(&b, "%s is not ready: the DNS record is not there yet.\n\n", out.Name)
+		}
+		fmt.Fprintf(&b, "Add this record to the DNS of %s, where you manage the domain (often the company you bought it from):\n\n", out.Domain)
+		fmt.Fprintf(&b, "  Type:   TXT\n  Name:   %s\n  Value:  %s\n\n", out.DNS.Name, out.DNS.Value)
+		b.WriteString("Some of them add the domain to the name themselves; leave it off there.\n")
+		fmt.Fprintf(&b, "Once it is there, which can take a while, run:\n\n  %s\n", out.FinishCommand)
+		if out.Name == "" {
+			b.WriteString("\nNAME is what to call your organisation, in lowercase letters, digits and hyphens.\n")
+		}
+	} else if out.Code == "founding_unavailable" && out.FinishCommand != "" {
+		// What failed, such as a registry out of reach, may be gone next time.
+		fmt.Fprintf(&b, "To try again, run:\n\n  %s\n", out.FinishCommand)
+	}
+	return b.String()
+}
+
+// WriteAnswer keeps one result document and the typed refusal code; a public
+// original in a failed answer is never success.
+func WriteAnswer(cmd *cobra.Command, asJSON bool, out orgcreate.Result, err error) error {
+	if err != nil {
+		var refusal *orgcreate.Error
+		out.Status = "failed"
+		out.Code = "founding_unavailable"
+		out.Message = err.Error()
+		if errors.As(err, &refusal) {
+			out.Code = refusal.Code
+			out.Message = refusal.Message
+		}
+		var selection *personlocal.SelectionError
+		if errors.As(err, &selection) {
+			out.Code, out.Message = selection.Code, selection.Message
+		}
+		var hosted *founderauth.Error
+		if errors.As(err, &hosted) {
+			out.Code, out.Message = hosted.Code, hosted.Error()
+			if hosted.Status == 202 {
+				out.Status = "pending"
+			}
+		}
+		var membership *personmembership.Refusal
+		if errors.As(err, &membership) {
+			out.Code, out.Message = membership.Code, membership.Message
+		}
+		var current *awid.CurrentTeamCertificateError
+		if errors.As(err, &current) {
+			out.Code, out.Message = string(current.Code), current.Error()
+		}
+		if strings.Contains(out.Code, "conflict") || (out.Code == "organisation_already_founded" || out.Code == "admin_team_already_in_use") {
+			out.Status = "conflict"
+		}
+		if out.Code == "proof_unavailable" || out.Code == "founding_in_progress" {
+			out.Status = "pending"
+		}
+	}
+	if asJSON {
+		if e := json.NewEncoder(cmd.OutOrStdout()).Encode(out); e != nil {
+			return e
+		}
+	} else {
+		fmt.Fprint(cmd.OutOrStdout(), formatAnswer(out))
+	}
+	if err != nil {
+		return err
+	}
+	return nil
+}

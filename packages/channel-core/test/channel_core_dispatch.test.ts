@@ -1843,6 +1843,28 @@ describe("channel-core dispatchAgentEvent", () => {
     expect(client.post).not.toHaveBeenCalled();
   });
 
+  test("manual chat acknowledgment presents a chat once and leaves it unread", async () => {
+    const onAwakening = vi.fn();
+    const deliveryStore = await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "aweb-channel-test-")), "delivered.json"));
+    const client = {
+      get: vi.fn().mockResolvedValue({
+        messages: [{
+          message_id: "chat-manual", conversation_id: "sess-manual", from_agent: "alice", from_address: "acme.com/alice",
+          body: "stay unread", timestamp: "2025-01-01T00:00:00Z", sender_leaving: false,
+        }],
+      }),
+      post: vi.fn().mockResolvedValue(undefined),
+    };
+    const options = { client: client as never, pinStore: new PinStore(), trust, self, deliveryStore, chatAcknowledgment: "manual" as const, onAwakening };
+    const event = { type: "chat_message", session_id: "sess-manual", conversation_id: "sess-manual", message_id: "chat-manual" } satisfies AgentEvent;
+
+    await dispatchAgentEvent(options, new Set(), event);
+    await dispatchAgentEvent(options, new Set(), event);
+
+    expect(onAwakening).toHaveBeenCalledTimes(1);
+    expect(client.post).not.toHaveBeenCalled();
+  });
+
   test("a mail or chat awakening carries the sender's server-reported membership, when the server sent one", async () => {
     const membership = { team_id: "backend:acme.com", state: "active" as const };
     for (const withMembership of [true, false]) {

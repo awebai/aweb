@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -70,14 +71,58 @@ type eventsFixture struct {
 	userDir string
 }
 
-func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, r *http.Request)) (*atomic.Int64, *eventsFixture) {
+// eventsProxy is one address for every test here, so that they share the
+// stack whose public origin it is. eventsHandler is the current test's.
+var (
+	eventsProxyOnce sync.Once
+	eventsProxy     *httptest.Server
+	eventsHandler   atomic.Pointer[http.HandlerFunc]
+)
+
+// eventsProxyServing serves handler at the proxy until the test ends, and
+// ends only after handler has answered every request.
+func eventsProxyServing(t *testing.T, handler http.HandlerFunc) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	t.Cleanup(cancel)
+	eventsProxyOnce.Do(func() {
+		eventsProxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			current := eventsHandler.Load()
+			if current == nil {
+				http.Error(w, "no test is serving", http.StatusServiceUnavailable)
+				return
+			}
+			(*current)(w, r)
+		}))
+	})
+	var serving sync.RWMutex
+	ended := false
+	tracked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serving.RLock()
+		defer serving.RUnlock()
+		if ended {
+			http.Error(w, "the test has ended", http.StatusServiceUnavailable)
+			return
+		}
+		handler(w, r)
+	})
+	eventsHandler.Store(&tracked)
+	t.Cleanup(func() {
+		eventsHandler.CompareAndSwap(&tracked, nil)
+		eventsProxy.CloseClientConnections()
+		serving.Lock()
+		ended = true
+		serving.Unlock()
+	})
+	return eventsProxy.URL
+}
+
+// eventsBefore stands before the server at *backend, mounted at mount: it
+// passes every request on, and answers with stream in the place of each
+// event stream the server grants.
+func eventsBefore(t *testing.T, backend *string, mount string, stream func(open int64, w http.ResponseWriter, r *http.Request)) (*atomic.Int64, string) {
+	t.Helper()
 	var opens atomic.Int64
-	var backend string
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		target := backend + r.URL.RequestURI()
+	origin := eventsProxyServing(t, func(w http.ResponseWriter, r *http.Request) {
+		target := *backend + r.URL.RequestURI()
 		request, err := http.NewRequestWithContext(r.Context(), r.Method, target, r.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -90,7 +135,7 @@ func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, 
 			return
 		}
 		defer response.Body.Close()
-		if response.StatusCode == http.StatusOK && strings.HasPrefix(r.URL.Path, "/mount/v1/events/stream") {
+		if response.StatusCode == http.StatusOK && r.URL.Path == mount+"/v1/events/stream" {
 			stream(opens.Add(1), w, r)
 			return
 		}
@@ -101,9 +146,17 @@ func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, 
 		}
 		w.WriteHeader(response.StatusCode)
 		_, _ = io.Copy(w, response.Body)
-	}))
-	t.Cleanup(proxy.Close)
-	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true", "AW_COMMAND_SERVER_MOUNT=/mount", "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+proxy.URL)
+	})
+	return &opens, origin
+}
+
+func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, r *http.Request)) (*atomic.Int64, *eventsFixture) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	t.Cleanup(cancel)
+	var backend string
+	opens, origin := eventsBefore(t, &backend, "/mount", stream)
+	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true", "AW_COMMAND_SERVER_MOUNT=/mount", "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+origin)
 	backend = strings.TrimSuffix(world.stack.ServerListenerURL, "/mount")
 	key := newKey(t)
 	cert := world.admit(t, ctx, "seat", key)
@@ -117,7 +170,7 @@ func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, 
 	if _, err := source.Statements(ctx); err != nil {
 		t.Fatalf("acquire actual registry evidence: %v", err)
 	}
-	return &opens, &eventsFixture{home: home, userDir: canonicalDir(t)}
+	return opens, &eventsFixture{home: home, userDir: canonicalDir(t)}
 }
 
 // runEvents runs `aweb events stream` for a home bound to base.

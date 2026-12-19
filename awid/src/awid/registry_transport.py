@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from contextlib import contextmanager
+
 import httpx
 
 from awid.external_authority import (
@@ -12,6 +15,35 @@ from awid.external_authority import (
 )
 from awid.external_registry import SystemHostResolver
 from awid.federation_errors import FederationAuthorityError
+
+
+# One client's reads at registries that domains name, at once: in all, and at
+# any one of them, so that a slow one leaves room for the others.
+MAX_NAMED_REGISTRY_READS = 32
+MAX_READS_PER_NAMED_REGISTRY = 8
+
+
+class NamedRegistryReads:
+    """The reads in progress at registries other than the configured one."""
+
+    def __init__(self) -> None:
+        self._at: Counter[str] = Counter()
+
+    @contextmanager
+    def one(self, origin: str):
+        """Count one read at ``origin``, or refuse it at once past a limit."""
+        if (
+            self._at.total() >= MAX_NAMED_REGISTRY_READS
+            or self._at[origin] >= MAX_READS_PER_NAMED_REGISTRY
+        ):
+            raise httpx.PoolTimeout("too many reads of other registries")
+        self._at[origin] += 1
+        try:
+            yield
+        finally:
+            self._at[origin] -= 1
+            if not self._at[origin]:
+                del self._at[origin]
 
 
 class _ClosingStream(httpx.AsyncByteStream):

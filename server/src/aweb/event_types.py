@@ -15,7 +15,6 @@ class MutationEventType(StrEnum):
     MAIL_SENT = "message.sent"
     MAIL_ACKNOWLEDGED = "message.acknowledged"
     CHAT_MESSAGE_SENT = "chat.message_sent"
-    ROOM_MESSAGE_SENT = "room.message_sent"
 
 
 class TransportEventType(StrEnum):

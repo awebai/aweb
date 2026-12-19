@@ -126,9 +126,7 @@ def configuration(work, source_sha, dns):
                 AWID_PUBLIC_ORIGINS=REGISTRY,
                 APP_ENV="development",
             ),
-            volumes=[
-                f"{REPO}/scripts/e2e/native_federation_registry.py:/launch/native_federation_registry.py:ro"
-            ],
+            volumes=[f"{work}/launch:/launch:ro"],
         ),
         cli=dict(
             build=dict(
@@ -337,6 +335,36 @@ def claim_evidence(path):
     path.mkdir()
 
 
+# The gate's daemon sees only its bind root (candidate-docker-gate.sh:
+# AWEB_DOCKER_BIND_ROOT), not the lane's /tmp or its checkout volume, so
+# every bind source lives in the work dir made under it.
+LAUNCHER = REPO / "scripts/e2e/native_federation_registry.py"
+
+
+def work_dir():
+    """The probe's work dir, under the gate's bind root when it names one.
+    Services that run as another user (CoreDNS, the registry) reach their
+    mounted subdirectories by name; the dir itself is not listable."""
+    work = Path(
+        tempfile.mkdtemp(
+            prefix="aweb-native-fed-",
+            dir=os.environ.get("AWEB_DOCKER_BIND_ROOT") or None,
+        )
+    )
+    work.chmod(0o711)
+    return work
+
+
+def stage_launcher(work):
+    """Copy the registry launcher into the work dir, readable by the image."""
+    launch = Path(work) / "launch"
+    launch.mkdir()
+    launch.chmod(0o755)
+    copied = launch / LAUNCHER.name
+    shutil.copyfile(LAUNCHER, copied)
+    copied.chmod(0o644)
+
+
 class Probe:
     def __init__(self, evidence, work, source_sha, runner=None):
         self.runner = runner or run_command
@@ -410,6 +438,7 @@ class Probe:
         for path in (dns / "Corefile", dns / "test.local.zone"):
             path.chmod(0o644)
         (self.work / "homes/user").mkdir(parents=True)
+        stage_launcher(self.work)
         self.write_configuration(None)
         self.require(self.compose("build"), "compose build")
         self.require(
@@ -1384,6 +1413,23 @@ def source():
     )
 
 
+# The candidate gate's lane HOME, created inside the clone after the gate
+# proved the clone clean (scripts/candidate-docker-gate.sh).
+LANE_HOME_ENTRY = "?? .candidate-home/"
+
+
+def unaccounted_changes(status, home):
+    """The `git status --porcelain` lines that make the build not this
+    checkout's source: every line except the gate's own lane HOME, and that
+    only when it is this process's HOME."""
+    lane_home = Path(home).resolve() == (REPO / ".candidate-home").resolve()
+    return [
+        line
+        for line in status.splitlines()
+        if line and not (lane_home and line == LANE_HOME_ENTRY)
+    ]
+
+
 def exit_status(passed, receipt):
     """0 only for passed cases with a written, clean cleanup receipt."""
     return 0 if passed and receipt["clean"] and receipt["work_removed"] else 1
@@ -1412,7 +1458,7 @@ def main(probe_type=None, steps=None, label="native-federation", needs=None):
         return 2
     checkout = source()
     (evidence / "source.json").write_text(json.dumps(checkout, indent=2) + "\n")
-    work = Path(tempfile.mkdtemp(prefix="aweb-native-fed-"))
+    work = work_dir()
     probe = probe_type(evidence, work, checkout["sha"])
 
     def interrupted(signum, _frame):
@@ -1422,9 +1468,13 @@ def main(probe_type=None, steps=None, label="native-federation", needs=None):
     signal.signal(signal.SIGINT, interrupted)
     outcomes, started, receipt = [], None, None
     try:
-        if checkout["status"]:
+        unaccounted = unaccounted_changes(
+            checkout["status"], os.environ.get("HOME", "")
+        )
+        if unaccounted:
             raise RuntimeError(
-                "the checkout is not clean; the build would not be its source"
+                "the checkout is not clean; the build would not be its source: "
+                + "; ".join(unaccounted)
             )
         started = probe.start()
         (evidence / "stack.json").write_text(json.dumps(started, indent=2) + "\n")

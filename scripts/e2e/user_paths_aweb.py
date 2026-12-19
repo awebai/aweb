@@ -1954,6 +1954,401 @@ def init_unsupported_zero_effects():
     return dict(controls=evidence, checked_tables=STORE_TABLES)
 
 
+# The person's steps on the customer's own services, in order: the person
+# prepares their ID, the namespace root issues it, the team admits it, the
+# person installs and connects their membership, exports it, and signs for
+# their machine. They are data, run by an attended entry and never by this
+# lane: a person's command needs a human at a terminal, who types their own
+# passphrase and confirms each fingerprint. Each step runs as its actor: a
+# person command selects the person with --human and no home; the root, team
+# and machine run from their own homes. `sees` is what the attendee is shown,
+# in the native client's words, empty when the command asks nothing, and
+# `signs` its signing session's operation, shown through PERSON_UNLOCK and
+# PERSON_SIGN; `keep` names the public outputs kept from the
+# command's JSON, as placeholder: field, of its native output type
+# `output`. No step takes or keeps a secret; the person types their own
+# passphrase and confirmations.
+PERSON_FIXTURE_LABEL = (
+    "attended: a person at the client container's terminal types their own"
+    " passphrase and confirmations; the harness supplies the derived client"
+    " image's session bus and Secret Service keyring, and nothing else"
+)
+PERSON_STEP_INPUTS = (
+    "domain",
+    "registry",
+    "service",
+    "team",
+    "team_id",
+    "person_name",
+    "machine",
+    "root_home",
+    "team_home",
+    "machine_home",
+    "person_request_file",
+    "person_response_file",
+    "membership_file",
+    "machine_request_file",
+    "machine_response_file",
+)
+_AS_PERSON = ["--human", "{person}", "--human-domain", "{domain}"]
+# The native signing session's two lines (human_session.go): the one unlock
+# of a command, then one line per signature, whose description names the
+# request it signs. How many signatures a command makes depends on what it
+# must read first (a private team, the person's standing), so a step names
+# only its session's operation, which every line carries.
+PERSON_UNLOCK = "Unlock human {person} for {operation}."
+PERSON_SIGN = "Sign as {person} to signature {n}: {operation}; {description}."
+
+
+PERSON_STEPS = [
+    dict(
+        name="person prepares their ID",
+        actor="person",
+        attended=True,
+        argv=["id", "human", "init", "--domain", "{domain}", "--json"],
+        sees=[
+            "Choose a passphrase for your human key",
+            "Type the passphrase again: ",
+        ],
+        signs=None,
+        output="idHumanInitOutput",
+        keep=dict(person="id", person_key="did_key"),
+    ),
+    dict(
+        name="root invites the person",
+        actor="root",
+        attended=False,
+        argv=[
+            "--identity-home",
+            "{root_home}",
+            "id",
+            "child",
+            "--as-root",
+            "--domain",
+            "{domain}",
+            "invite",
+            "--kind",
+            "human",
+            "--recipient",
+            "{person_name}",
+            "--json",
+        ],
+        sees=[],
+        signs=None,
+        output="idChildInviteOutput",
+        keep=dict(person_invitation="invitation_id"),
+    ),
+    dict(
+        name="person requests their certificate",
+        actor="person",
+        attended=True,
+        argv=[
+            "id",
+            "parent",
+            "request",
+            *_AS_PERSON,
+            "--root-parent",
+            "--invitation-id",
+            "{person_invitation}",
+            "--out",
+            "{person_request_file}",
+            "--json",
+        ],
+        sees=[
+            "Tell your parent this fingerprint through a different trusted channel: "
+        ],
+        signs=dict(operation="aweb id parent"),
+        output="idParentRequestOutput",
+        keep=dict(person_request="request_id", person_fingerprint="fingerprint"),
+    ),
+    dict(
+        name="root receives the person's request",
+        actor="root",
+        attended=False,
+        argv=[
+            "--identity-home",
+            "{root_home}",
+            "id",
+            "child",
+            "--as-root",
+            "--domain",
+            "{domain}",
+            "receive",
+            "{person_request_file}",
+            "--json",
+        ],
+        sees=[],
+        signs=None,
+        output=None,
+        keep=dict(),
+    ),
+    dict(
+        name="root approves the person",
+        actor="root",
+        attended=True,
+        argv=[
+            "--identity-home",
+            "{root_home}",
+            "id",
+            "child",
+            "--as-root",
+            "--domain",
+            "{domain}",
+            "approve",
+            "{person_request}",
+            "--out",
+            "{person_response_file}",
+        ],
+        sees=[
+            "Fingerprint {person_fingerprint}. Does it match what {person_name} told you? [y/N] "
+        ],
+        signs=None,
+        output=None,
+        keep=dict(),
+    ),
+    dict(
+        name="person imports and registers their certificate",
+        actor="person",
+        attended=True,
+        argv=[
+            "id",
+            "parent",
+            "import",
+            "{person_response_file}",
+            *_AS_PERSON,
+            "--registry",
+            "{registry}",
+            "--json",
+        ],
+        sees=[],
+        signs=dict(operation="aweb id parent"),
+        output="idParentImportOutput",
+        keep=dict(person_registration="registration"),
+    ),
+    dict(
+        name="team admits the person",
+        actor="team",
+        attended=False,
+        argv=[
+            "--identity-home",
+            "{team_home}",
+            "id",
+            "team",
+            "add-member",
+            "--team",
+            "{team}",
+            "--namespace",
+            "{domain}",
+            "--did",
+            "{person_key}",
+            "--did-aw",
+            "{person}",
+            "--name",
+            "{person_name}",
+            "--global",
+            "--json",
+        ],
+        sees=[],
+        signs=None,
+        output="teamAddMemberOutput",
+        keep=dict(certificate_id="certificate_id"),
+    ),
+    dict(
+        name="person installs their membership",
+        actor="person",
+        attended=True,
+        argv=[
+            "id",
+            "team",
+            "fetch-cert",
+            *_AS_PERSON,
+            "--team",
+            "{team}",
+            "--namespace",
+            "{domain}",
+            "--cert-id",
+            "{certificate_id}",
+            "--json",
+        ],
+        sees=[],
+        signs=dict(
+            operation="install membership certificate {certificate_id} of {team_id}"
+        ),
+        output=None,
+        keep=dict(),
+    ),
+    dict(
+        name="person connects to the customer's service",
+        actor="person",
+        attended=True,
+        argv=[
+            "workspace",
+            "connect",
+            *_AS_PERSON,
+            "--service",
+            "{service}",
+            "--team",
+            "{team_id}",
+            "--json",
+        ],
+        sees=[],
+        signs=dict(operation="connect to {service} as {person_name} of {team_id}"),
+        output=None,
+        keep=dict(),
+    ),
+    dict(
+        name="person exports their membership",
+        actor="person",
+        attended=True,
+        argv=[
+            "id",
+            "team",
+            "fetch-cert",
+            *_AS_PERSON,
+            "--team",
+            "{team}",
+            "--namespace",
+            "{domain}",
+            "--cert-id",
+            "{certificate_id}",
+            "--export",
+            "{membership_file}",
+            "--json",
+        ],
+        sees=[],
+        signs=dict(
+            operation="export membership certificate {certificate_id} of {team_id}"
+        ),
+        output=None,
+        keep=dict(),
+    ),
+    dict(
+        name="person invites their machine",
+        actor="person",
+        attended=True,
+        argv=[
+            "id",
+            "child",
+            *_AS_PERSON,
+            "invite",
+            "--kind",
+            "agent",
+            "--subject-id",
+            "{machine}",
+            "--recipient",
+            "{machine}",
+            "--json",
+        ],
+        sees=[],
+        signs=None,
+        output="idChildInviteOutput",
+        keep=dict(machine_invitation="invitation_id"),
+    ),
+    dict(
+        name="machine requests its certificate",
+        actor="machine",
+        attended=False,
+        argv=[
+            "--identity-home",
+            "{machine_home}",
+            "id",
+            "parent",
+            "request",
+            "--invitation-id",
+            "{machine_invitation}",
+            "--parent",
+            "{person}",
+            "--domain",
+            "{domain}",
+            "--out",
+            "{machine_request_file}",
+            "--json",
+        ],
+        sees=[],
+        signs=None,
+        output="idParentRequestOutput",
+        keep=dict(machine_request="request_id", machine_fingerprint="fingerprint"),
+    ),
+    dict(
+        name="person receives the machine's request",
+        actor="person",
+        attended=True,
+        argv=[
+            "id",
+            "child",
+            *_AS_PERSON,
+            "receive",
+            "{machine_request_file}",
+            "--json",
+        ],
+        sees=[],
+        signs=None,
+        output=None,
+        keep=dict(),
+    ),
+    dict(
+        name="person approves their machine",
+        actor="person",
+        attended=True,
+        argv=[
+            "id",
+            "child",
+            *_AS_PERSON,
+            "approve",
+            "{machine_request}",
+            "--out",
+            "{machine_response_file}",
+        ],
+        sees=[
+            "Fingerprint {machine_fingerprint}. Does it match what {machine} told you? [y/N] "
+        ],
+        signs=dict(operation="issue a child as human {person}"),
+        output=None,
+        keep=dict(),
+    ),
+    dict(
+        name="machine imports its certificate",
+        actor="machine",
+        attended=False,
+        argv=[
+            "--identity-home",
+            "{machine_home}",
+            "id",
+            "parent",
+            "import",
+            "{machine_response_file}",
+            "--domain",
+            "{domain}",
+            "--json",
+        ],
+        sees=[],
+        signs=None,
+        output="idParentImportOutput",
+        keep=dict(machine_registration="registration"),
+    ),
+]
+_PERSON_PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
+
+
+def filled_person_step(step, values):
+    """step's argv, shown texts and signing operation with each {name}
+    replaced by values[name], in one pass: a value is one argument, never
+    read for placeholders itself. A name values does not hold yet is a
+    KeyError naming it."""
+
+    def fill(text):
+        return _PERSON_PLACEHOLDER.sub(lambda found: values[found.group(1)], text)
+
+    return dict(
+        name=step["name"],
+        actor=step["actor"],
+        attended=step["attended"],
+        argv=[fill(part) for part in step["argv"]],
+        sees=[fill(text) for text in step["sees"]],
+        operation=fill(step["signs"]["operation"]) if step["signs"] else None,
+    )
+
+
 # A person's key signs only at a human's interactive terminal; the lane runs
 # every command with no terminal and outside an agent runtime.
 NO_TERMINAL = (
@@ -4787,6 +5182,160 @@ def plugin_install_refusals():
     return dict(seat=member, listed=listed, grant=minted["grant_id"], refusals=evidence)
 
 
+def founder_prepared(label):
+    """`aweb org prepare` for a fresh own domain, offline and without a terminal: the pending answer, its finish
+    command as argv with the organisation's name, and the working directory create writes aweb-org.yaml into."""
+    domain = f"{label}-{secrets.token_hex(6)}.test"
+    home = str(WORK / "aweb" / f"{label}-founder")
+    cwd = WORK / "aweb" / f"{label}-cwd"
+    cwd.mkdir(mode=0o700, parents=True)
+    prepared = answer(
+        aweb(
+            "--json",
+            "org",
+            "prepare",
+            "--root-domain",
+            domain,
+            "--registry",
+            REGISTRY,
+            "--home",
+            home,
+            cwd=cwd,
+        ),
+        "aweb org prepare",
+    )
+    if (
+        (prepared["status"], prepared["code"], prepared["registry_url"])
+        != ("pending", "dns_pending", REGISTRY)
+        or prepared["dns"]["name"] != f"_awid.{domain}"
+        or prepared["finish_command"]
+        != f"aweb org create --root-domain {domain} NAME --home '{home}'"
+        or prepared["proof_requested"]
+    ):
+        raise AssertionError(f"org prepare answered {prepared}")
+    finish = shlex.split(prepared["finish_command"])[1:]
+    finish[4] = "founders"
+    return domain, cwd, prepared, finish
+
+
+def org_own_domain_founding():
+    """Alice founds her own domain's organisation through the published TXT. Before DNS serves it, the finish
+    command answers pending with nothing registered; then it creates the organisation with the prepared founder,
+    admin certificate and signed record, writes the starter aweb-org.yaml, and a rerun of the same command verifies
+    the same original."""
+    domain, cwd, prepared, finish = founder_prepared("found")
+    early = answer(aweb("--json", *finish, cwd=cwd), "aweb org create (before DNS)")
+    if (early["status"], early["code"]) != ("pending", "dns_pending"):
+        raise AssertionError(f"org create before DNS answered {early}")
+    if registry_get(f"/v1/namespaces/{domain}") is not None:
+        raise AssertionError("a create before DNS registered the namespace")
+    publish_txt(prepared["dns"]["name"], prepared["dns"]["value"])
+    # CoreDNS reloads within a second; until it serves the record the same command answers pending, exit 0, with
+    # nothing registered. Each answer is checked to be exactly that before the command runs again.
+    deadline, pending = time.monotonic() + 30, 0
+    while True:
+        created = answer(
+            aweb("--json", *finish, cwd=cwd, timeout=120), "aweb org create"
+        )
+        if created["status"] != "pending":
+            break
+        if (
+            created["code"] != "dns_pending"
+            or registry_get(f"/v1/namespaces/{domain}") is not None
+        ):
+            raise AssertionError(f"org create awaiting DNS answered {created}")
+        pending += 1
+        if time.monotonic() > deadline:
+            raise AssertionError(f"DNS never served the record: {created}")
+        time.sleep(0.5)
+    originals = (
+        "founder_id",
+        "founder_key",
+        "admin_team_id",
+        "registry_url",
+        "dns",
+        "admin_certificate",
+        "organisation",
+    )
+    if (created["status"], created["code"]) != ("created", "organisation_ready") or any(
+        created[field] != prepared[field] for field in originals
+    ):
+        raise AssertionError(
+            f"org create answered {created}, not the prepared original"
+        )
+    controller = re.search(
+        r"controller=(did:key:\S+);", prepared["dns"]["value"]
+    ).group(1)
+    namespace = registry_get(f"/v1/namespaces/{domain}")
+    if namespace is None or namespace["controller_did"] != controller:
+        raise AssertionError(f"the registry holds the namespace as {namespace}")
+    definition = (cwd / "aweb-org.yaml").read_text()
+    if (
+        f"organization: {domain}\n" not in definition
+        or "teams:\n  admin: {}\n" not in definition
+    ):
+        raise AssertionError(f"the starter definition is {definition!r}")
+    again = answer(
+        aweb("--json", *finish, cwd=cwd, timeout=120), "aweb org create (rerun)"
+    )
+    if (again["status"], again["code"]) != ("created", "organisation_ready") or any(
+        again[field] != created[field] for field in (*originals, "founder_chain")
+    ):
+        raise AssertionError(f"the rerun answered {again}, not the same original")
+    return dict(
+        prepared=prepared,
+        before_dns=early,
+        answers_awaiting_dns=pending,
+        created=created,
+        namespace=namespace,
+        rerun=again,
+    )
+
+
+def org_proof_requested_refused():
+    """With matching DNS, a create asking for creation proof refuses proof_unavailable (no producer exists) and
+    registers nothing; the same finish command without the flag keeps that request and refuses the same."""
+    domain, cwd, prepared, finish = founder_prepared("proof")
+    publish_txt(prepared["dns"]["name"], prepared["dns"]["value"])
+    answers = []
+    for argv in ([*finish, "--prove-human"], finish):
+        # Until DNS serves the record, the command answers the supported pending state, exit 0, keeping the proof
+        # request and registering nothing; only that is waited out. Any other answer is judged as it stands.
+        deadline = time.monotonic() + 30
+        while True:
+            result = aweb("--json", *argv, cwd=cwd, timeout=120)
+            refused = json.loads(result.stdout)
+            if refused.get("code") != "dns_pending":
+                break
+            pending = (
+                refused.get("status"),
+                refused.get("proof_requested"),
+                refused.get("creation_grade"),
+            )
+            if result.returncode != 0 or pending != ("pending", True, "unproved"):
+                raise AssertionError(
+                    f"{' '.join(argv[:2])} awaiting DNS exited {result.returncode} with {refused}"
+                )
+            if registry_get(f"/v1/namespaces/{domain}") is not None:
+                raise AssertionError("a create awaiting DNS registered the namespace")
+            if time.monotonic() > deadline:
+                raise AssertionError(f"DNS never served the record: {refused}")
+            time.sleep(0.5)
+        if result.returncode == 0 or (
+            refused["status"],
+            refused["code"],
+            refused["proof_requested"],
+            refused["creation_grade"],
+        ) != ("pending", "proof_unavailable", True, "unproved"):
+            raise AssertionError(
+                f"{' '.join(argv[:2])} exited {result.returncode} with {refused}"
+            )
+        if registry_get(f"/v1/namespaces/{domain}") is not None:
+            raise AssertionError("a create refused for proof registered the namespace")
+        answers.append(dict(exit=result.returncode, answer=refused))
+    return dict(prepared=prepared, refusals=answers)
+
+
 CASES = {
     "aweb/version/head-build": head_build,
     "aweb/workspace/connect-and-status": workspace_connect_and_status,
@@ -4834,6 +5383,8 @@ CASES = {
     "aweb/id-grant/mint": id_grant_mint,
     "aweb/id-grant/list-show-revoke": id_grant_list_show_revoke,
     "aweb/plugin/install-refusals": plugin_install_refusals,
+    "aweb/org/own-domain-founding": org_own_domain_founding,
+    "aweb/org/proof-requested-refused": org_proof_requested_refused,
 }
 
 

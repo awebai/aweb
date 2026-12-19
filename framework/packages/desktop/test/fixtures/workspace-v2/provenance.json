@@ -1,0 +1,66 @@
+{
+  "source": "oats-desktop-engineer: F1 reference recaptured on main (packages-no-approval), adapted from the maintainer F1 gate capture; test/fixtures/northwind/build.mjs",
+  "kernel": "0.25.9",
+  "redactions": [
+    "<base> (capture tmpdir) → /fixture/base",
+    "<oats> (checkout) → /fixture/oats"
+  ],
+  "note": "Recaptured on main after package approval was removed (e62b8f16): sync exits 0 with nothing pending; module reasons read \"declared workspace package\".",
+  "files": {
+    "version": {
+      "document": "version",
+      "argv": [
+        "oats",
+        "version",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.25.9",
+      "sourceSha256": "0bd83f9d671e6f21fee1d4caaab08114bda91be024a64838a6232cfd6816a93c",
+      "fixtureSha256": "717ad377e020a309fd99cb37b6c031c548f8cbbce95466e6d4e39292173bbb45"
+    },
+    "workspace-status": {
+      "document": "workspace-status",
+      "argv": [
+        "oats",
+        "workspace",
+        "status",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.25.9",
+      "sourceSha256": "060560bc3e2c538e48cd79a0d7d1cb708dfe6831952352e2de915d49c75b36b1",
+      "fixtureSha256": "0319baf5304d3930f7be0f6db4935ee9b3c02eb05f8904821c0d8eb721ed478e"
+    },
+    "status": {
+      "document": "status",
+      "argv": [
+        "oats",
+        "status",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.25.9",
+      "sourceSha256": "57bab389d283519b54c6420293437d45bd9700ddef8f306d8b1e35b2518f7bc9",
+      "fixtureSha256": "1a8778be1917a00e950be8364f4f376b6cb8689fee9bc8cfbdca5ef86550a3f3"
+    },
+    "status-identities": {
+      "document": "status-identities",
+      "argv": [
+        "oats",
+        "status",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.25.9",
+      "sourceSha256": "e00f403a4c3de9ac177a40cd7f6a58e14fa370412e83815f75500e9f2b1cc5e6",
+      "fixtureSha256": "508c29cd6a630946f11319d3f634a5f4638e11ad015bfefd84a1a1d0d5c46771"
+    }
+  }
+}

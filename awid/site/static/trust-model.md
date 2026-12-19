@@ -487,7 +487,7 @@ behind the current pin. A hosted child has no record of its own, so the
 inherited record names its parent's controller. A child holding a distinct key
 is accepted only through the delegation witness the registry serves with the
 child's namespace (`{parent_domain,parent_controller_key,controller_key}`,
-[id-certificates.md](id-certificates.md)): its parent must be the inherited
+[id-certificates.md](https://github.com/awebai/aweb/blob/main/docs/id-certificates.md)): its parent must be the inherited
 record's domain, its parent key the key that record names, and its controller
 the child's current controller. A found exact record always wins. A missing
 child record, or a distinct controller without that witness, refuses. The pin

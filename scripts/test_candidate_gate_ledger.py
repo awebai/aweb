@@ -46,7 +46,7 @@ REAL_RECIPES = frozenset(
         "test-server",
         "_candidate-artifact-server",
         "freshness",
-        "cli-e2e",
+        "test-native-federation-e2e",
     }
 )
 
@@ -126,7 +126,7 @@ class CompleteGateVerdictTests(unittest.TestCase):
         self.assertEqual(rows["unit/_candidate-unit-suites"], "PASSED")
         self.assertEqual(rows["artifacts/_candidate-artifact-a2a-image"], "PASSED")
         self.assertEqual(rows["integration/_candidate-oats"], "SKIPPED")
-        self.assertEqual(rows["integration/e2e-folio-wakes"], "PASSED")
+        self.assertEqual(rows["integration/e2e-folio-wakes-native"], "PASSED")
         self.assertEqual(rows["integration/test-oci-exact-publish"], "PASSED")
         self.assertIn("_candidate-oats SKIPPED", result.stdout)
         self.assertIn("build FAILED", result.stdout)
@@ -408,7 +408,7 @@ _candidate-artifact-server:
 \t@docker build -f candidate-gate/proof.Dockerfile -t "$$AWEB_CANDIDATE_RESOURCE_LABEL-proof" candidate-gate
 \t@docker run --rm "$$AWEB_CANDIDATE_RESOURCE_LABEL-proof" sh -c 'test "$$(echo 42)" = 42'
 \t@test "$$(cat .lane-setup.log)" = "$$(printf 'node\\ncli')"
-cli-e2e:
+test-native-federation-e2e:
 \t@set -eu; trap 'docker compose -p "$$CLI_E2E_PROJECT" -f docker-compose.e2e.yml down -v --remove-orphans' EXIT; \
 \t  docker compose -p "$$CLI_E2E_PROJECT" -f docker-compose.e2e.yml up -d --wait postgres; \
 \t  docker compose -p "$$CLI_E2E_PROJECT" -f docker-compose.e2e.yml exec -T postgres pg_isready -U aweb

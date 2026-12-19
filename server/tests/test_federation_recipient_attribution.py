@@ -7,6 +7,8 @@ from uuid import UUID
 import pytest
 from nacl.signing import SigningKey
 from awid.did import did_from_public_key
+from awid.signing import canonical_json_bytes, sign_message
+from aweb.agent_wake import did_wake_key, wake_mark
 
 from aweb.application_state import application_registry_client
 from aweb.lifecycle import (
@@ -15,7 +17,11 @@ from aweb.lifecycle import (
     apply_lifecycle_cascade,
 )
 from chat_pair_support import route_pair as route_pair
-from messaging_actor_support import admit_messaging_actor, register_messaging_team
+from messaging_actor_support import (
+    admit_messaging_actor,
+    messaging_actor_headers,
+    register_messaging_team,
+)
 from test_messages_http import _federated_mail_payload, _registered_routing_pair
 
 __all__ = ["route_pair"]
@@ -201,3 +207,67 @@ async def test_continuation_keeps_original_participant_attribution(
         replacement.team_id if replacement else None,
     )
     assert await stored_reference() == UUID(bob.agent_id)
+
+
+@pytest.mark.asyncio
+async def test_federated_thread_state_notice_retains_passive_delivery_without_replay_wake(
+    route_pair,
+):
+    world = await _registered_routing_pair(route_pair)
+    alice, bob = world.source.actor, world.target.actor
+    target = world.target.node
+    redis = target.server.app.state.redis
+    publisher = target.server.app.state.agent_wake_publisher
+    wake_key = wake_mark(did_wake_key(bob.stable_id), "mail")
+    baseline = int(await redis.get(wake_key) or 0)
+
+    first = await target.client.post(
+        "/v1/federation/messages", json=_mail_to_resident(world)
+    )
+    assert first.status_code == 200, first.text
+    cid = first.json()["conversation_id"]
+    await publisher.close()
+    initial_mark = int(await redis.get(wake_key) or 0)
+    assert initial_mark == baseline + 1
+
+    control = _mail_to_resident(world, conversation_id=cid)
+    envelope = control["envelope"]
+    envelope.update(subject="Re: federated hello", body="Resolved.")
+    signed = json.loads(envelope["signed_payload"])
+    signed.update(
+        subject=envelope["subject"],
+        body=envelope["body"],
+        thread_act={"act": "resolve"},
+    )
+    envelope["signed_payload"] = canonical_json_bytes(signed).decode()
+    control["signature"] = sign_message(
+        alice.signing_key, envelope["signed_payload"].encode()
+    )
+    mid = envelope["message_id"]
+
+    async with redis.pubsub() as passive:
+        await passive.subscribe(f"events:{bob.agent_id}")
+        subscribed = await passive.get_message(timeout=2)
+        assert subscribed and subscribed["type"] == "subscribe"
+        accepted = await target.client.post("/v1/federation/messages", json=control)
+        assert accepted.status_code == 200, accepted.text
+        event = await passive.get_message(timeout=2)
+        assert event and json.loads(event["data"])["message_id"] == mid
+        replay = await target.client.post("/v1/federation/messages", json=control)
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["message_id"] == mid
+    await publisher.close()
+    assert int(await redis.get(wake_key) or 0) == initial_mark
+
+    headers = messaging_actor_headers(bob)
+    unread = await target.client.get(
+        "/v1/messages/inbox?unread_only=true", headers=headers
+    )
+    assert unread.status_code == 200, unread.text
+    assert [row["message_id"] for row in unread.json()["messages"]] == [
+        first.json()["message_id"]
+    ]
+    received = await target.client.get(f"/v1/messages/{mid}", headers=headers)
+    assert received.status_code == 200, received.text
+    assert received.json()["signed_payload"] == envelope["signed_payload"]
+    assert received.json()["conversation_id"] == cid

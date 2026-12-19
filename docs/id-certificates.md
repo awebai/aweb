@@ -1090,6 +1090,12 @@ and approving an act are separate, optional operations, as defined in the
 
 ### Human issuance and pending registration
 
+For an organisation that trusts verified control of the intended email address, Alice authorises issuance once, when creating the invitation. Her own authority to issue under the selected domain must be established then and still be valid when the issuer signs. The invitation fixes the recipient, issuer, domain, human kind and applicable verification policy. It conveys no team membership.
+
+Bob verifies the exact invited address through an email verifier the issuer trusts and proves possession of his selected key. The issuer must join the authenticated email evidence and Bob’s signed request to the same invitation, domain, identity and subject key before signing. Bob’s client registers using Bob’s key. Show success only for the registered identity. Mail delivery, an email typed into a command, a forwarded link, a login from another account, or a signature from an unrelated key cannot complete this path. Email verification vouches for mailbox control; it adds no independent human-presence evidence.
+
+There is no second approval by Alice on the verified-email path. Keep the independent fingerprint comparison where issuer policy requires it, and for the existing manual invitation whose recipient field is only a note. Policy is chosen by the issuer and bound to the invitation; the recipient cannot weaken it. An unavailable verifier leaves the request pending or refused with an actionable result. Reuse the original on retry and preserve existing expiry, conflicting-key and replay protections. Issuer signing custody and Bob’s private-key custody remain distinct. The customer's authorised signer signs for a customer domain even when aweb hosts the infrastructure.
+
 For human ID issuance, fix its intended recipient, domain, parent and kind
 privately at issue, separately from team membership; after the child key exists
 the authorised issuer signs the exact certificate. No portable signed
@@ -1102,9 +1108,10 @@ recipient. Token possession alone may complete ordinary membership, but leaves
 id_registration=pending and emits NO parent signature or registration request.
 Do not switch recipient/parent or mint a new key on retry. Record the invitation's
 mode privately at issue: `host_managed` or `self_custodial`. An acceptor cannot
-switch modes. A self-custodial human parent receives the pending request defined
-below; its aw presents it for the inviting human's explicit approval. Nothing
-is signed until that approval. Immediate init/spawn signs directly.
+switch modes. A manual self-custodial invitation uses the independent fingerprint comparison below. For own-domain issuance the issuer may instead authorise verified-email completion when the invitation is created, subject to the rules below. Immediate init/spawn signs directly.
+
+For direct creation of a fresh own-domain organisation, the founder may hold the namespace controller and the founder identity key in the same setup. The namespace signature authorises issuance and the subject signature proves possession at registration. This direct path may run without a TTY. It creates no invitation to oneself and supplies no independent human-presence evidence by default. Existing namespace authority, registry checks, proof grades, and the rules for inviting another person still apply. See [Founding an organisation](design/aweb-cli.md#founding-an-organisation).
+
 The namespace root may use that same CSR exchange to admit its first human:
 the parent is `{kind:namespace,id:<exact domain>}`, and the root controller
 holds the fixed self-custodial invitation in its existing local invitation
@@ -1216,6 +1223,117 @@ local parent's changed domain from its carried copy alone, so request export
 may succeed; the parent detects it on approval. Children spawned after adoption
 use the person's domain and show that person.
 
+#### Mailbox-verification statement
+
+The verifier's evidence that the subject key of one human issue request
+completed an email check of the invited address
+(`awid/src/awid/mailbox_verification.py`). It is one canonical JSON object:
+
+```json
+{"v":1,"type":"aweb.mailbox-verification","verifier":"<verifier base URL>","audience":"<issuer origin>",
+ "invitation_id":"<uuid>","request_id":"<uuid>","request_sha256":"<b64url sha256 of the request file>",
+ "subject":{"id":"<did:aw>","key":"<did:key>"},"address":"<normalised address>",
+ "verified_at":"<RFC3339Z>","expires_at":"<RFC3339Z>"}
+```
+
+The wire form is `{"statement", "signature"}`. The signature is the
+verifier's Ed25519 signature over `aweb.mailbox-verification/1\n` followed by
+the statement's canonical bytes. `expires_at` is after `verified_at` and at
+most 24 hours later. The issuer accepts the statement only when all of these
+hold:
+
+- the signature verifies under the key it pinned for the verifier named on
+  the invitation, and the audience is the issuer's own origin;
+- the invitation, the request ID, the request file's SHA-256 and the subject
+  ID and key are exactly those of the submitted request;
+- the address is the invitation's recipient, normalised the same way;
+- `verified_at` is no more than 60 seconds ahead of the issuer's clock, and
+  `expires_at` has not passed.
+
+Before signing, the verifier checks that the subject key is the key that
+completed its email check, for that same address. The statement vouches for
+mailbox control only; it is not a team admission and grants no membership.
+
+#### Mailbox verifier interface
+
+A verifier issues the statement above through two operations. They involve
+no account and no session: no account or session is created, read or reused
+on either side. An issuer trusts a verifier by its canonical base URL B (an
+https origin with an optional path prefix, the team server URL rule;
+http only on loopback). The issuer pins B with the verifier's statement key,
+and both the invitation and the statement's `verifier` field carry B. Any
+service that implements these operations can be the issuer's verifier. A
+hosted one may run them over its own emailed-code machinery, provided it
+never enters its account sign-in.
+
+**Start: `POST B/v1/mailbox-challenges`.** The body is
+`{"issuer", "address", "request"}`:
+
+- `issuer` is the issuer's origin;
+- `address` is the address as invited;
+- `request` is the subject's signed ID certificate request file, unpadded
+  base64url.
+
+The call is signed by the request's subject key as a bare-key v2 identity
+request: `Authorization: DIDKey`, an empty `did_aw` claim, and no
+`X-AWEB-DID-AW` header. Only the holder of the request's key can make the
+verifier mail a code about that request. Before mailing anything, the
+verifier checks that:
+
+- the call is signed by the request's subject key;
+- the request is a valid human issue request, whose signature proves the
+  subject key;
+- the address normalises;
+- the issuer is a canonical origin.
+
+The verifier then mails a fresh code to the normalised address. The mail
+names the issuer, gives the code and the subject key's fingerprint
+(`key_fingerprint`, the form the client prints), and contains no link. A
+challenge is bound to (issuer, normalised address, request bytes). Every
+start makes a new challenge; none is reused. The answer is 202
+`{"challenge_id", "expires_at", "code_digits"}`.
+
+**Complete: `POST B/v1/mailbox-challenges/{challenge_id}/complete`.** The
+body is `{"code"}`. The call is signed by the request's subject key, as the
+start is. Another key cannot complete. A correct
+code consumes the challenge and answers 200 with the statement's wire form.
+Its `audience` is the challenge's issuer, `verified_at` is when the code was
+consumed, and it lives at most 24 hours. A completed challenge answers the
+same statement bytes again to the same key with the same code, at least until
+the statement's `expires_at`. A verifier may keep them longer. Once it no
+longer keeps the original bytes, it answers 404 `challenge_unknown`, and it
+never signs a statement again for a completed challenge. A verifier that
+cannot read its record now answers 503 `unavailable`. A verifier that has
+issued no statement within 24 hours of the correct code never issues one,
+and the completion answers 410 `challenge_expired`. On 404
+`challenge_unknown` or 410 `challenge_expired` the client starts a new
+challenge for the same request.
+
+**Limits.** Each challenge allows 5 tries, and the fifth wrong code consumes
+it. Each pair of address and subject key allows 10 wrong codes per 24 hours,
+counted across every code the verifier sends to that address for that key,
+so another key's wrong codes never lock the address's owner out. Mail is
+limited to 5 per address per hour, 5 per subject key per hour and 20 per
+client per hour; the per-address mail limit also bounds the guesses all keys
+together can make against one address. `retry_after` is the time until the
+oldest counted event leaves its window. A verifier's limits count only its
+own verifier operations: a hosted verifier does not share them with its
+account sign-in or any other mail it sends.
+
+**Refusals** are flat `{"code"}` objects:
+
+| HTTP | `code` | When |
+| --- | --- | --- |
+| 400 | `malformed` | the body or path is not the closed shape |
+| 400 | `request_invalid` | the request is not a valid human issue request, or the address or issuer does not normalise |
+| 401 | `possession_unproved` | the start or completion is not signed by the request's subject key |
+| 404 | `challenge_unknown` | no such challenge, or a completed challenge whose statement the verifier no longer keeps |
+| 409 | `code_wrong` | wrong code; also carries `attempts_left` |
+| 410 | `challenge_expired` | the challenge expired before a correct code, or 24 hours after its correct code with no statement issued |
+| 410 | `attempts_exhausted` | the fifth wrong code consumed the challenge |
+| 429 | `throttled` | a limit above; also carries `retry_after`, in seconds |
+| 503 | `unavailable` | the verifier cannot mail or sign now |
+
 ### Self-custodial child requests and re-sign transport
 
 J1's cross-machine admission and J10's local-child re-sign use one explicit
@@ -1311,7 +1429,7 @@ registered identity is revoked separately if appropriate. In the operation
 vectors, `request_state` names the retained original request record, not the
 refused competing submission.
 
-Human issue requires explicit approval for EACH exact request, independent of
+For the manual independent-comparison path, human issue requires explicit approval for EACH exact request, independent of
 whether key custody prompts. Only the inviting human's selected human signer
 can approve, or the namespace controller's human operator for the root-issued
 first-human CSR above. Both obey the same tty, exact one-shot, out-of-band
@@ -1333,7 +1451,7 @@ prove that the approver used the independent channel. Approval is the inviter's
 attestation that this exact key belongs to that intended person; a name, token
 or displayed fingerprint alone is insufficient.
 
-Only an affirmative interactive confirmation approves the exact request.
+On this manual path, only an affirmative interactive confirmation approves the exact request.
 No, blank/default No or cancellation refuses `human_approval_required`, with
 no signature or registration request; the original request stays pending and
 the invitation remains live. A declined confirmation is not proof of a
@@ -1349,9 +1467,13 @@ Agent issue/re-sign needs the ordinary exact invitation or recorded issuance
 and child proof, with no new human login or fingerprint ceremony. Re-sign may
 be automated on explicit receive/approve contact; 'on next contact' means this
 exchange, not every ordinary authenticated request. Immediately before signing,
-after the last wait, recheck request/record binding, unconsumed approval for a
-new human, invitation validity, R1–R3, current issuer key and issuance
-provenance. Obtain current parent chain/status evidence outside the local
+after the last wait, recheck request/record binding; for a new human, either
+the unconsumed manual approval or, under the invitation's verified-email
+policy, its bound mailbox-verification statement (from the verifier and key
+the issuer still pins for the invitation, for this exact request, and within
+its window); invitation validity, the inviter's current issuance authority,
+R1–R3, current issuer key and issuance provenance. Both paths take the same
+final authority checks. Obtain current parent chain/status evidence outside the local
 record locks and check its freshness once when obtained. A revoked/replaced
 parent or missing current evidence refuses as in §3; no network occurs under
 local record locks.

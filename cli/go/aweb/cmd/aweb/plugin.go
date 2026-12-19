@@ -37,7 +37,7 @@ import (
 func newPluginCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "plugin",
-		Short: "Install apps for this resident and list them",
+		Short: "Install and list an agent's apps",
 	}
 	cmd.AddCommand(newPluginInstallCommand(), newPluginListCommand())
 	return cmd

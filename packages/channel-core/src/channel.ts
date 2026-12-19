@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { appendFile, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { lock } from "proper-lockfile";
 
-import { APIClient } from "./api/client.js";
+import { APIClient, type MemberStandingSource } from "./api/client.js";
 import type { AgentConfig } from "./config.js";
 import type { ReceiveStreamReceipt } from "./receive.js";
 import { streamAgentEvents, formatEventStreamState, localClockTime, type AgentEvent, type EventStreamOptions, type EventStreamState, type EventStreamObserver } from "./api/events.js";
@@ -79,6 +79,8 @@ export interface ChannelLoopOptions {
   signal: AbortSignal;
   onAwakening: (awakening: ChannelAwakening) => Promise<void> | void;
   mailAcknowledgment?: "delivery" | "manual";
+  /** "manual": the integration marks each chat message read itself. */
+  chatAcknowledgment?: "delivery" | "manual";
   deliveryStore?: DeliveryStore;
   deliveryStorePath?: string;
   undeliveredLog?: UndeliveredLog;
@@ -387,7 +389,7 @@ export interface ChannelClientConfig {
   grantID?: string;
 }
 
-export function createChannelClient(config: ChannelClientConfig): APIClient {
+export function createChannelClient(config: ChannelClientConfig, standing?: MemberStandingSource): APIClient {
   const client = new APIClient(config.baseURL, {
     did: config.did,
     stableID: config.stableID,
@@ -396,7 +398,7 @@ export function createChannelClient(config: ChannelClientConfig): APIClient {
     teamCertificateHeader: config.teamCertificateHeader,
     authMode: config.authMode,
     grantID: config.grantID,
-  });
+  }, standing);
   if (config.authMode !== "grant" && !client.hasTeamCertificateAuth(config.teamID)) {
     throw new Error(`selected active team ${config.teamID} is missing certificate signing authentication`);
   }
@@ -964,7 +966,7 @@ async function dispatchChatEvent(
     await persistDeliveryMark(options, dispatched, key, messageEvent, lane);
     presentedMessageIds.push(msg.message_id);
   }
-  if (presentedMessageIds.length > 0) {
+  if (options.chatAcknowledgment !== "manual" && presentedMessageIds.length > 0) {
     emitTrace(options, "ack_started", event, lane);
     await markRead(options.client, event.session_id, presentedMessageIds);
     emitTrace(options, "ack_completed", event, lane);

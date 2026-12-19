@@ -14,6 +14,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/signaturewire"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -56,7 +57,7 @@ type teamServerOutput struct {
 }
 
 func newTeamRegisterCmd() *cobra.Command {
-	var service string
+	var service, founderHome string
 	cmd := &cobra.Command{
 		Use:   "register",
 		Short: "Register the team with its service, signed by the team key this home holds",
@@ -68,11 +69,11 @@ func newTeamRegisterCmd() *cobra.Command {
 			"holds, which must be the key the team's registry pins.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			home, err := selectedHome(cmd)
+			source, err := commandTeamAuthority(cmd, founderHome)
 			if err != nil {
 				return err
 			}
-			out, err := executeTeamRegister(cmd.Context(), home, selectedTeam(cmd), service, teamServiceResolver)
+			out, err := registerTeamWithService(cmd.Context(), selectedTeam(cmd), service, teamServiceResolver, source)
 			if err != nil {
 				return err
 			}
@@ -80,11 +81,12 @@ func newTeamRegisterCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&service, "service", "", "The service's API base, with its mount")
+	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Sign with the team key an own-domain founding's home keeps")
 	return cmd
 }
 
 func newTeamSetServerCmd() *cobra.Command {
-	var namespace, url string
+	var namespace, url, founderHome string
 	cmd := &cobra.Command{
 		Use:   "set-server",
 		Short: "Publish the team's service at its registry, signed by the team key this home holds",
@@ -95,11 +97,11 @@ func newTeamSetServerCmd() *cobra.Command {
 			"published one.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			home, err := selectedHome(cmd)
+			source, err := commandTeamAuthority(cmd, founderHome)
 			if err != nil {
 				return err
 			}
-			out, err := executeTeamSetServer(cmd.Context(), home, selectedTeam(cmd), namespace, url, teamServiceResolver)
+			out, err := setTeamServer(cmd.Context(), selectedTeam(cmd), namespace, url, teamServiceResolver, source)
 			if err != nil {
 				return err
 			}
@@ -108,16 +110,31 @@ func newTeamSetServerCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Namespace domain whose controller this home holds")
 	cmd.Flags().StringVar(&url, "url", "", "The service's API base, mount included")
+	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Sign with the team key an own-domain founding's home keeps")
 	return cmd
 }
 
 func newTeamShowServerCmd() *cobra.Command {
-	var namespace string
+	var namespace, human, humanDomain string
 	cmd := &cobra.Command{
 		Use:   "show-server",
 		Short: "Show the team's published service, verified against the team's current key",
-		Args:  cobra.NoArgs,
+		Long: "Show the team's published service, verified against the team's current key.\n\n" +
+			"With --human DID --human-domain D, the self-held person on this machine reads\n" +
+			"the record as a member of the team, at the registry their membership pins.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if personRequested(cmd) {
+				person, err := selectPerson(cmd, human, humanDomain)
+				if err != nil {
+					return err
+				}
+				out, err := executePersonTeamShowServer(cmd.Context(), person, selectedTeam(cmd), namespace, teamServiceResolver)
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatTeamServer)
+			}
 			home, err := inspectingHome(cmd)
 			if err != nil {
 				return err
@@ -130,6 +147,7 @@ func newTeamShowServerCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Namespace domain")
+	addPersonFlags(cmd, &human, &humanDomain, "Read")
 	return cmd
 }
 
@@ -185,18 +203,107 @@ func pinnedTeamKey(ctx context.Context, home standinghome.Home, team controlledT
 	if err != nil {
 		return nil, err
 	}
+	if err := checkPinnedTeamKey(ctx, team, key); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+// checkPinnedTeamKey refuses key unless the team's registry pins exactly it.
+// A private team's refusal of a read the key signs is a refusal of the key.
+func checkPinnedTeamKey(ctx context.Context, team controlledTeam, key ed25519.PrivateKey) error {
 	keyDID := awid.ComputeDIDKey(key.Public().(ed25519.PublicKey))
 	current, err := team.registry.GetTeam(ctx, team.pin, team.domain, team.name, key)
 	if awid.IsTeamPrivateError(err) {
-		return nil, fmt.Errorf("this home's team key %s is not the team key the registry pins for %s: the registry refused the read it signed", keyDID, team.teamID)
+		return fmt.Errorf("this home's team key %s is not the team key the registry pins for %s: the registry refused the read it signed", keyDID, team.teamID)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("load AWID team %s: %w", team.teamID, err)
+		return fmt.Errorf("load AWID team %s: %w", team.teamID, err)
 	}
 	if pinned := strings.TrimSpace(current.TeamDIDKey); pinned != keyDID {
-		return nil, fmt.Errorf("this home's team key %s is not the team key the registry pins for %s (%s)", keyDID, team.teamID, pinned)
+		return fmt.Errorf("this home's team key %s is not the team key the registry pins for %s (%s)", keyDID, team.teamID, pinned)
 	}
-	return key, nil
+	return nil
+}
+
+// teamAuthority is a team's controller authority for one command: the team
+// and its registry, the team key the registry pins, the team read that key
+// signs, and the close that releases what was opened.
+type teamAuthority struct {
+	team  controlledTeam
+	key   ed25519.PrivateKey
+	read  teamRead
+	close func()
+}
+
+// teamAuthoritySource opens the authority of domain/name for one command.
+type teamAuthoritySource func(ctx context.Context, domain, name string) (teamAuthority, error)
+
+// homeTeamAuthority is the standing home's authority: the team key it holds,
+// at the pin of the namespace controller it holds (selectControlledTeam,
+// pinnedTeamKey), with the home's own team read.
+func homeTeamAuthority(home standinghome.Home, resolver awid.TXTResolver) teamAuthoritySource {
+	return func(ctx context.Context, domain, name string) (teamAuthority, error) {
+		team, err := selectControlledTeam(ctx, home, resolver, domain, name)
+		if err != nil {
+			return teamAuthority{}, err
+		}
+		key, err := pinnedTeamKey(ctx, home, team)
+		if err != nil {
+			return teamAuthority{}, err
+		}
+		return teamAuthority{team: team, key: key, read: homeTeamRead(home, domain, name, team.teamID), close: func() {}}, nil
+	}
+}
+
+// founderTeamAuthority is an own-domain founding's authority over its admin
+// team and the teams its home created (orgcreate.OpenFounderTeamAuthority):
+// the team key its founder home keeps, never the controller or the founder's
+// own key, at the founding's pinned registry, which the team namespace's
+// _awid record must allow and which must pin that key, as a team read the
+// key signs shows, before any certificate, registration or server record is
+// signed for the team. Nothing is copied into a standing home; close wipes
+// the key and releases the founder lock.
+func founderTeamAuthority(home string, resolver awid.TXTResolver) teamAuthoritySource {
+	return func(ctx context.Context, domain, name string) (teamAuthority, error) {
+		opened, err := orgcreate.OpenFounderTeamAuthority(home, awid.BuildTeamID(domain, name))
+		if err != nil {
+			return teamAuthority{}, err
+		}
+		fail := func(err error) (teamAuthority, error) { opened.Close(); return teamAuthority{}, err }
+		if _, err := registrysel.CheckPin(ctx, resolver, domain, opened.Registry); err != nil {
+			return fail(err)
+		}
+		registry, err := registrysel.Client(resolver, opened.Registry)
+		if err != nil {
+			return fail(err)
+		}
+		team := controlledTeam{domain: domain, name: name, teamID: opened.TeamID, pin: opened.Registry, registry: registry}
+		if err := checkPinnedTeamKey(ctx, team, opened.Key); err != nil {
+			return fail(err)
+		}
+		key := opened.Key
+		read := func(ctx context.Context, client *awid.RegistryClient, pin string) (*awid.RegistryTeam, error) {
+			return client.GetTeam(ctx, pin, domain, name, key)
+		}
+		return teamAuthority{team: team, key: key, read: read, close: opened.Close}, nil
+	}
+}
+
+// commandTeamAuthority is the authority a team-service command signs with:
+// --founder-home's founding, alone, or else the selected standing home.
+func commandTeamAuthority(cmd *cobra.Command, founderHome string) (teamAuthoritySource, error) {
+	if cmd.Flags().Changed("founder-home") {
+		if err := founderHomeSelection(cmd); err != nil {
+			return nil, err
+		}
+		return founderTeamAuthority(founderHome, teamServiceResolver), nil
+	}
+	home, err := selectedHome(cmd)
+	if err != nil {
+		return nil, err
+	}
+	return homeTeamAuthority(home, teamServiceResolver), nil
 }
 
 // executeTeamRegister registers teamID with the service at service, its API
@@ -205,6 +312,12 @@ func pinnedTeamKey(ctx context.Context, home standinghome.Home, team controlledT
 // base's /v1/teams/service-register. The answer reports the signed request;
 // the service supplies only its outcome.
 func executeTeamRegister(ctx context.Context, home standinghome.Home, teamID, service string, resolver awid.TXTResolver) (teamRegisterOutput, error) {
+	return registerTeamWithService(ctx, teamID, service, resolver, homeTeamAuthority(home, resolver))
+}
+
+// registerTeamWithService is executeTeamRegister with the team's authority from
+// source.
+func registerTeamWithService(ctx context.Context, teamID, service string, resolver awid.TXTResolver, source teamAuthoritySource) (teamRegisterOutput, error) {
 	if strings.TrimSpace(teamID) == "" {
 		return teamRegisterOutput{}, usage("--team is required")
 	}
@@ -220,14 +333,12 @@ func executeTeamRegister(ctx context.Context, home standinghome.Home, teamID, se
 	if err != nil {
 		return teamRegisterOutput{}, usage("--service: %v", err)
 	}
-	team, err := selectControlledTeam(ctx, home, resolver, awconfig.NormalizeDomain(domain), name)
+	authority, err := source(ctx, awconfig.NormalizeDomain(domain), name)
 	if err != nil {
 		return teamRegisterOutput{}, err
 	}
-	key, err := pinnedTeamKey(ctx, home, team)
-	if err != nil {
-		return teamRegisterOutput{}, err
-	}
+	defer authority.close()
+	team, key := authority.team, authority.key
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 	canonical, err := awid.CanonicalJSONValue(map[string]any{
 		"operation":    "team_service_register",
@@ -253,7 +364,7 @@ func executeTeamRegister(ctx context.Context, home standinghome.Home, teamID, se
 		Status    string          `json:"status"`
 		NextSteps json.RawMessage `json:"next_steps"`
 	}
-	if err := postServiceRegister(ctx, base, body, &answer); err != nil {
+	if err := postToService(ctx, "service register", base, "/v1/teams/service-register", body, &answer); err != nil {
 		return teamRegisterOutput{}, err
 	}
 	out := teamRegisterOutput{
@@ -269,10 +380,10 @@ func executeTeamRegister(ctx context.Context, home standinghome.Home, teamID, se
 	return out, nil
 }
 
-// postServiceRegister is aw's postTeamRegister: a refusal is the service's
-// answer, its open code kept as the error's code.
-func postServiceRegister(ctx context.Context, base string, body []byte, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/teams/service-register", bytes.NewReader(body))
+// postToService posts body to path of the service at base, for what: a
+// refusal is the service's answer, its open code kept as the error's code.
+func postToService(ctx context.Context, what, base, path string, body []byte, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -290,10 +401,10 @@ func postServiceRegister(ctx context.Context, base string, body []byte, out any)
 	}
 	data, err := awid.ReadAllBounded(resp.Body, limit)
 	if err != nil {
-		return fmt.Errorf("read service register response: %w", err)
+		return fmt.Errorf("read %s response: %w", what, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		refused := fmt.Errorf("service register: %w", &awid.APIError{StatusCode: resp.StatusCode, Body: string(data)})
+		refused := fmt.Errorf("%s: %w", what, &awid.APIError{StatusCode: resp.StatusCode, Body: string(data)})
 		if code := awid.RefusalCode(refused); code != "" {
 			return withErrorCode(code, refused)
 		}
@@ -306,6 +417,12 @@ func postServiceRegister(ctx context.Context, base string, body []byte, out any)
 // naming url, signed by the pinned team key, and reads it back as connect
 // verifies it.
 func executeTeamSetServer(ctx context.Context, home standinghome.Home, nameFlag, namespace, url string, resolver awid.TXTResolver) (teamServerOutput, error) {
+	return setTeamServer(ctx, nameFlag, namespace, url, resolver, homeTeamAuthority(home, resolver))
+}
+
+// setTeamServer is executeTeamSetServer with the team's authority from
+// source, whose team read verifies the published record.
+func setTeamServer(ctx context.Context, nameFlag, namespace, url string, resolver awid.TXTResolver, source teamAuthoritySource) (teamServerOutput, error) {
 	name, err := teamName(nameFlag)
 	if err != nil {
 		return teamServerOutput{}, err
@@ -318,14 +435,12 @@ func executeTeamSetServer(ctx context.Context, home standinghome.Home, nameFlag,
 	if err != nil {
 		return teamServerOutput{}, usage("--url: %v", err)
 	}
-	team, err := selectControlledTeam(ctx, home, resolver, domain, name)
+	authority, err := source(ctx, domain, name)
 	if err != nil {
 		return teamServerOutput{}, err
 	}
-	key, err := pinnedTeamKey(ctx, home, team)
-	if err != nil {
-		return teamServerOutput{}, err
-	}
+	defer authority.close()
+	team, key := authority.team, authority.key
 	keyDID := awid.ComputeDIDKey(key.Public().(ed25519.PublicKey))
 	record := awid.NewTeamServerRecord(team.teamID, keyDID, serverURL, time.Now().UTC())
 	signature, err := awid.SignTeamServerRecord(key, record)
@@ -339,7 +454,7 @@ func executeTeamSetServer(ctx context.Context, home standinghome.Home, nameFlag,
 		}
 		return teamServerOutput{}, fmt.Errorf("publish team server for %s: %w", team.teamID, err)
 	}
-	verified, err := readTeamServer(ctx, home, resolver, team.pin, team.domain, team.name, team.teamID)
+	verified, err := readTeamServerWith(ctx, resolver, team.pin, team.domain, team.name, team.teamID, authority.read)
 	if err != nil {
 		return teamServerOutput{}, fmt.Errorf("read back the published team server for %s: %w", team.teamID, err)
 	}
@@ -384,6 +499,61 @@ func executeTeamShowServer(ctx context.Context, home standinghome.Home, nameFlag
 		return teamServerOutput{}, err
 	}
 	return teamServerResult("verified", teamID, pin, verified), nil
+}
+
+// executePersonTeamShowServer is show-server for the person p, a member of
+// the team: the team's registry is the one p's installed membership pins,
+// which the team namespace's _awid record must allow, and the team is read
+// at it as its member, through p's custody, so a private team's key is read
+// too. The record is the registry's, verified under the team's current key;
+// no service is asked.
+func executePersonTeamShowServer(ctx context.Context, p *personSelection, nameFlag, namespace string, resolver awid.TXTResolver) (teamServerOutput, error) {
+	name, err := teamName(nameFlag)
+	if err != nil {
+		return teamServerOutput{}, err
+	}
+	domain, err := normalizeNamespaceDomain(namespace)
+	if err != nil {
+		return teamServerOutput{}, err
+	}
+	teamID := awid.BuildTeamID(domain, name)
+	id, personDomain := strings.TrimSpace(p.ID), awconfig.NormalizeDomain(p.Domain)
+	if id == "" || personDomain == "" {
+		return teamServerOutput{}, usage(personSelectorsRequired)
+	}
+	custody, err := openPersonCustody(ctx, p)
+	if err != nil {
+		return teamServerOutput{}, err
+	}
+	defer custody.close()
+	selected, err := loadHumanParent(personDomain, id)
+	if err != nil {
+		return teamServerOutput{}, err
+	}
+	membership, err := readPersonMembership(selected, teamID)
+	if err != nil {
+		return teamServerOutput{}, err
+	}
+	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
+		return teamServerOutput{}, err
+	}
+	session, err := custody.session(p, selected)
+	if err != nil {
+		return teamServerOutput{}, err
+	}
+	session.operation = "read the server record of " + membership.teamID + " as " + membership.cert.Alias
+	session.watchSignals()
+	defer session.close()
+	read := personTeamRead(membership, selected.record.DIDKey, personSigner(session, personDomain, selected))
+	verified, err := readTeamServerWith(ctx, resolver, membership.pin, membership.domain, membership.team, membership.teamID, read)
+	var missing *teamServerRecordMissing
+	if errors.As(err, &missing) {
+		return teamServerOutput{}, withErrorClassification("team_server_record_missing", err)
+	}
+	if err != nil {
+		return teamServerOutput{}, err
+	}
+	return teamServerResult("verified", membership.teamID, membership.pin, verified), nil
 }
 
 // recordedTeamPin is the registry this home records for teamID: its

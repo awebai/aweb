@@ -296,6 +296,7 @@ async def test_id_write_fences_other_clients_using_the_same_canonical_origin(
         200,
         json.dumps(EXAMPLE["response"]).encode(),
     )
+    registry_audience_dns.answer = AuthorityAnswer.PUBLIC_DEFAULT
     redis = ClockedRedis([1_000_000], [0])
     reader = CachedRegistryClient(first.origin, redis)
     writer = CachedRegistryClient(first.origin + suffix, redis)

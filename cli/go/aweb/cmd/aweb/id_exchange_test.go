@@ -220,17 +220,17 @@ func TestExchangeRefusals(t *testing.T) {
 
 	t.Run("a refused request is never signed; pending and show report it", func(t *testing.T) {
 		_, seat, requested := requestedSeat(t, ctx, machine)
-		shown, err := showIDChildRequest(issuerSelection{Home: machineHome}, requested.RequestID)
+		shown, err := showIDChildRequest(ctx, issuerSelection{Home: machineHome}, requested.RequestID)
 		if err != nil || shown.ID != seat || shown.Fingerprint != requested.Fingerprint || shown.State != awid.IDRequestPending {
 			t.Fatalf("show %+v (%v)", shown, err)
 		}
-		if err := executeIDChildRefuse(issuerSelection{Home: machineHome}, requested.RequestID); err != nil {
+		if err := executeIDChildRefuse(ctx, issuerSelection{Home: machineHome}, requested.RequestID); err != nil {
 			t.Fatalf("refuse: %v", err)
 		}
 		if _, err := executeIDChildApprove(ctx, issuerSelection{Home: machineHome}, requested.RequestID, resolver); err == nil {
 			t.Fatal("approve signed a refused request")
 		}
-		listed, err := listIDChildRequests(issuerSelection{Home: machineHome})
+		listed, err := listIDChildRequests(ctx, issuerSelection{Home: machineHome})
 		if err != nil {
 			t.Fatal(err)
 		}

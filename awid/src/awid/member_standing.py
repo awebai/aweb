@@ -207,8 +207,8 @@ class FeedView:
         self._floor: int | None = None
         self._applied: int | None = None
         self._complete = False
-        self._observed_cut: int | None = None
-        self._observed_at: datetime | None = None
+        # The signed times of complete heads this view has applied.
+        self._observations: frozenset[datetime] = frozenset()
         self._denies: dict[str, datetime] = {}
         # (retain_until, handle) in deadline order; stale entries are skipped.
         self._expiry: list[tuple[datetime, str]] = []
@@ -229,7 +229,7 @@ class FeedView:
         with self._lock:
             self.registry_key = registry_key
             self.generation += 1
-            self._observed_cut = self._observed_at = None
+            self._observations = frozenset()
 
     def resume_after(self) -> int | None:
         """The position the next range read starts after, or None when cold."""
@@ -291,7 +291,7 @@ class FeedView:
                 return
             if after < applied:
                 if cut == applied and observed_at is not None:
-                    self._observe(cut, observed_at)
+                    self._observe(observed_at, now)
                 return
             if self._applied is None:
                 self._floor = 0
@@ -314,7 +314,7 @@ class FeedView:
             self._applied = cut
             if observed_at is not None:
                 self._complete = True
-                self._observe(cut, observed_at)
+                self._observe(observed_at, now)
             if now is not None:
                 # Only once the earliest possible time proves it expired.
                 while self._expiry and self._expiry[0][0] <= now.earliest:
@@ -322,14 +322,20 @@ class FeedView:
                     if self._denies.get(handle) == until:
                         del self._denies[handle]
 
-    def _observe(self, cut: int, observed_at: datetime) -> None:
-        if (
-            self._observed_cut == cut
-            and self._observed_at
-            and self._observed_at >= observed_at
-        ):
-            return
-        self._observed_cut, self._observed_at = cut, observed_at
+    def _observe(self, observed_at: datetime, now: TimeInterval | None) -> None:
+        """Keep an applied head's time beside the earlier ones still in use.
+
+        The clock may not yet prove the newest time past, so those before it
+        stay until they are stale. An unqualified clock admits nothing and
+        cannot tell which are stale, so only the newest stays.
+        """
+        kept = self._observations | {observed_at}
+        if now is None:
+            self._observations = frozenset({max(kept)})
+        else:
+            self._observations = frozenset(
+                at for at in kept if now.latest < at + FRESHNESS
+            )
 
     def admit(
         self, statement: Statement, *, now: TimeInterval | None, generation: int
@@ -342,7 +348,7 @@ class FeedView:
             )
         with self._lock:
             floor, applied, complete = self._floor, self._applied, self._complete
-            observed_cut, observed_at = self._observed_cut, self._observed_at
+            observations = self._observations
             denied_until = self._denies.get(statement.handle)
             current_generation = self.generation
         if generation != current_generation:
@@ -369,11 +375,12 @@ class FeedView:
             raise _refuse(
                 StandingRefusalReason.AHEAD, "standing is ahead of the applied feed"
             )
-        if (
-            observed_cut != applied
-            or observed_at is None
-            or not observed_at <= now.earliest
-            or not now.latest < observed_at + FRESHNESS
+        # Every observation's range is applied, so its cut is at or below
+        # `applied`. A prefix that has since grown only adds denies: the
+        # observation still proves that all those committed by its time are
+        # applied.
+        if not any(
+            at <= now.earliest and now.latest < at + FRESHNESS for at in observations
         ):
             raise _refuse(StandingRefusalReason.STALE, "feed observation is not fresh")
         if denied_until is not None and now.earliest < denied_until:

@@ -54,27 +54,30 @@ type connectOutput struct {
 }
 
 func newWorkspaceCommand() *cobra.Command {
-	workspace := &cobra.Command{Use: "workspace", Short: "The selected home's service workspace"}
+	workspace := &cobra.Command{Use: "workspace", Short: "Connect to a team's service"}
 	workspace.AddCommand(newWorkspaceConnectCmd(), newWorkspaceStatusCmd(), newWorkspaceDeleteCmd())
 	return workspace
 }
 
 func newWorkspaceConnectCmd() *cobra.Command {
-	var service, team, human, humanDomain string
+	var service, team, human, humanDomain, connectBinding string
 	cmd := &cobra.Command{
 		Use:   "connect",
 		Short: "Connect this home to its team's service using its team certificate",
 		Long: "Connect this home to its team's service using its team certificate.\n\n" +
-			"With --human DID --human-domain D, the self-held person on this machine connects\n" +
-			"their installed membership instead, signing at a terminal; the service must\n" +
-			"verify them as a human. No home is selected or written." + humanSigningHelp,
+			"Where no home is selected, the person signed in on this machine connects their\n" +
+			"own membership instead; --human and --human-domain name another. The service\n" +
+			"must verify them as a human. No home is written." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if personRequested(cmd) {
-				person, err := selectPerson(cmd, human, humanDomain)
-				if err != nil {
-					return err
-				}
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedConnect(cmd, connectBinding, team, service)
+			}
+			person, err := actingPerson(cmd)
+			if err != nil {
+				return err
+			}
+			if person != nil {
 				out, err := executePersonConnect(cmd.Context(), person, service, team, &awid.NetTXTResolver{})
 				if err != nil {
 					return err
@@ -92,8 +95,9 @@ func newWorkspaceConnectCmd() *cobra.Command {
 			return printOutput(cmd, out, formatConnect)
 		},
 	}
-	cmd.Flags().StringVar(&service, "service", "", "The service's exact API base")
+	cmd.Flags().StringVar(&service, "service", "", "The service's exact API base; with --human, the team's own when not given")
 	cmd.Flags().StringVar(&team, "team", "", "Canonical AWID team id; defaults to the home's active team")
+	cmd.Flags().StringVar(&connectBinding, "expected-binding-file", "", "A seat binding's connect effect: connect the activated seat to its bound team's service")
 	addPersonFlags(cmd, &human, &humanDomain, "Connect")
 	return cmd
 }
@@ -115,11 +119,20 @@ func newWorkspaceConnectCmd() *cobra.Command {
 // (standinghome.Registries), connect carries the identity's ID statement
 // alone, read at the identity's own pin (idStatementSource).
 func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, serviceURL, teamID string, resolver awid.TXTResolver) (connectOutput, error) {
+	return executeWorkspaceConnectWith(ctx, home, serviceURL, teamID, resolver, nil)
+}
+
+// executeWorkspaceConnectWith is executeWorkspaceConnect with expect, when
+// given, checked against the selection connect captures under its lock
+// before any request and against the one it reselects under its lock before
+// recording; with expect, a selection that changed or crossed is a
+// seat_binding_mismatch, the guarded connect's refusal.
+func executeWorkspaceConnectWith(ctx context.Context, home standinghome.Home, serviceURL, teamID string, resolver awid.TXTResolver, expect func(connectSelection) error) (connectOutput, error) {
 	base, err := checkServiceBase(serviceURL)
 	if err != nil {
 		return connectOutput{}, err
 	}
-	selection, signingKey, err := lockedSelection(home, teamID, base)
+	selection, signingKey, err := lockedSelection(home, teamID, base, expect)
 	if err != nil {
 		return connectOutput{}, err
 	}
@@ -148,7 +161,7 @@ func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, servic
 	case strings.TrimSpace(resp.WorkspaceID) == "":
 		return connectOutput{}, fmt.Errorf("the service's connect answer has no workspace for %s", selection.teamID)
 	}
-	if err := recordConnect(home, selection, base, hostname, resp); err != nil {
+	if err := recordConnect(home, selection, base, hostname, resp, expect); err != nil {
 		return connectOutput{}, err
 	}
 	return connectOutput{
@@ -278,13 +291,32 @@ func selectConnect(home standinghome.Home, teamID, base string) (connectSelectio
 
 // lockedSelection reads the selection under the home's write lock and
 // releases the lock before any request.
-func lockedSelection(home standinghome.Home, teamID, base string) (connectSelection, ed25519.PrivateKey, error) {
+func lockedSelection(home standinghome.Home, teamID, base string, expect func(connectSelection) error) (connectSelection, ed25519.PrivateKey, error) {
 	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
 	if err != nil {
 		return connectSelection{}, nil, fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
 	}
 	defer lock.Close()
-	return selectConnect(home, teamID, base)
+	selection, key, err := selectConnect(home, teamID, base)
+	if err != nil {
+		return connectSelection{}, nil, expectedSelectionError(expect, err)
+	}
+	if expect != nil {
+		if err := expect(selection); err != nil {
+			return connectSelection{}, nil, err
+		}
+	}
+	return selection, key, nil
+}
+
+// expectedSelectionError is a selection error as a guarded connect answers
+// it: a crossed local registry is a seat_binding_mismatch; every other
+// error, and every error of an ordinary connect, passes as it is.
+func expectedSelectionError(expect func(connectSelection) error, err error) error {
+	if expect != nil && standinghome.CrossedRegistry(err) {
+		return seatBindingMismatch("the home's own records disagree on its team's registry: %v", err)
+	}
+	return err
 }
 
 // afterConnectSent runs between the connect request and recording its
@@ -306,7 +338,7 @@ var saveConnectedWorkspace = awconfig.SaveWorktreeWorkspaceTo
 // registry, and no other service recorded meanwhile. An update this connect
 // began and was interrupted in is completed by running it again; until then
 // standinghome.LoadService refuses the home.
-func recordConnect(home standinghome.Home, selection connectSelection, base, hostname string, resp *connectResponse) error {
+func recordConnect(home standinghome.Home, selection connectSelection, base, hostname string, resp *connectResponse, expect func(connectSelection) error) error {
 	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
 	if err != nil {
 		return fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
@@ -317,9 +349,12 @@ func recordConnect(home standinghome.Home, selection connectSelection, base, hos
 	return awconfig.UpdateCredentials(home.Root, op, func(begin func() error) error {
 		current, _, err := selectConnect(home, selection.teamID, base)
 		if err != nil {
-			return err
+			return expectedSelectionError(expect, err)
 		}
 		if !current.same(selection) {
+			if expect != nil {
+				return seatBindingMismatch("the membership in %s changed while connecting; nothing was recorded", selection.teamID)
+			}
 			return fmt.Errorf("the membership in %s changed while connecting; connect again", selection.teamID)
 		}
 		if err := begin(); err != nil {
@@ -411,12 +446,28 @@ func readTeamServer(ctx context.Context, home standinghome.Home, resolver awid.T
 // homeTeamRead reads the team with the home's own keys; a fresh home holds no
 // key, so its read of the team is anonymous.
 func homeTeamRead(home standinghome.Home, domain, team, teamID string) teamRead {
+	return homeTeamReadWithController(home, domain, team, teamID, true)
+}
+
+// Hosted invitation consumers may read with their selected identity, but never
+// borrow a locally held team key as an alternative authority.
+func homeTeamReadWithController(home standinghome.Home, domain, team, teamID string, controller bool) teamRead {
 	return func(ctx context.Context, client *awid.RegistryClient, pin string) (*awid.RegistryTeam, error) {
 		var signers []ed25519.PrivateKey
 		if home.State == standinghome.StateStanding {
 			var err error
-			if signers, err = teamReadSigners(home.Root, domain, team); err != nil {
-				return nil, err
+			if controller {
+				if signers, err = teamReadSigners(home.Root, domain, team); err != nil {
+					return nil, err
+				}
+			} else {
+				key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return nil, err
+				}
+				if key != nil {
+					signers = append(signers, key)
+				}
 			}
 		}
 		var current *awid.RegistryTeam
@@ -450,12 +501,22 @@ func readTeamServerWith(ctx context.Context, resolver awid.TXTResolver, pin, dom
 		return nil, fmt.Errorf("read team server for %s: %w", teamID, err)
 	}
 	current, err := readTeam(ctx, client, pin)
+	public := privateTeamMetadataRefusal(err)
+	var teamKey string
+	if public {
+		teamKey, err = readPublicTeamRoutingKey(ctx, client, resolver, pin, domain, team, teamID)
+	} else if err == nil {
+		teamKey = strings.TrimSpace(current.TeamDIDKey)
+	}
 	if err != nil {
 		return nil, err
 	}
-	verified, err := awid.VerifyTeamServerRecord(stored.Record, stored.Signature, teamID, strings.TrimSpace(current.TeamDIDKey), time.Now())
+	verified, err := awid.VerifyTeamServerRecord(stored.Record, stored.Signature, teamID, teamKey, time.Now())
 	if err != nil {
-		return nil, fmt.Errorf("team server record for %s does not verify: %w", teamID, err)
+		if public {
+			return nil, teamRoutingMismatch(teamID, err)
+		}
+		return nil, withErrorCode(codeTeamRoutingMismatch, fmt.Errorf("team server record for %s does not verify: %w; ask the team operator to republish its signed server record", teamID, err))
 	}
 	return verified, nil
 }
@@ -487,34 +548,80 @@ func postConnect(ctx context.Context, base string, signingKey ed25519.PrivateKey
 	}
 	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})
 	if identity != nil {
-		if _, required, err := identity.Statement(ctx, teamRegistry); err != nil {
+		if err := attachConnectIDStanding(ctx, client, identity, teamRegistry); err != nil {
 			return nil, err
-		} else if required {
-			client.SetConnectIDStandingSource(connectIDStanding{identity: identity, teamRegistry: teamRegistry})
 		}
 	}
 	return sendConnect(ctx, client, body)
 }
 
+// attachConnectIDStanding gives client's connect the holder's ID statement
+// alone when identity's registry is not teamRegistry; with the same registry
+// it attaches nothing and makes no request.
+func attachConnectIDStanding(ctx context.Context, client *awid.Client, identity awid.IDStatementSource, teamRegistry string) error {
+	if _, required, err := identity.Statement(ctx, teamRegistry); err != nil {
+		return err
+	} else if required {
+		client.SetConnectIDStandingSource(connectIDStanding{identity: identity, teamRegistry: teamRegistry})
+	}
+	return nil
+}
+
+// connectMaxWaits bounds the times one connect waits for the service.
+const connectMaxWaits = 6
+
 // sendConnect sends the connect request with client and decodes the answer.
+// A service that has not met the holder's registry starts following it at the
+// first connect and answers standing_unavailable until it has read it: connect
+// waits the time the service asks for and tries again.
 func sendConnect(ctx context.Context, client *awid.Client, body connectRequest) (*connectResponse, error) {
+	for waits := 0; ; waits++ {
+		result, again, err := tryConnect(ctx, client, body)
+		if err == nil || again == 0 || waits == connectMaxWaits {
+			return result, err
+		}
+		if waits == 0 {
+			fmt.Fprintln(os.Stderr, "The service cannot check your ID yet; waiting.")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(again):
+		}
+	}
+}
+
+// tryConnect is one connect request. A refusal for standing the service cannot
+// check yet also answers how long the service asks to wait.
+func tryConnect(ctx context.Context, client *awid.Client, body connectRequest) (*connectResponse, time.Duration, error) {
 	resp, err := client.DoRaw(ctx, http.MethodPost, "/v1/connect", "application/json", body)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	data, err := awid.ReadAllBounded(resp.Body, awid.MaxResponseSize)
 	if err != nil {
-		return nil, fmt.Errorf("read connect response: %w", err)
+		return nil, 0, fmt.Errorf("read connect response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("POST /v1/connect returned %d: %s", resp.StatusCode, awid.SanitizeErrorText(string(data)))
+		refusal := fmt.Errorf("POST /v1/connect returned %d: %s", resp.StatusCode, awid.SanitizeErrorText(string(data)))
+		var answer struct {
+			Detail struct {
+				Code string `json:"code"`
+			} `json:"detail"`
+		}
+		wait, hinted := retryAfterHint(resp.Header.Get("Retry-After"))
+		if resp.StatusCode == http.StatusServiceUnavailable && hinted && wait <= 10*time.Second &&
+			json.Unmarshal(data, &answer) == nil && answer.Detail.Code == "standing_unavailable" {
+			return nil, wait, refusal
+		}
+		return nil, 0, refusal
 	}
 	var result connectResponse
 	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("decode connect response: %w", err)
+		return nil, 0, fmt.Errorf("decode connect response: %w", err)
 	}
-	return &result, nil
+	return &result, 0, nil
 }
 
 // upsertWorkspaceMembership is aw's upsertWorkspaceMembershipCache

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -48,7 +49,7 @@ func TestBundledRunnerRefusesAnInitLineNamingNoAW(t *testing.T) {
 	if err := os.MkdirAll(terminalHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), Framework: frameworktest.Write(t, oats)})
 	defer child.Stop()
 	// Encrypted mail makes a running child decrypt through aw, so an aw on
 	// PATH would run here if the child ran any.
@@ -96,7 +97,7 @@ func TestBundledRunnerRefusesABindingNamingNoPinStore(t *testing.T) {
 	if err := os.MkdirAll(terminalHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{AWCommand: writeFakeAW(t, root, ""), OatsBin: oats})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{AWCommand: writeFakeAW(t, root, ""), Framework: frameworktest.Write(t, oats)})
 	defer child.Stop()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -119,10 +120,9 @@ func TestWakeStartsNoWorkerWithoutItsOwnExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := filepath.Join(root, "node-started")
-	writeFakeNode(t, root, "#!/bin/sh\n: > "+shellQuoteForTest(started)+"\nprintf '{\"type\":\"status\",\"ready\":true,\"readiness_state\":\"idle\"}\\n'\nwhile IFS= read -r line; do :; done\n")
+	framework := writeFakeNode(t, "#!/bin/sh\n: > "+shellQuoteForTest(started)+"\nprintf '{\"type\":\"status\",\"ready\":true,\"readiness_state\":\"idle\"}\\n'\nwhile IFS= read -r line; do :; done\n")
 	awLog := filepath.Join(root, "aw.log")
 	writeFakeAW(t, root, awLog)
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	unavailable := errors.New("the executable path is unavailable")
 	previous := selfExecutable
 	selfExecutable = func() (string, error) { return "", unavailable }
@@ -140,7 +140,7 @@ func TestWakeStartsNoWorkerWithoutItsOwnExecutable(t *testing.T) {
 	if err := store.SaveRegistration(Registration{Home: home, IdentityHome: grantHome, Delivery: DeliverySession, RegisteredAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
+	broker, cancel := liveBroker(t, Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
 	defer cancel()
 	waitForInstance(t, broker, home, func(inst InstanceStatus) bool {
 		return strings.Contains(inst.LastError, unavailable.Error()) && !inst.ChannelCore.Running

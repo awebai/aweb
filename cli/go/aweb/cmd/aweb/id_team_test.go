@@ -310,3 +310,11 @@ func TestIDTeamMembersUsesTheIdentityPinOfAnAddresslessMember(t *testing.T) {
 		t.Fatalf("members %+v, want seat", answer)
 	}
 }
+
+// memberNamed admits a local seat to the team under alias and returns its
+// standing home, pinned to the team's registry.
+func (w *teamWorld) memberNamed(t *testing.T, ctx context.Context, alias string) string {
+	t.Helper()
+	key := newKey(t)
+	return memberHome(t, w.stack.RegistryURL, w.teamID, alias, key, w.admit(t, ctx, alias, key))
+}

@@ -103,7 +103,7 @@ func TestAgentAdmissionResponseClosedVariants(t *testing.T) {
 		code   string
 	}{
 		{400, "malformed"}, {401, "possession_unproved"}, {404, "invitation_unknown"},
-		{409, "commitment_mismatch"}, {409, "invitation_already_accepted"},
+		{409, "commitment_mismatch"}, {409, "invitation_already_accepted"}, {409, "team_not_in_service_custody"},
 		{410, "invitation_expired"}, {410, "invitation_revoked"}, {503, "evidence_unavailable"},
 	} {
 		t.Run(fmt.Sprintf("pre-slot/%d/%s", c.status, c.code), func(t *testing.T) {
@@ -348,6 +348,25 @@ func TestAgentAdmissionResponseDecodesActualHTTPWithoutPromoting202(t *testing.T
 		_, claimed := decoded.AdmittedClaim()
 		if err != nil || claimed != (status == 200) {
 			t.Fatal("HTTP wire result promoted the wrong variant")
+		}
+	}
+}
+
+func TestAgentAdmissionCustodyRefusalIsOnlyAClosedPreSlot409(t *testing.T) {
+	for _, status := range []int{200, 202, 400, 401, 403, 404, 409, 410, 503} {
+		for _, extra := range []string{"", "invite_id", "admission_id", "certificate_id", "token"} {
+			m := map[string]any{"code": "team_not_in_service_custody"}
+			if extra != "" {
+				m[extra] = "must-not-be-disclosed"
+			}
+			got, err := DecodeAgentAdmissionResponse(status, admissionJSON(t, m))
+			if status == 409 && extra == "" {
+				if err != nil || got.Kind() != AgentAdmissionCodeOnly || got.Fields() != (AgentAdmissionResponseFields{HTTPStatus: 409, Code: "team_not_in_service_custody"}) {
+					t.Fatalf("closed pre-slot refusal: %v", err)
+				}
+			} else if !errors.Is(err, ErrInvalidAgentAdmissionResponse) {
+				t.Fatalf("crossed refusal accepted: HTTP %d extra %q", status, extra)
+			}
 		}
 	}
 }

@@ -92,6 +92,7 @@ def _make_standalone_lifespan():
                 redis=redis,
                 backend=settings.rate_limit_backend,
             )
+            app.state.rate_limits = settings.rate_limits
             app.state.awid_service_token = settings.service_token
             app.state.db_schema = settings.db_schema
             yield
@@ -123,6 +124,7 @@ def _make_library_lifespan(
             redis=redis,
             backend=settings.rate_limit_backend,
         )
+        app.state.rate_limits = settings.rate_limits
         app.state.awid_service_token = settings.service_token
         app.state.db_schema = db_infra.schema
         try:

@@ -9,11 +9,11 @@ import (
 	"strings"
 )
 
-// MembershipHandback is a person's team certificate as its holder handed it
+// MembershipHandback is a team certificate as its holder handed it
 // on: the exact bytes the team's registry serves for it, with the registry
 // they came from, their team, their certificate ID and their SHA-256. It is
 // public: it proves membership to a reader, and grants no authority to act as
-// the person.
+// its subject.
 type MembershipHandback struct {
 	RegistryURL       string
 	TeamID            string
@@ -31,6 +31,14 @@ type ExpectedMembership struct {
 	TeamID       string
 	PersonDIDAW  string
 	PersonDIDKey string
+}
+
+// ExpectedAgentMembership names a registered agent's verified current key
+// and the exact certificate selected for its team. The caller separately
+// verifies the agent's current identity, address and responsible owner.
+type ExpectedAgentMembership struct {
+	RegistryURL, TeamID, CertificateID string
+	AgentDIDAW, AgentDIDKey            string
 }
 
 // MembershipHandbackCode identifies why a handback proves no membership
@@ -66,15 +74,74 @@ func membershipRefusal(code MembershipHandbackCode, format string, args ...any) 
 // status read at the expected registry: registered, unrevoked and signed by
 // the team's current key. No key is loaded and nothing is written.
 func (c *RegistryClient) CheckMembershipHandback(ctx context.Context, handback MembershipHandback, expected ExpectedMembership) (*TeamCertificate, error) {
-	if strings.TrimSpace(expected.RegistryURL) == "" {
-		return nil, membershipRefusal(MembershipRegistryRequired, "no registry is bound for team %s; membership is read only at the bound registry", expected.TeamID)
+	cert, err := handback.Check(expected)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.CheckCurrentTeamCertificate(ctx, CurrentTeamCertificateCheck{RegistryURL: expected.RegistryURL, Certificate: cert}); err != nil {
+		var current *CurrentTeamCertificateError
+		if errors.As(err, &current) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("check membership of %s in %s: %w", expected.PersonDIDAW, expected.TeamID, err)
+	}
+	return cert, nil
+}
+
+// CheckAgentMembershipHandback verifies the exact current certificate for
+// the selected agent. It performs only the ordinary certificate status read.
+func (c *RegistryClient) CheckAgentMembershipHandback(ctx context.Context, handback MembershipHandback, expected ExpectedAgentMembership) (*TeamCertificate, error) {
+	cert, err := handback.CheckAgent(expected)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.CheckCurrentTeamCertificate(ctx, CurrentTeamCertificateCheck{RegistryURL: expected.RegistryURL, Certificate: cert}); err != nil {
+		return nil, err
+	}
+	return cert, nil
+}
+
+// CheckAgent checks the handback's exact signed membership without I/O.
+func (handback MembershipHandback) CheckAgent(expected ExpectedAgentMembership) (*TeamCertificate, error) {
+	cert, err := handback.checkCertificate(expected.RegistryURL, expected.TeamID)
+	if err != nil {
+		return nil, err
+	}
+	if cert.CertificateID != expected.CertificateID {
+		return nil, membershipRefusal(MembershipHandbackMismatch, "the handed-back certificate does not match the selected agent certificate")
+	}
+	if !RegisteredIDValid(expected.AgentDIDAW) || expected.AgentDIDKey == "" ||
+		cert.MemberDIDAW != expected.AgentDIDAW || cert.MemberDIDKey != expected.AgentDIDKey ||
+		NormalizeIdentityScope(cert.IdentityScope) != IdentityModeGlobal {
+		return nil, membershipRefusal(MembershipMemberMismatch, "the certificate does not name the selected global agent and current key")
+	}
+	return cert, nil
+}
+
+// Check is CheckMembershipHandback's reading of the handback alone, with no
+// registry read: the certificate it carries, when it is expected's.
+func (handback MembershipHandback) Check(expected ExpectedMembership) (*TeamCertificate, error) {
+	cert, err := handback.checkCertificate(expected.RegistryURL, expected.TeamID)
+	if err != nil {
+		return nil, err
+	}
+	if cert.MemberDIDAW != expected.PersonDIDAW || cert.MemberDIDKey != expected.PersonDIDKey || NormalizeIdentityScope(cert.IdentityScope) != IdentityModeGlobal {
+		return nil, membershipRefusal(MembershipMemberMismatch, "the certificate names member %s %s (%s), not the bound person %s at current key %s (%s)",
+			cert.MemberDIDAW, cert.MemberDIDKey, cert.IdentityScope, expected.PersonDIDAW, expected.PersonDIDKey, IdentityModeGlobal)
+	}
+	return cert, nil
+}
+
+func (handback MembershipHandback) checkCertificate(registryURL, teamID string) (*TeamCertificate, error) {
+	if strings.TrimSpace(registryURL) == "" {
+		return nil, membershipRefusal(MembershipRegistryRequired, "no registry is bound for team %s; membership is read only at the bound registry", teamID)
 	}
 	sum := sha256.Sum256([]byte(handback.Certificate))
 	if hex.EncodeToString(sum[:]) != handback.CertificateSHA256 {
 		return nil, membershipRefusal(MembershipHandbackDigestMismatch, "the handed-back certificate's bytes do not match their SHA-256 %s", handback.CertificateSHA256)
 	}
-	if handback.RegistryURL != expected.RegistryURL || handback.TeamID != expected.TeamID {
-		return nil, membershipRefusal(MembershipHandbackMismatch, "the handback is for team %s at %s, not the bound team %s at %s", handback.TeamID, handback.RegistryURL, expected.TeamID, expected.RegistryURL)
+	if handback.RegistryURL != registryURL || handback.TeamID != teamID {
+		return nil, membershipRefusal(MembershipHandbackMismatch, "the handback is for team %s at %s, not the bound team %s at %s", handback.TeamID, handback.RegistryURL, teamID, registryURL)
 	}
 	cert, err := DecodeTeamCertificateHeader(strings.TrimSpace(handback.Certificate))
 	if err != nil {
@@ -83,21 +150,8 @@ func (c *RegistryClient) CheckMembershipHandback(ctx context.Context, handback M
 	if strings.TrimSpace(cert.CertificateID) == "" || strings.TrimSpace(cert.Team) == "" {
 		return nil, membershipRefusal(MembershipHandbackInvalid, "the handed-back certificate is not a team certificate: it names no certificate ID or team")
 	}
-	if cert.Team != expected.TeamID || cert.CertificateID != handback.CertificateID {
-		return nil, membershipRefusal(MembershipHandbackMismatch, "the handed-back certificate is %s of %s, not %s of the bound team %s", cert.CertificateID, cert.Team, handback.CertificateID, expected.TeamID)
-	}
-	// A registered person is a member at global scope, as every address-backed
-	// member is (id team add-member).
-	if cert.MemberDIDAW != expected.PersonDIDAW || cert.MemberDIDKey != expected.PersonDIDKey || NormalizeIdentityScope(cert.IdentityScope) != IdentityModeGlobal {
-		return nil, membershipRefusal(MembershipMemberMismatch, "the certificate names member %s %s (%s), not the bound person %s at current key %s (%s)",
-			cert.MemberDIDAW, cert.MemberDIDKey, cert.IdentityScope, expected.PersonDIDAW, expected.PersonDIDKey, IdentityModeGlobal)
-	}
-	if err := c.CheckCurrentTeamCertificate(ctx, CurrentTeamCertificateCheck{RegistryURL: expected.RegistryURL, Certificate: cert}); err != nil {
-		var current *CurrentTeamCertificateError
-		if errors.As(err, &current) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("check membership of %s in %s: %w", expected.PersonDIDAW, expected.TeamID, err)
+	if cert.Team != teamID || cert.CertificateID != handback.CertificateID {
+		return nil, membershipRefusal(MembershipHandbackMismatch, "the handed-back certificate is %s of %s, not %s of the bound team %s", cert.CertificateID, cert.Team, handback.CertificateID, teamID)
 	}
 	return cert, nil
 }

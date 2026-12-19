@@ -478,6 +478,13 @@ func pinnedRegistry(home Home, team string, recorded ...string) (string, error) 
 	return registry, nil
 }
 
+// CrossedRegistry reports whether err is a home's own records naming two
+// registries that disagree: a known conflict, not a read that failed.
+func CrossedRegistry(err error) bool {
+	var crossed *crossedRegistryError
+	return errors.As(err, &crossed)
+}
+
 // crossedRegistryError is two recorded registries that disagree.
 type crossedRegistryError struct{ root, team, named, pinned string }
 

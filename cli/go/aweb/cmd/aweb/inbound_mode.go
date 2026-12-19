@@ -29,7 +29,7 @@ type inboundModeOutput struct {
 func newInboundModeCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "inbound-mode [open|team-and-contacts|contacts-only]",
-		Short: "Show or set the current agent's inbound delivery mode",
+		Short: "Show or set who may write to an agent",
 		Long: "Show or set the current agent's inbound delivery mode.\n\n" +
 			"open accepts valid routed senders. team-and-contacts accepts verified teammates\n" +
 			"and exact active contacts. contacts-only accepts only exact active identity\n" +

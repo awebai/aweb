@@ -9,3 +9,7 @@ import "errors"
 func readSeatBindingFileBytes(path string, limit int) ([]byte, error) {
 	return nil, errors.New("seat-binding files are not supported on Windows")
 }
+
+func readSeatBindingPrivateFileBytes(path string, limit int) ([]byte, error) {
+	return nil, errors.New("seat-binding files are not supported on Windows")
+}

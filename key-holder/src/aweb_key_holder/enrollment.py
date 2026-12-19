@@ -30,11 +30,13 @@ from approval_service.verify import Trust
 from approval_service.wire import domain, validate, validate_site
 from awid.controller_signing import ControllerSigningContext, parse_controller_object
 from awid.did import public_key_from_did, stable_id_from_did_key
-from awid.id_certificates import id_certificate_id
+from awid.id_certificates import id_certificate_id, strict_did_key
 from awid.log import require_canonical_server_origin
+from awid.team_server_record import TeamServerRecordError, canonical_team_server_url
 from awid.registry import DIDKeyNotFoundError
 from jsonschema import ValidationError
 
+from .invitations import IssuanceInvitations
 from .keys import Refused
 
 
@@ -49,7 +51,7 @@ def expired_pending(row):
     )
 
 
-class Holder:
+class Holder(IssuanceInvitations):
     def __init__(
         self,
         store,
@@ -60,7 +62,11 @@ class Holder:
         rp_id=None,
         grading=None,
         human_approval_config=None,
+        mailbox_verifiers=None,
     ):
+        """``mailbox_verifiers`` maps each email verifier base URL this issuer
+        trusts to its statement key (did:key); issuance invitations under the
+        verified-email policy may name only these."""
         with store._connection() as db:
             store._refuse_legacy_configuration(db)
         self.human_approval_config = human_approval_config
@@ -84,6 +90,16 @@ class Holder:
             except (ValueError, TypeError, ValidationError) as error:
                 raise Refused("enforcer_origin_invalid") from error
         require_canonical_server_origin(origin)
+        self.mailbox_verifiers = dict(mailbox_verifiers or {})
+        for verifier, key in self.mailbox_verifiers.items():
+            try:
+                canonical, _ = canonical_team_server_url(verifier)
+            except TeamServerRecordError as error:
+                raise Refused("mailbox_verifier_invalid") from error
+            if canonical != verifier:
+                raise Refused("mailbox_verifier_invalid")
+            if not strict_did_key(key):
+                raise Refused("mailbox_verifier_invalid")
         self.store, self.registry = store, registry
         self.origin, self.approval_origin, self.rp_id = origin, approval_origin, rp_id
         self.grading = grading
@@ -185,21 +201,25 @@ class Holder:
             if gate.policy.grade("organisation.human.add") is not None:
                 raise Refused("state_changed")
             gate.evaluate("organisation.human.add")
-            if (
-                self.store._descriptor(db) != root
-                or trust.namespace_issuer != root.did_key
-                or not 0 <= now() - trust.observed_at <= 60
-            ):
-                raise Refused("status_unavailable")
-            retired = db.execute(
-                "SELECT retired_at FROM enrollments WHERE person=?", (caller.identity,)
-            ).fetchone()
-            if retired is not None and retired["retired_at"] is not None:
-                raise Refused("person_retired")
+            self._check_current_person(db, trust, root, caller.identity)
             self._check_enrollment_available(db, person)
             return self._issue_person_certificate(
                 db, person, identity_key, actor=caller.key
             )
+
+    def _check_current_person(self, db, trust, root, person):
+        """A person's standing, read outside the lock, still holds under it."""
+        if (
+            self.store._descriptor(db) != root
+            or trust.namespace_issuer != root.did_key
+            or not 0 <= now() - trust.observed_at <= 60
+        ):
+            raise Refused("status_unavailable")
+        retired = db.execute(
+            "SELECT retired_at FROM enrollments WHERE person=?", (person,)
+        ).fetchone()
+        if retired is not None and retired["retired_at"] is not None:
+            raise Refused("person_retired")
 
     def _nonce_keys(self, db):
         return {
