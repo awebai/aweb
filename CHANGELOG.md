@@ -46,6 +46,17 @@
   person's signed read (`aweb mail threads --human`), which holds the home
   for moments, could fail the start of an agent. The refusal after the wait
   has the same code. See `docs/design/aweb-cli.md`.
+- The channel gives each mail and chat message its send time, and reads a
+  message again when its fetch fails (this fork). Each mail and chat message
+  that `aweb channel stdio` and the wake runner hand over carries `sent_at`,
+  the time that the server stamped on it when it was sent, in UTC, so that a
+  host that holds several can give them in the order they were sent. When the
+  read of a message fails for a reason that may pass (no answer, any 5xx, 408
+  or 429), the channel reads it again after 2 s, 5 s, 15 s and 30 s, or after
+  a longer `Retry-After` up to 60 s, and its later messages wait behind it.
+  Before, the message waited for the next stream's snapshot of unread mail, up
+  to 4 minutes. After the fifth read it does so still. See `docs/channel.md`,
+  "Mail".
 - A stopgap for a service that has no live drafts: `aweb mail draft --local`
   hands each draft to the event streams that the same user runs on the same
   machine with `aweb events stream --json --local-drafts`, over a socket in

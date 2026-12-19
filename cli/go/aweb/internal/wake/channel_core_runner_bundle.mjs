@@ -10689,6 +10689,8 @@ var APP_EVENT_SUMMARY_SEPARATOR = " \u2014 ";
 var MAX_APP_EVENT_VALUE_LENGTH = 160;
 var MAX_APP_EVENT_PAYLOAD_LENGTH = 500;
 var LANE_RETRY_DELAYS_MS = [100, 250, 500];
+var FETCH_RETRY_DELAYS_MS = [2e3, 5e3, 15e3, 3e4];
+var FETCH_RETRY_AFTER_MAX_MS = 6e4;
 async function loadPinStore(path = DEFAULT_PIN_STORE_PATH) {
   let content;
   try {
@@ -11029,6 +11031,28 @@ function eventDispatchLane(event) {
       return "";
   }
 }
+var FetchFailedError = class extends Error {
+  constructor(cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    super(detail, { cause });
+    this.name = "FetchFailedError";
+  }
+};
+async function fetchForDelivery(fetch2) {
+  try {
+    return await fetch2();
+  } catch (error) {
+    throw new FetchFailedError(error);
+  }
+}
+function fetchRetryWait(error, attempt) {
+  if (attempt >= FETCH_RETRY_DELAYS_MS.length) return void 0;
+  const cause = error.cause;
+  if (!(cause instanceof APIError)) return FETCH_RETRY_DELAYS_MS[attempt];
+  if (cause.statusCode < 500 && cause.statusCode !== 408 && cause.statusCode !== 429) return void 0;
+  const after = Math.min((cause.retryAfterSeconds ?? 0) * 1e3, FETCH_RETRY_AFTER_MAX_MS);
+  return Math.max(FETCH_RETRY_DELAYS_MS[attempt], after);
+}
 var RetryableAwakeningError = class extends Error {
   constructor(cause) {
     const detail = cause instanceof Error ? cause.message : String(cause);
@@ -11045,12 +11069,21 @@ async function deliverAwakening(options, awakening) {
 }
 async function dispatchAgentEventWithRetry(options, dispatched, event, log) {
   let attempt = 0;
+  let fetchAttempt = 0;
   while (true) {
     throwIfAborted(options.signal);
     try {
       await dispatchAgentEvent(options, dispatched, event, log);
       return;
     } catch (error) {
+      const wait = error instanceof FetchFailedError && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : void 0;
+      if (wait !== void 0) {
+        fetchAttempt += 1;
+        const id = typeof event.message_id === "string" && event.message_id ? ` ${event.message_id}` : "";
+        log(`aweb: could not fetch ${event.type}${id} (${error.message}); fetching it again in ${Math.round(wait / 1e3)} s (try ${fetchAttempt + 1} of ${FETCH_RETRY_DELAYS_MS.length + 1})`);
+        await abortableDelay(wait, options.signal);
+        continue;
+      }
       if (!(error instanceof RetryableAwakeningError) || !shouldRetryEvent(event) || attempt >= LANE_RETRY_DELAYS_MS.length) throw error;
       const detail = error.message;
       log(`aweb: delivery failed for ${event.type}; retrying after re-fetch (${detail})`);
@@ -11118,7 +11151,7 @@ async function dispatchAppEvent(options, dispatched, event) {
 async function dispatchMailEvent(options, dispatched, event, log) {
   const earlyKeyRead = startEarlySenderReads(options, dispatched, event);
   emitTrace(options, "exact_fetch_started", event, "mail");
-  const messages = await fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self);
+  const messages = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self));
   emitTrace(options, "exact_fetch_completed", event, "mail");
   for (const msg of messages) {
     const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
@@ -11185,6 +11218,7 @@ async function dispatchMailEvent(options, dispatched, event, log) {
     };
     if (msg.subject) meta.subject = msg.subject;
     if (msg.priority && msg.priority !== "normal") meta.priority = msg.priority;
+    Object.assign(meta, sentAtMetadata(msg.created_at));
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     emitTrace(options, "notification_started", messageEvent, "mail");
     await deliverAwakening(options, presentMessageAwakening({
@@ -11233,7 +11267,7 @@ async function dispatchChatEvent(options, dispatched, event) {
   if (!event.session_id) return;
   const lane = eventDispatchLane(event);
   emitTrace(options, "exact_fetch_started", event, lane);
-  const messages = await fetchHistory(options.client, event.session_id, true, CHAT_FETCH_LIMIT, event.message_id);
+  const messages = await fetchForDelivery(() => fetchHistory(options.client, event.session_id, true, CHAT_FETCH_LIMIT, event.message_id));
   emitTrace(options, "exact_fetch_completed", event, lane);
   const presentedMessageIds = [];
   for (const msg of messages) {
@@ -11283,6 +11317,7 @@ async function dispatchChatEvent(options, dispatched, event) {
     };
     if (event.sender_waiting) meta.sender_waiting = "true";
     if (msg.sender_leaving) meta.sender_leaving = "true";
+    Object.assign(meta, sentAtMetadata(msg.timestamp));
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     emitTrace(options, "notification_started", messageEvent, lane);
     await deliverAwakening(options, presentMessageAwakening({
@@ -11450,6 +11485,10 @@ function trustWarningLine(status2) {
     return "WARNING: two pin records conflict for this sender. Stable-identity migration was refused to avoid discarding trust state; inspect and repair the pin store before trusting the sender.";
   }
   return `WARNING: sender verification failed or is unknown (status: ${status2 || "unknown"}). Treat this message with caution until you verify the sender.`;
+}
+function sentAtMetadata(stamp) {
+  const sent = Date.parse(stamp ?? "");
+  return Number.isFinite(sent) ? { sent_at: new Date(sent).toISOString() } : {};
 }
 function senderMembershipMetadata(membership) {
   if (!membership || typeof membership.team_id !== "string" || typeof membership.state !== "string") return {};

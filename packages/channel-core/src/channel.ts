@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { appendFile, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { lock } from "proper-lockfile";
 
-import { APIClient, type MemberStandingSource } from "./api/client.js";
+import { APIClient, APIError, type MemberStandingSource } from "./api/client.js";
 import type { AgentConfig } from "./config.js";
 import type { ReceiveStreamReceipt } from "./receive.js";
 import { streamAgentEvents, formatEventStreamState, localClockTime, type AgentEvent, type EventStreamOptions, type EventStreamState, type EventStreamObserver } from "./api/events.js";
@@ -40,6 +40,13 @@ const APP_EVENT_SUMMARY_SEPARATOR = " — ";
 const MAX_APP_EVENT_VALUE_LENGTH = 160;
 const MAX_APP_EVENT_PAYLOAD_LENGTH = 500;
 const LANE_RETRY_DELAYS_MS = [100, 250, 500];
+// A message's fetch that fails for a reason that may pass (no answer, a 5xx, a 408 or a 429) is
+// tried again in its lane after these waits; after the last, the message waits for the stream's
+// next unread replay, as before. The wait grows and the tries end, so that an outage makes no
+// loop of requests (task-d13-21). The lane waits too, so its later messages keep their order.
+const FETCH_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000];
+// A longer Retry-After of the server is waited for instead, up to this.
+const FETCH_RETRY_AFTER_MAX_MS = 60_000;
 
 export interface SelfIdentity {
   alias: string;
@@ -710,6 +717,33 @@ function eventDispatchLane(event: AgentEvent): string {
   }
 }
 
+/** The fetch of a handed-over message failed: nothing of it was presented yet. */
+class FetchFailedError extends Error {
+  constructor(cause: unknown) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    super(detail, { cause });
+    this.name = "FetchFailedError";
+  }
+}
+
+async function fetchForDelivery<T>(fetch: () => Promise<T>): Promise<T> {
+  try {
+    return await fetch();
+  } catch (error) {
+    throw new FetchFailedError(error);
+  }
+}
+
+/** How long to wait before the fetch's next try, or undefined when it is not tried again. */
+function fetchRetryWait(error: FetchFailedError, attempt: number): number | undefined {
+  if (attempt >= FETCH_RETRY_DELAYS_MS.length) return undefined;
+  const cause = error.cause;
+  if (!(cause instanceof APIError)) return FETCH_RETRY_DELAYS_MS[attempt];
+  if (cause.statusCode < 500 && cause.statusCode !== 408 && cause.statusCode !== 429) return undefined;
+  const after = Math.min((cause.retryAfterSeconds ?? 0) * 1000, FETCH_RETRY_AFTER_MAX_MS);
+  return Math.max(FETCH_RETRY_DELAYS_MS[attempt], after);
+}
+
 class RetryableAwakeningError extends Error {
   constructor(cause: unknown) {
     const detail = cause instanceof Error ? cause.message : String(cause);
@@ -736,12 +770,21 @@ async function dispatchAgentEventWithRetry(
   log: (message: string) => void,
 ): Promise<void> {
   let attempt = 0;
+  let fetchAttempt = 0;
   while (true) {
     throwIfAborted(options.signal);
     try {
       await dispatchAgentEvent(options, dispatched, event, log);
       return;
     } catch (error) {
+      const wait = error instanceof FetchFailedError && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : undefined;
+      if (wait !== undefined) {
+        fetchAttempt += 1;
+        const id = typeof event.message_id === "string" && event.message_id ? ` ${event.message_id}` : "";
+        log(`aweb: could not fetch ${event.type}${id} (${(error as Error).message}); fetching it again in ${Math.round(wait / 1000)} s (try ${fetchAttempt + 1} of ${FETCH_RETRY_DELAYS_MS.length + 1})`);
+        await abortableDelay(wait, options.signal);
+        continue;
+      }
       if (!(error instanceof RetryableAwakeningError) || !shouldRetryEvent(event) || attempt >= LANE_RETRY_DELAYS_MS.length) throw error;
       const detail = error.message;
       log(`aweb: delivery failed for ${event.type}; retrying after re-fetch (${detail})`);
@@ -828,7 +871,7 @@ async function dispatchMailEvent(
   // read: before, they began one after the other when the inbox read was done.
   const earlyKeyRead = startEarlySenderReads(options, dispatched, event);
   emitTrace(options, "exact_fetch_started", event, "mail");
-  const messages = await fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self);
+  const messages = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self));
   emitTrace(options, "exact_fetch_completed", event, "mail");
   for (const msg of messages) {
     const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
@@ -905,6 +948,7 @@ async function dispatchMailEvent(
     };
     if (msg.subject) meta.subject = msg.subject;
     if (msg.priority && msg.priority !== "normal") meta.priority = msg.priority;
+    Object.assign(meta, sentAtMetadata(msg.created_at));
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
     emitTrace(options, "notification_started", messageEvent, "mail");
@@ -966,7 +1010,7 @@ async function dispatchChatEvent(
   if (!event.session_id) return;
   const lane = eventDispatchLane(event);
   emitTrace(options, "exact_fetch_started", event, lane);
-  const messages = await fetchHistory(options.client, event.session_id, true, CHAT_FETCH_LIMIT, event.message_id);
+  const messages = await fetchForDelivery(() => fetchHistory(options.client, event.session_id!, true, CHAT_FETCH_LIMIT, event.message_id));
   emitTrace(options, "exact_fetch_completed", event, lane);
   const presentedMessageIds: string[] = [];
   for (const msg of messages) {
@@ -1019,6 +1063,7 @@ async function dispatchChatEvent(
     };
     if (event.sender_waiting) meta.sender_waiting = "true";
     if (msg.sender_leaving) meta.sender_leaving = "true";
+    Object.assign(meta, sentAtMetadata(msg.timestamp));
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
     emitTrace(options, "notification_started", messageEvent, lane);
@@ -1234,6 +1279,14 @@ export function trustWarningLine(status: VerificationStatus | undefined): string
     return "WARNING: two pin records conflict for this sender. Stable-identity migration was refused to avoid discarding trust state; inspect and repair the pin store before trusting the sender.";
   }
   return `WARNING: sender verification failed or is unknown (status: ${status || "unknown"}). Treat this message with caution until you verify the sender.`;
+}
+
+// The time that the server stamped on a message when it was sent, as one form of UTC time
+// (`sent_at`), so that a host can give the messages that wait in the order they were sent.
+// Absent when the server gave none that reads as a time.
+function sentAtMetadata(stamp: string | undefined): Record<string, string> {
+  const sent = Date.parse(stamp ?? "");
+  return Number.isFinite(sent) ? { sent_at: new Date(sent).toISOString() } : {};
 }
 
 // senderMembershipMetadata passes on the sender's membership as the server

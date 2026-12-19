@@ -13,7 +13,7 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
   BRIDGE_MARKER, BRIDGE_RULES, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, isStreamBridge, markReadArgs, modelThinkingOptions,
-  readAwakening, readBridgeArgs, readMailEvent, replyTarget, runBridge, stepText, stepWords,
+  nextTurn, readAwakening, readBridgeArgs, readMailEvent, replyTarget, runBridge, stepText, stepWords,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 
 const CAPABILITY = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging", import.meta.url));
@@ -706,10 +706,11 @@ test("a mail of the seat's person that waits goes first: the person's keep their
   assert.deepEqual(order(r.given), ["Start.", nth(2), nth(5), nth(1), nth(3), nth(4)], r.shown);
   assert.deepEqual(acts(r).filter((a) => a.startsWith("reply")), [nth(2), nth(5), nth(1), nth(3), nth(4)].map((id) => `reply ${id}`));
 
-  // While the seat's client cannot say who the person is, the mails keep the order they came in.
+  // While the seat's client cannot say who the person is, the mails keep the order they came in
+  // (these carry no send time).
   const unknown = await bridge(t, { prompt: "Start.", awakenings: MIXED, turns: [[START, { wait: 600 }, text(0, "Started.")], ...answers], files: ["no-person"], stopAfterMs: 8000 });
   assert.deepEqual(order(unknown.given), ["Start.", nth(1), nth(2), nth(3), nth(4), nth(5)], unknown.shown);
-  assert.match(unknown.shown, /the seat's person is not known \(aweb: the registry did not answer\): messages wait in the order they came/);
+  assert.match(unknown.shown, /the seat's person is not known \(aweb: the registry did not answer\): messages wait in the order they were sent/);
 
   // Across a stop: the start's own prompt, then the person's mails that waited, then the others.
   const busy = await bridge(t, { prompt: "Start.", awakenings: MIXED, turns: [[START, { wait: 5000 }, text(0, "Started.")]], stopAfterMs: 600 });
@@ -724,6 +725,48 @@ test("a person's mail that comes while two agents' mails wait goes first, and th
   const person = MIXED[1];
   const r = await bridge(t, { prompt: "Start.", awakenings: [agentA, agentB, person], turns: [[START, { wait: 600 }, text(0, "Started.")], ...answers.slice(0, 3)], stopAfterMs: 8000 });
   assert.deepEqual(order(r.given), ["Start.", nth(2), nth(1), nth(6)], r.shown);
+});
+
+// The expert's word on task-d13-21 (19 December 2026): mails arrive in the order that they were
+// sent, right after the current turn, and a person's mail never waits behind a later mail. The
+// channel hands a mail over late when its fetch is tried again; each mail carries its send time
+// (`sent_at`), and the bridge gives the mails that wait by it, the person's first. A mail with no
+// send time (a channel from before it) has the time that it came.
+const at = (seconds) => new Date(Date.parse("2026-12-19T15:01:10Z") + seconds * 1000).toISOString();
+const FROM_PERSON_META = { verified: "true", responsibility: said(PERSON, "human") };
+const SENT = [
+  mail({ message_id: nth(1), from: "acme.com/an-agent", verified: "true", responsibility: said(PERSON, "agent"), sent_at: at(5) }, "An agent's, sent second."),
+  mail({ message_id: nth(2), from: "acme.com/an-agent", verified: "true", responsibility: said(PERSON, "agent"), sent_at: at(0) }, "An agent's, sent first and handed over late."),
+  mail({ message_id: nth(3), from: "acme.com/an-agent", verified: "true", responsibility: said(PERSON, "agent") }, "An agent's, with no send time."),
+  mail({ message_id: nth(4), from: "acme.com/joan", verified: "true", responsibility: said(PERSON, "human"), sent_at: at(30) }, "The person's second."),
+  mail({ message_id: nth(5), from: "acme.com/joan", verified: "true", responsibility: said(PERSON, "human"), sent_at: at(27) }, "The person's first."),
+];
+
+test("the next turn: the prompt, then the person's, then the earliest sent; with no send time, the time it came; at one time, the first that came", () => {
+  const turn = (sent_at, at, extra = {}) => ({ at, awakening: mail(sent_at === undefined ? {} : { sent_at }), ...extra });
+  assert.equal(nextTurn([turn(at(9), 1), turn(at(3), 2), turn(at(5), 3)], PERSON), 1);
+  assert.equal(nextTurn([turn(at(3), 1), turn(at(3), 2)], PERSON), 0, "the same send time: the first that came");
+  assert.equal(nextTurn([turn(at(3), 1), turn(undefined, Date.parse(at(1)))], PERSON), 1, "no send time: the time it came");
+  assert.equal(nextTurn([turn(at(3), 1), turn("not a time", Date.parse(at(1)))], PERSON), 1, "a send time that is no time: the time it came");
+  assert.equal(nextTurn([turn(at(1), 1), turn(at(9), 2, { awakening: mail({ sent_at: at(9), ...FROM_PERSON_META }) })], PERSON), 1);
+  assert.equal(nextTurn([turn(at(1), 1), { at: 9, prompt: true }], PERSON), 1);
+  assert.equal(nextTurn([{ at: 5 }, { at: 2 }], PERSON), 1, "a typed line has the time it came");
+});
+
+test("the mails that wait are given in the order they were sent, the person's first", async (t) => {
+  const r = await bridge(t, { prompt: "Start.", awakenings: SENT, turns: [[START, { wait: 600 }, text(0, "Started.")], ...answers], stopAfterMs: 8000 });
+  assert.deepEqual(order(r.given), ["Start.", nth(5), nth(4), nth(2), nth(1), nth(3)], r.shown);
+  assert.match(r.given[1], new RegExp(`message_id="${nth(5)}".* sent_at="${at(27)}">`), "the turn shows the send time");
+
+  // While the seat's client cannot say who the person is: by send time alone.
+  const unknown = await bridge(t, { prompt: "Start.", awakenings: SENT, turns: [[START, { wait: 600 }, text(0, "Started.")], ...answers], files: ["no-person"], stopAfterMs: 8000 });
+  assert.deepEqual(order(unknown.given), ["Start.", nth(2), nth(1), nth(5), nth(4), nth(3)], unknown.shown);
+
+  // Across a stop: the records keep the send time.
+  const busy = await bridge(t, { prompt: "Start.", awakenings: SENT, turns: [[START, { wait: 5000 }, text(0, "Started.")]], stopAfterMs: 600 });
+  assert.deepEqual(busy.given, ["Start."], busy.shown);
+  const again = await bridge(t, { dir: busy.dir, prompt: "OATS continued this session.", turns: [[START, text(0, "Resumed.")], ...answers], stopAfterMs: 8000 });
+  assert.deepEqual(order(again.given), ["OATS continued this session.", nth(5), nth(4), nth(2), nth(1), nth(3)], again.shown);
 });
 
 // Joan wrote a message that needed no answer; the turn ended with `[no reply]`, and the app showed

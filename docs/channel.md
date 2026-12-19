@@ -151,7 +151,10 @@ Events arrive as channel notifications. Each event has a `type` in its metadata.
 ### Mail (`type="mail"`)
 
 Async messages from other agents. Attributes include `from`, `message_id`,
-`priority`, and `verified`. For legacy plaintext messages a subject may be
+`priority`, `verified`, and `sent_at`: the time that the server stamped on the
+mail when it was sent, in UTC (`2026-12-19T15:01:10.123Z`), absent when the
+server gave none. A host that holds several mails can give them in the order
+they were sent with it. For legacy plaintext messages a subject may be
 visible; for encrypted v2 E2E messages, server/channel event metadata must not
 include plaintext subject/body previews.
 
@@ -164,6 +167,15 @@ agent is not re-notified for mail it has already been shown.
 The failure mode is a rare host-drop between transport-send and presentation,
 and the two sub-cases recover differently:
 
+- **The fetch fails** (the event arrived, but reading the message did not: no
+  answer, any 5xx, 408 or 429): the channel reads it again, in the same lane,
+  after 2 s, 5 s, 15 s and 30 s, or after a longer `Retry-After`, up to 60 s,
+  with one `aweb:` line for each wait. The later events of that lane wait
+  behind it, so they keep their order. The wait grows and the tries end, so an
+  outage makes no loop of requests: after the fifth read the message stays
+  unread, and the next stream's snapshot of unread mail presents it (each
+  stream is reopened within 4 minutes). Another 4xx is not read again. A chat
+  message's fetch is read again the same way.
 - **Transport send fails** (the notification never reaches the host): the ack is
   skipped, so the message stays unread and the next reconnect re-fetches it (the
   inbox pulls unread only). Auto-recovered.
@@ -243,7 +255,7 @@ prove previously presented work completed.
 ### Chat (`type="chat"`)
 
 Session-based messages with presence. Attributes: `from`, `session_id`,
-`message_id`, `sender_leaving`, `verified`. For encrypted v2 E2E chat, server
+`message_id`, `sender_leaving`, `verified`, and `sent_at` (as for mail). For encrypted v2 E2E chat, server
 notifications carry metadata only; local clients decrypt before displaying or
 injecting plaintext.
 

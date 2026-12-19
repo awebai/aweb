@@ -430,16 +430,22 @@ Its limits:
   interrupt a turn: it waits until the turns before it ended, and a turn can
   last a long time (hours, for a developer that waits in its turn for a long
   test).
-- **The person's mail goes first.** Of the messages that wait, a message of
-  the seat's own person is given first, after the start's own prompt. The
-  person's messages keep their order, and so do the others. A message is the
+- **In the order they were sent, the person's mail first.** Of the messages
+  that wait, the start's own prompt goes first, then the messages of the
+  seat's own person, then the others, each in the order they were sent. A
+  message's send time is the time that the service stamped on it, which the
+  seat's channel adds as `sent_at`; a message with none (from a channel that
+  does not add it) or a typed line has the time that it came, and at the same
+  time the one that came first goes first. So a mail that the channel hands
+  over late, because its fetch was tried again, still goes before a mail that
+  was sent after it. A message is the
   person's when the channel verified its sender (`verified="true"`), the
   sender's ID chain ends in a person's own certificate (`responsibility` says
   `kind: "human"` and a valid identity), and that person is the seat's own
   (`human_id` of `aweb who --json`, which the bridge asks at its start). A
   sender that only says so in its text or its name is not. The start waits for
   that answer for at most 5 s before it gives Claude anything; when there is
-  none, messages wait in the order they came, and the bridge asks again
+  none, messages wait in the order they were sent, and the bridge asks again
   (after 5 s, 15 s, 1 min, then every 5 min).
 - **Claude's own turns.** When a background task of the agent ends, Claude
   starts a turn by itself. Every turn of Claude's starts with `system/init`
@@ -470,8 +476,8 @@ Its limits:
   holds the mail's text as the channel handed it over: for an encrypted mail,
   its decrypted text. It stays in the agent's home until the mail is marked
   read. After a stop, a refresh or a crash, the next start gives Claude the
-  messages that waited, in their order (the person's first), after the start's
-  own prompt and before any new one. A bridge that is told to stop gives
+  messages that waited after the start's own prompt, with any new one, in the
+  order they were sent (the person's first): a record keeps the send time. A bridge that is told to stop gives
   Claude nothing more: what waits stays for the next start. A message that the
   channel hands over again while the bridge has it is not a second turn. A
   file there that is not a record of the bridge is named on the terminal and

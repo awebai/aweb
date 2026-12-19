@@ -25,8 +25,9 @@
 // - a mail or a chat message that comes while Claude is in a turn waits until the turns before it
 //   ended. While it waits, and until it is marked read, it is also a file in the home
 //   (`.aweb-stream/waiting/`), so that a stop of the bridge loses none: the next start gives Claude
-//   the waiting messages, in order, after its own prompt (WaitingStore). A message of the seat's
-//   own person is given before the others that wait (fromPerson);
+//   the waiting messages after its own prompt (WaitingStore). The messages that wait are given in
+//   the order they were sent (`sent_at`, which the seat's channel adds), a message of the seat's
+//   own person before the others (nextTurn, fromPerson);
 // - Claude also starts turns of its own, when a background task ends: each turn of Claude's starts
 //   with `system/init` and ends with `result`. The bridge gives Claude nothing while any turn runs,
 //   and a turn of its own answers nobody. Claude echoes each message when it takes it
@@ -344,6 +345,31 @@ export function fromPerson(awakening, humanId) {
 }
 
 /**
+ * Which of the turns that wait is given next (its index): the start's own prompt, then the
+ * messages of the seat's person, then the others; of these, the one sent first. A message's send
+ * time is the time that the service stamped on it (`sent_at`, which the seat's channel adds); a
+ * turn with none (a typed line, a channel from before it) has the time that it came (`at`). At
+ * the same time, the one that came first.
+ */
+export function nextTurn(turns, humanId) {
+  const prompt = turns.findIndex((turn) => turn.prompt);
+  if (prompt >= 0) return prompt;
+  const ofPerson = (turn) => Boolean(turn.awakening && fromPerson(turn.awakening, humanId));
+  const person = turns.some(ofPerson);
+  let next = -1;
+  turns.forEach((turn, index) => {
+    if (person && !ofPerson(turn)) return;
+    if (next < 0 || sendTime(turn) < sendTime(turns[next])) next = index;
+  });
+  return next;
+}
+
+function sendTime(turn) {
+  const sent = Date.parse(turn.awakening?.meta.sent_at ?? "");
+  return Number.isFinite(sent) ? sent : turn.at ?? Infinity;
+}
+
+/**
  * The bridge's record of each message that the seat's channel handed it and that is not marked
  * read yet: one file each in the agent's home, `.aweb-stream/waiting/<time>-<n>.json`, mode 0600
  * in a folder of mode 0700. It holds the text as the channel handed it over: for an encrypted mail,
@@ -497,10 +523,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // Nothing is given while a turn of Claude's runs, its own included, nor once the bridge
       // stops: what waits then stays in the home, for the next start.
       if (current || ended || stopping || claudeTurn || !asked || turns.length === 0) return;
-      // The start's own prompt first, then the seat's person. The person's messages keep their
-      // order, and so do the others.
-      const first = turns[0].prompt ? 0 : turns.findIndex((turn) => turn.awakening && fromPerson(turn.awakening, humanId));
-      const [turn] = turns.splice(Math.max(first, 0), 1);
+      // The start's own prompt first, then the seat's person's messages, then the others: each
+      // in the order they were sent.
+      const [turn] = turns.splice(nextTurn(turns, humanId), 1);
       // The turn's drafts go on under the ID of the mail's `received` mark, when it has one.
       current = { ...turn, uuid: randomUUID(), taken: false, initSeen: false, early: [], text: new ReplyText(), seq: turn.mark?.seq ?? 0, shown: turn.mark ? { kind: "received", text: "" } : null, mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
       messages = 0;
@@ -515,7 +540,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (turn.record) store.give(turn.record);
       if (turn.read) markRead(turn.read, turn.record, turn.key);
     };
-    const enqueue = (turn) => { turns.push(turn); startNext(); };
+    // `at`: when the turn came, or, for a record that waited across a stop, when it came then.
+    const enqueue = (turn) => { turn.at ??= turn.record?.since ?? now(); turns.push(turn); startNext(); };
 
     // ---- what the bridge holds: every message it marks read itself, from the channel's line
     // until it is marked read (WaitingStore). The key keeps a message that the channel hands over
@@ -580,7 +606,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     };
 
     // ---- who the seat's person is: their messages go first. Until it is known, messages wait in
-    // the order they came. ----
+    // the order they were sent. ----
     const learnPerson = (attempt = 0) => {
       const child = spawnChild(seat.client, clientArgs(["who", "--json"]), { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
       let answer = "", diagnostic = "", settled = false;
@@ -597,7 +623,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         if (!asked) { asked = true; startNext(); }
         if (humanId || ended) return;
         const wait = ackRetryMs[Math.min(attempt, ackRetryMs.length - 1)];
-        say(`the seat's person is not known (${oneLine(diagnostic) || "the answer names no person"}): messages wait in the order they came; asked again in ${Math.max(1, Math.round(wait / 1000))} s`);
+        say(`the seat's person is not known (${oneLine(diagnostic) || "the answer names no person"}): messages wait in the order they were sent; asked again in ${Math.max(1, Math.round(wait / 1000))} s`);
         const retry = setTimer(() => { retryTimers.delete(retry); if (!ended) learnPerson(attempt + 1); }, wait);
         retryTimers.add(retry);
       };
@@ -923,8 +949,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     retryTimers.add(askWait);
     if (launch.prompt.trim()) enqueue({ label: "the first task: its text reaches nobody", target: null, read: null, input: launch.prompt, prompt: true });
     // What an earlier run of the bridge in this home held when it stopped: the messages that
-    // waited are given to Claude now, in their order (the person's first), after the start's own
-    // prompt and before any new one; the messages that Claude took are only marked read.
+    // waited are given to Claude now, after the start's own prompt, with the new ones, in the
+    // order they were sent (the person's first); the messages that Claude took are only marked read.
     for (const record of store.load()) {
       const key = heldKey(record.awakening);
       if (held.has(key)) { store.remove(record); continue; }
