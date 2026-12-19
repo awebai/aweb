@@ -1,15 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // controllerHome is a standing home that is no member of world's team but
@@ -169,4 +176,141 @@ func TestIDTeamAddMemberChecksItsUsage(t *testing.T) {
 			t.Errorf("%+v: %v, want %q", c.request, err, c.want)
 		}
 	}
+}
+
+func TestIDTeamAddMemberFromFounderHome(t *testing.T) {
+	for _, marker := range agentRuntimeMarkers {
+		t.Setenv(marker, "")
+	}
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	receipts := registryRequests{receipts: filepath.Join(canonicalDir(t), "requests.jsonl")}
+	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", receipts.receipts)
+	world := foundedOrg{newFoundedWorld(t, t.Context())}
+	world.createTeam(t, "crew")
+	resolver := world.stack.TXTResolver()
+	oldServiceResolver, oldResolver := teamServiceResolver, net.DefaultResolver
+	teamServiceResolver, net.DefaultResolver = resolver, zoneResolver(world.stack.zoneAddress())
+	t.Cleanup(func() { teamServiceResolver, net.DefaultResolver = oldServiceResolver, oldResolver })
+	teamID := awid.BuildTeamID(world.domain, "crew")
+	registry := world.client(t)
+
+	// The fixture registers the subject and assigns its address separately.
+	// The admission command must only open the original team key.
+	resident := freshHome(t)
+	create, err := newUnaddressedCreate(resolver, world.pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := executeUnaddressedCreate(t.Context(), resident, create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	did, key := created["did_aw"].(string), created["did_key"].(string)
+	controller, err := orgcreate.OpenFounderController(world.home, world.domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address, err := registry.RegisterAddressAt(t.Context(), world.pin, world.domain, "keeper", did, key, controller.Key)
+	controller.Close()
+	if err != nil || address == nil || address.DIDAW != did || address.CurrentDIDKey != key {
+		t.Fatalf("prepare addressed subject: %+v, %v", address, err)
+	}
+	for _, custody := range []string{"controller.key", "founder.key"} {
+		keyPath := filepath.Join(world.home, custody)
+		if err := os.Rename(keyPath, keyPath+".held"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	member := world.domain + "/keeper"
+	admit := func(namespace, team, member string) (int, string) {
+		var out, diagnostic bytes.Buffer
+		status := runCLI([]string{"id", "team", "add-member", "--namespace", namespace, "--team", team,
+			"--member", member, "--founder-home", world.home, "--json"}, &out, &diagnostic)
+		return status, out.String() + diagnostic.String()
+	}
+	const register = "POST /v1/namespaces/{}/teams/{}/certificates"
+	receipts.receiving(t)
+	before := len(receipts.since(t, 0))
+	status, out := admit(world.domain, "crew", member)
+	var added teamAddMemberOutput
+	if status != 0 || json.Unmarshal([]byte(out), &added) != nil || added.Status != "added" || added.TeamID != teamID || added.MemberAddress != member || added.CertificateID == "" {
+		t.Fatalf("addressed founder admission: exit %d %s", status, out)
+	}
+	count := 0
+	for _, request := range receipts.since(t, before) {
+		if request == register {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("founder admission made %d registry certificate writes, want one", count)
+	}
+	fetch := func(want string) {
+		t.Helper()
+		var out, diagnostic bytes.Buffer
+		status := runCLI([]string{"--identity-home", resident.Root, "id", "team", "fetch-cert", "--namespace", world.domain,
+			"--team", "crew", "--cert-id", added.CertificateID, "--json"}, &out, &diagnostic)
+		var fetched teamFetchCertOutput
+		if status != 0 || json.Unmarshal(out.Bytes(), &fetched) != nil || fetched.Status != want || fetched.CertificateID != added.CertificateID || fetched.TeamID != teamID {
+			t.Fatalf("resident fetch: exit %d %s %s", status, out.String(), diagnostic.String())
+		}
+	}
+	fetch("installed")
+	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(resident.Root, teamID)
+	if err != nil || cert.CertificateID != added.CertificateID || cert.MemberDIDAW != did || cert.MemberDIDKey != key ||
+		cert.MemberAddress != member || cert.IdentityScope != awid.IdentityModeGlobal || cert.Team != teamID {
+		t.Fatalf("resident certificate: %+v, %v", cert, err)
+	}
+	if status, out := admit(world.domain, "crew", member); status == 0 || !strings.Contains(out, "Alias already active") {
+		t.Fatalf("repeat should retain the registry's active-alias refusal: exit %d %s", status, out)
+	}
+	fetch("already_installed")
+	for _, test := range []struct{ namespace, team, member, want string }{
+		{world.domain, "crew", world.person.Domain + "/keeper", "canonical --member"},
+		{world.person.Domain, "crew", world.person.Domain + "/keeper", "founder_setup_conflict"},
+		{world.domain, "unheld", member, "founder_team_mismatch"},
+		{world.domain, "crew", world.domain + "/unregistered", "resolve member address"},
+	} {
+		before := len(receipts.since(t, 0))
+		if status, out := admit(test.namespace, test.team, test.member); status == 0 || !strings.Contains(out, test.want) {
+			t.Fatalf("admit %s to %s:%s: exit %d %s, want %s", test.member, test.team, test.namespace, status, out, test.want)
+		}
+		if slices.Contains(receipts.since(t, before), register) {
+			t.Fatalf("refused admission tried to register a certificate for %s", test.member)
+		}
+	}
+}
+
+func TestIDTeamAddMemberFounderSelectionGuards(t *testing.T) {
+	for _, marker := range agentRuntimeMarkers {
+		t.Setenv(marker, "")
+	}
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	base := []string{"id", "team", "add-member", "--namespace", "example.test", "--team", "crew",
+		"--member", "example.test/keeper", "--founder-home", filepath.Join(canonicalDir(t), "absent"), "--json"}
+	refuses := func(t *testing.T, args []string, want string) {
+		t.Helper()
+		var out, diagnostic bytes.Buffer
+		if status := runCLI(args, &out, &diagnostic); status != 2 || !strings.Contains(out.String()+diagnostic.String(), want) {
+			t.Fatalf("exit %d %s %s, want usage %q", status, out.String(), diagnostic.String(), want)
+		}
+	}
+	for _, test := range []struct{ flag, want string }{
+		{"--identity-home=/absent", "give no --identity-home"}, {"--registry=https://registry.example", "give no --identity-home"},
+		{"--did=did:key:bad", "does not take --did"}, {"--did-aw=did:aw:bad", "does not take --did-aw"},
+		{"--name=keeper", "does not take --name"}, {"--address=example.test/keeper", "does not take --address"},
+		{"--local=false", "does not take --local"}, {"--global", "does not take --global"},
+		{"--key-holder", "pass the admit effect with --expected-binding-file"},
+	} {
+		t.Run(test.flag, func(t *testing.T) {
+			refuses(t, append(slices.Clone(base), test.flag), test.want)
+		})
+	}
+	t.Setenv(standinghome.EnvVar, "/absent")
+	refuses(t, base, "give no --identity-home")
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("CODEX_THREAD_ID", "worker")
+	refuses(t, base, "an agent runtime cannot use the founder's team key")
 }

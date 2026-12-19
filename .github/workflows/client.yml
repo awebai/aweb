@@ -182,13 +182,19 @@ jobs:
           python3 ../scripts/test-egress/native.py -- uv run --offline --no-sync pytest -q $files
 
   # The one check to wait on.
+  # GitHub calls a run whose suites were all skipped a success, so this job's name says which it was.
   gate:
-    name: Client CI passed
+    name: ${{ needs.changes.outputs.shards == '[]' && 'No suite ran, this commit is NOT tested' || 'Client CI passed' }}
     needs: [changes, tests]
-    if: ${{ !cancelled() && needs.changes.outputs.shards != '[]' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
+      - name: No suite ran
+        if: needs.changes.outputs.shards == '[]'
+        run: echo "::warning::No suite ran. This branch changes nothing Client CI tests, so this run does not show that the commit passes."
+
       - name: Every shard passed
+        if: needs.changes.outputs.shards != '[]'
         run: |
           test "${{ needs.changes.result }}" = success
           test "${{ needs.tests.result }}" = success

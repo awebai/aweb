@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"fmt"
 	"net/http"
 	"strings"
@@ -35,10 +36,11 @@ type idNamespaceSetDeliveryOriginOutput struct {
 }
 
 type idNamespaceSetDeliveryOriginRequest struct {
-	Domain   string
-	Origin   string
-	Registry string
-	Resolver awid.TXTResolver
+	Domain      string
+	Origin      string
+	Registry    string
+	FounderHome string
+	Resolver    awid.TXTResolver
 }
 
 func newIDNamespaceSetDeliveryOriginCmd() *cobra.Command {
@@ -47,20 +49,35 @@ func newIDNamespaceSetDeliveryOriginCmd() *cobra.Command {
 		Use:   "set-delivery-origin",
 		Short: "Set the delivery origin a namespace this home controls routes its addresses to",
 		Long: "Set --origin as the delivery origin of --domain, a namespace registered to the\n" +
-			"controller this home holds, at that controller's pinned registry, once the\n" +
-			"domain's _awid record names that controller. The namespace's addresses inherit\n" +
-			"the origin as their delivery route. An origin already recorded is reported as\n" +
+			"controller --identity-home or --founder-home holds, at its pinned registry,\n" +
+			"once the domain's _awid record names that controller. This is a shared default\n" +
+			"for all addresses that inherit the namespace route. An origin already recorded is reported as\n" +
 			"unchanged; another is replaced. The namespace must be registered first (`aweb\n" +
 			"id namespace register`); the origin cannot be cleared here. It creates no\n" +
 			"identity, address or team and changes no team server.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if flag := cmd.Flag("identity-home"); flag == nil || !flag.Changed {
-				return usage("setting a namespace's delivery origin requires an explicit --identity-home: the home that holds the namespace controller")
+			founder, standing := cmd.Flags().Changed("founder-home"), cmd.Flags().Changed("identity-home")
+			if !founder && !standing {
+				return usage("setting a namespace's delivery origin requires an explicit --identity-home or --founder-home")
 			}
-			home, err := selectedHome(cmd)
-			if err != nil {
-				return err
+			if founder && standing {
+				return usage("setting a namespace's delivery origin requires exactly one explicit --identity-home or --founder-home")
+			}
+			var home standinghome.Home
+			if founder {
+				if marker := agentRuntimeMarker(); marker != "" {
+					return usage("an agent runtime cannot act as the namespace controller (%s is set)", marker)
+				}
+				if strings.TrimSpace(request.FounderHome) == "" || cmd.Flags().Changed("registry") {
+					return usage("--founder-home uses the completed founding's own pinned registry and needs an explicit home")
+				}
+			} else {
+				var err error
+				home, err = selectedHome(cmd)
+				if err != nil {
+					return err
+				}
 			}
 			request.Resolver = &awid.NetTXTResolver{}
 			out, err := executeIDNamespaceSetDeliveryOrigin(cmd.Context(), home, request)
@@ -73,6 +90,7 @@ func newIDNamespaceSetDeliveryOriginCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.Domain, "namespace", "", "Namespace domain whose controller this home holds")
 	cmd.Flags().StringVar(&request.Domain, "domain", "", "Namespace domain (alias for --namespace)")
 	cmd.Flags().StringVar(&request.Origin, "origin", "", "Canonical aweb server origin (e.g. https://aweb.acme.com)")
+	cmd.Flags().StringVar(&request.FounderHome, "founder-home", "", "Use the existing own-domain founding's protected controller in place")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The controller's pinned registry origin, when you name it")
 	return cmd
 }
@@ -88,9 +106,35 @@ func executeIDNamespaceSetDeliveryOrigin(ctx context.Context, home standinghome.
 	if err != nil {
 		return idNamespaceSetDeliveryOriginOutput{}, usage("--origin: %v", err)
 	}
-	controllerKey, controllerDID, pin, err := checkedNamespaceController(ctx, home, domain, req.Registry, req.Resolver)
-	if err != nil {
-		return idNamespaceSetDeliveryOriginOutput{}, err
+	var controllerKey ed25519.PrivateKey
+	var controllerDID, pin string
+	var recheck func() error
+	if req.FounderHome != "" {
+		if home.Root != "" || req.Registry != "" {
+			return idNamespaceSetDeliveryOriginOutput{}, usage("--founder-home takes no other controller or registry selector")
+		}
+		opened, err := openFounderNamespaceSelection(req.FounderHome, domain)
+		if err != nil {
+			return idNamespaceSetDeliveryOriginOutput{}, err
+		}
+		defer opened.Close()
+		controllerKey, controllerDID, pin = opened.Key, opened.DID, opened.Registry
+		if err := verifyIDCreateRecord(ctx, req.Resolver, domain, controllerDID, pin); err != nil {
+			return idNamespaceSetDeliveryOriginOutput{}, err
+		}
+		recheck = func() error {
+			if err := opened.Recheck(); err != nil {
+				return err
+			}
+			return verifyIDCreateRecord(ctx, req.Resolver, domain, controllerDID, pin)
+		}
+	} else {
+		controllerKey, controllerDID, pin, err = checkedNamespaceController(ctx, home, domain, req.Registry, req.Resolver)
+		if err != nil {
+			return idNamespaceSetDeliveryOriginOutput{}, err
+		}
+		binding := controllerBinding{home: home, domain: domain, registry: req.Registry, controllerDID: controllerDID, pin: pin, operation: "the delivery origin set"}
+		recheck = func() error { return binding.locked(func() error { return nil }) }
 	}
 	registry, err := registrysel.Client(req.Resolver, pin)
 	if err != nil {
@@ -107,11 +151,8 @@ func executeIDNamespaceSetDeliveryOrigin(ctx context.Context, home standinghome.
 		return out, nil
 	}
 
-	// The controller and pin this run read own the registry write it signs:
-	// just before that write, they are checked again under the home lock,
-	// which is released before the request (controllerBinding).
-	binding := controllerBinding{home: home, domain: domain, registry: req.Registry, controllerDID: controllerDID, pin: pin, operation: "the delivery origin set"}
-	if err := binding.locked(func() error { return nil }); err != nil {
+	// Check the selected controller again just before signing the write.
+	if err := recheck(); err != nil {
 		return idNamespaceSetDeliveryOriginOutput{}, err
 	}
 	if _, err := registry.UpdateNamespaceDeliveryOriginAt(ctx, pin, domain, controllerKey, origin); err != nil {

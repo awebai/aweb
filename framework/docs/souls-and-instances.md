@@ -82,7 +82,7 @@ background: true                          # optional: list new instances under t
 | `capabilities` | `<cap>: { from: here \| <repo key> \| package }` or `<cap>: off`. Composed over `defaults.<slot>` ⊕ `defaults.capabilities`; the soul wins. |
 | `knowledge` / `messaging` / `tasks` | The slot's provider payload (true of every instance of the soul), or `none`. Merged with `oats-local.yaml` `settings.<cap>` and `spawn --provider <cap>`; the provider refuses keys its manifest does not declare. For `oats.okf`, what the soul owns and reads lives in `souls/<name>/okf.json`. |
 | `compatibility` | `<cap>: <semver range>` checked against the locked package version (`E_COMPATIBILITY`). |
-| `launch` | Optional (0.30): `{ harness: pi \| claude \| codex, model? }`, the role's launch preference. Only a harness and a model: args, env, yolo and the executable stay host facts. Each machine may override it (`oats-local.yaml` `souls.launch`), and spawn flags win over both ([launch preferences](configuration.md#launch-preferences)). Add it to a committed soul only once every deployment runs 0.30. |
+| `launch` | Optional (0.30): `{ harness: pi \| claude \| codex \| antigravity, model? }`, the role's launch preference. Only a harness and a model: args, env, yolo and the executable stay host facts. Each machine may override it (`oats-local.yaml` `souls.launch`), and spawn flags win over both ([launch preferences](configuration.md#launch-preferences)). Use `antigravity` on machines whose framework advertises it. |
 | `background` | Optional `true \| false` (default `false`, feature `instance-background`): the role's default placement. `true` lists a new instance under the clients' Background section; presentation only, never identity or policy. `spawn --background` / `--no-background` win, the value is recorded in the home at spawn, and `oats instance background <instance> on\|off` changes it later ([Background instances](desktop-cli-api.md#background-instances-oats-instance-background)). Add it to a committed soul only once every deployment reading it runs the release that adds it: an earlier kernel refuses the key. |
 
 Schema: [`soul.schema.json`](soul.schema.json). Which teams a soul joins is the
@@ -224,7 +224,7 @@ its journal is in the home. See
 ### The harness starts normally
 
 OATS is a skill contributor, not a skill sandbox. The harness (pi, Claude Code,
-Codex) starts with cwd = the instance home and its **own** skill discovery
+Codex, Antigravity) starts with cwd = the instance home and its **own** skill discovery
 intact: it sees, nearest first, the instance's `.agents/skills/` (soul skills
 and the copied capability skills, all flat at `.agents/skills/<skill>/SKILL.md`,
 the one level deep Claude Code discovers through `.claude/skills`), the repo's own `.agents/skills/` once it
@@ -234,6 +234,32 @@ capabilities (`E_SKILL_DUPLICATE`); a composed skill versus an ambient one is
 the harness's own precedence. The `CLAUDE.md → AGENTS.md` and
 `.claude/skills → ../.agents/skills` aliases are kept. OATS composes
 instructions and pins model/provider settings; it excludes nothing.
+
+### Antigravity CLI
+
+Set `launch.harness: antigravity` in the soul, or select it with
+`aweb spawn <soul> --team <team> --harness antigravity`. The local tmux launcher
+looks up `agy` on the pane's `PATH` or uses the configured `executable`.
+Install and configure the CLI under the OS account running tmux. That account
+owns the provider sign-in, settings, trust entries, and conversation history
+shared by its Antigravity instances. [Google's CLI setup guide](https://antigravity.google/docs/getting-started/?tab=cli#setup)
+
+The CLI reads the instance's `AGENTS.md` and `.agents/skills` from its home.
+The initial prompt tells it to read `TASK.md`. A workspace-trust prompt for
+that exact home can receive one Enter when it matches the captured prompt.
+For a wrapped path, the launcher compares each visible row with the exact
+path at the recorded wrap width, including spaces. If the terminal itself
+wraps a row, the launcher leaves the prompt for the operator.
+The CLI writes its own trust entry.
+Unrecognized layouts and other startup prompts require attention in the pane.
+During a session, automated input waits on dialogs, drafts, and
+screens where the framework cannot find the input line. It sends Enter only
+when it sees the current paste or its recognized placeholder. A scheduled
+wake stays pending if the pane cannot confirm the paste. When a dialog blocks
+Enter and the wake text remains visible, the scheduler leaves it for the
+operator to submit and ends that wake. Start after a lost
+session opens a fresh conversation. Transcript capture from `agy` is unavailable.
+The launch and input rules come from the [upstream OATS Antigravity adapter](https://github.com/oats-project/oats/blob/47917be0cbb25935fec2957cf1835d3d8bbeb2b3/docs/design/2026-12-08-antigravity-harness.md).
 
 ### Unattended launches: folder trust
 

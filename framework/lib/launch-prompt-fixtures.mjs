@@ -44,6 +44,14 @@ export function normalizeScreen(text) {
 }
 
 const count = (text, part) => text.split(part).length - 1;
+const channelInEntry = text => count(text, "plugin:") === 1
+  ? text.split(/[\s()]/u).find(word => PLUGINS.includes(word)) : undefined;
+
+/** Only entries that name the exact development channel requested by the launch. */
+export function devChannelEntriesFor(entries, channel) {
+  if (!PLUGINS.includes(channel)) return [];
+  return entries.filter(entry => channelInEntry(entry.text) === channel);
+}
 
 /** Reject an entry whose text could confirm anything but the affirmative option
  *  for one aweb channel: one selection marker, immediately before `1.`.
@@ -66,7 +74,7 @@ export function validateDevChannelEntries(entries) {
       if (entry.text.includes(SELECTION) || Object.hasOwn(entry, "selected")) bad(entry, `a flag-ignored notice has no ${SELECTION} and no selected option`);
       if (count(entry.text, DEVELOPMENT) !== 1) bad(entry, `text must name ${DEVELOPMENT} once`);
     }
-    if (count(entry.text, "plugin:") !== 1 || !entry.text.split(/[\s()]/u).some(word => PLUGINS.includes(word))) bad(entry, `text must name exactly one channel, ${PLUGINS.join(" or ")}`);
+    if (!channelInEntry(entry.text)) bad(entry, `text must name exactly one channel, ${PLUGINS.join(" or ")}`);
     if (!Array.isArray(entry.provenance) || !entry.provenance.length
       || entry.provenance.some(p => ["claudeVersion", "platform", "capturedAt", "source"].some(k => typeof p?.[k] !== "string" || !p[k]))) {
       bad(entry, "provenance must list captures, each with claudeVersion, platform, capturedAt and source");

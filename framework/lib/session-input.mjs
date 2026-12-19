@@ -148,6 +148,12 @@ export function createSessionPaneInspector(io) {
       ...(includePid ? { panePid: /^\d+$/.test(panePid) ? panePid : "" } : {}) };
   };
 }
+/** The pane's visible screen as it shows now: its rows exactly, with no history and no joined
+ *  lines, as the launch-prompt transport reads it (lib/launch-prompt-transport.mjs) and as agy's
+ *  screens were recorded. Throws what tmux throws. */
+export function visibleScreen(target, paneId, io) {
+  return tmux(target, ["capture-pane", "-p", "-t", paneId], io);
+}
 // Settling gives a large bracketed paste time before the single Enter. Screen
 // bytes are observations only: neither change nor silence proves acceptance
 // or authorizes another key. Each phase has one monotonic observation budget.
@@ -215,17 +221,24 @@ function unchanged(a, b) {
  *   the same one), or a note past its age (a person may have sent or deleted the text since, and
  *   an Enter would answer whatever the pane shows now).
  * The note is kept on a best effort: a write or a removal the system refuses never stops the
- * input (its text is in the pane by then, or already submitted). */
-export function inputSessionTarget(target, text, io, { unsubmitted } = {}) {
+ * input (its text is in the pane by then, or already submitted).
+ *
+ * `screen(text, { pasted })`: called with the agent's pane's visible screen (visibleScreen) twice.
+ * First, it must approve a visible empty input line before any key is sent. An earlier paste note
+ * is then cleared without a key. Just before Enter, the callback receives the text sent to tmux
+ * and the screen (null if unreadable). A refusal leaves the input unsubmitted. */
+export function inputSessionTarget(target, text, io, { unsubmitted, screen } = {}) {
   const { panePid, ...state } = inspectSessionTarget(target, io, { includePid: !!unsubmitted });
   if (!state.present || state.state === "shell") throw new Error(`cannot submit input: session is ${state.state}`);
+  // A guarded launch must show an empty line before it receives any key.
+  if (screen) screen(visibleScreen(target, state.paneId, io));
   const sleep = io?.sleep || realSleep, now = io?.now || (() => performance.now());
   const wait = (ms, deadline) => { const remaining = deadline - now(); if (remaining > 0) sleep(Math.min(ms, remaining)); };
   // The note's own file: kept when the system lets it be. What a lost note costs is said where it is used.
   const note = (act) => { try { act(); } catch { /* the input goes on without the note */ } };
   const left = unsubmitted?.read();
   if (left) {
-    if (!left.stale && panePid !== "" && left.paneId === state.paneId && left.panePid === panePid) {
+    if (!screen && !left.stale && panePid !== "" && left.paneId === state.paneId && left.panePid === panePid) {
       tmux(target, ["send-keys", "-t", state.paneId, "Enter"], io);
       // The terminal keeps the order of that Enter and the paste below; the pause lets the
       // harness take the line before more text arrives.
@@ -242,8 +255,8 @@ export function inputSessionTarget(target, text, io, { unsubmitted } = {}) {
     tmux(target, ["load-buffer", "-b", buffer, "-"], { ...io, input: text });
     tmux(target, ["paste-buffer", "-p", "-b", buffer, "-t", state.paneId], io);
     settleDeadline = now() + SETTLE_CAP_MS;
-    // From here the text is in the pane with no Enter: noted until the Enter below is sent. A note
-    // that cannot be written does not stop the Enter: the text would stay unsubmitted, un-noted.
+    // tmux accepted the paste operation. Keep a note until Enter is sent. Guarded input checks
+    // separately that the pane actually shows the paste.
     if (unsubmitted) note(() => unsubmitted.write({ paneId: state.paneId, panePid }));
   } finally {
     try { tmux(target, ["delete-buffer", "-b", buffer], io); } catch { /* already consumed or disconnected */ }
@@ -260,6 +273,12 @@ export function inputSessionTarget(target, text, io, { unsubmitted } = {}) {
     if (settled) break;
   }
   if (now() >= settleDeadline) before = null;
+  // The caller checks the visible paste just before Enter. It receives null if the screen is unreadable.
+  if (screen) {
+    let shown = null;
+    try { shown = visibleScreen(target, state.paneId, io); } catch { /* null: the caller refuses it */ }
+    screen(shown, { pasted: text });
+  }
   tmux(target, ["send-keys", "-t", state.paneId, "Enter"], io);
   // Submitted: a note that cannot be removed now is a stale one later, never a failed input.
   if (unsubmitted) note(() => unsubmitted.clear());

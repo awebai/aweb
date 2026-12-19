@@ -23,7 +23,7 @@ import { discoveredTeamKeys, homeTeams, isRemovedTeamKeys, isTeamRefusal, record
 import { launchLayers, launchReport } from "./launch-preference.mjs";
 import { loadLocal } from "./workspace.mjs";
 import { CLAUDE_SESSION_HINT } from "./launch-prompt-fixtures.mjs";
-import { neverSettled } from "./launch-prompts.mjs";
+import { antigravityPromptAdvice, neverSettled } from "./launch-prompts.mjs";
 import { ensureModuleTree } from "./operator-dispatch.mjs";
 import { operatorCoverage, operatorProblems } from "./operator-coverage.mjs";
 import { readLockIfPresent } from "./packages.mjs";
@@ -40,6 +40,7 @@ import { treeDisagreement } from "./tree-copy.mjs";
 import { homeSandboxAllowances, sandboxWritePathsRefusal } from "./sandbox-allowances.mjs";
 import { sameRepo } from "./repo-moves.mjs";
 import { kernelNode } from "./stable-node.mjs";
+import { lastScreenRead } from "./session-input-lock.mjs";
 
 export const INSPECT_OPERATIONS_API = 2;
 export const SOULS_API = 2;
@@ -661,6 +662,13 @@ function launchPromptItems(t) {
   // A screen that never settled within the bound established no prompt to read and answer.
   const settled = !neverSettled(prompts.reason);
   const enterSent = prompts.answers?.some((a) => a.status === "submitted");
+  // agy's start (lib/antigravity-screen.mjs): the same item, in agy's words.
+  if (t.meta?.harness === "antigravity") return [item("launch", "fail", { required: false, producer: "launch prompt", code: "launch-prompt",
+    reason: settled ? `the last start of this instance stopped at a screen OATS does not recognise as agy's workspace-trust question or its session: ${prompts.reason}${differed}`
+      : enterSent ? `the last start of this instance sent one Enter to agy's workspace-trust question, then never showed agy's session within the 30 s bound: ${prompts.reason}${differed}`
+      : `the last start of this instance never settled into a screen OATS recognises within the 30 s bound: ${prompts.reason}${differed}`,
+    remedy: antigravityPromptAdvice(prompts.reason, enterSent),
+    ...(prompts.differed ? { differed: prompts.differed } : {}) })];
   return [item("launch", "fail", { required: false, producer: "launch prompt", code: "launch-prompt",
     reason: settled ? `the last start of this instance stopped at a prompt OATS does not confirm: ${prompts.reason}${differed}`
       : enterSent ? `the last start of this instance sent one Enter to the development-channel confirmation, then never showed 2 s of a clean session within the 30 s bound: ${prompts.reason}${differed}`
@@ -669,6 +677,50 @@ function launchPromptItems(t) {
       : enterSent ? "look at the instance's terminal: OATS sent its one Enter and sends no other key; if Claude's session is running, it started, and a later start clears this"
       : "look at the instance's terminal: OATS established no prompt there and sent no key; if Claude's session is running, restart the instance"}${prompts.claudeSessionShown ? `. ${CLAUDE_SESSION_HINT}` : ""}`,
     ...(prompts.differed ? { differed: prompts.differed } : {}) })];
+}
+/** `antigravity-screen-unrecognized` (a warning): the last input to this agy home (harness
+ *  `antigravity`, on tmux) read a screen with no dialog and no input line the kernel can find
+ *  (lib/core.mjs antigravityScreenRefusal; lastScreenRead), so no Enter was sent, and inputs and
+ *  scheduled wakes stay refused while that screen shows. It names the version the home's agy
+ *  answers now, since a new agy that draws its input line otherwise is a likely cause. It clears
+ *  once an input reads a screen the kernel recognises. */
+function antigravityScreenItems(t) {
+  if (!t.home || t.meta?.harness !== "antigravity" || recordsSessionProvider(t.meta)) return [];
+  const last = lastScreenRead(t.home).read();
+  if (!last || last.reading !== null) return [];
+  const agyVersion = agyVersionOf(agyExecutable(t));
+  return [item("session", "fail", { required: false, producer: "antigravity screen", code: "antigravity-screen-unrecognized",
+    reason: `the last input to this instance (${last.at}) found agy's screen to be none OATS recognises (neither agy's input line, the \`>\` row between two rules, nor a dialog), so no Enter was sent; the agy this machine launches for it answers version ${agyVersion}`,
+    remedy: `look at the instance's terminal (oats session attach --home ${t.home}): inputs and scheduled wakes are refused, with nothing typed, while agy shows no input line, and the next input that finds it (a dialog or a draft included) clears this. An agy that draws its input line otherwise needs that recorded in a reviewed change (lib/antigravity-screen.mjs)`,
+    agyVersion })];
+}
+/** The agy this machine launches for the home, from the host's side only: the executable of the
+ *  launch configuration the home names, when the deployment's or this machine's configuration of
+ *  that name is an antigravity one, else `agy` on this process's PATH; or null. Never a path the
+ *  home's own record names: an agent can write its instance.json, and readiness runs the answer. */
+function agyExecutable(t) {
+  const name = t.meta?.launch?.launchConfig;
+  let config = null;
+  try { config = typeof name === "string" && name ? launchConfigsAt(t.deployment)[name] ?? null : null; } catch { config = null; }
+  const executable = config?.harness === "antigravity" && typeof config.executable === "string" && config.executable ? config.executable : "agy";
+  return isAbsolute(executable) ? executable : pathOf(executable);
+}
+/** `name`'s first executable file on this process's PATH, or null. */
+function pathOf(name) {
+  if (typeof name !== "string" || !name || name.includes("/")) return null;
+  for (const dir of String(process.env.PATH || "").split(delimiter)) {
+    if (!dir) continue;
+    try { accessSync(join(dir, name), fsConstants.X_OK); if (statSync(join(dir, name)).isFile()) return join(dir, name); } catch { /* next */ }
+  }
+  return null;
+}
+/** What `<executable> --version` prints (agy prints its version alone, `1.5.26`), or "unknown": no
+ *  executable, or one that does not run, takes over 5 s or prints anything else. */
+function agyVersionOf(executable) {
+  if (typeof executable !== "string" || !isAbsolute(executable)) return "unknown";
+  const r = spawnSync(executable, ["--version"], { encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 });
+  const printed = r.status === 0 && typeof r.stdout === "string" ? r.stdout.trim() : "";
+  return /^\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]{1,32})?$/.test(printed) ? printed : "unknown";
 }
 /** Operator coverage (#671; warnings, never required): whether a soul this workspace offers composes
  *  oats.setup (lib/operator-coverage.mjs), for the workspace and for the subject's own teams, over the
@@ -879,7 +931,7 @@ export async function readinessDocument(t, { selector = null, remoteOptions, cat
         evidence: { command: req.command }, remedy: found ? null : req.install, ...cap(mod.name) }));
     }
   }
-  configured.push(...teamItems(t), ...launchItems(t), ...folderTrustItems(t), ...launchPromptItems(t), ...await operatorItems(t, { remoteOptions }));
+  configured.push(...teamItems(t), ...launchItems(t), ...folderTrustItems(t), ...launchPromptItems(t), ...antigravityScreenItems(t), ...await operatorItems(t, { remoteOptions }));
   // member — the soul's member repository is a confirmed member of the workspace
   // (oats-membership.yaml backlink observed over the remotes); a package soul's is its
   // package instead (packageSoulItem).

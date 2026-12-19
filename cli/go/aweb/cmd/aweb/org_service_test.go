@@ -34,7 +34,10 @@ func TestAFoundingsTeamsAreServed(t *testing.T) {
 	t.Cleanup(func() { personAt = previous })
 	serve := func(service string) (bool, error) {
 		out := founded
-		err := serveFounding(ctx, &out, service, resolver, &bytes.Buffer{})
+		err := serveFounding(ctx, &out, service, resolver)
+		if err == nil {
+			connectFounding(ctx, &out, resolver, &bytes.Buffer{})
+		}
 		if want := map[bool]string{true: base}[out.Connected]; out.Service != want {
 			t.Fatalf("says it is served at %q, not %q", out.Service, want)
 		}

@@ -317,16 +317,22 @@ jobs:
 
   # The one check to wait on (the name reviewers and merge tooling already know).
   gate:
-    name: Node 22 / test, validate, pack, smoke
+    # GitHub calls a run whose tests were all skipped a success, so this name says which it was.
+    name: ${{ needs.changes.outputs.run == 'false' && 'No test ran, this commit is NOT tested' || 'Node 22 / test, validate, pack, smoke' }}
     needs: [changes, tests, checks, provider-lifecycle]
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     # The gate checks out nothing, so it runs where the runner starts, not in framework/.
     defaults:
       run:
         working-directory: .
     steps:
+      - name: No test ran
+        if: needs.changes.outputs.run == 'false'
+        run: echo "::warning::No test ran. This branch changes nothing Framework CI tests, so this run does not show that the commit passes."
+
       - name: All shards and gates passed
+        if: needs.changes.outputs.run != 'false'
         run: |
           test "${{ needs.changes.result }}" = success
           test "${{ needs.tests.result }}" = success

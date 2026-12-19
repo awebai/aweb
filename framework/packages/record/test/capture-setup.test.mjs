@@ -24,7 +24,8 @@ function fixture(t) {
   const launch = join(base, "launch.json"), guard = join(base, "guard.mjs");
   fs.writeFileSync(guard, `import cp from 'node:child_process'; import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-cp.spawnSync = cp.execFileSync = () => { throw new Error('setup used a synchronous capture or manager child'); };
+import { guardCaptureSyncChildren } from ${JSON.stringify(new URL("./fixtures/capture-identity-probes.mjs", import.meta.url).href)};
+guardCaptureSyncChildren('setup used a synchronous capture or manager child');
 const spawn = cp.spawn;
 cp.spawn = (exe, args, options) => {
   if (exe !== process.execPath || args.at(-1) !== ${JSON.stringify(worker)}) throw new Error('unexpected setup child');

@@ -472,10 +472,11 @@ cut.
 | Agent control | `aw control pause\|resume\|interrupt --agent A` (the provider sends none) | pending | needs review |
 | Roster, team and receive calls beyond v1 (the registration document, the extra wake status keys, `heartbeat`, frozen `team list` and `team invite`) | the provider's current calls (appendix A) | pending | needs review |
 | Key-on-machine team admission: `id team add-member`, `install-cert`, `fetch-cert` (.11.3) | `install-cert --registry` and `fetch-cert --registry`, falling back to `AWID_REGISTRY_URL` and discovery; `add-member --lifetime`; after an install, the E2E key is ensured and its assertion published; installs also take `team-certificate-install.lock` | the same subcommands, and `fetch-cert --force` with the same checks on the replacement. Differences: install and fetch use the home's recorded pin only (section 1.2: no inherited or discovered locator selects a standing registry); `--lifetime`, `aw`'s deprecated scope alias, is not carried; the E2E key is set up and published by its owner (section 3.1, `encryption.yaml`); installs write under the standing home's lock, which serializes every writer (section 3.1), so `aw`'s install lock file is not created | decided |
+| Addressed admission by the own-domain team custodian | Existing `id team add-member --member` and `team invite --founder-home` key selection | `aweb id team add-member --namespace D --team N --member D/NAME --founder-home F`. The operator explicitly selects the completed founding's protected home F. The existing founder lock, namespace registry pin and registry-pinned current team key authorize admission for N:D. The command resolves the exact registered address at the checked registry and signs its global team certificate using the current member DID and key. The ordinary registration result and repeat refusal apply. The resident reads and verifies the exact certificate with `id team fetch-cert`. Recognized agent runtimes, alternate authority selectors and direct-key issuance flags are refused in this lane. The existing `--expected-binding-file` hand-off retains its guarded local-seat contract. | isolated development (aweb-aegi.13) |
 | Own retirement: `workspace delete` (.11.3) | `aw workspace delete ALIAS_OR_ID` retires a local member that holds its team key, and otherwise deletes the workspace only, or refuses through an external home | `workspace delete WORKSPACE_ID --retire-member --expect-certificate CERT` only. Differences: no plain delete or leave, since only the exact retirement is in v1 (section 1.3, appendix A.3); the member, workspace and certificate are checked on the same reading that signs the delete; without the team's current key it refuses `controller_key_missing` rather than falling back to a plain delete; a hosted team refuses `certificate_binding_unavailable` before any effect; refusals and an unconfirmed cleanup report `{error, release}` | decided |
 | Controller removal: `id team remove-member --team N --namespace D --cert-id C` (.11.3.1) | `aw id team remove-member` selects the certificate by `--cert-id` or by `--member`, an address resolved to its alias in the team; the team key from `~/.awid/team-keys/`; the registry from `--registry`, `AWID_REGISTRY_URL` or discovery; a hosted team posts to the hosted service | `--cert-id` only: the home holding the team's current key at `team-keys/` revokes that exact certificate at the team's pin, chosen and checked against the namespace's `_awid` record as for `add-member`, so a crossed or unreadable record refuses and never selects another registry; the registry's already-revoked answer is `already_revoked` and any other refusal, an unknown certificate included, is an error. Differences: `--member` is not carried; a hosted team is refused before any request; nothing is written to the home (docs/awid-sot.md, Revocation). With `--founder-home HOME`, the key and registry are those of an own-domain founding's admin team, as for `team invite --founder-home` | proposed |
 | Own leave: `id team leave --team N --namespace D --cert-id C --service BASE` | none | an agent of a hosted team ends its own membership: the selected home's own key signs one `POST /api/v1/spawn/agent-leave` to BASE, in the envelope its accept used. `left` once the registry shows C revoked, `pending` once the service has recorded the leave; both let the home go. A refusal is the service's code. Nothing is retried, and nothing is written to the home; the same command may run again. With `--key-holder`, the team is one of an own domain, and BASE its service: the agent's key signs a request to leave that ends sixty seconds after it was made, with C's certificate in it, and the holder of the team's key, the wake service on the founder's computer (section 2.8), revokes C with nobody asked. `left` once the registry shows C revoked; after twenty seconds without an answer, `key_holder_waiting` names the computer it waits for, and the same command may run again | proposed |
-| Namespace controller and addressed create: `id namespace prepare-controller`, `id create --name --domain` | the controller key under `~/.awid/controllers/`; the registry from `--registry`, `AWID_REGISTRY_URL` or the default; `id create` makes a controller when there is none, prompts for DNS only when it just made one, and takes `--skip-dns-verify`, `--human-parent`, `--root-parent` and `--org` | the controller in the home's `controllers/`. Differences: the pin comes from the home's identity, else from the controller's recorded metadata, else from `--registry`, which is then required and never from the environment (section 1.2); `id create` uses only a controller already set up, as the contract's authority text says ("namespace D's controller, already set up on this machine"); the namespace's `_awid` record is always checked to name the controller and the pin before any registry request. Flags not carried, each with its reason: `--human-parent` and `--root-parent`, because the ID-tree chain is B10's import; `--org`, because hosted creation is the pilot's, not the client's; `--skip-dns-verify`, because the client always proves the pin by DNS (section 1.2) | decided |
+| Namespace controller and addressed create: `id namespace prepare-controller`, `id create --name --domain` | the controller key under `~/.awid/controllers/`; the registry from `--registry`, `AWID_REGISTRY_URL` or the default; `id create` makes a controller when there is none, prompts for DNS only when it just made one, and takes `--skip-dns-verify`, `--human-parent`, `--root-parent` and `--org` | the controller in the home's `controllers/`, or in the explicitly selected separate `--controller-home` for addressed create. Differences: the pin comes from the home's identity, else from the controller's recorded metadata, else from `--registry`, which is then required and never from the environment (section 1.2); `id create` uses only a controller already set up, as the contract's authority text says ("namespace D's controller, already set up on this machine"); the namespace's `_awid` record is always checked to name the controller and the pin before any registry request. Flags not carried, each with its reason: `--human-parent` and `--root-parent`, because the ID-tree chain is B10's import; `--org`, because hosted creation is the pilot's, not the client's; `--skip-dns-verify`, because the client always proves the pin by DNS (section 1.2) | decided |
 | Namespace registration alone: `id namespace register --domain D` (.11.1.1) | none as its own command: `aw` registers a namespace only inside `id create` and `id team create` | registers D at the pin of the controller this home already holds, through the same namespace registration `id create` and `id team create` perform first, after the same checks: the controller in the home's `controllers/`, its pin (with `--registry` accepted only for that origin), and the `_awid` record naming both, before any registry request. It creates no identity, address or team, and writes nothing in the home, so the namespace root can enrol the organisation's first person before any team exists. It needs an explicit `--identity-home`. Answer: `{status, domain, controller_did, registry_url}`, `status` `registered`, or `existing` when the registry already records this controller; a namespace the registry records for another controller is refused, and a missing controller is refused `controller_key_missing` | needs review |
 | Namespace delivery origin: `id namespace set-delivery-origin --namespace D --origin O` (`--domain` an alias) (aweb-aeeb.1) | `aw id namespace set-delivery-origin`, with the controller key under `~/.awid/controllers/` and the registry discovered for D | aw's command on the standing home: the controller this home holds for D, after the namespace register's checks of the controller, its pin (with `--registry` accepted only for that origin) and the `_awid` record naming both; the registry is that pin, not discovered. O is canonicalized as a delivery origin (no path, so an API base is refused). The registry must already record D for this controller: an absent namespace is refused `namespace_not_registered` and not registered, another controller's is refused `namespace_controller_mismatch`, and a registry answer for another domain or none is refused `namespace_mismatch`, all before any write; the readback after the write is held to the same checks, and a mismatch there is reported unconfirmed. The controller and pin are rechecked under the home lock just before the controller-signed `update_namespace` write, and the namespace is read back. The namespace's addresses inherit O as their delivery route; no identity, address, team or team server changes, and nothing in the home is written. There is no clear. It needs an explicit `--identity-home`. Answer: aw's `{status, domain, origin, controller_did, registry_url}`, `status` `updated`, or `unchanged` with no write when the registry already records O | needs review |
 | Team create: `id team create --name N --namespace D` (.11.3) | `aw id team create --namespace D`, with the controller key under `~/.awid/controllers/` and the team key written to `~/.awid/team-keys/`; the registry from `--registry`, `AWID_REGISTRY_URL` or the default; `--display-name`, `--hosted`, `--team`, `--org`, `--request-id` and `--show-token` select hosted or sibling creation | the namespace controller in the selected home's `controllers/`, refused `controller_key_missing` when absent; the pin as for `id create` (identity, else controller metadata, else a required `--registry`); the namespace's `_awid` record checked to name the controller and the pin before any registry request; the namespace registered through `id create`'s owner when absent; the team key saved exclusively in the home's `team-keys/` before the registry pins it, so the same command completes an interrupted create, and a key an earlier run set aside is restored only when the registry pins exactly that key; the controller and pin rechecked under the home lock at each local write after a registry request; the team created through the standing registry's `create_team`, which signs `{name, team_did_key}`. Answer: `{status: "created", team_id, team_did_key, team_key_path, registry_url}`. A 409 is success only when the read-back shows this run's key; otherwise the refusal keeps its code and adds the classification `team_name_taken` (the key this run saved is removed) or `team_name_unconfirmed` (it is set aside). Flags not carried, each with its reason: `--display-name`, since the contract's argv has none; `--hosted`, `--team`, `--org`, `--request-id` and `--show-token`, because hosted and sibling creation are the pilot's, not the client's | needs review |
@@ -1044,15 +1045,22 @@ Hosted sign-in inputs and custody:
   signature it checks the identity it retains on this machine; whoever accepts
   the signature checks that the identity is current. Existing explicit keychain-person
   selection retains its own terminal/unlock contract.
-- `aweb auth status` verifies the selected hosted session and current identity.
-  `aweb auth logout` revokes that session and retains the person's original
-  key and memberships. Either accepts ADDRESS to select a retained sign-in.
+- `aweb auth status` verifies the selected hosted session and current identity,
+  or the selected own-domain founder's retained custody and current registration.
+  `aweb auth logout` revokes a hosted session and retains the person's original
+  key and memberships. Either accepts ADDRESS to inspect or revoke a retained sign-in.
   The frozen `aw` device login and its status/logout remain unchanged.
-- A successful first login or founding selects that exact person only if no
-  different person is already selected. Another valid selection is retained
-  with a `selection.status: retained_other` advisory after successful
-  completion; the new identity and original issuance are still retained. `aweb auth select ADDRESS` explicitly selects a current hosted
-  identity from its original protected home. For an existing own-domain person,
+- On the invocation that starts the public writes for a new own-domain
+  founding, successful completion selects the verified founder in place of
+  the hosted login that was selected when the command started, provided that
+  exact login is still selected. If the selection was cleared meanwhile, it
+  stays empty. Both profiles remain available. Pending or refused creation
+  leaves selection alone. A retry after public writes began
+  preserves a different selected person and reports `selection.status: retained_other`.
+  A successful registration or founding otherwise selects the exact person
+  when nobody else is selected. `aweb auth select ADDRESS` explicitly
+  selects a current hosted identity from its original protected home.
+  For an existing own-domain person,
   use `aweb auth select --founder-home DIR --root-domain DOMAIN`. Selection
   reports the exact did:aw and domain and grants neither registration nor team
   membership. Person-facing consumers require explicit `--human ID` and
@@ -1138,12 +1146,14 @@ Hosted organisation creation:
 
 Own-domain signer and result details:
 
-- A completed founding or registered login preserves another valid selected
-  person and still succeeds. Its public result carries
+- A completed founding or registered login that retains another valid person
+  still succeeds. Its public result carries
   `selection: {status: "retained_other", did_aw, domain, message}`, naming
   `aweb auth select` for an explicit switch. The message carries no custody
-  path. An invalid selection, custody failure or I/O error still refuses;
-  a retained default never weakens current identity or membership checks.
+  path. An invalid selection, custody failure or I/O error still refuses.
+  Own-domain create requires an environment without an acting agent identity
+  or recognised agent-runtime marker. A recognised agent runtime cannot
+  obtain team creation authority from an ambient selected founder.
 
 - `--home DIRECTORY` selects the protected local founder setup (default:
   `~/.config/aw/founder/DOMAIN`, outside the directory whose `aweb-org.yaml` is
@@ -1249,6 +1259,11 @@ rather than treating it as naming no registry.
 | `aweb id team members [--team-id T] [--human DID --human-domain D] [--include-revoked] [--json]` | The person lists a team they are a member of, as its private list is read by a member: signed through their custody, at the registry their membership pins, which T's `_awid` record must allow. T defaults to their active team. Without `--human` it is the person signed in on this machine, at a terminal, where no home is selected (section 1.2); a home reads as before. The answer is `id team members`': `{team_id, members: [{certificate_id, team_id, alias, member_address?, member_did_key, member_did_aw?, identity_scope, issued_at, revoked_at?, kind?}]}`. `kind`, in a person's list alone, is `human` or `agent`: a `local` member is an agent, and what a member with its own ID is, that ID's current certificate says, verified at the team's registry. It is absent where that could not be established, as for an ID another registry serves. |
 | `aweb events stream [--team T] [--human DID --human-domain D] [--json]` | The person's own events as they arrive, in their active team or T: for a mail, that it waits, without marking it read. Without `--human` it is the person signed in on this machine, at a terminal, where no home is selected (section 1.2); a home's stream is as before. Their custody is opened for each connection to the service and released once it is open. It ends when it is stopped or the process that started it ends. |
 | `aweb team invite-agent --service S --team T --request REQ --response RESP --out FILE --human DID --human-domain D [--name A] [--json]` | A member person mints a hosted team's invitation for one agent they issued, such as their machine's seat, which then accepts it with `id team accept-invitation`. The agent is the subject its certificate request REQ and its issuer's response RESP prepare (`idexchange.OfferedAdmissionSubject`): the issuer must be the request's parent, and the issued chain must be signed for the requested key. The service reads that it is current. The person signs once, through their custody, with their installed membership of T (its certificate and their chain), after the membership's registry passes T's `_awid` record and T's server record, read as the member, names exactly S. The mint is section 3.2's `POST /api/v1/spawn/agent-invitations` at S, with no redirect, cookie or retry. The answer must be the invitation of exactly that agent (subject ID and key), its creator and issuer domain, to T at S, with the name A when given and none otherwise, and a token naming S; anything else refuses `invitation_answer_invalid` with nothing written, and a service refusal keeps its code. The token can be given only once, so before anything is minted FILE must not exist and its directory must take a mode 0600 file under a temporary name; after the checked answer the token is written there, synced and linked into place, so it appears whole and never replaces a file. A token that cannot be put in place after the mint is left in that temporary file, which the refusal names. It is never printed. Answer: `{status: "invited", invite_id, team_id, subject_id, alias_hint?, expires_at, invitation_file}`. |
+| `aweb mail ask (--subject S \| --conversation-id C) (--body B \| --body-file F) --choice A ... [--json]` | The agent's question, with one to five choices, to the person its own chain says it answers to (`no_person` when that is nobody), who is a member of its team. It starts a thread or asks in theirs. The thread has one open question at a time (`question_open`), and none while it is resolved (`thread_resolved`). Answers `{message_id, conversation_id, thread}`, where `thread` is the thread's state (docs/mail-and-chat.md, "Questions in a thread"). |
+| `aweb mail withdraw MESSAGE_ID [--body B \| --body-file F] [--json]` | The agent withdraws its own open question. |
+| `aweb mail answer MESSAGE_ID N [--human DID --human-domain D] [--json]` | The person asked chooses the question's Nth choice. The same answer again sends nothing and answers the same thread; another is refused `question_closed`. |
+| `aweb mail resolve\|reopen CONVERSATION_ID [--human DID --human-domain D] [--json]` | Either participant marks a plain mail thread resolved when no question is open, or explicitly reopens it. In a thread with no question, verified ordinary mail corroborates the participants named by the authorized conversation index. The thread's `resolved_by` names the current resolution mail. |
+| `aweb mail threads [--state] [--human DID --human-domain D] [--json]` | With `--state`, each thread has its state as `thread`. |
 | `aweb mail send\|inbox\|show\|reply ... [--human DID --human-domain D]` | The person's mail, as the one the selectors name or, without them, as the one signed in here (section 1.2), through their connected membership, as `aw`'s mail under human participation: one signing session per command, `Sending as` or `Reading as` their name in the team, at the service, on stderr, every signature described with `aw`'s text where a passphrase unlocks the key and none where a selected custody signs, no home selected or written, no key exported, and the session wiped when the command ends. Mail is plaintext: an explicit `--e2ee` is refused `e2ee_unavailable` before the key is asked for, since none of the person's encryption keys is on this machine. Mail before the membership is connected is refused with the connect command. Every ordinary team request carries the person's member standing: the statement is read from the person's registry through the same session, verified as a standing home's is, kept for the command only and renewed through the session after the service refuses one. Received mail is verified as for an agent: a local teammate through the live team roster, read through the person's session. A paged inbox continues with the person's selectors. The chat commands take no person selectors; the service refuses an agent's chat to the person with `recipient_human_mail_only`. |
 | `aweb who --json [--registry R]` | Verify the selected identity's own chain. Keep `id`, `domain`, `outcome`, `human_id`, `identity_valid`, `kind`, `reason` and the optional verified `chain` of `{id, kind}` links. With no home selected, `aweb who` shows the person signed in on this machine: `{id, domain, address?}`. |
 
@@ -1347,11 +1362,73 @@ certificate exchange in [`id-certificates.md` §6](../id-certificates.md#self-cu
 This section adds no framework v1 promise. The `who` invocation above is
 already in v1, and it matches v1's `who` entry. The separately addressed
 `id create --name N --domain D` also stays v1
-(`ab3e3052c6:docs/cli-integration-contract.md`:289–299). The local and
+(`ab3e3052c6:docs/cli-integration-contract.md`:289–299). The optional
+`--controller-home C` form below is an operator command. The local and
 no-address forms add no v1 promise. The calls the framework makes for the seat path (B10 §7) are a
 proposed standing-edition delta. They need protocol review and the consumer's
 approval before the framework relies on them, but that does not stop the client
 commands from being built.
+
+#### Addressed create with a separate controller home
+
+`aweb --identity-home H id create --name N --domain D --controller-home C`
+lets the operator use the prepared namespace controller in the absolute
+standing home C. H and C must be separate, non-overlapping homes. The
+command verifies the same controller and registry pin against D's `_awid`
+record and uses the same atomic identity and address claim. H holds the
+agent's signing key and the in-progress record. C is unchanged. Without
+`--controller-home`, the existing controller selection from H applies.
+
+An interrupted claim keeps its exact controller-home selection with the
+same destination, key, name, domain and registry. A different controller
+home refuses, even if it holds the same controller key. Grant homes
+cannot be a destination or a controller home. The selector applies only
+to addressed own-domain create. It does not change filesystem access:
+the operator must already be able to read C, and the worker runs from a
+grant home under the deployment's process isolation.
+
+For an existing own-domain organisation, the custodian can use
+`aweb --identity-home H id create --name N --domain D --founder-home F`.
+The completed founding in F must be for D. The client holds its founder
+lock, opens only the original namespace controller, and checks the
+founding's pin against D's `_awid` record and current registered namespace.
+This invocation requires the existing namespace and refuses a missing or
+different one. The retained attempt binds the explicit F through retry.
+The controller key stays in its original custody. The command takes no
+other controller or registry selector, and a selected founder identity
+does not supply namespace authority.
+
+The custodian sets the namespace's shared delivery default separately
+with `aweb id namespace set-delivery-origin --domain D --origin O --founder-home F`.
+It uses the original locked controller with the same DNS, namespace and
+registry checks, and reads back the signed change. An identical origin
+returns `unchanged` without a registry write. This affects every address
+that inherits D's delivery default. O is the origin only. Team service
+records keep their full mount for workspace connection. The operator
+chooses exactly one of the explicit standing `--identity-home` and the
+completed `--founder-home`. Creation, admission, apply and spawn leave
+the namespace default alone.
+
+See the [addressed create argument and refusal cases](../vectors/standing-addressed-create-delta-v1.json).
+
+#### The registered agent's membership handback
+
+An operator in the agent's protected owner context can run
+`aweb --identity-home H id team fetch-cert --namespace D --team N --cert-id C --subject-id DID --export F --json`.
+The agent's standing home must hold the exact global identity and
+installed membership. The command verifies its current address, immediate
+human owner, and delivery origin. It reads the exact certificate as that
+subject at the pinned team registry and requires the same current signed
+certificate. The subject's standing home and the output directory must
+belong to the acting operating-system user with owner-only permissions.
+The command writes the existing membership handback once, at mode 0600.
+
+The agent export takes no human selectors, grant home, guarded binding,
+registry override or install option. The recipient checks the handed-back
+agent and owner certificates against their distinct current identities and
+the exact team. The handback carries public signed evidence and no home
+selector, and does not itself establish the owner's consent to publish.
+The existing person export is the separate human-authorized operation.
 
 #### The guarded local create
 

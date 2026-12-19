@@ -191,6 +191,14 @@ ROOT_CONSUMERS = {
         "id-certificates-v1.json",
         '"../../../../../docs/vectors/id-certificates-v1.json"',
     ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/id_team_accept_record_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/verify_enrollment_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
+    ),
     PurePosixPath("server/tests/trust_web_cases.py"): _consumer(
         "trust-web-cases-v1.json",
         'Path(__file__).resolve().parents[2] / "docs/vectors/trust-web-cases-v1.json"',
@@ -284,6 +292,9 @@ ROOT_CONSUMERS = {
     PurePosixPath("cli/go/awid/controller_request_test.go"): _consumer(
         ("awid-controller-request-v2.json", "id-certificates-v1.json"),
         'filepath.Join("..", "..", "..", "docs", "vectors", "awid-controller-request-v2.json")',
+    ),
+    PurePosixPath("cli/go/aweb/awid/thread_act_test.go"): _consumer(
+        "thread-act-v1.json", '"../../../../docs/vectors/thread-act-v1.json"'
     ),
     PurePosixPath("server/tests/test_human_channels_participants.py"): _consumer(
         "human-channels-participants-v1.json",
@@ -676,6 +687,10 @@ ROOT_CONSUMERS = {
     PurePosixPath("packages/channel-core/test/encrypted_dispatch.test.ts"): _consumer(
         "e2ee-v2-cross-language.json",
         'new URL("../../../docs/vectors/e2ee-v2-cross-language.json", import.meta.url)',
+    ),
+    PurePosixPath("packages/channel-core/test/thread_act.test.ts"): _consumer(
+        "thread-act-v1.json",
+        'new URL("../../../docs/vectors/thread-act-v1.json", import.meta.url)',
     ),
     PurePosixPath(
         "packages/channel-core/test/id_certificates_codec.test.ts"

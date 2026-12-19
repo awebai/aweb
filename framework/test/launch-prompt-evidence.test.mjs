@@ -188,7 +188,7 @@ for (const mode of ['saved', 'write-failed', 'throw', 'audit-failed', 'no-answer
   args.screen.text = frame('PRIVATE question  Enter to confirm, and a tail past forty characters: SECRET-TAIL');
   let text = mode === 'no-answer' ? args.screen.text : prompt, time = 0, calls = 0, captures = 0, sends = 0;
   const rows = [];
-  const controller = createLaunchPromptController({ home, startId: args.startId, now: () => time, sleep: ms => { time += ms; },
+  const controller = createLaunchPromptController({ home, startId: args.startId, channel: "plugin:aweb-channel@awebai-marketplace", now: () => time, sleep: ms => { time += ms; },
     audit(data) { rows.push(data); return mode === 'audit-failed' && data.status === 'blocked' ? { ok: false, results: [] } : appendEvent(home, { kind: 'launch-prompt', data }); },
     retainFrame(input) {
       calls++; assert.equal(input.screen.text, mode === 'completed' ? done : args.screen.text);
