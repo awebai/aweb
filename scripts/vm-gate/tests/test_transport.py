@@ -100,6 +100,26 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(args[-2], str(Path(directory) / "with spaces"))
             self.assertIn("HostKeyAlias=aweb-vm-gate-server-11", args)
 
+    def test_a_failed_copy_says_which_file_and_why(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.keys(directory)
+            t = Transport(Path(directory), "192.0.2.1", 11)
+            why = "client_loop: send disconnect: Broken pipe\nlost connection\n"
+            with (
+                patch(
+                    "subprocess.run",
+                    return_value=SimpleNamespace(returncode=1, stdout="", stderr=why),
+                ),
+                self.assertRaises(Infrastructure) as raised,
+            ):
+                t.copy(Path(directory) / "pair.bundle", "/opt/vm-gate/p", timeout=10)
+            self.assertEqual(
+                str(raised.exception),
+                "copy of pair.bundle failed (exit 1): " + why.strip(),
+            )
+            kept = Path(directory) / "copy-pair.bundle.stderr"
+            self.assertEqual(kept.read_text(), why)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,6 +19,7 @@ from redis.asyncio import Redis
 
 from aweb.agent_wake import AgentWakeHub, AgentWakePublisher
 from aweb.attachments import AttachmentBackend
+from aweb.config import require_member_standing
 from aweb.db import DatabaseInfrastructure
 from aweb.federation.activation import (
     FederationAuthorityActivation,
@@ -29,6 +30,7 @@ from aweb.internal_auth import ProxyVerificationConfig, application_proxy_verifi
 from aweb.mcp.server import ManagedMCPApp, create_mcp_app
 from aweb.migrations import pending_native_migrations
 from aweb.mutation_hooks import create_mutation_handler
+from aweb.messaging.mail_changes import MailChangeHub
 from aweb.outbox_recovery import start_outbox_recovery, stop_outbox_recovery
 from aweb.standing_admission import build_standing_feeds
 from aweb.resource_startup import (
@@ -230,6 +232,11 @@ async def start_native_resources(
             await start_agent_wakes(api_app, redis)
             resources.agent_wake_publisher = api_app.state.agent_wake_publisher
             resources.agent_wake_hub = api_app.state.agent_wake_hub
+            if require_member_standing():
+                mail_change_hub = MailChangeHub(redis, resources.public_origin)
+                api_app.state.mail_change_hub = mail_change_hub
+                cleanup.push_async_callback(mail_change_hub.close)
+                mail_change_hub.start()
             resources._stage = ResourceStartupStage.MCP
             resources.mcp_app = mcp_factory(resources)
             if not isinstance(resources.mcp_app, ManagedMCPApp):

@@ -73,6 +73,10 @@ func newMailSendCmd() *cobra.Command {
 			}
 			recipientLabel := targetValue
 			choice := e2eeFlagChoice(cmd, f.e2ee, f.plaintext)
+			byStableTeamID := targetKind == "did" && strings.HasPrefix(targetValue, "did:aw:") && cmd.Flags().Changed("to-did")
+			if byStableTeamID && choice == awid.E2EERequired {
+				return usage("encrypted first contact requires a concrete recipient address; use --to-address")
+			}
 			ctx := commandContext(cmd)
 			// A new plaintext thread reads no keys, as aw's does; a
 			// continuation may inherit encryption, and --e2ee requires it.
@@ -130,7 +134,15 @@ func newMailSendCmd() *cobra.Command {
 					targetKind, targetValue = kind, value
 				}
 			case "did":
-				req.ToDID = targetValue
+				if byStableTeamID {
+					key, err := mailTeamRecipientKey(ctx, c, targetValue, teamServiceResolver)
+					if err != nil {
+						return err
+					}
+					req.ToStableID, req.ToDID = targetValue, key
+				} else {
+					req.ToDID = targetValue
+				}
 			case "address":
 				req.ToAddress = targetValue
 			}
@@ -164,7 +176,7 @@ func newMailSendCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&f.to, "to", "", "Recipient name within the active team, or a routable address")
-	cmd.Flags().StringVar(&f.toDID, "to-did", "", "Recipient stable identity (did:aw:...)")
+	cmd.Flags().StringVar(&f.toDID, "to-did", "", "Recipient key DID, or a verified teammate's stable DID for a new plaintext thread")
 	cmd.Flags().StringVar(&f.toAddress, "to-address", "", "Recipient address (domain/name)")
 	cmd.Flags().StringVar(&f.subject, "subject", "", "Title of the new thread (required with a recipient)")
 	cmd.Flags().StringVar(&f.body, "body", "", "Body (inline; prefer --body-file)")

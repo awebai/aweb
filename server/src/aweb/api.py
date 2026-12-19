@@ -36,6 +36,7 @@ from .install_admins import install_admin_setup_message
 from .internal_auth import ProxyVerificationConfig
 from .mcp.server import NormalizeMountedMCPPathMiddleware
 from .messaging.chat_policy import HumanChatRefused
+from .messaging.mail_changes import MailChangeCaptureMiddleware
 from .outbox_recovery import OutboxRecoveryStarter
 from .request_compression import RequestDecompressionFastAPI
 from .resource_startup import start_agent_wakes as start_agent_wakes
@@ -52,6 +53,7 @@ from .routes.events import router as events_router
 from .routes.federation import router as federation_router
 from .routes.hook_bindings import router as hook_bindings_router
 from .routes.identity_grants import router as identity_grants_router
+from .routes.mail_changes import router as mail_changes_router
 from .routes.messages import router as messages_router
 from .routes.service_registration import router as service_registration_router
 from .routes.team_admission_requests import router as team_admission_requests_router
@@ -591,6 +593,7 @@ def create_app(
     from aweb.routes.messaging import router as messaging_router
 
     app.include_router(messaging_router)
+    app.include_router(mail_changes_router)
     app.include_router(messages_router)
     app.include_router(session_leases_router)
     app.include_router(service_registration_router)
@@ -599,6 +602,7 @@ def create_app(
 
     if not host_runs_outbox_recovery:
         app.add_middleware(OutboxRecoveryStarter)
+    app.add_middleware(MailChangeCaptureMiddleware)
     # Added last, so it is outermost: one connection for every statement a
     # request runs before its response starts, middleware included.
     app.add_middleware(ConnectionScopeMiddleware)

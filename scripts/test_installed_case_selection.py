@@ -34,18 +34,20 @@ class NamedStage(unittest.TestCase):
     def test_only_naming_it_requests_it(self):
         request = WRAPPER.split('CANDIDATE_STAGES="', 1)[1].split("if [[ -z", 1)[0]
         loop = WRAPPER.split("for stage in $REQUESTED; do\n", 1)[1].split("\n", 1)[0]
-        for named, expected in (
-            ("", "static checks user-paths unit artifacts integration"),
-            ("installed-journeys", "installed-journeys"),
-            ("installed", None),
+        for named, export, expected in (
+            ("", "", "static checks user-paths unit artifacts integration"),
+            ("installed-journeys", "", "installed-journeys"),
+            ("installed", "", None),
+            ("installed-journeys", "/fixture/image-export", "artifacts"),
         ):
-            with self.subTest(named=named):
+            with self.subTest(named=named, export=bool(export)):
                 done = bash(
                     'refuse() { echo "refused: $*" >&2; exit 2; }\nCANDIDATE_STAGES="'
                     + request
                     + f"for stage in $REQUESTED; do\n{loop}\ndone\n"
                     + 'printf %s "$REQUESTED"',
                     AWEB_CANDIDATE_STAGES=named,
+                    server_image_out=export,
                 )
                 if expected is None:
                     self.assertEqual(done.returncode, 2, done.stdout)

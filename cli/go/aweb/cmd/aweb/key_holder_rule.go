@@ -125,7 +125,11 @@ func readTeamAdmissionRequest(signed []byte) (*teamAdmissionRequest, error) {
 		return nil, seatBindingInputRefusal("request.machine.did_key: %v", err)
 	}
 	signature, err := signaturewire.DecodeStdStrict(encoded)
-	if err != nil || !ed25519.Verify(key, []byte(teamAdmissionRequestType+text), signature) {
+	if err != nil || !signaturewire.Verify(signaturewire.Proof{
+		PublicKey: key,
+		Payload:   []byte(teamAdmissionRequestType + text),
+		Signature: signature,
+	}) {
 		return nil, seatBindingMismatch("the request is not signed by the machine it names")
 	}
 	endsAt, err := requestEnds(made, ends)

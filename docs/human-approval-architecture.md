@@ -154,8 +154,8 @@ the person's ID signs both.
 - The binding names the person's certificate and key, each enrolled key with
   its own grade, and the approval service they were enrolled at. A receipt
   carries the binding of the person who approved.
-- The evidence records how the ID was created and each later change, and
-  refers to the receipts that prove them.
+- The evidence records how the ID was created and each subsequent change.
+  It refers to the receipts that prove them.
 
 Two keys are involved. The person's key is the identity key that the person's
 certificate names. An enrolled key is a key the person approves with.
