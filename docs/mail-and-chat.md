@@ -341,9 +341,33 @@ is authenticated like a mail send (a grant needs `mail.send`).
 | `message_id` | The ID that the final mail will have. The author chooses it before the first draft and sends the mail with the same `message_id`. |
 | `in_reply_to` | The mail of this conversation that the draft answers. Required. |
 | `seq` | 1 for the first draft of a `message_id`, then one more for each draft. |
-| `kind` | `text` (default): the whole text of the mail so far. `thinking`: one line that says what the author does now; a new line replaces the one before. |
-| `text` | The whole text so far, never a delta. At most 32 KiB. |
+| `kind` | What the draft is: one of the kinds in the table below, and no other (`422`). Default `text`. |
+| `text` | The whole text so far, never a delta. At most 32 KiB. Empty for a mark. For a `step`, one line of at most 120 characters, or empty. |
 | `final` | `true` on the last draft of a `message_id`. Default `false`. |
+
+A reader knows what a draft is from its `kind`, never from the order or the
+time of the drafts. All the drafts of one `message_id` share one place on the
+reader's screen. That place holds two things: the mail so far, and one status.
+A `text` draft is the mail so far and replaces the `text` draft before. A
+draft of every other kind is a status: it says what the author does now,
+replaces the status before, and leaves the mail so far as it is.
+
+| `kind` | What it is | `text` | What a reader may show |
+| --- | --- | --- | --- |
+| `text` | The mail so far. | The whole text of the mail so far. | That text, as the mail being written, until the mail arrives. |
+| `thinking` | One line that the author wrote about what it does now. | The line. | The line, as plain text, as the status. |
+| `model_thinking` | The thinking of the author's model, as the model's service gives it. It is never part of the mail. | The whole thinking text so far of the model's present step. | That text, as plain text and apart from the mail, as the status. |
+| `step` | The author started one step of work with a tool. | The author's own description of the step: one line of plain text, at most 120 characters, or empty. | The line, as plain text, as the status; for an empty line, the reader's own words for a step of work. |
+| `received` | A mark: the author has the mail that the draft answers, and has not read it yet. | Empty. | The reader's own words that the mail was received. |
+| `thinking_started` | A mark: the author's model thinks now, when it starts on the mail and again when a step has its result. | Empty. | The reader's own words that the author is thinking. |
+
+The server takes these kinds and no other. A mark says only that a thing
+happened: it has no text and is never `final` (`422`). A `step` is never
+`final`, and its text has no line break or control character (the Unicode
+categories Cc, Zl and Zp) and at most 120 characters (`422`). The text of a
+`step` is the author's words about the step, never the command that runs, its
+input or its result. A status can come after a `text` draft: the author wrote
+part of the mail and is working again.
 
 The answer is `202` with `{"status": "accepted"}`. It means that the server took
 the draft, not that a reader got it.
@@ -382,7 +406,12 @@ author is the participant that it expects, and never treats it as a mail.
 Rules for a reader:
 
 - Use an event only when its `seq` is above the last `seq` that it used for
-  that `message_id`. A slow stream gets only the newest draft of each mail.
+  that `message_id`. A slow stream gets only the newest `text` draft and the
+  newest status of each mail.
+- Show the newest status with the mail so far. A newer `text` draft with more
+  text ends the status: the author writes the mail again.
+- Show the text of a `thinking`, `model_thinking` or `step` draft as plain
+  text, never as markup or a link.
 - When the mail with that `message_id` arrives, it replaces the draft. Ignore
   every later draft of that ID.
 - After `final`, wait for the mail a short time (10 s is enough) and then drop

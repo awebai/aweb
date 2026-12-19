@@ -8,11 +8,13 @@ from aweb.messaging.mail_models import SendMessageRequest as SendMessageRequest
 from aweb.client_address import request_client_address
 from aweb.agent_wake import agent_wake_publisher, did_wake_key
 from aweb.message_draft import (
+    DRAFT_KINDS,
     MAX_DRAFT_TEXT_BYTES,
     MAX_SENDER_DRAFTS_PER_WINDOW,
     MESSAGE_DRAFT_EVENT,
     MIN_DRAFT_INTERVAL_MS,
     SENDER_DRAFT_WINDOW_SECONDS,
+    draft_kind_refusal,
     draft_rate_key,
     publish_message_draft,
 )
@@ -44,6 +46,7 @@ from pydantic import (
     Field,
     field_validator,
     model_serializer,
+    model_validator,
 )
 
 from awid.pagination import decode_cursor, encode_cursor, validate_pagination_params
@@ -390,7 +393,7 @@ class MessageDraftRequest(BaseModel):
     message_id: UUID
     in_reply_to: UUID
     seq: int = Field(ge=1)
-    kind: Literal["text", "thinking"] = "text"
+    kind: Literal[DRAFT_KINDS] = "text"
     text: str = ""
     final: bool = False
 
@@ -400,6 +403,14 @@ class MessageDraftRequest(BaseModel):
         if len(value.encode("utf-8")) > MAX_DRAFT_TEXT_BYTES:
             raise ValueError(f"text is larger than {MAX_DRAFT_TEXT_BYTES} bytes")
         return value
+
+    @model_validator(mode="after")
+    def _text_fits_kind(self) -> "MessageDraftRequest":
+        # What each kind may carry is said once, with the kinds themselves.
+        refusal = draft_kind_refusal(self.kind, self.text, self.final)
+        if refusal:
+            raise ValueError(refusal)
+        return self
 
 
 class MessageDraftResponse(BaseModel):
