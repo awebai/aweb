@@ -578,7 +578,7 @@ For a plaintext send to a concrete address, the client's configured registry
 serves its own address domain. For another domain, the client discovers the
 authority through `_awid` and uses its configured registry only for the DNS
 absence and availability cases in the
-[outbound resolution contract](identity-messaging-contract.md#federation-v1).
+[outbound resolution contract](identity-messaging-contract.md#strict-cross-registry-sender-authority).
 At the selected registry it checks the namespace, exact address, current key
 and DID log with fresh reads before signing either recipient identity field.
 A missing key for an existing address leaves the binding unverified. When a

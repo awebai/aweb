@@ -667,6 +667,8 @@ func TestCrossRegistryRecipientUsesConfiguredPinWhenAllowed(t *testing.T) {
 		{"connection refused by DNS transport", "home.example.com", "connection_refused", true},
 		{"refused DNS response", "home.example.com", "refused", false},
 		{"malformed DNS response", "home.example.com", "malformed", false},
+		{"malformed record", "home.example.com", "record", false},
+		{"ambiguous records", "home.example.com", "record", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fx := newCrossRegistryFixture(t, false, false)
@@ -700,9 +702,15 @@ func TestCrossRegistryRecipientUsesConfiguredPinWhenAllowed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fx.resolver.External.TXTResolver = crossRegistryStubTXT{
-				"_awid.alpha.example.com": {Outcome: tc.dnsOutcome},
+			lookup := FederationTXTLookup{Outcome: tc.dnsOutcome}
+			if tc.name == "malformed record" {
+				lookup.Records = []string{"awid=v1; controller=bad; registry=" + pin.URL}
 			}
+			if tc.name == "ambiguous records" {
+				record := "awid=v1; controller=" + fx.initialDIDKey + "; registry=" + fx.extOrigin
+				lookup.Records = []string{record, record}
+			}
+			fx.resolver.External.TXTResolver = crossRegistryStubTXT{"_awid.alpha.example.com": lookup}
 			got, err := fx.resolver.ResolveRecipient(context.Background(), address)
 			if !tc.wantPin {
 				if !IsFederationReason(err, "sender_registry_discovery_failed") || pinReads != 0 {

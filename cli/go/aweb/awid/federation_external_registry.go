@@ -334,7 +334,12 @@ func strictFederationGetJSON(ctx context.Context, client *http.Client, origin, p
 	if fresh {
 		request.Header.Set("Cache-Control", "no-cache")
 	}
-	response, err := DoNoRedirect(client, request)
+	var response *http.Response
+	if fresh {
+		response, err = DoNoRedirect(client, request)
+	} else {
+		response, err = client.Do(request)
+	}
 	if err != nil {
 		if IsFederationReason(err, "sender_registry_tls_invalid") || IsFederationReason(err, "sender_registry_protocol_invalid") {
 			return err
