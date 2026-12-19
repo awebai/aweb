@@ -77,6 +77,40 @@ func TestGrantSeatReadsItsResidentsMailVerified(t *testing.T) {
 	}
 }
 
+// A seat's whole journey ends at its resident's revocation: it reads mail
+// sent to its resident and replies in the thread, and once the resident
+// revokes the grant the server refuses the seat's send and read alike.
+func TestGrantSeatIsRefusedOnceItsResidentRevokes(t *testing.T) {
+	s := newSeatWorld(t)
+	source, err := s.bobSDK.SendMessage(s.ctx, &awid.SendMessageRequest{ToDID: didOf(s.key), Subject: "plans", Body: "what next?"})
+	if err != nil {
+		t.Fatalf("bob sends: %v", err)
+	}
+	if shown := shownMessage(t, s.ctx, s.bin, s.seat, s.w.teamID, source.MessageID); shown.Body != "what next?" {
+		t.Fatalf("the seat shows %+v", shown)
+	}
+	reply := decodeSend(t, s.runSeat(t, "mail", "reply", source.MessageID, "--body-file", bodyFile(t, "the seat replies"), "--json"))
+	if reply.ConversationID != source.ConversationID {
+		t.Fatalf("the seat's reply went to conversation %s, not %s", reply.ConversationID, source.ConversationID)
+	}
+	if got := received(t, s.ctx, s.bobSDK, reply.MessageID); got.FromAlias != "resident" || got.Body != "the seat replies" {
+		t.Fatalf("bob received %+v", got)
+	}
+
+	if run := s.run(t, s.resident, "revoke", s.grantID); run.exit != 0 {
+		t.Fatalf("the resident revokes: exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
+	}
+	for _, args := range [][]string{
+		{"mail", "send", "--to", "bob", "--subject", "after", "--body-file", bodyFile(t, "after the revoke"), "--json"},
+		{"mail", "inbox", "--json"},
+	} {
+		run := s.runSeat(t, args...)
+		if run.exit == 0 || !strings.Contains(string(run.stdout)+string(run.stderr), "grant revoked") {
+			t.Fatalf("%v from a revoked seat: exit %d\nstdout: %s\nstderr: %s", args[:2], run.exit, run.stdout, run.stderr)
+		}
+	}
+}
+
 // A seat streams its resident's events until its timeout.
 func TestGrantSeatStreamsEvents(t *testing.T) {
 	s := newSeatWorld(t)
