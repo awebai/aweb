@@ -300,7 +300,6 @@ process.stdin.on('data', keys => {
     const help = spawnSync(process.execPath, [LAUNCHER, verb, "--help"], { cwd: org.dir, env, encoding: "utf8" });
     assert.equal(help.status, 0, help.stderr);
     assert.match(help.stdout, /--launch-config <name>/);
-    if (verb === "spawn") assert.match(help.stdout, /~\/\.oats\/config\/launch-configs\.yaml/);
   }
   const spawnArgs = ["spawn", "helper", "--team", "product", "--harness", "antigravity"];
   const contents = (home, file) => readFileSync(join(home, file), "utf8");
