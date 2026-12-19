@@ -823,6 +823,7 @@ router entry.
 - `federation`
 - `identity_grants`
 - `messaging`
+- `mail_changes`
 - `messages`
 - `session_leases`
 - `service_registration`
