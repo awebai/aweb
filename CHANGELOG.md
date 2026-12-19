@@ -12,7 +12,10 @@
   nine seconds with `key_holder_unseen`, naming the computer whose wake service
   to start, instead of waiting out the request. The wake service's key holder
   logs once as it starts which teams it holds and at which registry, or that
-  it holds none and where it looked.
+  it holds none and where it looked. The broker keeps that, with the holder's
+  last error and its time, in its `status.json` (`key_holder`), and
+  `aweb wake service status` shows it, so a running holder can be asked what
+  it holds.
 
 - Live drafts of a mail (this fork). `POST
   /v1/messages/conversations/{conversation_id}/draft` shows the other

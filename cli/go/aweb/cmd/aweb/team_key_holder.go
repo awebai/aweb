@@ -24,6 +24,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/signaturewire"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/wake"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
 )
 
@@ -79,6 +80,10 @@ type teamAdmissionRefused struct {
 type teamKeyHolder struct {
 	resolver awid.TXTResolver
 	logf     func(string, ...any)
+	// report, when set, is given the holder's state each time it changes:
+	// the wake service keeps it in its status file.
+	report   func(wake.KeyHolderStatus)
+	state    wake.KeyHolderStatus
 	services map[string]heldService
 	said     map[string]string
 	faults   map[string]holderPause
@@ -124,6 +129,13 @@ func chosenFounding() string {
 	return ""
 }
 
+// publish gives the holder's state to report, if any.
+func (h *teamKeyHolder) publish() {
+	if h.report != nil {
+		h.report(h.state)
+	}
+}
+
 // announce says once, as the holder starts, which teams' keys it holds and at
 // which registry it reads each, or that it holds none and where it looked.
 func (h *teamKeyHolder) announce() {
@@ -137,14 +149,20 @@ func (h *teamKeyHolder) announce() {
 		if err != nil {
 			why = ": " + err.Error()
 		}
-		h.logf("key holder: holds no team's key: no completed founding under %s or in the selected founder home, so it answers no request%s", root, why)
+		none := fmt.Sprintf("no completed founding under %s or in the selected founder home, so it answers no request%s", root, why)
+		h.logf("key holder: holds no team's key: %s", none)
+		h.state.Teams, h.state.None = nil, none
+		h.publish()
 		return
 	}
 	held := make([]string, 0, len(teams))
+	h.state.Teams, h.state.None = nil, ""
 	for _, team := range teams {
 		held = append(held, team.TeamID+" at "+team.Registry)
+		h.state.Teams = append(h.state.Teams, wake.KeyHolderTeam{TeamID: team.TeamID, Registry: team.Registry})
 	}
 	h.logf("key holder: holds %s", strings.Join(held, ", "))
+	h.publish()
 }
 
 func (h *teamKeyHolder) answerAll(ctx context.Context) {
@@ -175,6 +193,8 @@ func (h *teamKeyHolder) say(team string, err error) {
 	}
 	if h.said[team] != text && text != "" {
 		h.logf("key holder: %s %s", team, text)
+		h.state.LastError, h.state.LastErrorAt = strings.TrimSpace(team+" "+text), time.Now().UTC()
+		h.publish()
 	}
 	h.said[team] = text
 }

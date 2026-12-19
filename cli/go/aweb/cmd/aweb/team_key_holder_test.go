@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/signaturewire"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/wake"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
 )
 
@@ -435,6 +437,8 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 	t.Run("a holder leaves a service that fails it alone for a while", func(t *testing.T) {
 		var logged []string
 		failing := newTeamKeyHolder(w.op.stack.TXTResolver(), func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+		var reported []wake.KeyHolderStatus
+		failing.report = func(state wake.KeyHolderStatus) { reported = append(reported, state) }
 		failing.services[w.binding.Team.ID] = heldService{base: "http://localhost:1", origin: "http://localhost:1", readAt: time.Now()}
 		var until []time.Time
 		for range 2 {
@@ -444,14 +448,23 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 		if until[0].IsZero() || until[1] != until[0] || len(logged) != 1 {
 			t.Fatalf("it rests until %v and said %q", until, logged)
 		}
+		// The error it logged is kept, with its time, for the status file.
+		if len(reported) != 1 || !strings.HasPrefix(reported[0].LastError, w.binding.Team.ID+" ") || reported[0].LastErrorAt.IsZero() {
+			t.Fatalf("it reported %+v", reported)
+		}
 	})
 
 	t.Run("a holder says once, as it starts, which teams it holds and where", func(t *testing.T) {
 		var logged []string
 		starting := newTeamKeyHolder(w.op.stack.TXTResolver(), func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+		var reported []wake.KeyHolderStatus
+		starting.report = func(state wake.KeyHolderStatus) { reported = append(reported, state) }
 		starting.announce()
 		if len(logged) != 1 || !strings.Contains(logged[0], w.binding.Team.ID+" at "+w.binding.Team.RegistryURL) {
 			t.Fatalf("it said %q", logged)
+		}
+		if len(reported) != 1 || !slices.Contains(reported[0].Teams, wake.KeyHolderTeam{TeamID: w.binding.Team.ID, Registry: w.binding.Team.RegistryURL}) || reported[0].None != "" {
+			t.Fatalf("it reported %+v", reported)
 		}
 	})
 
@@ -507,8 +520,35 @@ func TestKeyHolderWithNoFoundingSaysSo(t *testing.T) {
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
 	var logged []string
-	newTeamKeyHolder(nil, func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }).announce()
+	var reported []wake.KeyHolderStatus
+	holder := newTeamKeyHolder(nil, func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+	holder.report = func(state wake.KeyHolderStatus) { reported = append(reported, state) }
+	holder.announce()
 	if len(logged) != 1 || !strings.Contains(logged[0], "holds no team's key") || !strings.Contains(logged[0], filepath.Join(home, ".config", "aw", "founder")) {
 		t.Fatalf("it said %q", logged)
+	}
+	if len(reported) != 1 || len(reported[0].Teams) != 0 || !strings.Contains(reported[0].None, filepath.Join(home, ".config", "aw", "founder")) {
+		t.Fatalf("it reported %+v", reported)
+	}
+}
+
+// `aweb wake service status` says what the running holder reported.
+func TestWakeServiceStatusShowsTheKeyHolder(t *testing.T) {
+	at := time.Date(2026, 12, 19, 22, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		holder *wake.KeyHolderStatus
+		says   []string
+	}{
+		{nil, []string{"has reported nothing"}},
+		{&wake.KeyHolderStatus{None: "no completed founding under /h/.config/aw/founder"}, []string{"holds no team's key: no completed founding under /h/.config/aw/founder."}},
+		{&wake.KeyHolderStatus{Teams: []wake.KeyHolderTeam{{TeamID: "main:example.org", Registry: "https://api.example.org"}}, LastError: "main:example.org refused", LastErrorAt: at},
+			[]string{"holds main:example.org, read at https://api.example.org.", "last error, at 2026-12-19T22:00:00Z: main:example.org refused"}},
+	} {
+		said := keyHolderLines(c.holder)
+		for _, says := range c.says {
+			if !strings.Contains(said, says) {
+				t.Errorf("for %+v it says %q, not %q", c.holder, said, says)
+			}
+		}
 	}
 }
