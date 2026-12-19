@@ -119,6 +119,18 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 		return 1, true, usage("--identity-home before %s is aweb's own flag, which %s does not read", verb, verb)
 	}
 	frameworkArgs := args[index+1:]
+	if verb == "spawn" {
+		parsed, err := parseForThreadArgs(frameworkArgs, globals.json)
+		if err != nil {
+			return 1, true, err
+		}
+		if parsed.present {
+			if err := runSpawnForThread(root.Context(), root.OutOrStdout(), root.ErrOrStderr(), parsed); err != nil {
+				return 1, true, err
+			}
+			return 0, true, nil
+		}
+	}
 	if globals.json {
 		frameworkArgs = withFrameworkJSON(frameworkArgs)
 	}
