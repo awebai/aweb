@@ -116,7 +116,7 @@ func TestPublishedTeamFirstStartWithProtectedHolder(t *testing.T) {
 	if err := registry.Resolver.TrustRegistryOrigin(world.pin); err != nil {
 		t.Fatal(err)
 	}
-	if err := orgcreate.Apply(ctx, world.home, world.domain, registry, record); err != nil {
+	if err := orgcreate.Apply(ctx, world.home, world.domain, registry, record, nil); err != nil {
 		t.Fatal(err)
 	}
 	var header string
