@@ -34,6 +34,10 @@ type permanentWakeReceipt struct {
 }
 
 func readPermanentWakeReceipt(home string, retiring bool) (permanentWakeReceipt, error) {
+	return readPermanentWakeIntent(home, retiring, false)
+}
+
+func readPermanentWakeIntent(home string, retiring, missingGrant bool) (permanentWakeReceipt, error) {
 	if !filepath.IsAbs(home) || filepath.Clean(home) != home || home == string(filepath.Separator) {
 		return permanentWakeReceipt{}, errors.New("permanent wake needs the exact canonical runtime home")
 	}
@@ -43,11 +47,11 @@ func readPermanentWakeReceipt(home string, retiring bool) (permanentWakeReceipt,
 
 	// The kernel publishes the final receipt before removing the marker.
 	// Read the marker first so that replacement does not look like absence.
-	pending, hasPending, err := readPermanentWakeRecord(home, ".oats-rollback-incomplete.json", true, retiring)
+	pending, hasPending, err := readPermanentWakeRecord(home, ".oats-rollback-incomplete.json", true, retiring, missingGrant)
 	if err != nil {
 		return permanentWakeReceipt{}, err
 	}
-	final, hasFinal, err := readPermanentWakeRecord(home, "instance.json", false, retiring)
+	final, hasFinal, err := readPermanentWakeRecord(home, "instance.json", false, retiring, missingGrant)
 	if err != nil {
 		return permanentWakeReceipt{}, err
 	}
@@ -63,7 +67,7 @@ func readPermanentWakeReceipt(home string, retiring bool) (permanentWakeReceipt,
 	}
 }
 
-func readPermanentWakeRecord(home, name string, prelaunch, retiring bool) (permanentWakeReceipt, bool, error) {
+func readPermanentWakeRecord(home, name string, prelaunch, retiring, missingGrant bool) (permanentWakeReceipt, bool, error) {
 	var receipt permanentWakeReceipt
 	raw, err := readSeatBindingFileBytes(filepath.Join(home, name), permanentWakeRecordLimit)
 	if errors.Is(err, os.ErrNotExist) {
@@ -153,8 +157,12 @@ func readPermanentWakeRecord(home, name string, prelaunch, retiring bool) (perma
 		return receipt, false, errors.New("the permanent wake receipt has an invalid native client binding")
 	}
 	digest, err := hex.DecodeString(receipt.Client.SHA256)
+	validGrant := permanentRunUUID.MatchString(receipt.GrantID)
+	if missingGrant {
+		validGrant = claims["grant_id"] == nil
+	}
 	if receipt.Version != 1 || receipt.RuntimeHome != home || receipt.GrantHome != receipt.grantHome() ||
-		!permanentRunUUID.MatchString(receipt.GrantID) || receipt.validate() != nil ||
+		!validGrant || receipt.validate() != nil ||
 		!filepath.IsAbs(receipt.StateDir) || filepath.Clean(receipt.StateDir) != receipt.StateDir ||
 		!filepath.IsAbs(receipt.Client.Path) || filepath.Clean(receipt.Client.Path) != receipt.Client.Path ||
 		err != nil || len(digest) != 32 || strings.ToLower(receipt.Client.SHA256) != receipt.Client.SHA256 {

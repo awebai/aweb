@@ -133,6 +133,13 @@ func newTaggedPermanentReceiverCommand(stateDir *string, addStateDir func(*cobra
 			if err != nil {
 				return err
 			}
+			fields, err := wakeReceiptObject(raw)
+			if err != nil {
+				return err
+			}
+			if fields["run_id"] != nil {
+				return recoverTaggedPermanentWake(cmd, *stateDir, raw, fields)
+			}
 			reg, err := readTaggedWakeRegistration(raw)
 			if err != nil {
 				return err
@@ -151,4 +158,26 @@ func newTaggedPermanentReceiverCommand(stateDir *string, addStateDir func(*cobra
 	cmd.Flags().StringVar(&requestFile, "registration-json", "", "Read the exact private registration from stdin")
 	addStateDir(cmd)
 	return cmd
+}
+
+func recoverTaggedPermanentWake(cmd *cobra.Command, stateDir string, raw []byte, fields map[string]json.RawMessage) error {
+	var target wake.PermanentRecoveryTarget
+	if len(raw) > permanentWakeRecordLimit || len(fields) != 2 || fields["home"] == nil || fields["run_id"] == nil ||
+		json.Unmarshal(raw, &target) != nil || target.Validate() != nil {
+		return usage("permanent wake recovery requires only the exact home and original run_id")
+	}
+	store, err := permanentWakeStore(cmd, stateDir)
+	if err != nil {
+		return err
+	}
+	reply, err := wake.Call(store.SocketPath(), wake.ControlRequest{
+		Op: wake.OpPermanentReceiver, PermanentRun: &target, CloseUnadmitted: true,
+	})
+	if err != nil {
+		return err
+	}
+	if !reply.OK || reply.PermanentReceiver == nil || reply.PermanentReceiver.RunID != target.RunID {
+		return fmt.Errorf("permanent wake recovery could not confirm the original run: %s", reply.Error)
+	}
+	return json.NewEncoder(cmd.OutOrStdout()).Encode(reply.PermanentReceiver)
 }

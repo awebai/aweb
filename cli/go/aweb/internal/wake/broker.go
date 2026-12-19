@@ -102,6 +102,7 @@ type Config struct {
 	// Only the tagged fixture supplies this independently verified owner.
 	AuthorizePermanentReceive func(context.Context, Registration, bool) (PermanentReceive, error)
 	AuthorizePermanentOutcome func(context.Context, Registration, json.RawMessage) error
+	RecoverPermanentMint      func(context.Context, PermanentRecoveryTarget) (PermanentMintRecovery, error)
 
 	// Framework is the bound framework the broker's caller proved at the
 	// managed start, which each delivery worker start proves again.

@@ -117,6 +117,15 @@ func (s *Store) permanentPredecessorPending(reg Registration) error {
 		return err
 	}
 	hasPredecessor := false
+	for _, fence := range history.Fences {
+		if fence.Home != reg.Home {
+			continue
+		}
+		if reg.Permanent != nil && fence.RunID == reg.Permanent.RunID {
+			return errors.New("permanent wake cannot admit a run whose admission has been fenced")
+		}
+		hasPredecessor = true
+	}
 	for _, record := range history.Records {
 		previous := record.Registration
 		if previous.Home != reg.Home {

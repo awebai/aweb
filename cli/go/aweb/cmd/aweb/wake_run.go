@@ -92,6 +92,7 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 			broker, err := wake.NewBroker(wake.Config{
 				AuthorizePermanentReceive: cfg.AuthorizePermanentReceive,
 				AuthorizePermanentOutcome: cfg.AuthorizePermanentOutcome,
+				RecoverPermanentMint:      cfg.RecoverPermanentMint,
 				Store:                     store,
 				Session:                   &session.ExecClient{Node: interpreter.Path, Launcher: proof.Launcher},
 				Framework:                 framework,

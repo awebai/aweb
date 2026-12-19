@@ -134,7 +134,7 @@ func TestPermanentBrokerRejectsInvalidOrFullHistoryBeforeAdmission(t *testing.T)
 	if _, exists, err := store.LoadRegistration(reg.Home); err != nil || exists {
 		t.Fatalf("an admission without durable history published a receiver: %v %v", exists, err)
 	}
-	if err := os.WriteFile(store.permanentHistoryPath(), []byte(`{"version":1,"records":{`), 0o600); err != nil {
+	if err := os.WriteFile(store.permanentHistoryPath(), []byte(`{"version":1,"fences":{},"records":{`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if result, err := b.LookupPermanentReceiver(t.Context(), reg, true); err == nil || result.Status != "pending" {

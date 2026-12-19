@@ -59,6 +59,10 @@ func configurePermanentWakeFixture(cfg *wake.Config, stateDir string) error {
 	if err != nil {
 		return err
 	}
+	reconcileMint, err := newPermanentFixtureWakeMintReconcile(file)
+	if err != nil {
+		return err
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -163,6 +167,43 @@ func configurePermanentWakeFixture(cfg *wake.Config, stateDir string) error {
 		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 		return historical(ctx, original.wakeTarget())
+	}
+	cfg.RecoverPermanentMint = func(ctx context.Context, target wake.PermanentRecoveryTarget) (wake.PermanentMintRecovery, error) {
+		var proof wake.PermanentMintRecovery
+		if err := checkStore(); err != nil {
+			return proof, err
+		}
+		receipt, err := readPermanentWakeIntent(target.Home, true, true)
+		if err != nil {
+			return proof, err
+		}
+		if receipt.RunID != target.RunID || receipt.StateDir != stateDir ||
+			receipt.Client.Path != executable || receipt.Client.SHA256 != digest {
+			return proof, fmt.Errorf("permanent wake recovery needs its original run, paired client and retained store")
+		}
+		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		resolution, err := reconcileMint(ctx, permanentRunMint{permanentRunRequest: receipt.permanentRunRequest, GrantHome: receipt.GrantHome})
+		if err != nil {
+			return proof, err
+		}
+		if resolution.RunID != target.RunID {
+			return proof, fmt.Errorf("permanent wake mint reconciliation returned another run")
+		}
+		switch {
+		case resolution.Status == "committed" && permanentRunUUID.MatchString(resolution.GrantID):
+			receipt.GrantID = resolution.GrantID
+		case resolution.Status == "sealed_pre_dispatch" && resolution.GrantID == "":
+			proof.Sealed = true
+		default:
+			return proof, fmt.Errorf("permanent wake mint reconciliation remains pending")
+		}
+		proof.GrantID, proof.TeamID = receipt.GrantID, receipt.Binding.TeamID
+		proof.Target, err = json.Marshal(receipt)
+		if err == nil {
+			err = checkStore()
+		}
+		return proof, err
 	}
 	return nil
 }

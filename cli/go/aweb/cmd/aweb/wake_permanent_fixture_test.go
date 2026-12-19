@@ -140,6 +140,20 @@ func TestPermanentWakeReceiptBindsExactStore(t *testing.T) {
 	if _, err := readPermanentWakeReceipt(home, true); err == nil {
 		t.Fatal("a null branch was accepted as an absent branch")
 	}
+	delete(cleanup, "branch")
+	delete(meta, "grant_id")
+	write(".oats-rollback-incomplete.json", marker)
+	if recovered, err := readPermanentWakeIntent(home, true, true); err != nil || recovered.RunID != runID || recovered.GrantID != "" {
+		t.Fatalf("exact grantless cleanup receipt: %+v %v", recovered, err)
+	}
+	if _, err := readPermanentWakeReceipt(home, false); err == nil {
+		t.Fatal("grantless retirement evidence was admitted for registration")
+	}
+	marker["inProgress"] = map[string]any{"pid": 1, "processStart": "before", "startedAt": "now"}
+	write(".oats-rollback-incomplete.json", marker)
+	if recovered, err := readPermanentWakeIntent(home, true, true); err != nil || recovered.RunID != runID || recovered.GrantID != "" {
+		t.Fatalf("exact grantless in-progress receipt: %+v %v", recovered, err)
+	}
 }
 
 func TestPermanentWakeStoreRequiresExistingPrivateSelection(t *testing.T) {

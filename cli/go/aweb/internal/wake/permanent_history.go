@@ -24,8 +24,9 @@ const (
 // entries together lets a missing or invalid history withhold every
 // affirmative result, instead of interpreting a lost file as no admission.
 type permanentHistory struct {
-	Version int                            `json:"version"`
-	Records map[string]permanentStopRecord `json:"records"`
+	Version int                               `json:"version"`
+	Records map[string]permanentStopRecord    `json:"records"`
+	Fences  map[string]permanentRecoveryFence `json:"fences"`
 }
 
 // InitializePermanentHistory atomically provisions a NEW disposable store,
@@ -33,7 +34,7 @@ type permanentHistory struct {
 // Only the original fixture launcher calls it, before running a broker.
 func InitializePermanentHistory(dir string) error {
 	return standingwake.InitializeFixture(dir, func(stage string) error {
-		initial := permanentHistory{Version: 1, Records: map[string]permanentStopRecord{}}
+		initial := permanentHistory{Version: 1, Records: map[string]permanentStopRecord{}, Fences: map[string]permanentRecoveryFence{}}
 		return (&Store{dir: stage}).writePermanentHistory(initial)
 	})
 }
@@ -73,7 +74,7 @@ func (s *Store) readPermanentHistory() (permanentHistory, error) {
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, permanentHistoryMax+1))
 	if err != nil || len(raw) > permanentHistoryMax ||
-		json.Unmarshal(raw, &history) != nil || history.Version != 1 || history.Records == nil {
+		json.Unmarshal(raw, &history) != nil || history.Version != 1 || history.Records == nil || history.Fences == nil {
 		return history, errors.New("the original permanent wake history is invalid or incomplete")
 	}
 	// The sole writer emits one canonical snapshot. Exact round-trip comparison
@@ -87,6 +88,15 @@ func (s *Store) readPermanentHistory() (permanentHistory, error) {
 		reg := record.Registration
 		if reg.ValidatePermanentReceiver() != nil || permanentStopKey(reg) != key || record.validate(s.Dir()) != nil {
 			return history, errors.New("the original permanent wake history has a mismatched receiver")
+		}
+		if _, fenced := history.Fences[permanentRecoveryKey(PermanentRecoveryTarget{Home: reg.Home, RunID: reg.Permanent.RunID})]; fenced {
+			return history, errors.New("the original permanent wake history has both a receiver record and a run-only fence")
+		}
+	}
+	for key, fence := range history.Fences {
+		target := fence.PermanentRecoveryTarget
+		if target.Validate() != nil || permanentRecoveryKey(target) != key || fence.validate(s.Dir(), target) != nil {
+			return history, errors.New("the original permanent wake history has a mismatched admission fence")
 		}
 	}
 	return history, nil

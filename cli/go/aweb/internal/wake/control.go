@@ -38,11 +38,12 @@ const (
 
 // ControlRequest is one line of JSON sent to the daemon.
 type ControlRequest struct {
-	Op              ControlOp        `json:"op"`
-	Registration    *Registration    `json:"registration,omitempty"`
-	Home            string           `json:"home,omitempty"`
-	Receiver        *ManagedReceiver `json:"receiver,omitempty"`
-	CloseUnadmitted bool             `json:"close_unadmitted,omitempty"`
+	Op              ControlOp                `json:"op"`
+	Registration    *Registration            `json:"registration,omitempty"`
+	Home            string                   `json:"home,omitempty"`
+	Receiver        *ManagedReceiver         `json:"receiver,omitempty"`
+	PermanentRun    *PermanentRecoveryTarget `json:"permanent_run,omitempty"`
+	CloseUnadmitted bool                     `json:"close_unadmitted,omitempty"`
 }
 
 // ControlResponse is the daemon's single-line answer.
@@ -198,6 +199,16 @@ func (b *Broker) Handle(ctx context.Context, req ControlRequest) ControlResponse
 		}
 		return ControlResponse{OK: true, Existed: existed}
 	case OpPermanentReceiver:
+		if req.PermanentRun != nil {
+			if req.Registration != nil || !req.CloseUnadmitted {
+				return ControlResponse{Error: "permanent wake run recovery is only for exact retirement"}
+			}
+			result, err := b.RecoverPermanentReceiver(ctx, *req.PermanentRun)
+			if err != nil {
+				return ControlResponse{Error: err.Error()}
+			}
+			return ControlResponse{OK: true, PermanentReceiver: &result}
+		}
 		if req.Registration == nil {
 			return ControlResponse{Error: "permanent-receiver requires the exact registration"}
 		}

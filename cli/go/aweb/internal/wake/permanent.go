@@ -138,7 +138,7 @@ func (b *Broker) permanentMailboxHeld(reg Registration) bool {
 type PermanentReceiverResult struct {
 	Status   string              `json:"status"`
 	RunID    string              `json:"run_id"`
-	GrantID  string              `json:"grant_id"`
+	GrantID  string              `json:"grant_id,omitempty"`
 	Receiver *ManagedReceiver    `json:"managed_receiver,omitempty"`
 	Joined   *ManagedStopReceipt `json:"managed_stop,omitempty"`
 }
@@ -189,7 +189,11 @@ func (b *Broker) LookupPermanentReceiver(ctx context.Context, reg Registration, 
 		result.Status = permanentNotAdmitted
 		return result, nil
 	}
-	reg, err = reg.Normalized()
+	return b.permanentReceiverReadiness(reg, result, stored, exists, runner, running)
+}
+
+func (b *Broker) permanentReceiverReadiness(reg Registration, result PermanentReceiverResult, stored Registration, exists bool, runner *instanceRunner, running bool) (PermanentReceiverResult, error) {
+	reg, err := reg.Normalized()
 	if err != nil {
 		return result, err
 	}
