@@ -31,12 +31,14 @@ use this inventory; a host keeps its additional chains outside it.
 `await apply_native_migrations(db)` returns frozen `AppliedNativeMigrations`
 with an `applied` tuple of `NativeMigration(module_name, filename)` receipts.
 It retains existing module identities, pgdbm checksums and locking. Retrying
-after partial application applies only remaining files. It does not close the
-host's pool or create its schema.
+after partial application applies the remaining files and resumes classifying
+retained unread thread state notices. It does not close the host's pool or
+create its schema.
 
 `await pending_native_migrations(db)` returns frozen `PendingNativeMigrations`
 with a `pending` tuple of the same file identifiers, a `ready` boolean and an
-actionable `message`. It checks the same inventory and applied checksums.
+actionable `message`. It checks the same inventory and applied checksums and
+reports any pending thread state notice classification.
 A schema with no migration ledger has every native file pending; the check
 does not create a ledger. An unavailable database, missing package directory
 or changed applied checksum raises `NativeMigrationError`, carrying

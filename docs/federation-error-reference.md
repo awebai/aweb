@@ -22,6 +22,11 @@ caller-chosen bounded backoff.
 
 Security diagnostics may additionally include `did_aw`, `observed_sequence`. They must not expose `log_contents`, `keys`, `dns_answers`, `peer_body`, `internal_url`.
 
+The shared strict lookup uses `sender_route_missing` for sender, recipient/contact
+and stored continuation addresses. Its optional `did_aw` diagnostic identifies
+the identity in the address lookup, not necessarily the message sender; it does
+not establish completed identity/key verification.
+
 | Stable reason | HTTP | Retryable | `Retry-After` required | Support meaning |
 | --- | ---: | :---: | :---: | --- |
 | `contact_identity_binding_required` | 409 | no | no | A legacy address-only contact requires explicit owner DID binding. |
@@ -65,7 +70,7 @@ Security diagnostics may additionally include `did_aw`, `observed_sequence`. The
 | `sender_registry_unavailable` | 503 | yes | no | A validly selected registry is temporarily unreachable or returns a retryable failure. |
 | `sender_registry_unresolvable` | 422 | no | no | Historical continuation has no valid stored sender-address locator. |
 | `sender_route_mismatch` | 422 | no | no | Presented sender origin differs from the authoritative address route. |
-| `sender_route_missing` | 424 | no | no | Authoritative global sender or stored continuation has no delivery origin. |
+| `sender_route_missing` | 424 | no | no | The address being resolved has no delivery origin. The shared lookup covers sender, recipient/contact and stored continuation routes. |
 | `target_route_mismatch` | 421 | no | no | Envelope target origin is not the receiving service's configured public origin. |
 
 ## Support interpretation

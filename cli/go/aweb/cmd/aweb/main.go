@@ -48,10 +48,17 @@ func run() int {
 	return runCLI(os.Args[1:], os.Stdout, os.Stderr)
 }
 
-// runCLI runs the command args name, writing to stdout and stderr, and
-// returns its exit status. An installed app's tool is dispatched before
-// cobra parses args.
+// runCLI writes to stdout and stderr and returns the command's exit status.
 func runCLI(args []string, out, errOut io.Writer) int {
+	// Desktop probes the native binary before framework or installed app dispatch.
+	if len(args) == 2 && args[0] == "--app-contract" && args[1] == "--json" {
+		if _, err := io.WriteString(out, `{"app_contract_revision":6,"features":[]}`+"\n"); err != nil {
+			fmt.Fprintf(errOut, "write app contract output: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
 	root := newRootCommand(out, errOut)
 	root.SetArgs(args)
 	// newRootCommand sets the root's output to its tracked stdout.
@@ -138,7 +145,7 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(newIDCommand())
 	root.AddCommand(newTeamCommand())
 	root.AddCommand(newOrgCommand())
-	root.AddCommand(foundercli.NewAuthCommand())
+	root.AddCommand(foundercli.NewAuthCommand(teamServiceResolver))
 	root.AddCommand(newInitCommand())
 	root.AddCommand(newChannelCommand())
 	root.AddCommand(newWakeCommand())

@@ -164,7 +164,7 @@ func TestAgentAsksItsPerson(t *testing.T) {
 		t.Fatalf("the resolved ordinary thread: %+v", ordinary)
 	}
 	both(started.ConversationID, ordinary.MessageID)
-	received := message(t, agent("inbox").inbox(t), ordinary.Thread.ResolvedBy)
+	received := message(t, agent("show", "--message-id", ordinary.Thread.ResolvedBy).inbox(t), ordinary.Thread.ResolvedBy)
 	if received.FromStableID != w.person.Person.StableID || received.CreatedAt == "" {
 		t.Fatalf("the referenced resolution mail: %+v", received)
 	}

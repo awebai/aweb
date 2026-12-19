@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 import httpx
@@ -43,9 +44,35 @@ class MessagingRuntime:
     on_mutation: MutationCallback | None
     agent_wake_publisher: AgentWakePublisher | None
     identity_binding_cache: OrderedDict
+    source_ip: str = "unknown"
+
+    @cached_property
+    def contact_domain_reader(self):
+        authority = self.federation_authority
+        if authority is None:
+            return None
+
+        evidence_by_sender = {}
+
+        async def read(domain, *, sender):
+            # Native send preflight and commit use the same short-lived evidence.
+            # The committing transaction still locks and checks the consent row.
+            key = (domain, sender)
+            evidence = evidence_by_sender.get(key)
+            if evidence is None or evidence.snapshot.age_seconds() > 5:
+                evidence = await authority.read_contact_domain(
+                    domain, sender=sender, source_ip=self.source_ip
+                )
+                if evidence is not None:
+                    evidence_by_sender[key] = evidence
+            return evidence
+
+        return read
 
 
-def messaging_runtime(app_state: State) -> MessagingRuntime:
+def messaging_runtime(
+    app_state: State, *, source_ip: str = "unknown"
+) -> MessagingRuntime:
     """The messaging runtime of the application that owns ``app_state``.
 
     Registry-independent local sends retain an optional registry. Binding and
@@ -78,6 +105,7 @@ def messaging_runtime(app_state: State) -> MessagingRuntime:
         on_mutation=getattr(app_state, "on_mutation", None),
         agent_wake_publisher=agent_wake_publisher(app_state),
         identity_binding_cache=identity_binding_cache(app_state),
+        source_ip=source_ip,
     )
 
 

@@ -623,15 +623,21 @@ async def test_a_send_that_commits_then_fails_still_wakes_the_recipient(
 
     env = wake_app
     commit_continuation = mail_send_module._commit_mail_continuation
+    committed_message_id = None
 
-    async def commit_then_fail(db, *, message, recipient, sender, registry_client):
-        await commit_continuation(
+    async def commit_then_fail(
+        db, *, message, recipient, sender, registry_client, domain_authority
+    ):
+        nonlocal committed_message_id
+        stored = await commit_continuation(
             db,
             message=message,
             recipient=recipient,
             sender=sender,
             registry_client=registry_client,
+            domain_authority=domain_authority,
         )
+        committed_message_id = str(stored.message_id)
         raise RuntimeError("failed after the message committed")
 
     first = await _send_mail(env, subject="opening")
@@ -654,5 +660,7 @@ async def test_a_send_that_commits_then_fails_still_wakes_the_recipient(
             },
         )
         assert response.status_code == 500
+        assert committed_message_id is not None, "mail continuation did not commit"
         event = await _expect_within_bound(next_event, started, "actionable_mail")
+    assert event["message_id"] == committed_message_id
     assert event["subject"] == "committed"

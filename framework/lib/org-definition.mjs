@@ -13,6 +13,17 @@ const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$/;
 const MACHINE_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 const OPERATION_RE = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/;
+const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+function isRegisteredDID(text) {
+  const suffix = text.slice("did:aw:".length);
+  if (!text.startsWith("did:aw:") || suffix.length < 20 || suffix.length > 28 || /[^1-9A-HJ-NP-Za-km-z]/.test(suffix)) return false;
+  let value = 0n;
+  for (const char of suffix) value = value * 58n + BigInt(BASE58.indexOf(char));
+  const leadingZeros = suffix.match(/^1*/)[0].length;
+  const significantBytes = value === 0n ? 0 : Math.ceil(value.toString(16).length / 2);
+  return leadingZeros + significantBytes === 20;
+}
 
 const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isDomain = (text) => text.length <= 253 && text.split(".").every((label) => LABEL_RE.test(label));
@@ -115,9 +126,11 @@ function readDefinition(root, refuse) {
       if (soul !== null && !souls.includes(soul)) refuse(pointer, `${who} runs ${soul}, which team ${name} does not offer. Add it to ${name}'s souls, or choose one of them.`);
       return soul;
     };
-    const ownerOf = (found, pointer, who) => {
+    const ownerOf = (found, pointer, who, permanent = false) => {
       if (found === undefined && everyAgentAnswersToAPerson === true) refuse(pointer, `${who} has no owner, and every agent answers to a person. Add owner:.`);
-      return text(found, `${pointer}/owner`, "a person");
+      return permanent
+        ? text(found, `${pointer}/owner`, "a person's registered did:aw", isRegisteredDID)
+        : text(found, `${pointer}/owner`, "a person");
     };
 
     const permanentAgents = [];
@@ -125,7 +138,7 @@ function readDefinition(root, refuse) {
       if (!map(declared, where, ["soul", "owner"])) continue;
       const who = `permanent agent ${agent}`;
       if (declared.soul === undefined) refuse(where, `${who} has no soul. Add soul:, with one that team ${name} offers.`);
-      permanentAgents.push({ name: agent, address: `${organization}/${agent}`, soul: offered(declared.soul, `${where}/soul`, who), owner: ownerOf(declared.owner, where, who) });
+      permanentAgents.push({ name: agent, address: `${organization}/${agent}`, soul: offered(declared.soul, `${where}/soul`, who), owner: ownerOf(declared.owner, where, who, true) });
     }
 
     const automations = [];
