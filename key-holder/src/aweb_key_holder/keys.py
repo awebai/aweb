@@ -328,7 +328,7 @@ class KeyStore:
             )
         return descriptor
 
-    def sign_controller(self, context, *, actor):
+    def sign_controller(self, context, *, actor, before_sign=None):
         """Internal SDK callback after the operation's caller authorization.
 
         It signs only a real typed SDK context and the current owned key. Human
@@ -356,11 +356,26 @@ class KeyStore:
                 raise Refused("controller_mismatch")
             payload = context.signing_bytes()
             signature = self._sign(
-                db, expected, payload, operation=request.operation, actor=actor
+                db,
+                expected,
+                payload,
+                operation=request.operation,
+                actor=actor,
+                before_sign=before_sign,
             )
         return expected.did_key, signature
 
-    def _sign(self, db, descriptor, payload, *, operation, actor, approval=None):
+    def _sign(
+        self,
+        db,
+        descriptor,
+        payload,
+        *,
+        operation,
+        actor,
+        approval=None,
+        before_sign=None,
+    ):
         """Internal effect helper; the caller builds and authorizes the typed act."""
         if descriptor != self._descriptor(db, team=descriptor.team):
             raise Refused("controller_mismatch")
@@ -369,6 +384,8 @@ class KeyStore:
         ).fetchone()
         if did_key_from_signing_key(row["seed"]) != descriptor.did_key:
             raise Refused("key_unavailable")
+        if before_sign is not None:
+            before_sign()
         signature = base64.b64decode(
             sign_message(row["seed"], payload) + "==", validate=True
         )

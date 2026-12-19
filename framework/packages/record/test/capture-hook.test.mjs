@@ -123,10 +123,21 @@ for (const killLauncher of [false, true]) test(`detached transport closes harnes
   fs.writeFileSync(childScript, `import fs from 'node:fs';
 const ready=${JSON.stringify(ready)}, release=${JSON.stringify(release)}, done=${JSON.stringify(done)};
 const ping=${JSON.stringify(ping)}, pong=${JSON.stringify(pong)};
-process.on('exit', code => fs.writeFileSync(done, String(code)));
+function publish(path, contents) {
+  // The parent reads on existence. Publish only after all bytes are written.
+  const pending = path + '.pending';
+  fs.writeFileSync(pending, contents, { flag: 'wx' });
+  fs.renameSync(pending, path);
+}
+process.on('exit', code => publish(done, String(code)));
 fs.writeFileSync(ready, 'running');
 const deadline = Date.now() + 20000;
-setInterval(() => { if (fs.existsSync(ping)) fs.writeFileSync(pong, 'alive after launcher exit');
+let responded = false;
+setInterval(() => {
+  if (!responded && fs.existsSync(ping)) {
+    publish(pong, 'alive after launcher exit');
+    responded = true;
+  }
   if (fs.existsSync(release)) process.exit(0); if (Date.now() > deadline) process.exit(1); }, 10);`);
   fs.writeFileSync(preload, `import cp from 'node:child_process'; import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -159,6 +170,7 @@ syncBuiltinESMExports();`);
     assert.deepEqual(await exit, killLauncher ? { code: null, signal: "SIGKILL" } : { code: 0, signal: null });
     assert.equal(stderr, "");
     assert.equal(stdout, killLauncher ? "" : "capture launched; launch is not completion (see capture --health)\n");
+    assert.equal(fs.existsSync(pong), false, "the response requires a post-exit ping");
     fs.writeFileSync(ping, "prove independent progress");
     await until(() => fs.existsSync(pong));
     assert.equal(fs.readFileSync(pong, "utf8"), "alive after launcher exit");

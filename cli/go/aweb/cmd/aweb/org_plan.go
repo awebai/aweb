@@ -37,9 +37,7 @@ func runOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, a
 	if err != nil {
 		return err
 	}
-	if len(plan.permanent) > 0 {
-		plan.uncompared = append(plan.uncompared, "permanent-agent and declared owner team membership (unverified)")
-	}
+	plan.markPermanentMembershipUnverified()
 	if len(plan.changes) == 0 {
 		return plan.write(out, asJSON, "unchanged", nothingToApply)
 	}
@@ -51,6 +49,12 @@ func runOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, a
 }
 
 const nothingToApply = "aweb-org.yaml changes nothing in the registry. There is nothing to apply."
+
+func (p *orgPlan) markPermanentMembershipUnverified() {
+	if len(p.permanent) > 0 {
+		p.uncompared = append(p.uncompared, "permanent-agent and declared owner team membership (unverified)")
+	}
+}
 
 // write prints the plan's changes, one line each, then conclusion, then what
 // was not compared.

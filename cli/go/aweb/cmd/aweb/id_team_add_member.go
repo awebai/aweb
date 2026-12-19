@@ -54,7 +54,11 @@ func newTeamAddMemberCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add-member",
 		Short: "Add a member by signing and registering its team certificate",
-		Args:  cobra.NoArgs,
+		Long: "Add a member by signing and registering its team certificate.\n\n" +
+			"For an addressed member of an own domain, --founder-home selects the completed\n" +
+			"founding's protected home that holds the team key. Use --member DOMAIN/NAME\n" +
+			"and select that domain with --namespace and the team with --team.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("expected-binding-file") {
 				return runGuardedAdmit(cmd, admitBinding, founderHome, keyHolder, request)
@@ -63,7 +67,15 @@ func newTeamAddMemberCmd() *cobra.Command {
 				return usage("--key-holder asks for a seat binding's hand-off: pass the admit effect with --expected-binding-file")
 			}
 			if cmd.Flags().Changed("founder-home") {
-				return usage("--founder-home answers a seat binding's hand-off: pass the admit effect with --expected-binding-file")
+				if err := checkFounderAddressedAdmission(cmd, founderHome, request); err != nil {
+					return err
+				}
+				resolver := teamServiceResolver
+				out, err := addTeamMember(cmd.Context(), request, resolver, founderTeamController(founderHome, resolver))
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatTeamAddMember)
 			}
 			home, err := selectedHome(cmd)
 			if err != nil {
@@ -87,9 +99,32 @@ func newTeamAddMemberCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.Address, "address", "", "Optional member address when using --did --global")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
 	cmd.Flags().StringVar(&admitBinding, "expected-binding-file", "", "A seat binding's admit effect: admit the seat once, keeping its certificate before the only POST")
-	cmd.Flags().StringVar(&founderHome, "founder-home", "", "With --expected-binding-file, answer the binding's hand-off with the admin team key an own-domain founding's home retained")
+	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Use the founding's retained team key for an addressed member or the guarded admin-team hand-off")
 	cmd.Flags().BoolVar(&keyHolder, "key-holder", false, "With --expected-binding-file, ask the holder of the team's key to answer the binding's hand-off, as the machine that issued the seat")
 	return cmd
+}
+
+func checkFounderAddressedAdmission(cmd *cobra.Command, home string, request teamAddMemberRequest) error {
+	if marker := agentRuntimeMarker(); marker != "" {
+		return usage("an agent runtime cannot use the founder's team key to add a member (%s is set)", marker)
+	}
+	if err := founderHomeSelection(cmd); err != nil {
+		return err
+	}
+	if strings.TrimSpace(home) == "" {
+		return usage("--founder-home must name the completed founding's protected home")
+	}
+	for _, flag := range []string{"did", "did-aw", "name", "address", "local", "global", "key-holder"} {
+		if cmd.Flags().Changed(flag) {
+			return usage("addressed admission with --founder-home does not take --%s", flag)
+		}
+	}
+	domain, name, err := parseAddress(request.Member)
+	if err != nil || domain == "" || name == "" || strings.Contains(name, "/") ||
+		domain != awconfig.NormalizeDomain(request.Namespace) || request.Member != domain+"/"+name {
+		return usage("--founder-home requires a canonical --member DOMAIN/NAME in --namespace")
+	}
+	return nil
 }
 
 // executeTeamAddMember signs and registers the certificate request names,
@@ -332,13 +367,19 @@ func validateMemberAddressForCertificate(ctx context.Context, registry *awid.Reg
 // teamMembershipIssuer is aw's (team_membership_issuer.go): signing and
 // registration bound to the same controller key and team.
 type teamMembershipIssuer struct {
-	TeamID      string
-	Key         ed25519.PrivateKey
-	Registry    *awid.RegistryClient
-	RegistryURL string
+	TeamID         string
+	Key            ed25519.PrivateKey
+	Registry       *awid.RegistryClient
+	RegistryURL    string
+	signMember     func(awid.TeamCertificateFields) (*awid.TeamCertificate, error)
+	registerMember func(context.Context, *awid.TeamCertificate) error
+	listMembers    func(context.Context) ([]awid.RegistryCertificate, error)
 }
 
 func (issuer teamMembershipIssuer) sign(member awid.TeamCertificateFields) (*awid.TeamCertificate, error) {
+	if issuer.signMember != nil {
+		return issuer.signMember(member)
+	}
 	if len(issuer.Key) != ed25519.PrivateKeySize {
 		return nil, fmt.Errorf("team signing key is required and must be valid")
 	}
@@ -347,6 +388,9 @@ func (issuer teamMembershipIssuer) sign(member awid.TeamCertificateFields) (*awi
 }
 
 func (issuer teamMembershipIssuer) register(ctx context.Context, cert *awid.TeamCertificate) error {
+	if issuer.registerMember != nil {
+		return issuer.registerMember(ctx, cert)
+	}
 	domain, team, err := awid.ParseTeamID(issuer.TeamID)
 	if err != nil {
 		return err

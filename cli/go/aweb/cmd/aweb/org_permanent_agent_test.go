@@ -4,13 +4,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os/exec"
 	"reflect"
 	"strings"
@@ -19,6 +22,49 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 )
+
+func TestPermanentOwnerStatusErrorReport(t *testing.T) {
+	const upstreamDetail = "upstream diagnostic must not reach the command"
+	for _, tc := range []struct {
+		name, code, hint string
+		status           int
+		cause            error
+		seconds          *uint64
+	}{
+		{"throttle", "owner_identity_throttled", "13", http.StatusTooManyRequests, nil, new(uint64(13))},
+		{"throttle with no valid hint", "owner_identity_throttled", "invalid", http.StatusTooManyRequests, nil, nil},
+		{"unavailable with zero wait", "owner_identity_unavailable", "0", http.StatusServiceUnavailable, nil, new(uint64(0))},
+		{"unavailable without HTTP", "owner_identity_unavailable", "", 0, context.DeadlineExceeded, nil},
+		{"invalid success", "owner_identity_invalid_status", "", 0, awid.ErrMalformedIDStatus, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause := tc.cause
+			if cause == nil {
+				cause = &awid.RegistryError{StatusCode: tc.status, RetryAfter: tc.hint, Detail: upstreamDetail}
+			}
+			err := fmt.Errorf("verify the declared owner: %w", permanentOwnerStatusFailure(cause))
+			if !errors.Is(err, cause) {
+				t.Fatal("the CLI error lost its underlying cause")
+			}
+			var output, diagnostic bytes.Buffer
+			if err := reportCLIError(&trackedWriter{w: &output}, &diagnostic, err, true); err != nil {
+				t.Fatal(err)
+			}
+			var envelope cliErrorEnvelope
+			if err := json.Unmarshal(output.Bytes(), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			body := envelope.Error
+			if body.Code != tc.code || body.HTTPStatus != tc.status || !reflect.DeepEqual(body.RetryAfterSeconds, tc.seconds) ||
+				strings.Contains(output.String()+diagnostic.String(), upstreamDetail) {
+				t.Fatalf("unexpected owner status error report: %+v", body)
+			}
+			if tc.seconds != nil && !strings.Contains(diagnostic.String(), fmt.Sprintf("Retry after %d seconds.", *tc.seconds)) {
+				t.Fatal("the terminal omitted the valid retry hint")
+			}
+		})
+	}
+}
 
 func TestOrgPermanentAgentWithoutAddressRefusesWithoutPublishing(t *testing.T) {
 	org := foundOrg(t)
@@ -256,14 +302,16 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 	if out, err := applyCommand(nil); err != nil || !strings.Contains(out, nothingToApply) {
 		t.Fatalf("unchanged reapply: %q, %v", out, err)
 	}
+	if out, err := applyCommand(handbacks); err != nil || !strings.Contains(out, nothingToApply) {
+		t.Fatalf("unchanged reapply with current handbacks: %q, %v", out, err)
+	}
 	assertUnchanged(t, readback.current)
 
 	if err := client.RevokeCertificate(ctx, org.pin, org.domain, "crew", ownerCert.CertificateID, teamKey); err != nil {
 		t.Fatal(err)
 	}
-	git("commit", "--allow-empty", "-qm", "new provenance requires publication")
 	if out, err := applyCommand(handbacks); err == nil || out != "" {
-		t.Fatalf("apply after the owner's certificate was revoked: %q, %v", out, err)
+		t.Fatalf("unchanged reapply with a revoked owner handback: %q, %v", out, err)
 	} else {
 		var standing *awid.CurrentTeamCertificateError
 		if !errors.As(err, &standing) || standing.Code != awid.CurrentCertificateRevoked {

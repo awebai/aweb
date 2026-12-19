@@ -229,6 +229,51 @@ func (env *statusEnv) evidence(c *IDStatusClient) *IDChainEvidence {
 	return c.IDChainEvidence(context.Background(), env.bundle("alice", "coordinator"), statusSubject, "example.com")
 }
 
+func TestReadIDChainEvidencePreservesFetchFailure(t *testing.T) {
+	env := newStatusEnv(t)
+	env.set(func() {
+		env.httpStatus = http.StatusTooManyRequests
+		env.retryAfter = "13"
+	})
+	read := func() (*IDChainEvidence, error) {
+		return env.client.ReadIDChainEvidence(t.Context(), env.bundle("alice", "coordinator"), statusSubject, "example.com")
+	}
+	evidence, err := read()
+	var throttled *RegistryError
+	if evidence != nil || !errors.As(err, &throttled) ||
+		throttled.StatusCode != http.StatusTooManyRequests || throttled.RetryAfter != "13" {
+		t.Fatalf("checked read lost the HTTP refusal or retry hint: %v", err)
+	}
+	legacy := env.evidence(nil)
+	if legacy.AgeSeconds != nil || len(legacy.Status) != 0 || len(legacy.NamespaceAuthority) != 0 {
+		t.Fatal("the original adapter did not return empty unavailable evidence")
+	}
+	env.set(func() {
+		env.httpStatus = http.StatusServiceUnavailable
+		env.retryAfter = "1"
+	})
+	evidence, err = read()
+	var unavailable *RegistryError
+	if evidence != nil || !errors.As(err, &unavailable) ||
+		unavailable.StatusCode != http.StatusServiceUnavailable || unavailable.RetryAfter != "1" {
+		t.Fatalf("checked read lost the unavailable response or retry hint: %v", err)
+	}
+	env.set(func() {
+		env.httpStatus = http.StatusOK
+		env.rawBody = []byte("null")
+	})
+	if evidence, err := read(); evidence != nil || !errors.Is(err, ErrMalformedIDStatus) {
+		t.Fatalf("invalid successful reply did not retain its own error: %v", err)
+	}
+	env.set(func() { env.rawBody = nil })
+	if evidence, err := read(); err != nil || evidence == nil || env.verdict(evidence).Reason != "verified" {
+		t.Fatalf("a subsequent valid read did not recover: %v", err)
+	}
+	if requests, _ := env.counts(); requests != 5 {
+		t.Fatalf("got %d HTTP requests, want five without any implicit wait or failure cache", requests)
+	}
+}
+
 func (env *statusEnv) verdict(e *IDChainEvidence) IDChainResult {
 	return VerifyIDChain(env.bundle("alice", "coordinator"), statusSubject, e, "example.com")
 }

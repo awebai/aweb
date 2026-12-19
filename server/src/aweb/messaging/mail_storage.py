@@ -23,6 +23,7 @@ from aweb.messaging.message_replay import (
     replay_artifact,
 )
 from aweb.messaging.sender_address import sender_address_for_storage
+from aweb.messaging.thread_notices import is_thread_state_notice
 from aweb.service_errors import ServiceError, ValidationError
 
 
@@ -186,6 +187,22 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
             return StoredMail(
                 existing.message["message_id"], existing.message["created_at"]
             )
+    conversation_id = _optional_uuid(message.conversation_id, field="conversation_id")
+    # A validated succession can route to a successor while preserving the
+    # predecessor as the original signed target.
+    to_did = message.recipient.signed_did or message.recipient.did
+    notice = await is_thread_state_notice(
+        aweb_db,
+        body=message.content.body,
+        subject=message.content.subject,
+        content_mode=message.content.mode,
+        signature=message.attestation.signature,
+        signed_payload=message.attestation.signed_payload,
+        message_id=message_id,
+        conversation_id=conversation_id,
+        from_did=message.sender.did,
+        to_did=to_did,
+    )
     row = await aweb_db.fetch_one(
         """
         INSERT INTO {{tables.messages}}
@@ -194,17 +211,14 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
              conversation_id, message_version, content_mode, encrypted_envelope,
              encrypted_ciphertext, encrypted_key_wraps, encrypted_ciphertext_hash, encrypted_ciphertext_size,
              encrypted_key_wraps_hash, encrypted_inner_header_hash, encrypted_suite, encrypted_signing_key_id,
-             signed_envelope_hash, id_chain)
+             signed_envelope_hash, id_chain, thread_state_notice)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                $17, $18, $19::jsonb, $20, $21::jsonb, $22, $23, $24, $25, $26, $27, $28, $29::jsonb)
+                $17, $18, $19::jsonb, $20, $21::jsonb, $22, $23, $24, $25, $26, $27, $28, $29::jsonb, $30)
         RETURNING message_id, created_at
         """,
         message_id,
         message.sender.did,
-        # A validated same-account succession may deliver to the successor
-        # while preserving its predecessor as the original signed target.
-        # The send path admits the current delivery identity before storage.
-        message.recipient.signed_did or message.recipient.did,
+        to_did,
         message.sender.display_alias,
         message.sender.address,
         message.recipient.display_alias,
@@ -217,7 +231,7 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
         message.attestation.signature,
         message.attestation.signed_payload,
         created_at,
-        _optional_uuid(message.conversation_id, field="conversation_id"),
+        conversation_id,
         message.content.version,
         message.content.mode,
         json.dumps(message.content.envelope, sort_keys=True, separators=(",", ":"))
@@ -241,9 +255,11 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
         json.dumps(message.attestation.id_chain)
         if message.attestation.id_chain is not None
         else None,
+        notice,
     )
     if not row:
         raise ServiceError("Failed to create message")
 
-    record_did_wakes((did for did in message.recipient.wake_dids if did), "mail")
+    if not notice:
+        record_did_wakes((did for did in message.recipient.wake_dids if did), "mail")
     return StoredMail(UUID(str(row["message_id"])), row["created_at"])

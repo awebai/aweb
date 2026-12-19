@@ -86,6 +86,13 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 	commit := definitionCommit(ctx, definition.source)
 	plan.record["definition_commit"] = commit
 	if len(plan.changes) == 0 && (commit == nil || commit == plan.current["definition_commit"]) {
+		if request.membership != nil {
+			if err := plan.checkPermanentAgents(ctx, resolver, definition.Organization, evidence); err != nil {
+				return err
+			}
+		} else {
+			plan.markPermanentMembershipUnverified()
+		}
 		return plan.write(out, asJSON, "unchanged", nothingToApply)
 	}
 	if plan.hosted {

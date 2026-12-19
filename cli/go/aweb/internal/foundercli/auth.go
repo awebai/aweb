@@ -83,10 +83,20 @@ func codeReader(cmd *cobra.Command, address string) func(context.Context) (strin
 // writeAuth reports a sign-in. A failure is said once, by the caller's error.
 func writeAuth(cmd *cobra.Command, address string, result founderauth.IdentityResult, err error) error {
 	code, message := "identity_registered", "Registered human identity and current account binding verified."
+	if address == "" {
+		message = "Selected own-domain founder and current registration verified."
+	}
 	if err != nil {
 		result.Status = "failed"
 		code = "sign_in_unavailable"
 		message = err.Error()
+		if address == "" {
+			code = "founder_status_unavailable"
+			var refusal *orgcreate.Error
+			if errors.As(err, &refusal) {
+				code = refusal.Code
+			}
+		}
 		var refusal *founderauth.Error
 		if errors.As(err, &refusal) {
 			result.Status = "failed"
@@ -118,18 +128,23 @@ func writeAuth(cmd *cobra.Command, address string, result founderauth.IdentityRe
 			return e
 		}
 	} else if err == nil {
-		fmt.Fprintf(cmd.OutOrStdout(), "Signed in as %s.\n", address)
+		if address == "" {
+			fmt.Fprintf(cmd.OutOrStdout(), "Selected founder: %s in %s\n", result.ID, result.Domain)
+		} else {
+			fmt.Fprintf(cmd.OutOrStdout(), "Signed in as %s.\n", address)
+		}
 		if result.Selection != nil {
 			fmt.Fprintln(cmd.OutOrStdout(), result.Selection.Message)
 		}
 	}
 	return err
 }
-func RunEmailLogin(cmd *cobra.Command, address string) error {
+func runEmailLogin(cmd *cobra.Command, address string, resolver awid.TXTResolver) error {
 	options, err := authOptions(cmd, address)
 	if err != nil {
 		return err
 	}
+	options.Resolver = resolver
 	budget := 10 * time.Minute
 	if flag := cmd.Flags().Lookup("timeout"); flag != nil {
 		budget, _ = cmd.Flags().GetDuration("timeout")
@@ -153,11 +168,29 @@ func RunEmailLogin(cmd *cobra.Command, address string) error {
 	})
 	return writeAuth(cmd, options.Address, result, err)
 }
-func RunEmailStatus(cmd *cobra.Command, address string) error {
+func runAuthStatus(cmd *cobra.Command, address string, resolver awid.TXTResolver) error {
+	if address == "" {
+		selection, err := personlocal.Selected()
+		if err != nil {
+			return err
+		}
+		if selection.Kind == "founder" {
+			for _, flag := range []string{"service", "registry", "auth-home"} {
+				if cmd.Flags().Changed(flag) {
+					return fmt.Errorf("--%s selects hosted custody; supply ADDRESS explicitly", flag)
+				}
+			}
+			key, err := orgcreate.FounderStatus(cmd.Context(), selection, resolver)
+			return writeAuth(cmd, "", founderauth.IdentityResult{
+				Status: "registered", ID: selection.ID, Key: key, Domain: selection.Domain, Registry: selection.Registry, CreationGrade: "unproved",
+			}, err)
+		}
+	}
 	options, err := authOptions(cmd, address)
 	if err != nil {
 		return err
 	}
+	options.Resolver = resolver
 	p, err := founderauth.OpenExisting(options)
 	if err != nil {
 		return err
@@ -192,16 +225,18 @@ func RunEmailLogout(cmd *cobra.Command, address string) error {
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), "Signed out. Your ID and your teams are kept.")
 	return err
 }
-func NewAuthCommand() *cobra.Command {
+func NewAuthCommand(resolver awid.TXTResolver) *cobra.Command {
 	auth := &cobra.Command{Use: "auth", Short: "Sign in with a code sent to your email"}
-	login := &cobra.Command{Use: "login ADDRESS", Short: "Sign in with a code sent to your email", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error { return RunEmailLogin(cmd, args[0]) }}
+	login := &cobra.Command{Use: "login ADDRESS", Short: "Sign in with a code sent to your email", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		return runEmailLogin(cmd, args[0], resolver)
+	}}
 	login.Flags().Duration("timeout", 10*time.Minute, "Maximum time to wait for email and original issuance")
 	status := &cobra.Command{Use: "status [ADDRESS]", Short: "Check who is signed in", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		address := ""
 		if len(args) > 0 {
 			address = args[0]
 		}
-		return RunEmailStatus(cmd, address)
+		return runAuthStatus(cmd, address, resolver)
 	}}
 	logout := &cobra.Command{Use: "logout [ADDRESS]", Short: "Sign out, keeping your ID", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		address := ""
@@ -226,6 +261,7 @@ func NewAuthCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			o.Resolver = resolver
 			p, err := founderauth.OpenExisting(o)
 			if err != nil {
 				return err

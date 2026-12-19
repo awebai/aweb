@@ -23,15 +23,23 @@ type cliErrorEnvelope struct {
 }
 
 type cliErrorBody struct {
-	Code           string `json:"code"`
-	Message        string `json:"message"`
-	HTTPStatus     int    `json:"http_status,omitempty"`
-	Detail         string `json:"detail,omitempty"`
-	Reason         string `json:"reason,omitempty"`
-	Classification string `json:"classification,omitempty"`
+	Code              string  `json:"code"`
+	Message           string  `json:"message"`
+	HTTPStatus        int     `json:"http_status,omitempty"`
+	Detail            string  `json:"detail,omitempty"`
+	Reason            string  `json:"reason,omitempty"`
+	Classification    string  `json:"classification,omitempty"`
+	RetryAfterSeconds *uint64 `json:"retry_after_seconds,omitempty"`
 }
 
 func errorEnvelope(err error, message string) cliErrorEnvelope {
+	var ownerStatus *ownerIdentityStatusError
+	if errors.As(err, &ownerStatus) {
+		return cliErrorEnvelope{Error: cliErrorBody{
+			Code: ownerStatus.code, Message: message, HTTPStatus: ownerStatus.httpStatus,
+			RetryAfterSeconds: ownerStatus.retryAfterSeconds,
+		}}
+	}
 	detail := awid.DescribeError(err)
 	body := cliErrorBody{Code: detail.Code, Message: message, HTTPStatus: detail.HTTPStatus, Detail: detail.Detail, Reason: detail.Reason}
 	var coded *codedError

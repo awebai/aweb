@@ -230,6 +230,10 @@ func (held heldTeam) mustBe(team seatBindingTeam, teamDIDKey string) error {
 // read for another team, and nothing is signed or registered once the request
 // has ended.
 func answerTeamAdmission(ctx context.Context, held heldTeam, request *teamAdmissionRequest, resolver awid.TXTResolver) (teamAdmissionAnswer, error) {
+	return answerTeamAdmissionWith(ctx, held, request, resolver, founderAdmissionKeeper(held.home))
+}
+
+func answerTeamAdmissionWith(ctx context.Context, held heldTeam, request *teamAdmissionRequest, resolver awid.TXTResolver, keeper admissionKeeper) (teamAdmissionAnswer, error) {
 	team := request.effect.binding.Team
 	if err := held.mustBe(team, request.teamDIDKey); err != nil {
 		return teamAdmissionAnswer{}, err
@@ -251,7 +255,7 @@ func answerTeamAdmission(ctx context.Context, held heldTeam, request *teamAdmiss
 	if err := checkTeamWithoutPowers(ctx, resolver, team); err != nil {
 		return refuseWith(err)
 	}
-	out, err := executeGuardedAdmit(ctx, keyHolderAdmission(ctx, held.home, request, resolver), request.effect, resolver)
+	out, err := executeGuardedAdmit(ctx, keyHolderAdmission(ctx, keeper, request, resolver), request.effect, resolver)
 	if err != nil {
 		return refuseWith(err)
 	}
@@ -278,8 +282,7 @@ func answerTeamAdmission(ctx context.Context, held heldTeam, request *teamAdmiss
 // names, for a team that still has no powers over the organisation, and for an
 // agent the team's registry has no certificate of, current or revoked, and
 // whose name is free.
-func keyHolderAdmission(ctx context.Context, home string, request *teamAdmissionRequest, resolver awid.TXTResolver) admissionKeeper {
-	keeper := founderAdmissionKeeper(home)
+func keyHolderAdmission(ctx context.Context, keeper admissionKeeper, request *teamAdmissionRequest, resolver awid.TXTResolver) admissionKeeper {
 	open, sign := keeper.issuer, keeper.signing
 	keeper.issuer = func(ctx context.Context, b seatBinding, teamDIDKey string, resolver awid.TXTResolver) (teamMembershipIssuer, func(), error) {
 		if teamDIDKey != request.teamDIDKey {
@@ -296,7 +299,13 @@ func keyHolderAdmission(ctx context.Context, home string, request *teamAdmission
 			if err := checkTeamWithoutPowers(ctx, resolver, b.Team); err != nil {
 				return err
 			}
-			certificates, err := issuer.Registry.ListCertificates(ctx, issuer.RegistryURL, b.Team.Namespace, b.Team.Name, false, issuer.Key)
+			list := issuer.listMembers
+			if list == nil {
+				list = func(ctx context.Context) ([]awid.RegistryCertificate, error) {
+					return issuer.Registry.ListCertificates(ctx, issuer.RegistryURL, b.Team.Namespace, b.Team.Name, false, issuer.Key)
+				}
+			}
+			certificates, err := list(ctx)
 			if err != nil {
 				return &holderFault{err}
 			}

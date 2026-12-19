@@ -6,7 +6,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
-import { v2Deployment } from './helpers/v2-deployment.mjs';
+import { v2Deployment, writeFixtureExecutable } from './helpers/v2-deployment.mjs';
 import { startInstanceSession, restartInstanceSession, inspectInstanceSession, stopInstanceSession, harnessProcesses, retireInstance, DEV_CHANNEL_STATEMENT, FLAG_IGNORED_WARNING } from '../lib/core.mjs';
 import { DEV_CHANNEL_ENTRIES, FLAG_IGNORED_ENTRIES, CLAUDE_SESSION_HINT, STANDING_PLUGIN } from '../lib/launch-prompt-fixtures.mjs';
 import { waitUntil } from './helpers/host-fixture.mjs';
@@ -40,14 +40,20 @@ function fixture(t) {
     '--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet.',
     'Please use --channels to run a list of approved channels.', 'Channels: plugin:aweb-channel@awebai-marketplace',
     '❯ 1. I am using this for local development', '  2. Exit', 'Enter to confirm · Esc to cancel']);
-  writeFileSync(confirm, `#!${process.execPath}
+  const confirmationStub = paint => `#!${process.execPath}
 const fs = require('fs');
+${paint}
+process.stdin.setRawMode(true); process.stdin.resume();
+process.stdin.on('data', d => { fs.appendFileSync('stub-keys.log', JSON.stringify(d.toString()) + '\\n'); if (d.includes(13)) process.stdout.write('\\x1b[2J\\x1b[HSYNTHETIC session ready\\n> '); });
+`;
+  writeFileSync(confirm, confirmationStub(`
 const cols = process.stdout.columns || 80;
 const wrap = p => { const rows = []; let row = ''; for (const w of p.split(' ')) { if (row && row.length + 1 + w.length > cols - 2) { rows.push('  ' + row); row = w; } else row += (row ? ' ' : '') + w; } rows.push('  ' + row); return rows; };
 process.stdout.write(['─'.repeat(cols), ...${paragraphs}.flatMap(p => [...wrap(p), ''])].join('\\n'));
-process.stdin.setRawMode(true); process.stdin.resume();
-process.stdin.on('data', d => { fs.appendFileSync('stub-keys.log', JSON.stringify(d.toString()) + '\\n'); if (d.includes(13)) process.stdout.write('\\x1b[2J\\x1b[HSYNTHETIC session ready\\n> '); });
-`);
+`));
+  const standing = join(fx.base, 'standing-stub');
+  const standingScreen = readFileSync(capture('claude-2.1.346-linux-x64-standing-80x35.txt'), 'utf8').trimEnd();
+  writeFixtureExecutable(fx.base, standing, confirmationStub(`process.stdout.write(${JSON.stringify(standingScreen)});`));
   writeFileSync(question, `#!${process.execPath}\nconsole.log('Unexpected stub question: secret text must not enter receipts');\nsetInterval(() => {}, 1000);\n`);
   for (const [file, screen] of [[ignored, 'claude-2.1.296-darwin-arm64-flag-ignored-80x24.txt'], [standingIgnored, 'claude-2.1.334-darwin-arm64-standing-flag-ignored-80x35.txt'], [hidden, 'claude-2.1.296-darwin-arm64-flag-ignored-hidden-80x24.txt']]) {
     writeFileSync(file, `#!${process.execPath}
@@ -64,6 +70,10 @@ process.stdin.on('data', d => fs.appendFileSync('stub-keys.log', JSON.stringify(
   const local = YAML.parse(readFileSync(join(fx.dep, 'oats-local.yaml'), 'utf8'));
   local['launch-configs'] = {
     confirm: { harness: 'claude', executable: confirm, args: [...DEV] },
+    standing: { harness: 'claude', executable: standing, args: [DEV[0], STANDING_PLUGIN] },
+    crossedStanding: { harness: 'claude', executable: standing, args: [...DEV] },
+    crossedMarketplace: { harness: 'claude', executable: confirm, args: [DEV[0], STANDING_PLUGIN] },
+    antigravityWithClaudeFlag: { harness: 'antigravity', executable: confirm, args: [...DEV] },
     question: { harness: 'claude', executable: question, args: [...DEV] },
     ignored: { harness: 'claude', executable: ignored, args: [...DEV] },
     standingIgnored: { harness: 'claude', executable: standingIgnored, args: ['--dangerously-load-development-channels', STANDING_PLUGIN] },
@@ -141,6 +151,56 @@ test('an eligible claude argv engages on spawn, start and restart: one Enter eac
   assert.deepEqual(keys(b), ['\r', '\r']);
   // Healthy sessions are stopped here, not left for the fixture's kill-server.
   for (const h of [a, b]) await stopWhenRunning(fx, h);
+});
+
+for (const [launchConfig, matchingConfig, label, nearest] of [
+  ['crossedStanding', 'standing', 'marketplace argv / standing prompt', ENTRY],
+  ['crossedMarketplace', 'confirm', 'standing argv / marketplace prompt', 'aweb-standing-dev-channel-confirmation-1'],
+]) {
+  for (const restart of [false, true]) {
+    test(`crossed channel at ${restart ? 'restart' : 'start'}: ${label}`, async t => {
+      const { fx, home } = fixture(t);
+      const h = home('crossed-channel');
+      await fx.spawn('dev', { name: 'crossed-channel', launchConfig: restart ? matchingConfig : launchConfig, launch: false });
+      let previous;
+      if (restart) {
+        const started = await fx.inEnv(() => startInstanceSession(h));
+        const signatureId = matchingConfig === 'standing' ? 'aweb-standing-dev-channel-confirmation-2' : ENTRY;
+        assert.deepEqual(started.launchPrompts.answers, [{ class: 'awebDevelopmentChannel', signatureId, status: 'submitted' }]);
+        previous = meta(h).launchPromptTarget;
+        assert.deepEqual(keys(h), ['\r'], 'matching setup launch received one Enter');
+      }
+      const call = restart ? restartInstanceSession : startInstanceSession;
+      let failure;
+      try { await fx.inEnv(() => call(h, { launchConfig })); }
+      catch (error) { failure = error; }
+      assert.deepEqual(keys(h), restart ? ['\r'] : [], 'crossed prompt must receive no input');
+      assert.equal(failure?.code, 'E_SPAWN_INCOMPLETE');
+      assert.equal(failure.details.launchPrompts.reason, 'blocked: unexpected prompt');
+      assert.equal(failure.details.launchPrompts.differed.nearest, nearest);
+      assert.deepEqual(failure.details.launchPrompts.answers, []);
+      assert.equal(meta(h).launchPrompts.status, 'blocked');
+      assert.equal(promptEvents(h).at(-1).data.status, 'blocked');
+      if (restart) {
+        assert.equal(failure.details.target.paneId, previous.paneId);
+        assert.notEqual(failure.details.target.pid, previous.pid);
+      }
+    });
+  }
+}
+
+test('Antigravity gives a Claude channel prompt no input even when its argv carries the Claude flag', async t => {
+  const { fx, home } = fixture(t);
+  const h = home('crossed-harness');
+  await assert.rejects(fx.spawn('dev', { name: 'crossed-harness', launchConfig: 'antigravityWithClaudeFlag', launch: true }), error => {
+    assert.equal(error.code, 'E_SPAWN_INCOMPLETE');
+    assert.equal(error.details.launchPrompts.reason, 'blocked: unexpected prompt');
+    assert.deepEqual(error.details.launchPrompts.answers, []);
+    return true;
+  });
+  assert.deepEqual(keys(h), []);
+  assert.equal(meta(h).harness, 'antigravity');
+  assert.equal(meta(h).launchPrompts.status, 'blocked');
 });
 
 test('an ineligible argv, or codex, never engages: no capture, no key, and the start records not-engaged', async t => {

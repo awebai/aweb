@@ -8,6 +8,7 @@ import hashlib
 import inspect
 import json
 import logging
+import re
 import time
 from collections.abc import Mapping
 from contextlib import nullcontext
@@ -111,7 +112,7 @@ from awid.signing import canonical_json_bytes, sign_message, verify_did_key_sign
 from awid.team_certificate import TeamCertificateStanding as TeamCertificateStanding
 from awid.team_certificate import evaluate_team_certificate_standing
 from awid.team_ids import build_team_id
-from awid.utc_timestamps import parse_utc_seconds
+from awid.utc_timestamps import parse_utc_seconds, parse_zoned_timestamp
 
 DomainRegistryResolver = Callable[[str], Awaitable[str]]
 # Signs exactly the bytes it is given and answers with its did:key and the raw
@@ -522,14 +523,19 @@ _ADDRESS_CONFLICT_ERRORS = {
 }
 
 
-def _raise_registry_response_error(*, status_code: int, content: bytes) -> None:
+def _raise_registry_response_error(
+    *, status_code: int, content: bytes, reject_duplicate_members: bool
+) -> None:
     """Decode bounded registry errors without interpreting malformed JSON as absence."""
     detail = None
     code = None
     parsed_error = None
     body_is_json = False
     try:
-        parsed_error = json_loads(content)
+        parsed_error = json_loads(
+            content,
+            object_pairs_hook=_unique_json_object if reject_duplicate_members else None,
+        )
         body_is_json = True
         if isinstance(parsed_error, dict):
             raw_detail = parsed_error.get("detail")
@@ -537,7 +543,7 @@ def _raise_registry_response_error(*, status_code: int, content: bytes) -> None:
                 detail = _safe_error_text(str(raw_detail).encode("utf-8"))
             if isinstance(raw_detail, dict) and isinstance(raw_detail.get("code"), str):
                 code = _safe_error_text(raw_detail["code"].encode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError, UnicodeEncodeError):
+    except ValueError:
         # Malformed JSON or non-encodable detail/code remains the original
         # HTTP failure, with a bounded textual fallback and no inferred code.
         detail = None
@@ -609,12 +615,16 @@ async def _stream_registry_request(
         )
 
 
-def _team_certificate_standing_from_status(
-    domain: str, name: str, status: Any
-) -> TeamCertificateStanding:
-    """Standing from an exact status answer; None is an unregistered certificate."""
-    if status is None:
-        return evaluate_team_certificate_standing(revoked=False, registered=False)
+# The status response uses RFC 3339 §5.6. The zoned request parser also
+# accepts ISO 8601 forms that omit seconds or use a different offset syntax.
+_CERTIFICATE_REVOCATION_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
+
+
+def _validate_team_certificate_status(domain: str, name: str, status: Any) -> None:
+    """Validate the budgeted response before it can become standing."""
     if not isinstance(status, dict):
         raise RegistryError("Invalid AWID certificate status response", status_code=502)
     state, revoked_at = status.get("status"), status.get("revoked_at")
@@ -622,13 +632,29 @@ def _team_certificate_standing_from_status(
     if (
         status.get("team_id") != build_team_id(domain, name)
         or not isinstance(reported_team_key, str)
-        or not reported_team_key
+        or not validate_did(reported_team_key)
+        or "revoked_at" not in status
         or (state, revoked_at is None) not in (("active", True), ("revoked", False))
         or (revoked_at is not None and not isinstance(revoked_at, str))
     ):
         raise RegistryError("Invalid AWID certificate status response", status_code=502)
+    if revoked_at is not None:
+        try:
+            if not _CERTIFICATE_REVOCATION_TIMESTAMP.fullmatch(revoked_at):
+                raise ValueError("revocation timestamp does not match RFC 3339")
+            parse_zoned_timestamp(revoked_at.upper())
+        except (ValueError, OverflowError) as exc:
+            raise RegistryError(
+                "Invalid AWID certificate revocation timestamp", status_code=502
+            ) from exc
+
+
+def _team_certificate_standing_from_status(
+    status: dict[str, Any] | None,
+) -> TeamCertificateStanding:
     return evaluate_team_certificate_standing(
-        revoked=state == "revoked", registered=True
+        revoked=status is not None and status["status"] == "revoked",
+        registered=status is not None,
     )
 
 
@@ -1065,7 +1091,9 @@ class RegistryClient:
             ) from exc
         if not 200 <= response.status_code < 300:
             _raise_registry_response_error(
-                status_code=response.status_code, content=response_content
+                status_code=response.status_code,
+                content=response_content,
+                reject_duplicate_members=reject_duplicate_members,
             )
         parsed = {}
         if response_content:
@@ -1105,7 +1133,7 @@ class RegistryClient:
         return await self._request_json("GET", "/health")
 
     async def controller_request(
-        self, request, *, controllers, signer
+        self, request, *, controllers, signer, before_send=None
     ) -> dict[str, Any]:
         """Execute one typed controller operation inside the custody owner.
 
@@ -1114,6 +1142,8 @@ class RegistryClient:
         A write without a parsed success or a registry 4xx refusal raises
         ControllerRequestUncertain, including a gateway error or late success;
         the holder reconciles it through current reads and its durable journal.
+        The optional local before_send guard runs after signing and before
+        dispatch, including after any awaited cache invalidation.
         """
 
         if type(request) is not ControllerRequest:
@@ -1171,6 +1201,8 @@ class RegistryClient:
         mutation = plan.method != "GET"
         if mutation:
             await self._invalidate_controller_request(request, pin)
+        if before_send is not None:
+            before_send()
         try:
             return await self._request_json(
                 plan.method, plan.path, headers=headers, content=body, registry_url=pin
@@ -2252,15 +2284,19 @@ class RegistryClient:
         registry_url: str | None = None,
         budgeted: bool = False,
     ) -> dict[str, Any] | None:
-        """Uncached public exact-certificate status, including private teams."""
+        """Uncached public exact-certificate status, including private teams.
+
+        A budgeted read returns None only for confirmed certificate absence.
+        """
         path = f"/v1/namespaces/{quote(domain, safe='')}/teams/{quote(name, safe='')}/certificates/{quote(certificate_id, safe='')}/status"
         try:
-            return await self._request_json(
+            status = await self._request_json(
                 "GET",
                 path,
                 registry_url=registry_url
                 or await self._registry_url_for_domain(domain),
                 retry_throttled=not budgeted,
+                reject_duplicate_members=budgeted,
             )
         except RegistryError as exc:
             if exc.status_code == 404 and (
@@ -2268,6 +2304,16 @@ class RegistryClient:
             ):
                 return None
             raise
+        except ValueError as exc:
+            if not budgeted:
+                raise
+            raise RegistryError(
+                "Invalid AWID certificate status response", status_code=502
+            ) from exc
+
+        if budgeted:
+            _validate_team_certificate_status(domain, name, status)
+        return status
 
     async def _exact_team_certificate_status(
         self, domain: str, name: str, certificate_id: str, *, registry_url: str
@@ -2287,10 +2333,6 @@ class RegistryClient:
                     "AWID certificate status unavailable", status_code=503
                 ) from exc
             raise
-        except ValueError as exc:
-            raise RegistryError(
-                "Invalid AWID certificate status response", status_code=502
-            ) from exc
 
     async def team_certificate_standing(
         self, domain: str, name: str, certificate_id: str
@@ -2307,7 +2349,7 @@ class RegistryClient:
             certificate_id,
             registry_url=await self._registry_url_for_domain(domain),
         )
-        return _team_certificate_standing_from_status(domain, name, status)
+        return _team_certificate_standing_from_status(status)
 
     async def list_team_certificates(
         self,
@@ -3977,7 +4019,7 @@ class CachedRegistryClient(RegistryClient):
         status = await self._exact_team_certificate_status(
             domain, name, certificate_id, registry_url=registry_url
         )
-        standing = _team_certificate_standing_from_status(domain, name, status)
+        standing = _team_certificate_standing_from_status(status)
         ttl = (
             _TEAM_CERTIFICATES_NEGATIVE_TTL_SECONDS
             if status is None

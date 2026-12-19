@@ -27,14 +27,14 @@ import (
 // retire_member_refused and retire_member_hosted_refused entries;
 // docs/design/aweb-cli.md section 1.3). The member deletes
 // its own workspace under its own certificate, the service's cleanup of that
-// exact workspace is confirmed, and the certificate is revoked with the team
-// key the home holds, with aw's retained receipt carrying a retry across each
+// exact workspace is confirmed, and the team's controller revokes the
+// certificate, with aw's retained receipt carrying a retry across each
 // step. What the standing home changes (install 72a98e72):
 //   - only this form is carried: there is no plain delete or leave;
 //   - the selection is checked on the same locked reading the delete is
 //     signed with, before any request, and refusals report the release;
-//   - a fresh retirement needs the team's controller key, proved against the
-//     certificate's status at the pin;
+//   - a fresh retirement verifies the certificate at the registry; revocation
+//     uses the seat's team key or an explicit controller selector;
 //   - a hosted team is refused before any effect, even with a key;
 //   - the registry is the binding's pin, recorded in the receipt and checked
 //     against it, and the namespace's _awid record, on every run.
@@ -115,6 +115,7 @@ func deleteWorkspace(ctx context.Context, c *aweb.Client, workspaceID string) (*
 func newWorkspaceDeleteCmd() *cobra.Command {
 	var retire bool
 	var expect string
+	var authority retirementAuthority
 	cmd := &cobra.Command{
 		Use:   "delete WORKSPACE_ID",
 		Short: "Retire this home's own membership: delete its workspace and revoke its certificate",
@@ -126,11 +127,14 @@ func newWorkspaceDeleteCmd() *cobra.Command {
 			if strings.TrimSpace(expect) == "" {
 				return usage("--expect-certificate is required: the certificate ID this retirement revokes")
 			}
+			if cmd.Flags().Changed("founder-home") && strings.TrimSpace(authority.founderHome) == "" {
+				return usage("--founder-home must name the home holding the team's key")
+			}
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
 			}
-			out, err := executeWorkspaceRetire(cmd.Context(), home, args[0], expect, &awid.NetTXTResolver{})
+			out, err := executeWorkspaceRetire(cmd.Context(), home, args[0], expect, teamServiceResolver, authority)
 			var retained *retainedResult
 			if err == nil || errors.As(err, &retained) {
 				if perr := printOutput(cmd, out, formatWorkspaceDelete); perr != nil {
@@ -142,12 +146,32 @@ func newWorkspaceDeleteCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&retire, "retire-member", false, "Retire this home's own membership")
 	cmd.Flags().StringVar(&expect, "expect-certificate", "", "The certificate ID the retirement revokes")
+	cmd.Flags().StringVar(&authority.founderHome, "founder-home", "", "After cleanup, revoke with the team key the founding's home holds")
+	cmd.Flags().BoolVar(&authority.keyHolder, "key-holder", false, "After cleanup, ask the holder of the team's key on another computer")
+	cmd.MarkFlagsMutuallyExclusive("founder-home", "key-holder")
 	return cmd
 }
 
 // maxRetirementReceiptBytes bounds a receipt read; aw's receipts are a few
 // hundred bytes.
 const maxRetirementReceiptBytes = 64 * 1024
+
+// retirementAuthority selects who revokes after the seat's cleanup. By default
+// retirement uses a team key already in the seat's home.
+type retirementAuthority struct {
+	founderHome string
+	keyHolder   bool
+}
+
+func (a retirementAuthority) flags() []string {
+	if a.founderHome != "" {
+		return []string{"--founder-home", a.founderHome}
+	}
+	if a.keyHolder {
+		return []string{"--key-holder"}
+	}
+	return nil
+}
 
 // retirement is one invocation: its exact inputs, what it reports, and where
 // its receipt is.
@@ -156,6 +180,7 @@ type retirement struct {
 	home                  standinghome.Home
 	workspaceID, expect   string
 	resolver              awid.TXTResolver
+	authority             retirementAuthority
 	release               retireRelease
 	retry                 string
 	receiptPath, lockPath string
@@ -167,11 +192,11 @@ type retirement struct {
 // unknown one returns its retained result with a *retainedResult; a refusal,
 // or a cleanup not confirmed, returns a *refusal carrying its release. The
 // answer echoes this invocation's own workspaceID and expect, as given.
-func executeWorkspaceRetire(ctx context.Context, home standinghome.Home, workspaceID, expect string, resolver awid.TXTResolver) (workspaceRetireOutput, error) {
+func executeWorkspaceRetire(ctx context.Context, home standinghome.Home, workspaceID, expect string, resolver awid.TXTResolver, authority retirementAuthority) (workspaceRetireOutput, error) {
 	r := &retirement{
-		ctx: ctx, home: home, workspaceID: workspaceID, expect: expect, resolver: resolver,
+		ctx: ctx, home: home, workspaceID: workspaceID, expect: expect, resolver: resolver, authority: authority,
 		release: retireRelease{Effect: "retire_member", Target: retireTarget{WorkspaceID: workspaceID, CertificateID: expect}},
-		retry:   retryCommand(home.Root, workspaceID, expect),
+		retry:   retryCommand(home.Root, workspaceID, expect, authority.flags()...),
 	}
 	// A refusal reports the subject the home's reading names wherever that
 	// reading can be made, locally: no request and no write.
@@ -223,45 +248,46 @@ func (r *retirement) unconfirmed(code, format string, args ...any) error {
 // checkSelection refuses, on the reading the delete is signed with, what this
 // retirement may not do, and checks the namespace's _awid record still
 // allows the binding's pin. It runs before any registry request or key
-// evidence update. With needKey it also requires the team key that issued the
-// certificate, which it returns.
+// evidence update. With needKey it also checks the locally held team key.
 // noteSubject records the team and subject s names in the release.
 func (r *retirement) noteSubject(s standinghome.SignedService) {
 	r.release.TeamID = s.Team
 	r.release.Subject = releaseSubject{Alias: s.Certificate.Alias, DID: s.Certificate.MemberDIDKey, StableID: strings.TrimSpace(s.Identity.StableID)}
 }
 
-func (r *retirement) checkSelection(s standinghome.SignedService, needKey bool) (domain, team string, key ed25519.PrivateKey, err error) {
+func (r *retirement) checkSelection(s standinghome.SignedService, needKey bool) error {
 	r.noteSubject(s)
-	if domain, team, err = awid.ParseTeamID(s.Team); err != nil {
-		return "", "", nil, r.refused("certificate_binding_unavailable", "the selected team %q: %v", s.Team, err)
+	domain, team, err := awid.ParseTeamID(s.Team)
+	if err != nil {
+		return r.refused("certificate_binding_unavailable", "the selected team %q: %v", s.Team, err)
 	}
 	if hostedNamespace(domain) {
-		return "", "", nil, r.refused("certificate_binding_unavailable", "team %s is hosted: its exact retirement target and receipt are not proved for hosted teams", s.Team)
+		return r.refused("certificate_binding_unavailable", "team %s is hosted: its exact retirement target and receipt are not proved for hosted teams", s.Team)
 	}
 	if awid.NormalizeIdentityScope(s.Identity.IdentityScope) == awid.IdentityModeGlobal || strings.TrimSpace(s.Identity.StableID) != "" {
-		return "", "", nil, r.refused("global_identity", "this home's identity is global; a global identity is retired by team-authorized removal")
+		return r.refused("global_identity", "this home's identity is global; a global identity is retired by team-authorized removal")
 	}
 	membership := s.Workspace.Membership(s.Team)
 	if membership == nil || !strings.EqualFold(strings.TrimSpace(membership.WorkspaceID), r.workspaceID) {
-		return "", "", nil, r.refused("not_own_workspace", "workspace %s is not this home's own workspace in %s", r.workspaceID, s.Team)
+		return r.refused("not_own_workspace", "workspace %s is not this home's own workspace in %s", r.workspaceID, s.Team)
 	}
 	cert := s.Certificate
 	if cert.CertificateID != r.expect || cert.Alias != strings.TrimSpace(membership.Alias) || awid.NormalizeIdentityScope(cert.IdentityScope) != awid.IdentityModeLocal {
-		return "", "", nil, r.refused("subject_mismatch", "certificate %s is not this local member's certificate in %s", r.expect, s.Team)
+		return r.refused("subject_mismatch", "certificate %s is not this local member's certificate in %s", r.expect, s.Team)
 	}
 	if needKey {
-		if key, err = standinghome.LoadTeamKey(r.home.Root, domain, team); err != nil {
-			return "", "", nil, r.refused("controller_key_missing", "this home holds no usable team key for %s: %v", s.Team, err)
+		key, err := standinghome.LoadTeamKey(r.home.Root, domain, team)
+		if err != nil {
+			return r.refused("controller_key_missing", "this home holds no usable team key for %s: %v", s.Team, err)
 		}
 		if awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)) != cert.TeamDIDKey {
-			return "", "", nil, r.refused("controller_key_missing", "the team key this home holds for %s is not the key that issued its certificate", s.Team)
+			return r.refused("controller_key_missing", "the team key this home holds for %s is not the key that issued its certificate", s.Team)
 		}
 	}
 	if _, err := registrysel.CheckPin(r.ctx, r.resolver, domain, s.Registry); err != nil {
-		return "", "", nil, r.refused("certificate_binding_unavailable", "the registry pin of %s is not allowed: %v", s.Team, err)
+		return r.refused("certificate_binding_unavailable", "the registry pin of %s is not allowed: %v", s.Team, err)
 	}
-	return domain, team, key, nil
+	return nil
 }
 
 // matchReceipt refuses a receipt that is not this exact member, workspace,
@@ -278,11 +304,9 @@ func (r *retirement) matchReceipt(receipt retirementReceipt, s standinghome.Sign
 
 // signedClient builds the team client the delete is signed with, refusing on
 // its own reading before the client's first request.
-func (r *retirement) signedClient(needKey bool, receipt *retirementReceipt) (*aweb.Client, standinghome.SignedService, ed25519.PrivateKey, error) {
-	var key ed25519.PrivateKey
+func (r *retirement) signedClient(needKey bool, receipt *retirementReceipt) (*aweb.Client, standinghome.SignedService, error) {
 	client, signed, err := signedTeamClient(r.ctx, r.home, "", func(s standinghome.SignedService) error {
-		var err error
-		if _, _, key, err = r.checkSelection(s, needKey); err != nil {
+		if err := r.checkSelection(s, needKey); err != nil {
 			return err
 		}
 		if receipt != nil {
@@ -293,11 +317,11 @@ func (r *retirement) signedClient(needKey bool, receipt *retirementReceipt) (*aw
 	if err != nil {
 		var typed *refusal
 		if errors.As(err, &typed) {
-			return nil, standinghome.SignedService{}, nil, err
+			return nil, standinghome.SignedService{}, err
 		}
-		return nil, standinghome.SignedService{}, nil, r.refused("certificate_binding_unavailable", "the binding of this home could not be proved: %v", err)
+		return nil, standinghome.SignedService{}, r.refused("certificate_binding_unavailable", "the binding of this home could not be proved: %v", err)
 	}
-	return client, signed, key, nil
+	return client, signed, nil
 }
 
 func (r *retirement) registryClient(pin string) (*awid.RegistryClient, error) {
@@ -308,11 +332,11 @@ func (r *retirement) registryClient(pin string) (*awid.RegistryClient, error) {
 	return registry, nil
 }
 
-// fresh begins a retirement: the selection and pin are checked and the key
-// proved before anything is written, then the prepared receipt is saved
-// under its lock before the delete.
+// fresh checks the seat and controller selection, then saves the prepared
+// receipt under its lock before the seat signs its own delete.
 func (r *retirement) fresh() (workspaceRetireOutput, error) {
-	client, signed, teamKey, err := r.signedClient(true, nil)
+	needLocalKey := r.authority.founderHome == "" && !r.authority.keyHolder
+	client, signed, err := r.signedClient(needLocalKey, nil)
 	if err != nil {
 		return workspaceRetireOutput{}, err
 	}
@@ -331,8 +355,19 @@ func (r *retirement) fresh() (workspaceRetireOutput, error) {
 	if status.TeamID != signed.Team || status.Status != "active" {
 		return workspaceRetireOutput{}, r.refused("certificate_binding_unavailable", "the registry holds certificate %s as %s in %s", cert.CertificateID, status.Status, status.TeamID)
 	}
-	if status.TeamDIDKey != awid.ComputeDIDKey(teamKey.Public().(ed25519.PublicKey)) {
-		return workspaceRetireOutput{}, r.refused("controller_key_missing", "the team key this home holds is not %s's current key", signed.Team)
+	if status.TeamDIDKey != cert.TeamDIDKey {
+		return workspaceRetireOutput{}, r.refused("controller_key_missing", "the certificate was not issued by %s's current key", signed.Team)
+	}
+	if r.authority.founderHome != "" {
+		controller, closeController, err := r.founderController(domain, team, pin)
+		if err != nil {
+			return workspaceRetireOutput{}, r.refused("controller_key_missing", "check the founder's authority for %s: %v", signed.Team, err)
+		}
+		did := awid.ComputeDIDKey(controller.key.Public().(ed25519.PublicKey))
+		closeController()
+		if did != status.TeamDIDKey {
+			return workspaceRetireOutput{}, r.refused("controller_key_missing", "the founder's team key is not %s's current key", signed.Team)
+		}
 	}
 
 	// The receipt is serialized by aw's per-receipt lock; no request is made
@@ -359,7 +394,7 @@ func (r *retirement) fresh() (workspaceRetireOutput, error) {
 	if receipt, err = r.cleanup(client, receipt); err != nil {
 		return workspaceRetireOutput{}, err
 	}
-	return r.finish(registry, receipt)
+	return r.finish(registry, signed.Base, receipt)
 }
 
 // resume continues a retirement from its receipt, read under its lock as a
@@ -384,7 +419,7 @@ func (r *retirement) resume() (workspaceRetireOutput, error) {
 	if err != nil {
 		return workspaceRetireOutput{}, r.refused("certificate_binding_unavailable", "the binding of this home could not be proved: %v", err)
 	}
-	if _, _, _, err := r.checkSelection(signed, false); err != nil {
+	if err := r.checkSelection(signed, false); err != nil {
 		return workspaceRetireOutput{}, err
 	}
 	if err := r.matchReceipt(receipt, signed); err != nil {
@@ -395,7 +430,7 @@ func (r *retirement) resume() (workspaceRetireOutput, error) {
 		return workspaceRetireOutput{}, err
 	}
 	if !receipt.Delete.IdentityDeleted {
-		client, _, _, err := r.signedClient(false, &receipt)
+		client, _, err := r.signedClient(false, &receipt)
 		if err != nil {
 			return workspaceRetireOutput{}, err
 		}
@@ -403,7 +438,7 @@ func (r *retirement) resume() (workspaceRetireOutput, error) {
 			return workspaceRetireOutput{}, err
 		}
 	}
-	return r.finish(registry, receipt)
+	return r.finish(registry, signed.Base, receipt)
 }
 
 // cleanup sends the member's delete of its own workspace and records the
@@ -428,8 +463,10 @@ func (r *retirement) cleanup(client *aweb.Client, receipt retirementReceipt) (re
 }
 
 // retryCommand is this invocation as one shell command.
-func retryCommand(homeRoot, workspaceID, expect string) string {
-	return shellCommand("aweb", "--identity-home", homeRoot, "workspace", "delete", workspaceID, "--retire-member", "--expect-certificate", expect, "--json")
+func retryCommand(homeRoot, workspaceID, expect string, authorityFlags ...string) string {
+	args := []string{"aweb", "--identity-home", homeRoot, "workspace", "delete", workspaceID, "--retire-member", "--expect-certificate", expect}
+	args = append(args, authorityFlags...)
+	return shellCommand(append(args, "--json")...)
 }
 
 // shellCommand is argv as one shell command, each argument quoted as aw's
@@ -457,8 +494,8 @@ func shellQuote(arg string) string {
 // confirmed cleanup only controller work remains. The certificate's status
 // is read before the key is loaded, so a revocation the key holder completed
 // confirms without a key here, and a new revocation is read back.
-func (r *retirement) finish(registry *awid.RegistryClient, receipt retirementReceipt) (workspaceRetireOutput, error) {
-	ctx, home, path, retry := r.ctx, r.home, r.receiptPath, r.retry
+func (r *retirement) finish(registry *awid.RegistryClient, base string, receipt retirementReceipt) (workspaceRetireOutput, error) {
+	ctx, path, retry := r.ctx, r.receiptPath, r.retry
 	out := workspaceRetireOutput{workspaceDeleteRecord: receipt.Delete, Release: r.release}
 	// The answer names this invocation's target, as given.
 	out.WorkspaceID = r.workspaceID
@@ -485,20 +522,24 @@ func (r *retirement) finish(registry *awid.RegistryClient, receipt retirementRec
 	if err != nil {
 		return retained("unknown", retiredRevocationPending, unknown, "workspace was deleted but certificate revocation is unconfirmed: %v", err)
 	}
+	if status.TeamID != receipt.TeamID {
+		return retained("unknown", retiredRevocationPending, unknown, "the registry answered for team %s instead of %s", status.TeamID, receipt.TeamID)
+	}
 	if status.Status != "revoked" {
-		key, err := standinghome.LoadTeamKey(home.Root, domain, team)
-		if errors.Is(err, os.ErrNotExist) || (err == nil && awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)) != status.TeamDIDKey) {
+		err := r.revoke(registry, base, domain, team, receipt, status.TeamDIDKey)
+		if errors.Is(err, errRetireControllerMissing) {
 			return retained("pending", retiredKeyHolderRequired,
 				fmt.Sprintf("Retain this identity home and its receipt; the key holder of %s revokes certificate %s, then rerun: %s", receipt.TeamID, receipt.CertificateID, retry),
 				"workspace was deleted but certificate revocation needs the team's key holder")
 		}
-		if err != nil {
-			return retained("unknown", retiredRevocationPending, unknown, "read the team key: %v", err)
+		var waiting *refusal
+		if errors.As(err, &waiting) && waiting.code == codeKeyHolderWaiting {
+			return retained("pending", retiredKeyHolderRequired, unknown, "%v", err)
 		}
-		if err := retireRevokeCertificate(ctx, registry, receipt.RegistryURL, domain, team, receipt.CertificateID, key); err != nil {
+		if err != nil {
 			return retained("unknown", retiredRevocationPending, unknown, "workspace was deleted but certificate revocation is unconfirmed: %v", err)
 		}
-		if status, err = registry.GetTeamCertificateStatus(ctx, receipt.RegistryURL, domain, team, receipt.CertificateID); err != nil || status.Status != "revoked" {
+		if status, err = registry.GetTeamCertificateStatus(ctx, receipt.RegistryURL, domain, team, receipt.CertificateID); err != nil || status.TeamID != receipt.TeamID || status.Status != "revoked" {
 			return retained("unknown", retiredRevocationPending, unknown, "the registry did not confirm certificate revocation: %v", err)
 		}
 	}
@@ -507,6 +548,52 @@ func (r *retirement) finish(registry *awid.RegistryClient, receipt retirementRec
 		return retained("unknown", retiredRevocationPending, unknown, "certificate revocation was confirmed but saving its receipt failed: %v", err)
 	}
 	return confirmed()
+}
+
+func (r *retirement) founderController(domain, team, pin string) (teamController, func(), error) {
+	source := founderTeamController(r.authority.founderHome, r.resolver)
+	controller, _, closeController, err := source(r.ctx, domain, team)
+	if err != nil {
+		return teamController{}, nil, err
+	}
+	if !awid.SameRegistryOrigin(controller.pin, pin) {
+		closeController()
+		return teamController{}, nil, errors.New("the founder and seat name different team registries")
+	}
+	return controller, closeController, nil
+}
+
+var errRetireControllerMissing = errors.New("the team controller is unavailable in this home")
+
+// revoke uses the selected authority after confirmed cleanup has been saved.
+func (r *retirement) revoke(registry *awid.RegistryClient, base, domain, team string, receipt retirementReceipt, teamDIDKey string) error {
+	if r.authority.keyHolder {
+		request := teamLeaveRequest{Team: team, Namespace: domain, CertificateID: receipt.CertificateID, Service: base}
+		_, err := leaveByKeyHolderAt(r.ctx, r.home, request, r.resolver, receipt.RegistryURL, receipt.MemberDIDKey)
+		return err
+	}
+	var key ed25519.PrivateKey
+	if r.authority.founderHome != "" {
+		controller, closeController, err := r.founderController(domain, team, receipt.RegistryURL)
+		if err != nil {
+			return err
+		}
+		defer closeController()
+		key = controller.key
+	} else {
+		var err error
+		key, err = standinghome.LoadTeamKey(r.home.Root, domain, team)
+		if errors.Is(err, os.ErrNotExist) {
+			return errRetireControllerMissing
+		}
+		if err != nil {
+			return fmt.Errorf("read the team key: %w", err)
+		}
+	}
+	if awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)) != teamDIDKey {
+		return errRetireControllerMissing
+	}
+	return retireRevokeCertificate(r.ctx, registry, receipt.RegistryURL, domain, team, receipt.CertificateID, key)
 }
 
 func saveRetirementReceipt(path string, receipt retirementReceipt) error {
