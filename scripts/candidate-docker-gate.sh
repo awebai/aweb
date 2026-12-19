@@ -730,6 +730,7 @@ printf 'candidate gate PASSED at %s; logs: %s%s\n' \
 
 }
 
+source "$TOOLS_ROOT/scripts/candidate-record.sh"
 if [[ -n "$server_image_out" ]]; then
   mkdir -- "$LOG_DIR" || refuse 'could not allocate export logs'
   wait_for_disk check
@@ -785,7 +786,6 @@ fi
 # The child owns Docker cleanup. Its output reader survives group signals and
 # records each stage as it passes; the lock holder waits for cleanup before
 # recording the rest of the run's verdict.
-source "$ROOT/scripts/candidate-record.sh"
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 run_log="$LEDGER_LOGS/${KEY:0:12}-run-$run_id.log"
 mkdir -- "$LOG_DIR" || refuse "could not allocate run logs: $LOG_DIR"
