@@ -96,7 +96,8 @@ order:
 7. The start is complete, and the spawn goes on. Every launch of the agent
    gets `AWEB_STANDING_CLIENT`, the pinned client's path, and
    `AWEB_STANDING_IDENTITY_HOME`, the seat home: what its instructions run
-   the client with.
+   the client with. A move of the module can set another client there
+   ([Upgrade](#upgrade)).
 
 Each effect's input is its step's intent file, `NN-intent.json`, under the
 artifact directory. That file is the effect with a new attempt key: the
@@ -455,6 +456,10 @@ An agent's id dies when it is retired. Retire undoes what the receipt it is
 handed proves the start did outside the home, and the kernel then removes the
 home, with the seat's key in it: the recovery copy leaves the seat's identity
 home out.
+- It runs the client that the home's settings pin when a move set another
+  client there ([Upgrade](#upgrade)) and that client's bytes are
+  `client_sha256`. Otherwise it runs the binding's client, the client of the
+  start, as before.
 - It removes the home's wake registration (`aweb wake deregister`), if it has one, and
   revokes the seat's membership with the team's key, in the founder home that
   admitted it (`aweb id team remove-member --founder-home`). In a hosted team,
@@ -495,6 +500,43 @@ home out.
   (`binding_seat_home_mismatch`), and a receipt it cannot read
   (`seat_receipt_unreadable`). Retire looks for the seat home only at its
   fixed path, never at a path the receipt names.
+
+## Upgrade
+
+A move of this module (`oats instance upgrade`, and `aweb refresh`, which runs
+it with `--members`) moves the agent's client with it. The kernel gives the
+upgrade hook the settings after the move (`OATS_SETTINGS`). In an organisation
+directory, a `--members` upgrade names the running build's client there
+(`client_path`, `client_sha256`). An undo names the client of the record it
+goes back to. Elsewhere the settings stay as they are.
+
+Both phases check the move, and write nothing:
+
+- the receipt is a seat receipt of this home, and the seat home is at its
+  fixed path;
+- the host settings are complete, and each comes from the host;
+- the client is there, with the bytes that `client_sha256` pins, and
+  `version --json` runs;
+- the client reads the seat: `--identity-home <seat home> who --json` answers
+  its id.
+
+The hook runs for an undo too: the kernel says so
+(`OATS_UPGRADE_DIRECTION=undo`), and the settings are the record's it goes back
+to. Older copies of the module declare no upgrade hook, so an undo to one runs
+this hook, of the copy it leaves; it makes the same checks of the old client,
+and says that it handles the undo (`undo: true`).
+
+When every check passes, the plan adopts the move, and the apply answers the
+seat receipt as it is and `env: {AWEB_STANDING_CLIENT: <client_path>}`
+([The upgrade event](capabilities.md#the-upgrade-event)). The next start
+launches the agent with that client. When a check fails, the plan refuses with
+the reason: under `--members`, the kernel keeps the module and the client, and
+the rest applies. A check that fails in the apply exits 1 with the reason, and
+the kernel rolls the move back whole.
+
+A move changes nothing of the seat: its identity home, its binding artifacts,
+its receipt (the binding keeps naming the client of the start), its threads,
+and its wake registration, which names no client.
 
 ## Readiness
 

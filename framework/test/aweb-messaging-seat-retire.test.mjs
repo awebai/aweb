@@ -63,6 +63,20 @@ test("a started agent is deregistered from wakes and its membership revoked", (t
   assert.deepEqual(r.meta, { retired: true });
 });
 
+test("after a move of its client, a retire runs the client the settings pin; else the binding's, as before a move existed", (t) => {
+  const h = home(t);
+  const moved = join(h, "..", "aweb-new");
+  writeFileSync(moved, "new client bytes\n");
+  const pinned = (sha256) => JSON.stringify({ team_founder_home: "/founder", client_path: moved, client_sha256: sha256 });
+  const r = retire(h, startedSeat(h, "wake"), { env: { OATS_SETTINGS: pinned(createHash("sha256").update("new client bytes\n").digest("hex")) } });
+  const onMoved = (argv) => [moved, ...argv.slice(1)];
+  assert.deepEqual(r.ran, [onMoved(deregister(h)), onMoved(remove)]);
+  assert.deepEqual(r.meta, { retired: true });
+  // Bytes that are not the digest the settings pin are never run: the binding's client is, as before.
+  const other = retire(h, startedSeat(h, "wake"), { env: { OATS_SETTINGS: pinned("0".repeat(64)) } });
+  assert.deepEqual(other.ran, [deregister(h), remove]);
+});
+
 test("an agent of a hosted team leaves it with its own key, through the team's service", (t) => {
   const h = home(t), hosted = { admission: "hosted", api_base: "https://app.example/api" };
   const r = retire(h, startedSeat(h, "wake", hosted), { env: { OATS_SETTINGS: "{}" } });

@@ -29,6 +29,18 @@ function ask(client, argv) {
 }
 
 const nativeClient = () => realpathSync(join(PKG_ROOT, "..", "aweb"));
+
+/** The running pair's own aweb client, as a start records it in aweb.messaging's host settings:
+ *  `{ client_path, client_sha256 }`, or `{ missing }` (why there is none) when the pair has no
+ *  client it can read. A `--members` upgrade moves an agent's client to it (lib/instance-upgrade.mjs). */
+export function runningClient() {
+  try {
+    const path = nativeClient();
+    return { client_path: path, client_sha256: digest(path) };
+  } catch (e) {
+    return { missing: `${join(PKG_ROOT, "..", "aweb")}: ${e.code || e.message}` };
+  }
+}
 const stateDir = () => join(realpathSync(homedir()), ".config", "aw");
 /** The person's own current certificate in `team`, read at its registry and kept by its bytes: `{ person, kept,
  *  sha256 }`, or `{ why, code }`. */

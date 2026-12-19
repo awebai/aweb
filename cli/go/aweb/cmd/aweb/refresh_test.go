@@ -696,3 +696,140 @@ exit 1
 		t.Fatalf("expected plan, status, stop, apply, start, status; got %q", calls)
 	}
 }
+
+// The plan a refresh reads when aweb.messaging moves: its settings name the old
+// and the new client, and their digests.
+const movingClientPlan = `{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-move","modules":[` +
+	`{"capability":"aweb.messaging","from":{"kind":"package","version":"1.32.0+971ae0bacad5","commit":"971ae0bacad5"},"to":{"kind":"package","version":"1.33.0+1bc78a484666","commit":"1bc78a484666"},"provider":{"decision":"adopt","reason":null},` +
+	`"settings":{"client_path":{"from":"/old/bin/aweb","to":"/new/bin/aweb"},"client_sha256":{"from":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","to":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}},` +
+	`{"capability":"local.rules","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"},"provider":{"decision":"adopt","reason":null}}],` +
+	`"added":[],"removed":[],"kept":[],"soul":null}`
+
+// The plan after the apply's check failed: aweb.messaging is kept, with its reason.
+const keptClientPlan = `{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-rest","modules":[` +
+	`{"capability":"local.rules","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"},"provider":{"decision":"adopt","reason":null}}],` +
+	`"added":[],"removed":[],"kept":[{"capability":"aweb.messaging","reason":"kept at 1.32.0+971ae0bacad5 @ 971ae0bacad5: aweb.messaging: the client 1.33.0 cannot read the seat /h/.aweb-standing-seat: not a standing home","needsRespawn":true}],"soul":null}`
+
+const checkFailedInApply = `{"ok":false,"error":{"code":"E_UPGRADE_REFUSED","message":"aweb.messaging upgrade hook reported failure in apply: aweb.messaging: the client 1.33.0 cannot read the seat /h/.aweb-standing-seat: not a standing home","details":{"capability":"aweb.messaging","phase":"apply","rolledBack":true}}}`
+
+func TestRefreshPlanShowsTheClientMove(t *testing.T) {
+	oats, _ := scriptedOats(t, `
+case "$1 $2" in
+  "instance upgrade")
+    echo '{"ok":true,"result":`+movingClientPlan+`}'
+    exit 0
+    ;;
+esac
+exit 1
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+
+	var out, errOut bytes.Buffer
+	if code := runCLI([]string{"refresh", "dev-1", "--plan"}, &out, &errOut); code != 0 {
+		t.Fatalf("plan exit=%d stderr=%q", code, errOut.String())
+	}
+	for _, want := range []string{
+		"  aweb.messaging: 1.32.0+971ae0bacad5 @ 971ae0bacad5 → 1.33.0+1bc78a484666 @ 1bc78a484666\n",
+		"    client_path: /old/bin/aweb → /new/bin/aweb\n",
+		"    client_sha256: aaaaaaaaaaaa → bbbbbbbbbbbb\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("the plan must show %q: %q", want, out.String())
+		}
+	}
+}
+
+// refreshWithCheckFailingInApply runs a refresh of a running agent whose first
+// apply is rolled back by aweb.messaging's check; replan is what the second plan
+// answers. It returns the exit code, the output and the framework calls.
+func refreshWithCheckFailingInApply(t *testing.T, replan string) (int, string, []string) {
+	t.Helper()
+	prevSettle := refreshPostStartSettle
+	refreshPostStartSettle = 0
+	t.Cleanup(func() { refreshPostStartSettle = prevSettle })
+	plans := filepath.Join(t.TempDir(), "plans")
+	oats, logPath := scriptedOats(t, `
+PLANS="`+plans+`"
+case "$1 $2" in
+  "instance upgrade")
+    if echo "$*" | grep -q -- "--plan "; then
+      printf x >> "$PLANS"
+      if [ "$(cat "$PLANS")" = "x" ]; then echo '{"ok":true,"result":`+movingClientPlan+`}'; else echo '{"ok":true,"result":`+replan+`}'; fi
+      exit 0
+    fi
+    if echo "$*" | grep -q -- "--plan-revision rev-move"; then
+      echo '`+checkFailedInApply+`'
+      exit 1
+    fi
+    echo '{"ok":true,"result":{"action":"upgrade","status":"complete","instance":"dev-1","members":true,"modules":[{"capability":"local.rules"}]}}'
+    exit 0
+    ;;
+  "status --json")
+    echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":true}]}]}'
+    exit 0
+    ;;
+  "stop dev-1")
+    echo '{"ok":true,"result":{"ok":true}}'
+    exit 0
+    ;;
+  "start dev-1")
+    echo '{"ok":true,"result":{"instance":"dev-1"}}'
+    exit 0
+    ;;
+esac
+exit 1
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"refresh", "dev-1"}, &out, &errOut)
+	return code, out.String() + errOut.String(), readCalls(t, logPath)
+}
+
+func TestRefreshKeepsTheClientWhenItsCheckFailsInTheApply(t *testing.T) {
+	code, out, calls := refreshWithCheckFailingInApply(t, keptClientPlan)
+	if code != 0 {
+		t.Fatalf("exit=%d output=%q", code, out)
+	}
+	for _, want := range []string{
+		"upgrade dev-1: rolled back (aweb.messaging upgrade hook reported failure in apply",
+		"keep dev-1: kept (aweb.messaging kept at 1.32.0+971ae0bacad5 @ 971ae0bacad5: aweb.messaging: the client 1.33.0 cannot read the seat",
+		"upgrade dev-1: applied (1 module(s))",
+		"start dev-1: started",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("the result must say %q: %q", want, out)
+		}
+	}
+	// plan, status, stop, apply (rolled back), plan again, apply the rest, start, status.
+	if len(calls) != 8 ||
+		!strings.Contains(calls[3], "--plan-revision rev-move") ||
+		!strings.Contains(calls[4], "--plan ") ||
+		!strings.Contains(calls[5], "--plan-revision rev-rest") ||
+		calls[6] != "start dev-1 --continue --json" {
+		t.Fatalf("calls = %q", calls)
+	}
+}
+
+func TestRefreshTriesTheApplyOnceMoreOnlyWhenTheNewPlanKeepsTheModule(t *testing.T) {
+	// The second plan still moves the client: the refresh does not apply again. The
+	// home was rolled back whole, so the agent starts as it was, and the refusal is
+	// the answer.
+	code, out, calls := refreshWithCheckFailingInApply(t, movingClientPlan)
+	if code == 0 {
+		t.Fatalf("expected the refusal; output=%q", out)
+	}
+	if !strings.Contains(out, "cannot read the seat") {
+		t.Fatalf("the refusal must say why: %q", out)
+	}
+	applies := 0
+	for _, c := range calls {
+		if strings.Contains(c, "--plan-revision") {
+			applies++
+		}
+	}
+	if applies != 1 || calls[len(calls)-2] != "start dev-1 --continue --json" {
+		t.Fatalf("one apply, then the agent starts again; calls = %q", calls)
+	}
+}

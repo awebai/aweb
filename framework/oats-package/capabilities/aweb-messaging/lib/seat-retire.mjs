@@ -23,9 +23,23 @@ function admittedCertificate(receipt, home) {
   } catch { return null; }
 }
 
+/** The client a retire runs. A move of this module (lib/seat-upgrade.mjs) sets the agent's client in its
+ *  settings, and the binding keeps the client of the start: the settings' client runs when it is another
+ *  path and its bytes are the digest the settings pin. Else the binding's runs, as it always has, so a
+ *  retire refuses nothing more than it did before a move existed. */
+function retiringClient(env, receipt) {
+  const bound = receipt.binding.client.path;
+  let s;
+  try { s = JSON.parse(env.OATS_SETTINGS || "{}"); } catch { s = null; }
+  if (typeof s?.client_path !== "string" || s.client_path === bound) return bound;
+  let digest = null;
+  try { digest = createHash("sha256").update(readFileSync(s.client_path)).digest("hex"); } catch { /* missing */ }
+  return digest === s.client_sha256 ? s.client_path : bound;
+}
+
 /** Runs the bound client; null when it succeeded, else `why` not, and what it `said` of it. */
 function failed(run, receipt, argv, timeoutMs = NATIVE_TIMEOUT_MS) {
-  const answer = run([receipt.binding.client.path, ...argv], { timeoutMs });
+  const answer = run([receipt.client, ...argv], { timeoutMs });
   if (answer.status === 0) return null;
   const error = answer.json?.error;
   return { said: error?.message, why: `aweb ${argv.slice(argv[0] === "--identity-home" ? 2 : 0).slice(0, 3).join(" ")}: ${error?.message ?? `exited ${answer.status}`}` };
@@ -48,7 +62,7 @@ export function retireSeat(env, run = runNative) {
   if (!empty && receipt.binding.seat_home !== seatHome) {
     return incomplete("binding_seat_home_mismatch", `the seat receipt names the seat home ${JSON.stringify(receipt.binding.seat_home ?? null)}, and this capability's seat home is ${seatHome}; the home is kept for its owner`);
   }
-  if (!empty && STEPS.some((s) => receipt.steps[s].state !== "unstarted")) return undo(receipt, home, env, run);
+  if (!empty && STEPS.some((s) => receipt.steps[s].state !== "unstarted")) return undo({ ...receipt, client: retiringClient(env, receipt) }, home, env, run);
   if (existsSync(seatHome)) {
     return incomplete("seat_home_unaccounted", `${seatHome} exists, and no step of the receipt made it; the home is kept for its owner`);
   }
@@ -76,7 +90,7 @@ function undo(receipt, home, env, run) {
       if (createHash("sha256").update(bytes).digest("hex") !== intent.sha256) return { unread: "its admit request is not the one the receipt pins" };
       ({ arguments: a } = JSON.parse(bytes).call);
     } catch (e) { return { unread: `its admit request cannot be read: ${e.message}` }; }
-    const answer = run([binding.client.path, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", intent.path, ...how, "--json"], { timeoutMs });
+    const answer = run([receipt.client, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", intent.path, ...how, "--json"], { timeoutMs });
     const admitted = answer.status === 0 && admittedSeat(binding, { did_key: a.did })(answer, { bindingId: binding.binding_id, attemptKey, intentSha256: intent.sha256 });
     const id = admitted && admitted.kept !== undefined ? admitted.json.admission.certificate_id : null;
     return { answer, admitted, certificate: typeof id === "string" && id ? id : null };

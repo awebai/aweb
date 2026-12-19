@@ -1164,6 +1164,8 @@ copy of the new module, see
 with the usual lifecycle environment plus:
 
 - `OATS_UPGRADE_PHASE`: `plan` or `apply`;
+- `OATS_UPGRADE_DIRECTION`: `forward`, or `undo` for `--undo`. On an undo,
+  `OATS_UPGRADE_TO` names the copy the undo goes back to;
 - `OATS_META`: the old recorded `capabilityMeta[capability]`;
 - `OATS_UPGRADE_FROM`: JSON containing the recorded `from`, `commit` and
   `digest`;
@@ -1175,6 +1177,14 @@ with the usual lifecycle environment plus:
   module's code runs from then on (in `plan`, where nothing is registered,
   it is the home's path).
 
+`OATS_SETTINGS` and `OATS_SETTINGS_ORIGINS` hold the module's settings as the
+home records them after the move. They differ from the home's current record
+only where the move changes them. A `--members` upgrade in an organisation
+directory names the running build's aweb client for `aweb.messaging`
+([Upgrading](upgrading.md#moving-existing-homes-to-locked-package-versions)).
+An undo names the settings of the record it goes back to. A moving entry of
+the plan names each changed setting in `settings`, as `{from, to}`.
+
 In `plan`, the hook is read-only. It prints `{"adopt":true}`, or
 `{"adopt":false,"reason":"…","remedy":"…"}`. A module with recorded
 capability metadata, or whose recorded old or destination manifest declares
@@ -1183,13 +1193,36 @@ hook; otherwise the plan refuses it and names respawn as the remedy. A module
 with neither state nor those hooks can move without an upgrade hook.
 
 In `apply`, the hook may change provider state inside the home and its own
-host registrations. On success it prints `{meta, warning?}` and exits zero;
-the kernel records `meta` as the module's new capability metadata. Apply must
-be idempotent. A non-zero exit must leave no effects of its own, using
+host registrations. On success it prints `{meta, warning?, env?}` and exits
+zero; the kernel records `meta` as the module's new capability metadata. Apply
+must be idempotent. A non-zero exit must leave no effects of its own, using
 atomicity or compensation. The kernel treats that result as a hook reporting
 failure; rollback restores composed home bytes only, and provider host effects
 remain the provider's responsibility. The refusal error retains a bounded
 provider `warning`, or stderr when no warning was reported.
+
+`env` is optional and additive: an object of strings that sets values of the
+home's launch environment. It may set only names that the module's own
+recorded launch contribution already holds, which are the names its spawn hook
+answered. The kernel refuses any other name, a value that is not a string, and
+a value that holds a NUL. The error names the module and each refused name.
+A refused `env` is the hook's refusal, as a non-zero exit is: the kernel takes
+nothing of the answer, and the move rolls back whole when no hook succeeded
+before it (`E_UPGRADE_REFUSED`, with `rolledBack: true`), so the home is as
+before. A hook therefore decides its `env` before any effect of its own. A
+hook that answers no `env` changes no launch environment, as before.
+`aweb.messaging` answers `AWEB_STANDING_CLIENT` with it
+([aweb.messaging](aweb-messaging.md#upgrade)).
+On an undo the kernel restores the launch environment of the record it goes
+back to, as data, and an `env` answer changes nothing.
+
+A moving module's launch contribution follows its destination copy. A module
+with a launch hook gets its contribution again at the next start. A module
+with a spawn hook and no launch hook keeps the launch environment that its
+spawn hook contributed, as recorded, on the move and on its undo: no start
+runs a spawn hook again, so the launch reads it from that record. Only a
+launch hook's contribution goes when the module no longer declares a launch
+hook.
 
 Before commit, a failed upgrade rolls back only if no hook succeeded and no
 hook outcome is uncertain. A hook's non-zero result must be observed and
@@ -1205,7 +1238,21 @@ After swap and baseline commit the receipt, the kernel publishes the success
 event and cleans staging. A failure after commit is retried without hooks or
 copies; start is allowed with a warning naming that retry.
 Undo uses the hook of the version being restored, so it requires that version
-to support adoption too. The event must never declare `required: true`.
+to support adoption too. One case is different: on an undo to a copy with no
+upgrade hook, the hook of the copy that it leaves runs. It answers both phases,
+with `OATS_UPGRADE_DIRECTION=undo` and the settings of the record it goes back
+to. It adopts only by saying that it handles an undo, `{"adopt":true,
+"undo":true}`: any other answer refuses, and the undo refuses whole. That copy
+runs from the home's `<home>/.oats/modules/<cap>`, and it must be the bytes the
+home's record names (else `E_UPGRADE_INTEGRITY`, and nothing is undone). A home
+on a session provider keeps the rule above. An undo moves the settings, the
+launch environment and the module's copy back together, in one swap, or none
+of them. The event must never declare `required: true`.
+
+The contract changes, in short. First: an upgrade hook gets the settings after
+the move and the direction, its apply may answer `env` for its own launch
+names, and a spawn hook's launch contribution survives a move. Second: on an
+undo to a copy with no upgrade hook, the hook of the copy that it leaves runs.
 
 ### The spawn receipt
 

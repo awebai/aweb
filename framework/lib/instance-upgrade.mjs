@@ -80,6 +80,9 @@ import * as remote from "./remote.mjs";
 import { hookCommandLine } from "./stable-node.mjs";
 import { declaredTopLevelThreads, recordedTopLevelThreads, withTopLevelThreads } from "./top-level-threads.mjs";
 import { parseConfigData } from "./config-data.mjs";
+import { MESSAGING } from "./organisation.mjs";
+import { runningClient } from "./seat-settings.mjs";
+import { isFrameworkPair } from "./framework-pair.mjs";
 
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const CAP = /^[a-z0-9][a-z0-9._-]*$/;
@@ -211,6 +214,12 @@ function hookCommand(manifest) {
   const h = manifest.hooks?.upgrade;
   return typeof h === "string" ? h : h?.command;
 }
+/** The settings a move changes → `{key: {from, to}}`, or null when none changes. */
+function changedSettings(before, after) {
+  const keys = [...new Set([...Object.keys(before || {}), ...Object.keys(after || {})])].sort();
+  const changed = keys.filter((k) => JSON.stringify(before?.[k] ?? null) !== JSON.stringify(after?.[k] ?? null));
+  return changed.length ? Object.fromEntries(changed.map((k) => [k, { from: before?.[k] ?? null, to: after?.[k] ?? null }])) : null;
+}
 /** A provider home's composition after a move (lib/home-integrity.mjs), written into its receipt:
  *  the one writer of it after the spawn. Only `composition` changes. Refused when the receipt
  *  is not this home's, or names no session provider. */
@@ -220,11 +229,18 @@ function writeUpgradedComposition(home, composition) {
     throw fail("E_UPGRADE_INTEGRITY", `the receipt of ${home} is missing, or names no session provider; nothing of it was rewritten. Retire the instance and spawn it again`);
   writeFileAtomic(findRetirementBaseline(home), JSON.stringify({ ...baseline, composition }, null, 2) + "\n", { mode: 0o600 });
 }
-function runHook(phase, { home, meta, module, dir, to, root, moduleDir = join(home, ".oats/modules", module.name) }) {
+/** One upgrade hook's run, for `phase`. `undo`: the move is an undo; the hook is told so
+ *  (OATS_UPGRADE_DIRECTION, `forward` or `undo`), and OATS_UPGRADE_TO names the copy it goes back
+ *  to. `settings` (when given) are the module's settings as the home records them after the move
+ *  (OATS_SETTINGS): a `--members` upgrade moves aweb.messaging's client to the running build's, and
+ *  an undo goes back to the previous record's. `envNames` are the launch environment names the
+ *  module's own recorded contribution holds: an apply answer's `env` may set those, and no other
+ *  (refused as an invalid answer, naming the module and the name). */
+function runHook(phase, { home, meta, module, dir, to, root, moduleDir = join(home, ".oats/modules", module.name), settings, envNames = [], undo = false }) {
   const cap = toCapabilityRows(
     {
       modules: [module],
-      payloads: meta.providers,
+      payloads: settings ? { ...meta.providers, [module.name]: settings } : meta.providers,
       payloadOrigins: {
         [module.name]:
           meta.capabilityRuntime?.find((c) => c.id === module.name)
@@ -251,6 +267,7 @@ function runHook(phase, { home, meta, module, dir, to, root, moduleDir = join(ho
     priorMeta: meta.capabilityMeta || {},
     extraEnv: {
       OATS_UPGRADE_PHASE: phase,
+      OATS_UPGRADE_DIRECTION: undo ? "undo" : "forward",
       // (A provider home's apply: the kernel's copy of the module, where its code runs from then on.)
       OATS_UPGRADE_MODULE_DIR: moduleDir,
       // (A provider home: `from` and `commit` are the receipt's; the home's own record of the
@@ -311,6 +328,33 @@ function runHook(phase, { home, meta, module, dir, to, root, moduleDir = join(ho
       `${module.name} upgrade hook returned an invalid ${phase} answer; expected ${phase === "plan" ? "{adopt: boolean}" : "{meta}"}; respawn if it cannot adopt`,
       { capability: module.name, phase },
     );
+  if (phase === "apply" && answer.env !== undefined) {
+    // An apply may set the launch environment its module's own contribution already holds (its
+    // spawn hook's answer, which no start runs again), and no other name: never a new name, and
+    // never another module's. A refused `env` is the hook's refusal (`hookRefused`), as a non-zero
+    // exit is: nothing of the answer is taken, and the move rolls back whole when no hook succeeded
+    // before it. The hook decides its `env` before any effect of its own (capabilities.md).
+    if (!object(answer.env) || Object.values(answer.env).some((v) => typeof v !== "string" || v.includes("\0")))
+      throw Object.assign(
+        fail(
+          "E_UPGRADE_REFUSED",
+          `${module.name} upgrade hook answered an env that is not an object of strings; respawn if it cannot adopt`,
+          { capability: module.name, phase },
+        ),
+        { hookRefused: true },
+      );
+    const owned = new Set(envNames);
+    const foreign = Object.keys(answer.env).filter((n) => !owned.has(n)).sort();
+    if (foreign.length)
+      throw Object.assign(
+        fail(
+          "E_UPGRADE_REFUSED",
+          `${module.name} upgrade hook answered env ${foreign.join(", ")}, which its recorded launch contribution does not hold; an upgrade hook sets only the names its module's own contribution holds`,
+          { capability: module.name, phase, env: foreign },
+        ),
+        { hookRefused: true },
+      );
+  }
   return answer;
 }
 function lifecycleHooksOf(manifest) {
@@ -336,7 +380,31 @@ function assertMemberAddRemoveAllowed(name, manifest, action, meta = null) {
     { capability: name, action, hooks, layer },
   );
 }
-function adoption(home, meta, module, dir, to, root, undo, oldManifest) {
+/** Whether the provider adopts the move of `module` → `{decision, reason, remedy?, departing?}`.
+ *  `settings`: the module's settings after the move (runHook). `departingDir`: on an undo, the copy
+ *  the home leaves (its own, verified against the record): when the copy the undo goes back to
+ *  declares no upgrade hook and the one it leaves declares one, the hook of the copy it leaves
+ *  answers for the undo (`departing: true`), as it made the move. That hook is told it is an undo,
+ *  and adopts only by saying it handles one (`{adopt: true, undo: true}`): any other answer
+ *  refuses, and the undo refuses whole. */
+function adoption(home, meta, module, dir, to, root, undo, oldManifest, { settings, departingDir } = {}) {
+  if (undo && departingDir && !hookCommand(module.manifest) && hookCommand(oldManifest)) {
+    const answer = runHook("plan", { home, meta, module: { ...module, manifest: oldManifest }, dir: departingDir, to, root, settings, undo });
+    if (answer.adopt && answer.undo === true) return { decision: "adopt", reason: null, departing: true };
+    return answer.adopt
+      ? {
+          decision: "refuse",
+          reason: `${module.name}'s upgrade hook, in the copy this undo leaves, does not handle an undo (its plan answered no "undo": true)`,
+          remedy: "respawn the instance",
+          departing: true,
+        }
+      : {
+          decision: "refuse",
+          reason: answer.reason || "provider refused adoption",
+          ...(answer.remedy ? { remedy: answer.remedy } : {}),
+          departing: true,
+        };
+  }
   const oldLayer = typeof oldManifest?.layer === "string" && oldManifest.layer ? oldManifest.layer : null;
   const newLayer = typeof module.manifest?.layer === "string" && module.manifest.layer ? module.manifest.layer : null;
   if (module.from?.kind === "member" && oldLayer !== newLayer) {
@@ -372,7 +440,7 @@ function adoption(home, meta, module, dir, to, root, undo, oldManifest) {
       reason: "skills/inject only; no provider state",
     };
   }
-  const answer = runHook("plan", { home, meta, module, dir, to, root });
+  const answer = runHook("plan", { home, meta, module, dir, to, root, settings, undo });
   return answer.adopt
     ? { decision: "adopt", reason: null }
     : {
@@ -584,7 +652,11 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       packages = new Map(),
       restored = {},
       hookDirs = {},
-      undoTargets = {};
+      undoTargets = {},
+      // Each module whose settings the home records differently after the move: id → settings.
+      settingsAfter = {},
+      // The modules whose undo the hook of the copy the home leaves answers (adoption).
+      departing = [];
     const completeReceipts = readUpgradeReceipts(home)
       .map((row) => row.receipt)
       .filter((r) => r.action === "upgrade" && r.status === "complete");
@@ -618,11 +690,21 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
     let discovery = null,
       freshResolution = null,
       soulPlan = null,
+      // aweb.messaging's client, for a `--members` move: the running build's (runningClient), or
+      // null when this upgrade moves no client.
+      clientTarget = null,
       // Feature top-level-threads: what the record must say after this upgrade (true, false, or null for no
       // record), or undefined when this upgrade does not decide it (no --members, and no undo).
       threadsTarget;
     if (members && !opts.undo) {
       const local = loadLocal(deployment).local;
+      // In an organisation directory on the framework pair, an agent's client is the running build's,
+      // as a start records it (lib/seat-settings.mjs): its move goes with aweb.messaging's.
+      // (`opts.runningClient`: a test's, in this process only; no command line sets it.)
+      if (object(meta.providers?.[MESSAGING])) {
+        if (opts.runningClient !== undefined) clientTarget = opts.runningClient;
+        else if (local.organisation && isFrameworkPair()) clientTarget = runningClient();
+      }
       // In an organisation directory, oats.framework comes from the running build's
       // bound pair in memory, never from a stale oats-lock.json written by an older
       // agent's spawn (and --plan writes nothing to oats-lock.json).
@@ -961,7 +1043,26 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       next.digest = remote.contentDigest(dir, {
         allowSymlinks: remote.OATS_ALIAS_SYMLINK,
       });
-      const provider = adoption(home, meta, next, hookDirs[id] ?? dir, to, root, !!opts.undo, oldManifest);
+      // The module's settings after the move, where they change: an undo goes back to the previous
+      // record's; a move of aweb.messaging names the running build's client.
+      let settings;
+      if (opts.undo && object(prevHome?.meta?.providers?.[id])) settings = clone(prevHome.meta.providers[id]);
+      else if (!opts.undo && id === MESSAGING && clientTarget && !clientTarget.missing)
+        settings = { ...meta.providers[MESSAGING], client_path: clientTarget.client_path, client_sha256: clientTarget.client_sha256 };
+      if (settings && JSON.stringify(settings) === JSON.stringify(meta.providers?.[id] ?? null)) settings = undefined;
+      // An undo back to a copy with no upgrade hook asks the hook of the copy it leaves (a home on a
+      // session provider keeps the kernel's own copies, and keeps the refusal). That copy is the
+      // home's: it must be the bytes its record names.
+      let departingDir;
+      if (opts.undo && !trust && !hookCommand(next.manifest) && hookCommand(oldManifest)) {
+        if (remote.contentDigest(oldDir, { allowSymlinks: remote.OATS_ALIAS_SYMLINK }) !== recorded.digest)
+          throw fail("E_UPGRADE_INTEGRITY", `${id}'s copy in ${name} is not the one its record names; nothing was undone`);
+        departingDir = oldDir;
+      }
+      const provider =
+        !opts.undo && id === MESSAGING && clientTarget?.missing
+          ? { decision: "refuse", reason: `${id}: the running build has no client to move the agent to (${clientTarget.missing})` }
+          : adoption(home, meta, next, hookDirs[id] ?? dir, to, root, !!opts.undo, oldManifest, { settings, departingDir });
       // A `--members` upgrade is for the rule text: the soul and the member capabilities. A
       // package module that cannot move in place (its provider refuses, for example no upgrade
       // hook) must not block that: it stays as it is, and the plan names it in `kept`. Without
@@ -981,6 +1082,9 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       modules.push(next);
       existingModules[id] = dir;
       hookTargets[id] = to;
+      if (settings) settingsAfter[id] = settings;
+      if (provider.departing) departing.push(id);
+      const settingsMove = settings ? changedSettings(meta.providers?.[id], settings) : null;
       moving.push({
         capability: id,
         from:
@@ -1017,7 +1121,9 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
         hooks:
           JSON.stringify(oldManifest.hooks || {}) !==
           JSON.stringify(next.manifest.hooks || {}),
-        provider,
+        // The settings the move changes, each `{from, to}` (aweb.messaging: its client's path and digest).
+        ...(settingsMove ? { settings: settingsMove } : {}),
+        provider: provider.departing ? { decision: provider.decision, reason: provider.reason, ...(provider.remedy ? { remedy: provider.remedy } : {}) } : provider,
       });
     }
     if (members && !opts.undo && freshResolution) {
@@ -1180,6 +1286,13 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
         .filter((c) => !removedSet.has(c.id))
         .map((c) => [c.id, c.settingsOrigins || {}]),
     );
+    // A module that moves records its settings after the move (settingsAfter); an undo, with the
+    // origins the previous record gave them.
+    for (const [id, settings] of Object.entries(settingsAfter)) {
+      payloads[id] = clone(settings);
+      const prevRow = opts.undo ? prevHome?.meta?.capabilityRuntime?.find((c) => c.id === id) : null;
+      if (prevRow?.settingsOrigins) payloadOrigins[id] = clone(prevRow.settingsOrigins);
+    }
     for (const row of added) {
       if (freshResolution?.payloads && Object.hasOwn(freshResolution.payloads, row.capability)) {
         payloads[row.capability] = clone(freshResolution.payloads[row.capability]);
@@ -1248,6 +1361,8 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       ...(threadsPlan ? { topLevelThreads: threadsPlan } : {}),
       kept,
       lock,
+      ...(Object.keys(settingsAfter).length ? { settings: settingsAfter } : {}),
+      ...(departing.length ? { departing } : {}),
     };
     const plan = {
       lifecycleApi: 1,
@@ -1280,6 +1395,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       lock,
       scratch,
       restored,
+      departing,
     };
   } catch (e) {
     rmSync(scratch, { recursive: true, force: true });
@@ -1482,7 +1598,12 @@ function derivedMetadata(p, tx, receipt) {
         }
       }
       const contribution = contributions.find((c) => c.capability === row.id);
-      if (!row.hooks.launch) {
+      // A module with no launch hook loses what a launch hook contributed. What its spawn hook
+      // contributed stays, as recorded: no start runs a spawn hook again, so the launch has it from
+      // this record alone (aweb.messaging's client and seat). Its upgrade hook's apply may set its
+      // values (runHook, envNames).
+      const spawnMade = !!row.hooks.spawn && !!contribution && contribution.source !== "launch-hook";
+      if (!row.hooks.launch && !spawnMade) {
         for (const name of contribution?.env || []) delete env[name];
         contributions = contributions.filter((c) => c.capability !== row.id);
       } else if (contribution) {
@@ -2087,6 +2208,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         modules: p.plan.modules,
         homeChangedSinceSpawn: p.plan.homeChangedSinceSpawn,
         hookTargets: p.hookTargets,
+        ...(p.departing?.length ? { departing: p.departing } : {}),
         hooks: { inFlight: null },
         uncertain: [],
         steps: {
@@ -2140,35 +2262,44 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
       const module = receipt.resolution.modules.find(
         (m) => m.name === row.capability,
       );
-      if (!hookCommand(module.manifest)) continue;
-      const moduleDirectory = join(tx.staging, "modules", module.name);
+      // An undo whose hook is the one of the copy the home leaves (adoption): that copy is still the
+      // home's own until the swap, and it must be the bytes the record before the move names.
+      const leaving = (receipt.departing || []).includes(row.capability);
+      if (!leaving && !hookCommand(module.manifest)) continue;
+      const moduleDirectory = leaving ? join(home, ".oats/modules", module.name) : join(tx.staging, "modules", module.name);
       // (A provider home: the manifest whose hook is run is the kernel's copy's, as the hook is.)
       const manifest = readJson(join(kernel ? kernelModuleDirIn(home, kernel.next.store, module.name) : moduleDirectory, "oats.json"));
       if (
         manifest.capability !== module.name ||
         remote.contentDigest(moduleDirectory, {
           allowSymlinks: remote.OATS_ALIAS_SYMLINK,
-        }) !== receipt.nextMeta.modules[module.name].digest
+        }) !== (leaving ? receipt.priorMeta.modules[module.name]?.digest : receipt.nextMeta.modules[module.name].digest)
       )
         throw fail(
           "E_UPGRADE_INTEGRITY",
-          `${module.name}'s staged copy no longer verifies; respawn if it cannot finish`,
+          `${module.name}'s ${leaving ? "copy" : "staged copy"} no longer verifies; respawn if it cannot finish`,
         );
-      module.manifest = manifest;
-      if (!hookCommand(module.manifest)) continue;
+      if (!leaving) module.manifest = manifest;
+      const hooked = leaving ? { ...module, manifest } : module;
+      if (!hookCommand(hooked.manifest)) continue;
       receipt.step = `hook ${row.capability}`;
       receipt.hooks = { ...(receipt.hooks || {}), inFlight: module.name };
       save();
+      // The launch environment names the module's own recorded contribution holds: its apply may set these.
+      const envNames = receipt.nextMeta.launch?.hooks?.contributions?.find((c) => c.capability === module.name)?.env || [];
       let answer;
       try {
         answer = runHook("apply", {
           home,
           meta: receipt.priorMeta,
-          module,
-          dir: kernel ? kernelModuleDirIn(home, kernel.next.store, module.name) : join(tx.staging, "modules", module.name),
+          module: hooked,
+          dir: kernel ? kernelModuleDirIn(home, kernel.next.store, module.name) : moduleDirectory,
           ...(kernel ? { moduleDir: kernelModuleDirIn(home, kernel.next.store, module.name) } : {}),
           to: receipt.hookTargets?.[row.capability] ?? row.to,
           root,
+          settings: receipt.resolution.payloads?.[module.name],
+          envNames,
+          undo: !!receipt.undo,
         });
       } catch (error) {
         if (error.hookRefused === true) {
@@ -2196,6 +2327,14 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         ...receipt.nextMeta.capabilityMeta,
         [module.name]: answer.meta,
       };
+      // The launch environment its apply set (only names its own contribution holds: runHook). An
+      // undo restores the previous record's launch environment as data (derivedMetadata), with its
+      // settings and its copy, in the one swap: an `env` answer changes nothing there.
+      if (!receipt.undo && answer.env !== undefined && Object.keys(answer.env).length)
+        receipt.nextMeta.launch = {
+          ...receipt.nextMeta.launch,
+          hooks: { ...receipt.nextMeta.launch.hooks, env: { ...receipt.nextMeta.launch.hooks.env, ...answer.env } },
+        };
       if (answer.warning)
         receipt.warnings = [...(receipt.warnings || []), answer.warning];
       receipt.steps.hooks.push(module.name);

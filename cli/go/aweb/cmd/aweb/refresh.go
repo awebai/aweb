@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 
@@ -85,6 +86,65 @@ type upgradeModuleEntry struct {
 		Reason   string `json:"reason"`
 		Remedy   string `json:"remedy"`
 	} `json:"provider"`
+	// Settings are the module's settings that the move changes, each from → to:
+	// aweb.messaging's move names the agent's client and its digest here, which
+	// a refresh moves to the running build's client.
+	Settings map[string]upgradeSettingChange `json:"settings,omitempty"`
+}
+
+type upgradeSettingChange struct {
+	From json.RawMessage `json:"from"`
+	To   json.RawMessage `json:"to"`
+}
+
+// settingText is one setting's value as a plan prints it: a digest by its first
+// 12 digits, a path or other text as it is, and anything else as JSON.
+func settingText(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		if len(text) == 64 && strings.Trim(text, "0123456789abcdef") == "" {
+			return text[:12]
+		}
+		return text
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return "none"
+	}
+	return string(raw)
+}
+
+// upgradeApplyRefusal is what the kernel says of an apply that a module's
+// upgrade hook refused: which module, in which phase, and whether the move was
+// rolled back whole.
+type upgradeApplyRefusal struct {
+	Capability string `json:"capability"`
+	Phase      string `json:"phase"`
+	RolledBack bool   `json:"rolledBack"`
+}
+
+// rolledBackByCheck says which module's apply check failed, and what the kernel
+// said, when the kernel rolled the whole move back for it: the home is as it
+// was, so a new plan can keep that module and move the rest.
+func rolledBackByCheck(err error) (capability, said string, ok bool) {
+	var fwErr *frameworkError
+	if !errors.As(err, &fwErr) || fwErr.Code != "E_UPGRADE_REFUSED" || len(fwErr.Details) == 0 {
+		return "", "", false
+	}
+	var d upgradeApplyRefusal
+	if json.Unmarshal(fwErr.Details, &d) != nil || !d.RolledBack || d.Phase != "apply" || d.Capability == "" {
+		return "", "", false
+	}
+	return d.Capability, fwErr.Message, true
+}
+
+// keptEntry is the plan's kept entry for capability, when the plan keeps it.
+func (p *upgradePlanResult) keptEntry(capability string) (upgradeKeptEntry, bool) {
+	for _, k := range p.Kept {
+		if k.Capability == capability && k.NeedsRespawn {
+			return k, true
+		}
+	}
+	return upgradeKeptEntry{}, false
 }
 
 // refusals lists, one per line, the moving modules whose provider refuses the move.
@@ -497,6 +557,30 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		return err
 	}
 	rawReceipt, applyErr := runFW(applyArgs(plan.PlanRevision, key)...)
+	nothingLeft := false
+	if capability, said, ok := rolledBackByCheck(applyErr); ok {
+		// A module's check passed in the plan and failed in the apply (aweb.messaging:
+		// the new client cannot read the seat), and the kernel rolled the move back
+		// whole. Plan once more: when that plan keeps the module, with its reason, the
+		// rest applies and the agent starts with what it had. Never a third try.
+		recordStep("upgrade", "rolled back", said)
+		if rawAgain, againErr := runFW(planArgs()...); againErr == nil {
+			var again upgradePlanResult
+			if json.Unmarshal(rawAgain, &again) == nil && again.refusals() == "" {
+				if k, kept := again.keptEntry(capability); kept {
+					plan, rawPlan = again, rawAgain
+					recordStep("keep", "kept", fmt.Sprintf("%s %s", k.Capability, k.Reason))
+					if !plan.hasChanges() {
+						rawReceipt, applyErr, nothingLeft = nil, nil, true
+					} else if key, err = refreshIdempotencyKey(); err != nil {
+						applyErr = err
+					} else {
+						rawReceipt, applyErr = runFW(applyArgs(plan.PlanRevision, key)...)
+					}
+				}
+			}
+		}
+	}
 	if applyErr != nil {
 		if restartErr := restartIfStopped(); restartErr != nil {
 			fmt.Fprintf(errOut, "warning: could not restart %s after failed upgrade: %v\n", agent, restartErr)
@@ -507,8 +591,12 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		}
 		return applyErr
 	}
-	upgraded = true
-	recordStep("upgrade", "applied", summarizePlanChanges(&plan))
+	if nothingLeft {
+		recordStep("upgrade", "nothing else to move", "")
+	} else {
+		upgraded = true
+		recordStep("upgrade", "applied", summarizePlanChanges(&plan))
+	}
 
 	// Step 3: start again with --resume when step 1 stopped it.
 	if err := restartIfStopped(); err != nil {
@@ -710,6 +798,14 @@ func writeRefreshPlanText(out io.Writer, agent string, p *upgradePlanResult) {
 			fmt.Fprintf(out, "  %s (member): %s → %s\n", m.Capability, shortCommit(m.From.Commit), shortCommit(m.To.Commit))
 		} else {
 			fmt.Fprintf(out, "  %s: %s @ %s → %s @ %s\n", m.Capability, m.From.Version, shortCommit(m.From.Commit), m.To.Version, shortCommit(m.To.Commit))
+		}
+		keys := make([]string, 0, len(m.Settings))
+		for k := range m.Settings {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fmt.Fprintf(out, "    %s: %s → %s\n", k, settingText(m.Settings[k].From), settingText(m.Settings[k].To))
 		}
 	}
 	for _, a := range p.Added {

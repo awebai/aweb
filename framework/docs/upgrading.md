@@ -175,7 +175,9 @@ moves only by a respawn. Without `--members` such a module still refuses the
 whole move. A refused member capability refuses the plan in both forms. The
 undo of a `--members` move that also moved a package module with no upgrade
 hook refuses (`--undo` asks every moved module's provider), and changes
-nothing: respawn instead. `oats status` drift clears after the move. Start
+nothing: respawn instead. (A module whose restored copy has no upgrade hook,
+but whose current copy has one, is asked through the current copy's hook:
+see below.) `oats status` drift clears after the move. Start
 and restart keep the recorded
 copies; when they lag the lock they report drift and print the stop/upgrade
 command.
@@ -206,12 +208,62 @@ The latest previous state is kept in `.oats/previous/<receipt>/`. To request
 the reverse move, use `oats instance upgrade <instance> --undo --plan --json`,
 then apply with `--undo --plan-revision <revision> --idempotency-key <key>`.
 Undo verifies that copy and asks the version being restored to adopt the
-current state through its own `upgrade` hook. A version lacking that hook
-cannot be restored through undo; respawn instead. Each successful move replaces
+current state through its own `upgrade` hook. When that version lacks the hook
+and the current copy declares one, the current copy's hook answers instead,
+from the home's own copy, verified against the home's record (not in a home on
+a session provider). That hook is told that it is an undo, and must say that
+it handles one, or the undo is refused. A module with no hook in either copy cannot be restored
+through undo; respawn instead. Each successful move replaces
 the one previous state, and retirement carries it into recovery.
 
 This act handles one local home at a time. A deployment loops over its homes;
 it does not upgrade automatically or through `--server`.
+
+### The agent's client moves with `aweb.messaging`
+
+In an organisation directory, `--members` (what `aweb refresh` runs) also
+moves an agent's aweb client to the running build's client. The kernel names
+that client and its digest in the module's settings after the move
+(`client_path`, `client_sha256`), and the plan's moving entry for
+`aweb.messaging` shows both in `settings`, as `{from, to}`. The module's
+upgrade hook checks the move: the client is there with the pinned digest,
+`version --json` runs, and `--identity-home <seat home> who --json` reads the
+seat. The apply then sets `AWEB_STANDING_CLIENT` in the home's launch
+environment, so the next start runs the new client
+([aweb.messaging](aweb-messaging.md#upgrade)). `aweb refresh` makes that
+start itself.
+
+The agent keeps its name, its identity, its seat and its threads. These stay
+byte for byte the same: the seat's identity home, its binding artifacts, the
+seat receipt (its binding keeps naming the client of the start), and the wake
+registration, which names no client.
+
+- **A check that fails in the plan keeps the client.** The seat cannot be
+  read by the new client, the client is not the bytes its digest pins, or the
+  running build has no client: the plan names `aweb.messaging` in `kept`, with
+  the reason, and the rest applies. The agent starts with the client it had.
+  A package downgrade is refused whole, as before (`E_UPGRADE_DOWNGRADE`).
+- **A check that fails in the apply rolls the move back whole.** The kernel
+  answers `E_UPGRADE_REFUSED` with `details.capability`, `details.phase:
+  "apply"` and `details.rolledBack: true`, and the home is as it was.
+  `aweb refresh` then plans once more, and only once: when that plan keeps
+  the module, it applies the rest and starts the agent. Else it starts the
+  agent as it was and answers the error.
+- **An undo goes back to the old client.** The undo asks the hook of the copy
+  it leaves (older copies of `aweb.messaging` declare no upgrade hook), told
+  that it is an undo, with the settings of the record it goes back to. That
+  hook checks the old client the same way, and says that it handles the undo.
+  The settings, the launch environment and the module's copy move back
+  together, or none of them does. When the old client is missing, is not the
+  bytes its digest pins, or cannot read the seat, the undo is refused whole,
+  and the agent keeps the new client.
+- **When the old client may be removed.** A home can undo only its latest
+  move: each applied move replaces the one previous state. So a client stays
+  needed while it is the client of some home's previous state. It may be
+  removed once every home that moved away from it has applied a later move
+  (a refresh or an upgrade that moved anything) or has been retired.
+- **Retire** runs the client the settings pin when a move set another client
+  there and its bytes match the digest; else the binding's client, as before.
 
 ## The move to the oats-project organisation
 

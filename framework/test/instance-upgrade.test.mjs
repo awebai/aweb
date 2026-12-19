@@ -44,7 +44,7 @@ function pkg(version, mode = "adopt", names = ["acme.one"], launch = false) {
     files[base + "/retire.mjs"] = "console.log(JSON.stringify({meta:{retired:true}}));";
     files[base + "/upgrade.mjs"] = `import fs from 'node:fs'; import path from 'node:path';
 if (process.env.OATS_EVENT !== 'upgrade') process.exit(2);
-if (process.env.OATS_UPGRADE_PHASE === 'plan') console.log(JSON.stringify(${behavior === "refuse" ? "{adopt:false,reason:'cannot adopt',remedy:'respawn'}" : "{adopt:true}"}));
+if (process.env.OATS_UPGRADE_PHASE === 'plan') console.log(JSON.stringify(${behavior === "refuse" ? "{adopt:false,reason:'cannot adopt',remedy:'respawn'}" : behavior === "adopt-undo" ? "{adopt:true,...(process.env.OATS_UPGRADE_DIRECTION === 'undo' ? {undo:true} : {})}" : "{adopt:true}"}));
 else {
   if (${JSON.stringify(behavior)} === 'fail' && !fs.existsSync(path.join(process.env.OATS_INSTANCE_HOME, 'allow'))) process.exit(1);
   const p = path.join(process.env.OATS_INSTANCE_HOME, 'adopt-' + process.env.OATS_CAPABILITY);
@@ -297,16 +297,43 @@ test("package upgrade acceptance: locked package integrity is verified before an
   noStaging(home);
 });
 
-test("package upgrade acceptance: undo refuses a previous version without adoption hook", async t => {
+test("package upgrade acceptance: an undo to a previous version without adoption hook runs the hook of the copy it leaves, which must handle an undo; with no hook in either copy it refuses", async t => {
+  // The hook of the copy the undo leaves does not say it handles an undo: refused, nothing moves.
   const f = await fixture(t, { oldMode: "no-upgrade" }); const { home } = f;
   const plan = await f.plan();
   await f.apply({ planRevision: plan.planRevision, idempotencyKey: "move" });
   const before = composed(home), undo = await f.plan({ undo: true });
   assert.equal(undo.modules[0].provider.decision, "refuse");
-  assert.match(undo.modules[0].provider.reason, /upgrade hook.*respawn/);
+  assert.match(undo.modules[0].provider.reason, /upgrade hook.*does not handle an undo/);
+  assert.match(undo.modules[0].provider.remedy, /respawn/);
   await assert.rejects(f.apply({ undo: true, planRevision: undo.planRevision, idempotencyKey: "undo-refused" }), e => e.code === "E_UPGRADE_REFUSED");
   assert.deepEqual(composed(home), before);
   assert.equal(readFileSync(join(home, "adopt-acme.one"), "utf8"), "2.0.0\n");
+
+  await t.test("a hook of the copy it leaves that handles an undo adopts it, and the home goes back", async t => {
+    const f = await fixture(t, { oldMode: "no-upgrade", nextMode: "adopt-undo" }); const { home, old } = f;
+    const plan = await f.plan();
+    await f.apply({ planRevision: plan.planRevision, idempotencyKey: "move" });
+    const undo = await f.plan({ undo: true });
+    assert.equal(undo.modules[0].provider.decision, "adopt");
+    assert.equal((await f.apply({ undo: true, planRevision: undo.planRevision, idempotencyKey: "undo" })).status, "complete");
+    const record = json(join(home, "instance.json"));
+    assert.equal(record.modules["acme.one"].commit, old.commit, "the copy went back");
+    assert.equal(json(join(home, ".oats/modules/acme.one/oats.json")).hooks.upgrade, undefined);
+    assert.equal(readFileSync(join(home, "adopt-acme.one"), "utf8"), "2.0.0\n2.0.0\n", "the hook of the copy it left (2.0.0) answered the apply");
+    assert.equal(record.capabilityMeta["acme.one"].to.commit, old.commit, "its input named the copy the undo goes back to");
+  });
+
+  await t.test("with no upgrade hook in either copy, the undo refuses with the respawn remedy", async t => {
+    const f = await fixture(t, { oldMode: "no-upgrade", nextMode: "no-upgrade" }); const { home } = f;
+    const plan = await f.plan();
+    await f.apply({ planRevision: plan.planRevision, idempotencyKey: "move" });
+    const before = composed(home), undo = await f.plan({ undo: true });
+    assert.equal(undo.modules[0].provider.decision, "refuse");
+    assert.match(undo.modules[0].provider.reason, /upgrade hook.*respawn/);
+    await assert.rejects(f.apply({ undo: true, planRevision: undo.planRevision, idempotencyKey: "undo-refused" }), e => e.code === "E_UPGRADE_REFUSED");
+    assert.deepEqual(composed(home), before);
+  });
 });
 
 test("package upgrade acceptance: undo needs a retained verified previous copy", async t => {

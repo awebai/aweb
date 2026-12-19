@@ -2,6 +2,8 @@
 // aweb.messaging's hooks and readiness check. The kernel runs it as `node <this> <event>`:
 //   spawn          the seat start (required; publishes its receipt on fd 3, reads acks on fd 4)
 //   retire         reconciliation within the seat receipt, answered as the last JSON line
+//   upgrade        a move of this module moves the agent's client: plan answers {adopt}, apply
+//                  {meta, env}, or exits 1 with its reason as the warning (lib/seat-upgrade.mjs)
 //   binding-check  the readiness check: one JSON request on stdin, one answer on stdout
 // binding-normalize and binding-bind are declared because the binding interface names them; the
 // kernel asks only for the check, and they refuse.
@@ -11,6 +13,7 @@ import { checkReadiness } from "../lib/readiness.mjs";
 import { receiptPublisher } from "../lib/receipt.mjs";
 import { retireSeat } from "../lib/seat-retire.mjs";
 import { startSeat } from "../lib/seat-start.mjs";
+import { upgradeSeat } from "../lib/seat-upgrade.mjs";
 
 // One ack line from fd 4, a byte at a time, as the kernel's receipt channel is read
 // (framework/test/spawn-hook-receipt.test.mjs, the PUBLISHER fixture's ack()).
@@ -40,6 +43,10 @@ if (event === "spawn") {
   console.log(JSON.stringify({ env: answer.env, ...(answer.launch ? { launch: answer.launch } : {}) }));
 } else if (event === "retire") {
   console.log(JSON.stringify(retireSeat(process.env)));
+} else if (event === "upgrade") {
+  const { status, answer } = upgradeSeat(process.env);
+  console.log(JSON.stringify(answer));
+  process.exitCode = status;
 } else if (event === "binding-check" || event === "binding-normalize" || event === "binding-bind") {
   let req;
   try { req = JSON.parse(readFileSync(0, "utf8")); } catch { req = {}; }
