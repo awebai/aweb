@@ -695,6 +695,30 @@ keeps every line.
 When the person cannot be established, nothing is left out. `aweb mail sync` sends every
 mail as it is: the program that reads it applies the rules itself.
 
+Plain `aweb mail threads` (`adjustVisibleThreadSummaries`,
+`cli/go/aweb/cmd/aweb/mail_threads_walk.go`) reads as little as those rules need, for the
+threads that it adjusts. It walks the reader's unread inbox once, in pages of 200, and counts
+each thread's unread lines from it, until each row's `unread_count` is accounted for (at most
+10 pages). When a row's last line looks like a line, it reads that thread's newest mails,
+newest first, to find the last mail that is not one; it reads 8 threads at a time
+(`threadNewestReads`), and only these reads run side by side. Both reads take the mail as
+the service stores it, with no identity check, as `inbox --count-only` does: each check
+costs a request. They write no state of the client, so the reads side by side share nothing
+but the transport (`TestThreadNewestReadsCheckNoSenderAndWriteNothing`). A whole read checks
+each mail's sender, and stays one thread at a time. A row names the sender and the recipient that the service
+knows, so it decides a line only when it names the person. A thread is still read whole,
+as before, when the walk did not see all its unread mail, a mail of it is encrypted, its
+last line is empty, a line in it names neither the person as sender nor as recipient (a
+line between two agents: a message unless the thread holds a mail of the person), or the
+person can be known only from the thread. The counts and last lines are those of whole
+reads (`TestThreadSummariesWalkMatchesWholeReads`, and on the service
+`TestThreadListWalkMatchesWholeReadsOnTheService`, against `mail threads --state`).
+
+A caller that needs no adjusted count passes `--rows-only`: the command then lists the
+service's rows as they are, reads no thread, and its JSON says `"rows_only": true`. Its
+unread counts and last lines then count and show an agent's lines. `--rows-only` and
+`--state` cannot be used together.
+
 ### Inbox and read state
 
 Read unread mail:

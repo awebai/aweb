@@ -125,8 +125,10 @@ func TestNormalizeSenderTrustUsesAuthenticatedNoCacheTeamRosterRefresh(t *testin
 	if got, _ := client.NormalizeSenderTrust(context.Background(), Verified, "acme.com/grace", globalDID, "did:aw:grace", nil, nil, nil); got != Verified {
 		t.Fatalf("same-namespace global status=%q, want %q", got, Verified)
 	}
-	if requests != 3 || len(store.Pins) != 1 {
-		t.Fatalf("global result requests=%d pins=%d, want 3/1", requests, len(store.Pins))
+	// One fresh read of the roster serves the checks that follow it within
+	// teamRosterLife: the three checks make one request.
+	if requests != 1 || len(store.Pins) != 1 {
+		t.Fatalf("global result requests=%d pins=%d, want 1/1", requests, len(store.Pins))
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -733,7 +734,9 @@ func TestLinesBetweenTwoAgentsAreMessages(t *testing.T) {
 // Plain `mail threads` reads a thread only when it has unread mail or its
 // preview looks like a parent line, as before the other lines were hidden: a
 // read thread whose last mail is another line costs no read, and the person's
-// run asks nobody who its person is.
+// run asks nobody who its person is. The unread lines are counted from the
+// unread inbox, and a thread is read, newest first, only for its last line
+// (adjustVisibleThreadSummaries).
 func TestThreadSummariesAddNoRead(t *testing.T) {
 	const (
 		unread     = "a1111111-2222-4333-8444-555555555555"
@@ -743,19 +746,32 @@ func TestThreadSummariesAddNoRead(t *testing.T) {
 	)
 	person := "did:aw:person"
 	reads := map[string]int{}
-	other := 0
+	inbox, other := 0, 0
+	var mu sync.Mutex // the newest mails of threads are read side by side
+	mails := func(id string) []awid.InboxMessage {
+		mail := func(n, body string) awid.InboxMessage {
+			return awid.InboxMessage{MessageID: n + id, ConversationID: id, FromStableID: "did:aw:agent", ToStableID: person,
+				Body: body, VerificationStatus: awid.Verified}
+		}
+		return []awid.InboxMessage{mail("m-", "Work starts."), mail("l-", "thinking: on it")}
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/messages/inbox" {
+			inbox++
+			_ = json.NewEncoder(w).Encode(awid.InboxResponse{Messages: mails(unread)})
+			return
+		}
 		for _, id := range []string{unread, parentLast, lineLast, plain} {
 			if strings.Contains(r.URL.Path, id) {
 				reads[id]++
-				mail := func(n, body string) awid.InboxMessage {
-					return awid.InboxMessage{MessageID: n + id, ConversationID: id, FromStableID: "did:aw:agent", ToStableID: person,
-						Body: body, VerificationStatus: awid.Verified}
+				messages := mails(id)
+				if r.URL.Query().Get("order") == "desc" {
+					messages[0], messages[1] = messages[1], messages[0]
 				}
-				_ = json.NewEncoder(w).Encode(awid.InboxResponse{Messages: []awid.InboxMessage{
-					mail("m-", "Work starts."), mail("l-", "thinking: on it"),
-				}})
+				_ = json.NewEncoder(w).Encode(awid.InboxResponse{Messages: messages})
 				return
 			}
 		}
@@ -776,8 +792,8 @@ func TestThreadSummariesAddNoRead(t *testing.T) {
 		{ConversationID: plain, LastMessagePreview: "Work starts."},
 	}}
 	adjustVisibleThreadSummaries(context.Background(), c, resp)
-	if reads[unread] != 1 || reads[parentLast] != 1 || reads[lineLast] != 0 || reads[plain] != 0 || other != 0 {
-		t.Fatalf("reads %v and %d other requests; want one read of the unread thread and one of the thread whose last line is a parent line, and nothing else", reads, other)
+	if reads[unread] != 1 || reads[parentLast] != 1 || reads[lineLast] != 0 || reads[plain] != 0 || inbox != 1 || other != 0 {
+		t.Fatalf("reads %v, %d of the inbox and %d other requests; want one read of the inbox, one of the unread thread and one of the thread whose last line is a parent line, and nothing else", reads, inbox, other)
 	}
 	if got := resp.Conversations[0]; got.UnreadCount != 1 || got.LastMessagePreview != "Work starts." {
 		t.Fatalf("the unread thread: unread %d, last %q; want 1, %q", got.UnreadCount, got.LastMessagePreview, "Work starts.")

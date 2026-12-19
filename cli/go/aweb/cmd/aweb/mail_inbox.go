@@ -79,14 +79,36 @@ func newMailInboxCmd() *cobra.Command {
 }
 
 // countUnreadMail is aw's (cli/go/cmd/aw/mail.go): the unread inbox walked in
-// pages of 200, refusing a continuation that repeats or is empty. A line
-// (isThreadLine) is not counted as a message. personID is resolved lazily
-// only when an unread message looks like a line.
+// pages of 200, as rows (walkUnreadRows). A line (isThreadLine) is not
+// counted as a message. personID is resolved lazily only when an unread
+// message looks like a line.
 func countUnreadMail(ctx context.Context, client *aweb.Client, personID func() string) (int, error) {
 	count := 0
+	_, err := walkUnreadRows(ctx, client, 0, func(msg awid.InboxMessage) bool {
+		if !awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) {
+			if threadLineKey(msg.Body) != "" && personID != nil && isThreadLine(msg, personID(), false) {
+				return true
+			}
+		}
+		count++
+		return true
+	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// walkUnreadRows reads this identity's unread inbox as the service stores it,
+// in pages of 200, with no identity check and no decryption, and gives each
+// row to visit until visit returns false or the inbox ends. maxPages > 0
+// reads at most that many pages. It refuses a continuation that repeats or is
+// empty. done says that the walk saw the whole unread inbox, or that visit
+// stopped it.
+func walkUnreadRows(ctx context.Context, client *aweb.Client, maxPages int, visit func(awid.InboxMessage) bool) (done bool, err error) {
 	cursor := ""
 	seen := map[string]bool{}
-	for {
+	for pages := 1; ; pages++ {
 		path := "/v1/messages/inbox?unread_only=true&limit=200"
 		if cursor != "" {
 			path += "&cursor=" + url.QueryEscape(cursor)
@@ -97,22 +119,22 @@ func countUnreadMail(ctx context.Context, client *aweb.Client, personID func() s
 			NextCursor string              `json:"next_cursor"`
 		}
 		if err := client.Get(ctx, path, &page); err != nil {
-			return 0, err
+			return false, err
 		}
 		for _, msg := range page.Messages {
-			if !awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) {
-				if threadLineKey(msg.Body) != "" && personID != nil && isThreadLine(msg, personID(), false) {
-					continue
-				}
+			if !visit(msg) {
+				return true, nil
 			}
-			count++
 		}
 		if !page.HasMore {
-			return count, nil
+			return true, nil
+		}
+		if maxPages > 0 && pages >= maxPages {
+			return false, nil
 		}
 		cursor = strings.TrimSpace(page.NextCursor)
 		if cursor == "" || seen[cursor] {
-			return 0, errors.New("unread mail count: invalid inbox continuation")
+			return false, errors.New("unread mail count: invalid inbox continuation")
 		}
 		seen[cursor] = true
 	}

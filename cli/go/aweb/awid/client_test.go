@@ -915,8 +915,10 @@ func TestGrantEncryptedReadsUseCustodyMetadataAndGrantRosterContinuity(t *testin
 	if got := chat.Messages[0].FromDID; got != sender.did {
 		t.Fatalf("chat FromDID=%q, want custody inner sender did %q", got, sender.did)
 	}
-	if agentsRequests != 2 {
-		t.Fatalf("/v1/agents requests=%d, want 2", agentsRequests)
+	// The mail's and the chat's checks share one fresh read of the roster
+	// (teamRosterLife).
+	if agentsRequests != 1 {
+		t.Fatalf("/v1/agents requests=%d, want 1", agentsRequests)
 	}
 }
 
