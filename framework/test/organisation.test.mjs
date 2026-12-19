@@ -3,7 +3,7 @@ import "../scripts/test-file-tmpdir.mjs";
 // Real git remotes and the real CLI; the directory holds nothing but the file.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -320,7 +320,7 @@ process.stdin.on('data', keys => {
   const interactive = succeeded(...spawnArgs, "--name", "interactive").home;
   assert.equal(records(interactive, "launches.jsonl")[0].executable, fallback);
   assert.equal(records(interactive, "launches.jsonl")[0].argv.includes("--dangerously-skip-permissions"), false);
-  send(interactive);
+  assert.equal(send(interactive).result?.home, interactive);
   await waitFor(interactive, "received.txt");
   assert.equal(contents(interactive, "received.txt"), "Fixture mail is waiting.");
   const before = contents(interactive, "keys.txt");
@@ -741,6 +741,10 @@ test("session input and inspect reach an agent of an organisation by its home, f
   // aweb's wake service runs these from its own directory: the organisation is the home's.
   for (const cwd of [w.dir, w.fx.base]) assert.equal(w.aweb(["session", "inspect", "--home", ours], { cwd }).ok, true, cwd);
   const SESSION = [["session", "inspect"], ["session", "input", "--text-file", line]];
+  const missing = join(ours, "..", "missing");
+  const { result: absent } = w.aweb(["session", "inspect", "--home", missing], { cwd: w.fx.base });
+  assert.equal(absent?.present, false);
+  assert.equal(absent.state, "stopped");
   // An agent of OATS, where OATS runs: also from the organisation's directory.
   for (const cwd of [w.dir, w.fx.dep]) {
     for (const args of SESSION) {
@@ -751,6 +755,33 @@ test("session input and inspect reach an agent of an organisation by its home, f
   }
   for (const args of SESSION) assert.equal(w.aweb([...args, "--home", ours, "--server", "elsewhere"]).error?.code, "E_BAD_ARGS", args.join(" "));
   w.untouched();
+});
+
+test("aweb session requires a managed organization home", async (t) => {
+  const w = await beside(t);
+  assert.equal(spawnHelper(w).error, undefined);
+  const ours = join(w.dir, "agents", "helper", "instances", "helper-1");
+  const line = join(w.fx.base, "line.txt");
+  writeFileSync(line, "A line.\n");
+  const record = readFileSync(join(ours, "instance.json"), "utf8");
+  const unmanaged = [
+    join(w.dir, "scratch", "helper", "instances", "helper-1"),
+    join(w.dir, "agents", "helper", "output", "helper-1"),
+  ];
+  for (const home of unmanaged) {
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, "instance.json"), record);
+  }
+  const unrecorded = join(ours, "..", "unrecorded");
+  mkdirSync(unrecorded);
+  const linked = join(ours, "..", "linked");
+  symlinkSync(unmanaged[0], linked);
+  for (const home of [...unmanaged, unrecorded, linked]) {
+    for (const args of [["session", "inspect"], ["session", "input", "--text-file", line]]) {
+      const { error } = w.aweb([...args, "--home", home]);
+      assert.equal(error?.code, "E_HOME_MISMATCH", `${args.join(" ")} at ${home}`);
+    }
+  }
 });
 
 test("session input and inspect refuse an agent OATS made in the directory, before it was an organisation's", async (t) => {
