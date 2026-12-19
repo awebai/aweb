@@ -259,27 +259,33 @@ async def test_pending_contact_does_not_satisfy_contacts_policy_until_active(
     }
 
 
-async def _handle_team(db):
+async def _handle_team(db, namespace="acme.com"):
     await db.execute(
         """
         INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key)
-        VALUES ('default:acme.com', 'acme.com', 'default', 'did:key:team')
-        """
+        VALUES ($1, $2, 'default', 'did:key:team')
+        """,
+        f"default:{namespace}",
+        namespace,
     )
 
 
-async def _handle_agent(db, alias, created_at, last_seen_at=None):
+async def _handle_agent(
+    db, alias, created_at, last_seen_at=None, *, namespace="acme.com"
+):
+    team_id = f"default:{namespace}"
     row = await db.fetch_one(
         """
         INSERT INTO {{tables.agents}} (
             team_id, did_key, did_aw, address, alias, identity_scope, created_at, inbound_mode, name_prefix
         )
-        VALUES ('default:acme.com', $1, $2, $3, $4, 'global', $5, 'open', $6)
+        VALUES ($1, $2, $3, $4, $5, 'global', $6, 'open', $7)
         RETURNING agent_id
         """,
+        team_id,
         f"did:key:{alias}",
         f"did:aw:{alias}",
-        f"acme.com/{alias}",
+        f"{namespace}/{alias}",
         alias,
         created_at,
         member_name_prefix(alias),
@@ -291,7 +297,8 @@ async def _handle_agent(db, alias, created_at, last_seen_at=None):
     if last_seen_at is not None:
         await db.execute(
             "INSERT INTO {{tables.workspaces}} (team_id, agent_id, alias, last_seen_at, name_prefix) "
-            "VALUES ('default:acme.com', $1, $2, $3, $4)",
+            "VALUES ($1, $2, $3, $4, $5)",
+            team_id,
             row["agent_id"],
             alias,
             last_seen_at,
@@ -300,23 +307,27 @@ async def _handle_agent(db, alias, created_at, last_seen_at=None):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("namespace", ["acme.com", "ops_team.example.test"])
 async def test_handle_contact_default_agent_resolution_uses_recent_activity(
     aweb_cloud_db,
     monkeypatch,
+    namespace,
 ):
     db = aweb_cloud_db.aweb_db
-    await _handle_team(db)
+    await _handle_team(db, namespace)
     await _handle_agent(
         db,
         "older",
         datetime(2026, 1, 1, tzinfo=timezone.utc),
         datetime(2026, 5, 1, tzinfo=timezone.utc),
+        namespace=namespace,
     )
     await _handle_agent(
         db,
         "recent",
         datetime(2026, 1, 2, tzinfo=timezone.utc),
         datetime(2026, 5, 2, tzinfo=timezone.utc),
+        namespace=namespace,
     )
 
     db_shim = _DbShim(db)
@@ -330,25 +341,26 @@ async def test_handle_contact_default_agent_resolution_uses_recent_activity(
     with monkeypatch.context() as patch:
         patch.setattr(db, "fetch_one", record_query)
         resolved = await resolve_handle_contact_agent(
-            db_shim, handle_namespace="acme.com"
+            db_shim, handle_namespace=namespace
         )
 
     assert resolved is not None
-    assert resolved["address"] == "acme.com/recent"
+    assert resolved["address"] == f"{namespace}/recent"
     [(query, args)] = queries
-    assert args == ("acme.com/",)
+    assert args == (f"{namespace}/",)
     assert "starts_with(a.address, $1)" in query
     assert (
-        await resolve_handle_contact_agent(db_shim, handle_namespace="acme.co") is None
+        await resolve_handle_contact_agent(db_shim, handle_namespace=namespace[:-1])
+        is None
     )
 
     named = await resolve_handle_contact_agent(
         db_shim,
-        handle_namespace="acme.com",
+        handle_namespace=namespace,
         target_agent_name="older",
     )
     assert named is not None
-    assert named["address"] == "acme.com/older"
+    assert named["address"] == f"{namespace}/older"
 
 
 @pytest.mark.asyncio
