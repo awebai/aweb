@@ -91,12 +91,14 @@ def main(argv=None, *, factory=None, out=None):
             or args.machine
             or args.files
             or args.image
+            or args.image_archive is not None
             or args.aweb_source
             or args.steps
             or args.sink_repo
         ):
             raise Refused(
-                "--diagnostic, --machine, --files, --image, --aweb-source, --steps and --sink-repo need --project"
+                "--diagnostic, --machine, --files, --image, --image-archive, "
+                "--aweb-source, --steps and --sink-repo need --project"
             )
         if (
             args.action == "run"

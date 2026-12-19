@@ -46,7 +46,7 @@ class CliFixture(GitFixture):
         self.calls.append((args, kwargs))
         raise AssertionError("provider must not be constructed")
 
-    def invoke(self, *extra):
+    def invoke(self, *extra, out=None):
         return main(
             [
                 "--config",
@@ -59,7 +59,7 @@ class CliFixture(GitFixture):
                 *extra,
             ],
             factory=self.factory,
-            out=io.StringIO(),
+            out=out if out is not None else io.StringIO(),
         )
 
 
@@ -86,6 +86,16 @@ class CliTests(CliFixture, unittest.TestCase):
     def test_invalid_stage_is_a_local_refusal(self):
         self.assertEqual(self.invoke("--stages", "unknown"), 78)
         self.assertEqual(self.calls, [])
+
+    def test_image_archive_requires_project_before_provider(self):
+        out = io.StringIO()
+        archive = self.root / "selected.oci.tar"
+        status = self.invoke("--image-archive", str(archive), out=out)
+        self.assertEqual(status, 78, out.getvalue())
+        self.assertEqual(self.calls, [])
+        error = json.loads(out.getvalue())["error"]
+        self.assertIn("--image-archive", error)
+        self.assertIn("need --project", error)
 
     def test_valid_source_reaches_factory_and_gate_exit_is_returned(self):
         calls = []
