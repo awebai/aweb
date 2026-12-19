@@ -8,6 +8,10 @@
 // `org-definition` is aweb's own private command, not an oats one: it reads an
 // aweb-org.yaml on stdin and prints what it says as one JSON line
 // (lib/org-definition.mjs). It exits 0 whether or not the file is valid.
+// `org-souls` is aweb's too: it reads, from this host's cache only, whether each
+// team of the working directory's aweb-org.yaml has a soul that may hold
+// top-level threads, and prints the answer as one JSON line (lib/org-souls.mjs).
+// It exits 0 whatever the answer.
 import { enterFrameworkPair } from "./lib/framework-pair.mjs";
 
 enterFrameworkPair();
@@ -16,4 +20,7 @@ if (process.argv[2] === "org-definition" && process.argv.length === 3) {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   process.stdout.write(`${JSON.stringify(parseOrgDefinition(Buffer.concat(chunks)))}\n`);
+} else if (process.argv[2] === "org-souls" && process.argv.length === 3) {
+  const { orgSouls } = await import("./lib/org-souls.mjs");
+  process.stdout.write(`${JSON.stringify(await orgSouls(process.cwd()))}\n`);
 } else await import("./bin/oats.mjs");

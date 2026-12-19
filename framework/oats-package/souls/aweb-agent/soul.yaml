@@ -8,3 +8,5 @@ tasks: none
 # Its thread rules come from its own package, so it has them in every organisation.
 capabilities:
   aweb.threads: { from: here }
+# It takes the threads that aweb cannot place, so it may hold top-level threads with the person.
+threads: { topLevel: true }

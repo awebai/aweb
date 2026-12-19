@@ -152,7 +152,15 @@ its current member commit (recording the new soul commit), and adds or removes
 member capabilities to match the soul's present list when those capabilities
 declare no lifecycle hooks and fill no provider slot (adding or removing a
 capability with any hook or provider slot refuses the whole plan with
-`E_UPGRADE_REFUSED` — respawn instead). `--members --plan` is read-only and
+`E_UPGRADE_REFUSED` — respawn instead). It also writes the home's record of
+top-level threads (feature `top-level-threads`, `instance.json`
+`topLevelThreads`) when the record is not the value of the soul the home will
+record (a package soul's at its recorded commit), and takes the record away
+when that soul has no `threads.topLevel`: the plan's
+`topLevelThreads: {from, to}`, null for no record. That
+alone is a change, so a home spawned before the feature gets its record from
+`aweb refresh` when nothing else moves; an undo restores the previous home's
+record, or its lack of one. `--members --plan` is read-only and
 works on a running home too; applying still requires a stopped home. In an
 organisation directory (`aweb-org.yaml`), `--members` resolves `oats.framework`
 from the running build's own bound `pair` in memory rather than trusting a

@@ -617,6 +617,15 @@ refuse it, each with its place in the file. It reads no disk, network or
 registry. The launcher's private `org-definition` command runs it for
 `aweb org check`.
 
+`lib/org-souls.mjs` is what `aweb org check` reads of the souls once the
+file is valid: for each team that lists souls, whether one of them may hold
+top-level threads (`orgSouls(dir)`). It discovers the directory as a start
+does, but with an offline, read-only session (`lib/remote.mjs`, READ-ONLY):
+from this host's cache only, writing nothing there. A team that may take a
+soul from a repository or a package the cache does not hold is not known
+(`topLevelThreads: null`, with what was not read), never `false`. The
+launcher's private `org-souls` command prints its answer as one JSON line.
+
 ## Tests and gates
 
 Native `aw` test titles start with `real aw` (or `real-aw`). Put that prefix

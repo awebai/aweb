@@ -111,6 +111,7 @@ const { CLIENT_VIA, addDeployment, deploymentAtOrAbove, importDesktopDeployments
 const { observeResolvedDeployment } = await kernelImport("resolved-deployment", () => import("../lib/resolved-deployment.mjs"));
 const { SESSION_RESUME_FEATURE } = await kernelImport("session-resume-contract", () => import("../lib/session-resume-contract.mjs"));
 const { BOARD_API, BUILTIN_SESSION_BACKENDS, KERNEL_FEATURES, LAUNCH_HARNESSES, READER_API, SESSION_PROVIDER_NAME_RE } = await kernelImport("kernel-features", () => import("../lib/kernel-features.mjs"));
+const { declaredTopLevelThreads } = await kernelImport("top-level-threads", () => import("../lib/top-level-threads.mjs"));
 const { inheritedContextRefusal } = await kernelImport("captured-context", () => import("../lib/captured-context.mjs"));
 const { callSession, parseMaxAge, readBudget } = await kernelImport("read-call", () => import("../lib/read-call.mjs"));
 const { cachedWorkspace, legacyLayoutProblems, statusAnswer, statusView } = await kernelImport("roster-read", () => import("../lib/roster-read.mjs"));
@@ -1597,6 +1598,8 @@ async function instanceUpgradeCmd(name, bail) {
       if (result.soul.moved) console.log(`  soul ${result.soul.name}: ${result.soul.from.commit.slice(0,12)} → ${result.soul.to.commit.slice(0,12)}`);
       else if (planOnly) console.log(`  soul ${result.soul.name}: current (${result.soul.to.commit.slice(0,12)})`);
     }
+    // Feature top-level-threads: the home's record, set to its soul's value (or restored by an undo).
+    if (result.topLevelThreads) { const said = (v) => (v === null ? "not recorded" : String(v)); console.log(`  top-level threads: ${said(result.topLevelThreads.from)} → ${said(result.topLevelThreads.to)}`); }
     for (const row of result.kept || []) console.log(`  ${row.capability}: kept (${row.reason})`);
     for (const row of result.memberDrift || []) console.log(`  ${row.module}: member drift (${row.reason || row.status}); respawn to move it`);
     if (planOnly) console.log(`  home changed since spawn: ${result.homeChangedSinceSpawn ? "yes (retire preserves a recovery copy)" : "no"}`);
@@ -2066,8 +2069,9 @@ function workspaceItems(discovery, lock, local, deploymentDir) {
   try { launchConfigs = deploymentDir ? launchConfigsAt(deploymentDir) : {}; } catch { launchConfigs = {}; }
   // One description of this read for every soul's launch: which keys of souls.launch name no soul.
   const offered = soulsOffered(discovery);
-  // Feature instance-background: `background: true` on a soul that declares it, absent otherwise.
-  const soulDefaults = (entry) => ({ ...soulLaunchFacts(entry, local, { launchConfigs, contextDir: deploymentDir, offered }), ...(entry.definition?.background === true ? { background: true } : {}) });
+  // Feature instance-background: `background: true` on a soul that declares it, absent otherwise; feature
+  // top-level-threads: `topLevelThreads`, true or false, on a soul whose file has `threads.topLevel`, absent otherwise.
+  const soulDefaults = (entry) => ({ ...soulLaunchFacts(entry, local, { launchConfigs, contextDir: deploymentDir, offered }), ...(entry.definition?.background === true ? { background: true } : {}), ...(declaredTopLevelThreads(entry.definition) !== null ? { topLevelThreads: declaredTopLevelThreads(entry.definition) } : {}) });
   const capabilities = [];
   const model = teamModel(discovery.standalone === true ? null : discovery.workspace, local, { workspaceKey: discovery.key ?? null });
   const teamsHere = (entry) => {

@@ -54,6 +54,9 @@ type upgradePlanResult struct {
 	Removed      []upgradeRemovedItem `json:"removed"`
 	Kept         []upgradeKeptEntry   `json:"kept"`
 	Soul         *upgradeSoulPlan     `json:"soul"`
+	// TopLevelThreads is the home's record of feature top-level-threads that
+	// the upgrade writes, when it is not what the soul says.
+	TopLevelThreads *upgradeThreadsPlan `json:"topLevelThreads"`
 }
 
 // upgradeKeptEntry is a module that the plan leaves as it is. NeedsRespawn marks a
@@ -133,11 +136,18 @@ type upgradeSoulPlan struct {
 	} `json:"to"`
 }
 
+// upgradeThreadsPlan moves the record from what the home holds (nil: no
+// record) to what its soul says.
+type upgradeThreadsPlan struct {
+	From *bool `json:"from"`
+	To   *bool `json:"to"`
+}
+
 func (p *upgradePlanResult) hasChanges() bool {
 	if p == nil {
 		return false
 	}
-	return len(p.Modules) > 0 || len(p.Added) > 0 || len(p.Removed) > 0 || (p.Soul != nil && p.Soul.Moved)
+	return len(p.Modules) > 0 || len(p.Added) > 0 || len(p.Removed) > 0 || (p.Soul != nil && p.Soul.Moved) || p.TopLevelThreads != nil
 }
 
 type refreshStep struct {
@@ -666,7 +676,18 @@ func summarizePlanChanges(p *upgradePlanResult) string {
 	if p.Soul != nil && p.Soul.Moved {
 		parts = append(parts, "soul moved")
 	}
+	if p.TopLevelThreads != nil {
+		parts = append(parts, "top-level threads recorded")
+	}
 	return strings.Join(parts, ", ")
+}
+
+// recordedThreads is a record of top-level threads as a plan says it.
+func recordedThreads(value *bool) string {
+	if value == nil {
+		return "not recorded"
+	}
+	return fmt.Sprint(*value)
 }
 
 func writeRefreshPlanText(out io.Writer, agent string, p *upgradePlanResult) {
@@ -699,5 +720,8 @@ func writeRefreshPlanText(out io.Writer, agent string, p *upgradePlanResult) {
 	}
 	if p.Soul != nil && p.Soul.Moved {
 		fmt.Fprintf(out, "  soul %s: %s → %s\n", p.Soul.Name, shortCommit(p.Soul.From.Commit), shortCommit(p.Soul.To.Commit))
+	}
+	if p.TopLevelThreads != nil {
+		fmt.Fprintf(out, "  top-level threads: %s → %s\n", recordedThreads(p.TopLevelThreads.From), recordedThreads(p.TopLevelThreads.To))
 	}
 }

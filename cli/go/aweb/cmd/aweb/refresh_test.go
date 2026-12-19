@@ -517,6 +517,52 @@ exit 1
 	}
 }
 
+// A home whose record of top-level threads is not what its soul says is not
+// current, also when nothing else moved: the refresh writes the record.
+func TestRefreshWritesTheRecordOfTopLevelThreads(t *testing.T) {
+	plan := `{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-threads","modules":[],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":false,"from":{"commit":"111111111111"},"to":{"commit":"111111111111"}},"topLevelThreads":{"from":null,"to":true}}}`
+	oats, logPath := scriptedOats(t, `
+case "$1 $2" in
+  "instance upgrade")
+    if echo "$*" | grep -q -- "--plan "; then
+      echo '`+plan+`'
+      exit 0
+    fi
+    echo '{"ok":true,"result":{"action":"upgrade","status":"complete","instance":"dev-1","members":true}}'
+    exit 0
+    ;;
+  "status --json")
+    echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":false}]}]}'
+    exit 0
+    ;;
+esac
+exit 1
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+
+	var out, errOut bytes.Buffer
+	if code := runCLI([]string{"refresh", "dev-1", "--plan"}, &out, &errOut); code != 0 {
+		t.Fatalf("plan: exit=%d stderr=%q", code, errOut.String())
+	}
+	if want := "refresh plan dev-1 (rev-threads):\n  top-level threads: not recorded → true\n"; out.String() != want {
+		t.Fatalf("plan stdout = %q, want %q", out.String(), want)
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := runCLI([]string{"refresh", "dev-1"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "upgrade dev-1: applied (top-level threads recorded)") {
+		t.Fatalf("stdout = %q, want the record applied", out.String())
+	}
+	calls := readCalls(t, logPath)
+	if len(calls) != 4 || !strings.Contains(calls[3], "--plan-revision rev-threads") {
+		t.Fatalf("expected plan, plan, status, apply, got %q", calls)
+	}
+}
+
 func TestRefreshRefusesBeforeApplyWhenStatusFails(t *testing.T) {
 	oats, logPath := scriptedOats(t, `
 case "$1 $2" in
