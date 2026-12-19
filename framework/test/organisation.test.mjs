@@ -22,11 +22,13 @@ import { readStartExited } from "../lib/session-end.mjs";
 
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
 
-test("organisation start selects delegated admission for an own-domain team", (t) => {
+test("organisation start admits from the founder home on this machine, and else asks an own-domain team's key holder", (t) => {
+  // This fork's rule; upstream (1915daa8) asks the key holder also when the founder home is here.
   const state = mkdtempSync(join(tmpdir(), "admission-"));
   t.after(() => rmSync(state, { recursive: true, force: true }));
   const founder = { founder_home: join(state, "founding") };
-  assert.deepEqual(admissionSettings(founder, state), { team_key_holder: true });
+  assert.deepEqual(admissionSettings(founder, state), { team_founder_home: join(state, "founding") });
+  assert.deepEqual(admissionSettings({ ...founder, hosted_team: true }, state), { team_founder_home: join(state, "founding") });
   assert.deepEqual(admissionSettings({}, state), { team_key_holder: true });
   assert.equal(existsSync(join(state, "invitations")), false);
 });

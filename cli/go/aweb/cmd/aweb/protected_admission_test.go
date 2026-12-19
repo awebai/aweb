@@ -204,12 +204,12 @@ print("launcher UID 22002: protected storage refused read and write")
 		}
 	}
 	start := founderSeatStart(t, ctx, world, teamID, prepare)
-	first := start("protected-first", "false")
+	first := start("protected-first", "false", routeKeyHolder)
 	if !first.Result.OK || first.Receipt.Steps["connect"].State != "done" || first.Receipt.Binding["person"] != selected.ID {
 		t.Fatalf("protected first seat: %+v", first)
 	}
 	t.Log("first ordinary seat connected within the verified request lifetime")
-	recovered := start("protected-recovered", "false")
+	recovered := start("protected-recovered", "false", routeKeyHolder)
 	if !recovered.Result.OK || recovered.Receipt.Steps["connect"].State != "done" {
 		t.Fatalf("protected seat recovery: %+v", recovered)
 	}
@@ -222,7 +222,7 @@ print("launcher UID 22002: protected storage refused read and write")
 	if err != nil || string(lost) != recoveredCert.CertificateID {
 		t.Fatalf("recovered certificate %q did not match the withheld reply %q: %v", recoveredCert.CertificateID, lost, err)
 	}
-	duplicate := start("protected-first", "false")
+	duplicate := start("protected-first", "false", routeKeyHolder)
 	duplicate.requireUnconnected(t, nameTaken)
 	seatHome, _ := first.Receipt.Binding["seat_home"].(string)
 	seatCert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(seatHome, teamID)
@@ -268,6 +268,6 @@ print("launcher UID 22002: protected storage refused read and write")
 	if err := <-exited; err != nil && err != context.Canceled {
 		t.Fatalf("stop protected holder: %v", err)
 	}
-	waiting := start("protected-next", "true")
+	waiting := start("protected-next", "true", routeKeyHolder)
 	waiting.requireUnconnected(t, codeKeyHolderWaiting)
 }

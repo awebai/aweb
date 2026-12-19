@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -24,12 +25,15 @@ import (
 
 const founderFirstStartScript = `
 import { spawnSync } from "node:child_process";
-const [pair, module, team, home, name, shortenWait] = process.argv.slice(1);
+const [pair, module, team, home, name, shortenWait, askHolder] = process.argv.slice(1);
 const { enterFrameworkPair } = await import("file://" + pair + "/lib/framework-pair.mjs");
 const { seatSettings } = await import("file://" + pair + "/lib/seat-settings.mjs");
 const { HOOK_BUDGET_MS, startSeat } = await import(module);
 enterFrameworkPair();
 const { settings } = seatSettings({ slots: { messaging: "aweb.messaging" }, defaultTeam: { team } });
+// This fork admits a start from a founder home on its machine; askHolder makes the start ask the team's
+// holder instead, to run that protocol with the founder's fixture.
+if (askHolder === "true") { delete settings.team_founder_home; settings.team_key_holder = true; }
 const env = {
   OATS_SETTINGS: JSON.stringify(settings),
   OATS_SETTINGS_ORIGINS: JSON.stringify(Object.fromEntries(Object.keys(settings).map((key) => ["/" + key, { kind: "host" }]))),
@@ -50,7 +54,11 @@ const result = startSeat({ env, now: () => Date.now() + elapsed, publish: (curre
 console.log(JSON.stringify({ result, receipt, commands }));
 `
 
-func TestFoundersFirstOrganisationStartUsesTheHolder(t *testing.T) {
+// A start on the founder's computer admits from the founder home there, with
+// no holder running: this fork keeps that, where upstream (1915daa8) asks the
+// holder on that computer too. The holder's protocol is then run with the same
+// fixture, as a start from a member's other computer takes it.
+func TestFoundersFirstOrganisationStartAdmitsFromTheFounderHome(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	t.Setenv(standinghome.EnvVar, "")
@@ -75,6 +83,10 @@ func TestFoundersFirstOrganisationStartUsesTheHolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := founderSeatStart(t, ctx, founder, team, nil)
+	here := start("founder-here", "false", routeFounderHome)
+	if !here.Result.OK || here.Receipt.Steps["connect"].State != "done" || here.Receipt.Binding["person"] != selection.ID {
+		t.Fatalf("seat admitted from the founder home: %+v", here)
+	}
 
 	// Keep the person's signer open across the holder's exclusive founder-home
 	// operation, as a long-running mail command would.
@@ -90,39 +102,46 @@ func TestFoundersFirstOrganisationStartUsesTheHolder(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); newTeamKeyHolder(resolver, t.Logf).run(holderCtx) }()
 	defer func() { stop(); <-done }()
-	first := start("founder-first", "false")
+	first := start("founder-first", "false", routeKeyHolder)
 	if !first.Result.OK || first.Receipt.Steps["connect"].State != "done" || first.Receipt.Binding["person"] != selection.ID {
 		t.Fatalf("first seat: %+v", first)
 	}
 	if did, _, err := signer.Sign([]byte("after the holder admitted the seat"), "check the retained founder signer"); err != nil || did != signer.DIDKey {
 		t.Fatalf("founder signer after admission: %s, %v", did, err)
 	}
-	refused := start("founder-first", "false")
+	refused := start("founder-first", "false", routeKeyHolder)
 	refused.requireUnconnected(t, nameTaken)
 	stop()
 	<-done
-	waiting := start("founder-next", "true")
+	waiting := start("founder-next", "true", routeKeyHolder)
 	waiting.requireUnconnected(t, codeKeyHolderWaiting)
 	if !strings.Contains(waiting.Result.Message, "Waiting for") {
 		t.Fatalf("waiting diagnostic: %s", waiting.Result.Message)
 	}
 }
 
-func founderSeatStart(t *testing.T, ctx context.Context, founder foundedWorld, team string, prepare func(*exec.Cmd, ...string)) func(string, string) firstFounderStart {
+// The admission route a start must take: from the founder home on this
+// computer, or by asking the team's holder (founderFirstStartScript's askHolder).
+const (
+	routeFounderHome = "founder_home"
+	routeKeyHolder   = "key_holder"
+)
+
+func founderSeatStart(t *testing.T, ctx context.Context, founder foundedWorld, team string, prepare func(*exec.Cmd, ...string)) func(string, string, string) firstFounderStart {
 	t.Helper()
 	framework := filepath.Join(fixtureFrameworkPair(t), "framework")
 	module, err := filepath.Abs("../../../../../framework/oats-package/capabilities/aweb-messaging/lib/seat-start.mjs")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return func(name, shortenWait string) firstFounderStart {
+	return func(name, shortenWait, route string) firstFounderStart {
 		t.Helper()
 		home := canonicalDir(t)
 		if err := os.WriteFile(filepath.Join(home, "instance.json"), []byte(`{"resolutionRevision":"rev-1"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		node := exec.CommandContext(ctx, "node", "--input-type=module", "-e", founderFirstStartScript,
-			framework, "file://"+module, team, home, name, shortenWait)
+			framework, "file://"+module, team, home, name, shortenWait, strconv.FormatBool(route == routeKeyHolder))
 		node.Dir = founder.directory
 		node.Env = append(os.Environ(), clientZoneEnv+"="+founder.stack.zoneAddress())
 		node.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -136,10 +155,25 @@ func founderSeatStart(t *testing.T, ctx context.Context, founder foundedWorld, t
 		if err != nil || json.Unmarshal(raw, &answer) != nil {
 			t.Fatalf("spawn %s: %v\n%s\n%s", name, err, raw, stderr.String())
 		}
+		admitted := false
 		for _, command := range answer.Commands {
-			if slices.Contains(command, "--founder-home") || (slices.Contains(command, "add-member") && !slices.Contains(command, "--key-holder")) {
-				t.Fatalf("unexpected admission route: %v", command)
+			if !slices.Contains(command, "add-member") {
+				if slices.Contains(command, "--founder-home") {
+					t.Fatalf("unexpected admission route: %v", command)
+				}
+				continue
 			}
+			want, other := "--key-holder", "--founder-home"
+			if route == routeFounderHome {
+				want, other = other, want
+			}
+			if !slices.Contains(command, want) || slices.Contains(command, other) {
+				t.Fatalf("unexpected admission route for %s: %v", route, command)
+			}
+			admitted = true
+		}
+		if answer.Result.OK && !admitted {
+			t.Fatalf("no admission command for %s: %v", route, answer.Commands)
 		}
 		return answer
 	}

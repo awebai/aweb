@@ -1164,29 +1164,15 @@ test("a key holder that does not answer in time ends the start, saying whose com
   assert.ok(admits[0].includes("--key-holder") && !admits[0].includes("--founder-home"));
 });
 
-test("an own-domain founder's first organisation start needs a reachable holder", async (t) => {
-  await t.test("a holder's answer lets the new seat connect", (t) => {
+test("an own-domain founder's organisation start admits from the founder home on its machine", async (t) => {
+  // This fork's rule (lib/seat-settings.mjs, admissionSettings); upstream (1915daa8) asks the key holder here too.
+  await t.test("the founder home admits the new seat, and it connects", (t) => {
     const w = world(t, { organisationFounder: true, personRead: true });
     completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));
     assert.deepEqual(w.calls.map(subcommand), ORDER);
-    assert.ok(w.calls.find((argv) => argv.includes("add-member")).includes("--key-holder"));
-    assert.ok(w.calls.every((argv) => !argv.includes("--founder-home")));
+    assert.ok(w.calls.find((argv) => argv.includes("add-member")).includes("--founder-home"));
+    assert.ok(w.calls.every((argv) => !argv.includes("--key-holder")));
     assert.equal(w.frames.at(-1).steps.connect.state, "done");
-  });
-
-  await t.test("an absent holder leaves one admission pending and the seat disconnected", (t) => {
-    const w = world(t, { organisationFounder: true, personRead: true });
-    w.answers.admit = () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: "waiting for the founder's computer" } } });
-    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() });
-    assert.equal(answer.code, "key_holder_waiting");
-    const calls = w.calls.filter((argv) => argv.includes("add-member"));
-    assert.ok(calls.length > 1);
-    assert.ok(calls[0].includes("--key-holder"));
-    for (const argv of calls.slice(1)) assert.deepEqual(argv, calls[0]);
-    assert.ok(w.calls.every((argv) => !argv.includes("--founder-home")));
-    const { admit, certificate, connect, wake } = w.frames.at(-1).steps;
-    assert.equal(admit.state, "intended");
-    for (const step of [certificate, connect, wake]) assert.deepEqual(step, { state: "unstarted" });
   });
 });
 

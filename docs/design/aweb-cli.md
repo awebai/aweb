@@ -624,9 +624,12 @@ on macOS, a systemd `--user` unit on Linux. It is the released product's
 
 The same service admits new agents from members' enrolled machines into the
 ordinary teams whose keys this user's own-domain foundings hold here. This
-includes new agents started by the founder. `org create` on an own domain
+includes new agents that the founder starts on another computer. On the
+computer that holds the founder home, an organisation start admits there
+(`team_founder_home`) and asks no holder: this fork keeps that, where upstream
+aweb asks the holder on that computer too. `org create` on an own domain
 installs the service too. A founding still completes if the service cannot
-run. New ordinary starts wait for a reachable holder.
+run. New ordinary starts through the holder wait for a reachable holder.
 
 `aweb machine add` installs and starts it, and says so in one line. When it
 already runs this release, `machine add` does nothing to it. When it cannot

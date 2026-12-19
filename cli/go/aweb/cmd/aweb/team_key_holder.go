@@ -484,11 +484,11 @@ func serviceFault(err error) bool {
 func startKeyHolder(ctx context.Context, service func() (wakeservice.Service, error), errOut io.Writer) {
 	out, err := startWakeService(ctx, service)
 	if err != nil {
-		fmt.Fprintf(errOut, "Warning: %v. New agent starts in ordinary teams, including yours, wait for the holder on this computer.\n", err)
+		fmt.Fprintf(errOut, "Warning: %v. New agent starts in ordinary teams, including yours from another computer, wait for the holder on this computer.\n", err)
 		fmt.Fprintln(errOut, "On the holder's computer, run `aweb wake service install` or rerun `aweb machine add`. Without a supported service manager, supervise `aweb wake run --framework-node <absolute-node-path>` with its standing wake store.")
 		return
 	}
-	fmt.Fprintln(errOut, "While the wake service runs here, it admits agents that members start into ordinary teams, including yours.")
+	fmt.Fprintln(errOut, "While the wake service runs here, it admits agents that members start into ordinary teams, including yours from another computer.")
 	for _, warning := range out.Warnings {
 		fmt.Fprintf(errOut, "Warning: %s\n", warning)
 	}

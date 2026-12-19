@@ -232,13 +232,17 @@ app makes, holds it for moments. A home still held then stops the start with
 `seat_binding_unavailable`, admit `intended`, and [retire](#retire) settles
 that admission.
 
-An automatic start from `aweb-org.yaml` uses `team_key_holder` for an
-own-domain team, including when the selected person founded the team. The
-machine requests admission for its seat. A refusal or unavailable holder ends
-the attempt through that route. The setting `team_founder_home` is for
-explicit host configuration.
+An automatic start from `aweb-org.yaml` uses `team_founder_home` when the
+selected person's founder home is on this computer: that home admits the seat
+here, and no key holder is asked. Otherwise it uses `team_key_holder` for an
+own-domain team, and the service's invitation for a hosted team. With
+`team_key_holder`, the machine requests admission for its seat, and a refusal
+or unavailable holder ends the attempt through that route. Upstream aweb
+(1915daa8) uses `team_key_holder` for every own-domain start, also on the
+founder's computer; this fork keeps the local admission there, so a start on
+the founder's computer needs no holder that answers.
 
-For the first own-domain start, founding must be complete and the ordinary
+For the first own-domain start through the key holder, founding must be complete and the ordinary
 team's service and organisation record must be published. The person running the
 agent must be a current member and enroll their launch machine with
 `aweb machine add`. The operator keeps the team's holder online where its
