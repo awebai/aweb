@@ -160,6 +160,7 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 		root.AddCommand(newFrameworkCommand(verb))
 	}
 	root.AddCommand(newMachineCommand())
+	root.AddCommand(newProtectedAdmissionWorker())
 	return root
 }
 

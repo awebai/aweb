@@ -185,25 +185,31 @@ func (h *teamKeyHolder) answerTeam(ctx context.Context, team orgcreate.HeldTeam)
 
 // answer decides the request signed, and signs the answer.
 func (h *teamKeyHolder) answer(ctx context.Context, held heldTeam, service heldService, signed string, key ed25519.PrivateKey) (signedAnswer, error) {
-	sum := sha256.Sum256([]byte(signed))
-	text := teamAdmissionAnswerText{TeamID: held.id, ServiceURL: service.origin, RequestSHA256: hex.EncodeToString(sum[:])}
 	answer, err := decide(ctx, held, []byte(signed), h.resolver)
 	if err != nil {
 		return signedAnswer{}, err
 	}
+	text, err := encodeHolderAnswer(held.id, service.origin, signed, answer)
+	if err != nil {
+		return signedAnswer{}, err
+	}
+	return signedAnswer{Answer: text, Signature: signaturewire.SignStd(key, []byte(teamAdmissionAnswerType+text))}, nil
+}
+
+func encodeHolderAnswer(team, origin, signed string, answer teamAdmissionAnswer) (string, error) {
+	sum := sha256.Sum256([]byte(signed))
+	text := teamAdmissionAnswerText{TeamID: team, ServiceURL: origin, RequestSHA256: hex.EncodeToString(sum[:])}
+	var err error
 	switch {
 	case answer.refused != nil:
 		text.Refused = &teamAdmissionRefused{Code: answer.refused.code, Message: answer.refused.message}
 	case answer.certificate != nil:
 		if text.Certificate, err = awid.EncodeTeamCertificateHeader(answer.certificate); err != nil {
-			return signedAnswer{}, err
+			return "", err
 		}
 	}
 	raw, err := json.Marshal(text)
-	if err != nil {
-		return signedAnswer{}, err
-	}
-	return signedAnswer{Answer: string(raw), Signature: signaturewire.SignStd(key, []byte(teamAdmissionAnswerType+string(raw)))}, nil
+	return string(raw), err
 }
 
 // decide is held's home's answer to the request signed, of either kind.
@@ -230,9 +236,12 @@ func (h *teamKeyHolder) hold(ctx context.Context, team orgcreate.HeldTeam, servi
 	if err != nil {
 		return nil, err
 	}
+	return postHolderQueue(ctx, service, statement, signaturewire.SignStd(key, []byte(teamAdmissionListType+statement)), answers)
+}
+
+func postHolderQueue(ctx context.Context, service heldService, statement, signature string, answers []signedAnswer) ([]string, error) {
 	body, err := json.Marshal(map[string]any{
-		"statement": statement, "signature": signaturewire.SignStd(key, []byte(teamAdmissionListType+statement)),
-		"answers": append([]signedAnswer{}, answers...),
+		"statement": statement, "signature": signature, "answers": append([]signedAnswer{}, answers...),
 	})
 	if err != nil {
 		return nil, err
@@ -329,9 +338,9 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 		return guardedAdmitOutput{}, seatBindingMismatch("the retained request does not match the admission intent at %s", file)
 	}
 
-	ended := !seatEvidenceNow().Before(request.ends)
 	var out teamAdmissionAsked
 	asking := askService(ctx, base, signed, &out)
+	ended := !seatEvidenceNow().Before(request.ends)
 	// The service keeps a request that has ended only for a while: what it
 	// says of one it no longer has settles nothing.
 	if asking != nil && !ended {
@@ -471,10 +480,11 @@ func serviceFault(err error) bool {
 func startKeyHolder(ctx context.Context, service func() (wakeservice.Service, error), errOut io.Writer) {
 	out, err := startWakeService(ctx, service)
 	if err != nil {
-		fmt.Fprintf(errOut, "Warning: %v. Until the wake service runs here, the agents that other members start wait for this computer; aweb machine add starts it.\n", err)
+		fmt.Fprintf(errOut, "Warning: %v. New agent starts in ordinary teams, including yours, wait for the holder on this computer.\n", err)
+		fmt.Fprintln(errOut, "On the holder's computer, run `aweb wake service install` or rerun `aweb machine add`. Without a supported service manager, supervise `aweb wake run --framework-node <absolute-node-path>` with its standing wake store.")
 		return
 	}
-	fmt.Fprintln(errOut, "While this computer is on, it lets the agents that members start into ordinary teams, without asking anybody.")
+	fmt.Fprintln(errOut, "While the wake service runs here, it admits agents that members start into ordinary teams, including yours.")
 	for _, warning := range out.Warnings {
 		fmt.Fprintf(errOut, "Warning: %s\n", warning)
 	}

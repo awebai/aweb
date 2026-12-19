@@ -51,7 +51,8 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 	defer cancel()
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
-	w := newKeyHolderWorld(t, ctx)
+	receipts := filepath.Join(t.TempDir(), "requests.jsonl")
+	w := newKeyHolderWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+receipts)
 	w.publish(t, ctx, w.publishedTeam())
 	if chosen, err := personlocal.Selected(); err != nil || chosen.Home != w.founded.home {
 		t.Fatalf("the founder is %+v, %v", chosen, err)
@@ -170,7 +171,7 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 			defer func() { seatEvidenceNow = time.Now }()
 			return w.askHolder(t, late, file)
 		}
-		pending := func(run commandRun) {
+		pending := func(t *testing.T, run commandRun) {
 			t.Helper()
 			if run.exit != 1 {
 				t.Errorf("without a signed answer: exit %d, %s%s", run.exit, run.stdout, run.stderr)
@@ -180,13 +181,42 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 				t.Errorf("without a signed answer: %v", out)
 			}
 		}
-		pending(over())
+		t.Run("expires while the service answers", func(t *testing.T) {
+			request, err := readTeamAdmissionRequest(signed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.Stat(receipts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answered := func() bool {
+				t.Helper()
+				raw, err := os.ReadFile(receipts)
+				if err != nil || int64(len(raw)) < before.Size() {
+					t.Fatalf("read the service receipts: %v", err)
+				}
+				return bytes.Contains(raw[before.Size():], []byte(`"path": "/api`+teamAdmissionPath+`", "status": 200`))
+			}
+			seatEvidenceNow = func() time.Time {
+				if answered() {
+					return request.ends
+				}
+				return request.ends.Add(-time.Nanosecond)
+			}
+			defer func() { seatEvidenceNow = time.Now }()
+			pending(t, w.askHolder(t, late, file))
+			if !answered() {
+				t.Fatal("the service did not answer the original request")
+			}
+		})
+		pending(t, over())
 		// The registry has the admission, but the client has no signed answer.
 		answer, err := w.answer(t, ctx, signed)
 		if err != nil || answer.certificate == nil {
 			t.Fatalf("answered %+v, %v", answer, err)
 		}
-		pending(over())
+		pending(t, over())
 		// Once the holder's signed answer arrives, that same request can finish.
 		holder.answerAll(ctx)
 		for range 2 {
