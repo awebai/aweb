@@ -162,48 +162,15 @@ func newMailSendCmd() *cobra.Command {
 				}
 			}
 			req.EncryptE2EE, req.E2EEInherited = encrypt, inherited
-			var resp *awid.SendMessageResponse
-			if targetKind == "alias" {
-				resp, err = c.SendMessage(ctx, req)
-			} else {
-				resp, err = c.SendMessageByIdentity(ctx, req)
-			}
-			if err != nil {
-				if targetKind == "conversation" {
-					return err
-				}
-				return networkError(err, targetValue)
-			}
-			if err := newThreadAnswered(req, resp); err != nil {
-				return err
-			}
-			if parent != "" && !parentOnly {
-				parentSubject := ""
-				if targetKind != "conversation" {
-					parentSubject = replySubject("", f.subject)
-				}
-				parentReq := &awid.SendMessageRequest{
-					ConversationID:     resp.ConversationID,
-					Subject:            parentSubject,
-					Body:               parentLineBody(parent),
-					Priority:           awid.PriorityNormal,
-					EncryptE2EE:        encrypt,
-					E2EEInherited:      inherited,
-					ToAlias:            req.ToAlias,
-					ToDID:              req.ToDID,
-					ToStableID:         req.ToStableID,
-					ToAddress:          req.ToAddress,
-					ConfirmedRecipient: req.ConfirmedRecipient,
-				}
-				var parentErr error
+			sendReq := func(r *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
 				if targetKind == "alias" {
-					_, parentErr = c.SendMessage(ctx, parentReq)
-				} else {
-					_, parentErr = c.SendMessageByIdentity(ctx, parentReq)
+					return c.SendMessage(ctx, r)
 				}
-				if parentErr != nil {
-					return fmt.Errorf("message sent (conversation_id=%s, message_id=%s), but sending parent line failed: %w", resp.ConversationID, resp.MessageID, parentErr)
-				}
+				return c.SendMessageByIdentity(ctx, r)
+			}
+			resp, err := sendMailWithParent(sendReq, req, targetKind, targetValue, f.subject, parent, parentOnly, encrypt, inherited)
+			if err != nil {
+				return err
 			}
 			return printOutput(cmd, resp, func(any) string {
 				if targetKind == "conversation" {
@@ -226,6 +193,82 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
+}
+
+func sendMailWithParent(
+	sendReq func(*awid.SendMessageRequest) (*awid.SendMessageResponse, error),
+	req *awid.SendMessageRequest,
+	targetKind, targetValue, subject, parent string,
+	parentOnly, encrypt, inherited bool,
+) (*awid.SendMessageResponse, error) {
+	openingWithParent := targetKind != "conversation" && parent != "" && parent != "none" && !parentOnly
+	if openingWithParent {
+		parentReq := &awid.SendMessageRequest{
+			ConversationID:     req.ConversationID,
+			NewConversation:    req.NewConversation,
+			Subject:            subject,
+			Body:               parentLineBody(parent),
+			Priority:           awid.PriorityNormal,
+			EncryptE2EE:        encrypt,
+			E2EEInherited:      inherited,
+			ToAlias:            req.ToAlias,
+			ToDID:              req.ToDID,
+			ToStableID:         req.ToStableID,
+			ToAddress:          req.ToAddress,
+			ConfirmedRecipient: req.ConfirmedRecipient,
+		}
+		parentResp, parentErr := sendReq(parentReq)
+		if parentErr != nil {
+			return nil, networkError(parentErr, targetValue)
+		}
+		if err := newThreadAnswered(parentReq, parentResp); err != nil {
+			return nil, err
+		}
+		req.ConversationID = parentResp.ConversationID
+		req.NewConversation = false
+		req.Subject = replySubject("", subject)
+		resp, err := sendReq(req)
+		if err != nil {
+			return nil, fmt.Errorf("thread %s exists with its parent and no message (%w); send the message with --conversation-id %s; do not run the opening command again", parentResp.ConversationID, err, parentResp.ConversationID)
+		}
+		if strings.TrimSpace(resp.ConversationID) == "" {
+			resp.ConversationID = parentResp.ConversationID
+		}
+		return resp, nil
+	}
+	resp, err := sendReq(req)
+	if err != nil {
+		if targetKind == "conversation" {
+			return nil, err
+		}
+		return nil, networkError(err, targetValue)
+	}
+	if err := newThreadAnswered(req, resp); err != nil {
+		return nil, err
+	}
+	if parent != "" && !parentOnly {
+		parentSubject := ""
+		if targetKind != "conversation" {
+			parentSubject = replySubject("", subject)
+		}
+		parentReq := &awid.SendMessageRequest{
+			ConversationID:     resp.ConversationID,
+			Subject:            parentSubject,
+			Body:               parentLineBody(parent),
+			Priority:           awid.PriorityNormal,
+			EncryptE2EE:        encrypt,
+			E2EEInherited:      inherited,
+			ToAlias:            req.ToAlias,
+			ToDID:              req.ToDID,
+			ToStableID:         req.ToStableID,
+			ToAddress:          req.ToAddress,
+			ConfirmedRecipient: req.ConfirmedRecipient,
+		}
+		if _, parentErr := sendReq(parentReq); parentErr != nil {
+			return nil, fmt.Errorf("message sent (conversation_id=%s, message_id=%s), but sending parent line failed: %w", resp.ConversationID, resp.MessageID, parentErr)
+		}
+	}
+	return resp, nil
 }
 
 // nameMailRecipient gives req, a new thread's mail, the recipient that kind and

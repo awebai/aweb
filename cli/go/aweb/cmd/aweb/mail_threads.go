@@ -83,7 +83,8 @@ func adjustVisibleThreadSummaries(ctx context.Context, c messaging, resp *awid.C
 		if thread.ConversationID == "" {
 			continue
 		}
-		if _, _, looksLikeParent := parseParentLine(thread.LastMessagePreview); !looksLikeParent {
+		_, _, looksLikeParent := parseParentLine(thread.LastMessagePreview)
+		if !looksLikeParent && thread.UnreadCount == 0 {
 			continue
 		}
 		messages, _, err := readThread(ctx, c, thread.ConversationID, thread)

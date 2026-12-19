@@ -110,7 +110,10 @@ which the agents give, and not which agent started which. The client gives it
 to an app: the `thread` object of `aweb mail show --json` has
 `parent_conversation_id` when the thread has a parent
 (`aweb mail threads --state --json` too). An agent sets it with `--parent` on
-`aweb mail send` and `aweb mail ask`; `docs/mail-and-chat.md` says how.
+`aweb mail send` and `aweb mail ask`; when opening a new thread with
+`--parent <id>`, the client sends the `parent: <id>` line first as the
+opening mail and then sends the message or question into that conversation
+(`docs/mail-and-chat.md` says how).
 
 Under it, the parent travels as a mail of the agent in the child thread, like
 the thinking line. Its body, after any white space at its start, begins with

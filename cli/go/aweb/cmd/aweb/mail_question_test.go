@@ -99,10 +99,10 @@ func TestAgentThreadParentSendAndAsk(t *testing.T) {
 	// Drain initial unread mail for the person.
 	_ = person("inbox").inbox(t)
 
-	// 1. New thread with --parent sends the message and then "parent: <id>".
+	// 1. New thread with --parent sends "parent: <id>" FIRST and then the message.
 	child := agent("send", "--to-did", w.person.Person.StableID, "--subject", "Child", "--body", "Work starts.", "--parent", parent1).thread(t)
 	shown := person("show", "--conversation-id", child.ConversationID).thread(t)
-	if len(shown.Messages) != 2 || shown.Messages[0].Body != "Work starts." || shown.Messages[1].Body != "parent: "+parent1 {
+	if len(shown.Messages) != 2 || shown.Messages[0].Body != "parent: "+parent1 || shown.Messages[1].Body != "Work starts." {
 		t.Fatalf("child messages: %+v", shown.Messages)
 	}
 	if shown.Thread.ParentConversationID != parent1 {
@@ -146,7 +146,7 @@ func TestAgentThreadParentSendAndAsk(t *testing.T) {
 		t.Fatalf("parent after re-parent: %q, want %q", reparented.Thread.ParentConversationID, parent2)
 	}
 
-	// 4. mail ask --subject ... --parent sends the question and then the parent line; question stays open.
+	// 4. mail ask --subject ... --parent sends the parent line first and then the question; question stays open.
 	asked := agent("ask", "--subject", "Approve", "--body", "Sign off?", "--choice", "Yes", "--choice", "No", "--parent", parent1).thread(t)
 	if asked.Thread.ParentConversationID != parent1 {
 		t.Fatalf("ask thread parent %q, want %q", asked.Thread.ParentConversationID, parent1)

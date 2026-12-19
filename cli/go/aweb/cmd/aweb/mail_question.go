@@ -406,24 +406,56 @@ func sendThreadAct(ctx context.Context, c messaging, req *awid.SendMessageReques
 }
 
 func sendThreadActWithParent(ctx context.Context, c messaging, req *awid.SendMessageRequest, parent string) (threadActAnswer, error) {
-	resp, err := c.SendMessageByIdentity(ctx, req)
-	if err != nil {
-		return threadActAnswer{}, networkError(err, firstNonEmpty(req.ToStableID, req.ConversationID))
-	}
-	if err := newThreadAnswered(req, resp); err != nil {
-		return threadActAnswer{}, err
-	}
-	if parent != "" {
+	openingWithParent := req.NewConversation && parent != "" && parent != "none"
+	var resp *awid.SendMessageResponse
+	var err error
+	if openingWithParent {
 		parentReq := &awid.SendMessageRequest{
-			ConversationID: resp.ConversationID,
-			Subject:        replySubject("", req.Subject),
-			Body:           parentLineBody(parent),
-			Priority:       awid.PriorityNormal,
-			ToStableID:     req.ToStableID,
-			ToDID:          req.ToDID,
+			ConversationID:  req.ConversationID,
+			NewConversation: req.NewConversation,
+			Subject:         req.Subject,
+			Body:            parentLineBody(parent),
+			Priority:        awid.PriorityNormal,
+			ToStableID:      req.ToStableID,
+			ToDID:           req.ToDID,
 		}
-		if _, err := c.SendMessageByIdentity(ctx, parentReq); err != nil {
-			return threadActAnswer{}, fmt.Errorf("question sent (conversation_id=%s, message_id=%s), but sending parent line failed: %w", resp.ConversationID, resp.MessageID, err)
+		parentResp, parentErr := c.SendMessageByIdentity(ctx, parentReq)
+		if parentErr != nil {
+			return threadActAnswer{}, networkError(parentErr, firstNonEmpty(req.ToStableID, req.ConversationID))
+		}
+		if err := newThreadAnswered(parentReq, parentResp); err != nil {
+			return threadActAnswer{}, err
+		}
+		req.ConversationID = parentResp.ConversationID
+		req.NewConversation = false
+		req.Subject = replySubject("", req.Subject)
+		resp, err = c.SendMessageByIdentity(ctx, req)
+		if err != nil {
+			return threadActAnswer{}, fmt.Errorf("thread %s exists with its parent and no message (%w); send the message with --conversation-id %s; do not run the opening command again", parentResp.ConversationID, err, parentResp.ConversationID)
+		}
+		if strings.TrimSpace(resp.ConversationID) == "" {
+			resp.ConversationID = parentResp.ConversationID
+		}
+	} else {
+		resp, err = c.SendMessageByIdentity(ctx, req)
+		if err != nil {
+			return threadActAnswer{}, networkError(err, firstNonEmpty(req.ToStableID, req.ConversationID))
+		}
+		if err := newThreadAnswered(req, resp); err != nil {
+			return threadActAnswer{}, err
+		}
+		if parent != "" {
+			parentReq := &awid.SendMessageRequest{
+				ConversationID: resp.ConversationID,
+				Subject:        replySubject("", req.Subject),
+				Body:           parentLineBody(parent),
+				Priority:       awid.PriorityNormal,
+				ToStableID:     req.ToStableID,
+				ToDID:          req.ToDID,
+			}
+			if _, err := c.SendMessageByIdentity(ctx, parentReq); err != nil {
+				return threadActAnswer{}, fmt.Errorf("question sent (conversation_id=%s, message_id=%s), but sending parent line failed: %w", resp.ConversationID, resp.MessageID, err)
+			}
 		}
 	}
 	answer := threadActAnswer{MessageID: resp.MessageID, ConversationID: resp.ConversationID}

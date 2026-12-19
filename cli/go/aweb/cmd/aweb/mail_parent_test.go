@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -467,4 +468,267 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 	if err != nil || gotPlain != 1 || called {
 		t.Fatalf("plain countUnreadMail = (%d, %v, called=%v); want (1, nil, called=false)", gotPlain, err, called)
 	}
+}
+
+func TestOpeningMailSendParentFirstAndFailureRecovery(t *testing.T) {
+	const childConvID = "22222222-3333-4444-8555-666666666666"
+
+	t.Run("sends parent line first then message and returns message ID", func(t *testing.T) {
+		var sent []*awid.SendMessageRequest
+		sendReq := func(r *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+			cp := *r
+			sent = append(sent, &cp)
+			if len(sent) == 1 {
+				return &awid.SendMessageResponse{ConversationID: childConvID, MessageID: "msg-parent"}, nil
+			}
+			return &awid.SendMessageResponse{ConversationID: childConvID, MessageID: "msg-body"}, nil
+		}
+		req := &awid.SendMessageRequest{
+			Subject:         "Child thread",
+			Body:            "Hello world",
+			ToAlias:         "joan",
+			NewConversation: true,
+			ConversationID:  childConvID,
+		}
+		resp, err := sendMailWithParent(sendReq, req, "alias", "joan", "Child thread", testParentUUID1, false, false, false)
+		if err != nil {
+			t.Fatalf("sendMailWithParent failed: %v", err)
+		}
+		if len(sent) != 2 {
+			t.Fatalf("sent %d requests, want 2", len(sent))
+		}
+		if sent[0].Body != "parent: "+testParentUUID1 || sent[0].Subject != "Child thread" || !sent[0].NewConversation {
+			t.Fatalf("first send = %+v, want opening parent line with subject", sent[0])
+		}
+		if sent[1].Body != "Hello world" || sent[1].ConversationID != childConvID || sent[1].NewConversation {
+			t.Fatalf("second send = %+v, want message in conversation %s", sent[1], childConvID)
+		}
+		if resp.ConversationID != childConvID || resp.MessageID != "msg-body" {
+			t.Fatalf("resp = %+v, want conversation=%s message_id=msg-body", resp, childConvID)
+		}
+	})
+
+	t.Run("second send failure names conversation ID and recovery instructions", func(t *testing.T) {
+		calls := 0
+		sendReq := func(r *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+			calls++
+			if calls == 1 {
+				return &awid.SendMessageResponse{ConversationID: childConvID, MessageID: "msg-parent"}, nil
+			}
+			return nil, context.DeadlineExceeded
+		}
+		req := &awid.SendMessageRequest{
+			Subject:         "Child thread",
+			Body:            "Hello world",
+			ToAlias:         "joan",
+			NewConversation: true,
+			ConversationID:  childConvID,
+		}
+		_, err := sendMailWithParent(sendReq, req, "alias", "joan", "Child thread", testParentUUID1, false, false, false)
+		if err == nil {
+			t.Fatalf("expected error when second send fails")
+		}
+		msg := err.Error()
+		for _, want := range []string{
+			childConvID,
+			"exists with its parent and no message",
+			"--conversation-id " + childConvID,
+			"do not run the opening command again",
+		} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("error = %q, missing %q", msg, want)
+			}
+		}
+	})
+
+	t.Run("existing conversation and --parent none keep unchanged order", func(t *testing.T) {
+		var sent []*awid.SendMessageRequest
+		sendReq := func(r *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+			cp := *r
+			sent = append(sent, &cp)
+			return &awid.SendMessageResponse{ConversationID: childConvID, MessageID: "m"}, nil
+		}
+		req := &awid.SendMessageRequest{
+			ConversationID: childConvID,
+			Body:           "Follow up",
+		}
+		if _, err := sendMailWithParent(sendReq, req, "conversation", childConvID, "", testParentUUID2, false, false, false); err != nil {
+			t.Fatalf("existing conversation failed: %v", err)
+		}
+		if len(sent) != 2 || sent[0].Body != "Follow up" || sent[1].Body != "parent: "+testParentUUID2 {
+			t.Fatalf("existing conversation sent = %+v", sent)
+		}
+
+		sent = nil
+		reqNone := &awid.SendMessageRequest{
+			Subject:         "Top",
+			Body:            "Opening",
+			ToAlias:         "joan",
+			NewConversation: true,
+			ConversationID:  childConvID,
+		}
+		if _, err := sendMailWithParent(sendReq, reqNone, "alias", "joan", "Top", "none", false, false, false); err != nil {
+			t.Fatalf("--parent none failed: %v", err)
+		}
+		if len(sent) != 2 || sent[0].Body != "Opening" || sent[1].Body != "parent: none" {
+			t.Fatalf("--parent none sent = %+v", sent)
+		}
+	})
+}
+
+func TestAdjustVisibleThreadSummariesParentFirstUnreadCount(t *testing.T) {
+	const convID = "44444444-5555-4666-8777-888888888888"
+	personID := "did:aw:person"
+	agentID := "did:aw:agent"
+	parentMsg := awid.InboxMessage{
+		MessageID:          "m-parent",
+		ConversationID:     convID,
+		FromStableID:       agentID,
+		ToStableID:         personID,
+		Body:               "parent: " + testParentUUID1,
+		CreatedAt:          "2026-12-19T08:00:00Z",
+		VerificationStatus: awid.Verified,
+	}
+	visibleMsg := awid.InboxMessage{
+		MessageID:          "m-body",
+		ConversationID:     convID,
+		FromStableID:       agentID,
+		ToStableID:         personID,
+		Body:               "Work starts.",
+		CreatedAt:          "2026-12-19T08:00:01Z",
+		VerificationStatus: awid.Verified,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(awid.InboxResponse{Messages: []awid.InboxMessage{parentMsg, visibleMsg}})
+	}))
+	defer srv.Close()
+	raw, err := awid.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := messaging{Client: &aweb.Client{Client: raw}, personCache: &personIDCache{done: true, id: personID}}
+	c.Client.SetStableID(personID)
+	resp := &awid.ConversationsResponse{
+		Conversations: []awid.ConversationItem{{
+			ConversationID:     convID,
+			LastMessagePreview: "Work starts.",
+			UnreadCount:        2,
+		}},
+	}
+	adjustVisibleThreadSummaries(context.Background(), c, resp)
+	got := resp.Conversations[0]
+	if got.UnreadCount != 1 || got.LastMessagePreview != "Work starts." {
+		t.Fatalf("adjusted summary = (unread=%d, preview=%q), want (1, %q)", got.UnreadCount, got.LastMessagePreview, "Work starts.")
+	}
+}
+
+func TestOpeningMailAskParentFirstAndFailureRecovery(t *testing.T) {
+	const childConvID = "33333333-4444-4555-8666-777777777777"
+
+	t.Run("ask sends parent line first then question and returns question message ID", func(t *testing.T) {
+		var bodies []string
+		var subjects []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/messages" && r.Method == http.MethodPost {
+				var req map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				bodies = append(bodies, req["body"].(string))
+				subjects = append(subjects, req["subject"].(string))
+				msgID := "ask-parent-id"
+				if len(bodies) == 2 {
+					msgID = "ask-question-id"
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(awid.SendMessageResponse{ConversationID: childConvID, MessageID: msgID})
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(awid.InboxResponse{Messages: []awid.InboxMessage{}})
+		}))
+		defer srv.Close()
+		pub, priv, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := awid.NewWithIdentity(srv.URL, priv, awid.ComputeDIDKey(pub))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw.SetStableID("did:aw:agent")
+		raw.SetRequireRecipientBindingForDirectAddresses(false)
+		toPub, _, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := messaging{Client: &aweb.Client{Client: raw}}
+		req := &awid.SendMessageRequest{
+			ConversationID:  childConvID,
+			NewConversation: true,
+			Subject:         "Approve?",
+			Body:            "Proceed?\n\n1. Yes\n2. No\n",
+			ToStableID:      "did:aw:person",
+			ToDID:           awid.ComputeDIDKey(toPub),
+			ThreadAct:       &awid.ThreadAct{Act: awid.ThreadAsk, Choices: []string{"Yes", "No"}},
+		}
+		ans, err := sendThreadActWithParent(context.Background(), c, req, testParentUUID1)
+		if err != nil {
+			t.Fatalf("sendThreadActWithParent failed: %v", err)
+		}
+		if len(bodies) != 2 || bodies[0] != "parent: "+testParentUUID1 || !strings.HasPrefix(bodies[1], "Proceed?") {
+			t.Fatalf("bodies = %q, want parent line first then question", bodies)
+		}
+		if subjects[0] != "Approve?" {
+			t.Fatalf("opening subject = %q, want Approve?", subjects[0])
+		}
+		if ans.ConversationID != childConvID || ans.MessageID != "ask-question-id" {
+			t.Fatalf("answer = %+v, want conv=%s msg=ask-question-id", ans, childConvID)
+		}
+	})
+
+	t.Run("ask second send failure names conversation ID and recovery instructions", func(t *testing.T) {
+		posts := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/messages" && r.Method == http.MethodPost {
+				posts++
+				if posts == 1 {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(awid.SendMessageResponse{ConversationID: childConvID, MessageID: "ask-parent-id"})
+					return
+				}
+				http.Error(w, "service down", http.StatusServiceUnavailable)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+		raw, err := awid.New(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := messaging{Client: &aweb.Client{Client: raw}}
+		req := &awid.SendMessageRequest{
+			ConversationID:  childConvID,
+			NewConversation: true,
+			Subject:         "Approve?",
+			Body:            "Proceed?",
+			ToStableID:      "did:aw:person",
+			ThreadAct:       &awid.ThreadAct{Act: awid.ThreadAsk, Choices: []string{"Yes", "No"}},
+		}
+		_, err = sendThreadActWithParent(context.Background(), c, req, testParentUUID1)
+		if err == nil {
+			t.Fatalf("expected error when question send fails")
+		}
+		msg := err.Error()
+		for _, want := range []string{
+			childConvID,
+			"exists with its parent and no message",
+			"--conversation-id " + childConvID,
+			"do not run the opening command again",
+		} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("error = %q, missing %q", msg, want)
+			}
+		}
+	})
 }

@@ -641,8 +641,14 @@ currently refused before sending.
 An agent can also attach a thread to a parent thread with `--parent <conversation_id|none>`
 on `aweb mail send` (with `--to`/`--subject` or `--conversation-id`, with or without a body
 on `--conversation-id`) and `aweb mail ask`. The value is a lowercase conversation UUID or
-`none` (refused for `--human`). The client sends it as a hidden `parent: <value>` mail line
-in the conversation. On read, `thread` carries `parent_conversation_id` (absent when none or
+`none` (refused for `--human`). When opening a new thread with `--parent <conversation_id>`,
+the client sends the hidden `parent: <conversation_id>` line first as the opening mail with
+the subject and then sends the message or question into that conversation, so a child thread
+never exists without its parent (output still reports the message or question's `message_id`).
+If the second send fails, the command reports the new `conversation_id` and says to send the
+message with `--conversation-id <id>` rather than repeating the opening command. On an
+existing `--conversation-id` or with `--parent none`, the parent line is sent after the
+message (or alone when no body is given). On read, `thread` carries `parent_conversation_id` (absent when none or
 cleared by `none`); a person's mail starting with `parent: ` is a normal message and sets
 nothing. Agent parent lines are hidden from `mail show` text, `mail inbox` text, unread
 counts, and `mail threads` summaries, while remaining in `--json` `messages`.
