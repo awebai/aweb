@@ -45,8 +45,7 @@ export function permanentForegroundHook(event, capability, prior) {
   const origin = capability.settingsOrigins?.["/permanent_run/organization"];
   const selectedSpawn = event === "spawn" && capability.spawnReceipt === true &&
     origin?.kind === "host" && origin.at === "aweb spawn --permanent";
-  const exactRetire = event === "retire" && prior?.kind === "permanent-run" &&
-    !Object.hasOwn(prior, "wake_state_dir");
+  const exactRetire = event === "retire" && prior?.kind === "permanent-run";
   if (!selectedSpawn && !exactRetire) return null;
   const client = exactRetire ? prior.client : {
     path: capability.settings?.client_path,
@@ -70,7 +69,7 @@ export function hasForegroundRetirement(home, admission) {
       (admission.liveIsSpawnRecord && live === undefined) ||
       (!cleanup && existsSync(admission.quarantinePath)) ||
       (cleanup && !cleanup.outstanding?.hooks?.includes("aweb.messaging"))) return false;
-  return fitsPermanentRun(receipt, realpathSync(home)) && !Object.hasOwn(receipt, "wake_state_dir") &&
+  return fitsPermanentRun(receipt, realpathSync(home)) &&
     (live === undefined || retained === undefined || isDeepStrictEqual(live, retained)) &&
     checksPairedClient(receipt.client);
 }
