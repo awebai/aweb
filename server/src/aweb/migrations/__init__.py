@@ -15,6 +15,7 @@ from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
 
 from aweb_naapp.hooks.owner_act_nonces import MIGRATIONS_MODULE, MIGRATIONS_PATH
 
+from .mail_conversation_summary import backfill_mail_summary, has_pending_mail_summary
 from .thread_state_notices import (
     classify_stored_thread_state_notices,
     has_unclassified_thread_state_notices,
@@ -55,11 +56,16 @@ class AppliedNativeMigrations:
 class PendingNativeMigrations:
     pending: tuple[NativeMigration, ...]
     pending_thread_state_notices: bool = False
+    pending_mail_summary: bool = False
 
     @property
     def ready(self) -> bool:
         """Whether every module in the native migration inventory is applied."""
-        return not self.pending and not self.pending_thread_state_notices
+        return (
+            not self.pending
+            and not self.pending_thread_state_notices
+            and not self.pending_mail_summary
+        )
 
     @property
     def message(self) -> str:
@@ -68,6 +74,8 @@ class PendingNativeMigrations:
             return "Native migrations are current."
         if self.pending_thread_state_notices:
             return "Pending thread state notice classification. Run apply_native_migrations(db) before serving traffic."
+        if self.pending_mail_summary:
+            return "Pending mail conversation summary backfill. Run apply_native_migrations(db) before serving traffic."
         names = ", ".join(
             f"{item.module_name}/{item.filename}" for item in self.pending
         )
@@ -125,6 +133,7 @@ async def apply_native_migrations(db: AsyncDatabaseManager) -> AppliedNativeMigr
             result = await _manager(db, module).apply_pending_migrations()
             if module.module_name == "aweb-aweb":
                 await classify_stored_thread_state_notices(db)
+                await backfill_mail_summary(db)
         except Exception as exc:
             logger.exception("Native migration apply failed for %s", module.module_name)
             raise NativeMigrationError(
@@ -171,9 +180,12 @@ async def pending_native_migrations(
         return PendingNativeMigrations(tuple(pending))
     try:
         pending_notices = await has_unclassified_thread_state_notices(db)
+        pending_mail_summary = await has_pending_mail_summary(db)
     except Exception as exc:
-        logger.exception(
-            "Could not check classification of stored thread state notices"
-        )
+        logger.exception("Could not check native mail backfill readiness")
         raise NativeMigrationError(operation="check", module_name="aweb-aweb") from exc
-    return PendingNativeMigrations((), pending_thread_state_notices=pending_notices)
+    return PendingNativeMigrations(
+        (),
+        pending_thread_state_notices=pending_notices,
+        pending_mail_summary=pending_mail_summary,
+    )

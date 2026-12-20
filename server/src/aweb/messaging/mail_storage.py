@@ -58,6 +58,7 @@ class MailRecipient:
     address: str | None = None
     agent_id: str | None = None
     signed_did: str | None = None
+    current_did_key: str | None = None
     wake_dids: tuple[str | None, ...] = ()
 
     def __post_init__(self) -> None:
@@ -214,6 +215,15 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
         from_did=message.sender.did,
         to_did=to_did,
     )
+    sender_agent_id = _optional_uuid(message.sender.agent_id, field="from_agent_id")
+    recipient_agent_id = _optional_uuid(message.recipient.agent_id, field="to_agent_id")
+    if sender_agent_id is not None and recipient_agent_id is not None:
+        own_send = sender_agent_id == recipient_agent_id
+    else:
+        own_send = message.sender.did in (
+            message.recipient.did,
+            message.recipient.current_did_key,
+        )
     row = await aweb_db.fetch_one(
         """
         INSERT INTO {{tables.messages}}
@@ -222,9 +232,9 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
              conversation_id, message_version, content_mode, encrypted_envelope,
              encrypted_ciphertext, encrypted_key_wraps, encrypted_ciphertext_hash, encrypted_ciphertext_size,
              encrypted_key_wraps_hash, encrypted_inner_header_hash, encrypted_suite, encrypted_signing_key_id,
-             signed_envelope_hash, id_chain, thread_state_notice)
+             signed_envelope_hash, id_chain, thread_state_notice, own_send)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                $17, $18, $19::jsonb, $20, $21::jsonb, $22, $23, $24, $25, $26, $27, $28, $29::jsonb, $30)
+                $17, $18, $19::jsonb, $20, $21::jsonb, $22, $23, $24, $25, $26, $27, $28, $29::jsonb, $30, $31)
         RETURNING message_id, created_at
         """,
         message_id,
@@ -237,8 +247,8 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
         message.content.body,
         message.priority,
         message.local_team_id,
-        _optional_uuid(message.sender.agent_id, field="from_agent_id"),
-        _optional_uuid(message.recipient.agent_id, field="to_agent_id"),
+        sender_agent_id,
+        recipient_agent_id,
         message.attestation.signature,
         message.attestation.signed_payload,
         created_at,
@@ -267,6 +277,7 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
         if message.attestation.id_chain is not None
         else None,
         notice,
+        own_send,
     )
     if not row:
         raise ServiceError("Failed to create message")

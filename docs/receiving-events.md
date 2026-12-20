@@ -291,6 +291,11 @@ receipts and encrypted-message redaction.
 The schema has DID and non-null agent-ID indexes supporting that lookup. Source
 tests and local query plans are not production performance evidence.
 
+An actionable mail snapshot takes at most 50 messages from ordered recipient
+index seeks. Thread-local evidence still determines which historical recipients
+the viewer may read. The snapshot uses the maintained unread total and excludes
+own sends and thread-state notices.
+
 ### Communication event fields
 
 An `actionable_mail` event can include:
