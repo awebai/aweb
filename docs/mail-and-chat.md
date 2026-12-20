@@ -640,6 +640,8 @@ committed mail send, read acknowledgement, and participant succession. It uses
 the same canonical and thread-local attribution as the inbox, excludes own
 sends, and counts each message once even in a
 multi-peer thread. Per-peer unread summaries cannot be summed into this total.
+The server records whether mail is the recipient's own send when it stores the
+message, using the admitted identity rather than a display alias.
 
 ### Passive participant mail changes
 

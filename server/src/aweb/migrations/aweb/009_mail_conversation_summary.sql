@@ -1,6 +1,8 @@
 -- Add participant-scoped mail activity and unread state. The native backfill
 -- initializes existing rows in batches before readiness.
 -- ALTER TABLE takes ACCESS EXCLUSIVE; the participant index scans the table.
+ALTER TABLE {{tables.messages}} ADD COLUMN own_send boolean;
+
 ALTER TABLE {{tables.conversation_participants}}
     ADD COLUMN last_message_at timestamptz,
     ADD COLUMN last_message_id uuid,
@@ -22,12 +24,46 @@ ALTER TABLE {{tables.mail_unread_totals}}
 
 CREATE TABLE {{tables.mail_summary_backfill}} (
     singleton boolean PRIMARY KEY CHECK (singleton),
+    message_after uuid,
     conversation_after uuid,
     legacy_after text,
-    phase text NOT NULL DEFAULT 'conversations'
-        CHECK (phase IN ('conversations', 'legacy', 'done'))
+    phase text NOT NULL DEFAULT 'own_sends'
+        CHECK (phase IN ('own_sends', 'conversations', 'legacy', 'done'))
 );
 INSERT INTO {{tables.mail_summary_backfill}} (singleton) VALUES (true);
+
+-- Old writers and rows without the recorded fact can use exact stored
+-- agent IDs or the recipient's stored thread key. An alias or an unrelated
+-- live member key cannot establish historical authorship.
+CREATE FUNCTION {{tables.mail_summary_own_send}}(
+    thread uuid, sender text, recipient text, sender_agent uuid, recipient_agent uuid
+) RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT CASE
+        WHEN sender_agent IS NOT NULL AND recipient_agent IS NOT NULL
+            THEN sender_agent = recipient_agent
+        ELSE COALESCE(sender = recipient, false) OR EXISTS (
+            SELECT 1 FROM {{tables.conversation_participants}} cp
+            WHERE cp.conversation_id = thread AND cp.did = recipient
+              AND NULLIF(cp.current_did_key, '') = sender
+        )
+    END
+$$;
+
+CREATE FUNCTION {{tables.mail_summary_classify_insert}}() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.own_send IS NULL THEN
+        NEW.own_send := {{tables.mail_summary_own_send}}(
+            NEW.conversation_id, NEW.from_did, NEW.to_did, NEW.from_agent_id, NEW.to_agent_id
+        );
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER trg_messages_classify_own_send
+BEFORE INSERT ON {{tables.messages}} FOR EACH ROW
+EXECUTE FUNCTION {{tables.mail_summary_classify_insert}}();
 
 -- Match messaging/mail_attribution.py: the live key and recorded predecessor
 -- evidence belong only to this exact participant in this conversation.
@@ -95,7 +131,7 @@ BEGIN
     SELECT COUNT(*)::integer INTO current_unread
     FROM {{tables.messages}} m
     WHERE m.conversation_id = own.conversation_id AND m.read_at IS NULL
-      AND m.thread_state_notice IS NOT TRUE
+      AND m.thread_state_notice IS NOT TRUE AND m.own_send IS NOT TRUE
       AND m.to_did = ANY(identity_ids) AND m.from_did <> ALL(identity_ids);
     UPDATE {{tables.conversation_participants}}
     SET last_message_at = latest.created_at, last_message_id = latest.message_id,
@@ -123,7 +159,7 @@ BEGIN
     SELECT COUNT(*)::integer INTO count_at_initialize
     FROM {{tables.messages}} m
     WHERE m.conversation_id IS NULL AND m.to_did = target AND m.from_did <> target
-      AND m.read_at IS NULL AND m.thread_state_notice IS NOT TRUE;
+      AND m.read_at IS NULL AND m.thread_state_notice IS NOT TRUE AND m.own_send IS NOT TRUE;
     UPDATE {{tables.mail_unread_totals}}
     SET legacy_ready = true, unread_count = unread_count + count_at_initialize
     WHERE did = target;
@@ -149,22 +185,26 @@ BEGIN
         transitions := '
             SELECT message_id, conversation_id, created_at, to_did, from_did,
                    false AS old_unread,
-                   read_at IS NULL AND thread_state_notice IS NOT TRUE AS new_unread
+                   read_at IS NULL AND thread_state_notice IS NOT TRUE
+                       AND own_send IS NOT TRUE AS new_unread
             FROM new_mail_rows';
     ELSIF TG_OP = 'DELETE' THEN
         transitions := '
             SELECT message_id, conversation_id, created_at, to_did, from_did,
-                   read_at IS NULL AND thread_state_notice IS NOT TRUE AS old_unread,
+                   read_at IS NULL AND thread_state_notice IS NOT TRUE
+                       AND own_send IS NOT TRUE AS old_unread,
                    false AS new_unread
             FROM old_mail_rows';
     ELSE
         transitions := '
             SELECT n.message_id, n.conversation_id, n.created_at, n.to_did, n.from_did,
-                   o.read_at IS NULL AND o.thread_state_notice IS NOT TRUE AS old_unread,
-                   n.read_at IS NULL AND n.thread_state_notice IS NOT TRUE AS new_unread
+                   o.read_at IS NULL AND o.thread_state_notice IS NOT TRUE
+                       AND o.own_send IS NOT TRUE AND o.conversation_id IS NOT DISTINCT FROM n.conversation_id AS old_unread,
+                   n.read_at IS NULL AND n.thread_state_notice IS NOT TRUE
+                       AND n.own_send IS NOT TRUE AS new_unread
             FROM old_mail_rows o JOIN new_mail_rows n USING (message_id)
-            WHERE (n.read_at, n.thread_state_notice)
-                  IS DISTINCT FROM (o.read_at, o.thread_state_notice)';
+            WHERE (n.read_at, n.thread_state_notice, n.own_send, n.conversation_id)
+                  IS DISTINCT FROM (o.read_at, o.thread_state_notice, o.own_send, o.conversation_id)';
     END IF;
 
     FOR change IN EXECUTE transitions ||
@@ -255,6 +295,24 @@ FOR EACH STATEMENT EXECUTE FUNCTION {{tables.mail_summary_on_messages}}();
 -- Identity evidence may enter a thread through normal creation, federation,
 -- or the native succession transaction. Drop the old contribution and
 -- reattribute that thread against the resulting participant evidence.
+CREATE FUNCTION {{tables.mail_summary_on_new_participants}}() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM {{tables.mail_summary_refresh_participant}}(p.conversation_id, p.participant_id)
+    FROM new_participants p
+    WHERE EXISTS (
+        SELECT 1 FROM {{tables.messages}} m WHERE m.conversation_id = p.conversation_id
+    )
+    ORDER BY p.conversation_id, p.participant_id;
+    RETURN NULL;
+END
+$$;
+
+CREATE TRIGGER trg_participants_insert_mail_summary
+AFTER INSERT ON {{tables.conversation_participants}}
+REFERENCING NEW TABLE AS new_participants
+FOR EACH STATEMENT EXECUTE FUNCTION {{tables.mail_summary_on_new_participants}}();
+
 CREATE FUNCTION {{tables.mail_summary_on_participant}}() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -272,8 +330,8 @@ BEGIN
 END
 $$;
 
-CREATE TRIGGER trg_participants_insert_delete_mail_summary
-AFTER INSERT OR DELETE ON {{tables.conversation_participants}}
+CREATE TRIGGER trg_participants_delete_mail_summary
+AFTER DELETE ON {{tables.conversation_participants}}
 FOR EACH ROW EXECUTE FUNCTION {{tables.mail_summary_on_participant}}();
 
 CREATE TRIGGER trg_participants_reattribute_mail_summary

@@ -13,7 +13,9 @@ from aweb.messaging.kinds import ContentMode
 # Keep this separate from read_at: a state notice has no read receipt until
 # someone explicitly acknowledges it, and is still visible in thread history.
 ACTIONABLE_MAIL_SQL = "m.thread_state_notice IS NOT TRUE"
-UNREAD_MAIL_SQL = f"(m.read_at IS NULL AND {ACTIONABLE_MAIL_SQL})"
+UNREAD_MAIL_SQL = (
+    f"(m.read_at IS NULL AND {ACTIONABLE_MAIL_SQL} AND m.own_send IS NOT TRUE)"
+)
 
 _STATE_BODIES = {"Resolved.": "resolve", "Reopened.": "reopen"}
 _MAIL_FIELDS = {

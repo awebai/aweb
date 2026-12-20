@@ -15,6 +15,7 @@ from aweb.messaging.mail_storage import (
 from test_mail_inbox_query_plan import _plans
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
 from test_messages_http import _signed_identity_headers
+from test_participant_identity_migration import seed_historical_mail
 
 __all__ = ["mail_server"]
 
@@ -152,3 +153,46 @@ async def test_mail_summary_work_is_bounded_by_page_and_viewer(mail_server):
         page_rows <= 10 * PAGE_SIZE and count_rows <= 1
         for _, _, page_rows, count_rows in observations
     ), observations
+
+
+@pytest.mark.asyncio
+async def test_first_message_seek_is_bounded_for_tied_history(mail_server):
+    env = mail_server
+    await _add_history(env, threads=100, isolated=True)
+    async with env.db.transaction() as tx:
+        infra = TransactionInfra(env.fixture.infra, tx)
+        conversation = await create_conversation(
+            infra,
+            conversation_type="mail",
+            created_by_did=env.human_stable,
+            initiator={
+                "did": env.human_stable,
+                "alias": "human",
+                "transport_hint": "local",
+            },
+            recipients=[
+                {"did": env.pilot_stable, "alias": "pilot", "transport_hint": "local"}
+            ],
+        )
+        cid = conversation["conversation_id"]
+        # All fixture rows get the same database transaction timestamp.
+        ids = [
+            await seed_historical_mail(
+                tx,
+                conversation_id=cid,
+                sender=env.human_stable,
+                recipient=env.pilot_stable,
+            )
+            for _ in range(1000)
+        ]
+    await env.db.execute("ANALYZE")
+    response, examined, _ = await _measure(
+        env,
+        "/v1/conversations?conversation_type=mail&limit=1",
+        "fetch_all",
+        lambda sql: "AS has_more" in sql and "AS cursor_key" in sql,
+        {"messages"},
+    )
+    [thread] = response["conversations"]
+    assert thread["first_message_id"] == str(min(ids))
+    assert examined <= 3

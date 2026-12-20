@@ -10,11 +10,6 @@ if TYPE_CHECKING:
     from aweb.identity_auth_deps import MessagingAuth
 
 
-def _incoming_mail_predicate(*, recipient: str, sender: str) -> str:
-    """Incoming means addressed to this identity and not authored by it."""
-    return f"({recipient} AND NOT {sender})"
-
-
 def mail_identity_sql(field: str, dids_parameter: str) -> str:
     """SQL over messages alias m; arguments are internal query fragments."""
     if field not in {"from_did", "to_did"}:
@@ -88,11 +83,26 @@ def exact_incoming_mail_sql(dids_parameter: str) -> str:
     For a caller that already selects rows by one recipient source, as the
     inbox page does; incoming_mail_sql adds the indexable scope.
     """
-    incoming = _incoming_mail_predicate(
-        recipient=mail_identity_sql("to_did", dids_parameter),
-        sender=mail_identity_sql("from_did", dids_parameter),
-    )
-    return f"({readable_mail_sql(dids_parameter)} AND {incoming})"
+    # For a candidate row, derive identity evidence by its exact thread and
+    # the viewer's DIDs. The correlated aggregate prevents a plan that hashes
+    # the viewer's entire participant history to check one message.
+    return f"""(
+        (m.conversation_id IS NULL AND m.to_did = ANY({dids_parameter}::text[])
+            AND m.from_did <> ALL({dids_parameter}::text[]))
+        OR EXISTS (
+            SELECT 1 FROM (
+                SELECT {dids_parameter}::text[] || array_agg(evidence.did) AS dids
+                FROM {{{{tables.conversation_participants}}}} own
+                CROSS JOIN LATERAL unnest({{{{tables.mail_summary_identity_ids}}}}(
+                    own.conversation_id, own.did, own.current_did_key
+                )) AS evidence(did)
+                WHERE own.conversation_id = m.conversation_id
+                  AND own.did = ANY({dids_parameter}::text[])
+                HAVING COUNT(*) > 0
+            ) visible
+            WHERE m.to_did = ANY(visible.dids) AND m.from_did <> ALL(visible.dids)
+        )
+    )"""
 
 
 def incoming_mail_sql(dids_parameter: str) -> str:

@@ -1,7 +1,9 @@
 """Upgrade a real pre-summary schema and resume from a committed batch."""
 
 from datetime import datetime, timezone
+from random import Random
 import shutil
+from uuid import UUID
 
 import pytest
 from pgdbm import AsyncMigrationManager
@@ -10,7 +12,7 @@ from aweb.db import DatabaseInfra
 from aweb.identity_auth_deps import MessagingAuth
 from aweb.messaging.conversations import create_conversation
 from aweb.messaging.mail_ack import acknowledge_mail
-from aweb.messaging.mail_attribution import exact_incoming_mail_sql
+from aweb.messaging.mail_attribution import mail_identity_sql, readable_mail_sql
 from aweb.messaging.mail_storage import (
     MailAttestation,
     MailRecipient,
@@ -29,6 +31,8 @@ from aweb.migrations import (
 )
 from aweb.routes.events import _current_actionable_mail
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
+from test_messages_http import _insert_agent, _insert_team, _signed_identity_headers
+from test_participant_identity_migration import seed_historical_mail
 
 __all__ = ["mail_server"]
 
@@ -37,12 +41,14 @@ VIEWER_KEY = "did:key:viewer"
 PEER = "did:aw:peer"
 
 
-async def _send(infra, *, conversation_id=None, sender=PEER, target=VIEWER):
+async def _send(
+    infra, *, conversation_id=None, sender=PEER, target=VIEWER, target_key=None
+):
     return await store_mail(
         infra,
         message=MailStorageInput(
             sender=MailSender(did=sender),
-            recipient=MailRecipient(did=target),
+            recipient=MailRecipient(did=target, current_did_key=target_key),
             content=PlaintextMailContent(subject="Subject", body="Body"),
             attestation=MailAttestation(),
             priority="normal",
@@ -51,11 +57,16 @@ async def _send(infra, *, conversation_id=None, sender=PEER, target=VIEWER):
     )
 
 
-async def _raw_total(db, did):
+async def _raw_total(db, did, conversation_id=None):
     return await db.fetch_value(
         f"""SELECT COUNT(*) FROM {{{{tables.messages}}}} m
-            WHERE {exact_incoming_mail_sql("$1")} AND {UNREAD_MAIL_SQL}""",
+            WHERE {readable_mail_sql("$1")}
+              AND {mail_identity_sql("to_did", "$1")}
+              AND NOT {mail_identity_sql("from_did", "$1")}
+              AND {UNREAD_MAIL_SQL}
+              AND ($2::uuid IS NULL OR m.conversation_id = $2)""",
         [did],
+        conversation_id,
     )
 
 
@@ -91,10 +102,32 @@ async def test_mail_summary_backfill_resumes_and_keeps_committed_deltas(
             )
             cid = conversation["conversation_id"]
             conversation_ids.append(cid)
-            await _send(infra, conversation_id=cid, target=VIEWER_KEY)
-            await _send(infra, conversation_id=cid, sender=VIEWER_KEY, target=VIEWER)
-        legacy = await _send(infra)
-        await _send(infra, sender=VIEWER, target=VIEWER)
+            await seed_historical_mail(
+                db, conversation_id=cid, sender=PEER, recipient=VIEWER_KEY
+            )
+            await seed_historical_mail(
+                db, conversation_id=cid, sender=VIEWER_KEY, recipient=VIEWER
+            )
+        legacy = await seed_historical_mail(db, sender=PEER, recipient=VIEWER)
+        team_id = "mail-summary:example.test"
+        await _insert_team(db, team_id)
+        viewer_agent = UUID(
+            await _insert_agent(
+                db,
+                team_id=team_id,
+                alias="viewer",
+                did_key=VIEWER_KEY,
+                did_aw=VIEWER,
+                address="example.test/viewer",
+            )
+        )
+        old_self = await seed_historical_mail(
+            db,
+            sender=VIEWER_KEY,
+            recipient=VIEWER,
+            sender_agent=viewer_agent,
+            recipient_agent=viewer_agent,
+        )
 
         for module in modules:
             await AsyncMigrationManager(
@@ -118,12 +151,12 @@ async def test_mail_summary_backfill_resumes_and_keeps_committed_deltas(
             team_id=None,
             agent_id=None,
         )
-        for expected in ([legacy.message_id], []):
+        for expected in ([legacy], []):
             assert (
                 await acknowledge_mail(
                     infra,
                     auth,
-                    [legacy.message_id],
+                    [legacy],
                     read_at=datetime.now(timezone.utc),
                     agent_wake_publisher=None,
                     on_mutation=None,
@@ -133,15 +166,22 @@ async def test_mail_summary_backfill_resumes_and_keeps_committed_deltas(
 
         monkeypatch.setattr(mail_conversation_summary, "BATCH_SIZE", 1)
         async with db.transaction() as tx:
-            await mail_conversation_summary._backfill_conversations(tx, None)
+            await mail_conversation_summary._classify_own_sends(tx, None)
         progress = await db.fetch_one(
-            """SELECT phase, conversation_after FROM {{tables.mail_summary_backfill}}
+            """SELECT phase, message_after FROM {{tables.mail_summary_backfill}}
                WHERE singleton"""
         )
-        assert progress["phase"] == "conversations" and progress["conversation_after"]
+        assert progress["phase"] == "own_sends" and progress["message_after"]
 
         await apply_native_migrations(db)
         assert (await pending_native_migrations(db)).ready
+        assert (
+            await db.fetch_value(
+                "SELECT own_send FROM {{tables.messages}} WHERE message_id = $1",
+                old_self,
+            )
+            is True
+        )
         for did in (VIEWER, PEER, VIEWER_KEY):
             maintained = await db.fetch_value(
                 "SELECT unread_count FROM {{tables.mail_unread_totals}} WHERE did = $1",
@@ -185,7 +225,12 @@ async def test_snapshot_total_excludes_legacy_self_mail_across_viewer_spellings(
     mail_server,
 ):
     env = mail_server
-    await _send(env.fixture.infra, sender=env.pilot_did, target=env.pilot_stable)
+    own_message = await _send(
+        env.fixture.infra,
+        sender=env.pilot_did,
+        target=env.pilot_stable,
+        target_key=env.pilot_did,
+    )
     incoming = await _send(
         env.fixture.infra, sender=env.human_stable, target=env.pilot_stable
     )
@@ -196,3 +241,84 @@ async def test_snapshot_total_excludes_legacy_self_mail_across_viewer_spellings(
     )
     assert [row["message_id"] for row in snapshot] == [str(incoming.message_id)]
     assert snapshot[0]["unread_count"] == 1
+    assert (
+        await env.db.fetch_value(
+            "SELECT own_send FROM {{tables.messages}} WHERE message_id = $1",
+            own_message.message_id,
+        )
+        is True
+    )
+    response = await env.client.get(
+        "/v1/messages/unread-count",
+        headers=_signed_identity_headers(
+            env.pilot_key, env.pilot_did, env.pilot_stable, b""
+        ),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"unread_count": 1}
+
+
+@pytest.mark.asyncio
+async def test_multi_peer_unread_counters_match_history_after_mixed_sends_and_reads(
+    mail_server,
+):
+    env = mail_server
+    infra = env.fixture.infra
+    keys = {
+        env.pilot_stable: env.pilot_did,
+        env.human_stable: env.human_did,
+        "did:aw:third": "did:key:third",
+    }
+    people = list(keys)
+    initiator, *recipients = (
+        {"did": did, "alias": did, "transport_hint": "local"} for did in people
+    )
+    conversation = await create_conversation(
+        infra,
+        conversation_type="mail",
+        created_by_did=people[0],
+        initiator=initiator,
+        recipients=recipients,
+    )
+    cid = conversation["conversation_id"]
+    random = Random(411)
+    for _ in range(12):
+        sender, recipient = random.choices(people, k=2)
+        received = await _send(
+            infra,
+            conversation_id=cid,
+            sender=sender,
+            target=recipient,
+            target_key=keys[recipient],
+        )
+        if random.randrange(2) == 0:
+            auth = MessagingAuth(
+                did_aw=recipient, did_key=keys[recipient], address=None
+            )
+            for _ in range(2):
+                await acknowledge_mail(
+                    infra,
+                    auth,
+                    [received.message_id],
+                    read_at=datetime.now(timezone.utc),
+                    agent_wake_publisher=None,
+                    on_mutation=None,
+                )
+        for did in people:
+            unread = await _raw_total(env.db, did, cid)
+            assert (
+                await env.db.fetch_value(
+                    """SELECT unread_count FROM {{tables.conversation_participants}}
+                   WHERE conversation_id = $1 AND did = $2""",
+                    cid,
+                    did,
+                )
+                == unread
+            )
+            assert (
+                await env.db.fetch_value(
+                    "SELECT unread_count FROM {{tables.mail_unread_totals}} WHERE did = $1",
+                    did,
+                )
+                or 0
+            ) == unread

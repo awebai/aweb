@@ -10,6 +10,32 @@ from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
 __all__ = ["mail_server"]
 
 
+async def seed_historical_mail(
+    db,
+    *,
+    sender,
+    recipient,
+    conversation_id=None,
+    sender_agent=None,
+    recipient_agent=None,
+):
+    """Insert the stored shape from before native mail summaries existed."""
+    mid = uuid4()
+    await db.execute(
+        """INSERT INTO {{tables.messages}}
+        (message_id,conversation_id,from_did,to_did,from_alias,to_alias,subject,body,signed_payload,
+         from_agent_id,to_agent_id)
+        VALUES ($1,$2,$3,$4,'human','pilot','old title','old body','original signed bytes',$5,$6)""",
+        mid,
+        conversation_id,
+        sender,
+        recipient,
+        sender_agent,
+        recipient_agent,
+    )
+    return mid
+
+
 async def seed_thread(env, kind, *, recorded=True):
     """A thread the pilot took part in with its key.
 
@@ -46,15 +72,11 @@ async def seed_thread(env, kind, *, recorded=True):
     )
     messages = []
     if kind == "mail":
-        mid = uuid4()
-        await db.execute(
-            """INSERT INTO {{tables.messages}}
-            (message_id,conversation_id,from_did,to_did,from_alias,to_alias,subject,body,signed_payload)
-            VALUES ($1,$2,$3,$4,'human','pilot','old title','old body','original signed bytes')""",
-            mid,
-            cid,
-            env.human_did,
-            env.pilot_did,
+        mid = await seed_historical_mail(
+            db,
+            conversation_id=cid,
+            sender=env.human_did,
+            recipient=env.pilot_did,
         )
         messages.append(mid)
     else:

@@ -803,6 +803,7 @@ async def _store_mail(
                 agent_id=str(recipient_storage_agent_id)
                 if recipient_storage_agent_id is not None
                 else None,
+                current_did_key=recipient.get("did_key"),
                 wake_dids=(recipient.get("did_aw"), recipient.get("did_key")),
             ),
             content=content,

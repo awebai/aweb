@@ -13,16 +13,48 @@ async def backfill_mail_summary(db) -> None:
     while True:
         async with db.transaction() as tx:
             progress = await tx.fetch_one(
-                """SELECT phase, conversation_after, legacy_after
+                """SELECT phase, message_after, conversation_after, legacy_after
                    FROM {{tables.mail_summary_backfill}}
                    WHERE singleton FOR UPDATE"""
             )
             if progress["phase"] == "done":
                 return
-            if progress["phase"] == "conversations":
+            if progress["phase"] == "own_sends":
+                await _classify_own_sends(tx, progress["message_after"])
+            elif progress["phase"] == "conversations":
                 await _backfill_conversations(tx, progress["conversation_after"])
             else:
                 await _backfill_legacy(tx, progress["legacy_after"])
+
+
+async def _classify_own_sends(tx, after) -> None:
+    messages = await tx.fetch_all(
+        """SELECT message_id FROM {{tables.messages}}
+           WHERE ($1::uuid IS NULL OR message_id > $1)
+           ORDER BY message_id LIMIT $2""",
+        after,
+        BATCH_SIZE,
+    )
+    if not messages:
+        await tx.execute(
+            """UPDATE {{tables.mail_summary_backfill}} SET phase = 'conversations'
+               WHERE singleton"""
+        )
+        return
+    ids = [row["message_id"] for row in messages]
+    await tx.execute(
+        """UPDATE {{tables.messages}} m
+           SET own_send = {{tables.mail_summary_own_send}}(
+               m.conversation_id, m.from_did, m.to_did, m.from_agent_id, m.to_agent_id
+           )
+           WHERE m.message_id = ANY($1::uuid[]) AND m.own_send IS NULL""",
+        ids,
+    )
+    await tx.execute(
+        """UPDATE {{tables.mail_summary_backfill}} SET message_after = $1
+           WHERE singleton""",
+        ids[-1],
+    )
 
 
 async def _backfill_conversations(tx, after) -> None:
@@ -59,7 +91,8 @@ async def _backfill_legacy(tx, after) -> None:
     recipients = await tx.fetch_all(
         """SELECT DISTINCT to_did FROM {{tables.messages}}
            WHERE conversation_id IS NULL AND read_at IS NULL
-             AND thread_state_notice IS NOT TRUE AND from_did <> to_did
+             AND thread_state_notice IS NOT TRUE AND own_send IS NOT TRUE
+             AND from_did <> to_did
              AND to_did IS NOT NULL AND ($1::text IS NULL OR to_did > $1)
            ORDER BY to_did LIMIT $2""",
         after,
