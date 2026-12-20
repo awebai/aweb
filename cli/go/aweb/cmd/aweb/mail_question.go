@@ -30,8 +30,8 @@ type threadState struct {
 	ResolvedBy           string           `json:"resolved_by,omitempty"`
 	Questions            []threadQuestion `json:"questions"`
 	ParentConversationID string           `json:"parent_conversation_id,omitempty"`
-	// threadParentCheck names a newer parent line that could not be
-	// verified: the parent above is the last verified one (mail_parent.go).
+	// threadParentCheck says which verified line gave the parent, and names
+	// a newer parent line whose evidence could not be got (mail_parent.go).
 	threadParentCheck
 	// Unknown says why the thread's state cannot be told now: what is above
 	// is only as far as it could be read.
@@ -851,8 +851,8 @@ func formatThreadState(state threadState) string {
 	if state.ParentConversationID != "" {
 		fmt.Fprintf(&sb, "Parent: %s\n", termtext.Line(state.ParentConversationID))
 	}
-	if line := state.ParentUnverified; line != nil {
-		sb.WriteString(line.text())
+	if check := state.ParentCheck; check != nil {
+		sb.WriteString(check.text())
 	}
 	for _, question := range state.Questions {
 		id := termtext.Line(question.MessageID)

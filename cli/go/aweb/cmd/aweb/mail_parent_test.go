@@ -141,8 +141,8 @@ func TestPersonChecksOneAgentOnceForManyChildThreads(t *testing.T) {
 	reads := watchParentStatusReads(t)
 
 	one := person("show", "--conversation-id", children[0]).thread(t)
-	if one.Thread.ParentConversationID != parent || one.Thread.ParentUnverified != nil {
-		t.Fatalf("the person reads the first step's parent %q, unverified %+v; want %q (failed status reads: %v)", one.Thread.ParentConversationID, one.Thread.ParentUnverified, parent, reads.failures())
+	if one.Thread.ParentConversationID != parent || one.Thread.ParentSourceID == "" || one.Thread.ParentCheck != nil {
+		t.Fatalf("the person reads the first step's parent %q, source %q, check %+v; want %q, its line, and no check (failed status reads: %v)", one.Thread.ParentConversationID, one.Thread.ParentSourceID, one.Thread.ParentCheck, parent, reads.failures())
 	}
 	single := reads.count.Swap(0)
 	if single < 1 {
@@ -161,11 +161,11 @@ func TestPersonChecksOneAgentOnceForManyChildThreads(t *testing.T) {
 
 // A status read that the registry refuses is asked once in a command, not
 // once for each thread. In that command the parent line counts for nothing:
-// the threads have no parent, and every output of their state names the line
-// that could not be verified (parent_unverified), with no unknown: show,
-// threads --state, and the answer of an act, which is not refused. The next
-// command asks again, gives the parent, and nothing is unverified. The test
-// logs each output's JSON as it is.
+// the threads have no parent and no source, and every output of their state
+// names the line whose evidence could not be got (parent_check), with no
+// unknown: show, threads --state, and the answer of an act, which is not
+// refused. The next command asks again, gives the parent with its source, and
+// no check. The test logs each output's JSON as it is.
 func TestPersonAsksOnceForAStatusThatCannotBeRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -179,26 +179,25 @@ func TestPersonAsksOnceForAStatusThatCannotBeRead(t *testing.T) {
 	reads.refuse.Store(true)
 
 	line := ""
-	unverified := func(where string, state threadState) {
+	unavailable := func(where string, state threadState) {
 		t.Helper()
-		got := state.ParentUnverified
-		// The test refuses the read before any HTTP request: no HTTP status.
-		if state.ParentConversationID != "" || state.Unknown != "" || got == nil || got.Status != parentVerificationStale || got.HTTPStatus != 0 || (line != "" && got.MessageID != line) {
-			t.Fatalf("while the status read is refused %s reads parent %q, unverified %+v, unknown %q; want no parent, the line %q unverified (verification_stale), and nothing unknown", where, state.ParentConversationID, got, state.Unknown, line)
+		got := state.ParentCheck
+		if state.ParentConversationID != "" || state.ParentSourceID != "" || state.Unknown != "" || got == nil || got.Status != parentCheckUnavailable || (line != "" && got.MessageID != line) {
+			t.Fatalf("while the status read is refused %s reads parent %q, source %q, check %+v, unknown %q; want no parent, no source, the line %q unavailable, and nothing unknown", where, state.ParentConversationID, state.ParentSourceID, got, state.Unknown, line)
 		}
 	}
 	shownRun := person("show", "--conversation-id", child)
 	shown := shownRun.thread(t)
-	unverified("show", shown.Thread)
+	unavailable("show", shown.Thread)
 	for _, row := range shown.Messages {
-		if row.MessageID == shown.Thread.ParentUnverified.MessageID {
+		if row.MessageID == shown.Thread.ParentCheck.MessageID {
 			if value, ok := parentLine(row.Body); ok && value == parent {
 				line = row.MessageID
 			}
 		}
 	}
 	if line == "" {
-		t.Fatalf("show names %s as the unverified line; it is not the parent line of the thread", shown.Thread.ParentUnverified.MessageID)
+		t.Fatalf("show names %s as the unavailable line; it is not the parent line of the thread", shown.Thread.ParentCheck.MessageID)
 	}
 	logJSONField(t, "mail show --json, its thread", shownRun.stdout, "thread")
 	// The check of the line reads the registry beside the row, and changes
@@ -214,9 +213,9 @@ func TestPersonAsksOnceForAStatusThatCannotBeRead(t *testing.T) {
 	}
 	listedRun := person("threads", "--state")
 	listed := stateOfThreads(t, listedRun)
-	unverified("threads --state of the child", listed[child])
-	if item := listed[sibling]; item.ParentUnverified == nil || item.ParentConversationID != "" {
-		t.Fatalf("while the status read is refused threads --state reads the sibling as %+v; want no parent, and its line unverified", item)
+	unavailable("threads --state of the child", listed[child])
+	if item := listed[sibling]; item.ParentCheck == nil || item.ParentConversationID != "" || item.ParentSourceID != "" {
+		t.Fatalf("while the status read is refused threads --state reads the sibling as %+v; want no parent, no source, and its line unavailable", item)
 	}
 	if got := reads.count.Swap(0); got != 1 {
 		t.Fatalf("threads --state asked %d times for one refused status request; want once", got)
@@ -226,7 +225,7 @@ func TestPersonAsksOnceForAStatusThatCannotBeRead(t *testing.T) {
 	// An act is not refused, and its answer says the same.
 	resolvedRun := person("resolve", child)
 	resolved := resolvedRun.thread(t)
-	unverified("the answer of resolve", resolved.Thread)
+	unavailable("the answer of resolve", resolved.Thread)
 	if !resolved.Thread.Resolved {
 		t.Fatalf("the answer of resolve says the thread is not resolved: %+v", resolved.Thread)
 	}
@@ -239,8 +238,8 @@ func TestPersonAsksOnceForAStatusThatCannotBeRead(t *testing.T) {
 		row.Body != refusedRow.Body || row.SignedPayload != refusedRow.SignedPayload {
 		t.Fatalf("the parent line's row changed when the check could be made: %+v, then %+v", refusedRow, row)
 	}
-	if again.Thread.ParentConversationID != parent || again.Thread.ParentUnverified != nil || !again.Thread.Resolved {
-		t.Fatalf("once the status can be read the person reads parent %q, unverified %+v, resolved %t; want %q, nothing unverified, resolved (failed status reads: %v)", again.Thread.ParentConversationID, again.Thread.ParentUnverified, again.Thread.Resolved, parent, reads.failures())
+	if again.Thread.ParentConversationID != parent || again.Thread.ParentSourceID != line || again.Thread.ParentCheck != nil || !again.Thread.Resolved {
+		t.Fatalf("once the status can be read the person reads parent %q, source %q, check %+v, resolved %t; want %q, the source %s, no check, resolved (failed status reads: %v)", again.Thread.ParentConversationID, again.Thread.ParentSourceID, again.Thread.ParentCheck, again.Thread.Resolved, parent, line, reads.failures())
 	}
 }
 

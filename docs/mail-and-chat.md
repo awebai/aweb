@@ -594,24 +594,30 @@ checked against its own ID chain and signed parties, and the next command
 reads again. A line from a sender with a stable ID is checked as its
 exported envelope, as `aweb verify` checks it.
 
-A setting or clear whose sender cannot be verified now (DNS, the registry's
-route, its refusal or its rate limit) does not change the parent. The thread
-keeps its last verified parent, or none, in `parent_conversation_id`, and
-`thread.parent_unverified` names the line: `message_id`, the newest such
-line; `status`, `verification_stale`; and `http_status` when the failed read
-was an HTTP answer (429, the registry's rate limit). The agent's own read of
-its line is the same: a check of itself that fails sets the field. A
-`parent: none` that could not be verified is such a line too, and takes no
-verified parent away. A later valid parent line, whether it sets or clears
-the parent, clears the field; it is `null` when nothing is pending. The same
-object is in every output that prints the thread state: `mail show --json`,
-`mail threads --state --json`, and the answers of `ask`, `answer`,
-`withdraw`, `resolve` and `reopen`. The text says so in one line under the
-parent. `thread.unknown` and the questions are untouched, and ask, answer,
-resolve and reopen work as before. A definite answer that the sender is not
-the thread's agent never sets the field: that line is ordinary mail. Only a
-verified line sets the parent; the text hides an agent's parent line by its
-key in a thread with the person in any case (above).
+Two fields beside `thread.parent_conversation_id` say where the parent comes
+from. `thread.parent_source_id` is the message ID of the last verified parent
+line, whether it set or cleared the parent: a parent with its source is a
+set parent, a source with no parent is a verified clear (or a parent that
+the client dropped as a loop), and neither means that no verified line has
+come yet. A setting or clear whose evidence cannot
+be got now (DNS, the registry's route, its refusal or its rate limit) does
+not change the parent or its source: `thread.parent_check` is
+`{"message_id": ..., "status": "unavailable"}`, with the newest such line.
+The agent's own read of its line is the same: a check of itself that fails
+sets it. A `parent: none` whose evidence cannot be got is such a line too,
+and takes no verified parent away. A later verified line, whether it sets or
+clears the parent, removes `parent_check` and is the new source. Both fields
+are absent when they have no value. The HTTP status of a failed read is
+never in the field. The fields are in every output that prints the thread
+state: `mail show --json`, `mail threads --state --json`, and the answers of
+`ask`, `answer`, `withdraw`, `resolve` and `reopen`. The text says
+`parent_check` in one line under the parent. `thread.unknown` and the
+questions are untouched, and ask, answer, resolve and reopen work as
+before. A definite answer that the sender or the responsible person is not
+the thread's (a mismatch) is a refusal, never `parent_check`: that line is
+ordinary mail. Only a verified line sets the parent or is hidden as a line;
+the text hides an agent's parent line by its key in a thread with the
+person in any case (above).
 
 The client refuses self-parenting and a loop it can verify before sending.
 The read view omits a self-parent or a loop the reader can verify. When a
@@ -736,8 +742,9 @@ If the second send fails, the command reports the new `conversation_id` and says
 message with `--conversation-id <id>` rather than repeating the opening command. On an
 existing `--conversation-id` or with `--parent none`, the parent line is sent after the
 message (or alone when no body is given). On read, `thread` carries `parent_conversation_id` (absent when none or
-cleared by `none`), and `parent_unverified`, null unless a newer parent line
-could not be verified ("Parent threads"); a person's mail starting with `parent: ` is a normal message and sets
+cleared by `none`), `parent_source_id` (the last verified parent line), and
+`parent_check` when a newer parent line's evidence could not be got
+("Parent threads"); a person's mail starting with `parent: ` is a normal message and sets
 nothing.
 
 Before any mail goes out, `--parent <conversation_id>` is refused (exit 2, nothing sent) when
