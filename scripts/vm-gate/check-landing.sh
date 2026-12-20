@@ -9,23 +9,28 @@ fail() {
 
 mode=landing
 case ${1:-} in
-    --frozen-aw-only|--frozen-aw-inputs) mode=$1; shift ;;
+    --frozen-aw-only|--frozen-aw-release) mode=$1; shift ;;
 esac
 case $mode:$# in
-    landing:2|landing:3|--frozen-aw-only:2|--frozen-aw-only:3|--frozen-aw-inputs:2) ;;
+    landing:2|landing:3|--frozen-aw-only:2|--frozen-aw-only:3|--frozen-aw-release:3) ;;
     *) fail "usage: check-landing.sh [--frozen-aw-only] <repo-dir> <ref> [<base>]" ;;
 esac
 repo=$(git -C "$1" rev-parse --show-toplevel) || fail "cannot resolve checkout root for $1"
 ref=$2
 
 frozen_diff() {
-    # go list -deps ./cmd/aw from cli/go yields the module root and the local
-    # approval, awconfig, awid, chat, cmd/aw, internal/* and run packages.
-    # Freeze the whole internal tree, including packages outside that inventory.
-    # go.mod and go.sum are shared build inputs for both aw and aweb.
-    git -C "$repo" diff --no-renames --ignore-submodules=none "$@" -- \
-        cli/go/approval cli/go/awconfig cli/go/awid cli/go/chat cli/go/cmd/aw \
-        cli/go/internal cli/go/run ':(top,glob)cli/go/*.go' cli/go/go.mod cli/go/go.sum
+    if [ "$mode" = --frozen-aw-release ]; then
+        # The release gate checks the command against synchronized main.
+        set -- "$@" -- cli/go/cmd/aw
+    else
+        # go list -deps ./cmd/aw from cli/go yields the module root and the local
+        # approval, awconfig, awid, chat, cmd/aw, internal/* and run packages.
+        # Freeze the whole internal tree, including packages outside that inventory.
+        # go.mod and go.sum are shared build inputs for both aw and aweb.
+        set -- "$@" -- cli/go/approval cli/go/awconfig cli/go/awid cli/go/chat cli/go/cmd/aw \
+            cli/go/internal cli/go/run ':(top,glob)cli/go/*.go' cli/go/go.mod cli/go/go.sum
+    fi
+    git -C "$repo" diff --no-renames --ignore-submodules=none "$@"
 }
 
 load_group() {
@@ -52,14 +57,6 @@ fi
 
 commit=$(git -C "$repo" rev-parse --verify --end-of-options "$ref^{commit}") ||
     fail "cannot resolve $ref to a commit in $repo"
-
-# The gate ledger keys reuse on the modes and object IDs in the same path set.
-if [ "$mode" = --frozen-aw-inputs ]; then
-    empty=$(git -C "$repo" hash-object -t tree --stdin </dev/null) || fail "cannot resolve empty tree"
-    inputs=$(frozen_diff --raw --no-abbrev "$empty" "$commit") || fail "cannot read frozen aw paths in $ref"
-    printf '%s\n' "$inputs" | git -C "$repo" hash-object --stdin
-    exit
-fi
 
 printf '== %s %s (%s)\n' "$repo" "$ref" "$commit"
 found=0

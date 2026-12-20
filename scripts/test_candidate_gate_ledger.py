@@ -349,9 +349,6 @@ def main() -> None:
             destination = repo / "scripts" / name
             destination.parent.mkdir(exist_ok=True)
             shutil.copy2(ROOT / "scripts" / name, destination)
-        checker = Path("scripts/vm-gate/check-landing.sh")
-        (repo / checker.parent).mkdir()
-        shutil.copy2(ROOT / checker, repo / checker)
         (repo / "candidate-gate/bin").mkdir(parents=True)
         shutil.copy2(
             ROOT / "candidate-gate/bin/docker", repo / "candidate-gate/bin/docker"

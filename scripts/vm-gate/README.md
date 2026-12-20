@@ -81,8 +81,9 @@ the dependency inventory, as in the manual landing check.
 
 `make check-aw-frozen` checks only the frozen paths in `HEAD` using local refs.
 Fast repository checks use it on the proposed `one-organisation` merge and set
-`AW_FROZEN_BASE` to the pull request's base SHA. The release gate supplies its
-synchronized main ref and keys reuse on the same paths in that baseline.
+`AW_FROZEN_BASE` to the pull request's base SHA. The release gate uses the same
+checker for its `cli/go/cmd/aw` comparison against synchronized main, matching
+the command tree that its ledger records for reuse.
 
 The three pattern groups live in [landing-patterns.txt](landing-patterns.txt).
 Change them through a reviewed tooling change.

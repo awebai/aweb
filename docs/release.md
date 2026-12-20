@@ -209,7 +209,7 @@ they create and remove their own bounded builder when none is supplied.
 release command use that same ledger. The key includes the source tree,
 effective CLI/A2A versions, explicit per-container resource overrides, and three
 parts of synchronized main that a stage reads: its product-table write
-ceilings, its frozen `aw` paths (`check-aw-frozen`) and its aw wake bundle
+ceilings, its `cli/go/cmd/aw` tree (`check-aw-frozen`) and its aw wake bundle
 (freshness holds the candidate's bundle to main's). A run given an installed
 release pair adds that pair's identity, and one given a single installed case
 (`AWEB_GATE_INSTALLED_CASE`) adds the case. Commit metadata, main's commit,

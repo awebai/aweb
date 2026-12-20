@@ -128,8 +128,9 @@ test-scripts:
 	PYTHONPYCACHEPREFIX=/tmp/pycache uv run --frozen --project server python -m unittest discover -s scripts/test-egress -p 'test_*.py' -v
 
 .PHONY: check-aw-frozen
+AW_FROZEN_MODE ?= --frozen-aw-only
 check-aw-frozen:
-	@scripts/vm-gate/check-landing.sh --frozen-aw-only . HEAD $(if $(AW_FROZEN_BASE),"$(AW_FROZEN_BASE)")
+	@scripts/vm-gate/check-landing.sh "$(AW_FROZEN_MODE)" . HEAD $(if $(AW_FROZEN_BASE),"$(AW_FROZEN_BASE)")
 
 # Package configurations own rules; the root owner compares raw findings once.
 # AST-only test-state ceiling; no package preparation, services or network.

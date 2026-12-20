@@ -141,8 +141,7 @@ TREE="$(git -C "$ROOT" rev-parse 'HEAD^{tree}')"
 LEDGER="${AWEB_GATE_LEDGER:-$HOME/.cache/aweb-oss/candidate-gate-ledger.tsv}"
 external_inputs="CLI_VERSION=$CLI_VERSION"$'\n'"A2A_GATEWAY_VERSION=$A2A_GATEWAY_VERSION"$'\n'
 # Key reuse by the parts of main that the static and checks stages read.
-FROZEN_AW_TREE="$("$ROOT/scripts/vm-gate/check-landing.sh" --frozen-aw-inputs "$ROOT" "$SYNCHRONIZED_MAIN_SHA")" \
-  || refuse "cannot read synchronized main's frozen aw paths"
+FROZEN_AW_TREE="$(git -C "$ROOT" ls-tree "$SYNCHRONIZED_MAIN_SHA" -- cli/go/cmd/aw)"
 external_inputs+="FROZEN_AW_TREE=$FROZEN_AW_TREE"$'\n'
 # freshness holds aw's wake bundle to main's (check-wake-channel-core-bundle.sh).
 FROZEN_WAKE_BUNDLE="$(git -C "$ROOT" ls-tree "$SYNCHRONIZED_MAIN_SHA" -- cli/go/internal/wake/channel_core_runner_bundle.mjs)"

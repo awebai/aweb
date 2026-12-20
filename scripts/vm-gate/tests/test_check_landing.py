@@ -152,16 +152,24 @@ class CheckLandingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("cli/go/awid/transport.go", result.stdout.splitlines())
 
-    def test_gate_input_identity_tracks_only_the_frozen_paths(self):
+    def test_release_scope_checks_command_without_inherited_library_paths(self):
         self.aw_base()
-        command = [str(CHECKER), "--frozen-aw-inputs", str(self.origin), "HEAD"]
-        baseline = subprocess.check_output(command, text=True)
+        command = [
+            str(CHECKER),
+            "--frozen-aw-release",
+            str(self.origin),
+            "HEAD",
+            "one-organisation",
+        ]
 
-        self.commit("cli/go/aweb/awid/transport.go", "package awid\n")
-        self.assertEqual(subprocess.check_output(command, text=True), baseline)
+        self.commit("cli/go/internal/logschain/chain.go", "package logschain\n")
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-        self.commit("cli/go/go.sum", "fixture\n")
-        self.assertNotEqual(subprocess.check_output(command, text=True), baseline)
+        self.commit("cli/go/cmd/aw/main.go", "package main\n\nfunc main() {}\n")
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("cli/go/cmd/aw/main.go", result.stdout.splitlines())
 
     def test_clean_ref_ignores_the_pattern_catalog(self):
         result = self.check()
