@@ -505,11 +505,13 @@ async def test_a_scope_holds_nothing_between_its_statements(managers):
 @pytest.mark.asyncio
 async def test_holders_name_the_code_that_holds_each_connection(managers):
     aweb_db, _ = managers
-    track_connection_holders(lambda: "the holder")
+    # Put back the reader the guard installed, or the guard is off for every
+    # later test in this process.
+    installed = track_connection_holders(lambda: "the holder")
     try:
         async with aweb_db.transaction():
             async with aweb_db.acquire():
                 assert connection_holders() == ("the holder", "the holder")
         assert connection_holders() == ()
     finally:
-        track_connection_holders(None)
+        track_connection_holders(installed)

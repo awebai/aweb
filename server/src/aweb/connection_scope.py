@@ -195,13 +195,17 @@ def connection_holders() -> tuple[str, ...]:
     return _held_by.get()
 
 
-def track_connection_holders(reader: Optional[Callable[[], str]]) -> None:
+def track_connection_holders(
+    reader: Optional[Callable[[], str]],
+) -> Optional[Callable[[], str]]:
     """Name each holder with reader() when it takes its connection, or stop.
 
-    For a guard in tests: reading the caller costs a stack walk per acquire.
+    Returns the reader it replaces, for the caller to put back. For a guard in
+    tests: reading the caller costs a stack walk per acquire.
     """
     global _holder_reader
-    _holder_reader = reader
+    previous, _holder_reader = _holder_reader, reader
+    return previous
 
 
 @asynccontextmanager
