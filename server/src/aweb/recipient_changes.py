@@ -126,6 +126,7 @@ async def append_change_targets(tx, targets: Iterable[ChangeTarget]):
         [target.actor_id for target in targets],
     )
     record_sequence_wakes(rows)
+    return rows
 
 
 async def read_change_heads(db, keys: Iterable[str]) -> dict[str, int]:

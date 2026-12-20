@@ -618,6 +618,7 @@ async def _sequenced_events(
     positions = decode_change_cursor(after, keys)
     last_checkpoint = None
     next_waiting_poll = monotonic() + EVENTS_RECONCILE_INTERVAL
+    bootstrap_closed = False
 
     async def chat_state(session_id: UUID):
         state = (await snapshot({"chat"}, session_id=session_id))["chat"]
@@ -686,8 +687,17 @@ async def _sequenced_events(
     async def bootstrap(heads):
         # Take the head before opening the maintained state view. Commits
         # during the reset then remain in replay; snapshot overlap is harmless.
+        nonlocal bootstrap_closed
         current = await snapshot(set(STREAM_KINDS))
         while True:
+            reason = await guard.reason()
+            if reason:
+                bootstrap_closed = True
+                yield grant_terminal_sse(reason)
+                return
+            if datetime.now(timezone.utc) >= deadline:
+                bootstrap_closed = True
+                return
             for event in changes(current):
                 if agent_event_allowed(identity, event):
                     yield _sse_frame(event)
@@ -702,6 +712,8 @@ async def _sequenced_events(
         positions = await read_change_heads(aweb_db, keys)
         async for frame in bootstrap(positions):
             yield frame
+        if bootstrap_closed:
+            return
         last_checkpoint = encode_change_cursor(positions)
     while datetime.now(timezone.utc) < deadline:
         reason = await guard.reason()
@@ -713,6 +725,8 @@ async def _sequenced_events(
             positions = page.heads
             async for frame in bootstrap(positions):
                 yield frame
+            if bootstrap_closed:
+                return
             last_checkpoint = encode_change_cursor(positions)
             continue
         for change in page.changes:
@@ -723,6 +737,12 @@ async def _sequenced_events(
             if datetime.now(timezone.utc) >= deadline:
                 return
             events = await project(change)
+            reason = await guard.reason()
+            if reason:
+                yield grant_terminal_sse(reason)
+                return
+            if datetime.now(timezone.utc) >= deadline:
+                return
             cursor = encode_change_cursor(
                 {**positions, change.recipient_key: change.seq}
             )
@@ -743,6 +763,10 @@ async def _sequenced_events(
                 last_checkpoint = cursor
         if any(positions[key] < seq for key, seq in page.heads.items()):
             continue
+        reason = await guard.reason()
+        if reason:
+            yield grant_terminal_sse(reason)
+            return
         cursor = encode_change_cursor(positions)
         if cursor != last_checkpoint:
             yield _sse_frame({"type": "cursor", "cursor": cursor})
