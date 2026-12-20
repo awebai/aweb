@@ -8,6 +8,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -60,7 +61,7 @@ func newWakeServiceCommand() *cobra.Command {
 					case status.PID == 0:
 						return fmt.Sprintf("The wake service is installed (%s) and not running.\n", status.Path)
 					default:
-						return fmt.Sprintf("The wake service is running (pid %d, %s).\n", status.PID, status.Path)
+						return fmt.Sprintf("The wake service is running (pid %d, %s).\n", status.PID, status.Path) + keyHolderLines(status.Broker.KeyHolder)
 					}
 				})
 			},
@@ -189,7 +190,7 @@ func bareWakeService() (wakeservice.Service, error) {
 				// A broker that does not answer is not running.
 				return wakeservice.Daemon{}, err
 			}
-			return wakeservice.Daemon{Running: status.DaemonRunning, PID: status.DaemonPID, Version: status.DaemonVersion, Commit: status.DaemonCommit}, nil
+			return wakeservice.Daemon{Running: status.DaemonRunning, PID: status.DaemonPID, Version: status.DaemonVersion, Commit: status.DaemonCommit, KeyHolder: status.KeyHolder}, nil
 		},
 	}, nil
 }
@@ -244,4 +245,23 @@ func serviceRefusal(err error) error {
 		exit = 1
 	}
 	return &refusal{code: typed.Code, message: typed.Message, exit: exit}
+}
+
+// keyHolderLines is what the running service's key holder reports, for a
+// person: the teams it holds and where, or why none, and its last error.
+func keyHolderLines(holder *wake.KeyHolderStatus) string {
+	if holder == nil {
+		return "Its key holder has reported nothing: this broker predates the report, or the holder has not started.\n"
+	}
+	var lines strings.Builder
+	if len(holder.Teams) == 0 {
+		fmt.Fprintf(&lines, "Its key holder holds no team's key: %s.\n", holder.None)
+	}
+	for _, team := range holder.Teams {
+		fmt.Fprintf(&lines, "Its key holder holds %s, read at %s.\n", team.TeamID, team.Registry)
+	}
+	if holder.LastError != "" {
+		fmt.Fprintf(&lines, "Its key holder's last error, at %s: %s\n", holder.LastErrorAt.Format(time.RFC3339), holder.LastError)
+	}
+	return lines.String()
 }

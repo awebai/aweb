@@ -89,7 +89,9 @@ class NoOpRateLimiter(RateLimiter):
 class MemoryFixedWindowRateLimiter(RateLimiter):
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
-        self._counts: dict[str, tuple[int, int]] = {}
+        # map key -> (window id, count, the window's reset epoch). Window ids
+        # are in each bucket's own units, so pruning compares reset epochs.
+        self._counts: dict[str, tuple[int, int, int]] = {}
         self._last_prune = 0.0
 
     async def hit(
@@ -102,9 +104,8 @@ class MemoryFixedWindowRateLimiter(RateLimiter):
 
         async with self._lock:
             if now - self._last_prune > 60:
-                cutoff = window_id - 1
-                for k, (w, _c) in list(self._counts.items()):
-                    if w < cutoff:
+                for k, (_w, _c, reset) in list(self._counts.items()):
+                    if reset <= now:
                         del self._counts[k]
                 self._last_prune = now
 
@@ -114,7 +115,7 @@ class MemoryFixedWindowRateLimiter(RateLimiter):
             else:
                 count = stored[1]
             count += 1
-            self._counts[map_key] = (window_id, count)
+            self._counts[map_key] = (window_id, count, reset_epoch)
 
         allowed = count <= limit
         remaining = max(0, limit - count)
@@ -133,7 +134,7 @@ class MemoryFixedWindowRateLimiter(RateLimiter):
         async with self._lock:
             stored = self._counts.get(map_key)
             if stored is not None and stored[0] == window_id and stored[1] > 0:
-                self._counts[map_key] = (window_id, stored[1] - 1)
+                self._counts[map_key] = (window_id, stored[1] - 1, stored[2])
 
 
 class RedisFixedWindowRateLimiter(RateLimiter):
