@@ -652,6 +652,12 @@ func findSessionWithOptions(ctx context.Context, client *awid.Client, targetAlia
 		targetAlias != rawTarget &&
 		!strings.Contains(targetAlias, "/")
 	requireUniqueConcreteAlias := bareAliasTarget
+	if !bareAliasTarget {
+		// A DID or an address is a key: the server reads the caller's
+		// sessions with it (aweb-aegq.4.10.1), and the rules below choose
+		// among them as they did among every session.
+		return findSessionByParticipant(ctx, client, []string{rawTarget, targetAlias}, targetAlias, requireUniqueExact, choice)
+	}
 	// Session selection needs routing metadata, not decrypted previews from
 	// every pending conversation (including unrelated ones).
 	var pendingResp awid.ChatPendingResponse
@@ -776,8 +782,11 @@ type sessionCandidate struct {
 	participantDIDs      []string
 	participantAddresses []string
 	senderWaiting        bool
-	activity             string
-	size                 int
+	// active marks a session with unread messages or a waiting other party:
+	// a pending one.
+	active   bool
+	activity string
+	size     int
 }
 
 func pendingCandidates(items []awid.ChatPendingItem) []sessionCandidate {
@@ -785,7 +794,7 @@ func pendingCandidates(items []awid.ChatPendingItem) []sessionCandidate {
 	for _, p := range items {
 		out = append(out, sessionCandidate{sessionID: p.SessionID, teamID: p.TeamID, participants: p.Participants,
 			participantDIDs: p.ParticipantDIDs, participantAddresses: p.ParticipantAddresses, senderWaiting: p.SenderWaiting,
-			activity: p.LastActivity, size: participantIdentityCount(p.Participants, p.ParticipantDIDs, p.ParticipantAddresses)})
+			active: true, activity: p.LastActivity, size: participantIdentityCount(p.Participants, p.ParticipantDIDs, p.ParticipantAddresses)})
 	}
 	return out
 }
@@ -795,6 +804,7 @@ func listedCandidates(items []awid.ChatSessionItem) []sessionCandidate {
 	for _, s := range items {
 		out = append(out, sessionCandidate{sessionID: s.SessionID, teamID: s.TeamID, participants: s.Participants,
 			participantDIDs: s.ParticipantDIDs, participantAddresses: s.ParticipantAddresses,
+			senderWaiting: s.SenderWaiting, active: s.UnreadCount > 0 || s.SenderWaiting,
 			activity: sessionActivity(s), size: participantIdentityCount(s.Participants, s.ParticipantDIDs, s.ParticipantAddresses)})
 	}
 	return out
@@ -874,32 +884,116 @@ func findSessionByConfirmedDID(ctx context.Context, client *awid.Client, did str
 		}
 		return false
 	}
-	var pendingResp awid.ChatPendingResponse
-	if err := client.Get(ctx, "/v1/chat/pending", &pendingResp); err != nil {
-		return "", false, fmt.Errorf("getting pending chats: %w", err)
+	candidates, err := participantCandidates(ctx, client, append(dids, address))
+	if err != nil {
+		return "", false, err
 	}
-	var best sessionCandidate
-	for _, candidate := range pendingCandidates(pendingResp.Pending) {
-		if hasParticipant(candidate.participants, candidate.participantDIDs, candidate.participantAddresses) && candidate.betterThan(best, choice) {
-			best = candidate
-		}
-	}
+	// The server reads by key; an older one ignores the filter, so each
+	// session's participants are still checked here.
+	best := chooseCandidate(candidates, func(c sessionCandidate) bool {
+		return hasParticipant(c.participants, c.participantDIDs, c.participantAddresses)
+	}, choice)
 	if best.sessionID != "" {
 		return best.sessionID, best.senderWaiting, nil
 	}
-	sessionsResp, err := client.ChatListSessions(ctx)
+	return "", false, fmt.Errorf("no conversation found with %s", did)
+}
+
+// findSessionByParticipant is findSessionWithOptions for a target that is a
+// DID or an address: its sessions are read by key, for each of identifiers
+// (aweb-aegq.4.10.1), and exactParticipantMatch chooses among them as it did
+// among every session: an active one first (unread or its other party
+// waiting), then any.
+func findSessionByParticipant(ctx context.Context, client *awid.Client, identifiers []string, targetAlias string, requireUniqueExact bool, choice sessionChoice) (string, bool, error) {
+	candidates, err := participantCandidates(ctx, client, identifiers)
 	if err != nil {
-		return "", false, fmt.Errorf("listing chat sessions: %w", err)
+		return "", false, err
 	}
-	for _, candidate := range listedCandidates(sessionsResp.Sessions) {
-		if hasParticipant(candidate.participants, candidate.participantDIDs, candidate.participantAddresses) && candidate.betterThan(best, choice) {
-			best = candidate
+	rule := candidateRule{match: exactParticipantMatch, requireUnique: requireUniqueExact, trackIdentity: true}
+	for _, active := range []bool{true, false} {
+		var best sessionCandidate
+		matchCount := 0
+		identityKeys := []string{}
+		for _, candidate := range candidates {
+			if (active && !candidate.active) || !rule.match(candidate.participants, candidate.participantDIDs, candidate.participantAddresses, targetAlias) {
+				continue
+			}
+			matchCount++
+			identityKeys = appendUniqueFold(identityKeys, matchedParticipantIdentityKeys(candidate.participants, candidate.participantDIDs, candidate.participantAddresses, targetAlias)...)
+			if candidate.betterThan(best, choice) {
+				best = candidate
+			}
+		}
+		if rule.requireUnique && matchCount > 1 {
+			if len(identityKeys) > 1 {
+				identityKeys = normalizeMatchedIdentityKeys(ctx, client, identityKeys)
+			}
+			if len(identityKeys) != 1 {
+				return "", false, ambiguousConversation(targetAlias)
+			}
+		}
+		if best.sessionID != "" {
+			return best.sessionID, best.senderWaiting, nil
 		}
 	}
-	if best.sessionID != "" {
-		return best.sessionID, false, nil
+	return "", false, fmt.Errorf("no conversation found with %s", targetAlias)
+}
+
+// participantFilterValue reports whether value is one the server's
+// participant filter accepts: a did:aw, a did:key or an address.
+func participantFilterValue(value string) bool {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "did:aw:") || strings.HasPrefix(value, "did:key:z") {
+		return true
 	}
-	return "", false, fmt.Errorf("no conversation found with %s", did)
+	parts := strings.Split(value, "/")
+	return !strings.HasPrefix(value, "did:") && len(parts) == 2 && parts[0] != "" && parts[1] != "" &&
+		!strings.ContainsAny(value, " \t\r\n")
+}
+
+// participantCandidates is every session of the caller's that has one of
+// identifiers, read by key (aweb-aegq.4.10.1), each session once. Values the
+// filter does not accept are skipped.
+func participantCandidates(ctx context.Context, client *awid.Client, identifiers []string) ([]sessionCandidate, error) {
+	seen := map[string]bool{}
+	var out []sessionCandidate
+	for _, identifier := range appendUniqueFold(nil, identifiers...) {
+		if !participantFilterValue(identifier) {
+			continue
+		}
+		items, err := client.ChatSessionsWithParticipant(ctx, identifier)
+		if err != nil {
+			return nil, fmt.Errorf("listing chat sessions with %s: %w", identifier, err)
+		}
+		for _, candidate := range listedCandidates(items) {
+			if seen[candidate.sessionID] {
+				continue
+			}
+			seen[candidate.sessionID] = true
+			out = append(out, candidate)
+		}
+	}
+	return out, nil
+}
+
+// chooseCandidate is the best candidate that matches: an active one (unread,
+// or its other party waiting) first, then any.
+func chooseCandidate(candidates []sessionCandidate, match func(sessionCandidate) bool, choice sessionChoice) sessionCandidate {
+	for _, active := range []bool{true, false} {
+		var best sessionCandidate
+		for _, candidate := range candidates {
+			if (active && !candidate.active) || !match(candidate) {
+				continue
+			}
+			if candidate.betterThan(best, choice) {
+				best = candidate
+			}
+		}
+		if best.sessionID != "" {
+			return best
+		}
+	}
+	return sessionCandidate{}
 }
 
 // buildMessages converts ChatMessage slice to Event slice.
@@ -1608,6 +1702,38 @@ func HistoryBySession(ctx context.Context, client *awid.Client, sessionID string
 	}, nil
 }
 
+// MaxPendingPages bounds how many pages of pending conversations a read
+// follows; past it the result says more remain (aweb-aegq.4.10).
+const MaxPendingPages = 20
+
+// pendingPageSize is the page a pending read asks for: the server's maximum.
+const pendingPageSize = 500
+
+// pendingPages reads the pending conversations page by page, following
+// next_cursor, up to MaxPendingPages. moreRemain is true when the server
+// still had more. An older server sends one unpaged list.
+func pendingPages(ctx context.Context, client *awid.Client, params awid.ChatPendingParams) (resp *awid.ChatPendingResponse, moreRemain bool, err error) {
+	if params.Limit == 0 {
+		params.Limit = pendingPageSize
+	}
+	for page := 0; page < MaxPendingPages; page++ {
+		next, err := client.ChatPendingWithParams(ctx, params)
+		if err != nil {
+			return nil, false, fmt.Errorf("getting pending chats: %w", err)
+		}
+		if resp == nil {
+			resp = next
+		} else {
+			resp.Pending = append(resp.Pending, next.Pending...)
+		}
+		if !next.HasMore || strings.TrimSpace(next.NextCursor) == "" {
+			return resp, false, nil
+		}
+		params.Cursor = next.NextCursor
+	}
+	return resp, true, nil
+}
+
 // Pending lists conversations with unread messages.
 func Pending(ctx context.Context, client *awid.Client) (*PendingResult, error) {
 	return PendingWithParams(ctx, client, awid.ChatPendingParams{})
@@ -1616,14 +1742,15 @@ func Pending(ctx context.Context, client *awid.Client) (*PendingResult, error) {
 // PendingWithParams is Pending with the listing's handling of previews this
 // identity cannot decrypt.
 func PendingWithParams(ctx context.Context, client *awid.Client, params awid.ChatPendingParams) (*PendingResult, error) {
-	resp, err := client.ChatPendingWithParams(ctx, params)
+	resp, moreRemain, err := pendingPages(ctx, client, params)
 	if err != nil {
-		return nil, fmt.Errorf("getting pending chats: %w", err)
+		return nil, err
 	}
 
 	result := &PendingResult{
 		Pending:         make([]PendingConversation, 0, len(resp.Pending)),
 		MessagesWaiting: resp.MessagesWaiting,
+		MoreRemain:      moreRemain,
 	}
 	for _, p := range resp.Pending {
 		mappedAddress, mappedStableID, mappedDID := pendingParticipantIdentityByLastFrom(
@@ -1753,9 +1880,9 @@ func ShowPendingConfirmed(ctx context.Context, client *awid.Client, targetAlias 
 		return nil, err
 	}
 
-	pendingResp, err := client.ChatPending(ctx)
+	pendingResp, _, err := pendingPages(ctx, client, awid.ChatPendingParams{})
 	if err != nil {
-		return nil, fmt.Errorf("getting pending chats: %w", err)
+		return nil, err
 	}
 
 	for _, p := range pendingResp.Pending {

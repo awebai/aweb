@@ -72,11 +72,37 @@ func (m *mockHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // an empty list.
 func newMockServer(handlers map[string]http.HandlerFunc) *httptest.Server {
 	if _, ok := handlers["GET /v1/chat/sessions"]; !ok {
-		handlers["GET /v1/chat/sessions"] = func(w http.ResponseWriter, _ *http.Request) {
-			jsonResponse(w, awid.ChatListSessionsResponse{Sessions: []awid.ChatSessionItem{}})
+		pending := handlers["GET /v1/chat/pending"]
+		handlers["GET /v1/chat/sessions"] = func(w http.ResponseWriter, r *http.Request) {
+			jsonResponse(w, awid.ChatListSessionsResponse{Sessions: sessionsOfPending(pending, r)})
 		}
 	}
 	return httptest.NewServer(&mockHandler{handlers: handlers})
+}
+
+// sessionsOfPending is the session list a server holding pending's sessions
+// gives: every pending session is one of the caller's sessions, with its
+// unread count and waiting party. Like an older server, it ignores the
+// participant filter, so a lookup's own participant check is exercised too.
+func sessionsOfPending(pending http.HandlerFunc, r *http.Request) []awid.ChatSessionItem {
+	sessions := []awid.ChatSessionItem{}
+	if pending == nil {
+		return sessions
+	}
+	recorder := httptest.NewRecorder()
+	pending(recorder, httptest.NewRequest(http.MethodGet, "/v1/chat/pending", nil).WithContext(r.Context()))
+	var resp awid.ChatPendingResponse
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &resp) != nil {
+		return sessions
+	}
+	for _, item := range resp.Pending {
+		sessions = append(sessions, awid.ChatSessionItem{
+			SessionID: item.SessionID, TeamID: item.TeamID, Participants: item.Participants,
+			ParticipantDIDs: item.ParticipantDIDs, ParticipantAddresses: item.ParticipantAddresses,
+			LastActivity: item.LastActivity, SenderWaiting: item.SenderWaiting, UnreadCount: item.UnreadCount,
+		})
+	}
+	return sessions
 }
 
 func mustClient(t *testing.T, url string) *awid.Client {
