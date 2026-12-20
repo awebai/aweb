@@ -66,9 +66,9 @@ from aweb.service_errors import ServiceError
 from aweb.recipient_changes import (
     decode_change_cursor,
     encode_change_cursor,
+    oldest_change_position_time,
     read_change_heads,
     read_recipient_changes,
-    wait_resume_after,
 )
 from aweb.team_auth_deps import (
     TeamIdentity,
@@ -756,7 +756,14 @@ async def _sequenced_events(
             # Apply the correction frames before any newer journal checkpoint.
             # A disconnect between frames must resume with the original bound.
             if agent_event_allowed(identity, {"type": "actionable_chat"}):
-                after_wait = await wait_resume_after(aweb_db, resume_positions)
+                anchor = await oldest_change_position_time(aweb_db, resume_positions)
+                # A checkpoint can arrive after a wait expires and before the
+                # stream reconciles it. Include waits from that stream's lifetime.
+                after_wait = (
+                    anchor - timedelta(seconds=STREAM_MAX_DURATION_SECONDS)
+                    if anchor is not None
+                    else datetime.min.replace(tzinfo=timezone.utc)
+                )
                 async for current in resume_chat(after_wait):
                     reason = await guard.reason()
                     if reason:

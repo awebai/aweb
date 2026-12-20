@@ -1038,11 +1038,13 @@ async def test_events_cursor_replays_only_new_mail_after_disconnect(privacy_app)
 
 
 @pytest.mark.parametrize(
-    "explicit_wait", [True, False], ids=["send-wait", "listener-only"]
+    ("explicit_wait", "late_checkpoint"),
+    [(True, False), (False, False), (True, True)],
+    ids=["send-wait", "listener-only", "late-checkpoint"],
 )
 @pytest.mark.asyncio
 async def test_events_cursor_corrects_wait_that_expired_while_disconnected(
-    privacy_app, explicit_wait, monkeypatch
+    privacy_app, explicit_wait, late_checkpoint, monkeypatch
 ):
     from aweb.messaging.waiting import register_waiting
     from aweb.routes import events as events_route
@@ -1058,7 +1060,9 @@ async def test_events_cursor_corrects_wait_that_expired_while_disconnected(
         for alias in ("alice", "carol"):
             payload = {"to_aliases": ["bob"], "message": alias}
             if explicit_wait:
-                payload["wait_seconds"] = 60
+                payload["wait_seconds"] = (
+                    4 if late_checkpoint and alias == "alice" else 60
+                )
             response = await request_as(
                 env,
                 alias=alias,
@@ -1100,6 +1104,11 @@ async def test_events_cursor_corrects_wait_that_expired_while_disconnected(
                     is not None
                 )
 
+        expired, still_waiting = sessions["alice"], sessions["carol"]
+        if late_checkpoint:
+            # Hold the reconcile clock while polling continues to deliver mail.
+            waiting_clock = events_route.monotonic()
+            monkeypatch.setattr(events_route, "monotonic", lambda: waiting_clock)
         async with _http_events(env, after="") as (frames, _):
             assert (await _next_named(frames, "actionable_mail"))[
                 "message_id"
@@ -1115,20 +1124,38 @@ async def test_events_cursor_corrects_wait_that_expired_while_disconnected(
             assert all(frame["wake_mode"] == "interrupt" for frame in waiting.values())
             checkpoint = await _next_named(frames, "cursor")
             assert checkpoint["reset"]
+            if late_checkpoint:
+                time_left = await env.db.fetch_value(
+                    """
+                    SELECT max(wait_expires_at) - now()
+                    FROM {{tables.chat_participant_state}} WHERE session_id = $1
+                    """,
+                    UUID(expired),
+                )
+                await asyncio.sleep(max(0, time_left.total_seconds()))
+                await env.redis.zadd(
+                    f"chat:waiting:{expired}", {waiting_dids["alice"]: 1}
+                )
+                committed = await _send_mail(
+                    env, "checkpoint before the next Redis check"
+                )
+                assert (await _next_named(frames, "actionable_mail"))[
+                    "message_id"
+                ] == committed["message_id"]
+                checkpoint = await _next_named(frames, "cursor")
 
-        # Expiry is Redis-only. The disconnected consumer gets no mutation to replay.
-        expired, still_waiting = sessions["alice"], sessions["carol"]
+        # A disconnected consumer gets no mutation to replay for Redis expiry.
         journal_size = await env.db.fetch_value(
             "SELECT count(*) FROM {{tables.recipient_changes}}"
         )
-        await env.redis.zadd(f"chat:waiting:{expired}", {waiting_dids["alice"]: 1})
+        if not late_checkpoint:
+            await env.redis.zadd(f"chat:waiting:{expired}", {waiting_dids["alice"]: 1})
         assert (
             await env.db.fetch_value(
                 "SELECT count(*) FROM {{tables.recipient_changes}}"
             )
             == journal_size
         )
-
         async with _http_events(env) as (frames, _):
             current = {
                 frame["session_id"]: frame

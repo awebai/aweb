@@ -249,6 +249,8 @@ mode replays from its last position. Both modes still reconcile waiting
 presence for their pending sessions because waiting can expire without a
 write. On a valid cursor resume, the server reads maintained wait candidates
 in bounded pages to correct waits that could have expired while disconnected.
+The candidate window also overlaps the previous stream's maximum lifetime
+because a cursor can advance before its next waiting reconcile.
 Those correction frames carry no new sequence and precede a newer journal checkpoint.
 Consumed control signals are never replayed.
 
