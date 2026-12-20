@@ -197,7 +197,7 @@ async def _current_actionable_mail(
     aweb_db,
     *,
     inbox_dids: list[str],
-    mail_scope: MailSuccessionScope,
+    mail_scope: MailSuccessionScope | None,
     message_id: UUID | None = None,
 ) -> list[dict[str, Any]]:
     """Read a specific unread incoming message or a bounded inbox snapshot."""
@@ -208,6 +208,7 @@ async def _current_actionable_mail(
     """
     incoming = exact_incoming_mail_sql("$1")
     if message_id is None:
+        assert mail_scope is not None
         recipient_dids = list(dict.fromkeys([*inbox_dids, *mail_scope.recipient_dids]))
         window = f"""
             SELECT inbox.*
@@ -861,7 +862,7 @@ async def _sse_agent_events(
         current: dict[str, list[dict[str, Any]]] = {}
         if "mail" in kinds:
             nonlocal mail_scope
-            if mail_scope is None:
+            if message_id is None and mail_scope is None:
                 mail_scope = await load_mail_succession_scope(
                     aweb_db, viewer_dids=viewer_dids
                 )
