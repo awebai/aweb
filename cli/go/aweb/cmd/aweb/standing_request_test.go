@@ -426,3 +426,44 @@ func awaitSystemResolver(t *testing.T, ctx context.Context, domain, controller s
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// Another process reading or writing the home holds its lock while this one
+// acquires standing: publishing the statement for other processes is skipped,
+// and the statement, verified for this process's exact credential, is used
+// all the same. Two receivers starting on one home failed here with "member
+// standing: lock is held by another process" (aweb-adyx.25.5).
+func TestStandingIsUsedWhenAnotherProcessHoldsTheHome(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true")
+	key := newKey(t)
+	cert := world.admit(t, ctx, "seat", key)
+	connectMember(t, ctx, world.stack.ServerURL, key, cert)
+	home := boundMemberWithoutStanding(t, world, "seat", key, cert, world.stack.ServerURL)
+	selected, err := standinghome.LoadSignedService(home, world.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reader, err := awconfig.TryLockShared(filepath.Join(home.Root, standinghome.MarkerFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &teamStandingSource{home: home, signed: selected, registry: world.registry}
+	statements, err := source.Statements(ctx)
+	_ = reader.Close()
+	if err != nil || len(statements) != 1 {
+		t.Fatalf("standing while another process holds the home: %v", err)
+	}
+	if source.cached == nil {
+		t.Fatal("the acquired statement was not kept for this process")
+	}
+	again, err := standinghome.LoadSignedService(home, world.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Membership.Standing != nil {
+		t.Fatal("published under another process's lock")
+	}
+}
