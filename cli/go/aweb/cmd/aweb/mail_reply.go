@@ -31,7 +31,7 @@ const maxBodyFileBytes int64 = 10 << 20
 // The client is the team client; aw's identity-only fallback for a rotated
 // global key, and its local communication logs, are not in this client.
 func newMailReplyCmd() *cobra.Command {
-	var subject, body, bodyFile, priority, human, humanDomain, draftMessageID string
+	var subject, body, bodyFile, priority, human, humanDomain, draftMessageID, chosenID string
 	var e2ee, plaintext bool
 	cmd := &cobra.Command{
 		Use:   "reply <message-id>",
@@ -58,6 +58,13 @@ func newMailReplyCmd() *cobra.Command {
 			}
 			if draftMessageID != "" && e2ee {
 				return errors.New(draftsWerePlaintext)
+			}
+			messageIDChosen, err := chosenMessageID(cmd, chosenID)
+			if err != nil {
+				return err
+			}
+			if messageIDChosen != "" && draftMessageID != "" && messageIDChosen != draftMessageID {
+				return usage("--message-id and --draft-message-id name one mail: give the same ID, or one of them; nothing was sent")
 			}
 			text, err := resolveMailBody(body, bodyFile)
 			if err != nil {
@@ -111,6 +118,7 @@ func newMailReplyCmd() *cobra.Command {
 				// The mail that replaces its live drafts has their message ID.
 				MessageID: draftMessageID,
 			}
+			chooseMessageID(req, messageIDChosen)
 			if decision.Encrypt && source.Encrypted != nil {
 				if source.MessageID != messageID {
 					return fmt.Errorf("reply source does not match requested message %s", messageID)
@@ -126,11 +134,14 @@ func newMailReplyCmd() *cobra.Command {
 			}
 			resp, err := c.SendMessageByIdentity(ctx, req)
 			if err != nil {
-				return err
+				return chosenSendError(err)
 			}
 			// As in aw, a failed acknowledgement does not fail a sent reply.
 			_, _ = c.AckMessage(ctx, messageID)
 			return printOutput(cmd, resp, func(any) string {
+				if line := sentBeforeLine(resp); line != "" {
+					return line
+				}
 				return fmt.Sprintf("Sent mail in conversation %s (message_id=%s)\n", conversationID, resp.MessageID)
 			})
 		},
@@ -141,6 +152,7 @@ func newMailReplyCmd() *cobra.Command {
 	cmd.Flags().StringVar(&body, "body", "", "Body (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the message body from this file")
 	cmd.Flags().StringVar(&priority, "priority", "normal", "Priority: low|normal|high|urgent")
+	addMessageIDFlag(cmd, &chosenID)
 	cmd.Flags().StringVar(&draftMessageID, "draft-message-id", "", "Send this reply with the message ID of its live drafts (aweb mail draft), so that it replaces them")
 	cmd.Flags().BoolVar(&plaintext, "plaintext", false, "Send explicit server-readable plaintext mail, even when replying to encrypted mail")
 	cmd.Flags().BoolVar(&e2ee, "e2ee", false, "Send E2E encrypted mail (default for an encrypted source); fails closed if encryption keys are missing")
