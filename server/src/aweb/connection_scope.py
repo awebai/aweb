@@ -36,10 +36,11 @@ from typing import Any, AsyncIterator, Optional
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
-from pgdbm import AsyncDatabaseManager
+from pgdbm import AsyncDatabaseManager, DatabaseConfig, TransactionManager
 
 IDLE_PARK_SECONDS = 0.01
 ACQUIRE_TIMEOUT_SECONDS = 10.0
+_DEFAULT_LOCK_TIMEOUT_MS = int(DatabaseConfig().get_server_settings()["lock_timeout"])
 
 
 class DatabaseUnavailable(HTTPException):
@@ -175,6 +176,25 @@ def request_memo() -> Optional[dict[str, Any]]:
 
 class DatabaseManager(AsyncDatabaseManager):
     """A pgdbm manager that lends the active connection scope's connection."""
+
+    def __init__(
+        self, *args: Any, ensure_lock_timeout: bool = False, **kwargs: Any
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._ensure_lock_timeout = ensure_lock_timeout
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[TransactionManager]:
+        async with super().transaction() as tx:
+            # A borrowed or transaction-pooled connection can lack pgdbm's
+            # startup settings. Scope the existing default to our transaction
+            # and preserve any finite timeout the host configured.
+            if (
+                self._ensure_lock_timeout
+                and await tx.fetch_value("SHOW lock_timeout") == "0"
+            ):
+                await tx.execute(f"SET LOCAL lock_timeout = {_DEFAULT_LOCK_TIMEOUT_MS}")
+            yield tx
 
     @asynccontextmanager
     async def acquire(self) -> AsyncIterator[Any]:
