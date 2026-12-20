@@ -69,8 +69,12 @@ Use this check for landings to aweb `one-organisation` and pilot `main`.
 Supply the proposed commit SHA or a ref that resolves to it. The checker
 finds the checkout root, fetches `origin` with pruning, and resolves the ref to
 a commit. It reports matching paths and line numbers from that commit's tree.
-Exit 0 means no matches, 1 means there are findings for landing review, and 2
-means the checker could not complete the scan.
+In aweb, it also lists each changed frozen `aw` path since the merge base with
+`origin/one-organisation`, including the shared `cli/go/go.mod` and
+`cli/go/go.sum` build inputs. Pass a third argument to compare against a specific
+base commit or ref. A repository containing the client needs one of these bases.
+Exit 0 means no findings, 1 means there are findings for landing review, and 2
+means the checker could not complete the check.
 
 The three pattern groups live in [landing-patterns.txt](landing-patterns.txt).
 Change them through a reviewed tooling change.
