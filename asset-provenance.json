@@ -1,0 +1,20 @@
+{
+  "upstream_repo": "awebai/aw",
+  "release_tag": "v1.36.60",
+  "release_commit": "81e1f4ef9b1ca1f1e7cdd5611d4f5f80df1dbab5",
+  "release_url": "https://github.com/awebai/aw/releases/tag/v1.36.60",
+  "archive": "aw_1.36.60_linux_amd64.tar.gz",
+  "archive_sha256": "217a182aab9b75cb2d89e28642896ba816463a5e7819ec880d8b1ce2d29f644c",
+  "checksums_sha256": "d843aca92d33d3fa48df83e0531988abee736a228b089e483b89a5ed51abd8db",
+  "archive_bytes": 14012844,
+  "binary_member": "aw",
+  "binary_sha256": "f9f42e08570005bd36ebb6ea5da77c937122135a888c4b47086aeb44bc475619",
+  "binary_bytes": 28004514,
+  "go_build_settings": {
+    "GOOS": "linux",
+    "GOARCH": "amd64",
+    "GOAMD64": "v1",
+    "vcs.revision": "81e1f4ef9b1ca1f1e7cdd5611d4f5f80df1dbab5",
+    "vcs.modified": "false"
+  }
+}
