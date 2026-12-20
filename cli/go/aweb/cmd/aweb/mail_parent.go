@@ -546,15 +546,35 @@ func checkThreadParent(ctx context.Context, c messaging, child, parent string) e
 
 type mailRequestSender func(*awid.SendMessageRequest) (*awid.SendMessageResponse, error)
 
+// sendMailWithParent sends req, and with parent its parent line: first, as
+// the mail that opens a new thread, else after it. A mail under a chosen
+// message ID (req.SettleByMessageID) gives its parent line the ID derived
+// from it (parentLineMessageID), so that a retry writes no second line
+// either; a conflict or an unknown outcome of either mail is the command's
+// result, named by the mail's own ID.
 func sendMailWithParent(send mailRequestSender, req *awid.SendMessageRequest, parent string, parentOnly bool) (*awid.SendMessageResponse, error) {
+	resp, err := sendMailAndParent(send, req, parent, parentOnly)
+	if err != nil && req.SettleByMessageID {
+		return nil, chosenSendError(err)
+	}
+	return resp, err
+}
+
+func sendMailAndParent(send mailRequestSender, req *awid.SendMessageRequest, parent string, parentOnly bool) (*awid.SendMessageResponse, error) {
 	if parent == "" || parentOnly {
 		return send(req)
 	}
 	parentReq := *req
 	parentReq.Body, parentReq.Priority, parentReq.ThreadAct = parentLinePrefix+parent, awid.PriorityNormal, nil
+	if req.SettleByMessageID {
+		parentReq.MessageID = parentLineMessageID(req.MessageID)
+	}
 	if req.NewConversation && parent != "none" {
 		opening, err := send(&parentReq)
 		if err != nil {
+			if req.SettleByMessageID && isChosenSendOutcome(err) {
+				return nil, chosenSendResultError(err, req.MessageID, "", "the parent line that opens the thread")
+			}
 			return nil, err
 		}
 		if err := newThreadAnswered(&parentReq, opening); err != nil {
@@ -562,12 +582,18 @@ func sendMailWithParent(send mailRequestSender, req *awid.SendMessageRequest, pa
 		}
 		// Continue the exact stored thread. The initial signed recipient
 		// selection, including B's stable ID, stays with the opening mail.
+		// A retry's opening line was sent before, in the thread it opened
+		// then: the mail goes there.
 		req.NewConversation = false
+		req.ConversationID = opening.ConversationID
 		req.Subject = replySubject("", req.Subject)
 		req.ToAlias, req.ToAddress, req.ToAgentID, req.ToDID, req.ToStableID = "", "", "", "", ""
 		req.ConfirmedRecipient = nil
 		resp, err := send(req)
 		if err != nil {
+			if req.SettleByMessageID && isChosenSendOutcome(err) {
+				return nil, err
+			}
 			return nil, fmt.Errorf("thread %s exists with its parent; verify delivery before continuing with --conversation-id %s: %v", opening.ConversationID, opening.ConversationID, err)
 		}
 		if resp.ConversationID == "" {
@@ -593,6 +619,9 @@ func sendMailWithParent(send mailRequestSender, req *awid.SendMessageRequest, pa
 		parentReq.ConfirmedRecipient = nil
 	}
 	if _, err := send(&parentReq); err != nil {
+		if req.SettleByMessageID && isChosenSendOutcome(err) {
+			return nil, chosenSendResultError(err, resp.MessageID, resp.ConversationID, fmt.Sprintf("mail %s is in thread %s, and its parent line", resp.MessageID, resp.ConversationID))
+		}
 		return nil, fmt.Errorf("mail %s was sent in thread %s; verify the parent update before retrying: %v", resp.MessageID, resp.ConversationID, err)
 	}
 	return resp, nil

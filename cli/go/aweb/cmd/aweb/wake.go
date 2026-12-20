@@ -46,6 +46,10 @@ type refusal struct {
 	// retire_member_refused and grant_revoke_failed): a *retireRelease or a
 	// *grantRelease.
 	release any
+	// outcome, when set, is the result of a mail sent under a chosen message
+	// ID that is not a mail (mail_message_id.go): --json prints its fields
+	// beside the error.
+	outcome *sendOutcome
 }
 
 func (r *refusal) Error() string { return r.message }
@@ -67,6 +71,12 @@ func writeEnvelope(w io.Writer, code, message string) error {
 // writeRefusal writes r's envelope, with its release beside the error when
 // it has one.
 func writeRefusal(w io.Writer, r *refusal) error {
+	if r.outcome != nil {
+		return json.NewEncoder(w).Encode(struct {
+			*sendOutcome
+			Error map[string]string `json:"error"`
+		}{r.outcome, map[string]string{"code": r.code, "message": r.message}})
+	}
 	if r.release == nil {
 		return writeEnvelope(w, r.code, r.message)
 	}

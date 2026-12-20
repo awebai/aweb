@@ -17,7 +17,7 @@ import (
 // mailSendFlags are aw's mail send flags (cli/go/cmd/aw/mail.go:1045-1058).
 type mailSendFlags struct {
 	to, toDID, toAddress, subject, body, bodyFile, priority, conversationID string
-	human, humanDomain, parent                                              string
+	human, humanDomain, parent, messageID                                   string
 	e2ee, plaintext                                                         bool
 }
 
@@ -60,6 +60,10 @@ func newMailSendCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			messageID, err := chosenMessageID(cmd, f.messageID)
+			if err != nil {
+				return err
+			}
 			var parent string
 			if cmd.Flags().Changed("parent") {
 				var err error
@@ -115,6 +119,7 @@ func newMailSendCmd() *cobra.Command {
 				Priority:       awid.MessagePriority(f.priority),
 				ConversationID: strings.TrimSpace(f.conversationID),
 			}
+			chooseMessageID(req, messageID)
 			if targetKind != "conversation" {
 				if err := startNewThread(req); err != nil {
 					return err
@@ -180,7 +185,7 @@ func newMailSendCmd() *cobra.Command {
 				return c.SendMessageByIdentity(ctx, req)
 			}, req, parent, parentOnly)
 			if err != nil {
-				if targetKind == "conversation" {
+				if targetKind == "conversation" || isChosenSendOutcome(err) {
 					return err
 				}
 				return networkError(err, targetValue)
@@ -189,6 +194,9 @@ func newMailSendCmd() *cobra.Command {
 				return err
 			}
 			return printOutput(cmd, resp, func(any) string {
+				if line := sentBeforeLine(resp); line != "" {
+					return line
+				}
 				if targetKind == "conversation" {
 					return fmt.Sprintf("Sent mail in conversation %s (message_id=%s)\n", targetValue, resp.MessageID)
 				}
@@ -207,6 +215,7 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
 	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
+	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
 }
@@ -279,8 +288,11 @@ func startNewThread(req *awid.SendMessageRequest) error {
 
 // newThreadAnswered is aw's (cli/go/cmd/aw/mail.go:118-126): a server that
 // answered a new thread with another conversation is refused without retry.
+//
+// A mail sent before under a chosen message ID is in the thread that its
+// first send opened: a retry does not know it, and the read by ID names it.
 func newThreadAnswered(req *awid.SendMessageRequest, resp *awid.SendMessageResponse) error {
-	if req.NewConversation && resp.ConversationID != req.ConversationID {
+	if req.NewConversation && resp.ConversationID != req.ConversationID && !sentBefore(resp) {
 		return fmt.Errorf("server does not support new conversations: returned a different conversation_id; the message may already have been sent; do not retry automatically")
 	}
 	return nil

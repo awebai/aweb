@@ -391,9 +391,12 @@ func findConversationWithPeer(ctx context.Context, c messaging, conversationID, 
 // threadActAnswer is what an act's command answers: the mail it sent, none
 // when the thread said so already, and the thread after it.
 type threadActAnswer struct {
-	MessageID      string      `json:"message_id,omitempty"`
-	ConversationID string      `json:"conversation_id"`
-	Thread         threadState `json:"thread"`
+	MessageID      string `json:"message_id,omitempty"`
+	ConversationID string `json:"conversation_id"`
+	// Result is what a mail under a chosen message ID came to
+	// (mail_message_id.go).
+	Result string      `json:"result,omitempty"`
+	Thread threadState `json:"thread"`
 }
 
 // sendThreadAct sends req, which carries an act, and answers with the thread
@@ -407,12 +410,15 @@ func sendThreadActWithParent(ctx context.Context, c messaging, req *awid.SendMes
 		return c.SendMessageByIdentity(ctx, req)
 	}, req, parent, false)
 	if err != nil {
+		if isChosenSendOutcome(err) {
+			return threadActAnswer{}, err
+		}
 		return threadActAnswer{}, networkError(err, firstNonEmpty(req.ToStableID, req.ConversationID))
 	}
 	if err := newThreadAnswered(req, resp); err != nil {
 		return threadActAnswer{}, err
 	}
-	answer := threadActAnswer{MessageID: resp.MessageID, ConversationID: resp.ConversationID}
+	answer := threadActAnswer{MessageID: resp.MessageID, ConversationID: resp.ConversationID, Result: resp.Result}
 	if _, answer.Thread, err = readThread(ctx, c, resp.ConversationID, nil); err != nil {
 		// It was sent, whatever it now is.
 		answer.Thread = threadState{Questions: []threadQuestion{}, Unknown: err.Error()}
@@ -451,7 +457,7 @@ func numberedChoices(choices []string) string {
 
 // newMailAskCmd asks the person the home's identity answers to.
 func newMailAskCmd() *cobra.Command {
-	var subject, body, bodyFile, conversationID, parent string
+	var subject, body, bodyFile, conversationID, parent, chosenID string
 	var choices []string
 	cmd := &cobra.Command{
 		Use:   "ask",
@@ -463,6 +469,10 @@ func newMailAskCmd() *cobra.Command {
 			"answer arrives as mail. If their words did not answer it, ask again.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			messageID, err := chosenMessageID(cmd, chosenID)
+			if err != nil {
+				return err
+			}
 			var parentID string
 			if cmd.Flags().Changed("parent") {
 				var err error
@@ -510,27 +520,20 @@ func newMailAskCmd() *cobra.Command {
 				if messages, state, err = readThread(ctx, c, conversationID, nil); err != nil {
 					return err
 				}
-				if err := unknownThread(state); err != nil {
-					return err
-				}
-				if state.open() != nil {
-					return refuse("question_open", "this thread has an open question: %s", state.open().MessageID)
-				}
-				if state.Resolved {
-					return refuse("thread_resolved", "this thread is resolved; to ask again in it, reopen it: aweb mail reopen %s", conversationID)
-				}
-				theirs := false
-				for _, message := range messages {
-					theirs = theirs || message.FromStableID == *who.HumanID || message.ToStableID == *who.HumanID
-				}
-				if !theirs {
-					return refuse("not_your_person", "this thread is not with the person you answer to, %s", *who.HumanID)
+				// A retry finds its own question in the thread, open or
+				// closed since: the send under its ID tells what is true,
+				// and sends nothing again.
+				if !inThread(messages, messageID) {
+					if err := askableThread(state, messages, conversationID, *who.HumanID); err != nil {
+						return err
+					}
 				}
 			}
 			req, err := threadMail(conversationID, messages, act, text+"\n\n"+numberedChoices(choices))
 			if err != nil {
 				return err
 			}
+			chooseMessageID(req, messageID)
 			req.ToStableID = *who.HumanID
 			if conversationID == "" {
 				if req.ToDID, err = personKey(ctx, c, *who.HumanID); err != nil {
@@ -559,7 +562,42 @@ func newMailAskCmd() *cobra.Command {
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the question from this file")
 	cmd.Flags().StringVar(&parent, "parent", "", "Parent conversation ID, or none to clear")
 	cmd.Flags().StringArrayVar(&choices, "choice", nil, "A choice; repeat it, up to five times")
+	addMessageIDFlag(cmd, &chosenID)
 	return cmd
+}
+
+// askableThread refuses a question in a thread that cannot take one now.
+func askableThread(state threadState, messages []awid.InboxMessage, conversationID, personID string) error {
+	if err := unknownThread(state); err != nil {
+		return err
+	}
+	if state.open() != nil {
+		return refuse("question_open", "this thread has an open question: %s", state.open().MessageID)
+	}
+	if state.Resolved {
+		return refuse("thread_resolved", "this thread is resolved; to ask again in it, reopen it: aweb mail reopen %s", conversationID)
+	}
+	theirs := false
+	for _, message := range messages {
+		theirs = theirs || message.FromStableID == personID || message.ToStableID == personID
+	}
+	if !theirs {
+		return refuse("not_your_person", "this thread is not with the person you answer to, %s", personID)
+	}
+	return nil
+}
+
+// inThread reports whether messageID, when chosen, is a mail of messages.
+func inThread(messages []awid.InboxMessage, messageID string) bool {
+	if messageID == "" {
+		return false
+	}
+	for _, message := range messages {
+		if message.MessageID == messageID {
+			return true
+		}
+	}
+	return false
 }
 
 // personKey is the current key of the person id, as the registry's list of
@@ -622,7 +660,7 @@ func (m messaging) identity() threadIdentity { return threadIdentity{m.DID(), m.
 
 // newMailAnswerCmd is the answer of the person a question is to.
 func newMailAnswerCmd() *cobra.Command {
-	var human, humanDomain string
+	var human, humanDomain, chosenID string
 	cmd := &cobra.Command{
 		Use:   "answer <message-id> <choice>",
 		Short: "Answer a question sent to you, by the number of a choice",
@@ -631,6 +669,10 @@ func newMailAnswerCmd() *cobra.Command {
 			"--conversation-id): your next mail there closes the question.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			messageID, err := chosenMessageID(cmd, chosenID)
+			if err != nil {
+				return err
+			}
 			ctx := commandContext(cmd)
 			c, err := newContinuationClient(ctx, cmd, keysUnused)
 			if err != nil {
@@ -649,10 +691,13 @@ func newMailAnswerCmd() *cobra.Command {
 			if err != nil || choice < 1 || choice > len(question.Choices) {
 				return usage("give the number of a choice, from 1 to %d", len(question.Choices))
 			}
-			if question.State == questionAnswered && question.Choice == choice {
+			// A retry finds the question closed by its own answer: the send
+			// under its ID tells what is true, and sends nothing again.
+			retry := messageID != "" && question.ClosedBy == messageID
+			if question.State == questionAnswered && question.Choice == choice && !retry {
 				return printOutput(cmd, threadActAnswer{ConversationID: conversationID, Thread: state}, formatThreadAct)
 			}
-			if question.State != questionOpen {
+			if question.State != questionOpen && !retry {
 				return closedRefusal(question)
 			}
 			text := question.Choices[choice-1]
@@ -662,6 +707,7 @@ func newMailAnswerCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			chooseMessageID(req, messageID)
 			answer, err := sendThreadAct(ctx, c, req)
 			if err != nil {
 				return err
@@ -671,6 +717,7 @@ func newMailAnswerCmd() *cobra.Command {
 			return printOutput(cmd, answer, formatThreadAct)
 		},
 	}
+	addMessageIDFlag(cmd, &chosenID)
 	addPersonFlags(cmd, &human, &humanDomain, "Answer")
 	return cmd
 }
@@ -795,7 +842,9 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 func formatThreadAct(v any) string {
 	answer := v.(threadActAnswer)
 	var sb strings.Builder
-	if answer.MessageID != "" {
+	if line := sentBeforeLine(&awid.SendMessageResponse{MessageID: answer.MessageID, ConversationID: answer.ConversationID, Result: answer.Result}); line != "" {
+		sb.WriteString(line)
+	} else if answer.MessageID != "" {
 		fmt.Fprintf(&sb, "Sent mail in conversation %s (message_id=%s)\n", termtext.Line(answer.ConversationID), termtext.Line(answer.MessageID))
 	}
 	sb.WriteString(formatThreadState(answer.Thread))
