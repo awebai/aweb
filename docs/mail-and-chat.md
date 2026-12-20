@@ -676,11 +676,11 @@ person, membership, or service. It acknowledges no mail.
 Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
 A `mail` line carries a verified conversation message under `mail`, without
 signed payload, signature, or encrypted envelope. Apply each row by
-`message_id` so replay is safe. A `synced` line carries a cursor after the preceding mail rows have been
-written to the program. Store it with those rows, then pass it as `--since`
-to resume for the same person, issuer, team and service. A reset starts one
-authorized history read. The program applies rows by `message_id` so an
-interrupted reset can safely repeat.
+`message_id` so replay is safe. A `synced` line carries a cursor after the
+preceding mail rows have been written to the program. Store it with those
+rows, then pass it as `--since` to resume for the same person, issuer, team
+and service. A reset starts one authorized history read and can safely
+repeat if interrupted.
 
 Stdin accepts a JSON line for each send.
 
@@ -860,7 +860,7 @@ details, use the canonical messaging and identity contracts from the
 ## Wake and reconnect
 
 See [Receiving events and waking agents](receiving-events.md) for raw SSE,
-runtime integrations, current no-cursor behavior, reconnect, and presentation
+runtime integrations, cursor and snapshot recovery, and presentation
 acknowledgement, including the two-agent proof of durable delivery and
 reconnect.
 

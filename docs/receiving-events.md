@@ -1,6 +1,6 @@
 ---
 title: "Receiving events and waking agents"
-description: "Consume wake signals, fetch durable state, and reconnect without inventing a cursor."
+description: "Consume wake signals, fetch durable state, and resume delivery."
 weight: 55
 aliases: [/docs/channel/, /docs/events/]
 ---
@@ -214,11 +214,11 @@ Use a bounded probe when diagnosing:
 aw events stream --json --timeout 10
 ```
 
-The current endpoint is `GET /v1/events/stream?deadline=<timestamp>`. It uses the
+The endpoint is `GET /v1/events/stream?deadline=<timestamp>`. It uses the
 workspace's identity/team authentication and emits SSE event names with JSON
 data.
 
-A normal connection does this:
+A fresh connection does this:
 
 1. emits `connected`;
 2. computes a snapshot of current actionable unread mail, pending chat, control
@@ -265,8 +265,7 @@ stream does not probe for it. Task cancellation still propagates immediately at
 an await. Queries already in flight retain their existing database
 timeout/cancellation behavior. Failed recomputations do not replace the last
 successful actionable-state snapshot; recovery can therefore emit newly
-available mail or chat. This does not add durable replay or acknowledgement
-semantics to control signals or other event types.
+available mail or chat. Recovery never acknowledges mail or chat.
 
 `aw events stream` reconnects when a response ends or is cut, with backoff
 from 250 ms up to 30 s that resets after a stream that was served, and runs
@@ -323,13 +322,15 @@ The initial mail snapshot contains the newest 50 unread messages and separately
 reports the full unread count. It is a wake window, not a complete mailbox
 export.
 
-## Current reconnect contract: no resumable cursor
+## Reconnect and recovery
 
-The current communication stream emits no SSE `id` frames and accepts no
-`Last-Event-ID` or other resumable server cursor. `aw events stream` therefore
-has no cursor file to save and no flag that resumes after an exact event.
+The native `aweb events stream` reopens from a saved position scoped to its
+identity, issuer, team and service. It saves the position after writing the
+preceding events to stdout. Use the documented `after` query parameter for raw
+SSE. The endpoint uses JSON cursors instead of SSE `id` or `Last-Event-ID`.
 
-On a new connection, the server recomputes actionable state:
+The released `aw` and the wake broker still open without `after`. On each
+such connection, the server recomputes actionable state:
 
 - unread mail is emitted again while it remains in the snapshot window;
 - pending chat is emitted from current pending/read state;
@@ -341,19 +342,17 @@ On a new connection, the server recomputes actionable state:
 
 For a custom long-running consumer:
 
-1. open the stream;
+1. open the stream from the last applied position or request the initial
+   snapshot with `after=`;
 2. after each communication event, deduplicate by stable identifiers such as
    event type plus `message_id`;
 3. fetch durable state;
 4. present it to the runtime;
-5. acknowledge only according to the presentation contract;
+5. save a received cursor only after applying all preceding frames and
+   acknowledge mail or chat according to the presentation contract;
 6. on EOF or transient failure, reconnect with bounded exponential backoff;
 7. on authentication/authorization failure, stop and repair identity or
    membership instead of retrying forever.
-
-A true persisted, server-issued event cursor is target integration shape, not a
-shipped API. See [Portable orchestrator integration](orchestrator-integration.md)
-for the nullable cursor field and current processed-ID recovery state.
 
 ## Presentation and acknowledgement
 
