@@ -1023,17 +1023,22 @@ async def replay_lifecycle_side_effects(
     *,
     operation_id: UUID | str | None = None,
     limit: int | None = None,
-    claim_deadline: float | None = None,
+    claim_budget_seconds: float | None = None,
 ) -> LifecycleOutboxReplayResult:
     """Deliver committed lifecycle side effects at least once.
 
     A committed claim reserves the row before publishing without using a pooled
     connection. Operation-specific replay waits for competing workers and drains
-    the operation by default. A caller's monotonic claim deadline leaves any
-    remaining rows pending. Global replay uses a bounded 100-row batch. A crash
-    before settlement leaves the claim recoverable after expiry. Presence and
-    chat-waiting clears are idempotent.
+    the operation by default. A caller's claim budget starts at replay entry
+    and leaves any remaining rows pending at expiry. Global replay uses a
+    bounded 100-row batch. A crash before settlement leaves the claim
+    recoverable after expiry. Presence and chat-waiting clears are idempotent.
     """
+    claim_deadline = (
+        asyncio.get_running_loop().time() + claim_budget_seconds
+        if claim_budget_seconds is not None
+        else None
+    )
     operation_uuid = UUID(str(operation_id)) if operation_id is not None else None
     row_limit = (
         max(1, limit)
@@ -1249,7 +1254,7 @@ async def apply_local_workspace_cleanup(
     deleted_at: datetime,
     registry_client: RegistryClient | None,
     request_context: Request | None = None,
-    replay_claim_deadline: float | None = None,
+    replay_claim_budget_seconds: float | None = None,
 ) -> LifecycleCascadeResult:
     """Clean self immediately, or a stale local peer, through the same cascade.
 
@@ -1278,7 +1283,7 @@ async def apply_local_workspace_cleanup(
         ),
         registry_client=registry_client,
         request_context=request_context,
-        replay_claim_deadline=replay_claim_deadline,
+        replay_claim_budget_seconds=replay_claim_budget_seconds,
     )
 
 
@@ -1314,7 +1319,7 @@ async def _complete_lifecycle_effects(
     *,
     base: LifecycleCascadeResult,
     effects: _CommittedLifecycleEffects,
-    replay_claim_deadline: float | None,
+    replay_claim_budget_seconds: float | None,
 ) -> LifecycleCascadeResult:
     """Replay committed effects, or defer replay until the caller's outer commit.
 
@@ -1353,7 +1358,7 @@ async def _complete_lifecycle_effects(
             redis,
             operation_id=operation_id,
             limit=max(1, effects.effect_count),
-            claim_deadline=replay_claim_deadline,
+            claim_budget_seconds=replay_claim_budget_seconds,
         )
 
         failed_kinds = set(replay_result.failed_effect_kinds)
@@ -1422,7 +1427,7 @@ async def apply_lifecycle_cascade(
     *,
     registry_client: RegistryClient | None,
     request_context: Request | None = None,
-    replay_claim_deadline: float | None = None,
+    replay_claim_budget_seconds: float | None = None,
 ) -> LifecycleCascadeResult:
     """Apply the coordination lifecycle cascade and report post-commit status.
 
@@ -1595,7 +1600,7 @@ async def apply_lifecycle_cascade(
         db,
         redis,
         base=base,
-        replay_claim_deadline=replay_claim_deadline,
+        replay_claim_budget_seconds=replay_claim_budget_seconds,
         effects=_CommittedLifecycleEffects(
             operation_id=operation_id,
             effect_count=len(effects),

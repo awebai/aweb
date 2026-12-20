@@ -1276,9 +1276,9 @@ workspace-removal retry inside an outer transaction.
 
 Replay claims pending rows and records each delivered effect so an ordinary
 retry does not apply it twice. The claim and settlement are short database
-writes with Redis delivery between them. Workspace deletion gives its inline
-claim a request-owned deadline. If effects remain pending when that deadline
-ends, the route returns `503 post_commit_cleanup_pending` and the durable
+writes with Redis delivery between them. The workspace deletion request's
+inline claim budget starts when replay begins. If effects remain pending at
+expiry, the route returns `503 post_commit_cleanup_pending` and the durable
 outbox can still complete the work. Chat-waiting delivery uses a strict Redis path;
 failures remain pending rather than inheriting the best-effort SSE-disconnect
 semantics. Failed global rows receive a persisted, bounded exponential retry

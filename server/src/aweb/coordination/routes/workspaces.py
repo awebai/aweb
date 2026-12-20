@@ -10,7 +10,6 @@ from aweb.grant_liveness_policy import GrantLivenessFailurePolicy
 from aweb.workspace_activity import WorkspaceActivity, workspace_activity_by_id
 
 
-import asyncio
 import logging
 import uuid as uuid_module
 from datetime import datetime, timezone
@@ -453,9 +452,6 @@ async def delete_workspace(
     only delete a stale workspace, so a live teammate cannot be removed out from
     under its session.
     """
-    replay_claim_deadline = (
-        asyncio.get_running_loop().time() + _WORKSPACE_DELETE_CLAIM_BUDGET_SECONDS
-    )
     try:
         validated_id = str(UUID(workspace_id))
     except ValueError:
@@ -612,7 +608,7 @@ async def delete_workspace(
         deleted_at=deleted_at,
         registry_client=registry_client,
         request_context=request,
-        replay_claim_deadline=replay_claim_deadline,
+        replay_claim_budget_seconds=_WORKSPACE_DELETE_CLAIM_BUDGET_SECONDS,
     )
     if cascade_result.errors:
         error = cascade_result.errors[0]

@@ -116,29 +116,38 @@ async def _redis_without_command(env, command: str):
 
 
 @pytest.mark.asyncio
-async def test_workspace_delete_returns_pending_while_an_outbox_claim_is_live(
+@pytest.mark.parametrize(
+    "competing_claim", [True, False], ids=["competing-claim", "slow-delete"]
+)
+async def test_workspace_delete_bounds_the_claim_wait_from_replay_entry(
     privacy_app,
+    competing_claim,
 ):
     env = privacy_app
     actor = env.actors["alice"]
-    # Model a recovery worker that claimed the freshly committed row and died.
+    # Model either a crashed claimant or a slow transaction before replay starts.
     await env.db.execute(
         """
         CREATE FUNCTION {{tables.test_hold_lifecycle_claim}}() RETURNS trigger
         LANGUAGE plpgsql AS $$
         BEGIN
-            NEW.attempt_count := 1;
-            NEW.claim_expires_at := clock_timestamp() + INTERVAL '2 minutes';
+            IF TG_ARGV[0] = 'live' THEN
+                NEW.attempt_count := 1;
+                NEW.claim_expires_at := clock_timestamp() + INTERVAL '2 minutes';
+            ELSE
+                PERFORM pg_sleep(2.1);
+            END IF;
             RETURN NEW;
         END;
         $$
         """
     )
+    trigger_case = "live" if competing_claim else "slow"
     await env.db.execute(
-        """
+        f"""
         CREATE TRIGGER test_hold_lifecycle_claim
-        BEFORE INSERT ON {{tables.lifecycle_side_effect_outbox}}
-        FOR EACH ROW EXECUTE FUNCTION {{tables.test_hold_lifecycle_claim}}()
+        BEFORE INSERT ON {{{{tables.lifecycle_side_effect_outbox}}}}
+        FOR EACH ROW EXECUTE FUNCTION {{{{tables.test_hold_lifecycle_claim}}}}('{trigger_case}')
         """
     )
     await stop_outbox_recovery(env.app)
@@ -164,12 +173,26 @@ async def test_workspace_delete_returns_pending_while_an_outbox_claim_is_live(
             ),
             timeout=8,
         )
-        assert response.status_code == 503, response.text
-        assert response.json()["detail"]["code"] == "post_commit_cleanup_pending"
         assert await env.db.fetch_value(
             "SELECT deleted_at IS NOT NULL FROM {{tables.workspaces}} WHERE workspace_id=$1",
             actor.workspace,
         )
+        if not competing_claim:
+            assert (
+                response.status_code == 200 and response.json()["identity_deleted"]
+            ), response.text
+            settled = await env.db.fetch_one(
+                """
+                SELECT attempt_count, delivered_at IS NOT NULL AS delivered
+                FROM {{tables.lifecycle_side_effect_outbox}} WHERE team_id=$1
+                """,
+                TEAM,
+            )
+            assert settled["delivered"] and settled["attempt_count"] == 1
+            return
+
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"]["code"] == "post_commit_cleanup_pending"
         pending = await env.db.fetch_one(
             """
             SELECT outbox_id, attempt_count, claim_expires_at > clock_timestamp() AS claim_live
