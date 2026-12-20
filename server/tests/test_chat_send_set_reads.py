@@ -75,8 +75,13 @@ async def _member(
     inbound_mode: str = "open",
     human: bool = False,
     retired: bool = False,
+    did_aw: str | None = None,
 ) -> None:
     did_key = named_did_key(f"zSetReads{alias}")
+    # A row whose stable DID is not a did:aw has no readable inbound policy;
+    # it takes part by its key.
+    stable = did_aw if did_aw is not None else f"did:aw:{alias}"
+    participant = stable if stable.startswith("did:aw:") else did_key
     await db.execute(
         """
         INSERT INTO {{tables.agents}}
@@ -86,7 +91,7 @@ async def _member(
         """,
         uuid4(),
         TEAM,
-        f"did:aw:{alias}",
+        stable,
         did_key,
         alias,
         f"acme.com/{alias}",
@@ -99,7 +104,7 @@ async def _member(
     await db.execute(
         "INSERT INTO {{tables.chat_participants}} (session_id, did, alias) VALUES ($1, $2, $3)",
         session_id,
-        f"did:aw:{alias}",
+        participant,
         alias,
     )
 
@@ -166,6 +171,14 @@ async def test_a_send_runs_the_same_statements_at_any_participant_count(
 # set read that misattributed one recipient's rows to another would answer
 # differently. The expected answers are the per-recipient reads' answers.
 REFUSALS = {
+    "unreadable inbound policy": (
+        {"did_aw": "bravo-legacy"},
+        403,
+        {
+            "detail": "Recipient inbound policy is unavailable. Ask the recipient to reconnect or the server operator to check the recipient's policy.",
+            "reason": "recipient_policy_rejected",
+        },
+    ),
     "contacts-only inbound policy": (
         {"inbound_mode": "contacts_only"},
         403,
