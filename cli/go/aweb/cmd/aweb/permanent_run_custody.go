@@ -54,7 +54,7 @@ func (o permanentRunOwner) admitForegroundCustody(ctx context.Context, selection
 			if err := requireSelectedResident(selection.Home, signed, "no custody attachment was admitted"); err != nil {
 				return err
 			}
-			return o.withRetainedActor(ctx, func() error {
+			return o.withRetainedActor(ctx, "the custody attachment could be recorded", func() error {
 				updated := *intent
 				updated.Custody = &next
 				if err := updated.save(updated.Phase, updated.GrantID); err != nil {

@@ -44,7 +44,7 @@ type permanentRunOwner struct {
 
 	foregroundCustody permanentForegroundCustody
 	confirmActor      func() error
-	retainActor       func(func() error) error
+	retainActor       func(action string, effect func() error) error
 }
 
 func (o permanentRunOwner) recheckActor() error {
@@ -54,11 +54,12 @@ func (o permanentRunOwner) recheckActor() error {
 	return o.confirmActor()
 }
 
-func (o permanentRunOwner) withRetainedActor(ctx context.Context, effect func() error) error {
+// action names the local effect, for the refusal when the person changed.
+func (o permanentRunOwner) withRetainedActor(ctx context.Context, action string, effect func() error) error {
 	if o.retainActor == nil {
 		return effect()
 	}
-	return o.retainActor(func() error {
+	return o.retainActor(action, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

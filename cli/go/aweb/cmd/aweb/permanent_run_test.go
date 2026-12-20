@@ -244,7 +244,7 @@ func testPermanentRun(t *testing.T, mode string) {
 		serviceID := "95f3eec0-9b4e-4874-ae72-000000000051"
 		interrupted := errors.New("custody owner lost its reply after admitting the dependency")
 		foreground := lifecycle
-		foreground.retainActor = func(transition func() error) error { return transition() }
+		foreground.retainActor = func(_ string, transition func() error) error { return transition() }
 		readIntent := func() permanentRunIntent {
 			t.Helper()
 			path := filepath.Join(home.Root, grantsDir, "permanent-runs", run.RunID+".json")
@@ -483,7 +483,9 @@ func testPermanentRun(t *testing.T, mode string) {
 			before := len(grants(t))
 			output, err := permanentRunAtCheckpoint(t, request, "permanent-run-before-mint", func() { switchActor(t) })
 			after := len(grants(t))
-			if err == nil || !strings.Contains(output, "selected_person_mismatch") || after != before {
+			if err == nil || !strings.Contains(output, "selected_person_mismatch") || after != before ||
+				strings.Contains(output, "export") ||
+				!strings.Contains(output, "The selected person changed before the grant mint could be dispatched.") {
 				t.Fatalf("after changing person, grant count %d to %d and result %s (%v)", before, after, output, err)
 			}
 			intent, err := lockPermanentRun(home, run.permanentRunRequest, false)
@@ -506,7 +508,9 @@ func testPermanentRun(t *testing.T, mode string) {
 			run, request := requestFor(t, 102)
 			before := len(grants(t))
 			output, err := permanentRunAtCheckpoint(t, request, "permanent-run-before-seat", func() { switchActor(t) })
-			if err == nil || !strings.Contains(output, "selected_person_mismatch") {
+			if err == nil || !strings.Contains(output, "selected_person_mismatch") ||
+				strings.Contains(output, "export") ||
+				!strings.Contains(output, "The selected person changed before the worker seat could be published.") {
 				t.Fatalf("a changed person published the worker seat: %s (%v)", output, err)
 			}
 			for _, path := range []string{awconfig.GrantHomeStatePath(run.GrantHome), filepath.Join(run.GrantHome, standinghome.GrantRegistryFile)} {
@@ -1049,8 +1053,8 @@ func TestPermanentRunCrashChild(t *testing.T) {
 			}
 			return nil
 		}
-		actor.retainActor = func(effect func() error) error {
-			return personlocal.WithRetainedSelection(*request.Actor, effect)
+		actor.retainActor = func(action string, effect func() error) error {
+			return retainSelectedActor(*request.Actor, action, effect)
 		}
 	}
 	if request.Operation == "test-reconcile-wake-mint" {

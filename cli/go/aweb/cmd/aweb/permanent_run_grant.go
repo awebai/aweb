@@ -104,7 +104,7 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 			if err := requireSelectedResident(selection.Home, signed, "no grant was minted"); err != nil {
 				return err
 			}
-			return o.withRetainedActor(ctx, func() error {
+			return o.withRetainedActor(ctx, "the grant mint could be dispatched", func() error {
 				intent.IssuerCertificateID = signed.Certificate.CertificateID
 				return intent.save(runPending, "")
 			})
@@ -172,7 +172,7 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 		return permanentRunResult{}, permanentRunPending(err)
 	}
 	crashtest.Checkpoint("permanent-run-before-seat", intent.path)
-	if err := o.withRetainedActor(ctx, func() error {
+	if err := o.withRetainedActor(ctx, "the worker seat could be published", func() error {
 		return intent.completeSeat(key, signed.Registry, &state)
 	}); err != nil {
 		return permanentRunResult{}, permanentRunPending(err)

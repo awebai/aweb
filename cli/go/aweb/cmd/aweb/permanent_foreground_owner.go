@@ -85,15 +85,8 @@ func newPermanentForegroundOwner(home standinghome.Home, custody permanentForegr
 		}
 		return permanentRunOwner{
 			resolver: resolver, actorDID: actor.ID, foregroundCustody: custody, confirmActor: checkActor,
-			retainActor: func(effect func() error) error {
-				err := personlocal.WithRetainedSelection(actor, effect)
-				var selection *personlocal.SelectionError
-				if errors.As(err, &selection) && selection.Code == "selected_person_mismatch" {
-					return &personlocal.SelectionError{
-						Code: selection.Code, Message: "The selected person changed before the permanent run's " + operation + " could proceed.", Cause: err,
-					}
-				}
-				return err
+			retainActor: func(action string, effect func() error) error {
+				return retainSelectedActor(actor, action, effect)
 			},
 			lookup: func(resident, team string) (permanentResidentSelection, error) {
 				key := permanentResidentKey{identity: resident, team: team}
@@ -129,4 +122,18 @@ func newPermanentForegroundOwner(home standinghome.Home, custody permanentForegr
 			},
 		}, nil
 	}, nil
+}
+
+// retainSelectedActor holds the selection for one local effect. A lost
+// selection keeps its refusal code and names the effect that did not happen;
+// the generic cause is dropped so its export wording does not follow.
+func retainSelectedActor(actor personlocal.Selection, action string, effect func() error) error {
+	err := personlocal.WithRetainedSelection(actor, effect)
+	var selection *personlocal.SelectionError
+	if errors.As(err, &selection) && selection.Code == "selected_person_mismatch" {
+		return &personlocal.SelectionError{
+			Code: selection.Code, Message: "The selected person changed before " + action + ".",
+		}
+	}
+	return err
 }
