@@ -55,7 +55,11 @@ func personAndHelper(t *testing.T, ctx context.Context) (w personTeamWorld, agen
 	agent = func(args ...string) commandRun {
 		return runCommandLine(t, w.op.stack.TXTResolver(), seat.Root, append([]string{"mail"}, args...)...)
 	}
+	// The person's read of a parent line checks the agent's ID against the
+	// registry of the agent's domain, which the test stack's DNS names.
+	resolver := w.op.stack.TXTResolver()
 	person = func(args ...string) commandRun {
+		defer withTeamServiceResolver(resolver)()
 		return w.personRun(t, prompts, append([]string{"mail"}, args...)...)
 	}
 	both = func(conversation, resolvedBy string, questions ...threadQuestion) {

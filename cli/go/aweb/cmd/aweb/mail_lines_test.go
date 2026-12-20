@@ -346,15 +346,28 @@ func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
 			joined(t, ctx, w.op, other, name)
 			return mailOf(other), mailTextOf(other)
 		},
+		// The person's commands find the test stack's registry through its
+		// DNS too: the person's read of a parent line checks the agent's ID
+		// against the registry of the agent's domain (verifiedParentAgent).
 		person: func(args ...string) commandRun {
+			defer withTeamServiceResolver(resolver)()
 			return w.personRun(t, prompts, append([]string{"mail"}, args...)...)
 		},
 		agentText: mailTextOf(seat),
 		personText: func(args ...string) commandRun {
 			t.Helper()
+			defer withTeamServiceResolver(resolver)()
 			return text(append(append([]string{"mail"}, args...), "--human", w.person.Person.StableID, "--human-domain", w.person.Domain)...)
 		},
 	}
+}
+
+// withTeamServiceResolver makes resolver the DNS of the commands that run
+// until the function it gives back is called.
+func withTeamServiceResolver(resolver awid.TXTResolver) func() {
+	previous := teamServiceResolver
+	teamServiceResolver = resolver
+	return func() { teamServiceResolver = previous }
 }
 
 func (r commandRun) ok(t *testing.T) string {
