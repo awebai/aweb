@@ -137,8 +137,10 @@ jobs:
 
       - name: Install the redis-server the tests start
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends redis-server
+          # Redis comes from Ubuntu. Use only its archives for this install.
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_sources[@]}" update --error-on=any
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends redis-server
           sudo systemctl stop redis-server || true
 
       - name: Install the server tests' database client and Node packages
