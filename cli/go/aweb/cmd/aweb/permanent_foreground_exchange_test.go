@@ -65,7 +65,10 @@ func TestPermanentForegroundSocketAuthenticatesPeer(t *testing.T) {
 }
 
 func TestPermanentForegroundPairedCustodyRefusal(t *testing.T) {
-	node := testHostNode(t)
+	// A private copy of the interpreter, not a wrapper: the bundle's proof
+	// refuses a node others can write, as the CI runner's tool cache is, and
+	// the foreground checks the very interpreter it ran.
+	node := privateNodeCopy(t)
 	bin, _ := releaseLayoutLauncher(t, t.Context(), `
 const assert = require("node:assert/strict");
 const { fstatSync } = require("node:fs");
@@ -193,4 +196,33 @@ func TestPermanentForegroundExchangeRejectsCrossedOperations(t *testing.T) {
 	if want := []string{"mint", "release", "release"}; !reflect.DeepEqual(calls, want) {
 		t.Fatalf("owner calls = %q, want %q", calls, want)
 	}
+}
+
+// privateNodeCopy is the host's node when only its owner can write it, and
+// otherwise (the CI runner's tool cache is world-writable) that binary copied
+// into a private directory with mode 0755, for a test whose proof refuses an
+// interpreter others can write. A node that loads libraries beside it, as
+// Homebrew's does, cannot be moved; the official binaries a runner installs
+// are self-contained.
+func privateNodeCopy(t *testing.T) string {
+	t.Helper()
+	path := testHostNode(t)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o022 == 0 {
+		return path
+	}
+	host, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(frameworktest.Dir(t), "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	node := filepath.Join(bin, "node")
+	writeFileMode(t, node, string(host), 0o755)
+	return node
 }
