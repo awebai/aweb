@@ -14,6 +14,7 @@ from aweb.federation.delivery import (
     deliver_federation_mutation_outbox,
 )
 from aweb.outbox_recovery import recover_outboxes
+from tests.outbox_lease_clock import outbox_lease_clock
 from test_federation_activation_delivery import (
     _DB,
     _envelope,
@@ -109,12 +110,13 @@ async def test_federation_replay_releases_its_only_connection_during_the_callbac
 @pytest.mark.asyncio
 async def test_federation_replay_reclaims_expired_work_and_fences_the_old_result(
     aweb_cloud_db,
+    shared_test_database,
 ):
-    manager = aweb_cloud_db.aweb_db
+    observer = aweb_cloud_db.aweb_db
     envelope = _envelope()
-    recipient, authority = await _seed_recipient_and_authority(manager, envelope)
+    recipient, authority = await _seed_recipient_and_authority(observer, envelope)
     await deliver_federated_phase_b(
-        _DB(manager),
+        _DB(observer),
         envelope=envelope,
         signature="signed-message",
         recipient=recipient,
@@ -136,45 +138,44 @@ async def test_federation_replay_reclaims_expired_work_and_fences_the_old_result
         second_started.set()
         await release_second.wait()
 
-    first = asyncio.create_task(
-        deliver_federation_mutation_outbox(manager, first_publisher, limit=1)
-    )
-    second = None
-    try:
-        await asyncio.wait_for(first_started.wait(), timeout=5)
-        await manager.execute(
-            """
-            UPDATE {{tables.federation_mutation_outbox}}
-            SET claim_expires_at = clock_timestamp() - INTERVAL '1 second'
-            WHERE message_id = $1
-            """,
-            UUID(envelope.message_id),
+    async with outbox_lease_clock(observer, shared_test_database.dsn) as (
+        pool,
+        set_offset,
+    ):
+        manager = DatabaseManager(pool=pool, schema="aweb")
+        first = asyncio.create_task(
+            deliver_federation_mutation_outbox(manager, first_publisher, limit=1)
         )
-        second = asyncio.create_task(
-            deliver_federation_mutation_outbox(manager, second_publisher, limit=1)
-        )
-        await asyncio.wait_for(second_started.wait(), timeout=5)
-        release_first.set()
-        assert await first == 0
-        pending = await manager.fetch_one(
-            """
-            SELECT attempt_count, delivered_at, claim_expires_at
-            FROM {{tables.federation_mutation_outbox}} WHERE message_id = $1
-            """,
-            UUID(envelope.message_id),
-        )
-        assert pending["attempt_count"] == 2
-        assert (
-            pending["delivered_at"] is None and pending["claim_expires_at"] is not None
-        )
-        release_second.set()
-        assert await second == 1
-    finally:
-        release_first.set()
-        release_second.set()
-        if second is not None:
-            await second
-        await first
+        second = None
+        try:
+            await asyncio.wait_for(first_started.wait(), timeout=5)
+            await set_offset(121)
+            second = asyncio.create_task(
+                deliver_federation_mutation_outbox(manager, second_publisher, limit=1)
+            )
+            await asyncio.wait_for(second_started.wait(), timeout=5)
+            release_first.set()
+            assert await first == 0
+            pending = await manager.fetch_one(
+                """
+                SELECT attempt_count, delivered_at, claim_expires_at
+                FROM {{tables.federation_mutation_outbox}} WHERE message_id = $1
+                """,
+                UUID(envelope.message_id),
+            )
+            assert pending["attempt_count"] == 2
+            assert (
+                pending["delivered_at"] is None
+                and pending["claim_expires_at"] is not None
+            )
+            release_second.set()
+            assert await second == 1
+        finally:
+            release_first.set()
+            release_second.set()
+            if second is not None:
+                await second
+            await first
 
 
 @pytest.mark.asyncio
