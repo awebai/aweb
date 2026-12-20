@@ -205,21 +205,30 @@ func TestThreadStateChangesDoNotWakeAgent(t *testing.T) {
 			}
 			stopEvents()
 			stopWakes()
-			events, _ = startReceiver(t, false)
-			if seen := receiveThrough(t, events, false, barrier.MessageID); !reflect.DeepEqual(seen, want) {
-				t.Errorf("reconnect actionable mail %v; state-change IDs %v; want only %v", seen, administrative, want)
-			}
 			wakes, _ = startReceiver(t, true)
 			if seen := receiveThrough(t, wakes, false, barrier.MessageID); !reflect.DeepEqual(seen, want) {
 				t.Errorf("reconnect channel wakes %v; state-change IDs %v; want only %v", seen, administrative, want)
 			}
-			got := agent("inbox").inbox(t)
-			if len(got.Messages) != 1 || got.Messages[0].MessageID != barrier.MessageID {
-				var ids []string
-				for _, msg := range got.Messages {
-					ids = append(ids, msg.MessageID)
-				}
-				t.Errorf("unread inbox %v; state-change IDs %v; want only %v", ids, administrative, want)
+
+			// The direct stream resumes from its applied cursor. Leave the
+			// first barrier unread, then make state changes and send a new
+			// barrier while that stream is disconnected.
+			var offlineActs []string
+			for _, act := range []string{"resolve", "reopen"} {
+				offlineActs = append(offlineActs, person(act, conversation).thread(t).MessageID)
+			}
+			offline := person("send", "--conversation-id", conversation, "--body", "Reopened.").thread(t)
+			events, _ = startReceiver(t, false)
+			wantReplay := []string{offline.MessageID}
+			if seen := receiveThrough(t, events, false, offline.MessageID); !reflect.DeepEqual(seen, wantReplay) {
+				t.Errorf("cursor replay mail %v; offline state-change IDs %v; want only %v", seen, offlineActs, wantReplay)
+			}
+			var ids []string
+			for _, msg := range agent("inbox").inbox(t).Messages {
+				ids = append(ids, msg.MessageID)
+			}
+			if wantInbox := []string{offline.MessageID, barrier.MessageID}; !reflect.DeepEqual(ids, wantInbox) {
+				t.Errorf("unread inbox %v; state-change IDs %v; want only %v", ids, append(administrative, offlineActs...), wantInbox)
 			}
 		})
 	}

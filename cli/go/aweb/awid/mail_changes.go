@@ -13,7 +13,6 @@ import (
 
 const (
 	mailChangeLifetime = 300 * time.Second
-	mailChangeBuffer   = 128
 	mailHistoryPage    = 100
 	mailChangeBytes    = 1 << 20
 	mailRecentIDs      = 10_000
@@ -24,12 +23,16 @@ const (
 type MailChange struct {
 	MessageID      string `json:"message_id"`
 	ConversationID string `json:"conversation_id"`
+	RecipientKey   string `json:"recipient_key"`
+	Seq            int64  `json:"seq"`
+	Cursor         string `json:"cursor"`
 }
 
 // OpenMailChanges opens the optional participant stream using this client's
-// selected service and standing credential. It does not resume an old stream.
-func (c *Client) OpenMailChanges(ctx context.Context, deadline time.Time) (*SSEStream, error) {
-	path := "/v1/messages/changes?deadline=" + urlQueryEscape(deadline.UTC().Format(time.RFC3339))
+// selected service and standing credential, resuming after an opaque cursor.
+func (c *Client) OpenMailChanges(ctx context.Context, deadline time.Time, after string) (*SSEStream, error) {
+	path := "/v1/messages/changes?deadline=" + urlQueryEscape(deadline.UTC().Format(time.RFC3339)) +
+		"&after=" + urlQueryEscape(after)
 	resp, err := c.openStream(ctx, path)
 	if err != nil {
 		return nil, err
@@ -44,13 +47,12 @@ func (c *Client) OpenMailChanges(ctx context.Context, deadline time.Time) (*SSES
 // participant stream and ordinary verified reads. apply must commit a row
 // idempotently by message ID in this service/person/team scope, including
 // across process restarts. It must not acknowledge mail. The callbacks run
-// serially. recovery reports whether the current connection's full authorized
-// read is incomplete, not a continuity or snapshot guarantee.
-//
-// Each ready starts a new pass, including clean expiry and planned renewal.
-// A pass that cannot finish on an active connection stays incomplete. Replace
-// the watch when the selected membership or credential changes.
-func (c *Client) WatchMailChanges(ctx context.Context, apply func(context.Context, InboxMessage) error, recovery func(incomplete bool)) error {
+// serially. Checkpoint receives the new cursor only after its message was
+// applied or the server recorded progress with no more visible messages.
+// The caller persists the cursor with its local copy and gives it back as
+// after when starting a new watch. An incomplete checkpoint cannot advance.
+// Replace the watch when the selected membership or credential changes.
+func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(context.Context, InboxMessage) error, checkpoint func(cursor string, incomplete bool) error) error {
 	// Keep an overlap cache for this selected scope even across renewals.
 	// The caller's idempotent commit remains authoritative after eviction
 	// or a process restart.
@@ -72,9 +74,10 @@ func (c *Client) WatchMailChanges(ctx context.Context, apply func(context.Contex
 	}
 	delay := time.Second
 	for ctx.Err() == nil {
-		recovery(true)
-		opened, err := c.watchMailChangesOnce(ctx, applyRecent, recovery)
-		recovery(true)
+		if err := checkpoint(after, true); err != nil {
+			return err
+		}
+		opened, err := c.watchMailChangesOnce(ctx, &after, applyRecent, checkpoint)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -107,13 +110,14 @@ func (e *mailChangeApplyError) Unwrap() error { return e.error }
 
 func (c *Client) watchMailChangesOnce(
 	ctx context.Context,
+	after *string,
 	apply func(context.Context, InboxMessage) error,
-	recovery func(bool),
+	checkpoint func(string, bool) error,
 ) (bool, error) {
 	deadline := time.Now().Add(mailChangeLifetime)
 	generation, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	stream, err := c.OpenMailChanges(generation, deadline)
+	stream, err := c.OpenMailChanges(generation, deadline, *after)
 	if err != nil {
 		return false, err
 	}
@@ -129,98 +133,74 @@ func (c *Client) watchMailChangesOnce(
 		return false, errors.New("aweb: mail changes opened without ready")
 	}
 
-	hints := make(chan MailChange, mailChangeBuffer)
-	done := make(chan error, 1)
-	go func() {
-		done <- readMailChanges(stream, hints)
-		cancel()
-	}()
-	streamError := func(fallback error) error {
-		var applyErr *mailChangeApplyError
-		if errors.As(fallback, &applyErr) {
-			return fallback
-		}
-		select {
-		case err := <-done:
-			return err
-		default:
-			return fallback
-		}
-	}
-
-	visited := make(map[string]struct{})
-	incomplete, err := c.scanMailHistory(generation, visited, apply)
-	if err != nil {
-		return true, streamError(err)
-	}
-	consume := func(hint MailChange) (bool, error) {
-		// The index can move a thread past a page boundary. A hint for a
-		// thread this pass did not visit must also repair its older history.
-		missed := false
-		if _, seen := visited[hint.ConversationID]; !seen {
-			var err error
-			missed, err = c.scanMailThread(generation, hint.ConversationID, apply)
-			if err != nil {
-				return true, err
-			}
-			visited[hint.ConversationID] = struct{}{}
-		}
-		unverified, err := c.applyMailHint(generation, hint, apply)
-		return missed || unverified, err
-	}
-	for buffered := len(hints); buffered > 0; buffered-- {
-		missed, err := consume(<-hints)
-		if err != nil {
-			return true, streamError(err)
-		}
-		incomplete = incomplete || missed
-	}
-	if generation.Err() != nil {
-		return true, streamError(generation.Err())
-	}
-	recovery(incomplete)
-
-	for {
-		select {
-		case <-generation.Done():
-			return true, streamError(generation.Err())
-		case hint := <-hints:
-			missed, err := consume(hint)
-			if err != nil {
-				return true, streamError(err)
-			}
-			if missed {
-				recovery(true)
-			}
-		}
-	}
-}
-
-func readMailChanges(stream *SSEStream, hints chan<- MailChange) error {
 	for {
 		event, err := stream.Next()
 		if err != nil {
-			return err
+			return true, err
 		}
 		if IsAuthorityTerminalEvent(event.Event) {
-			return &AgentEventStreamClosedError{Event: event.Event}
+			return true, &AgentEventStreamClosedError{Event: event.Event}
 		}
-		if event.Event != "mail_change" || event.ID != "" {
-			return fmt.Errorf("aweb: unexpected participant mail event %q", event.Event)
-		}
-		var hint MailChange
-		dec := json.NewDecoder(strings.NewReader(event.Data))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&hint); err != nil || dec.Decode(new(any)) != io.EOF ||
-			!isCanonicalUUID(hint.MessageID) || !isCanonicalUUID(hint.ConversationID) {
-			return errors.New("aweb: invalid participant mail change")
-		}
-		select {
-		case hints <- hint:
+		var cursor string
+		switch event.Event {
+		case "reset", "cursor":
+			var position struct {
+				Cursor string `json:"cursor"`
+			}
+			if err := parseMailChangeFrame(event.Data, &position); err != nil {
+				return true, err
+			}
+			cursor = position.Cursor
+			if event.Event == "reset" {
+				if err := checkpoint(*after, true); err != nil {
+					return true, &mailChangeApplyError{err}
+				}
+				incomplete, err := c.scanMailHistory(generation, apply)
+				if err != nil {
+					return true, err
+				}
+				if incomplete {
+					return true, errors.New("aweb: cannot checkpoint incomplete mail history")
+				}
+			}
+		case "mail_change":
+			var hint MailChange
+			if err := parseMailChangeFrame(event.Data, &hint); err != nil ||
+				!isCanonicalUUID(hint.MessageID) || !isCanonicalUUID(hint.ConversationID) ||
+				!strings.HasPrefix(hint.RecipientKey, "did:") || hint.Seq < 1 {
+				return true, errors.New("aweb: invalid participant mail change")
+			}
+			cursor = hint.Cursor
+			if cursor == "" || len(cursor) > 8192 {
+				return true, errors.New("aweb: invalid participant change cursor")
+			}
+			incomplete, err := c.applyMailHint(generation, hint, apply)
+			if err != nil {
+				return true, err
+			}
+			if incomplete {
+				return true, errors.New("aweb: cannot checkpoint unverifiable mail")
+			}
 		default:
-			return errors.New("aweb: participant mail change buffer full")
+			return true, fmt.Errorf("aweb: unexpected participant mail event %q", event.Event)
 		}
+		if cursor == "" || len(cursor) > 8192 {
+			return true, errors.New("aweb: invalid participant change cursor")
+		}
+		if err := checkpoint(cursor, false); err != nil {
+			return true, &mailChangeApplyError{err}
+		}
+		*after = cursor
 	}
+}
+
+func parseMailChangeFrame(data string, out any) error {
+	dec := json.NewDecoder(strings.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(out); err != nil || dec.Decode(new(any)) != io.EOF {
+		return errors.New("aweb: invalid participant mail frame")
+	}
+	return nil
 }
 
 func (c *Client) applyMailHint(ctx context.Context, hint MailChange, apply func(context.Context, InboxMessage) error) (bool, error) {
@@ -234,7 +214,7 @@ func (c *Client) applyMailHint(ctx context.Context, hint MailChange, apply func(
 	return applyVerifiedMail(ctx, hint.ConversationID, page.Messages[0], apply)
 }
 
-func (c *Client) scanMailHistory(ctx context.Context, visited map[string]struct{}, apply func(context.Context, InboxMessage) error) (bool, error) {
+func (c *Client) scanMailHistory(ctx context.Context, apply func(context.Context, InboxMessage) error) (bool, error) {
 	index := ConversationListParams{Limit: mailHistoryPage, ConversationType: "mail"}
 	incomplete := false
 	for {
@@ -260,7 +240,6 @@ func (c *Client) scanMailHistory(ctx context.Context, visited map[string]struct{
 			if err != nil {
 				return true, err
 			}
-			visited[thread.ConversationID] = struct{}{}
 			incomplete = incomplete || missed
 		}
 		if page.NextCursor == "" {

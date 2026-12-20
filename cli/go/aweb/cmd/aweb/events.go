@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/termtext"
+	"github.com/awebai/aw/aweb/internal/wake"
 	"github.com/spf13/cobra"
 )
 
@@ -105,7 +107,7 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 			// Every read is the server heard: an event, or its idle heartbeat.
 			stream.OnRead(lines.keepalive)
 		}
-		delivered, endErr, outputErr := drainEventStream(ctx, stream, lines, printed, asJSON, out, errOut)
+		delivered, endErr, outputErr := drainEventStream(ctx, stream, lines, printed, source.remember, asJSON, out, errOut)
 		streamLasted := time.Since(streamStartedAt)
 		closeStream()
 
@@ -150,6 +152,7 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 type eventsSource interface {
 	open(ctx context.Context) (*awid.AgentEventStream, func(), error)
 	retry(err error) bool
+	remember(cursor string) error
 }
 
 // errEventsOver ends a subscription that has nobody left to tell.
@@ -167,19 +170,28 @@ func newEventsSource(ctx context.Context, cmd *cobra.Command) (eventsSource, err
 	if err != nil {
 		return nil, err
 	}
-	client, _, err := teamOrSeatClient(ctx, home, selectedTeam(cmd), newTeamClient)
+	client, service, err := teamOrSeatClient(ctx, home, selectedTeam(cmd), newTeamClient)
 	if err != nil {
 		return nil, err
 	}
-	return homeEvents{client}, nil
+	cursor, err := eventCursorFile(home.Root, client.DID(), client.GrantID(), service.Team, service.Base)
+	if err != nil {
+		return nil, err
+	}
+	return &homeEvents{client: client, cursor: cursor}, nil
 }
 
 // homeEvents is a home's: one client throughout.
-type homeEvents struct{ client *aweb.Client }
-
-func (s homeEvents) open(ctx context.Context) (*awid.AgentEventStream, func(), error) {
-	return openEventStream(ctx, s.client.Client)
+type homeEvents struct {
+	client *aweb.Client
+	cursor eventBookmark
 }
+
+func (s *homeEvents) open(ctx context.Context) (*awid.AgentEventStream, func(), error) {
+	return s.cursor.open(ctx, s.client.Client)
+}
+
+func (s *homeEvents) remember(cursor string) error { return s.cursor.remember(cursor) }
 
 // A request the server refuses on its merits is refused the same way on
 // every retry; retrying would hide the reason.
@@ -197,6 +209,7 @@ type personEvents struct {
 	// opened is whether a stream has been, in what team from then on team
 	// says; asks is whether their key asks them for its passphrase each time.
 	opened, asks bool
+	cursor       eventBookmark
 }
 
 func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func(), error) {
@@ -210,11 +223,62 @@ func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func()
 	defer m.Close()
 	m.person.told = s.opened
 	asks := m.person.release == nil
-	stream, closeStream, err := openEventStream(ctx, m.Client.Client)
+	home, err := loadHumanParent(s.person.Domain, s.person.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	cursor, err := eventCursorFile(home.dir, s.person.ID, s.person.Domain, m.Service.Team, m.Service.Base)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.cursor = cursor
+	stream, closeStream, err := s.cursor.open(ctx, m.Client.Client)
 	if err == nil {
 		s.opened, s.asks, s.team = true, asks, m.Service.Team
 	}
 	return stream, closeStream, err
+}
+
+func (s *personEvents) remember(cursor string) error { return s.cursor.remember(cursor) }
+
+type eventBookmark struct {
+	file awconfig.RecoveryFile
+	last string
+}
+
+func eventCursorFile(home, identity, issuer, team, service string) (eventBookmark, error) {
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return eventBookmark{}, fmt.Errorf("locate retained event cursor: %w", err)
+	}
+	// Like the channel delivery store, cursor state is scoped to the identity
+	// home but lives outside its credential layout.
+	root := filepath.Join(userHome, ".config", "aweb-standing", "event-cursors", wake.HomeKey(home))
+	scope := mailSyncCursorScope(identity, issuer, team, service)
+	return eventBookmark{file: awconfig.RecoveryFile{
+		Home: awconfig.IdentityHome{Root: root},
+		Name: scope,
+	}}, nil
+}
+
+func (bookmark *eventBookmark) open(ctx context.Context, client *awid.Client) (*awid.AgentEventStream, func(), error) {
+	raw, err := bookmark.file.ReadBounded(8192)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, fmt.Errorf("read retained event cursor: %w", err)
+	}
+	bookmark.last = string(raw)
+	return openEventStreamFrom(ctx, client, &bookmark.last)
+}
+
+func (bookmark *eventBookmark) remember(cursor string) error {
+	if cursor == "" || cursor == bookmark.last {
+		return nil
+	}
+	if err := bookmark.file.Write([]byte(cursor)); err != nil {
+		return fmt.Errorf("retain event cursor: %w", err)
+	}
+	bookmark.last = cursor
+	return nil
 }
 
 // retry is for what passes once a first stream has shown that the person can
@@ -289,6 +353,10 @@ func sleepUntil(ctx context.Context, d time.Duration) bool {
 // context, so --timeout and Ctrl-C end a stream that is open and idle. The
 // returned close function releases the body and its context together.
 func openEventStream(ctx context.Context, client *awid.Client) (*awid.AgentEventStream, func(), error) {
+	return openEventStreamFrom(ctx, client, nil)
+}
+
+func openEventStreamFrom(ctx context.Context, client *awid.Client, after *string) (*awid.AgentEventStream, func(), error) {
 	deadline := time.Now().Add(24 * time.Hour)
 	if dl, ok := ctx.Deadline(); ok {
 		deadline = dl
@@ -301,8 +369,13 @@ func openEventStream(ctx context.Context, client *awid.Client) (*awid.AgentEvent
 	openCtx, cancelOpen := context.WithCancel(ctx)
 	streamCh := make(chan streamResult, 1)
 	go func() {
-		stream, err := client.EventStream(openCtx, deadline)
-		streamCh <- streamResult{stream: stream, err: err}
+		if after != nil {
+			stream, err := client.EventStreamAfter(openCtx, deadline, *after)
+			streamCh <- streamResult{stream: stream, err: err}
+		} else {
+			stream, err := client.EventStream(openCtx, deadline)
+			streamCh <- streamResult{stream: stream, err: err}
+		}
 	}()
 
 	select {
@@ -409,7 +482,7 @@ func (p *printedEvents) firstTime(ev *awid.AgentEvent) bool {
 // drainEventStream prints events until the stream ends. It reports whether the
 // stream did real work, why it ended, and, separately, an output failure, which
 // is fatal. The connected preamble and error frames are lifecycle, not work.
-func drainEventStream(ctx context.Context, stream *awid.AgentEventStream, lines *eventOutput, printed *printedEvents, asJSON bool, out, errOut io.Writer) (delivered bool, endErr error, outputErr error) {
+func drainEventStream(ctx context.Context, stream *awid.AgentEventStream, lines *eventOutput, printed *printedEvents, remember func(string) error, asJSON bool, out, errOut io.Writer) (delivered bool, endErr error, outputErr error) {
 	for {
 		ev, err := stream.Next(ctx)
 		if failed := lines.failed(); failed != nil {
@@ -418,22 +491,43 @@ func drainEventStream(ctx context.Context, stream *awid.AgentEventStream, lines 
 		if err != nil {
 			return delivered, err, nil
 		}
-		if ev.Type != awid.AgentEventConnected && ev.Type != awid.AgentEventError {
-			delivered = true
-		}
-		if !printed.firstTime(ev) {
-			continue
-		}
-		if asJSON {
-			// Reconnecting cannot fix an output failure, and carrying on would
-			// drop the event without a trace.
-			if err := lines.event(ev); err != nil {
-				return delivered, nil, err
+		if ev.Type != awid.AgentEventCursor && printed.firstTime(ev) {
+			if ev.Type != awid.AgentEventConnected && ev.Type != awid.AgentEventError {
+				delivered = true
 			}
-		} else {
-			writeEventText(out, errOut, ev)
+			if asJSON {
+				if err := lines.event(ev); err != nil {
+					return delivered, nil, err
+				}
+			} else {
+				output := &eventTextWriter{Writer: out}
+				diagnostic := &eventTextWriter{Writer: errOut}
+				writeEventText(output, diagnostic, ev)
+				if err := errors.Join(output.err, diagnostic.err); err != nil {
+					return delivered, nil, err
+				}
+			}
+		}
+		if err := remember(ev.Cursor); err != nil {
+			return delivered, nil, err
 		}
 	}
+}
+
+type eventTextWriter struct {
+	io.Writer
+	err error
+}
+
+func (w *eventTextWriter) Write(data []byte) (int, error) {
+	n, err := w.Writer.Write(data)
+	if n < len(data) && err == nil {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		w.err = err
+	}
+	return n, err
 }
 
 // classifyStreamEnd sorts why a stream ended. Only the failures reconnecting

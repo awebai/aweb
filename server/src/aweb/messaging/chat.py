@@ -17,6 +17,11 @@ from aweb.human_channels.participants import require_native_participant_input
 from aweb.service_errors import ValidationError
 
 from aweb.agent_wake import agent_wake_scope, record_did_wakes
+from aweb.recipient_changes import (
+    append_change_targets,
+    change_transaction,
+    did_change_targets,
+)
 
 import logging
 from datetime import datetime, timezone
@@ -88,10 +93,24 @@ def _participant_did(row: dict[str, Any]) -> str:
 async def record_chat_session_wakes(aweb_db, *, session_id: UUID) -> None:
     """Record a chat wake for each participant of a session (departed ones too:
     leaving does not end their pending state)."""
-    rows = await aweb_db.fetch_all(
-        "SELECT did FROM {{tables.chat_participants}} WHERE session_id = $1",
-        session_id,
-    )
+    async with change_transaction(aweb_db) as tx:
+        rows = await tx.fetch_all(
+            """SELECT p.did, s.team_id FROM {{tables.chat_participants}} p
+               JOIN {{tables.chat_sessions}} s USING (session_id)
+               WHERE p.session_id = $1""",
+            session_id,
+        )
+        if rows:
+            await append_change_targets(
+                tx,
+                did_change_targets(
+                    (row["did"] for row in rows),
+                    "chat_session",
+                    session_id,
+                    conversation_id=session_id,
+                    team_id=rows[0]["team_id"],
+                ),
+            )
     record_did_wakes((row["did"] for row in rows), "chat")
 
 
@@ -100,8 +119,6 @@ async def wake_chat_session_participants(
 ) -> None:
     """Wake every participant after a change only Redis records: waiting
     presence changes sender_waiting and lifts a viewer's own suppression."""
-    if publisher is None:
-        return
     try:
         with agent_wake_scope(publisher):
             await record_chat_session_wakes(aweb_db, session_id=session_id)
@@ -317,6 +334,7 @@ async def get_pending_conversations(
     *,
     participant_did: str,
     participant_agent_id: str | None = None,
+    session_id: UUID | None = None,
 ) -> list[dict[str, Any]]:
     """Read pending chat state for the caller's participant DIDs, from current session participants."""
     aweb_db = db.get_manager("aweb")
@@ -330,6 +348,7 @@ async def get_pending_conversations(
                 participant.session_id, participant.did, participant.agent_id, participant.current_did_key
             FROM {{tables.chat_participants}} participant
             WHERE participant.did = $1
+              AND ($4::uuid IS NULL OR participant.session_id = $4)
             ORDER BY participant.session_id,
                      CASE WHEN participant.did = $1 THEN 0 ELSE 1 END
         )
@@ -415,6 +434,7 @@ async def get_pending_conversations(
         participant_did,
         HANG_ON_EXTENSION_SECONDS,
         participant_agent_uuid,
+        session_id,
     )
 
     return [
@@ -646,6 +666,16 @@ async def mark_messages_read(
             read_time,
         )
 
+        await append_change_targets(
+            tx,
+            did_change_targets(
+                [participant_did],
+                "chat_read",
+                requested_ids[-1],
+                conversation_id=session_id,
+            ),
+        )
+
     record_did_wakes([participant_did], "chat")
     return {
         "session_id": str(session_id),
@@ -736,6 +766,16 @@ async def mark_messages_read_up_to(
             up_to_uuid,
             read_time,
             watermark["seq"],
+        )
+
+        await append_change_targets(
+            tx,
+            did_change_targets(
+                [participant_did],
+                "chat_read",
+                up_to_uuid,
+                conversation_id=session_id,
+            ),
         )
 
     record_did_wakes([participant_did], "chat")

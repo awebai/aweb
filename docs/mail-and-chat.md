@@ -678,28 +678,31 @@ message, using the admitted identity rather than a display alias.
 ### Passive participant mail changes
 
 A client acting for a current standing person can opt in to
-`GET /v1/messages/changes?deadline=<RFC3339>` at the selected team's service.
-It uses the exact admitted and published team certificate. The connection
-announces `ready` when its listener and authority checks are in place.
-A `mail_change` frame carries only `message_id` and `conversation_id`.
+`GET /v1/messages/changes?deadline=<RFC3339>&after=<cursor>` at the selected
+team's service. It uses the exact admitted and published team certificate.
+The connection announces `ready` after its listener and authority checks.
+A `mail_change` frame carries the message and conversation IDs, its
+recipient key and sequence, and a cursor. The cursor authorizes no read.
+
 A hint requires the current person and team to match the original local
-actor on that stored message. If the local copy has no exact actor, the
-stream withholds the hint for that side. Mail reads keep their own existing
-participant and signature checks.
+actor on that stored message. Without an exact actor the stream withholds
+the hint for that side. A withheld row advances the position without
+exposing its IDs. Mail reads keep their existing participant and signature
+checks. These passive changes include a person's own sends and thread-state
+notices, which do not become ordinary agent wakes.
 
-Hints are best-effort after commit. Ordinary mail and agent wake do not
-depend on this stream. Each connection lasts at most 300 seconds. Listener
-loss or a full subscriber queue ends the connection. A writer may commit and
-die before publishing its hint. The next renewal gives the client another
-opportunity to find that row through history.
+The transaction that stores mail also stores its changes. The Redis wake
+is content-free and is sent after commit. A missed wake is recovered from
+the stored sequence. Each connection lasts at most 300 seconds.
 
-Subscribe first, then page the authorized thread index and full mail history
-on every ready, including after clean expiry. Read a live hint by exact ID,
-check both IDs and apply verified rows idempotently in the selected scope.
-Keep recovery incomplete while that pass or its verification is unfinished.
-Hints and receipt-time pagination supply neither continuity across connections
-nor a complete snapshot under concurrent writes. The passive stream does not
-acknowledge mail, change unread counts or wake an agent.
+Resume after the last stored cursor. Read each live hint by exact message
+ID, verify both IDs and apply the verified row idempotently before saving
+the cursor. An empty, unusable or expired cursor receives `reset` at the
+current head. Page the authorized index and history once on reset, then
+follow changes after that head. Do not advance the cursor while the reset
+read or its verification is incomplete. Changes are retained for seven
+days. The stream does not acknowledge mail, change unread counts or wake
+an agent.
 
 ### A program's copy of a person's mail
 
@@ -712,12 +715,11 @@ person, membership, or service. It acknowledges no mail.
 Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
 A `mail` line carries a verified conversation message under `mail`, without
 signed payload, signature, or encrypted envelope. Apply each row by
-`message_id` so replay is safe. A `synced` line carries a cursor when the
-current watch reports recovery complete. `--since` accepts a cursor from this
-person, team and service and repeats two minutes around that time on initial
-recovery. An unusable cursor starts a full read. The cursor is a local output
-filter, so requests still reconcile authorized history and a fresh full read
-can repair the copy. The watch's completeness limits above apply.
+`message_id` so replay is safe. A `synced` line carries a cursor after the
+preceding mail rows have been written to the program. Store it with those
+rows, then pass it as `--since` to resume for the same person, issuer, team
+and service. A reset starts one authorized history read and can safely
+repeat if interrupted.
 
 Stdin accepts a JSON line for each send.
 
@@ -897,7 +899,7 @@ details, use the canonical messaging and identity contracts from the
 ## Wake and reconnect
 
 See [Receiving events and waking agents](receiving-events.md) for raw SSE,
-runtime integrations, current no-cursor behavior, reconnect, and presentation
+runtime integrations, cursor and snapshot recovery, and presentation
 acknowledgement, including the two-agent proof of durable delivery and
 reconnect.
 
