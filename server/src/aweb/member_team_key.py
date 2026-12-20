@@ -694,10 +694,17 @@ def _strip_team_context(
     return {**row, "team_id": None, "alias": None, "agent_id": None}
 
 
-async def _member_certificate_standings(
-    registry_client, certificates_by_team: Mapping[str, Collection[str]]
+async def request_certificate_standings(
+    registry_client,
+    certificates_by_team: Mapping[str, Collection[str]],
+    *,
+    request: Request | None = None,
+    mode: RegistrationMode | None = None,
 ) -> dict[str, dict[str, CertificateStanding]]:
     """Standing per (team, certificate), from the request's evidence when it has one.
+
+    ``request`` and ``mode`` are read_certificate_standings' own; a mode other
+    than the configured one is part of the evidence key.
 
     Outside commit_with_request_evidence this is read_certificate_standings, as
     it always was. Inside, each pair is read once, through the same owner with
@@ -709,15 +716,18 @@ async def _member_certificate_standings(
     if evidence is None:
         return {
             team_id: await read_certificate_standings(
-                registry_client, team_id, certificate_ids
+                registry_client, team_id, certificate_ids, request=request, mode=mode
             )
             for team_id, certificate_ids in certificates_by_team.items()
         }
+
+    def key(team_id: str, cid: str) -> tuple:
+        pair = ("certificate_standing", team_id, cid)
+        return pair if mode is None else (*pair, mode)
+
     missing = {
         team_id: sorted(
-            cid
-            for cid in certificate_ids
-            if ("certificate_standing", team_id, cid) not in evidence.entries
+            cid for cid in certificate_ids if key(team_id, cid) not in evidence.entries
         )
         for team_id, certificate_ids in certificates_by_team.items()
     }
@@ -727,14 +737,12 @@ async def _member_certificate_standings(
         for team_id, cids in missing.items():
             try:
                 standings: Mapping[str, Any] = await read_certificate_standings(
-                    registry_client, team_id, cids
+                    registry_client, team_id, cids, request=request, mode=mode
                 )
             except Exception as exc:  # noqa: BLE001 - raised again where it was asked
                 standings = {cid: exc for cid in cids}
             for cid in cids:
-                evidence.entries[("certificate_standing", team_id, cid)] = standings[
-                    cid
-                ]
+                evidence.entries[key(team_id, cid)] = standings[cid]
 
     if missing:
         if evidence.sealed:
@@ -744,7 +752,7 @@ async def _member_certificate_standings(
     for team_id, certificate_ids in certificates_by_team.items():
         result[team_id] = {}
         for cid in certificate_ids:
-            standing = evidence.entries[("certificate_standing", team_id, cid)]
+            standing = evidence.entries[key(team_id, cid)]
             if isinstance(standing, Exception):
                 raise standing
             result[team_id][cid] = standing
@@ -782,7 +790,7 @@ async def current_member_team_ids_for_identities(
             certificates_by_team.setdefault(row["team_id"], set()).add(certificate_id)
     # Decided after the row selection and any caller-held locks. Each team keeps
     # its own registry origin and each certificate its own standing decision.
-    standings_by_team = await _member_certificate_standings(
+    standings_by_team = await request_certificate_standings(
         registry_client, certificates_by_team
     )
     results = []
