@@ -32,7 +32,9 @@ func grantSeatClient(ctx context.Context, home standinghome.Home, team string) (
 	}
 	grant := seat.Grant
 	if err := checkGrantExpiry(grant.ExpiresAt, time.Now()); err != nil {
-		return nil, standinghome.Service{}, fmt.Errorf("identity grant %s: %w (expires_at=%s)", grant.GrantID, err, grant.ExpiresAt)
+		// The check's error is its code (grant_expired or
+		// grant_freshness_unavailable), which --json reports as the code.
+		return nil, standinghome.Service{}, withErrorCode(err.Error(), fmt.Errorf("identity grant %s: %w (expires_at=%s)", grant.GrantID, err, grant.ExpiresAt))
 	}
 	pins, pinPath, err := loadTrustPins()
 	if err != nil {
