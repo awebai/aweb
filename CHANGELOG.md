@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The `aweb` client (not the frozen `aw`) drops a pooled connection after 3 seconds idle, down from
+  15, so it is gone before the server's keep-alive closes it (Uvicorn's
+  default is 5 seconds). Before, a request that reused a connection idle
+  between 5 and 15 seconds could fail with EOF. Most writes (team, identity,
+  grant, contact, a mail ack, a first mail to a new conversation) are not
+  retried and surfaced that error; reads and message sends were already
+  retried.
 - A start whose team's key holder never answers now says why: once the
   60-second request ends, `aweb id team add-member --key-holder` (and the
   start that runs it) says the holder's computer did not answer, and that
