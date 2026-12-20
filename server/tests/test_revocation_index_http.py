@@ -81,81 +81,95 @@ async def test_warm_signed_auth_reads_no_full_crl_and_no_registry(
         service_token=original.service_token,
     )
     crl_key = cached._team_revocations_cache_key("example.test", TEAM_NAME)
-    env.app.state.awid_registry_client = cached
-    try:
-        await cached.invalidate_team_certificate_cache("example.test", TEAM_NAME)
-        # Populate using the real COMPLETE paginated registry read, outside
-        # the HTTP client's deadline. No direct cache fixture substitutes it.
-        assert (
-            len(await cached.get_team_revocations("example.test", TEAM_NAME)) == history
-        )
-        response = await env.client.get(
-            "/v1/agents",
-            headers=_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
-        )
-        assert response.status_code == 200, response.text
-        assert all(method == "GET" for method, _ in requests)
-        requests.clear()
-        redis_reads.clear()
-        response = await env.client.get(
-            "/v1/agents",
-            headers=_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
-        )
-        assert response.status_code == 200, response.text
-        assert requests == []
-        assert not any(row["full_crl"] for row in redis_reads)
-        assert any(row["command"] == "EVAL" for row in redis_reads)
-        print(
-            "R8_CRL_HTTP_COST "
-            + json.dumps(
-                {
-                    "history": history,
-                    "registration_required": strict,
-                    "warm_http": len(requests),
-                    "redis_commands": len(redis_reads),
-                    "generation_gets": sum(row["generation"] for row in redis_reads),
-                    "returned_payload_bytes": sum(row["bytes"] for row in redis_reads),
-                },
-                sort_keys=True,
-            ),
-            flush=True,
-        )
-
-        await cached.revoke_team_certificate(
-            "example.test",
-            TEAM_NAME,
-            team_controller_signing_key=env.team_sk,
-            certificate_id=certificate_id,
-        )
-        assert requests == [
-            (
-                "POST",
-                f"/v1/namespaces/example.test/teams/{TEAM_NAME}/certificates/revoke",
+    # Open the measured HTTP connection after cache population, independently
+    # of the idle connection left by actor registration.
+    async with httpx.AsyncClient(
+        base_url=env.client.base_url, timeout=env.client.timeout
+    ) as client:
+        env.app.state.awid_registry_client = cached
+        try:
+            await cached.invalidate_team_certificate_cache("example.test", TEAM_NAME)
+            # Populate using the real COMPLETE paginated registry read, outside
+            # the HTTP client's deadline. No direct cache fixture substitutes it.
+            assert (
+                len(await cached.get_team_revocations("example.test", TEAM_NAME))
+                == history
             )
-        ]
-        crl_keys = (crl_key, crl_key + ":membership", crl_key + ":membership-meta")
-        assert await env.redis.exists(*crl_keys) == 0
-        if history == 100000:
-            # One more revocation crosses the documented ceiling. A partial
-            # list/index must never be installed, even with a service token.
-            with pytest.raises(
-                RegistryError, match="pagination exceeded 500 pages"
-            ) as error:
-                await cached.get_team_revocations("example.test", TEAM_NAME)
-            assert error.value.status_code == 502
-            assert await env.redis.exists(*crl_keys) == 0
-        else:
-            response = await env.client.get(
+            response = await client.get(
                 "/v1/agents",
                 headers=_signed_team_headers(
                     actor.sk, actor.did, TEAM, actor.certificate
                 ),
             )
-            assert response.status_code == 401, response.text
-            assert response.json()["detail"]["code"] == "certificate_revoked"
-            assert certificate_id in await cached.get_team_revocations(
-                "example.test", TEAM_NAME
+            assert response.status_code == 200, response.text
+            assert all(method == "GET" for method, _ in requests)
+            requests.clear()
+            redis_reads.clear()
+            response = await client.get(
+                "/v1/agents",
+                headers=_signed_team_headers(
+                    actor.sk, actor.did, TEAM, actor.certificate
+                ),
             )
-    finally:
-        env.app.state.awid_registry_client = original
-        await cached.aclose()
+            assert response.status_code == 200, response.text
+            assert requests == []
+            assert not any(row["full_crl"] for row in redis_reads)
+            assert any(row["command"] == "EVAL" for row in redis_reads)
+            print(
+                "R8_CRL_HTTP_COST "
+                + json.dumps(
+                    {
+                        "history": history,
+                        "registration_required": strict,
+                        "warm_http": len(requests),
+                        "redis_commands": len(redis_reads),
+                        "generation_gets": sum(
+                            row["generation"] for row in redis_reads
+                        ),
+                        "returned_payload_bytes": sum(
+                            row["bytes"] for row in redis_reads
+                        ),
+                    },
+                    sort_keys=True,
+                ),
+                flush=True,
+            )
+
+            await cached.revoke_team_certificate(
+                "example.test",
+                TEAM_NAME,
+                team_controller_signing_key=env.team_sk,
+                certificate_id=certificate_id,
+            )
+            assert requests == [
+                (
+                    "POST",
+                    f"/v1/namespaces/example.test/teams/{TEAM_NAME}/certificates/revoke",
+                )
+            ]
+            crl_keys = (crl_key, crl_key + ":membership", crl_key + ":membership-meta")
+            assert await env.redis.exists(*crl_keys) == 0
+            if history == 100000:
+                # One more revocation crosses the documented ceiling. A partial
+                # list/index must never be installed, even with a service token.
+                with pytest.raises(
+                    RegistryError, match="pagination exceeded 500 pages"
+                ) as error:
+                    await cached.get_team_revocations("example.test", TEAM_NAME)
+                assert error.value.status_code == 502
+                assert await env.redis.exists(*crl_keys) == 0
+            else:
+                response = await client.get(
+                    "/v1/agents",
+                    headers=_signed_team_headers(
+                        actor.sk, actor.did, TEAM, actor.certificate
+                    ),
+                )
+                assert response.status_code == 401, response.text
+                assert response.json()["detail"]["code"] == "certificate_revoked"
+                assert certificate_id in await cached.get_team_revocations(
+                    "example.test", TEAM_NAME
+                )
+        finally:
+            env.app.state.awid_registry_client = original
+            await cached.aclose()
