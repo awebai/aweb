@@ -98,7 +98,7 @@ func newMailShowCmd() *cobra.Command {
 				return err
 			}
 			if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, nil); loop {
-				state.ParentConversationID = ""
+				state.dropLoopParent()
 			}
 			// The text carries the notice inline; JSON stays a clean document,
 			// so the notice goes to stderr, as aw's does.

@@ -17,3 +17,8 @@
   check of itself cannot be made now, nothing is sent, and the command exits
   75 with `parent_check_unavailable`, apart from the definite
   `parent_requires_agent` (exit 2): run the same command again.
+- **`aweb mail show --json` / `aweb mail threads --state --json`**: a parent
+  that the client drops because it would close a loop now has `parent_check`
+  with the status `cycle`, naming the dropped line, and keeps its
+  `parent_source_id`. No parent and no `parent_check` is a verified clear;
+  any `parent_check` is not a clear.

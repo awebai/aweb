@@ -597,12 +597,17 @@ exported envelope, as `aweb verify` checks it.
 Two fields beside `thread.parent_conversation_id` say where the parent comes
 from. `thread.parent_source_id` is the message ID of the last verified parent
 line, whether it set or cleared the parent: a parent with its source is a
-set parent, a source with no parent is a verified clear (or a parent that
-the client dropped as a loop), and neither means that no verified line has
-come yet. A setting or clear whose evidence cannot
-be got now (DNS, the registry's route, its refusal or its rate limit) does
-not change the parent or its source: `thread.parent_check` is
-`{"message_id": ..., "status": "unavailable"}`, with the newest such line.
+set parent, and neither means that no verified line has come yet.
+`thread.parent_check` is `{"message_id": ..., "status": ...}`: a parent line
+that gives no parent although it is no verified clear. Its `message_id` is
+that line's message ID, never a conversation ID. **The reader's rule:
+no parent and no `parent_check` is a verified clear; any `parent_check` is not
+a clear, and its status says why: `unavailable`, the line's evidence could
+not be got; `cycle`, the parent was read and refused, because it would close
+a loop.** A setting or clear whose evidence cannot be got now (DNS, the
+registry's route, its refusal or its rate limit) does not change the parent
+or its source: `parent_check` names the newest such line, status
+`unavailable`.
 The agent's own read of its line is the same: a check of itself that fails
 sets it. A `parent: none` whose evidence cannot be got is such a line too,
 and takes no verified parent away. A later verified line, whether it sets or
@@ -769,8 +774,10 @@ the service answers 404 to a reader that is not in a conversation, also when it 
 parent further up that cannot be read ends the walk the same way. A value that is not a
 lowercase conversation UUID or `none` is a usage error. `--parent none` is always allowed. A parent line that an older client stored, which names the thread itself
 or whose chain comes back to the thread, gives no `parent_conversation_id` in `mail show`
-and `mail threads --state`: such a thread reads as a top thread. A thread that only points
-into a loop keeps its parent.
+and `mail threads --state`: such a thread reads as a top thread. It keeps its
+`parent_source_id`, and `parent_check` names that line with the status `cycle` (a newer
+line whose evidence could not be got stays the check instead). The text says so in one line.
+A thread that only points into a loop keeps its parent.
 
 **Lines are not messages.** The threads rules define mails whose body, after any white space
 at its start, begins with a key, a colon and one space: `parent: `, `thinking: `, `points: `,

@@ -296,7 +296,7 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 	for i := range answer.Conversations {
 		item := &answer.Conversations[i]
 		if loop, _ := walkThreadParents(ctx, c, item.ConversationID, item.Thread.ParentConversationID, knownParents); loop {
-			item.Thread.ParentConversationID = ""
+			item.Thread.dropLoopParent()
 		}
 	}
 	return answer, nil

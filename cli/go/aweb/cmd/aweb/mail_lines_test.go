@@ -528,14 +528,26 @@ func TestStoredParentThatCannotBeReadsAsNone(t *testing.T) {
 		return h.agent("send", "--to-did", to, "--subject", subject, "--body", subject+" starts.").thread(t).ConversationID
 	}
 	// The lines go as bodies, as a client with no check sends them.
-	line := func(conversation, parent string) {
-		h.agent("send", "--conversation-id", conversation, "--body", "parent: "+parent).thread(t)
+	line := func(conversation, parent string) string {
+		return h.agent("send", "--conversation-id", conversation, "--body", "parent: "+parent).thread(t).MessageID
 	}
 	self, a, b := open("Self"), open("A"), open("B")
-	line(self, self)
-	line(a, b)
-	line(b, a)
+	// The line of each thread whose parent closes a loop: the client drops
+	// the parent and names the line in parent_check, status cycle.
+	dropped := map[string]string{self: line(self, self), a: line(a, b), b: line(b, a)}
 	c := h.agent("send", "--to-did", to, "--subject", "C", "--body", "C starts.", "--parent", a).thread(t).ConversationID
+	checked := func(where, conversation string, state threadState) {
+		t.Helper()
+		if id, ok := dropped[conversation]; ok {
+			if state.ParentSourceID != id || state.ParentCheck == nil || *state.ParentCheck != (parentCheckState{MessageID: id, Status: parentCheckCycle}) {
+				t.Fatalf("%s reads %s with source %q, check %+v; want the source %s and parent_check %s cycle", where, conversation, state.ParentSourceID, state.ParentCheck, id, id)
+			}
+			return
+		}
+		if state.ParentSourceID == "" || state.ParentCheck != nil {
+			t.Fatalf("%s reads %s with source %q, check %+v; want its line as the source, and no parent_check", where, conversation, state.ParentSourceID, state.ParentCheck)
+		}
+	}
 
 	want := map[string]string{self: "", a: "", b: "", c: a}
 	for conversation, parent := range want {
@@ -551,12 +563,16 @@ func TestStoredParentThatCannotBeReadsAsNone(t *testing.T) {
 					explainPersonParent(t, h, conversation, read)
 				}
 				t.Fatalf("the %s reads the parent of %s as %q; want %q (unknown %q)", who, conversation, read.Thread.ParentConversationID, parent, read.Thread.Unknown)
+			} else {
+				checked("the "+who+"'s show", conversation, read.Thread)
 			}
 		}
 		for who, run := range map[string]commandRun{"agent": h.agent("threads", "--state"), "person": h.person("threads", "--state")} {
-			if got := threadItem(t, run, conversation).Thread.ParentConversationID; got != parent {
+			item := threadItem(t, run, conversation).Thread
+			if got := item.ParentConversationID; got != parent {
 				t.Fatalf("the %s's threads --state read the parent of %s as %q; want %q (the status reads that failed: %q)", who, conversation, got, parent, reads.failures())
 			}
+			checked("the "+who+"'s threads --state", conversation, item)
 		}
 	}
 }

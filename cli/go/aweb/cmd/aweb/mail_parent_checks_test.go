@@ -333,6 +333,67 @@ func TestAnAgentsWhoErrorGivesTheCheck(t *testing.T) {
 	}
 }
 
+// The loop case: a verified parent that the client drops because it would
+// close a loop gives parent_check with the status cycle, names the dropped
+// line by its message id (never a conversation id), and keeps its source.
+// A thread that names itself is a cycle of length one, beside the loop of
+// two; both are found with no read. The neighbouring verified clear has no
+// parent_check: no parent and no parent_check is a clear. A newer line whose
+// evidence could not be got stays the check.
+func TestALoopParentGivesACycleCheck(t *testing.T) {
+	ctx := context.Background()
+	c, indexed, person, older, newer := parentFoldWorld(t)
+	answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineUnavailable})
+	fold := func(rows ...awid.InboxMessage) threadState {
+		state := threadState{Questions: []threadQuestion{}}
+		foldThreadParents(ctx, c, "thread", rows, indexed, &state)
+		return state
+	}
+	set := parentMailOf("m1", older, person, "parent: "+firstParent)
+
+	// The thread under test is the conversation loopThread. Its known
+	// parents stand in for reads: the walk makes none.
+	const loopThread = "33333333-3333-4333-8333-333333333333"
+	inLoop := *indexed
+	inLoop.ConversationID = loopThread
+	for _, loop := range []struct {
+		name, parent string
+		known        map[string]string
+	}{
+		{"a thread that names itself (a cycle of length one)", loopThread, nil},
+		{"a loop of two", firstParent, map[string]string{firstParent: loopThread}},
+	} {
+		line := parentMailIn(loopThread, "m1", older, person, "parent: "+loop.parent)
+		looped := threadState{Questions: []threadQuestion{}}
+		foldThreadParents(ctx, c, loopThread, []awid.InboxMessage{line}, &inLoop, &looped)
+		if looped.ParentConversationID != loop.parent || looped.ParentSourceID != "m1" {
+			t.Fatalf("%s: the fold reads parent %q, source %q; want %q and m1", loop.name, looped.ParentConversationID, looped.ParentSourceID, loop.parent)
+		}
+		if closes, err := walkThreadParents(ctx, c, loopThread, looped.ParentConversationID, loop.known); !closes || err != nil {
+			t.Fatalf("%s: loop %t, %v; want a loop", loop.name, closes, err)
+		}
+		looped.dropLoopParent()
+		fields := parentFieldsJSON(t, looped)
+		if fields["parent_conversation_id"] != "" || fields["parent_source_id"] != `"m1"` || fields["parent_check"] != `{"message_id":"m1","status":"cycle"}` {
+			t.Fatalf("%s: the parent fields are %v; want no parent, the source m1, and parent_check m1 cycle", loop.name, fields)
+		}
+		if shown := formatThreadState(looped); !strings.Contains(shown, "Parent line m1 gives no parent: its parent would close a loop of parents.") || strings.Contains(shown, "Parent: ") {
+			t.Fatalf("%s: the text does not name the dropped line alone:\n%s", loop.name, shown)
+		}
+	}
+
+	cleared := fold(parentMailOf("m1", older, person, "parent: none"))
+	if fields := parentFieldsJSON(t, cleared); fields["parent_conversation_id"] != "" || fields["parent_source_id"] != `"m1"` || fields["parent_check"] != "" {
+		t.Fatalf("a verified clear gives the parent fields %v; want no parent, the source m1, and no parent_check", fields)
+	}
+
+	pending := fold(set, parentMailOf("m2", newer, person, "parent: "+secondParent))
+	pending.dropLoopParent()
+	if pending.ParentConversationID != "" || pending.ParentSourceID != "m1" || pending.ParentCheck == nil || *pending.ParentCheck != *unavailableParent("m2") {
+		t.Fatalf("a loop under a pending line reads parent %q, source %q, check %+v; want none, m1, and m2 unavailable", pending.ParentConversationID, pending.ParentSourceID, pending.ParentCheck)
+	}
+}
+
 // Test 8, the part with no registry: send --parent and ask --parent refuse
 // before anything is sent. A check of the agent that could not be made (here,
 // a home with no identity) is the retryable parent_check_unavailable, with an
@@ -475,13 +536,18 @@ func parentFoldWorld(t *testing.T) (c messaging, indexed *awid.ConversationItem,
 
 // parentMailOf is a signed plain mail of the thread "thread".
 func parentMailOf(id string, from, to threadIdentity, body string) awid.InboxMessage {
+	return parentMailIn("thread", id, from, to, body)
+}
+
+// parentMailIn is a signed plain mail of the given thread.
+func parentMailIn(conversation, id string, from, to threadIdentity, body string) awid.InboxMessage {
 	payload := awid.CanonicalJSON(&awid.MessageEnvelope{
 		FromDID: from.did, FromStableID: from.stableID,
 		ToDID: to.did, ToStableID: to.stableID,
-		Type: "mail", MessageID: id, ConversationID: "thread", Body: body,
+		Type: "mail", MessageID: id, ConversationID: conversation, Body: body,
 	})
 	return awid.InboxMessage{
-		MessageID: id, ConversationID: "thread",
+		MessageID: id, ConversationID: conversation,
 		FromDID: from.did, FromStableID: from.stableID,
 		Body: body, SignedPayload: payload, VerificationStatus: awid.Verified,
 		CreatedAt: "2026-12-20T10:00:00Z",

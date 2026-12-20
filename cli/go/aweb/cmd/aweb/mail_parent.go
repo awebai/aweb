@@ -274,8 +274,16 @@ type threadParentCheck struct {
 // not be got now.
 const parentCheckUnavailable = "unavailable"
 
-// parentCheckState names a parent line whose evidence could not be got. The
-// HTTP status of the failed read is never in it.
+// parentCheckCycle is the status of a verified parent line whose parent the
+// client dropped: the parent is the thread itself, or its chain of parents
+// comes back to the thread (walkThreadParents). The parent was read, and
+// refused.
+const parentCheckCycle = "cycle"
+
+// parentCheckState names a parent line that gives no parent although it is
+// not a verified clear: its evidence could not be got (unavailable), or its
+// parent would close a loop (cycle). The HTTP status of a failed read is
+// never in it.
 type parentCheckState struct {
 	MessageID string `json:"message_id"`
 	Status    string `json:"status"`
@@ -289,6 +297,9 @@ func unavailableParent(messageID string) *parentCheckState {
 // text is the line that the text of a thread's state gives it, under the
 // parent.
 func (check *parentCheckState) text() string {
+	if check.Status == parentCheckCycle {
+		return fmt.Sprintf("Parent line %s gives no parent: its parent would close a loop of parents.\n", termtext.Line(check.MessageID))
+	}
 	return fmt.Sprintf("Parent line %s could not be verified now (%s), so the parent may be out of date.\n", termtext.Line(check.MessageID), termtext.Line(check.Status))
 }
 
@@ -445,6 +456,17 @@ func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.
 			}
 		}
 	}
+}
+
+// dropLoopParent drops a parent that would close a loop. The thread keeps
+// the source of the dropped parent, and parent_check names its line, with
+// the status cycle. A newer line whose evidence could not be got stays the
+// check: it may still change the parent.
+func (state *threadState) dropLoopParent() {
+	if state.ParentCheck == nil && state.ParentSourceID != "" {
+		state.ParentCheck = &parentCheckState{MessageID: state.ParentSourceID, Status: parentCheckCycle}
+	}
+	state.ParentConversationID = ""
 }
 
 // walkThreadParents only uses the existing participant-authorized read. A

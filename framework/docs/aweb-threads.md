@@ -128,11 +128,15 @@ thread with the person) is sent with no loop check. On read it gives no
 itself or comes back to it. Beside `parent_conversation_id`, the `thread`
 object has `parent_source_id`, the message ID of the last verified parent
 line, whether it set or cleared the parent: a parent with its source is a
-set parent, a source alone is a verified clear (or a parent that the client
-dropped as a loop), and neither means no verified line yet. When a newer parent line's evidence
+set parent, and neither means no verified line yet. `parent_check` is
+`{message_id, status}`. An app reads it so: no parent and no `parent_check`
+is a verified clear; any `parent_check` is not a clear, and its status says
+why: `unavailable`, the line's evidence could not be got; `cycle`, the
+parent was read and refused, because it would close a loop (the thread
+keeps the dropped line as its source). When a newer parent line's evidence
 could not be got now (DNS, the registry's route, its refusal or its rate
-limit), the parent and its source stay, and `parent_check` is
-`{message_id, status: "unavailable"}`, with that line. A `parent: none`
+limit), the parent and its source stay, and `parent_check` names that line,
+status `unavailable`. A `parent: none`
 whose evidence could not be got sets it too, and takes nothing away. A
 later verified line removes it. Both are absent when they have no value;
 the HTTP status of the failed read is never in them. They are in every
