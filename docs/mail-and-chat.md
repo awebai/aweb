@@ -90,17 +90,20 @@ freshness and admission checks; a stale changed artifact can be refused with
 422 first.
 
 A held send is settled only by evidence: an exact stored result, or an
-authorized read of the message by its id that matches the sender, the
-conversation and, for plaintext, the body. A 404 on that read does not show the
+authorized read of the message by its id whose returned artifact (subject,
+body and signed payload, or encrypted envelope) is one the client attempted,
+or verifies as the same intended message. A read that cannot establish that
+leaves the outcome unknown. A 404 on that read does not show the
 send failed: the read also answers 404 for a message outside the caller's
 readable scope, and a federated recipient can commit before the sender's own
 copy is written. A 409 can also be a conversation conflict raised before the
 message write. So a missing read, or a conflict with nothing readable, leaves
 the outcome unknown: the client reports it as unknown, does not send the same
 content under a replacement id, and does not report a deletion. After an
-encrypted envelope expires, a fresh submission under the same id is a guarded
-attempt: it is accepted if the id was never stored, and otherwise refused, and
-the outcome stays unknown until an exact result or a matching read settles it
+encrypted envelope expires, the client may try a fresh artifact for the same
+intended send under the same id on the same route, subject to the normal
+validation, admission and id checks; a refusal leaves the earlier outcome
+unknown until an exact result or a matching read settles it
 ([Receiver-Wide Replay](identity-messaging-contract.md#receiver-wide-replay-and-contact-compatibility)).
 
 `aweb mail send --to-did DID --subject TITLE --body-file FILE` can start a
