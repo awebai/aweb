@@ -33,6 +33,8 @@ from .lifecycle_agent import (
     clear_agent_coordination_on,
 )
 from .agent_wake import did_wake_key, send_agent_wakes
+from .recipient_changes import append_change_targets, ChangeTarget
+from .connection_scope import connection_scope
 from .messaging.waiting import unregister_waiting_strict
 from .presence import clear_workspace_presence
 from .workspace_activity import (
@@ -698,10 +700,10 @@ async def _plan_chat_participant_count(db, agent_ids: list[UUID], team_id: str) 
 
 async def _cleanup_chat_participants(
     db, agent_ids: list[UUID], team_id: str
-) -> tuple[tuple[tuple[str, str], ...], int]:
+) -> tuple[tuple[tuple[str, str], ...], int, list[dict]]:
     """Remove live session membership and retain canonical conversation history."""
     if not agent_ids:
-        return (), 0
+        return (), 0, []
     rows = await db.fetch_all(
         """
         DELETE FROM {{tables.chat_participants}} p
@@ -727,8 +729,32 @@ async def _cleanup_chat_participants(
         agent_ids,
         team_id,
     )
+    affected = {row["session_id"] for row in (*rows, *wait_rows)}
+    changes = []
+    if affected:
+        remaining = await db.fetch_all(
+            """SELECT session_id, did FROM {{tables.chat_participants}}
+               WHERE session_id = ANY($1::uuid[])""",
+            list(affected),
+        )
+        rows_with_sequences = await append_change_targets(
+            db,
+            (
+                ChangeTarget(
+                    did_wake_key(did),
+                    "chat_session",
+                    session_id,
+                    conversation_id=session_id,
+                    team_id=team_id,
+                )
+                for session_id, did in dict.fromkeys(
+                    (row["session_id"], row["did"]) for row in remaining
+                )
+            ),
+        )
+        changes = [dict(row) for row in rows_with_sequences]
     participants = tuple((str(row["session_id"]), str(row["did"])) for row in rows)
-    return participants, len(wait_rows)
+    return participants, len(wait_rows), changes
 
 
 async def _clear_chat_waiting(
@@ -867,6 +893,7 @@ def _lifecycle_side_effects(
     presence_ids: list[str],
     *,
     team_id: str,
+    chat_changes: list[dict] | None = None,
 ) -> list[tuple[str, dict]]:
     effects: list[tuple[str, dict]] = []
     if chat_participants:
@@ -878,6 +905,7 @@ def _lifecycle_side_effects(
                     "participants": [
                         list(participant) for participant in chat_participants
                     ],
+                    **({"changes": chat_changes} if chat_changes else {}),
                 },
             )
         )
@@ -915,15 +943,25 @@ async def _enqueue_lifecycle_side_effects(
         )
 
 
-async def _wake_chat_sessions(db, redis: Redis, session_ids: set[str]) -> None:
+async def _wake_chat_sessions(
+    db, redis: Redis, session_ids: set[str], *, changes=()
+) -> None:
     """The remaining participants' streams see the cleared waiting and roster."""
-    rows = await db.fetch_all(
-        "SELECT DISTINCT did FROM {{tables.chat_participants}} WHERE session_id = ANY($1::uuid[])",
-        [UUID(session_id) for session_id in session_ids],
-    )
+    async with connection_scope() as connections:
+        rows = await db.fetch_all(
+            "SELECT DISTINCT did FROM {{tables.chat_participants}} WHERE session_id = ANY($1::uuid[])",
+            [UUID(session_id) for session_id in session_ids],
+        )
+        await connections.park()
     if rows:
+        sequences: dict[tuple[str, str], int] = {}
+        for row in changes:
+            key = (row["recipient_key"], row["kind"])
+            sequences[key] = max(sequences.get(key, 0), row["seq"])
         await send_agent_wakes(
-            redis, {did_wake_key(row["did"]): {"chat"} for row in rows}
+            redis,
+            {did_wake_key(row["did"]): {"chat"} for row in rows},
+            sequences=sequences,
         )
 
 
@@ -943,7 +981,10 @@ async def _deliver_lifecycle_side_effect(
         if status != "cleared":
             raise RuntimeError(f"chat waiting cleanup returned {status}")
         await _wake_chat_sessions(
-            db, redis, {session_id for session_id, _ in participants}
+            db,
+            redis,
+            {session_id for session_id, _ in participants},
+            changes=payload.get("changes", ()),
         )
         return int(cleared_count or 0), 0
     if effect_kind == "presence_clear":
@@ -955,22 +996,88 @@ async def _deliver_lifecycle_side_effect(
     raise ValueError(f"unknown lifecycle outbox effect kind: {effect_kind}")
 
 
+async def _claim_lifecycle_effect(db, operation_id, attempted: list[UUID]):
+    delay = 0.01
+    while True:
+        async with connection_scope() as connections:
+            row = await db.fetch_one(
+                """
+                WITH candidate AS (
+                    SELECT outbox_id
+                    FROM {{tables.lifecycle_side_effect_outbox}}
+                    WHERE delivered_at IS NULL
+                      AND ($1::uuid IS NOT NULL OR next_attempt_at <= statement_timestamp())
+                      AND ($1::uuid IS NULL OR operation_id = $1)
+                      AND (claim_expires_at IS NULL OR claim_expires_at <= statement_timestamp())
+                      AND outbox_id <> ALL($2::uuid[])
+                      AND ($1::uuid IS NULL OR outbox_id = (
+                          SELECT outbox_id
+                          FROM {{tables.lifecycle_side_effect_outbox}}
+                          WHERE delivered_at IS NULL AND operation_id = $1
+                            AND outbox_id <> ALL($2::uuid[])
+                          ORDER BY next_attempt_at, created_at, effect_order
+                          LIMIT 1
+                      ))
+                    ORDER BY next_attempt_at, created_at, operation_id, effect_order
+                    FOR UPDATE SKIP LOCKED
+                    LIMIT 1
+                )
+                UPDATE {{tables.lifecycle_side_effect_outbox}} AS outbox
+                SET attempt_count = outbox.attempt_count + 1,
+                    claim_expires_at = clock_timestamp() + INTERVAL '2 minutes'
+                FROM candidate
+                WHERE outbox.outbox_id = candidate.outbox_id
+                RETURNING outbox.outbox_id, outbox.effect_kind, outbox.payload_json, outbox.attempt_count
+                """,
+                operation_id,
+                attempted,
+            )
+            waiting = (
+                row is None
+                and operation_id is not None
+                and await db.fetch_value(
+                    """
+                SELECT EXISTS (
+                    SELECT 1 FROM {{tables.lifecycle_side_effect_outbox}}
+                    WHERE delivered_at IS NULL AND operation_id = $1
+                      AND outbox_id <> ALL($2::uuid[])
+                )
+                """,
+                    operation_id,
+                    attempted,
+                )
+            )
+            await connections.park()
+        if not waiting:
+            return row
+        # A competing worker owns this operation's remaining work. Wait for
+        # completion or lease expiry without borrowing the pool connection.
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 0.5)
+
+
 async def replay_lifecycle_side_effects(
     db,
     redis: Redis | None,
     *,
     operation_id: UUID | str | None = None,
     limit: int | None = None,
+    claim_budget_seconds: float | None = None,
 ) -> LifecycleOutboxReplayResult:
     """Deliver committed lifecycle side effects at least once.
 
-    Rows are locked while publishing so concurrent replay workers cannot deliver
-    the same committed row. Operation-specific replay waits for competing
-    workers and drains the complete operation by default; global replay uses a
-    bounded 100-row batch. A crash after Redis applies an effect but before
-    PostgreSQL records ``delivered_at`` replays that effect; presence and
-    chat-waiting clears are idempotent, so a replay repeats no visible change.
+    A committed claim reserves the row before publishing without using a pooled
+    connection. Operation-specific replay waits for competing workers and drains
+    the operation by default. A caller's claim budget starts at replay entry
+    and leaves any remaining rows pending at expiry. Global replay uses a
+    bounded 100-row batch. A crash before settlement leaves the claim
+    recoverable after expiry. Presence and chat-waiting clears are idempotent.
     """
+    claim_deadline = (
+        asyncio.get_running_loop().time() + claim_budget_seconds
+        if claim_budget_seconds is not None
+        else None
+    )
     operation_uuid = UUID(str(operation_id)) if operation_id is not None else None
     row_limit = (
         max(1, limit)
@@ -1006,81 +1113,71 @@ async def replay_lifecycle_side_effects(
             skipped_no_redis=True,
         )
 
-    attempted_count = 0
+    attempted: list[UUID] = []
     delivered_count = 0
     chat_waiting_cleared_count = 0
     presence_cleared_count = 0
     failed_effect_kinds: list[str] = []
 
-    lock_clause = (
-        "FOR UPDATE" if operation_uuid is not None else "FOR UPDATE SKIP LOCKED"
-    )
-    async with db.transaction() as tx:
-        rows = await tx.fetch_all(
-            f"""
-            SELECT outbox_id, effect_kind, payload_json
-            FROM {{{{tables.lifecycle_side_effect_outbox}}}}
-            WHERE delivered_at IS NULL
-              AND ($1::uuid IS NOT NULL OR next_attempt_at <= NOW())
-              AND ($1::uuid IS NULL OR operation_id = $1)
-            ORDER BY next_attempt_at, created_at, operation_id, effect_order
-            {lock_clause}
-            LIMIT $2
-            """,
-            operation_uuid,
-            row_limit,
-        )
-        for row in rows:
-            attempted_count += 1
-            effect_kind = str(row["effect_kind"])
-            payload = _decode_outbox_payload(row["payload_json"])
-            try:
-                waiting_count, presence_count = await _deliver_lifecycle_side_effect(
-                    redis,
-                    tx,
-                    effect_kind=effect_kind,
-                    payload=payload,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "Failed to replay lifecycle outbox effect",
-                    extra={
-                        "outbox_id": str(row["outbox_id"]),
-                        "effect_kind": effect_kind,
-                    },
-                    exc_info=True,
-                )
-                await tx.execute(
-                    """
-                    UPDATE {{tables.lifecycle_side_effect_outbox}}
-                    SET attempt_count = attempt_count + 1,
-                        next_attempt_at = NOW() + (
-                            LEAST(
-                                300,
-                                5 * POWER(2, LEAST(attempt_count, 6))::INTEGER
-                            ) * INTERVAL '1 second'
-                        ),
-                        last_error = $2
-                    WHERE outbox_id = $1
-                      AND delivered_at IS NULL
-                    """,
-                    row["outbox_id"],
-                    type(exc).__name__,
-                )
-                failed_effect_kinds.append(effect_kind)
-                continue
-
-            await tx.execute(
-                """
-                UPDATE {{tables.lifecycle_side_effect_outbox}}
-                SET delivered_at = NOW(),
-                    attempt_count = attempt_count + 1,
-                    last_error = NULL
-                WHERE outbox_id = $1
-                  AND delivered_at IS NULL
-                """,
-                row["outbox_id"],
+    for _ in range(row_limit):
+        if (
+            claim_deadline is not None
+            and asyncio.get_running_loop().time() >= claim_deadline
+        ):
+            break
+        claim_timeout = asyncio.timeout_at(claim_deadline)
+        try:
+            async with claim_timeout:
+                row = await _claim_lifecycle_effect(db, operation_uuid, attempted)
+        except TimeoutError:
+            if not claim_timeout.expired():
+                raise
+            break
+        if row is None:
+            break
+        attempted.append(row["outbox_id"])
+        effect_kind = str(row["effect_kind"])
+        failure = None
+        try:
+            waiting_count, presence_count = await _deliver_lifecycle_side_effect(
+                redis,
+                db,
+                effect_kind=effect_kind,
+                payload=_decode_outbox_payload(row["payload_json"]),
             )
+        except Exception as exc:
+            failure = type(exc).__name__
+            logger.warning(
+                "Failed to replay lifecycle outbox effect",
+                extra={
+                    "outbox_id": str(row["outbox_id"]),
+                    "effect_kind": effect_kind,
+                },
+                exc_info=True,
+            )
+        settled = await db.fetch_value(
+            """
+            UPDATE {{tables.lifecycle_side_effect_outbox}}
+            SET delivered_at = CASE WHEN $3::text IS NULL THEN clock_timestamp() END,
+                next_attempt_at = CASE WHEN $3::text IS NULL THEN next_attempt_at ELSE
+                    clock_timestamp() + (
+                        LEAST(300, 5 * POWER(2, LEAST(attempt_count - 1, 6))::INTEGER)
+                        * INTERVAL '1 second'
+                    ) END,
+                claim_expires_at = NULL,
+                last_error = $3
+            WHERE outbox_id = $1 AND attempt_count = $2 AND delivered_at IS NULL
+            RETURNING TRUE
+            """,
+            row["outbox_id"],
+            row["attempt_count"],
+            failure,
+        )
+        if not settled:
+            continue
+        if failure is not None:
+            failed_effect_kinds.append(effect_kind)
+        else:
             delivered_count += 1
             chat_waiting_cleared_count += waiting_count
             presence_cleared_count += presence_count
@@ -1108,7 +1205,7 @@ async def replay_lifecycle_side_effects(
         operation_uuid,
     )
     return LifecycleOutboxReplayResult(
-        attempted_count=attempted_count,
+        attempted_count=len(attempted),
         delivered_count=delivered_count,
         pending_count=pending_count,
         chat_waiting_cleared_count=chat_waiting_cleared_count,
@@ -1196,6 +1293,7 @@ async def apply_local_workspace_cleanup(
     deleted_at: datetime,
     registry_client: RegistryClient | None,
     request_context: Request | None = None,
+    replay_claim_budget_seconds: float | None = None,
 ) -> LifecycleCascadeResult:
     """Clean self immediately, or a stale local peer, through the same cascade.
 
@@ -1224,6 +1322,7 @@ async def apply_local_workspace_cleanup(
         ),
         registry_client=registry_client,
         request_context=request_context,
+        replay_claim_budget_seconds=replay_claim_budget_seconds,
     )
 
 
@@ -1259,6 +1358,7 @@ async def _complete_lifecycle_effects(
     *,
     base: LifecycleCascadeResult,
     effects: _CommittedLifecycleEffects,
+    replay_claim_budget_seconds: float | None,
 ) -> LifecycleCascadeResult:
     """Replay committed effects, or defer replay until the caller's outer commit.
 
@@ -1297,6 +1397,7 @@ async def _complete_lifecycle_effects(
             redis,
             operation_id=operation_id,
             limit=max(1, effects.effect_count),
+            claim_budget_seconds=replay_claim_budget_seconds,
         )
 
         failed_kinds = set(replay_result.failed_effect_kinds)
@@ -1393,6 +1494,7 @@ async def apply_lifecycle_cascade(
     *,
     registry_client: RegistryClient | None,
     request_context: Request | None = None,
+    replay_claim_budget_seconds: float | None = None,
 ) -> LifecycleCascadeResult:
     """Apply the coordination lifecycle cascade and report post-commit status.
 
@@ -1470,6 +1572,7 @@ async def apply_lifecycle_cascade(
             (
                 chat_participants,
                 chat_waiting_session_clear_count,
+                chat_changes,
             ) = await _cleanup_chat_participants(tx, agent_ids, targets.team_id)
             chat_participant_cleanup_count = len(chat_participants)
 
@@ -1520,6 +1623,7 @@ async def apply_lifecycle_cascade(
                 chat_participants,
                 presence_ids,
                 team_id=outbox_team_id,
+                chat_changes=chat_changes,
             )
             await _enqueue_lifecycle_side_effects(
                 tx,
@@ -1598,6 +1702,7 @@ async def apply_lifecycle_cascade(
         db,
         redis,
         base=base,
+        replay_claim_budget_seconds=replay_claim_budget_seconds,
         effects=_CommittedLifecycleEffects(
             operation_id=operation_id,
             effect_count=len(effects),

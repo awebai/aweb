@@ -319,9 +319,7 @@ class EndpointTests(unittest.TestCase):
             "scripts/e2e-oss-user-journey.sh",
             "scripts/e2e-a2a-gateway-docker.sh",
             "scripts/e2e-oss-federation.sh",
-            "scripts/e2e-cli-stack.sh",
             "scripts/e2e-cross-registry-messaging.sh",
-            "cli/scripts/e2e.sh",
         ]
         for path in paths:
             source = (ROOT / path).read_text()

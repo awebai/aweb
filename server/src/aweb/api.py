@@ -36,7 +36,6 @@ from .install_admins import install_admin_setup_message
 from .internal_auth import ProxyVerificationConfig
 from .mcp.server import NormalizeMountedMCPPathMiddleware
 from .messaging.chat_policy import HumanChatRefused
-from .messaging.mail_changes import MailChangeCaptureMiddleware
 from .outbox_recovery import OutboxRecoveryStarter
 from .request_compression import RequestDecompressionFastAPI
 from .resource_startup import start_agent_wakes as start_agent_wakes
@@ -602,7 +601,6 @@ def create_app(
 
     if not host_runs_outbox_recovery:
         app.add_middleware(OutboxRecoveryStarter)
-    app.add_middleware(MailChangeCaptureMiddleware)
     # Added last, so it is outermost: one connection for every statement a
     # request runs before its response starts, middleware included.
     app.add_middleware(ConnectionScopeMiddleware)

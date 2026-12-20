@@ -410,19 +410,10 @@ func agentListRecipient(alias string, agent awid.AgentView) (*awid.ConfirmedReci
 	return recipient, nil
 }
 
-// clientAgentForAlias is aw's (cli/go/cmd/aw/helpers.go:600-615).
+// clientAgentForAlias is aw's (cli/go/cmd/aw/helpers.go:600-615), read by
+// key instead of from the whole roster (aweb-aegq.4.9).
 func clientAgentForAlias(ctx context.Context, c *aweb.Client, targetAlias string) (awid.AgentView, bool, error) {
-	resp, err := c.Client.ListAgents(ctx)
-	if err != nil {
-		return awid.AgentView{}, false, err
-	}
-	targetAlias = strings.TrimSpace(targetAlias)
-	for _, agent := range resp.Agents {
-		if strings.TrimSpace(agent.Alias) == targetAlias {
-			return agent, true, nil
-		}
-	}
-	return awid.AgentView{}, false, nil
+	return c.Client.TeamMemberByAlias(ctx, targetAlias)
 }
 
 // recipientLookupError is aw's (cli/go/cmd/aw/helpers.go:596-598).

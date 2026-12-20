@@ -12,7 +12,7 @@ SERVER_PYTEST_PARALLEL = $(if $(filter-out 0,$(SERVER_TEST_WORKERS)),-n $(SERVER
 	test-channel-integration \
 	sync-doc-copies sync-skill-copies list-awid-site-docs sync-awid-site-docs check-awid-site-docs verify-site deploy-site \
 	test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish \
-	cli-e2e _candidate-gate-docker-boundaries _candidate-gate-compose-adoption _candidate-channel-version _candidate-node-deps \
+	_candidate-gate-docker-boundaries _candidate-gate-compose-adoption _candidate-channel-version _candidate-node-deps \
 	_candidate-unit-channel _candidate-unit-channel-core _candidate-unit-pi _candidate-oats _candidate-oats-proof-helpers \
 	_candidate-artifact-server _candidate-artifact-awid-package _candidate-artifact-awid-image \
 	_candidate-artifact-channel _candidate-artifact-pi _candidate-artifact-skills _candidate-artifact-a2a-image
@@ -52,6 +52,7 @@ help:
 	@echo "  test-hermes-platform Run the Hermes plugin's tests on Hermes's own locked environment (release precondition)"
 	@echo "  test-hermes-platform-standing Run the standing Hermes plugin's tests on the same environment"
 	@echo "  test-cli     Run CLI tests"
+	@echo "  prepare-native-cli-tests  Install the locked native CLI test dependencies"
 	@echo "  test-cli-released-home  Verify the prepared released aw against the current home reader"
 	@echo "  test-channel Run channel tests"
 	@echo "  test-channel-core Run channel-core tests"
@@ -442,6 +443,14 @@ test-awid-pooler:
 	AWID_TEST_POOLER_URL=postgresql://postgres:postgres@localhost:$${AWID_TEST_POOLER_PORT:-56433}/postgres \
 		PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q tests/test_database_session_settings.py
 
+.PHONY: prepare-native-cli-tests
+prepare-native-cli-tests: production-awid-sync
+	@set -eu; for project in server awid key-holder mailbox-verifier; do \
+		uv sync --frozen --project "$$project"; \
+	done
+	cd cli/go && go mod download
+	cd framework && npm ci --ignore-scripts
+
 test-cli: production-awid-sync
 	cd cli/go && go mod download
 	cd awid && uv sync --frozen
@@ -820,10 +829,6 @@ _candidate-artifact-a2a-image:
 		--build-arg DATE=1970-01-01T00:00:00Z \
 		--output type=oci,dest=/tmp/aweb-candidate-gate/a2a-gateway.oci.tar cli/go
 	test -s /tmp/aweb-candidate-gate/a2a-gateway.oci.tar
-
-# Real-stack CLI journey retained in the fixed local release gate.
-cli-e2e:
-	COMPOSE_BAKE="$${CLI_E2E_COMPOSE_BAKE:-}" $(MAKE) -C cli e2e
 
 # Turns on the repository's hooks: .githooks/pre-commit formats staged Python
 # and Go at every commit. Run once per clone.

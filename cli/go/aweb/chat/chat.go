@@ -995,10 +995,6 @@ func markPresentedRead(ctx context.Context, client *awid.Client, sessionID strin
 	_, _ = markReadBestEffort(ctx, client, sessionID, messageIDs)
 }
 
-// waitRosterClock is the clock of a wait's roster read
-// (awid.SenderRosterRenewal); nil is time.Now. Tests set it.
-var waitRosterClock func() time.Time
-
 // streamOpener opens an SSE stream for a chat session.
 // afterSeq > 0 resumes after that session number. Otherwise after controls
 // replay: non-nil replays messages after that timestamp; nil skips replay.
@@ -1042,19 +1038,12 @@ type messageAcceptor func(ev Event) eventDisposition
 // an ended stream is reopened after the last session number seen, or, when
 // none was seen, replaying from after (or from when the wait began), so
 // nothing committed while it was closed is lost.
-//
-// A wait can run for minutes (`aweb chat extend-wait`). The checks of what it
-// receives share one read of the team roster for at most
-// awid.SenderRosterLife, and the first check after that reads the roster again
-// (this fork): a member that left the team during the wait, or whose
-// certificate was revoked, no longer reads as a current member.
 func waitForMessage(ctx context.Context, client *awid.Client, openStream streamOpener, sessionID string, participants []awid.ChatParticipant, selfAlias string, waitSeconds int, after *time.Time, callback StatusCallback, accept messageAcceptor) (*SendResult, error) {
 	result := &SendResult{
 		SessionID: sessionID,
 		Status:    SendTimeout,
 		Events:    []Event{},
 	}
-	roster := &awid.SenderRosterRenewal{Now: waitRosterClock}
 
 	waitTimeout := time.Duration(waitSeconds) * time.Second
 	waitDeadline := time.Now().Add(waitTimeout)
@@ -1078,7 +1067,7 @@ func waitForMessage(ctx context.Context, client *awid.Client, openStream streamO
 		}
 		if isCleanEOF(err) {
 			if client != nil {
-				_, _ = client.ChatHistory(roster.Context(ctx), awid.ChatHistoryParams{
+				_, _ = client.ChatHistory(ctx, awid.ChatHistoryParams{
 					SessionID: sessionID,
 					Limit:     1,
 				})
@@ -1189,13 +1178,13 @@ func waitForMessage(ctx context.Context, client *awid.Client, openStream streamO
 				return nil, fmt.Errorf("chat stream closed: %s", detail)
 			}
 			if chatEvent.Type == EventMessage {
-				if err := verifyStreamMessage(roster.Context(ctx), client, sessionID, &chatEvent, participants); err != nil {
+				if err := verifyStreamMessage(ctx, client, sessionID, &chatEvent, participants); err != nil {
 					return nil, err
 				}
 			}
 
 			if chatEvent.Type == EventReadReceipt {
-				readerLabel := inferReadReceiptLabel(roster.Context(ctx), client, selfAlias, chatEvent.ReaderAlias, participants)
+				readerLabel := inferReadReceiptLabel(ctx, client, selfAlias, chatEvent.ReaderAlias, participants)
 				if readerLabel != "" {
 					chatEvent.ReaderAlias = readerLabel
 				}

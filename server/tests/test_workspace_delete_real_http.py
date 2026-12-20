@@ -1,5 +1,6 @@
 """Workspace deletion against the real native app, AWID, PostgreSQL and Redis."""
 
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -13,9 +14,11 @@ from redis.asyncio import Redis
 from aweb.api import create_app
 from awid.team_ids import parse_team_id
 from aweb.config import get_presence_ttl_seconds
+from aweb.db import DatabaseInfra
 from aweb.lifecycle import replay_lifecycle_side_effects
 from aweb.outbox_recovery import stop_outbox_recovery
-from aweb.presence import clear_workspace_presence
+from aweb.presence import update_agent_presence
+from tests.outbox_lease_clock import outbox_lease_clock
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app
 from test_messages_http import _signed_team_headers
@@ -26,6 +29,44 @@ from test_workspace_liveness_http import (
 )
 
 __all__ = ["privacy_app"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("heartbeat", [False, True], ids=["cold", "heartbeated"])
+async def test_leave_and_retry_do_not_scan_redis(privacy_app, monkeypatch, heartbeat):
+    env = privacy_app
+    actor = env.actors["alice"]
+    workspace_key = f"presence:{actor.workspace}"
+    if heartbeat:
+        response = await _send_member_request(
+            env, alias="alice", method="POST", path="/v1/agents/heartbeat"
+        )
+        assert response.status_code == 200, response.text
+    assert bool(await env.redis.exists(workspace_key)) is heartbeat
+    assert not await env.redis.exists(f"presence_coordinates:{actor.id}")
+
+    scans = []
+    execute = env.redis.execute_command
+
+    async def count_scan(command, *args, **kwargs):
+        if command == "SCAN":
+            scans.append(args)
+        return await execute(command, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.redis, "execute_command", count_scan)
+        path = f"/v1/workspaces/{actor.workspace}"
+        for _ in range(2):
+            response = await _send_member_request(
+                env, alias="alice", method="DELETE", path=path
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["identity_deleted"]
+
+    assert not scans, f"leave and retry issued {len(scans)} SCAN calls"
+    assert not await env.redis.exists(workspace_key)
+    assert not await env.redis.exists(f"presence_coordinates:{actor.workspace}")
+    assert not await env.redis.sismember("idx:all_workspaces", str(actor.workspace))
 
 
 @pytest.mark.asyncio
@@ -115,6 +156,118 @@ async def _redis_without_command(env, command: str):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "competing_claim", [True, False], ids=["competing-claim", "slow-delete"]
+)
+async def test_workspace_delete_bounds_the_claim_wait_from_replay_entry(
+    privacy_app,
+    shared_test_database,
+    competing_claim,
+):
+    env = privacy_app
+    actor = env.actors["alice"]
+    # Model either a crashed claimant or a slow transaction before replay starts.
+    await env.db.execute(
+        """
+        CREATE FUNCTION {{tables.test_hold_lifecycle_claim}}() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            IF TG_ARGV[0] = 'live' THEN
+                NEW.attempt_count := 1;
+                NEW.claim_expires_at := clock_timestamp() + INTERVAL '2 minutes';
+            ELSE
+                PERFORM pg_sleep(2.1);
+            END IF;
+            RETURN NEW;
+        END;
+        $$
+        """
+    )
+    trigger_case = "live" if competing_claim else "slow"
+    await env.db.execute(
+        f"""
+        CREATE TRIGGER test_hold_lifecycle_claim
+        BEFORE INSERT ON {{{{tables.lifecycle_side_effect_outbox}}}}
+        FOR EACH ROW EXECUTE FUNCTION {{{{tables.test_hold_lifecycle_claim}}}}('{trigger_case}')
+        """
+    )
+    await stop_outbox_recovery(env.app)
+    async with outbox_lease_clock(
+        env.db, shared_test_database.dsn, max_connections=5
+    ) as (
+        pool,
+        set_offset,
+    ):
+        clock_infra = DatabaseInfra()
+        await clock_infra.initialize(shared_pool=pool, run_migrations=False)
+        origin = str(env.client.base_url).rstrip("/")
+        app = create_app(
+            db_infra=clock_infra,
+            redis=env.redis,
+            public_origin=origin,
+            host_runs_outbox_recovery=True,
+        )
+        app.state.db, app.state.redis = clock_infra, env.redis
+        app.state.awid_registry_client = env.app.state.awid_registry_client
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=origin
+        ) as client:
+            path = f"/v1/workspaces/{actor.workspace}"
+            response = await asyncio.wait_for(
+                client.delete(
+                    path,
+                    headers=_signed_team_headers(
+                        actor.sk, actor.did, TEAM, actor.certificate
+                    ),
+                ),
+                timeout=8,
+            )
+            assert await env.db.fetch_value(
+                "SELECT deleted_at IS NOT NULL FROM {{tables.workspaces}} WHERE workspace_id=$1",
+                actor.workspace,
+            )
+            if not competing_claim:
+                assert (
+                    response.status_code == 200 and response.json()["identity_deleted"]
+                ), response.text
+                settled = await env.db.fetch_one(
+                    """
+                    SELECT attempt_count, delivered_at IS NOT NULL AS delivered
+                    FROM {{tables.lifecycle_side_effect_outbox}} WHERE team_id=$1
+                    """,
+                    TEAM,
+                )
+                assert settled["delivered"] and settled["attempt_count"] == 1
+                return
+
+            assert response.status_code == 503, response.text
+            assert response.json()["detail"]["code"] == "post_commit_cleanup_pending"
+            pending = await env.db.fetch_one(
+                """
+                SELECT outbox_id, attempt_count, claim_expires_at > clock_timestamp() AS claim_live
+                FROM {{tables.lifecycle_side_effect_outbox}}
+                WHERE team_id=$1 AND delivered_at IS NULL
+                """,
+                TEAM,
+            )
+            assert pending["claim_live"] and pending["attempt_count"] == 1
+            await set_offset(121)
+            replay = await replay_lifecycle_side_effects(
+                clock_infra.get_manager("aweb"), env.redis
+            )
+            assert replay.delivered_count == 1 and replay.pending_count == 0
+            retry = await client.delete(
+                path,
+                headers=_signed_team_headers(
+                    actor.sk, actor.did, TEAM, actor.certificate
+                ),
+            )
+            assert retry.status_code == 200 and retry.json()["identity_deleted"], (
+                retry.text
+            )
+
+
+@pytest.mark.asyncio
 async def test_post_commit_redis_permission_failure_is_retried_against_real_service(
     privacy_app, monkeypatch
 ):
@@ -129,7 +282,10 @@ async def test_post_commit_redis_permission_failure_is_retried_against_real_serv
         monkeypatch,
         reservation["created_at"] + timedelta(seconds=get_presence_ttl_seconds() + 1),
     )
-    await clear_workspace_presence(env.redis, [str(alice.workspace)])
+    await update_agent_presence(
+        env.redis, workspace_id=str(alice.workspace), alias="alice", team_id=TEAM
+    )
+    await env.redis.pexpire(f"presence:{alice.workspace}", 0)
     # This host owns replay explicitly; the test drives it after the outage.
     await stop_outbox_recovery(env.app)
     async with _redis_without_command(env, "del") as restricted:

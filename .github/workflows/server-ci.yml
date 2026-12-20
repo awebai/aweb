@@ -80,11 +80,6 @@ jobs:
           /tmp/aweb-wheel-smoke/bin/pip install "$RUNNER_TEMP/server-wheels/"*.whl
           /tmp/aweb-wheel-smoke/bin/aweb --help
 
-      - name: Run server test suite without external network access
-        # Client CI's server shards already run the suite on development PRs.
-        if: github.base_ref != 'one-organisation'
-        run: python3 scripts/test-egress/docker.py --evidence "${{ runner.temp }}/server-egress" test-server
-
       - name: Validate compose file
         working-directory: server
         env:

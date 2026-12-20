@@ -14,11 +14,14 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 )
 
+// Against a server without sender_membership.member_did_key (one that
+// predates aweb-aegq.3.1), a same-team local sender takes the live roster
+// path: one authenticated roster read per command.
 func TestMailInboxBoundsAuthenticatedRosterReads(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	receipts := filepath.Join(t.TempDir(), "requests.jsonl")
-	w := newTeamWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+receipts)
+	w := newOlderServerWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+receipts)
 	bin := buildAweb(t, ctx)
 
 	aliceKey := newKey(t)

@@ -1,219 +1,62 @@
-"""Opening continuity and delivery independence for participant mail hints."""
+"""Passive delivery survives a lost wake and retains its transport deadline."""
 
 import asyncio
-from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
-from time import monotonic
-from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID
 
 import pytest
 from redis.exceptions import ConnectionError
 
-from aweb.messaging.mail_changes import MAX_PENDING, MailChangeHub, mail_change_scope
-from aweb.routes import mail_changes as route
+from aweb.live_authority import elapsed
+from aweb.resource_startup import start_agent_wakes, stop_agent_wakes
+from aweb.messaging.mail_changes import MailChangeReadBudget
+from aweb.recipient_changes import read_change_heads, read_recipient_changes
+from aweb.routes.mail_changes import _MailChangeResponse
 from test_coordination_state_http import request_as
 from test_events_http import privacy_app
 
 __all__ = ["privacy_app"]
 
 
-@pytest.fixture
-def opening(monkeypatch):
-    clock = SimpleNamespace(now=10.0)
-    monkeypatch.setattr(route, "elapsed", lambda: clock.now)
-    identity = SimpleNamespace(team_id="team:test", did_aw="did:aw:test")
-    actor_id, message_id, conversation_id = uuid4(), uuid4(), uuid4()
-    key = mail_change_scope(identity.team_id, str(actor_id), identity.did_aw)
-    hub = MailChangeHub(None, "https://mail.test")
-    hub._listening = True
-
-    async def attributed(_, caller, actor, message):
-        assert (caller, actor, message) == (identity, actor_id, message_id)
-        return conversation_id
-
-    async def local(*_args):
-        return None
-
-    monkeypatch.setattr(route, "_attributed_conversation", attributed)
-    monkeypatch.setattr(route, "_local_reason", local)
-
-    @asynccontextmanager
-    async def open_stream(reason=None):
-        waiting, finish = asyncio.Event(), asyncio.Event()
-
-        async def status(*_args):
-            waiting.set()
-            await finish.wait()
-            return clock.now, reason
-
-        monkeypatch.setattr(route, "_fresh_status", status)
-        stream = route._changes(
-            None,
-            None,
-            hub,
-            identity,
-            actor_id,
-            "test",
-            "team",
-            "https://issuer.test",
-            15,
-        )
-        first = asyncio.create_task(anext(stream))
-        try:
-            await asyncio.wait_for(waiting.wait(), 2)
-            yield first, finish, stream
-        finally:
-            finish.set()
-            await asyncio.gather(first, return_exceptions=True)
-            await stream.aclose()
-            assert hub._stream_count == 0
-            assert not hub._subscribers
-
-    return SimpleNamespace(
-        identity=identity,
-        actor_id=actor_id,
-        clock=clock,
-        key=key,
-        hub=hub,
-        open_stream=open_stream,
-        message_id=message_id,
-        conversation_id=conversation_id,
-    )
-
-
-async def _assert_live(opening):
-    async with opening.open_stream() as (first, finish, stream):
-        finish.set()
-        assert await asyncio.wait_for(first, 2) == "event: ready\ndata: {}\n\n"
-        opening.hub._dispatch(f"{opening.key}:{opening.message_id}")
-        expected = (
-            'event: mail_change\ndata: {"message_id": "'
-            + str(opening.message_id)
-            + '", "conversation_id": "'
-            + str(opening.conversation_id)
-            + '"}\n\n'
-        )
-        assert await asyncio.wait_for(anext(stream), 2) == expected
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["listener", "overflow", "deadline"])
-async def test_mail_change_opening_withholds_ready_after_loss(opening, fault):
-    async with opening.open_stream() as (first, finish, _):
-        if fault == "listener":
-            opening.hub._end_subscriptions()
-        elif fault == "overflow":
-            for _ in range(MAX_PENDING + 1):
-                opening.hub._dispatch(f"{opening.key}:{uuid4()}")
-        else:
-            opening.clock.now = 15
-        finish.set()
-        with pytest.raises(StopAsyncIteration):
-            await asyncio.wait_for(first, 2)
-    opening.clock.now = 10
-    await _assert_live(opening)
-
-
-@pytest.mark.asyncio
-async def test_mail_change_opening_preserves_terminal_authorization(opening):
-    async with opening.open_stream("team_membership_not_current") as (
-        first,
-        finish,
-        stream,
-    ):
-        opening.hub._end_subscriptions()
-        finish.set()
-        assert await asyncio.wait_for(first, 2) == route.grant_terminal_sse(
-            "team_membership_not_current"
-        )
-        with pytest.raises(StopAsyncIteration):
-            await anext(stream)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stalled", [True, False], ids=["stalled", "healthy"])
-async def test_mail_change_response_deadline_bounds_transport(
-    opening, monkeypatch, stalled
-):
-    identity = opening.identity
-    identity.agent_id = str(opening.actor_id)
-    identity.team_id = "team:test.example"
-    identity.did_key = "person-key"
-    identity.verified_team_did_key = "team-key"
-    identity.grant = None
-    identity.certificate_id = "certificate"
-    opening.key = mail_change_scope(
-        identity.team_id, identity.agent_id, identity.did_aw
-    )
-    request = SimpleNamespace(
-        state=SimpleNamespace(
-            identity_kind=SimpleNamespace(
-                is_human=True, did_aw=identity.did_aw, did_key=identity.did_key
-            ),
-            member_standing=(
-                None,
-                SimpleNamespace(
-                    team=SimpleNamespace(
-                        statement=SimpleNamespace(issuer="https://issuer.test")
-                    ),
-                    certificate=SimpleNamespace(
-                        team_did_key=identity.verified_team_did_key
-                    ),
-                ),
-            ),
-        ),
-        app=SimpleNamespace(state=SimpleNamespace(mail_change_hub=opening.hub)),
-    )
-    monkeypatch.setattr(route, "elapsed", monotonic)
-    monkeypatch.setattr(route, "require_member_standing", lambda: True)
-    monkeypatch.setattr(route, "has_verified_team_certificate", lambda _: True)
-    monkeypatch.setattr(route, "STREAM_MAX_DURATION_SECONDS", 0.25)
-
-    async def status(*_args):
-        return monotonic(), None
-
-    monkeypatch.setattr(route, "_fresh_status", status)
-    response = await route.mail_changes(
-        request,
-        deadline=(datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat(),
-        db=None,
-        identity=identity,
-    )
+async def test_mail_change_response_deadline_bounds_transport(stalled):
+    closed = asyncio.Event()
     ready = asyncio.Event()
     release = asyncio.Event()
     delivered = []
+
+    async def frames():
+        try:
+            yield "event: ready\ndata: {}\n\n"
+            yield 'event: cursor\ndata: {"cursor": "position"}\n\n'
+            await asyncio.Future()
+        finally:
+            closed.set()
 
     async def send(message):
         if message.get("body", b"").startswith(b"event: ready\n"):
             ready.set()
             if stalled:
                 await release.wait()
-            else:
-                opening.hub._dispatch(f"{opening.key}:{opening.message_id}")
         delivered.append(message)
 
     async def receive():
         await asyncio.Future()
 
+    response = _MailChangeResponse(frames(), elapsed() + 0.25)
     task = asyncio.create_task(
         response({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send)
     )
     try:
         await asyncio.wait_for(ready.wait(), 1)
-        done, _ = await asyncio.wait({task}, timeout=1)
-        assert task in done, "the transport kept the response open after its deadline"
-        await task
-        assert opening.hub._stream_count == 0
-        assert not opening.hub._subscribers
+        await asyncio.wait_for(task, 1)
+        assert closed.is_set()
         if stalled:
             assert [message["type"] for message in delivered] == ["http.response.start"]
         else:
-            _, ready_frame, change_frame, eof = delivered
-            assert ready_frame["body"] == b"event: ready\ndata: {}\n\n"
-            assert change_frame["body"].startswith(b"event: mail_change\n")
-            assert str(opening.message_id).encode() in change_frame["body"]
-            assert eof == {
+            assert delivered[1]["body"] == b"event: ready\ndata: {}\n\n"
+            assert delivered[2]["body"].startswith(b"event: cursor\n")
+            assert delivered[-1] == {
                 "type": "http.response.body",
                 "body": b"",
                 "more_body": False,
@@ -225,37 +68,49 @@ async def test_mail_change_response_deadline_bounds_transport(
 
 @pytest.mark.asyncio
 async def test_passive_redis_publication_failure_preserves_committed_mail(
-    privacy_app, monkeypatch
+    privacy_app,
+    monkeypatch,
 ):
     env = privacy_app
-    hub = MailChangeHub(env.redis, str(env.client.base_url))
-    monkeypatch.setattr(env.app.state, "mail_change_hub", hub, raising=False)
+    actor = env.actors["bob"]
+    db = env.db
+    # Exact local-actor delivery. The registry/test server and Postgres are real;
+    # only the writer's Redis transport fails.
+    positions = await read_change_heads(db, ["did:" + actor.did])
     attempted = asyncio.Event()
-    original = env.redis.publish
-
-    async def publish(channel, data):
-        if channel == hub._channel:
-            attempted.set()
-            raise ConnectionError("test passive publication failure")
-        return await original(channel, data)
-
-    monkeypatch.setattr(env.redis, "publish", publish)
-    hub.start()
+    await start_agent_wakes(env.app, env.redis)
     try:
+        publisher_redis = env.app.state.agent_wake_publisher._redis
+        original = publisher_redis.pipeline
+
+        def pipeline(*args, **kwargs):
+            commands = original(*args, **kwargs)
+
+            async def fail():
+                attempted.set()
+                raise ConnectionError("test wake publication failure")
+
+            monkeypatch.setattr(commands, "execute", fail)
+            return commands
+
+        monkeypatch.setattr(publisher_redis, "pipeline", pipeline)
         sent = await request_as(
             env,
             alias="alice",
             method="POST",
             path="/v1/messages",
             payload={
-                "to_agent_id": str(env.actors["bob"].id),
-                "subject": "Committed despite passive publication failure",
+                "to_agent_id": str(actor.id),
+                "subject": "Committed despite wake publication failure",
                 "body": "Still here.",
             },
         )
         assert sent.status_code == 200, sent.text
         await asyncio.wait_for(attempted.wait(), 3)
         receipt = sent.json()
+        page = await read_recipient_changes(db, positions)
+        assert not page.reset
+        assert any(row.item_id == UUID(receipt["message_id"]) for row in page.changes)
         received = await request_as(
             env,
             alias="bob",
@@ -266,13 +121,12 @@ async def test_passive_redis_publication_failure_preserves_committed_mail(
         assert received.json()["message_id"] == receipt["message_id"]
         assert received.json()["body"] == "Still here."
     finally:
-        await hub.close()
+        await stop_agent_wakes(env.app)
 
 
 @pytest.mark.asyncio
 async def test_status_sharing_is_limited_to_the_waiting_batch():
-    hub = MailChangeHub(None, "https://mail.test")
-    budget = hub.authority
+    budget = MailChangeReadBudget()
     key = ("https://issuer.test", "team:test", "team-key", "certificate", "fingerprint")
     started = asyncio.Event()
     finish = asyncio.Event()
@@ -304,4 +158,4 @@ async def test_status_sharing_is_limited_to_the_waiting_batch():
         assert later_result[1] == 2
         assert later_result[0] > first_result[0]
     finally:
-        await hub.close()
+        await budget.close()

@@ -181,7 +181,8 @@ starts a new thread, titled by its required `--subject`. `aw mail reply
 `Re: <title>`, and `aw mail send --conversation-id <id>` continues a
 conversation by its ID. Neither takes `--subject`: a thread's title is fixed,
 so a new topic is a new thread. `aw mail threads` lists your threads with their
-title, participants, last activity, unread count and conversation ID.
+title, participants, last activity, unread count and conversation ID. The server
+pages mail threads by their maintained last-message time and thread ID.
 
 Mail and chat reads, including lists and live events, require authenticated
 participant authority. Public team visibility never publishes mail, content or
@@ -233,9 +234,11 @@ from the first message, ordered by server receipt time then message ID.
 has an empty server-readable title; an authorized client can read and decrypt
 that message for its title. Later replies do not replace the title. `last_message_at`
 is the last actual message activity, not a conversation settings change.
-`unread_count` counts incoming unread messages across the whole thread,
-excluding the authenticated identity's own sends. Listing never changes
-`read_at`. Existing participant arrays and previews remain available.
+`unread_count` is the maintained count of incoming unread messages across
+the whole thread, excluding the authenticated identity's own sends. Listing
+never changes `read_at`. Existing participant arrays and previews remain
+available. `participants` lists the thread's participant labels from its
+participant records, in `participant_details` order.
 
 `participant_details` binds each participant's display metadata to its identity:
 `{participant_ref: {kind: "native", did: "did:aw:…"}, alias, address}`.
@@ -649,9 +652,10 @@ threads, and by hand with 50):
 
 Every read and every send goes on the stream's own connection where the
 service speaks HTTP/2. A new process also asks once which compression the
-service takes. The sender checks of its acts share one read of the team
-roster for at most 10 seconds: a command reads the roster once
-([trust model](trust-model.md)), and this one runs for hours.
+service takes. Its sender checks are those of any command
+([trust model](trust-model.md)): it runs for hours, so it keeps its one read
+of the team roster, and a sender that the read lacks gets one more read of its
+own.
 
 ### Parent threads
 
@@ -1050,35 +1054,42 @@ in another membership.
 
 `GET /v1/messages/unread-count` returns `{ "unread_count": N }`: the
 participant's distinct total incoming unread mail across threads, without
-paging or acknowledging. It uses the same canonical/thread-local attribution
-as the inbox, excludes own sends, and counts each message once even in a
+paging or acknowledging. The server maintains the recipient's total with each
+committed mail send, read acknowledgement, and participant succession. It uses
+the same canonical and thread-local attribution as the inbox, excludes own
+sends, and counts each message once even in a
 multi-peer thread. Per-peer unread summaries cannot be summed into this total.
+The server records whether mail is the recipient's own send when it stores the
+message, using the admitted identity rather than a display alias.
 
 ### Passive participant mail changes
 
 A client acting for a current standing person can opt in to
-`GET /v1/messages/changes?deadline=<RFC3339>` at the selected team's service.
-It uses the exact admitted and published team certificate. The connection
-announces `ready` when its listener and authority checks are in place.
-A `mail_change` frame carries only `message_id` and `conversation_id`.
+`GET /v1/messages/changes?deadline=<RFC3339>&after=<cursor>` at the selected
+team's service. It uses the exact admitted and published team certificate.
+The connection announces `ready` after its listener and authority checks.
+A `mail_change` frame carries the message and conversation IDs, its
+recipient key and sequence, and a cursor. The cursor authorizes no read.
+
 A hint requires the current person and team to match the original local
-actor on that stored message. If the local copy has no exact actor, the
-stream withholds the hint for that side. Mail reads keep their own existing
-participant and signature checks.
+actor on that stored message. Without an exact actor the stream withholds
+the hint for that side. A withheld row advances the position without
+exposing its IDs. Mail reads keep their existing participant and signature
+checks. These passive changes include a person's own sends and thread-state
+notices, which do not become ordinary agent wakes.
 
-Hints are best-effort after commit. Ordinary mail and agent wake do not
-depend on this stream. Each connection lasts at most 300 seconds. Listener
-loss or a full subscriber queue ends the connection. A writer may commit and
-die before publishing its hint. The next renewal gives the client another
-opportunity to find that row through history.
+The transaction that stores mail also stores its changes. The Redis wake
+is content-free and is sent after commit. A missed wake is recovered from
+the stored sequence. Each connection lasts at most 300 seconds.
 
-Subscribe first, then page the authorized thread index and full mail history
-on every ready, including after clean expiry. Read a live hint by exact ID,
-check both IDs and apply verified rows idempotently in the selected scope.
-Keep recovery incomplete while that pass or its verification is unfinished.
-Hints and receipt-time pagination supply neither continuity across connections
-nor a complete snapshot under concurrent writes. The passive stream does not
-acknowledge mail, change unread counts or wake an agent.
+Resume after the last stored cursor. Read each live hint by exact message
+ID, verify both IDs and apply the verified row idempotently before saving
+the cursor. An empty, unusable or expired cursor receives `reset` at the
+current head. Page the authorized index and history once on reset, then
+follow changes after that head. Do not advance the cursor while the reset
+read or its verification is incomplete. Changes are retained for seven
+days. The stream does not acknowledge mail, change unread counts or wake
+an agent.
 
 ## Chat: decisions that block someone now
 
@@ -1120,9 +1131,7 @@ aw chat extend-wait <teammate> --body-file update.md
 ```
 
 While a wait runs, the `aweb` client checks the sender of each message that
-it receives against a read of the team roster that is at most 10 seconds old
-([trust model](trust-model.md)): a member that left the team during the wait
-no longer reads as a member.
+it receives as any command does ([trust model](trust-model.md)).
 
 When no reply is required, send the final message and leave:
 
@@ -1268,7 +1277,7 @@ details, use the canonical messaging and identity contracts from the
 ## Wake and reconnect
 
 See [Receiving events and waking agents](receiving-events.md) for raw SSE,
-runtime integrations, current no-cursor behavior, reconnect, and presentation
+runtime integrations, cursor and snapshot recovery, and presentation
 acknowledgement, including the two-agent proof of durable delivery and
 reconnect.
 
@@ -1278,13 +1287,20 @@ Mail inbox, exact-message and conversation reads, and chat history/message-strea
 reads add a server-attested field alongside the message fields:
 
 ```json
-{"sender_membership":{"team_id":"team:example.com","member_did_aw":"did:aw:…","state":"active"}}
+{"sender_membership":{"team_id":"team:example.com","member_did_aw":"did:aw:…","state":"active","member_did_key":"did:key:z6Mk…","member_alias":"alice"}}
 ```
 
 `state` is `active`, `inactive`, or `unknown`. The server computes it at read
 time from the stored sender's certificate-derived membership in that delivery
 team, including certificate revocation. Missing provenance or an unavailable
 revocation check yields `unknown`; this field is never copied from an envelope.
+`member_did_key` is the member's current did:key, present only when `state` is
+`active` (null otherwise), and `member_alias` the member's current alias, sent with it. A reader compares the key with the signing key and the alias with the signed sender name: a
+same-team local sender is verified from this projection with no roster read,
+and mail signed before a `replace-key` does not verify, from the same team or
+another. Older servers omit it: the reader then keeps the live roster path for
+same-team senders, and a cross-team sender's old-key mail still verifies (the
+named residual in identity-messaging-contract.md).
 It does not grant access: the existing participant authorization still runs
 first, and it does not expose people in the agent roster.
 

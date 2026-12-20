@@ -33,8 +33,12 @@
     "upgrade": "bin/aweb-messaging.mjs upgrade"
   },
   "spawnReceipt": true,
-  "retirement": { "disposable": { "home": [".aweb-standing-seat"] } },
+  "retirement": { "disposable": { "home": [".aweb-standing-seat", ".aweb-permanent-grant"] } },
   "settings": {
+    "permanent_run": {
+      "hostOnly": true,
+      "description": "Internal binding checked by the native client for an explicitly selected permanent run."
+    },
     "enrollment_identity_home": {
       "hostOnly": true,
       "description": "Absolute path of this deployment's enrolled machine identity home (the seat's issuer)."

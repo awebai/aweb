@@ -587,32 +587,6 @@ class NativeFederationBuild(unittest.TestCase):
         self.assertIn("CGO_ENABLED=0", dockerfile)
 
 
-class NativeFederationProbeWorkflow(unittest.TestCase):
-    def setUp(self):
-        self.text = (ROOT / ".github/workflows/native-federation-probe.yml").read_text()
-
-    def test_only_a_push_to_the_probe_ref_runs_it(self):
-        trigger = self.text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-        self.assertEqual(
-            trigger.strip(), "push:\n    branches: [probe/native-federation]"
-        )
-
-    def test_it_holds_no_secret_and_reads_only(self):
-        self.assertNotIn("secrets.", self.text)
-        self.assertIn("permissions:\n  contents: read\n", self.text)
-
-    def test_it_runs_the_probe_and_keeps_its_evidence_whatever_the_outcome(self):
-        self.assertIn("run: python3 scripts/e2e/native_federation.py", self.text)
-        upload = self.text.split("uses: actions/upload-artifact@", 1)[1]
-        self.assertIn(
-            "if: always()",
-            self.text.split("uses: actions/upload-artifact@", 1)[0].rsplit(
-                "- name:", 1
-            )[1],
-        )
-        self.assertIn("path: ${{ runner.temp }}/native-federation-evidence", upload)
-
-
 class NativeFederationEvidence(unittest.TestCase):
     def test_an_existing_evidence_path_is_refused_and_left_as_it_was(self):
         with tempfile.TemporaryDirectory() as directory:

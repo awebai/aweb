@@ -582,16 +582,26 @@ func (c *Client) e2eeMailRecipient(ctx context.Context, payload *SendMessageRequ
 }
 
 func (c *Client) e2eeRecipientAgent(ctx context.Context, agentID, alias string) (AgentView, error) {
-	resp, err := c.ListAgents(ctx)
-	if err != nil {
-		return AgentView{}, err
-	}
-	for _, agent := range resp.Agents {
-		if strings.TrimSpace(agentID) != "" && strings.TrimSpace(agent.AgentID) == strings.TrimSpace(agentID) {
+	agentID, alias = strings.TrimSpace(agentID), strings.TrimSpace(alias)
+	if alias != "" {
+		// One member by key, never the roster (aweb-aegq.4.9).
+		agent, found, err := c.TeamMemberByAlias(ctx, alias)
+		if err != nil {
+			return AgentView{}, err
+		}
+		if found && (agentID == "" || strings.TrimSpace(agent.AgentID) == agentID) {
 			return agent, nil
 		}
-		if strings.TrimSpace(alias) != "" && strings.TrimSpace(agent.Alias) == strings.TrimSpace(alias) {
-			return agent, nil
+	} else if agentID != "" {
+		// An agent id alone has no lookup route; the roster names it.
+		resp, err := c.ListAgents(ctx)
+		if err != nil {
+			return AgentView{}, err
+		}
+		for _, agent := range resp.Agents {
+			if strings.TrimSpace(agent.AgentID) == agentID {
+				return agent, nil
+			}
 		}
 	}
 	if strings.TrimSpace(alias) != "" && !strings.ContainsAny(alias, "/~:") {
@@ -612,17 +622,15 @@ func (c *Client) e2eeRecipientAgent(ctx context.Context, agentID, alias string) 
 	return AgentView{}, errors.New("recipient agent not found")
 }
 
-// localTeammateByDIDKey is the team agent list's local member (no did:aw)
-// with exactly this did:key, if there is one.
+// localTeammateByDIDKey is the team's local member (no did:aw) with exactly
+// this did:key, if there is one, read by key (aweb-aegq.4.9).
 func (c *Client) localTeammateByDIDKey(ctx context.Context, did string) (AgentView, bool, error) {
-	resp, err := c.ListAgents(ctx)
-	if err != nil {
+	agent, found, err := c.TeamMemberByDID(ctx, did)
+	if err != nil || !found {
 		return AgentView{}, false, err
 	}
-	for _, agent := range resp.Agents {
-		if strings.TrimSpace(agent.DIDKey) == did && strings.TrimSpace(agent.DIDAW) == "" {
-			return agent, true, nil
-		}
+	if strings.TrimSpace(agent.DIDKey) == did && strings.TrimSpace(agent.DIDAW) == "" {
+		return agent, true, nil
 	}
 	return AgentView{}, false, nil
 }

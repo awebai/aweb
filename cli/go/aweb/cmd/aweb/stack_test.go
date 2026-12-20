@@ -40,6 +40,7 @@ type realStack struct {
 	TeamRegistryURL   string `json:"team_registry_url"`
 	ServerURL         string `json:"server_url"`
 	ServerListenerURL string `json:"server_listener_url"`
+	PeerServerURL     string `json:"peer_server_url"`
 	DNSPort           int    `json:"dns_port"`
 	RegistryCAFile    string `json:"registry_ca_file"`
 	// Database is the PostgreSQL database the stack created, and drops when
@@ -72,6 +73,15 @@ var processDirectory string
 func TestMain(m *testing.M) {
 	if zone := os.Getenv(clientZoneEnv); zone != "" {
 		os.Exit(runAsClient(zone))
+	}
+	// The test runner can itself be an agent. Clear its markers before tests
+	// run in-process or start clients. The client path above keeps markers
+	// that a fixture deliberately passes to test a refusal.
+	for _, name := range slices.Concat(agentRuntimeMarkers, []string{"OATS_HOME"}) {
+		if err := os.Unsetenv(name); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	}
 	proxy, err := startLoopbackProxy()
 	if err != nil {
@@ -242,17 +252,22 @@ func startRedis() (string, func(), error) {
 	if err != nil {
 		return "", nil, err
 	}
-	port := reserved.Port
+	return startRedisAt(reserved.Port, reserved.release, reserved.done)
+}
+
+// startRedisAt starts redis-server on port, calling release just before it
+// binds and done once it is stopped.
+func startRedisAt(port int, release, done func()) (string, func(), error) {
 	directory, err := os.MkdirTemp("", "aweb-redis-")
 	if err != nil {
-		reserved.done()
+		done()
 		return "", nil, err
 	}
 	server := exec.Command("redis-server", "--port", strconv.Itoa(port), "--bind", "127.0.0.1",
 		"--save", "", "--appendonly", "no", "--dir", directory)
-	reserved.release()
+	release()
 	if err := server.Start(); err != nil {
-		reserved.done()
+		done()
 		_ = os.RemoveAll(directory)
 		return "", nil, fmt.Errorf("start redis-server: %w", err)
 	}
@@ -260,22 +275,59 @@ func startRedis() (string, func(), error) {
 		_ = server.Process.Kill()
 		_ = server.Wait()
 		_ = os.RemoveAll(directory)
-		reserved.done()
+		done()
 	}
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		conn, err := net.DialTimeout("tcp", address, 200*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			return "redis://" + address + "/0", stop, nil
-		}
-		if time.Now().After(deadline) {
-			stop()
-			return "", nil, fmt.Errorf("redis-server did not listen on %s: %w", address, err)
+	if err := awaitRedis(address, 10*time.Second); err != nil {
+		stop()
+		return "", nil, err
+	}
+	return "redis://" + address + "/0", stop, nil
+}
+
+// awaitRedis waits until the server on address answers PING with +PONG. A
+// listener alone is not Redis: when redis-server cannot bind its port,
+// whatever else holds it accepts (aweb-adzj.37). Any other answer is a
+// foreign server and fails at once; Redis's -LOADING, no answer yet or no
+// listener yet is waited out until timeout.
+func awaitRedis(address string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	last := errors.New("no answer yet")
+	for time.Now().Before(deadline) {
+		answer, err := pingRedis(address)
+		switch {
+		case err != nil:
+			last = err
+		case answer == "+PONG\r\n":
+			return nil
+		case strings.HasPrefix(answer, "-LOADING"):
+			last = fmt.Errorf("still loading: %q", answer)
+		default:
+			return fmt.Errorf("a foreign server answered on the Redis fixture's port %s: PING got %q, not +PONG", address, answer)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	return fmt.Errorf("redis-server did not answer PING with +PONG on %s: %w", address, last)
+}
+
+// pingRedis sends one PING and reads the first answer line.
+func pingRedis(address string) (string, error) {
+	conn, err := net.DialTimeout("tcp", address, 200*time.Millisecond)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		return "", err
+	}
+	if _, err := conn.Write([]byte("PING\r\n")); err != nil {
+		return "", err
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil && line == "" {
+		return "", err
+	}
+	return line, nil
 }
 
 // fixtureCommand runs aweb_fixture.py in the server project's environment.

@@ -514,6 +514,68 @@ describe("channel-core dispatchAgentEvent", () => {
     expect(rosterReads.mock.calls.every(([path]) => path === "/v1/agents")).toBe(true);
   });
 
+  test("settles same-team senders from their membership projection with no roster read (aweb-aegq.3.1)", async () => {
+    const teamID = "backend:acme.com";
+    const member = (alias: string, byte: number) => {
+      const seed = new Uint8Array(32).fill(byte);
+      return { alias, seed, did: computeDIDKey(ed.getPublicKey(seed)) };
+    };
+    const alice = { alias: "alice", seed: b64ToBytes(vectors.seed), did: vectors.did };
+    const carol = member("carol", 7);
+    const rotatedCarol = member("carol", 11);
+    type Row = { sender: typeof alice; membership: { team_id: string; member_did_aw: string; state: string; member_did_key?: string; member_alias?: string } };
+    const active = (current: typeof alice) => ({ team_id: teamID, member_did_aw: "", state: "active", member_did_key: current.did, member_alias: current.alias });
+    async function batch(prefix: string, rows: Row[]) {
+      return Promise.all(rows.map(async ({ sender, membership }, index) => {
+        const env: MessageEnvelope = {
+          from: sender.alias, from_did: sender.did, to: self.alias, to_did: self.did,
+          type: "mail", subject: "Projection", body: "A teammate's message",
+          timestamp: "2025-01-01T00:00:00Z", message_id: `${prefix}-${index}`,
+        };
+        return {
+          message_id: env.message_id, from_alias: sender.alias, to_alias: self.alias,
+          from_did: env.from_did, to_did: self.did, subject: env.subject, body: env.body,
+          priority: "normal", created_at: env.timestamp, signing_key_id: sender.did,
+          signed_payload: canonicalJSON(env), signature: await signMessage(sender.seed, env),
+          projected_from_did: sender.did, sender_membership: membership,
+        };
+      }));
+    }
+    const fifty: Row[] = Array.from({ length: 50 }, (_, index) =>
+      index % 2 ? { sender: carol, membership: active(carol) } : { sender: alice, membership: active(alice) });
+    const rosterReads = vi.fn();
+    const inboxReads = vi.fn()
+      .mockResolvedValueOnce({ messages: await batch("fifty", fifty) })
+      .mockResolvedValueOnce({ messages: await batch("settled", [
+        // Signed before carol's key was replaced: the current key differs.
+        { sender: carol, membership: active(rotatedCarol) },
+        { sender: rotatedCarol, membership: active(rotatedCarol) },
+        { sender: alice, membership: { team_id: teamID, member_did_aw: "", state: "inactive" } },
+        { sender: alice, membership: { team_id: teamID, member_did_aw: "", state: "unknown" } },
+      ]) });
+    const client = {
+      hasTeamCertificateAuth: (selected: string) => selected === teamID,
+      get: vi.fn((path: string) => path === "/v1/agents" ? rosterReads(path) : inboxReads(path)),
+      getFresh: rosterReads,
+      post: vi.fn().mockResolvedValue(undefined),
+    };
+    const manager = new SenderTrustManager(client as never, {} as never, teamID, self.did, self.stableID);
+    manager.verifyResponsibility = verifyLegacyResponsibility;
+    const statuses: string[] = [];
+    const options = {
+      client: client as never, pinStore: new PinStore(), trust: manager, self,
+      onAwakening: (awakening: ChannelAwakening) => { statuses.push(awakening.meta.trust_status); },
+    };
+    const event = { type: "mail_message" } satisfies AgentEvent;
+    const dispatched = new Set<string>();
+
+    await dispatchAgentEvent(options, dispatched, event);
+    expect(statuses.splice(0)).toEqual(Array(50).fill("verified"));
+    await dispatchAgentEvent(options, dispatched, event);
+    expect(statuses.splice(0)).toEqual(["identity_mismatch", "verified", "identity_mismatch", "verification_stale"]);
+    expect(rosterReads).not.toHaveBeenCalled();
+  });
+
   test("acks mail after channel delivery succeeds", async () => {
     const onAwakening = vi.fn();
     const traces: Array<Record<string, unknown>> = [];

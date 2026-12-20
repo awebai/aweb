@@ -18,7 +18,7 @@ from test_messages_http import (
 
 import json
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -61,13 +61,16 @@ async def _next_named(frames, expected):
 
 
 @asynccontextmanager
-async def _http_events(env):
+async def _http_events(env, *, after=None):
     actor = env.actors["bob"]
     deadline = datetime.now(timezone.utc) + timedelta(seconds=60)
+    params = {"deadline": deadline.isoformat()}
+    if after is not None:
+        params["after"] = after
     async with env.client.stream(
         "GET",
         "/v1/events/stream",
-        params={"deadline": deadline.isoformat()},
+        params=params,
         headers=_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
     ) as response:
         assert response.status_code == 200, await response.aread()
@@ -867,3 +870,190 @@ async def test_events_stream_defers_recipient_wait_until_next_poll(
         assert (await anext(stream)).startswith(": keepalive")
     finally:
         await stream.aclose()
+
+
+@pytest.mark.parametrize("after", [None, ""], ids=["legacy", "cursor"])
+@pytest.mark.asyncio
+async def test_events_transport_preserves_actionable_counts(privacy_app, after):
+    env = privacy_app
+    await _global_actor(env, "alice")
+    await _global_actor(env, "bob")
+    async with _http_events(env, after=after) as (frames, _):
+        if after is not None:
+            assert (await _next_named(frames, "cursor"))["reset"]
+        first = await _send_mail(env, "first")
+        initial = await _next_named(frames, "actionable_mail")
+        assert (initial["message_id"], initial["subject"], initial["unread_count"]) == (
+            first["message_id"],
+            "first",
+            1,
+        )
+        second = await _send_mail(env, "second")
+        added = await _next_named(frames, "actionable_mail")
+        assert (added["message_id"], added["subject"], added["unread_count"]) == (
+            second["message_id"],
+            "second",
+            2,
+        )
+        ack = await request_as(
+            env,
+            alias="bob",
+            method="POST",
+            path=f"/v1/messages/{first['message_id']}/ack",
+            payload={},
+        )
+        assert ack.status_code == 200, ack.text
+        updated = await _next_named(frames, "actionable_mail")
+        assert (updated["message_id"], updated["subject"], updated["unread_count"]) == (
+            second["message_id"],
+            "second",
+            1,
+        )
+        control = await request_as(
+            env,
+            alias="alice",
+            method="POST",
+            path="/v1/agents/bob/control",
+            payload={"signal": "interrupt"},
+        )
+        assert control.status_code == 200, control.text
+        signal = await _next_named(frames, "control_interrupt")
+        assert signal["signal_id"] == control.json()["signal_id"]
+
+        chat = await request_as(
+            env,
+            alias="alice",
+            method="POST",
+            path="/v1/chat/sessions",
+            payload={"to_aliases": ["bob"], "message": "chat for bob"},
+        )
+        assert chat.status_code == 200, chat.text
+        session_id = UUID(chat.json()["session_id"])
+        chat_event = await _next_named(frames, "actionable_chat")
+        assert (
+            chat_event["session_id"],
+            chat_event["last_message"],
+            chat_event["unread_count"],
+            chat_event["sender_waiting"],
+        ) == (str(session_id), "chat for bob", 1, False)
+
+        from aweb.messaging.chat import wake_chat_session_participants
+        from aweb.messaging.waiting import register_waiting
+
+        alice = await env.db.fetch_value(
+            "SELECT did FROM {{tables.chat_participants}} WHERE session_id = $1 AND alias = 'alice'",
+            session_id,
+        )
+        await register_waiting(env.redis, str(session_id), alice)
+        await wake_chat_session_participants(env.db, None, session_id=session_id)
+        waiting = await _next_named(frames, "actionable_chat")
+        assert waiting["unread_count"] == 1
+        assert waiting["sender_waiting"] is True and waiting["wake_mode"] == "interrupt"
+
+        # Expire the real waiting slot without generating a new application wake.
+        await env.redis.zadd(f"chat:waiting:{session_id}", {alice: 1})
+        expired = await _next_named(frames, "actionable_chat")
+        assert expired["unread_count"] == 1
+        assert expired["sender_waiting"] is False and expired["wake_mode"] == "prompt"
+
+        from aweb.app_registry import AppEmitKey, AppEventType
+        from test_app_events_http import _make_app_keypair, _signed_app_headers
+        from tests.installation_fixtures import install_fixture_app
+
+        signer, did_key = _make_app_keypair()
+        await install_fixture_app(
+            env.db,
+            team_id=TEAM,
+            app_id="folio",
+            origin="https://folio.test",
+            app_version="1.0",
+            manifest_version=1,
+            digest="sha256:" + "a" * 64,
+            granted_scopes=["folio:read"],
+            installed_by_agent_id=str(env.actors["bob"].id),
+            event_types=[
+                AppEventType(type="doc.changed", default_delivery_intent="wake")
+            ],
+            emit_keys=[AppEmitKey(kid="emit-1", did_key=did_key)],
+        )
+        subscription = await request_as(
+            env,
+            alias="bob",
+            method="POST",
+            path="/v1/events/subscriptions",
+            payload={"type": "folio/doc.changed", "resource_ref": "parity"},
+        )
+        assert subscription.status_code == 200, subscription.text
+        payload = json.dumps(
+            {
+                "type": "folio/doc.changed",
+                "resource_ref": "parity",
+                "payload": {"version": 7},
+            }
+        ).encode()
+        posted = await env.client.post(
+            "/v1/events/app",
+            content=payload,
+            headers=_signed_app_headers(
+                signing_key=signer,
+                did_key=did_key,
+                body=payload,
+                team_id=TEAM,
+                aud=str(env.client.base_url).rstrip("/"),
+            ),
+        )
+        assert posted.status_code == 200, posted.text
+        event = await _next_named(frames, "app_event")
+        assert (event["app_event_type"], event["resource_ref"], event["payload"]) == (
+            "folio/doc.changed",
+            "parity",
+            {"version": 7},
+        )
+
+
+@pytest.mark.asyncio
+async def test_events_cursor_replays_only_new_mail_after_disconnect(privacy_app):
+    env = privacy_app
+    await _global_actor(env, "alice")
+    await _global_actor(env, "bob")
+    old = await _send_mail(env, "already applied")
+    async with _http_events(env, after="") as (frames, _):
+        initial = await _next_named(frames, "actionable_mail")
+        assert initial["message_id"] == old["message_id"]
+        reset = await _next_named(frames, "cursor")
+        assert reset["reset"]
+    missed = await _send_mail(env, "committed offline")
+    async with _http_events(env, after=reset["cursor"]) as (frames, _):
+        event = await _next_named(frames, "actionable_mail")
+        assert event["message_id"] == missed["message_id"]
+        assert event["unread_count"] == 2
+        assert event["cursor"] != reset["cursor"]
+        # The same mail may name both of the resolved recipient keys.
+        # The page checkpoint covers the remaining withheld duplicate.
+        checkpoint = await _next_named(frames, "cursor")
+    async with _http_events(env, after=checkpoint["cursor"]) as (frames, _):
+        async with asyncio.timeout(3):
+            name, idle = await anext(frames)
+        assert name == "cursor" and idle == checkpoint
+
+
+@pytest.mark.asyncio
+async def test_event_cursor_withholds_an_already_consumed_control(privacy_app):
+    env = privacy_app
+    async with _http_events(env, after="") as (frames, _):
+        reset = await _next_named(frames, "cursor")
+    request = await request_as(
+        env,
+        alias="alice",
+        method="POST",
+        path="/v1/agents/bob/control",
+        payload={"signal": "pause"},
+    )
+    assert request.status_code == 200, request.text
+    async with _http_events(env, after=reset["cursor"]) as (frames, _):
+        signal = await _next_named(frames, "control_pause")
+        assert signal["signal_id"] == request.json()["signal_id"]
+    async with _http_events(env, after=reset["cursor"]) as (frames, _):
+        async with asyncio.timeout(3):
+            name, checkpoint = await anext(frames)
+        assert name == "cursor" and checkpoint["cursor"] == signal["cursor"]

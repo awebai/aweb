@@ -78,6 +78,9 @@ func TestNormalizeSenderTrustUsesAuthenticatedNoCacheTeamRosterRefresh(t *testin
 	globalDID := ComputeDIDKey(ed25519.NewKeyFromSeed(globalSeed).Public().(ed25519.PublicKey))
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if olderServerWithoutMemberLookup(w, r) {
+			return
+		}
 		requests++
 		if r.URL.Path != "/v1/agents" {
 			t.Fatalf("path=%q, want /v1/agents", r.URL.Path)
@@ -179,6 +182,9 @@ func TestNormalizeSenderTrustRejectsUnauthoritativeRosterRefreshes(t *testing.T)
 			}
 			requests := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if olderServerWithoutMemberLookup(w, r) {
+					return
+				}
 				requests++
 				if !strings.HasPrefix(r.Header.Get("Authorization"), "DIDKey ") || r.Header.Get("X-AWID-Team-Certificate") == "" {
 					t.Fatal("roster request was not certificate authenticated")
@@ -328,12 +334,19 @@ func TestTeamRosterResolverReadsThroughAnInteractiveSigner(t *testing.T) {
 	}
 	aliceDID := ComputeDIDKey(aliceKey.Public().(ed25519.PublicKey))
 	requests := 0
+	// A server with the member lookup: one signed keyed read, no roster
+	// (aweb-aegq.4.9). An older server costs one more signed request, the
+	// refused lookup, once per client before its roster read.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
-		if r.URL.Path != "/v1/agents" || !strings.HasPrefix(r.Header.Get("Authorization"), "DIDKey "+personDID+" ") || r.Header.Get("X-AWID-Team-Certificate") == "" {
-			t.Fatalf("roster request %s was not certificate authenticated as the person", r.URL.Path)
+		if r.URL.Path != "/v1/agents/by-alias/alice" || !strings.HasPrefix(r.Header.Get("Authorization"), "DIDKey "+personDID+" ") || r.Header.Get("X-AWID-Team-Certificate") == "" {
+			t.Fatalf("member request %s was not certificate authenticated as the person", r.URL.Path)
 		}
-		_ = json.NewEncoder(w).Encode(ListAgentsResponse{TeamID: "backend:acme.com", Agents: []AgentView{{Alias: "alice", DIDKey: aliceDID, IdentityScope: IdentityModeLocal}}})
+		_ = json.NewEncoder(w).Encode(memberLookupResponse{
+			AgentView: AgentView{Alias: "alice", DIDKey: aliceDID, IdentityScope: IdentityModeLocal},
+			TeamID:    "backend:acme.com",
+			Standing:  "active",
+		})
 	}))
 	t.Cleanup(server.Close)
 	signatures := 0
@@ -351,6 +364,6 @@ func TestTeamRosterResolverReadsThroughAnInteractiveSigner(t *testing.T) {
 		t.Fatalf("status %q, want %q", got, Verified)
 	}
 	if requests != 1 || signatures != 1 {
-		t.Fatalf("roster requests %d, signatures %d; want one signed read", requests, signatures)
+		t.Fatalf("member requests %d, signatures %d; want one signed read", requests, signatures)
 	}
 }
