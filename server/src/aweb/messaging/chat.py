@@ -382,7 +382,10 @@ async def participant_lookup_page_sql(
     caller's state rows newest first and probes each session's participants
     while the caller has few sessions; past the cap it counts the
     participant's sessions, and when those are fewer it starts from them and
-    probes the caller's state row by its key.
+    probes the caller's state row by its key. When both sides are past the
+    cap it stays caller-driven and reads until it has a page of matches, so
+    that one case grows with the caller's sessions: a bounded plan for it
+    would need a maintained pair index (aweb-aegq.4.10.1, known limit).
     """
     kind, value = participant
     match = _PARTICIPANT_MATCH[kind]
