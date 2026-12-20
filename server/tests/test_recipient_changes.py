@@ -41,11 +41,22 @@ async def test_replay_reads_only_changes_after_the_cursor(aweb_cloud_db, history
         history,
     )
     await db.execute(
-        """INSERT INTO {{tables.recipient_changes}}
+        """WITH history AS MATERIALIZED (
+               SELECT seq, gen_random_uuid() AS id
+               FROM generate_series(1, $2::bigint) seq
+           ), stored AS (
+               INSERT INTO {{tables.messages}}
+                   (message_id, from_did, to_did, from_alias, to_alias, subject, body)
+               SELECT id, 'did:key:sender', 'did:key:recipient',
+                      'sender', 'recipient', 'subject', 'message'
+               FROM history
+               RETURNING message_id
+           )
+           INSERT INTO {{tables.recipient_changes}}
                (recipient_key, seq, kind, item_id)
-           SELECT $1, seq, 'mail', $2 FROM generate_series(1, $3::bigint) seq""",
+           SELECT $1, seq, 'mail', id FROM history
+           JOIN stored ON stored.message_id = history.id""",
         key,
-        item,
         history,
     )
     async with db.transaction() as tx:

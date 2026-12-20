@@ -1035,3 +1035,25 @@ async def test_events_cursor_replays_only_new_mail_after_disconnect(privacy_app)
         async with asyncio.timeout(3):
             name, idle = await anext(frames)
         assert name == "cursor" and idle == checkpoint
+
+
+@pytest.mark.asyncio
+async def test_event_cursor_withholds_an_already_consumed_control(privacy_app):
+    env = privacy_app
+    async with _http_events(env, after="") as (frames, _):
+        reset = await _next_named(frames, "cursor")
+    request = await request_as(
+        env,
+        alias="alice",
+        method="POST",
+        path="/v1/agents/bob/control",
+        payload={"signal": "pause"},
+    )
+    assert request.status_code == 200, request.text
+    async with _http_events(env, after=reset["cursor"]) as (frames, _):
+        signal = await _next_named(frames, "control_pause")
+        assert signal["signal_id"] == request.json()["signal_id"]
+    async with _http_events(env, after=reset["cursor"]) as (frames, _):
+        async with asyncio.timeout(3):
+            name, checkpoint = await anext(frames)
+        assert name == "cursor" and checkpoint["cursor"] == signal["cursor"]

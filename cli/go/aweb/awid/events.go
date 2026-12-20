@@ -170,7 +170,8 @@ func (s *AgentEventStream) Next(_ context.Context) (*AgentEvent, error) {
 		}
 		if ev.Event != string(AgentEventMessageDraft) {
 			var position struct {
-				Cursor string `json:"cursor"`
+				Cursor       string `json:"cursor"`
+				RecipientKey string `json:"recipient_key"`
 			}
 			if err := json.Unmarshal([]byte(ev.Data), &position); err != nil ||
 				len(position.Cursor) > 8192 ||
@@ -178,6 +179,21 @@ func (s *AgentEventStream) Next(_ context.Context) (*AgentEvent, error) {
 				return nil, &AgentEventDecodeError{Event: ev.Event, Err: errors.New("invalid event cursor")}
 			}
 			out.Cursor = position.Cursor
+			if len(out.Raw) != 0 && (position.Cursor != "" || position.RecipientKey != "") {
+				var raw map[string]json.RawMessage
+				if err := json.Unmarshal(out.Raw, &raw); err != nil {
+					return nil, &AgentEventDecodeError{Event: ev.Event, Err: err}
+				}
+				delete(raw, "cursor")
+				if position.RecipientKey != "" {
+					delete(raw, "recipient_key")
+					delete(raw, "seq")
+				}
+				out.Raw, err = json.Marshal(raw)
+				if err != nil {
+					return nil, &AgentEventDecodeError{Event: ev.Event, Err: err}
+				}
+			}
 		}
 		return &out, nil
 	}
