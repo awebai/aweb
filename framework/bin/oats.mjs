@@ -5646,6 +5646,8 @@ Usage:
       [--same-work]                         deprecated alias of --related-work
       [--work worktree|checkout|attached|workspace|directory]  override the soul's work mode
       [--work-dir <owner-work>]             attached: the owner's work tree (always a child)
+      [--permanent <name>]                  a run of a declared permanent agent of this team
+                                            (aweb spawn from an organization; requires --team)
       [--branch <b>] [--base <ref>]          worktree branch and starting ref;
                                             --base: worktree only; defaults to the soul
                                             commit observed by spawn (#445)
