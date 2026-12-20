@@ -64,6 +64,7 @@ from aweb.grant_streams import (
 )
 from aweb.service_errors import ServiceError
 from aweb.recipient_changes import (
+    CHANGE_RETENTION_DAYS,
     decode_change_cursor,
     encode_change_cursor,
     oldest_change_position_time,
@@ -757,12 +758,13 @@ async def _sequenced_events(
             # A disconnect between frames must resume with the original bound.
             if agent_event_allowed(identity, {"type": "actionable_chat"}):
                 anchor = await oldest_change_position_time(aweb_db, resume_positions)
+                retained_since = datetime.now(timezone.utc) - timedelta(
+                    days=CHANGE_RETENTION_DAYS
+                )
                 # A checkpoint can arrive after a wait expires and before the
                 # stream reconciles it. Include waits from that stream's lifetime.
-                after_wait = (
-                    anchor - timedelta(seconds=STREAM_MAX_DURATION_SECONDS)
-                    if anchor is not None
-                    else datetime.min.replace(tzinfo=timezone.utc)
+                after_wait = max(anchor or retained_since, retained_since) - timedelta(
+                    seconds=STREAM_MAX_DURATION_SECONDS
                 )
                 async for current in resume_chat(after_wait):
                     reason = await guard.reason()

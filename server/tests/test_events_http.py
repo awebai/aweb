@@ -1199,6 +1199,74 @@ async def test_events_cursor_corrects_wait_that_expired_while_disconnected(
 
 
 @pytest.mark.asyncio
+async def test_events_cursor_without_anchor_skips_waits_outside_retention(
+    privacy_app, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from aweb.messaging import waiting
+    from aweb.messaging.chat import ensure_session
+    from aweb.recipient_changes import CHANGE_RETENTION_DAYS
+
+    env = privacy_app
+    for alias in ("alice", "bob", "carol"):
+        await _global_actor(env, alias)
+
+    async with _http_events(env, after="") as (frames, _):
+        checkpoint = await _next_named(frames, "cursor")
+        assert checkpoint["reset"]
+
+    retention_start = datetime.now(timezone.utc) - timedelta(days=CHANGE_RETENTION_DAYS)
+    stream_lifetime = timedelta(seconds=events_module.STREAM_MAX_DURATION_SECONDS)
+    sessions = []
+    for alias, registered_at in (
+        ("alice", retention_start - 2 * stream_lifetime),
+        ("carol", retention_start - stream_lifetime / 2),
+    ):
+        peer, viewer = env.actors[alias], env.actors["bob"]
+        session_id = await ensure_session(
+            env.infra,
+            team_id=TEAM,
+            participant_rows=[
+                {"did": peer.did, "alias": alias, "agent_id": str(peer.id)},
+                {"did": viewer.did, "alias": "bob", "agent_id": str(viewer.id)},
+            ],
+            created_by=peer.did,
+        )
+        with monkeypatch.context() as clock:
+            clock.setattr(
+                waiting, "time", SimpleNamespace(time=registered_at.timestamp)
+            )
+            await waiting.register_session_waiting(
+                env.db, env.redis, session_id=session_id, participant_did=peer.did
+            )
+        sessions.append(str(session_id))
+
+    # Listener state exists independently of a journal position. Only the
+    # recent candidate should be corrected before replaying the new mail.
+    assert (
+        await env.db.fetch_value("SELECT count(*) FROM {{tables.recipient_changes}}")
+        == 0
+    )
+    offline_mail = await _send_mail(env, "new with no retained cursor anchor")
+    async with _http_events(env, after=checkpoint["cursor"]) as (frames, _):
+        corrected = []
+        async with asyncio.timeout(5):
+            async for name, frame in frames:
+                assert name != "cursor", "journal checkpoint preceded correction"
+                if name == "actionable_chat":
+                    corrected.append(frame["session_id"])
+                    assert frame["sender_waiting"] is False
+                elif name == "actionable_mail":
+                    assert frame["message_id"] == offline_mail["message_id"]
+                    assert frame["cursor"] != checkpoint["cursor"]
+                    break
+            else:
+                pytest.fail("cursor stream closed before replaying new mail")
+        assert corrected == [sessions[1]]
+
+
+@pytest.mark.asyncio
 async def test_events_cursor_withholds_journaled_outgoing_mail(privacy_app):
     from aweb.agent_wake import did_wake_key
     from aweb.recipient_changes import ChangeTarget, append_change_targets
