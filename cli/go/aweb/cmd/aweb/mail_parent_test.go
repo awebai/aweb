@@ -201,6 +201,14 @@ func TestPersonAsksOnceForAStatusThatCannotBeRead(t *testing.T) {
 		t.Fatalf("show names %s as the unverified line; it is not the parent line of the thread", shown.Thread.ParentUnverified.MessageID)
 	}
 	logJSONField(t, "mail show --json, its thread", shownRun.stdout, "thread")
+	// The check of the line reads the registry beside the row, and changes
+	// nothing of it: the row of the parent line is the same, verified, with
+	// the same sender, while the check fails and after.
+	refusedRow := rowOf(t, shown.Messages, line)
+	logMessageRow(t, shownRun.stdout, line)
+	if refusedRow.VerificationStatus != awid.Verified {
+		t.Fatalf("while the parent check is refused the parent line's row reads %q; want verified", refusedRow.VerificationStatus)
+	}
 	if reads.count.Swap(0) == 0 {
 		t.Fatal("no status read was refused")
 	}
@@ -226,9 +234,48 @@ func TestPersonAsksOnceForAStatusThatCannotBeRead(t *testing.T) {
 
 	reads.refuse.Store(false)
 	again := person("show", "--conversation-id", child).thread(t)
+	if row := rowOf(t, again.Messages, line); row.VerificationStatus != refusedRow.VerificationStatus || row.FromDID != refusedRow.FromDID ||
+		row.FromStableID != refusedRow.FromStableID || row.FromAlias != refusedRow.FromAlias || row.FromAddress != refusedRow.FromAddress ||
+		row.Body != refusedRow.Body || row.SignedPayload != refusedRow.SignedPayload {
+		t.Fatalf("the parent line's row changed when the check could be made: %+v, then %+v", refusedRow, row)
+	}
 	if again.Thread.ParentConversationID != parent || again.Thread.ParentUnverified != nil || !again.Thread.Resolved {
 		t.Fatalf("once the status can be read the person reads parent %q, unverified %+v, resolved %t; want %q, nothing unverified, resolved (failed status reads: %v)", again.Thread.ParentConversationID, again.Thread.ParentUnverified, again.Thread.Resolved, parent, reads.failures())
 	}
+}
+
+// rowOf is the mail of messageID among messages.
+func rowOf(t *testing.T, messages []awid.InboxMessage, messageID string) awid.InboxMessage {
+	t.Helper()
+	for _, row := range messages {
+		if row.MessageID == messageID {
+			return row
+		}
+	}
+	t.Fatalf("no mail %s", messageID)
+	return awid.InboxMessage{}
+}
+
+// logMessageRow logs the row of messageID in `mail show --json`, as the
+// command printed it.
+func logMessageRow(t *testing.T, raw []byte, messageID string) {
+	t.Helper()
+	var answer struct {
+		Messages []json.RawMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatalf("show: %v", err)
+	}
+	for _, row := range answer.Messages {
+		var id struct {
+			MessageID string `json:"message_id"`
+		}
+		if json.Unmarshal(row, &id) == nil && id.MessageID == messageID {
+			t.Logf("mail show --json, the parent line's row:\n%s", row)
+			return
+		}
+	}
+	t.Fatalf("show has no row %s", messageID)
 }
 
 // logJSONField logs one field of a JSON answer, as the command printed it.
