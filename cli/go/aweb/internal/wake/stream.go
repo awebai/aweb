@@ -2,6 +2,7 @@ package wake
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -42,13 +43,14 @@ const (
 )
 
 type streamRunner struct {
-	key          string
-	identityHome string
-	teamID       string
-	policy       *run.StreamPolicy
-	onEvent      func(awid.AgentEvent)
-	log          func(string, ...any)
-	now          func() time.Time
+	key           string
+	identityHome  string
+	teamID        string
+	policy        *run.StreamPolicy
+	onEvent       func(awid.AgentEvent)
+	cursorAttempt *wakeCursorAttempt
+	log           func(string, ...any)
+	now           func() time.Time
 
 	mu              sync.Mutex
 	phase           StreamPhase
@@ -270,6 +272,10 @@ func (s *streamRunner) run(ctx context.Context) {
 			err = s.consume(conn, source)
 			_ = source.Close()
 		}
+		if s.cursorAttempt != nil {
+			s.cursorAttempt.close()
+			s.cursorAttempt = nil
+		}
 		s.mu.Lock()
 		s.clearSnapshotLocked()
 		s.mu.Unlock()
@@ -306,9 +312,18 @@ func (s *streamRunner) run(ctx context.Context) {
 
 func (s *streamRunner) consume(conn *run.StreamConnection, source awid.EventSource) error {
 	ctx := conn.Context()
+	attempt := s.cursorAttempt
 	for ctx.Err() == nil {
+		if attempt != nil && !attempt.wait(ctx, maxPendingWakeEvents) {
+			return errors.New("wake cursor delivery remains pending")
+		}
 		ev, err := source.Next(ctx)
 		if err != nil {
+			if attempt != nil {
+				drain, cancel := context.WithTimeout(ctx, snapshotBackoffMin)
+				attempt.wait(drain, 1)
+				cancel()
+			}
 			return err
 		}
 		conn.Event(ev)

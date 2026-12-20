@@ -37,7 +37,7 @@ interface BindingConfig {
 }
 
 type InputLine = InitLine
-  | { type: "event"; binding_id: string; event: AgentEvent }
+  | { type: "event"; binding_id: string; event: AgentEvent; ticket?: number }
   | { type: "pause" }
   | { type: "resume" }
   | { type: "shutdown" };
@@ -72,6 +72,8 @@ class EventQueue implements AsyncIterable<AgentEvent> {
   }
 }
 
+const receiptVersion = 1;
+const tickets = new WeakMap<AgentEvent, number>();
 const abort = new AbortController();
 let paused = false;
 let lastInputAt = "";
@@ -84,6 +86,17 @@ const consumers: Promise<void>[] = [];
 
 function emit(payload: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(payload)}\n`);
+}
+
+function receipt(bindingID: string, ticket: number | undefined, applied: boolean): void {
+  if (!ticket) return;
+  emit({
+    type: "receipt",
+    receipt_version: receiptVersion,
+    binding_id: bindingID,
+    ticket,
+    result: applied ? "applied" : "failed",
+  });
 }
 
 function status(extra: Record<string, unknown> = {}): void {
@@ -248,6 +261,10 @@ async function start(init: InitLine): Promise<void> {
     }, new Set<string>(), queue, (message) => {
       lastError = message;
       status({ binding_id: binding.binding_id, error: message });
+    }, {
+      track(delivery, event) {
+        void delivery.then((applied) => receipt(binding.binding_id, tickets.get(event), applied));
+      },
     }));
   }
   const startup: StartupPresenceObserver = {
@@ -258,7 +275,7 @@ async function start(init: InitLine): Promise<void> {
   };
   await inspectStartupPresence(startup);
   if (abort.signal.aborted) return;
-  status({ ready: true });
+  status({ ready: true, receipt_version: receiptVersion });
   // Registration must complete before the launcher can create the process.
   // Continue observing in the background without delaying that handshake.
   consumers.push(observeStartupPresence(startup));
@@ -287,11 +304,13 @@ async function main(): Promise<void> {
         if ((type === "actionable_mail" || type === "mail_message") && !capabilities.scopes.has("mail.read")) {
           lastError = "grant lacks mail.read";
           status({ binding_id: msg.binding_id, error: lastError });
+          receipt(msg.binding_id, msg.ticket, false);
           continue;
         }
         if ((type === "actionable_chat" || type === "chat_message") && !capabilities.scopes.has("chat.read")) {
           lastError = "grant lacks chat.read";
           status({ binding_id: msg.binding_id, error: lastError });
+          receipt(msg.binding_id, msg.ticket, false);
           continue;
         }
       }
@@ -299,7 +318,15 @@ async function main(): Promise<void> {
       if (!queue) {
         lastError = `unknown binding_id ${msg.binding_id}`;
         status({ binding_id: msg.binding_id, error: lastError });
+        receipt(msg.binding_id, msg.ticket, false);
         continue;
+      }
+      if (msg.ticket) {
+        if (msg.event.type === "mail_message" && !msg.event.message_id?.trim()) {
+          receipt(msg.binding_id, msg.ticket, false);
+          continue;
+        }
+        tickets.set(msg.event, msg.ticket);
       }
       queue.push(msg.event);
     } else if (msg.type === "pause") {
