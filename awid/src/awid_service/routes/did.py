@@ -318,6 +318,11 @@ async def register_did(request: Request, req: DidRegisterRequest) -> dict:
             )
         except Exception as exc:
             raise HTTPException(status_code=401, detail="invalid proof") from exc
+        # The signed entry must commit to this did:aw and key's own state: the
+        # row stores the canonical state_hash, and verifiers recompute
+        # entry_hash from the stored fields, as update_did already requires.
+        if req.state_hash != state_hash:
+            raise HTTPException(status_code=400, detail="state_hash mismatch")
         await tx.execute(
             """
             INSERT INTO {{tables.did_aw_mappings}}
