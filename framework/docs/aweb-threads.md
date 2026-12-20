@@ -125,9 +125,12 @@ thread with the person) is sent with no loop check. On read it gives no
 itself or comes back to it. When a newer parent line could not be checked
 now (DNS, the registry's route, its refusal or its rate limit), the thread
 keeps its last verified parent, or none, and the `thread` object has
-`parent_unchecked`: `message_id`, the line, and `reason`, the verifier's
-status with the HTTP status of the failed read when there is one. It is
-absent when every parent line was settled. A thread with
+`parent_unchecked`: `message_id`, the line, and `reason`, `registry_limited`
+(the registry's rate limit) or `registry_unreachable` (any other read that
+failed). A `parent: none` that could not be checked is such a line too. It
+is in every output of the thread state (`mail show`, `mail threads --state`,
+and the answers of ask, answer, withdraw, resolve and reopen), and absent
+when every parent line was settled. `aweb mail sync` prints no thread state. A thread with
 `parent_unchecked` and no parent may still have one: an app keeps the parent
 that it held, and does not take such a thread as a top thread.
 
