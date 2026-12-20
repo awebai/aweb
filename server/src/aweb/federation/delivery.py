@@ -28,6 +28,12 @@ from aweb.messaging.mail_storage import (
 from aweb.connection_scope import connection_scope
 from aweb.db import TransactionInfra
 from aweb.federation.errors import FederationPolicyRefused
+from aweb.request_evidence import (
+    EvidenceChanged,
+    read_request_evidence,
+    request_evidence,
+    sealed_commit,
+)
 from aweb.messaging.delivery_policy import (
     DeliveryAttempt,
     DeliveryPolicyRefused,
@@ -47,7 +53,6 @@ from fastapi import HTTPException
 from aweb.application_state import RegistryClientUnavailable
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from functools import partial
 from typing import Awaitable, Callable
 from uuid import UUID
 
@@ -1034,14 +1039,8 @@ async def _deliver_federated_phase_b(
             envelope=envelope,
             recipient=recipient,
             registry_client=registry_client,
-            domain_authority=(
-                partial(
-                    domain_authority.read_contact_domain,
-                    cohort_authority=cohort_authority,
-                    source_ip=source_ip,
-                )
-                if domain_authority is not None and cohort_authority is not None
-                else None
+            domain_authority=_contact_domain_reader(
+                domain_authority, cohort_authority, source_ip
             ),
             stored_route_continuation=stored_route_continuation,
         )
@@ -1159,6 +1158,74 @@ async def _deliver_federated_phase_b(
         return result
 
 
+def _contact_domain_reader(domain_authority, cohort_authority, source_ip: str):
+    """The sender domain's contact evidence, read once per request.
+
+    Inside the request's evidence scope the read happens before Phase B's
+    transaction; under its locks it is answered from the evidence, or the
+    transaction rolls back and it is read outside it (aweb-aegq.2.1).
+    """
+    if domain_authority is None or cohort_authority is None:
+        return None
+
+    async def read(domain, *, sender):
+        return await read_request_evidence(
+            ("contact_domain", domain, sender, cohort_authority, source_ip),
+            lambda: domain_authority.read_contact_domain(
+                domain,
+                sender=sender,
+                cohort_authority=cohort_authority,
+                source_ip=source_ip,
+            ),
+        )
+
+    return read
+
+
+async def _read_phase_b_evidence(
+    db,
+    *,
+    envelope: FederationEnvelope,
+    recipient: Mapping,
+    authority_token: AuthoritySecurityToken | None,
+    registry_client,
+    domain_authority,
+    source_ip: str,
+    stored_route_continuation: bool,
+) -> None:
+    """Read the evidence Phase B's decision needs, before its transaction.
+
+    Each statement here runs on its own and holds nothing while the remote
+    reads wait. It decides nothing: a refusal or failure here is left for the
+    locked decision, which answers an established receipt first.
+    """
+    if not recipient:
+        return
+    manager = db.get_manager("aweb")
+    if await manager.fetch_value(
+        """
+        SELECT 1 FROM {{tables.message_ingress_receipts}}
+        WHERE message_id = $1 AND established_result IS NOT NULL
+        """,
+        UUID(envelope.message_id),
+    ):
+        return
+    try:
+        cohort_authority = await _require_phase_a(manager, envelope, authority_token)
+        await _authorize_policy(
+            manager,
+            envelope=envelope,
+            recipient=dict(recipient),
+            registry_client=registry_client,
+            domain_authority=_contact_domain_reader(
+                domain_authority, cohort_authority, source_ip
+            ),
+            stored_route_continuation=stored_route_continuation,
+        )
+    except Exception:  # noqa: BLE001 - the locked decision answers
+        return
+
+
 async def deliver_federated_phase_b(
     db,
     *,
@@ -1177,23 +1244,40 @@ async def deliver_federated_phase_b(
 ) -> dict[str, object]:
     """Commit validated federation delivery or its exact receipt under the authority token."""
     try:
-        return await _deliver_federated_phase_b(
-            db,
-            envelope=envelope,
-            signature=signature,
-            recipient=recipient,
-            id_chain=id_chain,
-            authority_token=authority_token,
-            registry_client=registry_client,
-            domain_authority=domain_authority,
-            source_ip=source_ip,
-            stored_route_continuation=stored_route_continuation,
-            stored_route_snapshot=stored_route_snapshot,
-            before_commit=before_commit,
-            envelope_hash_override=envelope_hash_override,
-        )
+        async with request_evidence():
+            await _read_phase_b_evidence(
+                db,
+                envelope=envelope,
+                recipient=recipient,
+                authority_token=authority_token,
+                registry_client=registry_client,
+                domain_authority=domain_authority,
+                source_ip=source_ip,
+                stored_route_continuation=stored_route_continuation,
+            )
+            return await sealed_commit(
+                lambda: _deliver_federated_phase_b(
+                    db,
+                    envelope=envelope,
+                    signature=signature,
+                    recipient=recipient,
+                    id_chain=id_chain,
+                    authority_token=authority_token,
+                    registry_client=registry_client,
+                    domain_authority=domain_authority,
+                    source_ip=source_ip,
+                    stored_route_continuation=stored_route_continuation,
+                    stored_route_snapshot=stored_route_snapshot,
+                    before_commit=before_commit,
+                    envelope_hash_override=envelope_hash_override,
+                )
+            )
     except FederationAuthorityError:
         raise
+    except EvidenceChanged as exc:
+        raise FederationAuthorityError(
+            "federation_authority_coordination_unavailable"
+        ) from exc
     except (AsyncDBError, asyncpg.PostgresError) as exc:
         raise FederationAuthorityError(
             "federation_authority_coordination_unavailable"
