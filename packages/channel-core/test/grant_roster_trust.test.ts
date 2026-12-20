@@ -3,6 +3,7 @@ import * as ed from "@noble/ed25519";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { APIClient, computeDIDKey, PinStore, SenderTrustManager } from "../src/index.js";
 import { verifySignedPayload } from "../src/identity/signing.js";
+import { olderServerWithoutMemberLookup } from "./support/older_server.js";
 
 afterEach(() => vi.unstubAllGlobals());
 const team = "backend:acme.com";
@@ -27,6 +28,8 @@ describe.each(["grant", "team"] as const)("%s receiver authoritative roster", mo
     });
     const requests: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      const older = olderServerWithoutMemberLookup(url);
+      if (older) return older;
       requests.push(url);
       expect(url).toBe("https://aweb.example/v1/agents");
       expect(init.method).toBe("GET");
@@ -85,6 +88,8 @@ describe.each(["grant", "team"] as const)("%s receiver authoritative roster", mo
       : initiallyAbsent ? variant.slice("new-member-".length) : variant;
     const freshHeaders: Array<string | null> = [];
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      const older = olderServerWithoutMemberLookup(_url);
+      if (older) return older;
       freshHeaders.push(new Headers(init.headers).get("Cache-Control"));
       if (phase !== "before" && outcome === "unavailable") return new Response("unavailable", { status: 503 });
       return new Response(JSON.stringify({
@@ -147,6 +152,8 @@ describe.each(["grant", "team"] as const)("%s receiver authoritative roster", mo
       });
       const requests: Array<string | null> = [];
       vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+        const older = olderServerWithoutMemberLookup(_url);
+        if (older) return older;
         requests.push(new Headers(init.headers).get("Cache-Control"));
         return new Response(JSON.stringify({ team_id: team, agents: [{ alias: "alice", did_key: did(oldSender),
           identity_scope: variant === "global-metadata" ? "global" : "local" }] }));

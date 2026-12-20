@@ -34,6 +34,9 @@ func TestSenderRosterScopeReadsAgainOnceForASenderItLacks(t *testing.T) {
 	reads, refuse := 0, false
 	agents := []AgentView{{Alias: "alice", DIDKey: aliceDID, IdentityScope: IdentityModeLocal}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if olderServerWithoutMemberLookup(w, r) {
+			return
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		if r.URL.Path != "/v1/agents" {

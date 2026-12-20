@@ -838,6 +838,9 @@ func TestGrantEncryptedReadsUseCustodyMetadataAndGrantRosterContinuity(t *testin
 
 	var agentsRequests int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if olderServerWithoutMemberLookup(w, r) {
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/messages/inbox":
 			if got := r.URL.Query().Get("message_id"); got != mailEnvelope.MessageID {
@@ -929,6 +932,9 @@ func TestGrantRosterContinuityFailureRemainsStale(t *testing.T) {
 	}
 	teamID := "backend:acme.com"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if olderServerWithoutMemberLookup(w, r) {
+			return
+		}
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/agents" {
 			t.Fatalf("unexpected request %s %s", r.Method, r.URL.String())
 		}
@@ -1260,6 +1266,9 @@ func testChatE2EEContinuationLearnsLocalOnlySenderKey(t *testing.T, scenario str
 
 	var posted ChatSendMessageRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if olderServerWithoutMemberLookup(w, r) {
+			return
+		}
 		if serveUnadvertisedHealth(w, r) {
 			return
 		}
@@ -5331,6 +5340,9 @@ func TestInboxVerifiedLegacyProjectedLocalAddressUsesAuthenticatedFreshRosterEqu
 	}
 	rosterReads := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if olderServerWithoutMemberLookup(w, r) {
+			return
+		}
 		switch r.URL.Path {
 		case "/v1/messages/inbox":
 			_ = json.NewEncoder(w).Encode(InboxResponse{Messages: []InboxMessage{

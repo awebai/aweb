@@ -12,6 +12,7 @@ import {
   type ReplacementAnnouncement,
   type RotationAnnouncement,
 } from "../src/index.js";
+import { olderServerWithoutMemberLookup } from "./support/older_server.js";
 
 // Delegate to the real verifier while observing whether malformed input reaches it.
 const verifyCalls = vi.hoisted(() => vi.fn());
@@ -802,6 +803,8 @@ describe("SenderTrustManager", () => {
     const globalIdentity = await didFromSeed(50);
     const requests: Array<{ authorization: string; certificate: string; cacheControl: string }> = [];
     vi.stubGlobal("fetch", vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const older = olderServerWithoutMemberLookup(_input);
+      if (older) return older;
       const headers = new Headers(init?.headers);
       requests.push({
         authorization: headers.get("Authorization") || "",
@@ -856,6 +859,8 @@ describe("SenderTrustManager", () => {
     const differentIdentity = await didFromSeed(47);
     let requests = 0;
     vi.stubGlobal("fetch", vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const older = olderServerWithoutMemberLookup(_input);
+      if (older) return older;
       requests += 1;
       const headers = new Headers(init?.headers);
       expect(headers.get("Authorization")).toMatch(/^DIDKey /);
