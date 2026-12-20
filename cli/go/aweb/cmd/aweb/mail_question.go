@@ -35,9 +35,6 @@ type threadState struct {
 	Unknown     string `json:"unknown,omitempty"`
 	parties     [2]string
 	parentLines map[string]verifiedParentLine
-	// parentUnknown says that Unknown is only about the parent: what the
-	// questions have come to is known, and an act may go on.
-	parentUnknown bool
 }
 
 // threadQuestion is one question of a thread. ClosedBy is the message that
@@ -480,7 +477,7 @@ func threadMail(conversationID string, messages []awid.InboxMessage, act awid.Th
 }
 
 func unknownThread(state threadState) error {
-	if state.Unknown == "" || state.parentUnknown {
+	if state.Unknown == "" {
 		return nil
 	}
 	return refuse("thread_unknown", "the state of this thread cannot be told now, so nothing was sent: %s", state.Unknown)
@@ -844,15 +841,12 @@ func formatThreadAct(v any) string {
 // formatThreadState is what a thread's questions have come to, or "" for one
 // where nothing was asked.
 func formatThreadState(state threadState) string {
-	if state.Unknown != "" && !state.parentUnknown {
+	if state.Unknown != "" {
 		return "What this thread's questions have come to cannot be told now: " + termtext.Line(state.Unknown) + "\n"
 	}
 	var sb strings.Builder
 	if state.ParentConversationID != "" {
 		fmt.Fprintf(&sb, "Parent: %s\n", termtext.Line(state.ParentConversationID))
-	}
-	if state.parentUnknown {
-		fmt.Fprintf(&sb, "The parent cannot be told now: %s\n", termtext.Line(state.Unknown))
 	}
 	for _, question := range state.Questions {
 		id := termtext.Line(question.MessageID)

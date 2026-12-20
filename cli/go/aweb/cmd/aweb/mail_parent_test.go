@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -122,8 +123,9 @@ func TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject(t *testing.T) {
 	}
 }
 
-// A person's read of many child threads of one agent asks the registry for
-// that agent's status once, as for one thread: not once for each thread.
+// A person's read of many child threads of one agent asks the registry once
+// for each distinct status request, as for one thread: not once for each
+// thread. Each line is still checked against its own chain.
 func TestPersonChecksOneAgentOnceForManyChildThreads(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -138,8 +140,8 @@ func TestPersonChecksOneAgentOnceForManyChildThreads(t *testing.T) {
 	reads := watchParentStatusReads(t)
 
 	one := person("show", "--conversation-id", children[0]).thread(t)
-	if one.Thread.ParentConversationID != parent || one.Thread.Unknown != "" {
-		t.Fatalf("the person reads the first step's parent %q (unknown %q); want %q", one.Thread.ParentConversationID, one.Thread.Unknown, parent)
+	if one.Thread.ParentConversationID != parent {
+		t.Fatalf("the person reads the first step's parent %q; want %q (failed status reads: %v)", one.Thread.ParentConversationID, parent, reads.failures())
 	}
 	single := reads.count.Swap(0)
 	if single < 1 {
@@ -147,8 +149,8 @@ func TestPersonChecksOneAgentOnceForManyChildThreads(t *testing.T) {
 	}
 	listed := stateOfThreads(t, person("threads", "--state"))
 	for _, child := range children {
-		if item, ok := listed[child]; !ok || item.ParentConversationID != parent || item.Unknown != "" {
-			t.Fatalf("the person's threads --state reads %s as %+v (listed %t); want parent %s", child, item, ok, parent)
+		if item, ok := listed[child]; !ok || item.ParentConversationID != parent {
+			t.Fatalf("the person's threads --state reads %s as %+v (listed %t); want parent %s (failed status reads: %v)", child, item, ok, parent, reads.failures())
 		}
 	}
 	if got := reads.count.Load(); got != single {
@@ -156,11 +158,10 @@ func TestPersonChecksOneAgentOnceForManyChildThreads(t *testing.T) {
 	}
 }
 
-// A parent line whose sender's status cannot be read leaves the thread's
-// parent unknown, and not absent, and does not stop the thread's acts. One
-// command does not ask again for the same sender. The next read that can
-// check the line gives the parent.
-func TestPersonReadsAParentThatCannotBeCheckedAsUnknown(t *testing.T) {
+// A status read that the registry refuses is asked once in a command, not
+// once for each thread; its line counts for nothing in that command, as
+// before. The next command asks again, and gives the parent.
+func TestPersonAsksOnceForAStatusThatCannotBeRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w, agent, person, _ := personAndHelper(t, ctx)
@@ -172,31 +173,25 @@ func TestPersonReadsAParentThatCannotBeCheckedAsUnknown(t *testing.T) {
 	reads := watchParentStatusReads(t)
 	reads.refuse.Store(true)
 
-	shown := person("show", "--conversation-id", child).thread(t)
-	if shown.Thread.ParentConversationID != "" || !strings.Contains(shown.Thread.Unknown, "cannot be checked") {
-		t.Fatalf("while the status read is refused the person reads parent %q, unknown %q; want no parent, and unknown", shown.Thread.ParentConversationID, shown.Thread.Unknown)
+	if shown := person("show", "--conversation-id", child).thread(t); shown.Thread.ParentConversationID != "" {
+		t.Fatalf("while the status read is refused the person reads parent %q; want none", shown.Thread.ParentConversationID)
 	}
 	if reads.count.Swap(0) == 0 {
 		t.Fatal("no status read was refused")
 	}
 	listed := stateOfThreads(t, person("threads", "--state"))
 	for _, id := range []string{child, sibling} {
-		if item := listed[id]; item.ParentConversationID != "" || !strings.Contains(item.Unknown, "cannot be checked") {
-			t.Fatalf("while the status read is refused threads --state reads %s as %+v; want no parent, and unknown", id, item)
+		if item := listed[id]; item.ParentConversationID != "" {
+			t.Fatalf("while the status read is refused threads --state reads %s as %+v; want no parent", id, item)
 		}
 	}
 	if got := reads.count.Load(); got != 1 {
-		t.Fatalf("threads --state asked %d times for one sender whose status read was refused; want once", got)
-	}
-	// The thread's own acts do not wait for its parent.
-	if resolved := person("resolve", child); resolved.exit != 0 {
-		t.Fatalf("the person's resolve while the parent cannot be told: exit %d: %s %s", resolved.exit, resolved.stdout, resolved.stderr)
+		t.Fatalf("threads --state asked %d times for one refused status request; want once", got)
 	}
 
 	reads.refuse.Store(false)
-	again := person("show", "--conversation-id", child).thread(t)
-	if again.Thread.ParentConversationID != parent || again.Thread.Unknown != "" || !again.Thread.Resolved {
-		t.Fatalf("once the status can be read the person reads parent %q, unknown %q, resolved %t; want %q, none, resolved", again.Thread.ParentConversationID, again.Thread.Unknown, again.Thread.Resolved, parent)
+	if again := person("show", "--conversation-id", child).thread(t); again.Thread.ParentConversationID != parent {
+		t.Fatalf("once the status can be read the person reads parent %q; want %q (failed status reads: %v)", again.Thread.ParentConversationID, parent, reads.failures())
 	}
 }
 
@@ -210,18 +205,34 @@ func withStackDNS(t *testing.T, w personTeamWorld) {
 }
 
 // parentStatusReads counts the registry status reads that parent checks make
-// after it, one for each fetch, and refuses them while refuse is set.
+// after it, one for each fetch, refuses them while refuse is set, and keeps
+// each read that failed, with the HTTP status of its request.
 type parentStatusReads struct {
 	count  atomic.Int64
 	refuse atomic.Bool
+	mu     sync.Mutex
+	failed []string
+}
+
+// failures says each status read that failed: its subject, and the HTTP
+// status of its request, or the error when no request was answered.
+func (r *parentStatusReads) failures() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.failed...)
 }
 
 func watchParentStatusReads(t *testing.T) *parentStatusReads {
 	t.Helper()
 	reads := &parentStatusReads{}
 	previous := newParentStatus
-	newParentStatus = func(registry *awid.RegistryClient, domain string, authority awid.DomainAuthority) *awid.IDStatusClient {
-		status := previous(registry, domain, authority)
+	newParentStatus = func(registry *awid.RegistryClient, domain string, authority awid.DomainAuthority) parentEvidence {
+		evidence := previous(registry, domain, authority)
+		status, ok := evidence.(*awid.IDStatusClient)
+		if !ok {
+			t.Errorf("the parent status reader is a %T; want *awid.IDStatusClient", evidence)
+			return evidence
+		}
 		find := status.Authority
 		// The status client asks for the authority once before each fetch.
 		status.Authority = func(ctx context.Context, asked string) (awid.DomainAuthority, error) {
@@ -231,10 +242,30 @@ func watchParentStatusReads(t *testing.T) *parentStatusReads {
 			}
 			return find(ctx, asked)
 		}
-		return status
+		return watchedParentEvidence{status, reads}
 	}
 	t.Cleanup(func() { newParentStatus = previous })
 	return reads
+}
+
+// watchedParentEvidence keeps each read that failed.
+type watchedParentEvidence struct {
+	parentEvidence
+	reads *parentStatusReads
+}
+
+func (w watchedParentEvidence) ReadIDChainEvidence(ctx context.Context, bundle map[string]any, subject awid.IDChainSubject, domain string) (*awid.IDChainEvidence, error) {
+	evidence, err := w.parentEvidence.ReadIDChainEvidence(ctx, bundle, subject, domain)
+	if err != nil {
+		what := "no HTTP status: " + err.Error()
+		if code, ok := awid.HTTPStatusCode(err); ok {
+			what = fmt.Sprintf("HTTP %d: %v", code, err)
+		}
+		w.reads.mu.Lock()
+		w.reads.failed = append(w.reads.failed, fmt.Sprintf("%s in %s: %s", subject.ID, domain, what))
+		w.reads.mu.Unlock()
+	}
+	return evidence, err
 }
 
 // stateOfThreads is each thread's state in `mail threads --state --json`.

@@ -520,6 +520,9 @@ func TestStoredParentThatCannotBeReadsAsNone(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	h := newHelperWorld(t, ctx)
+	// Each status read that fails is kept, with the HTTP status of its
+	// request: a 429 is the registry's rate limit, anything else is not.
+	reads := watchParentStatusReads(t)
 	to := h.w.person.Person.StableID
 	open := func(subject string) string {
 		return h.agent("send", "--to-did", to, "--subject", subject, "--body", subject+" starts.").thread(t).ConversationID
@@ -544,6 +547,7 @@ func TestStoredParentThatCannotBeReadsAsNone(t *testing.T) {
 					t.Logf("%s row %s: body=%q status=%s from=%s/%s signed parties=%q,%q chain=%t encrypted=%t", who, row.MessageID, row.Body, row.VerificationStatus, row.FromStableID, row.FromDID, sender, recipient, row.IDChain != nil, row.Encrypted != nil)
 				}
 				if who == "person" {
+					t.Logf("the status reads that failed: %q", reads.failures())
 					explainPersonParent(t, h, conversation, read)
 				}
 				t.Fatalf("the %s reads the parent of %s as %q; want %q (unknown %q)", who, conversation, read.Thread.ParentConversationID, parent, read.Thread.Unknown)
@@ -551,7 +555,7 @@ func TestStoredParentThatCannotBeReadsAsNone(t *testing.T) {
 		}
 		for who, run := range map[string]commandRun{"agent": h.agent("threads", "--state"), "person": h.person("threads", "--state")} {
 			if got := threadItem(t, run, conversation).Thread.ParentConversationID; got != parent {
-				t.Fatalf("the %s's threads --state read the parent of %s as %q; want %q", who, conversation, got, parent)
+				t.Fatalf("the %s's threads --state read the parent of %s as %q; want %q (the status reads that failed: %q)", who, conversation, got, parent, reads.failures())
 			}
 		}
 	}

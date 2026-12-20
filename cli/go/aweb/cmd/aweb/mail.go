@@ -289,7 +289,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		if err != nil {
 			return messaging{}, err
 		}
-		return messaging{Client: c, Service: service, Home: home, parentChecks: &parentChecks{}}, nil
+		return messaging{Client: c, Service: service, Home: home, parentStatus: &parentStatus{}}, nil
 	}
 	var keys *standinghome.EncryptionKey
 	keyring := false
@@ -309,7 +309,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keyring, keys)
-	m := messaging{Client: c, Keys: keys, Service: service, Home: home, personCache: &personIDCache{}, parentChecks: &parentChecks{}}
+	m := messaging{Client: c, Keys: keys, Service: service, Home: home, personCache: &personIDCache{}, parentStatus: &parentStatus{}}
 	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
 	return m, nil
 }
@@ -327,8 +327,8 @@ type messaging struct {
 	person      *humanSigningSession
 	standing    *teamStandingSource
 	personCache *personIDCache
-	// parentChecks is what this command keeps of its parent checks.
-	parentChecks *parentChecks
+	// parentStatus is the status evidence of this command's parent checks.
+	parentStatus *parentStatus
 }
 
 // Close ends a person's signing session, wiping their unlocked key; a

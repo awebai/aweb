@@ -584,17 +584,17 @@ The JSON message history retains the original mail, and
 `thread.parent_conversation_id`. Opening a parent still requires the usual
 participant-authorized read.
 
-A line whose sender cannot be checked now (DNS, the registry's route, its
-refusal or its rate limit) is no answer, and never reads as "no parent":
-`thread.unknown` names the line, and the parent of the proven lines before it
-stays. The thread's questions are still told, and its acts go on. A definite
-answer that the sender is not the thread's agent (revoked, another sender, a
-kind that is not agent), and a line that carries no proof of its sender (no
-ID chain, or one that names no domain), count for nothing, as before. One
-command checks each signed sender once, against the participant it checks
-it for, and keeps the answer, a failed check's too, for at most 10 seconds:
-a list of many threads of one agent costs one status read, not one for each
-thread, and the next command checks again.
+A person's check of a parent line that the agent signed with its `did:key`
+alone reads the agent's status from the registry of the agent's domain. One
+command reuses that status evidence for each exact status request, for at
+most 10 seconds, and keeps a request that could not be read for as long, so
+a list of many threads of one agent asks the registry once, not once for
+each thread. Only the registry's answer is reused: each line is still
+checked against its own ID chain and signed parties, and the next command
+reads again. A line whose sender cannot be checked counts for nothing in
+that command, as a line whose sender is not the thread's agent. A line from
+a sender with a stable ID is checked as its exported envelope, as `aweb
+verify` checks it.
 
 The client refuses self-parenting and a loop it can verify before sending.
 The read view omits a self-parent or a loop the reader can verify. When a

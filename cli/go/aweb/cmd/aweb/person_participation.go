@@ -275,7 +275,7 @@ func personMailClient(selected *humanParent, membership personMembership, sign a
 			return personmembership.KeepStanding(selected.dir, membership.teamID, membership.pin, membership.cert, evidence)
 		}}
 	c.SetMemberStandingSource(standing)
-	return messaging{Client: c, Service: signed.Service, standing: standing, parentChecks: &parentChecks{}}, nil
+	return messaging{Client: c, Service: signed.Service, standing: standing, parentStatus: &parentStatus{}}, nil
 }
 
 // executePersonInstallCert is fetch-cert's person form: the person's member
