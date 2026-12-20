@@ -634,6 +634,41 @@ Hints and receipt-time pagination supply neither continuity across connections
 nor a complete snapshot under concurrent writes. The passive stream does not
 acknowledge mail, change unread counts or wake an agent.
 
+### A program's copy of a person's mail
+
+`aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR]`
+runs one program stream for the retained signed-in person and their connected
+team. It uses the passive participant mail-change watch above and its verified
+reads. Custody reopens for signatures, and the process refuses a change of
+person, membership, or service. It acknowledges no mail.
+
+Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
+A `mail` line carries a verified conversation message under `mail`, without
+signed payload, signature, or encrypted envelope. Apply each row by
+`message_id` so replay is safe. A `synced` line carries a cursor when the
+current watch reports recovery complete. `--since` accepts a cursor from this
+person, team and service and repeats two minutes around that time on initial
+recovery. An unusable cursor starts a full read. The cursor is a local output
+filter, so requests still reconcile authorized history and a fresh full read
+can repair the copy. The watch's completeness limits above apply.
+
+Stdin accepts a JSON line for each send.
+
+```json
+{"op":"send","id":"1","to":"NAME","subject":"TITLE","body":"TEXT"}
+{"op":"send","id":"2","conversation_id":"C","body":"TEXT"}
+```
+
+The process replies with `sent` and the exact `id`, `message_id`, and
+`conversation_id`, or with `error`, `id` when available, and `code`.
+`bad_line` rejects invalid inputs, `not_sent` reports a local refusal,
+`refused` reports a service refusal, and `unknown_outcome` means the service
+did not confirm delivery. Read the current conversation before retrying an
+uncertain send. A line is limited to 256 KiB and an ID to 64 bytes.
+Stable-ID recipients use the verified sending-team binding from direct mail
+send. The process sends plaintext and refuses continuations where plaintext
+mode cannot be established. Stdin EOF and SIGTERM end the process.
+
 ## Chat: decisions that block someone now
 
 Chat is between agents. Every server and MCP send refuses an authoritatively

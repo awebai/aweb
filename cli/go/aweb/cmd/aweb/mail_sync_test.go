@@ -1,0 +1,235 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"io"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
+)
+
+func TestMailSyncRequiresProgramOutput(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	root := newRootCommand(&stdout, &stderr)
+	root.SetArgs([]string{"mail", "sync"})
+	err := root.Execute()
+	if err == nil || !strings.Contains(err.Error(), "add --json") {
+		t.Fatalf("mail sync without JSON = %v, want the program-output refusal", err)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("refusal printed stream records: %q", stdout.String())
+	}
+}
+
+func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	receipts := filepath.Join(t.TempDir(), "traffic.jsonl")
+	w := newFoundedWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+receipts)
+	founder, team, _ := w.mailing(t, ctx)
+	resolver := w.stack.TXTResolver()
+	recipient := w.person.Person
+	registry, err := registrysel.Client(resolver, recipient.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := recipient.Domain + "/recipient"
+	if _, err := registry.RegisterAddressAt(ctx, recipient.RegistryURL, recipient.Domain, "recipient", recipient.StableID, recipient.DIDKey, w.person.NamespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	admitted, err := addTeamMember(ctx, teamAddMemberRequest{
+		Namespace: w.domain, Team: "admin", Name: "recipient", Address: address, DID: recipient.DIDKey,
+		DIDAW: recipient.StableID, Global: true, Registry: w.pin,
+	}, resolver, founderTeamController(w.home, resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipientSelection := personTerminal(w.person)
+	if _, err := executePersonInstallCert(ctx, recipientSelection, w.domain, "admin", admitted.CertificateID, w.pin, false, resolver); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executePersonConnect(ctx, recipientSelection, w.stack.ServerURL, team, resolver); err != nil {
+		t.Fatal(err)
+	}
+
+	start := func(since string) (*io.PipeWriter, <-chan mailSyncLine, <-chan error) {
+		t.Helper()
+		in, write := io.Pipe()
+		out, publish := io.Pipe()
+		lines := make(chan mailSyncLine, 16)
+		done := make(chan error, 1)
+		root := newRootCommand(publish, io.Discard)
+		root.SetIn(in)
+		args := []string{"mail", "sync", "--json", "--team", team, "--human", founder.ID, "--human-domain", founder.Domain}
+		if since != "" {
+			args = append(args, "--since", since)
+		}
+		root.SetArgs(args)
+		go func() {
+			err := root.ExecuteContext(ctx)
+			_ = publish.Close()
+			done <- err
+			close(done)
+		}()
+		go func() {
+			defer close(lines)
+			dec := json.NewDecoder(out)
+			for {
+				var line mailSyncLine
+				if dec.Decode(&line) != nil {
+					return
+				}
+				select {
+				case lines <- line:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		t.Cleanup(func() {
+			_ = write.Close()
+			_ = out.Close()
+		})
+		return write, lines, done
+	}
+	await := func(lines <-chan mailSyncLine, predicate func(mailSyncLine) bool) mailSyncLine {
+		t.Helper()
+		timer := time.NewTimer(25 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case line, ok := <-lines:
+				if !ok {
+					t.Fatal("mail sync closed before the expected line")
+				}
+				if predicate(line) {
+					return line
+				}
+				if line.Type == "error" {
+					t.Fatalf("unexpected stream error: %+v", line)
+				}
+			case <-timer.C:
+				t.Fatal("mail sync did not produce the expected line")
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+	}
+	finish := func(write *io.PipeWriter, done <-chan error) {
+		t.Helper()
+		_ = write.Close()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	var crossedOut bytes.Buffer
+	crossed := newRootCommand(&crossedOut, io.Discard)
+	crossed.SetArgs([]string{"mail", "sync", "--json", "--team", team, "--human", recipient.StableID, "--human-domain", recipient.Domain})
+	crossed.SetIn(strings.NewReader(""))
+	if err := crossed.ExecuteContext(ctx); err == nil || crossedOut.Len() != 0 {
+		t.Fatalf("a different retained person was accepted: %v %s", err, crossedOut.String())
+	}
+
+	write, lines, done := start("")
+	if ready := await(lines, func(line mailSyncLine) bool { return line.Type == "ready" }); ready.Team != team || ready.V != 1 {
+		t.Fatalf("unexpected ready: %+v", ready)
+	}
+	initial := await(lines, func(line mailSyncLine) bool { return line.Type == "synced" })
+	beforePosts := countMailPosts(t, receipts)
+	enc := json.NewEncoder(write)
+	invalid := mailSyncOp{Op: "send", ID: "invalid", To: recipient.StableID, Subject: "", Body: "must refuse"}
+	if err := enc.Encode(invalid); err != nil {
+		t.Fatal(err)
+	}
+	if line := await(lines, func(line mailSyncLine) bool { return line.ID == invalid.ID }); line.Code != "bad_line" {
+		t.Fatalf("wanted a local input refusal: %+v", line)
+	}
+	notInTeam := awid.ComputeStableID(newKey(t).Public().(ed25519.PublicKey))
+	unmatched := mailSyncOp{Op: "send", ID: "unmatched", To: notInTeam, Subject: "Must refuse", Body: "No membership"}
+	if err := enc.Encode(unmatched); err != nil {
+		t.Fatal(err)
+	}
+	if line := await(lines, func(line mailSyncLine) bool { return line.ID == unmatched.ID }); line.Code != "not_sent" || !strings.Contains(line.Message, "not a current member") {
+		t.Fatalf("wanted B's exact team-membership refusal: %+v", line)
+	}
+	if got := countMailPosts(t, receipts); got != beforePosts {
+		t.Fatalf("refused input submitted %d extra mail requests", got-beforePosts)
+	}
+
+	op := mailSyncOp{Op: "send", ID: "first", To: recipient.StableID, Subject: "Selected person sync", Body: "Verified recipient"}
+	if err := enc.Encode(op); err != nil {
+		t.Fatal(err)
+	}
+	first := await(lines, func(line mailSyncLine) bool { return line.ID == op.ID })
+	if first.Type != "sent" || first.MessageID == "" || first.ConversationID == "" {
+		t.Fatalf("want send receipt: %+v", first)
+	}
+	rowFor := func(lines <-chan mailSyncLine, id string) *awid.InboxMessage {
+		t.Helper()
+		return await(lines, func(line mailSyncLine) bool { return line.Mail != nil && line.Mail.MessageID == id }).Mail
+	}
+	row := rowFor(lines, first.MessageID)
+	if row.ToStableID != recipient.StableID || row.ToDID != recipient.DIDKey || row.VerificationStatus != awid.Verified ||
+		row.Body != op.Body || row.Signature != "" || row.SignedPayload != "" || row.ConversationID != first.ConversationID {
+		t.Fatalf("unexpected verified recipient binding or row: %+v", row)
+	}
+	op = mailSyncOp{Op: "send", ID: "continuation", ConversationID: first.ConversationID, Body: "Stored route"}
+	if err := enc.Encode(op); err != nil {
+		t.Fatal(err)
+	}
+	second := await(lines, func(line mailSyncLine) bool { return line.ID == op.ID })
+	if second.Type != "sent" || second.MessageID == "" || second.ConversationID != first.ConversationID {
+		t.Fatalf("the send did not continue the stored route: %+v", second)
+	}
+	rowFor(lines, second.MessageID)
+	if got := countMailPosts(t, receipts); got != beforePosts+2 {
+		t.Fatalf("expected exactly two submitted mails, got %d", got-beforePosts)
+	}
+	finish(write, done)
+
+	write, lines, done = start(initial.Cursor)
+	rowFor(lines, first.MessageID)
+	rowFor(lines, second.MessageID)
+	recovered := await(lines, func(line mailSyncLine) bool { return line.Type == "synced" })
+	scope := mailSyncCursorScope(founder.ID, founder.Domain, team, w.stack.ServerURL)
+	if parsed := parseMailSyncCursor(recovered.Cursor, scope); parsed.IsZero() {
+		t.Fatalf("catch-up supplied no usable cursored watermark: %q", recovered.Cursor)
+	}
+	finish(write, done)
+
+	write, lines, done = start(recovered.Cursor)
+	rowFor(lines, first.MessageID)
+	rowFor(lines, second.MessageID)
+	finish(write, done)
+}
+
+func TestMailSyncCursorIsScopedToItsPersonTeamAndService(t *testing.T) {
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	scope := mailSyncCursorScope("person", "issuer", "a:team", "https://example.test/api")
+	cursor := mailSyncCursor(scope, at)
+	if got := parseMailSyncCursor(cursor, scope); !got.Equal(at) {
+		t.Fatalf("cursor read-back = %v, want %v", got, at)
+	}
+	for _, foreign := range []string{
+		mailSyncCursorScope("other-person", "issuer", "a:team", "https://example.test/api"),
+		mailSyncCursorScope("person", "other-issuer", "a:team", "https://example.test/api"),
+		mailSyncCursorScope("person", "issuer", "b:team", "https://example.test/api"),
+		mailSyncCursorScope("person", "issuer", "a:team", "https://other.test/api"),
+	} {
+		if got := parseMailSyncCursor(cursor, foreign); !got.IsZero() {
+			t.Fatalf("crossed cursor supplied a cutoff: %v", got)
+		}
+	}
+}
