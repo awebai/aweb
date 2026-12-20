@@ -15,6 +15,7 @@ from pgdbm import AsyncMigrationManager
 from aweb.db import DatabaseInfra
 from aweb.messaging.chat import ensure_session
 from aweb.messaging.chat_storage import store_chat
+from aweb.migrations.mail_conversation_summary import backfill_mail_summary
 
 TEAM = "backend:state-backfill.example"
 PEOPLE = ("alice", "bob", "carol")
@@ -93,8 +94,13 @@ async def test_upgrade_to_017_backfills_every_participants_state(
             migrations_path=str(legacy.migrations_path),
             module_name=legacy.module_name,
         ).apply_pending_migrations()
+        # Settle 009's mail-summary backfill, so that the chat backfill alone
+        # holds readiness back.
+        await backfill_mail_summary(db)
         readiness = await pending_native_migrations(db)
         assert readiness.pending == ()
+        assert not readiness.pending_thread_state_notices
+        assert not readiness.pending_mail_summary
         assert readiness.pending_chat_state and not readiness.ready
         assert (
             await db.fetch_value(
