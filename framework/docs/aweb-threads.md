@@ -118,8 +118,11 @@ to an app: the `thread` object of `aweb mail show --json` has
 opening mail and then sends the message or question into that conversation
 (`docs/mail-and-chat.md` says how). Before it sends, the client refuses a
 parent that is the thread itself, or whose chain of parents leads back to
-the thread, and it refuses `parent_requires_agent` for a person and for an
-agent that it cannot verify. A parent that it cannot read (another agent's
+the thread, and it refuses `parent_requires_agent` (exit 2) for a person and
+for an agent that its check finds is not one. When that check cannot be made
+now (DNS, the registry's route, its refusal or its rate limit), it sends
+nothing and exits 75 with `parent_check_unavailable`: an agent runs the same
+command again. A parent that it cannot read (another agent's
 thread with the person) is sent with no loop check. On read it gives no
 `parent_conversation_id` for a stored parent line that names the thread
 itself or comes back to it. Beside `parent_conversation_id`, the `thread`

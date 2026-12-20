@@ -13,3 +13,7 @@
   acts are untouched. A person's list of many child threads of one agent
   asks the registry once for each exact status request, not once for each
   thread. See `docs/aweb-threads.md`.
+- **`aweb mail send --parent` / `aweb mail ask --parent`**: when the agent's
+  check of itself cannot be made now, nothing is sent, and the command exits
+  75 with `parent_check_unavailable`, apart from the definite
+  `parent_requires_agent` (exit 2): run the same command again.
