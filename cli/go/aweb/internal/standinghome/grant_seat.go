@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -82,25 +83,11 @@ func LoadGrantSeat(home Home, team string) (GrantSeat, error) {
 	if base != grant.AwebURL {
 		return GrantSeat{}, fmt.Errorf("the service binding of %s: grant.yaml aweb_url is not stored exactly as its canonical base", filepath.ToSlash(home.Root))
 	}
-	data, err := readRecord(filepath.Join(home.Root, GrantRegistryFile), maxGrantRegistryBytes)
+	registry, identityRegistry, err := ReadGrantRegistry(home.Root, grantTeam)
 	if errors.Is(err, fs.ErrNotExist) {
 		// Seats minted before the pin existed lack it; only a new mint writes it.
 		return GrantSeat{}, fmt.Errorf("%s holds no registry pin (%s): it was minted before seats recorded one; mint the seat again from its resident", filepath.ToSlash(home.Root), GrantRegistryFile)
 	}
-	if err != nil {
-		return GrantSeat{}, fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(home.Root), GrantRegistryFile, err)
-	}
-	var pin grantRegistry
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&pin); err != nil {
-		return GrantSeat{}, fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(home.Root), GrantRegistryFile, err)
-	}
-	registry, err := pinnedRegistry(home, grantTeam, pin.RegistryURL)
-	if err != nil {
-		return GrantSeat{}, err
-	}
-	identityRegistry, err := pinnedRegistry(home, "", pin.IdentityRegistryURL)
 	if err != nil {
 		return GrantSeat{}, err
 	}
@@ -109,4 +96,35 @@ func LoadGrantSeat(home Home, team string) (GrantSeat, error) {
 		SessionKey: sessionKey,
 		Service:    Service{Base: base, Audience: audience, Registry: registry, IdentityRegistry: identityRegistry, Team: grantTeam},
 	}, nil
+}
+
+// ReadGrantRegistry reads a seat's registry pin, its team registry and its
+// identity registry, before or after grant.yaml was published: a permanent
+// run's mint replays it under the seat's lock (aweb-aegi.1). The pin is one
+// record. A missing pin is fs.ErrNotExist.
+func ReadGrantRegistry(root, team string) (registry, identityRegistry string, err error) {
+	data, err := readRecord(filepath.Join(root, GrantRegistryFile), maxGrantRegistryBytes)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", "", err
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(root), GrantRegistryFile, err)
+	}
+	var pin grantRegistry
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&pin); err != nil {
+		return "", "", fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(root), GrantRegistryFile, err)
+	}
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		return "", "", fmt.Errorf("%s must hold one registry pin record; mint the seat again from its resident", GrantRegistryFile)
+	}
+	home := Home{Root: root}
+	if registry, err = pinnedRegistry(home, team, pin.RegistryURL); err != nil {
+		return "", "", err
+	}
+	if identityRegistry, err = pinnedRegistry(home, "", pin.IdentityRegistryURL); err != nil {
+		return "", "", err
+	}
+	return registry, identityRegistry, nil
 }

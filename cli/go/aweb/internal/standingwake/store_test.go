@@ -109,7 +109,7 @@ func TestSelectRefusesAStageEvenWithAValidMarker(t *testing.T) {
 	if err := os.Mkdir(stage, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeMarker(stage); err != nil {
+	if err := writeMarker(stage, false); err != nil {
 		t.Fatal(err)
 	}
 	_, err := Select(stage, home)
@@ -162,6 +162,12 @@ func TestInitializePublishesAMarkedStore(t *testing.T) {
 	if err != nil || !exists {
 		t.Fatalf("Open after Initialize: exists=%v err=%v", exists, err)
 	}
+	if raw, err := os.ReadFile(filepath.Join(path, MarkerFile)); err != nil || string(raw) != `{"type":"aweb-standing-wake-store","version":1}` {
+		t.Fatalf("ordinary store marker changed: %s %v", raw, err)
+	}
+	if required, err := PermanentHistoryRequired(path); err != nil || required {
+		t.Fatalf("ordinary store requires tagged history: %v %v", required, err)
+	}
 	leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".store.standing-init-*"))
 	if len(leftovers) != 0 {
 		t.Fatalf("Initialize left its stage behind: %v", leftovers)
@@ -169,6 +175,26 @@ func TestInitializePublishesAMarkedStore(t *testing.T) {
 	// An existing standing store is opened again, not replaced.
 	if err := Initialize(path); err != nil {
 		t.Fatalf("Initialize on an existing store: %v", err)
+	}
+}
+
+func TestInitializeFixturePublishesHistoryMarkerOnlyForFreshStore(t *testing.T) {
+	path := filepath.Join(canonicalTempDir(t), "store")
+	prepare := func(stage string) error {
+		required, err := PermanentHistoryRequired(stage)
+		if err != nil || !required {
+			t.Fatalf("stage has no exact history marker: %v %v", required, err)
+		}
+		return nil
+	}
+	if err := InitializeFixture(path, prepare); err != nil {
+		t.Fatal(err)
+	}
+	if required, err := PermanentHistoryRequired(path); err != nil || !required {
+		t.Fatalf("tagged store lost its history requirement: %v %v", required, err)
+	}
+	if err := InitializeFixture(path, func(string) error { t.Fatal("reinitialized existing tagged store"); return nil }); err == nil {
+		t.Fatal("existing tagged store did not refuse initialization")
 	}
 }
 
@@ -225,7 +251,7 @@ func TestInitializeLeavesAStoppedAttemptsStageInert(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := writeMarker(marked); err != nil {
+	if err := writeMarker(marked, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := Initialize(path); err != nil {
