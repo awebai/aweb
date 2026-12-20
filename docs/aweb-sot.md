@@ -1120,6 +1120,7 @@ transient `did:key`.
 |-------|-------|
 | `POST /v1/messages` | Send mail by address first contact, stored-route continuation, or local alias. Auth: DIDKey signature. Delivery gated by recipient `inbound_mode`. Bare external `did:aw` first contact fails closed without stored route state. |
 | `GET /v1/messages/inbox` | Newest-first inbox page for the authenticated agent (across all teams). Returns `has_more` and `next_cursor`; pass `cursor` to continue. Auth: DIDKey signature. |
+| `GET /v1/messages/changes` | Exact standing participant mail hints. Resume with `after=<cursor>`; a missing or expired position resets to the head. |
 | `GET /v1/messages/{id}` | Read one exact message as its authenticated sender or recipient without changing read state. Unrelated and absent ids both return 404. |
 | `POST /v1/messages/{id}/ack` | Recipient-only mark as read; sender and unrelated callers receive 404. |
 | `POST /v1/chat/sessions` | Create chat session by address first contact, stored-route continuation, or local alias; bare external `did:aw` first contact fails closed without stored route state |
@@ -1134,7 +1135,7 @@ transient `did:key`.
 
 | Route | Notes |
 |-------|-------|
-| `GET /v1/agents/{alias}/events` | SSE event stream |
+| `GET /v1/events/stream` | Agent SSE. With `after=<cursor>`, replay the selected identity’s committed recipient changes. An empty cursor opens with state and a new position. Absent `after` uses the released stream form. |
 | `POST /v1/agents/heartbeat` | Keep-alive |
 | `POST /v1/agents/suggest-alias-prefix` | Suggest the next available classic alias prefix |
 | `GET /v1/agents` | List team agents |
@@ -1287,7 +1288,9 @@ failed batch cannot starve later healthy work. Operation-specific replay may
 retry its own rows immediately after an outer commit. Delivery is at-least-once
 across a process crash: a crash after Redis accepted an effect but before
 `delivered_at` commits may replay it; presence and chat-waiting clears are
-idempotent. Failed rows stay durable
+idempotent. Presence cleanup uses the recorded reverse index keys, or the exact
+index keys from a live legacy presence record. Without either record the clear
+is a no-op. Failed rows stay durable
 until outbox recovery delivers them: `aweb.outbox_recovery.recover_outboxes`
 replays undelivered lifecycle and federation outbox rows in bounded batches.
 The standalone and library lifespans run it at startup and every
@@ -1985,6 +1988,7 @@ deletes them and prints the same counts with the number deleted.
 | `control_signals` | `consumed_at` is set and more than 30 days ago | A stream consumes a signal once, by setting `consumed_at`; only unconsumed signals are read. A signal its target has not consumed is kept at any age. |
 | `federation_mutation_outbox` | `delivered_at` is set and more than 30 days ago | Delivery and recovery read only undelivered rows. An undelivered row is kept at any age. |
 | `lifecycle_side_effect_outbox` | `delivered_at` is set and more than 30 days ago | Replay and recovery read only undelivered rows. An undelivered row is kept at any age. |
+| `recipient_changes` | `created_at` is more than seven days ago | Cursor replay resets across expired changes. The per-recipient heads remain. |
 
 The command deletes from no other table. It never deletes a team, an agent, a
 task, a message, an `audit_log` row or an identity session grant, whatever

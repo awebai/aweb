@@ -484,8 +484,66 @@ The JSON message history retains the original mail, and
 `thread.parent_conversation_id`. Opening a parent still requires the usual
 participant-authorized read.
 
-The client refuses self-parenting and a loop it can verify before sending.
-The read view omits a self-parent or a loop the reader can verify. When a
+A person's check of a parent line that the agent signed with its `did:key`
+alone reads the agent's status from the registry of the agent's domain. One
+command reuses that status evidence for each exact status request, for at
+most 10 seconds, and keeps a request that could not be read for as long, so
+a list of many threads of one agent asks the registry once, not once for
+each thread. Only the registry's answer is reused: each line is still
+checked against its own ID chain and signed parties, and the next command
+reads again. A line from a sender with a stable ID is checked as its
+exported envelope, as `aweb verify` checks it.
+
+Two fields beside `thread.parent_conversation_id` say where the parent comes
+from. `thread.parent_source_id` is the message ID of the last verified parent
+line, whether it set or cleared the parent: a parent with its source is a
+set parent, and neither means that no verified line has come yet.
+`thread.parent_check` is `{"message_id": ..., "status": ...}`: a parent line
+that gives no parent although it is no verified clear. Its `message_id` is
+that line's message ID, never a conversation ID. **The reader's rule:
+no parent and no `parent_check` is a verified clear; any `parent_check` is not
+a clear, and its status says why: `unavailable`, the line's evidence could
+not be got; `cycle`, the parent was read and refused, because it would close
+a loop.** A setting or clear whose evidence cannot be got now (DNS, the
+registry's route, its refusal or its rate limit) does not change the parent
+or its source: `parent_check` names the newest such line, status
+`unavailable`.
+The agent's own read of its line is the same: a check of itself that fails
+sets it. A `parent: none` whose evidence cannot be got is such a line too,
+and takes no verified parent away. A later verified line, whether it sets or
+clears the parent, removes `parent_check` and is the new source. Both fields
+are absent when they have no value. The HTTP status of a failed read is
+never in the field. The fields are in every output that prints the thread
+state: `mail show --json`, `mail threads --state --json`, and the answers of
+`ask`, `answer`, `withdraw`, `resolve` and `reopen`. The text says
+`parent_check` in one line under the parent. `thread.unknown` and the
+questions are untouched, and ask, answer, resolve and reopen work as
+before. A definite answer that the sender or the responsible person is not
+the thread's (a mismatch) is a refusal, never `parent_check`: that line is
+ordinary mail. Only a verified line sets the parent or is hidden as a line.
+The client keeps no parent between commands: an older verified parent holds
+only when its line can be verified in the same command. When the evidence of
+every line of the thread cannot be got, the thread reads as having no parent,
+with `parent_check`; a reader that holds a parent keeps it.
+
+Only an agent sets a parent. Before any mail goes out, `--parent` checks the
+agent's own identity, once for the command: a person, or an agent that the
+check finds is not one, is refused (`parent_requires_agent`, exit 2, nothing
+sent). When the check cannot be made now (DNS, the registry's route, its
+refusal or its rate limit), nothing is sent either, and the command exits 75
+with `parent_check_unavailable` ("the selected agent could not be checked
+now; nothing was sent; run the command again"): the same command can be run
+again. This holds for `mail send --parent` and `mail ask --parent`; `ask`
+checks it before it looks for the person.
+
+The client refuses self-parenting and a loop it can verify before sending
+(`parent_is_thread`, `parent_loop`).
+The read view omits a self-parent or a loop the reader can verify: such a
+thread has no `parent_conversation_id` in `mail show` and `mail threads
+--state`, and reads as a top thread. It keeps its `parent_source_id`, and
+`parent_check` names the dropped parent line with the status `cycle` (a newer
+line whose evidence could not be got stays the check instead). The text says
+so in one line. A thread that only points into a loop keeps its parent. When a
 parent thread is private to other participants, the client has no evidence
 about that parent's links.
 
@@ -678,28 +736,31 @@ message, using the admitted identity rather than a display alias.
 ### Passive participant mail changes
 
 A client acting for a current standing person can opt in to
-`GET /v1/messages/changes?deadline=<RFC3339>` at the selected team's service.
-It uses the exact admitted and published team certificate. The connection
-announces `ready` when its listener and authority checks are in place.
-A `mail_change` frame carries only `message_id` and `conversation_id`.
+`GET /v1/messages/changes?deadline=<RFC3339>&after=<cursor>` at the selected
+team's service. It uses the exact admitted and published team certificate.
+The connection announces `ready` after its listener and authority checks.
+A `mail_change` frame carries the message and conversation IDs, its
+recipient key and sequence, and a cursor. The cursor authorizes no read.
+
 A hint requires the current person and team to match the original local
-actor on that stored message. If the local copy has no exact actor, the
-stream withholds the hint for that side. Mail reads keep their own existing
-participant and signature checks.
+actor on that stored message. Without an exact actor the stream withholds
+the hint for that side. A withheld row advances the position without
+exposing its IDs. Mail reads keep their existing participant and signature
+checks. These passive changes include a person's own sends and thread-state
+notices, which do not become ordinary agent wakes.
 
-Hints are best-effort after commit. Ordinary mail and agent wake do not
-depend on this stream. Each connection lasts at most 300 seconds. Listener
-loss or a full subscriber queue ends the connection. A writer may commit and
-die before publishing its hint. The next renewal gives the client another
-opportunity to find that row through history.
+The transaction that stores mail also stores its changes. The Redis wake
+is content-free and is sent after commit. A missed wake is recovered from
+the stored sequence. Each connection lasts at most 300 seconds.
 
-Subscribe first, then page the authorized thread index and full mail history
-on every ready, including after clean expiry. Read a live hint by exact ID,
-check both IDs and apply verified rows idempotently in the selected scope.
-Keep recovery incomplete while that pass or its verification is unfinished.
-Hints and receipt-time pagination supply neither continuity across connections
-nor a complete snapshot under concurrent writes. The passive stream does not
-acknowledge mail, change unread counts or wake an agent.
+Resume after the last stored cursor. Read each live hint by exact message
+ID, verify both IDs and apply the verified row idempotently before saving
+the cursor. An empty, unusable or expired cursor receives `reset` at the
+current head. Page the authorized index and history once on reset, then
+follow changes after that head. Do not advance the cursor while the reset
+read or its verification is incomplete. Changes are retained for seven
+days. The stream does not acknowledge mail, change unread counts or wake
+an agent.
 
 ### A program's copy of a person's mail
 
@@ -712,12 +773,11 @@ person, membership, or service. It acknowledges no mail.
 Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
 A `mail` line carries a verified conversation message under `mail`, without
 signed payload, signature, or encrypted envelope. Apply each row by
-`message_id` so replay is safe. A `synced` line carries a cursor when the
-current watch reports recovery complete. `--since` accepts a cursor from this
-person, team and service and repeats two minutes around that time on initial
-recovery. An unusable cursor starts a full read. The cursor is a local output
-filter, so requests still reconcile authorized history and a fresh full read
-can repair the copy. The watch's completeness limits above apply.
+`message_id` so replay is safe. A `synced` line carries a cursor after the
+preceding mail rows have been written to the program. Store it with those
+rows, then pass it as `--since` to resume for the same person, issuer, team
+and service. A reset starts one authorized history read and can safely
+repeat if interrupted.
 
 Stdin accepts a JSON line for each send.
 
@@ -897,7 +957,7 @@ details, use the canonical messaging and identity contracts from the
 ## Wake and reconnect
 
 See [Receiving events and waking agents](receiving-events.md) for raw SSE,
-runtime integrations, current no-cursor behavior, reconnect, and presentation
+runtime integrations, cursor and snapshot recovery, and presentation
 acknowledgement, including the two-agent proof of durable delivery and
 reconnect.
 
@@ -907,13 +967,20 @@ Mail inbox, exact-message and conversation reads, and chat history/message-strea
 reads add a server-attested field alongside the message fields:
 
 ```json
-{"sender_membership":{"team_id":"team:example.com","member_did_aw":"did:aw:…","state":"active"}}
+{"sender_membership":{"team_id":"team:example.com","member_did_aw":"did:aw:…","state":"active","member_did_key":"did:key:z6Mk…","member_alias":"alice"}}
 ```
 
 `state` is `active`, `inactive`, or `unknown`. The server computes it at read
 time from the stored sender's certificate-derived membership in that delivery
 team, including certificate revocation. Missing provenance or an unavailable
 revocation check yields `unknown`; this field is never copied from an envelope.
+`member_did_key` is the member's current did:key, present only when `state` is
+`active` (null otherwise), and `member_alias` the member's current alias, sent with it. A reader compares the key with the signing key and the alias with the signed sender name: a
+same-team local sender is verified from this projection with no roster read,
+and mail signed before a `replace-key` does not verify, from the same team or
+another. Older servers omit it: the reader then keeps the live roster path for
+same-team senders, and a cross-team sender's old-key mail still verifies (the
+named residual in identity-messaging-contract.md).
 It does not grant access: the existing participant authorization still runs
 first, and it does not expose people in the agent roster.
 

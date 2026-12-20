@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,4 +122,340 @@ func TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject(t *testing.T) {
 	if len(visibleParentMail([]awid.InboxMessage{last}, proof)) != 1 {
 		t.Fatal("unverified parent-looking text disappeared even with a previous proof")
 	}
+}
+
+// A person's read of many child threads of one agent asks the registry once
+// for each distinct status request, as for one thread: not once for each
+// thread. Each line is still checked against its own chain.
+func TestPersonChecksOneAgentOnceForManyChildThreads(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, agent, person, _ := personAndHelper(t, ctx)
+	withStackDNS(t, w)
+	to := w.person.Person.StableID
+	parent := agent("send", "--to-did", to, "--subject", "Plan", "--body", "The plan.").thread(t).ConversationID
+	children := make([]string, 4)
+	for i := range children {
+		children[i] = agent("send", "--to-did", to, "--subject", fmt.Sprintf("Step %d", i+1), "--body", "A step.", "--parent", parent).thread(t).ConversationID
+	}
+	reads := watchParentStatusReads(t)
+
+	one := person("show", "--conversation-id", children[0]).thread(t)
+	if one.Thread.ParentConversationID != parent || one.Thread.ParentSourceID == "" || one.Thread.ParentCheck != nil {
+		t.Fatalf("the person reads the first step's parent %q, source %q, check %+v; want %q, its line, and no check (failed status reads: %v)", one.Thread.ParentConversationID, one.Thread.ParentSourceID, one.Thread.ParentCheck, parent, reads.failures())
+	}
+	single := reads.count.Swap(0)
+	if single < 1 {
+		t.Fatal("the person's read of a child thread made no status read")
+	}
+	listed := stateOfThreads(t, person("threads", "--state"))
+	for _, child := range children {
+		if item, ok := listed[child]; !ok || item.ParentConversationID != parent {
+			t.Fatalf("the person's threads --state reads %s as %+v (listed %t); want parent %s (failed status reads: %v)", child, item, ok, parent, reads.failures())
+		}
+	}
+	if got := reads.count.Load(); got != single {
+		t.Fatalf("the person's threads --state made %d status reads for %d child threads of one agent; one thread takes %d", got, len(children), single)
+	}
+}
+
+// A status read that the registry refuses is asked once in a command, not
+// once for each thread. In that command the parent line counts for nothing:
+// the threads have no parent and no source, and every output of their state
+// names the line whose evidence could not be got (parent_check), with no
+// unknown: show, threads --state, and the answer of an act, which is not
+// refused. The next command asks again, gives the parent with its source, and
+// no check. The test logs each output's JSON as it is.
+func TestPersonAsksOnceForAStatusThatCannotBeRead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, agent, person, _ := personAndHelper(t, ctx)
+	withStackDNS(t, w)
+	to := w.person.Person.StableID
+	parent := agent("send", "--to-did", to, "--subject", "Plan", "--body", "The plan.").thread(t).ConversationID
+	child := agent("send", "--to-did", to, "--subject", "Step", "--body", "A step.", "--parent", parent).thread(t).ConversationID
+	sibling := agent("send", "--to-did", to, "--subject", "Next step", "--body", "Another step.", "--parent", parent).thread(t).ConversationID
+	reads := watchParentStatusReads(t)
+	reads.refuse.Store(true)
+
+	line := ""
+	unavailable := func(where string, state threadState) {
+		t.Helper()
+		got := state.ParentCheck
+		if state.ParentConversationID != "" || state.ParentSourceID != "" || state.Unknown != "" || got == nil || got.Status != parentCheckUnavailable || (line != "" && got.MessageID != line) {
+			t.Fatalf("while the status read is refused %s reads parent %q, source %q, check %+v, unknown %q; want no parent, no source, the line %q unavailable, and nothing unknown", where, state.ParentConversationID, state.ParentSourceID, got, state.Unknown, line)
+		}
+	}
+	shownRun := person("show", "--conversation-id", child)
+	shown := shownRun.thread(t)
+	unavailable("show", shown.Thread)
+	for _, row := range shown.Messages {
+		if row.MessageID == shown.Thread.ParentCheck.MessageID {
+			if value, ok := parentLine(row.Body); ok && value == parent {
+				line = row.MessageID
+			}
+		}
+	}
+	if line == "" {
+		t.Fatalf("show names %s as the unavailable line; it is not the parent line of the thread", shown.Thread.ParentCheck.MessageID)
+	}
+	logJSONField(t, "mail show --json, its thread", shownRun.stdout, "thread")
+	// The check of the line reads the registry beside the row, and changes
+	// nothing of it: the row of the parent line is the same, verified, with
+	// the same sender, while the check fails and after.
+	refusedRow := rowOf(t, shown.Messages, line)
+	logMessageRow(t, shownRun.stdout, line)
+	if refusedRow.VerificationStatus != awid.Verified {
+		t.Fatalf("while the parent check is refused the parent line's row reads %q; want verified", refusedRow.VerificationStatus)
+	}
+	if reads.count.Swap(0) == 0 {
+		t.Fatal("no status read was refused")
+	}
+	listedRun := person("threads", "--state")
+	listed := stateOfThreads(t, listedRun)
+	unavailable("threads --state of the child", listed[child])
+	if item := listed[sibling]; item.ParentCheck == nil || item.ParentConversationID != "" || item.ParentSourceID != "" {
+		t.Fatalf("while the status read is refused threads --state reads the sibling as %+v; want no parent, no source, and its line unavailable", item)
+	}
+	if got := reads.count.Swap(0); got != 1 {
+		t.Fatalf("threads --state asked %d times for one refused status request; want once", got)
+	}
+	logThreadsItem(t, listedRun.stdout, child)
+
+	// An act is not refused, and its answer says the same.
+	resolvedRun := person("resolve", child)
+	resolved := resolvedRun.thread(t)
+	unavailable("the answer of resolve", resolved.Thread)
+	if !resolved.Thread.Resolved {
+		t.Fatalf("the answer of resolve says the thread is not resolved: %+v", resolved.Thread)
+	}
+	t.Logf("mail resolve --json:\n%s", bytes.TrimSpace(resolvedRun.stdout))
+
+	reads.refuse.Store(false)
+	again := person("show", "--conversation-id", child).thread(t)
+	if row := rowOf(t, again.Messages, line); row.VerificationStatus != refusedRow.VerificationStatus || row.FromDID != refusedRow.FromDID ||
+		row.FromStableID != refusedRow.FromStableID || row.FromAlias != refusedRow.FromAlias || row.FromAddress != refusedRow.FromAddress ||
+		row.Body != refusedRow.Body || row.SignedPayload != refusedRow.SignedPayload {
+		t.Fatalf("the parent line's row changed when the check could be made: %+v, then %+v", refusedRow, row)
+	}
+	if again.Thread.ParentConversationID != parent || again.Thread.ParentSourceID != line || again.Thread.ParentCheck != nil || !again.Thread.Resolved {
+		t.Fatalf("once the status can be read the person reads parent %q, source %q, check %+v, resolved %t; want %q, the source %s, no check, resolved (failed status reads: %v)", again.Thread.ParentConversationID, again.Thread.ParentSourceID, again.Thread.ParentCheck, again.Thread.Resolved, parent, line, reads.failures())
+	}
+}
+
+// Test 8: with status reads refused, the agent's send --parent and ask
+// --parent send nothing, and exit with the retryable parent_check_unavailable
+// and its own exit status. One command makes one status read for the agent's
+// check of itself: also a send whose walk reads a parent line of the agent.
+func TestParentSendWithStatusReadsRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, agent, person, _ := personAndHelper(t, ctx)
+	withStackDNS(t, w)
+	to := w.person.Person.StableID
+	grand := agent("send", "--to-did", to, "--subject", "Plan", "--body", "The plan.").thread(t).ConversationID
+	parent := agent("send", "--to-did", to, "--subject", "Part", "--body", "A part.", "--parent", grand).thread(t).ConversationID
+	threads := len(stateOfThreads(t, person("threads", "--state")))
+	mailOf := func(conversation string) int {
+		t.Helper()
+		return len(agent("show", "--conversation-id", conversation).thread(t).Messages)
+	}
+	inParent := mailOf(parent)
+	reads := watchParentStatusReads(t)
+
+	reads.refuse.Store(true)
+	for _, args := range [][]string{
+		{"send", "--to-did", to, "--subject", "Step", "--body", "A step.", "--parent", parent},
+		{"send", "--conversation-id", parent, "--body", "Moved.", "--parent", grand},
+		{"send", "--conversation-id", parent, "--parent", "none"},
+		{"ask", "--subject", "Step?", "--body", "Go?", "--choice", "Yes", "--parent", parent},
+		{"ask", "--conversation-id", parent, "--body", "Go?", "--choice", "Yes", "--parent", grand},
+	} {
+		reads.count.Store(0)
+		run := agent(args...)
+		var refused struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if run.exit != exitParentCheckUnavailable || json.Unmarshal(run.stdout, &refused) != nil || refused.Error.Code != "parent_check_unavailable" {
+			t.Fatalf("%v with status reads refused: exit %d, %s %s; want exit %d, parent_check_unavailable", args, run.exit, run.stdout, run.stderr, exitParentCheckUnavailable)
+		}
+		t.Logf("%v: exit %d, %s", args[:1], run.exit, bytes.TrimSpace(run.stdout))
+		if got := reads.count.Load(); got != 1 {
+			t.Fatalf("%v made %d status reads; want 1, for the agent's check of itself", args, got)
+		}
+	}
+	reads.refuse.Store(false)
+	if got := len(stateOfThreads(t, person("threads", "--state"))); got != threads {
+		t.Fatalf("the person has %d threads after the refused sends; want %d: something was sent", got, threads)
+	}
+	if got := mailOf(parent); got != inParent {
+		t.Fatalf("the parent thread has %d mails after the refused sends; want %d: something was sent", got, inParent)
+	}
+
+	// Once the status can be read, the send goes, and its walk reads the
+	// parent's line of the agent with the same check.
+	reads.count.Store(0)
+	child := agent("send", "--to-did", to, "--subject", "Step", "--body", "A step.", "--parent", parent).thread(t).ConversationID
+	if got := reads.count.Load(); got != 1 {
+		t.Fatalf("a send whose walk reads the agent's parent line made %d status reads; want 1", got)
+	}
+	if state := person("show", "--conversation-id", child).thread(t).Thread; state.ParentConversationID != parent || state.ParentSourceID == "" || state.ParentCheck != nil {
+		t.Fatalf("the person reads the sent child with parent %q, source %q, check %+v; want %q, its line, no check (failed status reads: %v)", state.ParentConversationID, state.ParentSourceID, state.ParentCheck, parent, reads.failures())
+	}
+}
+
+// rowOf is the mail of messageID among messages.
+func rowOf(t *testing.T, messages []awid.InboxMessage, messageID string) awid.InboxMessage {
+	t.Helper()
+	for _, row := range messages {
+		if row.MessageID == messageID {
+			return row
+		}
+	}
+	t.Fatalf("no mail %s", messageID)
+	return awid.InboxMessage{}
+}
+
+// logMessageRow logs the row of messageID in `mail show --json`, as the
+// command printed it.
+func logMessageRow(t *testing.T, raw []byte, messageID string) {
+	t.Helper()
+	var answer struct {
+		Messages []json.RawMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatalf("show: %v", err)
+	}
+	for _, row := range answer.Messages {
+		var id struct {
+			MessageID string `json:"message_id"`
+		}
+		if json.Unmarshal(row, &id) == nil && id.MessageID == messageID {
+			t.Logf("mail show --json, the parent line's row:\n%s", row)
+			return
+		}
+	}
+	t.Fatalf("show has no row %s", messageID)
+}
+
+// logJSONField logs one field of a JSON answer, as the command printed it.
+func logJSONField(t *testing.T, what string, raw []byte, field string) {
+	t.Helper()
+	var answer map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	t.Logf("%s:\n%s", what, answer[field])
+}
+
+// logThreadsItem logs the item of one conversation in a page of
+// `mail threads --state --json`, as the command printed it.
+func logThreadsItem(t *testing.T, raw []byte, conversation string) {
+	t.Helper()
+	var page struct {
+		Conversations []json.RawMessage `json:"conversations"`
+	}
+	if err := json.Unmarshal(raw, &page); err != nil {
+		t.Fatalf("threads --state: %v", err)
+	}
+	for _, item := range page.Conversations {
+		var id struct {
+			ConversationID string `json:"conversation_id"`
+		}
+		if json.Unmarshal(item, &id) == nil && id.ConversationID == conversation {
+			t.Logf("mail threads --state --json, the child's item:\n%s", item)
+			return
+		}
+	}
+	t.Fatalf("threads --state does not list %s", conversation)
+}
+
+// withStackDNS makes the test stack's DNS the commands' DNS until the test
+// ends: the person's check of a parent line finds the agent's registry there.
+func withStackDNS(t *testing.T, w personTeamWorld) {
+	t.Helper()
+	previous := teamServiceResolver
+	teamServiceResolver = w.op.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+}
+
+// parentStatusReads counts the registry status reads that parent checks make
+// after it, one for each fetch, refuses them while refuse is set, and keeps
+// each read that failed, with the HTTP status of its request.
+type parentStatusReads struct {
+	count  atomic.Int64
+	refuse atomic.Bool
+	mu     sync.Mutex
+	failed []string
+}
+
+// failures says each status read that failed: its subject, and the HTTP
+// status of its request, or the error when no request was answered.
+func (r *parentStatusReads) failures() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.failed...)
+}
+
+func watchParentStatusReads(t *testing.T) *parentStatusReads {
+	t.Helper()
+	reads := &parentStatusReads{}
+	previous := newParentStatus
+	newParentStatus = func(registry *awid.RegistryClient, domain string, authority awid.DomainAuthority) parentEvidence {
+		evidence := previous(registry, domain, authority)
+		status, ok := evidence.(*awid.IDStatusClient)
+		if !ok {
+			t.Errorf("the parent status reader is a %T; want *awid.IDStatusClient", evidence)
+			return evidence
+		}
+		find := status.Authority
+		// The status client asks for the authority once before each fetch.
+		status.Authority = func(ctx context.Context, asked string) (awid.DomainAuthority, error) {
+			reads.count.Add(1)
+			if reads.refuse.Load() {
+				return awid.DomainAuthority{}, errors.New("the test refuses this status read")
+			}
+			return find(ctx, asked)
+		}
+		return watchedParentEvidence{status, reads}
+	}
+	t.Cleanup(func() { newParentStatus = previous })
+	return reads
+}
+
+// watchedParentEvidence keeps each read that failed.
+type watchedParentEvidence struct {
+	parentEvidence
+	reads *parentStatusReads
+}
+
+func (w watchedParentEvidence) ReadIDChainEvidence(ctx context.Context, bundle map[string]any, subject awid.IDChainSubject, domain string) (*awid.IDChainEvidence, error) {
+	evidence, err := w.parentEvidence.ReadIDChainEvidence(ctx, bundle, subject, domain)
+	if err != nil {
+		what := "no HTTP status: " + err.Error()
+		if code, ok := awid.HTTPStatusCode(err); ok {
+			what = fmt.Sprintf("HTTP %d: %v", code, err)
+		}
+		w.reads.mu.Lock()
+		w.reads.failed = append(w.reads.failed, fmt.Sprintf("%s in %s: %s", subject.ID, domain, what))
+		w.reads.mu.Unlock()
+	}
+	return evidence, err
+}
+
+// stateOfThreads is each thread's state in `mail threads --state --json`.
+func stateOfThreads(t *testing.T, run commandRun) map[string]threadState {
+	t.Helper()
+	var page mailThreadsAnswer
+	if run.exit != 0 || json.Unmarshal(run.stdout, &page) != nil {
+		t.Fatalf("threads --state: exit %d: %s %s", run.exit, run.stdout, run.stderr)
+	}
+	states := make(map[string]threadState, len(page.Conversations))
+	for _, item := range page.Conversations {
+		states[item.ConversationID] = item.Thread
+	}
+	return states
 }

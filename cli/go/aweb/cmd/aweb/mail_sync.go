@@ -13,11 +13,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -28,7 +26,6 @@ import (
 const (
 	mailSyncMaxLine = 256 * 1024
 	mailSyncMaxID   = 64
-	mailSyncOverlap = 2 * time.Minute
 )
 
 type mailSyncLine struct {
@@ -198,39 +195,29 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 	}
 
 	scope := mailSyncCursorScope(s.person.ID, s.person.Domain, s.membership.teamID, s.membership.awebURL)
-	newest := parseMailSyncCursor(since, scope)
-	floor := newest.Add(-mailSyncOverlap)
+	after := parseMailSyncCursor(since, scope)
 	if err := s.emit(mailSyncLine{Type: "ready", V: 1, Team: s.membership.teamID}); err != nil {
 		return err
 	}
 	watchDone := make(chan error, 1)
 	go func() {
-		watchDone <- watch.Client.Client.WatchMailChanges(ctx, func(_ context.Context, row awid.InboxMessage) error {
+		watchDone <- watch.Client.Client.WatchMailChanges(ctx, after, func(_ context.Context, row awid.InboxMessage) error {
 			if err := check(); err != nil {
 				return err
 			}
 			if row.ConversationID == "" {
 				return nil
 			}
-			at, _ := time.Parse(time.RFC3339Nano, row.CreatedAt)
-			if !at.IsZero() && at.Before(floor) {
+			row.Signature, row.SignedPayload, row.Encrypted = "", "", nil
+			return s.emit(mailSyncLine{Type: "mail", Mail: &row})
+		}, func(cursor string, incomplete bool) error {
+			if incomplete {
 				return nil
 			}
-			row.Signature, row.SignedPayload, row.Encrypted = "", "", nil
-			if err := s.emit(mailSyncLine{Type: "mail", Mail: &row}); err != nil {
+			if err := check(); err != nil {
 				return err
 			}
-			if at.After(newest) {
-				newest = at
-			}
-			return nil
-		}, func(incomplete bool) {
-			if !incomplete && check() == nil {
-				floor = time.Time{}
-				if err := s.emit(mailSyncLine{Type: "synced", Cursor: mailSyncCursor(scope, newest)}); err != nil {
-					cancel()
-				}
-			}
+			return s.emit(mailSyncLine{Type: "synced", Cursor: mailSyncCursor(scope, cursor)})
 		})
 	}()
 	ops := make(chan mailSyncOp)
@@ -459,28 +446,18 @@ func mailSyncCursorScope(person, domain, team, service string) string {
 	return fmt.Sprintf("%x", sum[:8])
 }
 
-func mailSyncCursor(scope string, at time.Time) string {
-	if at.IsZero() {
-		return "s1." + scope + ".0"
-	}
-	return "s1." + scope + "." + strconv.FormatInt(at.UnixMicro(), 36)
+func mailSyncCursor(scope, cursor string) string {
+	return "s2." + scope + "." + cursor
 }
 
-func parseMailSyncCursor(cursor, scope string) time.Time {
-	if len(cursor) > 200 {
-		return time.Time{}
+func parseMailSyncCursor(cursor, scope string) string {
+	const maxCursorLength = 8192 + len("s2..") + 16
+	if len(cursor) > maxCursorLength {
+		return ""
 	}
-	remainder, ok := strings.CutPrefix(cursor, "s1."+scope+".")
-	if !ok {
-		return time.Time{}
+	remainder, _ := strings.CutPrefix(cursor, "s2."+scope+".")
+	if remainder == cursor {
+		return ""
 	}
-	micros, err := strconv.ParseInt(remainder, 36, 64)
-	if err != nil || micros <= 0 {
-		return time.Time{}
-	}
-	at := time.UnixMicro(micros).UTC()
-	if at.After(time.Now().Add(mailSyncOverlap)) {
-		return time.Time{}
-	}
-	return at
+	return remainder
 }

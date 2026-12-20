@@ -15,6 +15,7 @@ from pgdbm import AsyncDatabaseManager
 
 from aweb.messaging.chat import (
     ensure_session,
+    get_pending_conversations,
     mark_messages_read,
     mark_messages_read_up_to,
 )
@@ -314,3 +315,46 @@ async def test_pending_and_sessions_page_without_overlap(shared_test_pool, monke
             seen, pages = await _all_pages(env, viewer, path, key)
             assert pages == 3, path
             assert seen == [str(session_id) for session_id in newest_first], path
+
+
+@pytest.mark.asyncio
+async def test_exact_session_replay_reads_one_state_row_at_any_session_count(
+    shared_test_pool, monkeypatch
+):
+    """An exact replay (aweb-aegq.4.12) of a session beyond the first page.
+
+    The stream's replay names one session. It must come back even when it
+    would not be on the newest page, and it must be found through its own
+    state row: the rows read stay the same at 5 and at 120 sessions.
+    """
+    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+        await register_messaging_team(env, team_id=TEAM)
+        cost = ReadCost(env, monkeypatch)
+        measured = {}
+        for sessions in (5, 120):
+            viewer, session_ids = await _world(
+                env, prefix=f"replay{sessions}", sessions=sessions, length=2, unread=1
+            )
+            await env.db.execute(
+                "VACUUM ANALYZE {{tables.chat_participant_state}}, "
+                "{{tables.chat_message_reads}}, {{tables.chat_messages}}, "
+                "{{tables.chat_participants}}, {{tables.chat_sessions}}"
+            )
+            oldest = UUID(str(session_ids[0]))
+            first_page = await get_pending_conversations(
+                env.infra, participant_did=viewer.did_key, limit=2
+            )
+            assert str(oldest) not in {row["session_id"] for row in first_page}
+            replay, rows = await cost.measure(
+                lambda viewer=viewer, oldest=oldest: get_pending_conversations(
+                    env.infra,
+                    participant_did=viewer.did_key,
+                    limit=2,
+                    session_id=oldest,
+                )
+            )
+            assert [row["session_id"] for row in replay] == [str(oldest)]
+            assert replay[0]["unread_count"] == 1
+            measured[sessions] = rows
+        print("EXACT REPLAY COST", measured)
+        assert measured[120] <= measured[5] + 10, measured

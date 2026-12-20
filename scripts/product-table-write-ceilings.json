@@ -193,6 +193,7 @@
     "server/tests/test_leave_path_query_plans.py": 2,
     "server/tests/test_live_authority_http.py": 1,
     "server/tests/test_mail_inbox_query_plan.py": 3,
-    "server/tests/test_member_projection_query_plan.py": 3
+    "server/tests/test_member_projection_query_plan.py": 3,
+    "server/tests/test_recipient_changes.py": 1
   }
 }

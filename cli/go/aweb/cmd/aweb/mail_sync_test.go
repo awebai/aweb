@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -147,6 +148,9 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 		t.Fatalf("unexpected ready: %+v", ready)
 	}
 	initial := await(lines, func(line mailSyncLine) bool { return line.Type == "synced" })
+	if got := countMailSyncHistoryReads(t, receipts); got == 0 {
+		t.Fatal("initial reset did not record an authorized history read")
+	}
 	beforePosts := countMailPosts(t, receipts)
 	enc := json.NewEncoder(write)
 	invalid := mailSyncOp{Op: "send", ID: "invalid", To: recipient.StableID, Subject: "", Body: "must refuse"}
@@ -199,28 +203,61 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 	}
 	finish(write, done)
 
+	historyReads := countMailSyncHistoryReads(t, receipts)
 	write, lines, done = start(initial.Cursor)
 	rowFor(lines, first.MessageID)
 	rowFor(lines, second.MessageID)
 	recovered := await(lines, func(line mailSyncLine) bool { return line.Type == "synced" })
 	scope := mailSyncCursorScope(founder.ID, founder.Domain, team, w.stack.ServerURL)
-	if parsed := parseMailSyncCursor(recovered.Cursor, scope); parsed.IsZero() {
+	if parsed := parseMailSyncCursor(recovered.Cursor, scope); parsed == "" {
 		t.Fatalf("catch-up supplied no usable cursored watermark: %q", recovered.Cursor)
 	}
 	finish(write, done)
+	if got := countMailSyncHistoryReads(t, receipts) - historyReads; got != 0 {
+		t.Fatalf("resume with two changes made %d historical page requests, want 0", got)
+	}
 
 	write, lines, done = start(recovered.Cursor)
-	rowFor(lines, first.MessageID)
-	rowFor(lines, second.MessageID)
+	if ready := await(lines, func(line mailSyncLine) bool { return line.Type == "ready" }); ready.Type != "ready" {
+		t.Fatalf("unexpected ready: %+v", ready)
+	}
+	select {
+	case line := <-lines:
+		if line.Type != "synced" || line.Cursor != recovered.Cursor {
+			t.Fatalf("idle resume replayed history or changed its cursor: %+v", line)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 	finish(write, done)
 }
 
+func countMailSyncHistoryReads(t *testing.T, receipts string) int {
+	t.Helper()
+	raw, err := os.ReadFile(receipts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte{'\n'}) {
+		var request struct{ Service, Method, Path string }
+		if err := json.Unmarshal(line, &request); err != nil {
+			t.Fatal(err)
+		}
+		if request.Service == "server" && request.Method == "GET" &&
+			(strings.HasSuffix(request.Path, "/v1/conversations") || strings.Contains(request.Path, "/v1/messages/conversations/")) {
+			count++
+		}
+	}
+	return count
+}
+
 func TestMailSyncCursorIsScopedToItsPersonTeamAndService(t *testing.T) {
-	at := time.Now().UTC().Truncate(time.Microsecond)
+	after := "opaque-server-cursor"
 	scope := mailSyncCursorScope("person", "issuer", "a:team", "https://example.test/api")
-	cursor := mailSyncCursor(scope, at)
-	if got := parseMailSyncCursor(cursor, scope); !got.Equal(at) {
-		t.Fatalf("cursor read-back = %v, want %v", got, at)
+	cursor := mailSyncCursor(scope, after)
+	if got := parseMailSyncCursor(cursor, scope); got != after {
+		t.Fatalf("cursor read-back = %v, want %v", got, after)
 	}
 	for _, foreign := range []string{
 		mailSyncCursorScope("other-person", "issuer", "a:team", "https://example.test/api"),
@@ -228,7 +265,7 @@ func TestMailSyncCursorIsScopedToItsPersonTeamAndService(t *testing.T) {
 		mailSyncCursorScope("person", "issuer", "b:team", "https://example.test/api"),
 		mailSyncCursorScope("person", "issuer", "a:team", "https://other.test/api"),
 	} {
-		if got := parseMailSyncCursor(cursor, foreign); !got.IsZero() {
+		if got := parseMailSyncCursor(cursor, foreign); got != "" {
 			t.Fatalf("crossed cursor supplied a cutoff: %v", got)
 		}
 	}

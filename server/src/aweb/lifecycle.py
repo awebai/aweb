@@ -33,6 +33,7 @@ from .lifecycle_agent import (
     clear_agent_coordination_on,
 )
 from .agent_wake import did_wake_key, send_agent_wakes
+from .recipient_changes import append_change_targets, ChangeTarget
 from .connection_scope import connection_scope
 from .messaging.waiting import unregister_waiting_strict
 from .presence import clear_workspace_presence
@@ -699,10 +700,10 @@ async def _plan_chat_participant_count(db, agent_ids: list[UUID], team_id: str) 
 
 async def _cleanup_chat_participants(
     db, agent_ids: list[UUID], team_id: str
-) -> tuple[tuple[tuple[str, str], ...], int]:
+) -> tuple[tuple[tuple[str, str], ...], int, list[dict]]:
     """Remove live session membership and retain canonical conversation history."""
     if not agent_ids:
-        return (), 0
+        return (), 0, []
     rows = await db.fetch_all(
         """
         DELETE FROM {{tables.chat_participants}} p
@@ -728,8 +729,32 @@ async def _cleanup_chat_participants(
         agent_ids,
         team_id,
     )
+    affected = {row["session_id"] for row in (*rows, *wait_rows)}
+    changes = []
+    if affected:
+        remaining = await db.fetch_all(
+            """SELECT session_id, did FROM {{tables.chat_participants}}
+               WHERE session_id = ANY($1::uuid[])""",
+            list(affected),
+        )
+        rows_with_sequences = await append_change_targets(
+            db,
+            (
+                ChangeTarget(
+                    did_wake_key(did),
+                    "chat_session",
+                    session_id,
+                    conversation_id=session_id,
+                    team_id=team_id,
+                )
+                for session_id, did in dict.fromkeys(
+                    (row["session_id"], row["did"]) for row in remaining
+                )
+            ),
+        )
+        changes = [dict(row) for row in rows_with_sequences]
     participants = tuple((str(row["session_id"]), str(row["did"])) for row in rows)
-    return participants, len(wait_rows)
+    return participants, len(wait_rows), changes
 
 
 async def _clear_chat_waiting(
@@ -868,6 +893,7 @@ def _lifecycle_side_effects(
     presence_ids: list[str],
     *,
     team_id: str,
+    chat_changes: list[dict] | None = None,
 ) -> list[tuple[str, dict]]:
     effects: list[tuple[str, dict]] = []
     if chat_participants:
@@ -879,6 +905,7 @@ def _lifecycle_side_effects(
                     "participants": [
                         list(participant) for participant in chat_participants
                     ],
+                    **({"changes": chat_changes} if chat_changes else {}),
                 },
             )
         )
@@ -916,7 +943,9 @@ async def _enqueue_lifecycle_side_effects(
         )
 
 
-async def _wake_chat_sessions(db, redis: Redis, session_ids: set[str]) -> None:
+async def _wake_chat_sessions(
+    db, redis: Redis, session_ids: set[str], *, changes=()
+) -> None:
     """The remaining participants' streams see the cleared waiting and roster."""
     async with connection_scope() as connections:
         rows = await db.fetch_all(
@@ -925,8 +954,14 @@ async def _wake_chat_sessions(db, redis: Redis, session_ids: set[str]) -> None:
         )
         await connections.park()
     if rows:
+        sequences: dict[tuple[str, str], int] = {}
+        for row in changes:
+            key = (row["recipient_key"], row["kind"])
+            sequences[key] = max(sequences.get(key, 0), row["seq"])
         await send_agent_wakes(
-            redis, {did_wake_key(row["did"]): {"chat"} for row in rows}
+            redis,
+            {did_wake_key(row["did"]): {"chat"} for row in rows},
+            sequences=sequences,
         )
 
 
@@ -946,7 +981,10 @@ async def _deliver_lifecycle_side_effect(
         if status != "cleared":
             raise RuntimeError(f"chat waiting cleanup returned {status}")
         await _wake_chat_sessions(
-            db, redis, {session_id for session_id, _ in participants}
+            db,
+            redis,
+            {session_id for session_id, _ in participants},
+            changes=payload.get("changes", ()),
         )
         return int(cleared_count or 0), 0
     if effect_kind == "presence_clear":
@@ -1534,6 +1572,7 @@ async def apply_lifecycle_cascade(
             (
                 chat_participants,
                 chat_waiting_session_clear_count,
+                chat_changes,
             ) = await _cleanup_chat_participants(tx, agent_ids, targets.team_id)
             chat_participant_cleanup_count = len(chat_participants)
 
@@ -1584,6 +1623,7 @@ async def apply_lifecycle_cascade(
                 chat_participants,
                 presence_ids,
                 team_id=outbox_team_id,
+                chat_changes=chat_changes,
             )
             await _enqueue_lifecycle_side_effects(
                 tx,
