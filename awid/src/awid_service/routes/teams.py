@@ -28,7 +28,9 @@ from awid.dns_auth import (
 from awid.dns_auth import validate_did_key as _validate_did_key
 from awid.pagination import encode_cursor, validate_pagination_params
 from awid.ratelimit import (
+    SignerCharge,
     count_signer,
+    write_with_signer_charge,
     AWID_SERVICE_TOKEN_HEADER,
     rate_limit_dep,
     trusted_service_token_matches,
@@ -1688,73 +1690,77 @@ async def publish_team_server(
     _validate_team_name_path(name)
     body = await _team_server_body(request)
     db = db_infra.get_manager("aweb")
-    async with db.transaction() as tx:
-        team = await tx.fetch_one(
-            """
-            SELECT team_uuid, team_did_key FROM {{tables.teams}}
-            WHERE domain = $1 AND name = $2 AND deleted_at IS NULL
-            FOR UPDATE
-            """,
-            domain,
-            name,
-        )
-        if team is None:
-            raise _team_server_not_found()
-        try:
-            verified = verify_team_server_record(
-                body.record,
+
+    async def write(charge: SignerCharge) -> TeamServerRecordBody:
+        async with db.transaction() as tx:
+            team = await tx.fetch_one(
+                """
+                SELECT team_uuid, team_did_key FROM {{tables.teams}}
+                WHERE domain = $1 AND name = $2 AND deleted_at IS NULL
+                FOR UPDATE
+                """,
+                domain,
+                name,
+            )
+            if team is None:
+                raise _team_server_not_found()
+            try:
+                verified = verify_team_server_record(
+                    body.record,
+                    body.signature,
+                    team_id=build_team_id(domain, name),
+                    current_team_did_key=team["team_did_key"],
+                    now=datetime.now(timezone.utc),
+                )
+            except TeamServerRecordError as exc:
+                raise _team_server_refusal(exc.code) from exc
+            try:
+                validate_delivery_origin(verified.audience)
+            except ValueError as exc:
+                raise _team_server_refusal("server_url_invalid") from exc
+            record_json = canonical_json_bytes(body.record).decode("utf-8")
+            stored = await tx.fetch_one(
+                """
+                SELECT record_json, signature, issued_at FROM {{tables.team_server_records}}
+                WHERE team_uuid = $1
+                FOR UPDATE
+                """,
+                team["team_uuid"],
+            )
+            if stored is not None:
+                if (
+                    stored["record_json"] == record_json
+                    and stored["signature"] == body.signature
+                ):
+                    return body
+                if verified.issued_at <= stored["issued_at"]:
+                    raise _team_server_refusal("not_newer")
+            # Anyone can resend a published record, so only a new one is the team's.
+            await charge(f"team:{team['team_uuid']}")
+            await tx.execute(
+                """
+                INSERT INTO {{tables.team_server_records}} (
+                    team_uuid, record_json, signature, team_did_key, server_url, issued_at, updated_at
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, NOW())
+                ON CONFLICT (team_uuid) DO UPDATE SET
+                    record_json = EXCLUDED.record_json,
+                    signature = EXCLUDED.signature,
+                    team_did_key = EXCLUDED.team_did_key,
+                    server_url = EXCLUDED.server_url,
+                    issued_at = EXCLUDED.issued_at,
+                    updated_at = NOW()
+                """,
+                team["team_uuid"],
+                record_json,
                 body.signature,
-                team_id=build_team_id(domain, name),
-                current_team_did_key=team["team_did_key"],
-                now=datetime.now(timezone.utc),
+                verified.team_did_key,
+                verified.server_url,
+                verified.issued_at,
             )
-        except TeamServerRecordError as exc:
-            raise _team_server_refusal(exc.code) from exc
-        try:
-            validate_delivery_origin(verified.audience)
-        except ValueError as exc:
-            raise _team_server_refusal("server_url_invalid") from exc
-        record_json = canonical_json_bytes(body.record).decode("utf-8")
-        stored = await tx.fetch_one(
-            """
-            SELECT record_json, signature, issued_at FROM {{tables.team_server_records}}
-            WHERE team_uuid = $1
-            FOR UPDATE
-            """,
-            team["team_uuid"],
-        )
-        if stored is not None:
-            if (
-                stored["record_json"] == record_json
-                and stored["signature"] == body.signature
-            ):
-                return body
-            if verified.issued_at <= stored["issued_at"]:
-                raise _team_server_refusal("not_newer")
-        # Anyone can resend a published record, so only a new one is the team's.
-        await count_signer(request, f"team:{team['team_uuid']}")
-        await tx.execute(
-            """
-            INSERT INTO {{tables.team_server_records}} (
-                team_uuid, record_json, signature, team_did_key, server_url, issued_at, updated_at
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, NOW())
-            ON CONFLICT (team_uuid) DO UPDATE SET
-                record_json = EXCLUDED.record_json,
-                signature = EXCLUDED.signature,
-                team_did_key = EXCLUDED.team_did_key,
-                server_url = EXCLUDED.server_url,
-                issued_at = EXCLUDED.issued_at,
-                updated_at = NOW()
-            """,
-            team["team_uuid"],
-            record_json,
-            body.signature,
-            verified.team_did_key,
-            verified.server_url,
-            verified.issued_at,
-        )
-    return body
+        return body
+
+    return await write_with_signer_charge(request, write)
 
 
 @router.get(

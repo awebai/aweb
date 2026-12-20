@@ -12,17 +12,71 @@ import asyncio
 
 import pytest
 import pytest_asyncio
+from asyncpg import LockNotAvailableError
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
 from httpx import ASGITransport, AsyncClient
+from pgdbm import AsyncDatabaseManager
 
+from awid.db_config import build_database_config
 from aweb.connection_scope import (
     ConnectionScopeMiddleware,
     DatabaseManager,
     connection_scope,
 )
+from aweb.db import DatabaseInfra
 
 _LOCK_KEY = 815_004
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("borrowed_timeout", "expected_timeout"),
+    [(None, "5s"), ("0", "5s"), ("200ms", "200ms")],
+    ids=["owned", "borrowed-unset", "borrowed-configured"],
+)
+async def test_native_transactions_bound_advisory_lock_waits(
+    shared_test_database, monkeypatch, borrowed_timeout, expected_timeout
+):
+    dsn = shared_test_database.config.get_dsn()
+    monkeypatch.setenv("AWEB_DATABASE_URL", dsn)
+    monkeypatch.delenv("AWEB_DATABASE_URL_FILE", raising=False)
+    borrowed = None
+    if borrowed_timeout is not None:
+        borrowed = await AsyncDatabaseManager.create_shared_pool(
+            build_database_config(
+                connection_string=dsn,
+                min_connections=1,
+                max_connections=1,
+                server_settings={"lock_timeout": borrowed_timeout},
+            )
+        )
+    infra = DatabaseInfra()
+    try:
+        await infra.initialize(shared_pool=borrowed, run_migrations=False)
+        manager = infra.get_manager()
+        async with shared_test_database.pool.acquire() as holder, holder.transaction():
+            await holder.execute("SELECT pg_advisory_xact_lock($1)", _LOCK_KEY)
+            with pytest.raises(LockNotAvailableError):
+                async with asyncio.timeout(9):
+                    async with manager.transaction() as tx:
+                        await tx.execute(
+                            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
+                        )
+                        applied_timeout = await tx.fetch_value("SHOW lock_timeout")
+                        await tx.execute("SELECT pg_advisory_xact_lock($1)", _LOCK_KEY)
+
+        assert applied_timeout == expected_timeout
+        async with manager.transaction() as tx:
+            assert await tx.fetch_value(
+                "SELECT pg_try_advisory_xact_lock($1)", _LOCK_KEY
+            )
+        if borrowed is not None:
+            assert await borrowed.fetchval("SHOW lock_timeout") == borrowed_timeout
+    finally:
+        await infra.close()
+        if borrowed is not None:
+            await borrowed.close()
 
 
 @pytest.fixture
