@@ -12,7 +12,4 @@ ALLOWLIST: dict[str, str] = {
     "aweb/lifecycle.py:replay_lifecycle_side_effects": "aweb-aegq.2.3",
     # The retirement cascade reads presence and grant standing under its locks (PR 457).
     "aweb/lifecycle.py:apply_lifecycle_cascade": "aweb-aegq.2.4",
-    # The presence sweep holds the stage owner's transaction across its reads (PR 461).
-    "aweb/maintenance.py:run_native_maintenance": "aweb-aegq.2.5",
-    "aweb/presence_transitions.py:reconcile_presence": "aweb-aegq.2.5",
 }
