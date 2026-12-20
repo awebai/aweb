@@ -214,18 +214,45 @@ export function main(argv, { out = (line) => console.log(line), err = (line) => 
 
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
+/** A file's temporary copy has a fixed name, so a later collect removes one an interrupted collect left. */
+const temporaryOf = (path) => `${path}.tmp`;
+
 function writeAtomically(path, text) {
-  const temporary = `${path}.${process.pid}.tmp`;
+  const temporary = temporaryOf(path);
   try { writeFileSync(temporary, text); renameSync(temporary, path); }
   finally { rmSync(temporary, { force: true }); }
+}
+
+const HASH = /^[0-9a-f]{64}$/;
+const sameKeys = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value)
+  && Object.keys(value).sort().join() === [...keys].sort().join();
+
+/** The problem with a record read from the checkout, or "" when it is one this script writes: exact keys, hashes, entry names, each name once. */
+export function journalProblem(journal) {
+  if (!sameKeys(journal, ["before", "after", "entries"])) return "it is not an object with exactly before, after and entries";
+  if (!HASH.test(journal.before) || !HASH.test(journal.after)) return "before and after must be SHA-256 hex digests";
+  if (!Array.isArray(journal.entries) || !journal.entries.length) return "entries must be a non-empty list";
+  const names = new Set();
+  for (const entry of journal.entries) {
+    if (!sameKeys(entry, ["name", "sha256"])) return "each entry must have exactly name and sha256";
+    if (typeof entry.name !== "string" || !ENTRY_NAME.test(entry.name)) return `entry name ${JSON.stringify(entry.name)} is not an entry file name`;
+    if (!HASH.test(entry.sha256)) return `entry ${entry.name}: sha256 must be a SHA-256 hex digest`;
+    if (names.has(entry.name)) return `entry ${entry.name} appears twice`;
+    names.add(entry.name);
+  }
+  return "";
 }
 
 /** Remove a published collect's entry files, then its record, then changelog/ once empty. A file that differs from the one collected is refused, not removed. */
 function removeCollected(root, journal) {
   const dir = entriesDir(root);
+  const dirStat = lstatSync(dir, { throwIfNoEntry: false });
+  if (dirStat && !dirStat.isDirectory()) throw new Error("changelog is not a directory");
   for (const entry of journal.entries) {
     const file = join(dir, entry.name);
-    if (!existsSync(file)) continue;
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) continue;
+    if (!stat.isFile()) throw new Error(`changelog/${entry.name} is not a regular file; nothing of it was removed`);
     if (sha256(readFileSync(file)) !== entry.sha256) throw new Error(`changelog/${entry.name} changed since it was collected; it is in CHANGELOG.md as collected: remove or rename the file yourself`);
     rmSync(file);
   }
@@ -237,8 +264,12 @@ function removeCollected(root, journal) {
 function finishInterrupted(root, path, { out, err }) {
   let journal;
   try { journal = JSON.parse(readFileSync(journalPath(root), "utf8")); } catch (error) { err(`refused: .changelog-collect.json cannot be read (${error.message}); nothing was written or removed`); return 2; }
+  const problem = journalProblem(journal);
+  if (problem) { err(`refused: .changelog-collect.json is not a collect's record: ${problem}; nothing was written or removed`); return 2; }
   const current = sha256(readFileSync(path));
+  const removeTemporaries = () => { for (const leftover of [temporaryOf(journalPath(root)), temporaryOf(path)]) rmSync(leftover, { force: true }); };
   if (current === journal.before) {
+    removeTemporaries();
     rmSync(journalPath(root));
     out("an earlier collect stopped before writing CHANGELOG.md: starting again");
     return 0;
@@ -247,7 +278,7 @@ function finishInterrupted(root, path, { out, err }) {
     err("refused: an earlier collect did not finish and CHANGELOG.md has changed since; compare it with .changelog-collect.json's entries, then remove that file; nothing was written or removed");
     return 2;
   }
-  try { removeCollected(root, journal); } catch (error) { err(`refused: finishing an earlier collect: ${error.message}`); return 2; }
+  try { removeTemporaries(); removeCollected(root, journal); } catch (error) { err(`refused: finishing an earlier collect: ${error.message}`); return 2; }
   out(`an earlier collect had written CHANGELOG.md: its entry files are removed (${journal.entries.map((entry) => entry.name).join(", ")})`);
   return 0;
 }
