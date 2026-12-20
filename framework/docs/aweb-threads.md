@@ -122,18 +122,22 @@ the thread, and it refuses `parent_requires_agent` for a person and for an
 agent that it cannot verify. A parent that it cannot read (another agent's
 thread with the person) is sent with no loop check. On read it gives no
 `parent_conversation_id` for a stored parent line that names the thread
-itself or comes back to it. When a newer parent line could not be verified
-now (DNS, the registry's route, its refusal or its rate limit), the thread
-keeps its last verified parent, or none, and the `thread` object's
-`parent_unverified` is `{message_id, status, http_status?}`: the line,
-`verification_stale`, and the HTTP status of the failed read when it was an
-HTTP answer (429, the rate limit). It is `null` when nothing is pending. A
-`parent: none` that could not be verified sets it too. It is in every output
-of the thread state (`mail show`, `mail threads --state`, and the answers of
-ask, answer, withdraw, resolve and reopen); `aweb mail sync` prints no
-thread state. A thread with `parent_unverified` and no parent may still have
-one: an app keeps the parent that it held, and does not take such a thread
-as a top thread.
+itself or comes back to it. Beside `parent_conversation_id`, the `thread`
+object has `parent_source_id`, the message ID of the last verified parent
+line, whether it set or cleared the parent: a parent with its source is a
+set parent, a source alone is a verified clear (or a parent that the client
+dropped as a loop), and neither means no verified line yet. When a newer parent line's evidence
+could not be got now (DNS, the registry's route, its refusal or its rate
+limit), the parent and its source stay, and `parent_check` is
+`{message_id, status: "unavailable"}`, with that line. A `parent: none`
+whose evidence could not be got sets it too, and takes nothing away. A
+later verified line removes it. Both are absent when they have no value;
+the HTTP status of the failed read is never in them. They are in every
+output of the thread state (`mail show`, `mail threads --state`, and the
+answers of ask, answer, withdraw, resolve and reopen); `aweb mail sync`
+prints no thread state. A thread with `parent_check` and no parent may still
+have one: an app keeps the parent that it held, and does not take such a
+thread as a top thread.
 
 The client reads a parent only from a verified mail of the thread's own
 agent: the one agent that the person's thread is with. Read as that agent,
