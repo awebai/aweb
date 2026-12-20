@@ -30,6 +30,29 @@ type Status struct {
 	// RegistrationFaults lists registry files the broker could not use. Each
 	// is skipped; every other registration is still served.
 	RegistrationFaults []RegistrationFault `json:"registration_faults,omitempty"`
+	// KeyHolder is what this service's team key holder holds, or why it holds
+	// none, and its last error: the one read-only answer to what a running
+	// holder does. Absent until the holder has started.
+	KeyHolder *KeyHolderStatus `json:"key_holder,omitempty"`
+}
+
+// KeyHolderStatus is the key holder's state, as it reports it. It names teams
+// and registries, never a key.
+type KeyHolderStatus struct {
+	// Teams are the teams whose keys it holds, each with the registry it
+	// reads the team at.
+	Teams []KeyHolderTeam `json:"teams"`
+	// None says why it holds no team's key, when it holds none.
+	None string `json:"none,omitempty"`
+	// LastError is the last failure it logged, and LastErrorAt when.
+	LastError   string    `json:"last_error,omitempty"`
+	LastErrorAt time.Time `json:"last_error_at,omitzero"`
+}
+
+// KeyHolderTeam is one team whose key a holder holds.
+type KeyHolderTeam struct {
+	TeamID   string `json:"team_id"`
+	Registry string `json:"registry"`
 }
 
 // RegistrationFault is one registry file that does not parse or names no

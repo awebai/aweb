@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/ed25519"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -100,13 +101,49 @@ func TestGrantSeatIsRefusedOnceItsResidentRevokes(t *testing.T) {
 	if run := s.run(t, s.resident, "revoke", s.grantID); run.exit != 0 {
 		t.Fatalf("the resident revokes: exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
 	}
+	s.requireEveryMessagingCommandRefused(t, source.MessageID, "grant_revoked")
+}
+
+// aweb-adyx.11.12: a seat whose grant expired names that under its own code
+// from every messaging command, before any request, with no retry advice.
+func TestGrantSeatNamesAnExpiredGrantUnderItsCode(t *testing.T) {
+	s := newSeatWorld(t)
+	source, err := s.bobSDK.SendMessage(s.ctx, &awid.SendMessageRequest{ToDID: didOf(s.key), Subject: "plans", Body: "what next?"})
+	if err != nil {
+		t.Fatalf("bob sends: %v", err)
+	}
+	grant, err := awconfig.LoadGrantHome(s.seat.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant.ExpiresAt = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	if err := awconfig.SaveGrantHomeTo(filepath.Join(s.seat.Root, standinghome.GrantFile), grant); err != nil {
+		t.Fatal(err)
+	}
+	s.requireEveryMessagingCommandRefused(t, source.MessageID, "grant_expired")
+}
+
+// requireEveryMessagingCommandRefused runs each mail and chat command from the
+// seat and requires the grant's end under code: the --json error envelope's
+// code, the code in the text, and no advice to retry or to try another
+// address, which cannot help a grant that ended.
+func (s *seatWorld) requireEveryMessagingCommandRefused(t *testing.T, messageID, code string) {
+	t.Helper()
 	for _, args := range [][]string{
-		{"mail", "send", "--to", "bob", "--subject", "after", "--body-file", bodyFile(t, "after the revoke"), "--json"},
+		{"mail", "send", "--to", "bob", "--subject", "after", "--body-file", bodyFile(t, "after the end"), "--json"},
 		{"mail", "inbox", "--json"},
+		{"mail", "show", "--message-id", messageID, "--json"},
+		{"mail", "reply", messageID, "--body-file", bodyFile(t, "a late reply"), "--json"},
+		{"chat", "send-and-wait", "bob", "--wait", "5", "--body-file", bodyFile(t, "ping"), "--json"},
+		{"chat", "pending", "--json"},
 	} {
 		run := s.runSeat(t, args...)
-		if run.exit == 0 || !strings.Contains(string(run.stdout)+string(run.stderr), "grant revoked") {
-			t.Fatalf("%v from a revoked seat: exit %d\nstdout: %s\nstderr: %s", args[:2], run.exit, run.stdout, run.stderr)
+		var envelope cliErrorEnvelope
+		decodeErr := json.Unmarshal(run.stdout, &envelope)
+		text := string(run.stderr)
+		if run.exit == 0 || decodeErr != nil || envelope.Error.Code != code || !strings.Contains(text, code) ||
+			strings.Contains(strings.ToLower(text+envelope.Error.Message), "retry") || strings.Contains(text, "full address") {
+			t.Fatalf("%v from a seat whose grant ended (%s): exit %d\nstdout: %s\nstderr: %s", args[:2], code, run.exit, run.stdout, run.stderr)
 		}
 	}
 }

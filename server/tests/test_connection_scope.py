@@ -22,7 +22,10 @@ from awid.db_config import build_database_config
 from aweb.connection_scope import (
     ConnectionScopeMiddleware,
     DatabaseManager,
+    connection_held,
+    connection_holders,
     connection_scope,
+    track_connection_holders,
 )
 from aweb.db import DatabaseInfra
 
@@ -468,3 +471,47 @@ async def test_a_request_memo_is_gone_for_its_streaming_body():
     ) as client:
         response = await client.get("/stream")
     assert response.text == "True"
+
+
+# aweb-aegq.2.9: which connections this task holds, so a guard can tell a
+# network call made while one is held. A transaction and an explicit acquire
+# hold theirs for as long as they are open; a scope lends its connection only
+# for the statement that borrows it, so between statements nothing is held.
+@pytest.mark.asyncio
+async def test_a_transaction_and_an_acquire_hold_a_connection_until_they_end(managers):
+    aweb_db, _ = managers
+    assert not connection_held()
+    async with aweb_db.transaction() as tx:
+        await tx.execute("SELECT 1")
+        assert connection_held()
+    assert not connection_held()
+    async with aweb_db.acquire() as connection:
+        await connection.execute("SELECT 1")
+        assert connection_held()
+    assert not connection_held()
+
+
+@pytest.mark.asyncio
+async def test_a_scope_holds_nothing_between_its_statements(managers):
+    aweb_db, _ = managers
+    async with connection_scope():
+        await aweb_db.execute("SELECT 1")
+        assert not connection_held()
+        async with aweb_db.transaction():
+            assert connection_held()
+        assert not connection_held()
+
+
+@pytest.mark.asyncio
+async def test_holders_name_the_code_that_holds_each_connection(managers):
+    aweb_db, _ = managers
+    # Put back the reader the guard installed, or the guard is off for every
+    # later test in this process.
+    installed = track_connection_holders(lambda: "the holder")
+    try:
+        async with aweb_db.transaction():
+            async with aweb_db.acquire():
+                assert connection_holders() == ("the holder", "the holder")
+        assert connection_holders() == ()
+    finally:
+        track_connection_holders(installed)

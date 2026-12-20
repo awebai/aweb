@@ -2,10 +2,39 @@
 
 ## Unreleased
 
+- A start whose team's key holder never answers now says why: once the
+  60-second request ends, `aweb id team add-member --key-holder` (and the
+  start that runs it) says the holder's computer did not answer, and that
+  `aweb wake service status` and `aweb wake service install` on that computer
+  show and start the holder. The code (`seat_binding_unavailable`) and the
+  retry of the same admission are unchanged.
+- A start into a team whose service no key holder has ever asked stops after
+  nine seconds with `key_holder_unseen`, naming the computer whose wake service
+  to start, instead of waiting out the request. The wake service's key holder
+  logs once as it starts which teams it holds and at which registry, or that
+  it holds none and where it looked. The broker keeps that, with the holder's
+  last error and its time, in its `status.json` (`key_holder`), and
+  `aweb wake service status` shows it, so a running holder can be asked what
+  it holds.
+- A team service without the admission-request routes (one older than the
+  client) now gives `key_holder_unsupported` at once to a start, and the
+  holder logs and reports that its service does not support key-holder
+  admission, where both used to wait or repeat an unexplained 404.
+- A grant seat's mail and chat commands report a grant that ended under its
+  own code, in the `--json` error code and the text: `grant_revoked`,
+  `grant_expired`, `grant_subject_inactive` or `grant_issuer_revoked`, the
+  codes the event stream closes with. They used to report `http_error`, and a
+  send blamed the recipient lookup and advised a retry. The server now
+  refuses a grant request whose subject is no longer active with `403 grant
+  subject identity is not active` instead of the generic `identity grant
+  rejected`.
 - AWID refuses a signed initial registration whose `state_hash` is not the
   canonical state of its `did_aw` and key (`400 state_hash mismatch`), before
   storing anything. Such an entry used to be accepted beside the canonical
   hash, leaving a log no verifier could check.
+- AWID's default in-process rate limiter keeps each count until its own window
+  ends. A minute-bucket read used to prune hour-long counts too, so one cheap
+  read a minute reset limits such as 10 registrations an hour.
 - Live drafts of a mail (this fork). `POST
   /v1/messages/conversations/{conversation_id}/draft` shows the other
   participants of a mail conversation a mail while its author writes it: the

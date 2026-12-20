@@ -25,6 +25,7 @@ from aweb.messaging.mail_storage import (
     EncryptedMailContent,
 )
 
+from aweb.connection_scope import connection_scope
 from aweb.db import TransactionInfra
 from aweb.federation.errors import FederationPolicyRefused
 from aweb.request_evidence import (
@@ -878,57 +879,68 @@ async def deliver_federation_mutation_outbox(
 ) -> int:
     """Replay the least-attempted pending rows before retrying older failures.
 
-    docs/aw-hooks-sot.md:83-88 requires durable at-least-once recovery. A
-    permanently failing batch cannot prevent an untried neighbour from running.
-    Row locks still coordinate concurrent workers; callback order is not a
-    conversation-delivery ordering guarantee.
+    A committed claim releases the row and connection before the callback.
+    The lease allows crash recovery, and the attempt number fences settlement
+    after another worker takes over. Delivery remains at least once.
     """
     delivered = 0
-    async with manager.transaction() as tx:
-        rows = await tx.fetch_all(
-            """
-            SELECT outbox_id, event_type, payload_json
-            FROM {{tables.federation_mutation_outbox}}
-            WHERE delivered_at IS NULL
-            ORDER BY attempt_count, created_at, outbox_id
-            FOR UPDATE SKIP LOCKED
-            LIMIT $1
-            """,
-            limit,
-        )
-        for row in rows:
-            payload = _decode_json(row["payload_json"])
-            try:
-                outcome = await callback(row["event_type"], payload)
-                if isinstance(outcome, MutationDeliveryOutcome):
-                    outcome.require_delivery()
-            except Exception as exc:
-                logger.warning(
-                    "Federation mutation outbox delivery failed failure_type=%s",
-                    type(exc).__name__,
-                    extra={"outbox_id": str(row["outbox_id"])},
-                )
-                await tx.execute(
-                    """
-                    UPDATE {{tables.federation_mutation_outbox}}
-                    SET attempt_count = attempt_count + 1,
-                        last_error = $2
-                    WHERE outbox_id = $1 AND delivered_at IS NULL
-                    """,
-                    row["outbox_id"],
-                    type(exc).__name__,
-                )
-                continue
-            await tx.execute(
+    attempted: list[UUID] = []
+    for _ in range(limit):
+        async with connection_scope() as connections:
+            row = await manager.fetch_one(
                 """
-                UPDATE {{tables.federation_mutation_outbox}}
-                SET delivered_at = clock_timestamp(),
-                    attempt_count = attempt_count + 1,
-                    last_error = NULL
-                WHERE outbox_id = $1 AND delivered_at IS NULL
+                WITH candidate AS (
+                    SELECT outbox_id
+                    FROM {{tables.federation_mutation_outbox}}
+                    WHERE delivered_at IS NULL
+                      AND (claim_expires_at IS NULL OR claim_expires_at <= statement_timestamp())
+                      AND outbox_id <> ALL($1::uuid[])
+                    ORDER BY attempt_count, created_at, outbox_id
+                    FOR UPDATE SKIP LOCKED
+                    LIMIT 1
+                )
+                UPDATE {{tables.federation_mutation_outbox}} AS outbox
+                SET attempt_count = outbox.attempt_count + 1,
+                    claim_expires_at = clock_timestamp() + INTERVAL '2 minutes'
+                FROM candidate
+                WHERE outbox.outbox_id = candidate.outbox_id
+                RETURNING outbox.outbox_id, outbox.event_type, outbox.payload_json, outbox.attempt_count
                 """,
-                row["outbox_id"],
+                attempted,
             )
+            # Immediate replay may borrow the HTTP request's connection.
+            await connections.park()
+        if row is None:
+            break
+        attempted.append(row["outbox_id"])
+        failure = None
+        try:
+            outcome = await callback(
+                row["event_type"], _decode_json(row["payload_json"])
+            )
+            if isinstance(outcome, MutationDeliveryOutcome):
+                outcome.require_delivery()
+        except Exception as exc:  # noqa: BLE001 - host callbacks can raise any ordinary exception.
+            failure = type(exc).__name__
+            logger.warning(
+                "Federation mutation outbox delivery failed failure_type=%s",
+                failure,
+                extra={"outbox_id": str(row["outbox_id"])},
+            )
+        settled = await manager.fetch_value(
+            """
+            UPDATE {{tables.federation_mutation_outbox}}
+            SET delivered_at = CASE WHEN $3::text IS NULL THEN clock_timestamp() END,
+                claim_expires_at = NULL,
+                last_error = $3
+            WHERE outbox_id = $1 AND attempt_count = $2 AND delivered_at IS NULL
+            RETURNING TRUE
+            """,
+            row["outbox_id"],
+            row["attempt_count"],
+            failure,
+        )
+        if settled and failure is None:
             delivered += 1
     return delivered
 

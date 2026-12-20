@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/signaturewire"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/wake"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
 )
 
@@ -82,6 +84,21 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 	asked, err := os.ReadFile(file + ".request")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// No holder has ever asked for this team's requests. Past a short grace, for a
+	// holder that has only just started, the request is refused with a code of its
+	// own that says what to start, rather than waited out.
+	unseen := func() commandRun {
+		seatEvidenceNow = func() time.Time { return time.Now().Add(keyHolderUnseen) }
+		defer func() { seatEvidenceNow = time.Now }()
+		return w.askHolder(t, key, file)
+	}()
+	refused(unseen, 2, codeKeyHolderUnseen, "No key holder has ever asked for the requests of main")
+	if message, _ := unseen.refusal(t)["message"].(string); !strings.Contains(message, "aweb wake service install") {
+		t.Fatalf("the refusal does not say what to start: %s", message)
+	}
+	if again, err := os.ReadFile(file + ".request"); err != nil || !bytes.Equal(again, asked) {
+		t.Fatalf("the refusal changed the retained request: %v", err)
 	}
 	// With its founder at work in the home, the computer leaves it waiting.
 	holder.logf = func(string, ...any) {}
@@ -177,8 +194,16 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 				t.Errorf("without a signed answer: exit %d, %s%s", run.exit, run.stdout, run.stderr)
 				return
 			}
-			if out := run.refusal(t); out["code"] != codeSeatBindingUnavailable || !strings.Contains(out["message"].(string), file) {
+			out := run.refusal(t)
+			if out["code"] != codeSeatBindingUnavailable || !strings.Contains(out["message"].(string), file) {
 				t.Errorf("without a signed answer: %v", out)
+			}
+			// A start passes this message to whoever started the agent, often the founder on
+			// the holder's own computer: it says the holder did not answer and how to see why.
+			for _, says := range []string{"did not answer within 60s", "aweb wake service status", "aweb wake service install"} {
+				if message, _ := out["message"].(string); !strings.Contains(message, says) {
+					t.Errorf("without a signed answer, the message does not say %q: %s", says, message)
+				}
 			}
 		}
 		t.Run("expires while the service answers", func(t *testing.T) {
@@ -391,6 +416,33 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 		}
 	})
 
+	// A service older than this client has no admission-request routes: the
+	// real server answers its uncoded 404 for a path it does not serve. Both
+	// sides say so at once rather than wait or poll in silence.
+	older := w.op.base + "/older"
+	t.Run("a service without key-holder admission refuses the request at once", func(t *testing.T) {
+		binding, other := w.handedOff(t, "7b8c9d0e-1f2a-4b3c-8d4e-6f7a8b9c0d1e")
+		team := binding["team"].(map[string]any)
+		team["api_base"] = older
+		file := w.admitEffect(t, binding, other, admitAttempt)
+		refused(w.askHolder(t, other, file), 2, codeKeyHolderUnsupported, "does not support key-holder admission")
+	})
+
+	t.Run("a holder whose service lacks key-holder admission says so, once, and reports it", func(t *testing.T) {
+		var logged []string
+		holder := newTeamKeyHolder(w.op.stack.TXTResolver(), func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+		var reported []wake.KeyHolderStatus
+		holder.report = func(state wake.KeyHolderStatus) { reported = append(reported, state) }
+		holder.services[w.binding.Team.ID] = heldService{base: older, origin: w.op.origin, readAt: time.Now()}
+		holder.answerAll(ctx)
+		if len(logged) != 1 || !strings.Contains(logged[0], "does not support key-holder admission") {
+			t.Fatalf("it said %q", logged)
+		}
+		if len(reported) != 1 || !strings.Contains(reported[0].LastError, "does not support key-holder admission") {
+			t.Fatalf("it reported %+v", reported)
+		}
+	})
+
 	t.Run("a service out of reach is asked again", func(t *testing.T) {
 		binding, other := w.handedOff(t, "5f6a7b8c-9d0e-4f1a-8b1c-4d5e6f7a8b9c")
 		team := binding["team"].(map[string]any)
@@ -412,6 +464,8 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 	t.Run("a holder leaves a service that fails it alone for a while", func(t *testing.T) {
 		var logged []string
 		failing := newTeamKeyHolder(w.op.stack.TXTResolver(), func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+		var reported []wake.KeyHolderStatus
+		failing.report = func(state wake.KeyHolderStatus) { reported = append(reported, state) }
 		failing.services[w.binding.Team.ID] = heldService{base: "http://localhost:1", origin: "http://localhost:1", readAt: time.Now()}
 		var until []time.Time
 		for range 2 {
@@ -420,6 +474,24 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 		}
 		if until[0].IsZero() || until[1] != until[0] || len(logged) != 1 {
 			t.Fatalf("it rests until %v and said %q", until, logged)
+		}
+		// The error it logged is kept, with its time, for the status file.
+		if len(reported) != 1 || !strings.HasPrefix(reported[0].LastError, w.binding.Team.ID+" ") || reported[0].LastErrorAt.IsZero() {
+			t.Fatalf("it reported %+v", reported)
+		}
+	})
+
+	t.Run("a holder says once, as it starts, which teams it holds and where", func(t *testing.T) {
+		var logged []string
+		starting := newTeamKeyHolder(w.op.stack.TXTResolver(), func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+		var reported []wake.KeyHolderStatus
+		starting.report = func(state wake.KeyHolderStatus) { reported = append(reported, state) }
+		starting.announce()
+		if len(logged) != 1 || !strings.Contains(logged[0], w.binding.Team.ID+" at "+w.binding.Team.RegistryURL) {
+			t.Fatalf("it said %q", logged)
+		}
+		if len(reported) != 1 || !slices.Contains(reported[0].Teams, wake.KeyHolderTeam{TeamID: w.binding.Team.ID, Registry: w.binding.Team.RegistryURL}) || reported[0].None != "" {
+			t.Fatalf("it reported %+v", reported)
 		}
 	})
 
@@ -465,4 +537,45 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A holder that finds no founding says so once as it starts, naming where it
+// looked, rather than polling nothing in silence.
+func TestKeyHolderWithNoFoundingSaysSo(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	var logged []string
+	var reported []wake.KeyHolderStatus
+	holder := newTeamKeyHolder(nil, func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+	holder.report = func(state wake.KeyHolderStatus) { reported = append(reported, state) }
+	holder.announce()
+	if len(logged) != 1 || !strings.Contains(logged[0], "holds no team's key") || !strings.Contains(logged[0], filepath.Join(home, ".config", "aw", "founder")) {
+		t.Fatalf("it said %q", logged)
+	}
+	if len(reported) != 1 || len(reported[0].Teams) != 0 || !strings.Contains(reported[0].None, filepath.Join(home, ".config", "aw", "founder")) {
+		t.Fatalf("it reported %+v", reported)
+	}
+}
+
+// `aweb wake service status` says what the running holder reported.
+func TestWakeServiceStatusShowsTheKeyHolder(t *testing.T) {
+	at := time.Date(2026, 12, 19, 22, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		holder *wake.KeyHolderStatus
+		says   []string
+	}{
+		{nil, []string{"has reported nothing"}},
+		{&wake.KeyHolderStatus{None: "no completed founding under /h/.config/aw/founder"}, []string{"holds no team's key: no completed founding under /h/.config/aw/founder."}},
+		{&wake.KeyHolderStatus{Teams: []wake.KeyHolderTeam{{TeamID: "main:example.org", Registry: "https://api.example.org"}}, LastError: "main:example.org refused", LastErrorAt: at},
+			[]string{"holds main:example.org, read at https://api.example.org.", "last error, at 2026-12-19T22:00:00Z: main:example.org refused"}},
+	} {
+		said := keyHolderLines(c.holder)
+		for _, says := range c.says {
+			if !strings.Contains(said, says) {
+				t.Errorf("for %+v it says %q, not %q", c.holder, said, says)
+			}
+		}
+	}
 }
