@@ -195,11 +195,11 @@ func beginMachineCustodyDrain(dir string, initialize bool, authorize func(func()
 	if err != nil {
 		return nil, err
 	}
+	// A change that did not complete still ends its drain, keeping the
+	// recorded runs: otherwise admission and every later change would stay
+	// refused with nothing to resolve them.
 	finish := func(completed bool) error {
-		if !completed {
-			return nil
-		}
-		return finishMachineCustodyDrain(dir, index.Drain, true)
+		return finishMachineCustodyDrain(dir, index.Drain, completed)
 	}
 	for id, dep := range index.Runs {
 		if err := dep.closed(); err != nil {
