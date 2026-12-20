@@ -3,26 +3,33 @@
 The statements a send runs do not grow with the session's participants, and
 every per-recipient decision is the one the per-recipient reads made: the
 same refusal, with the same status and message, at the same recipient.
+Members are admitted through registry writes and signed connect, sessions
+through the product's ensure_session, and policy through its own routes.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from unittest.mock import AsyncMock
+import json
 from uuid import uuid4
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 from pgdbm import AsyncDatabaseManager
 from pgdbm.core import TransactionManager
 
-from aweb.auth_context import MessagingAuth
-from aweb.identity_auth_deps import get_messaging_auth
-from did_key_fixtures import named_did_key
-from member_rows import member_name_prefix
-from test_chat_http import _build_test_app
+from awid.identity_observation import IdentityKind
+from awid.ratelimit import NoOpRateLimiter
+from aweb.application_state import application_registry_client
+from aweb.messaging.chat import ensure_session
+from messaging_actor_support import (
+    admit_messaging_actor,
+    archive_messaging_actor,
+    messaging_actor_headers,
+    register_messaging_team,
+    set_messaging_inbound_mode,
+)
+from test_dashboard_privacy import TEAM, privacy_stack
 
-TEAM = "backend:acme.com"
+DOMAIN = TEAM.split(":", 1)[1]
 _METHODS = (
     "execute",
     "execute_many",
@@ -56,231 +63,319 @@ class _Statements:
                 monkeypatch.setattr(cls, name, wrap(getattr(cls, name)))
 
 
-async def _team(db) -> None:
-    await db.execute(
-        """
-        INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key)
-        VALUES ($1, 'acme.com', 'backend', $2)
-        """,
-        TEAM,
-        named_did_key("zSetReadsTeam"),
+async def _admit(env, alias, *, human=False):
+    return await admit_messaging_actor(
+        env,
+        alias=alias,
+        team_id=TEAM,
+        address=f"{DOMAIN}/{alias}",
+        kind=IdentityKind.HUMAN if human else IdentityKind.UNKNOWN,
     )
 
 
-async def _member(
-    db,
-    session_id,
-    alias: str,
-    *,
-    inbound_mode: str = "open",
-    human: bool = False,
-    retired: bool = False,
-    did_aw: str | None = None,
-) -> None:
-    did_key = named_did_key(f"zSetReads{alias}")
-    # A row whose stable DID is not a did:aw has no readable inbound policy;
-    # it takes part by its key.
-    stable = did_aw if did_aw is not None else f"did:aw:{alias}"
-    participant = stable if stable.startswith("did:aw:") else did_key
-    await db.execute(
-        """
-        INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_aw, did_key, alias, address, inbound_mode,
-             did_aw_verified_key, name_prefix, agent_type, human_verified_key, deleted_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $4, $8, $9, $10, $11)
-        """,
-        uuid4(),
-        TEAM,
-        stable,
-        did_key,
-        alias,
-        f"acme.com/{alias}",
-        inbound_mode,
-        member_name_prefix(alias),
-        "human" if human else "agent",
-        did_key if human else None,
-        datetime.now(timezone.utc) if retired else None,
-    )
-    await db.execute(
-        "INSERT INTO {{tables.chat_participants}} (session_id, did, alias) VALUES ($1, $2, $3)",
-        session_id,
-        participant,
-        alias,
+def _row(actor, alias):
+    return {
+        "did": actor.stable_id,
+        "did_key": actor.did_key,
+        "agent_id": actor.agent_id,
+        "alias": alias,
+        "address": actor.address,
+    }
+
+
+async def _session(env, sender, members):
+    """members: (alias, actor) in the order they joined."""
+    return await ensure_session(
+        env.infra,
+        team_id=TEAM,
+        participant_rows=[_row(sender, sender.address.split("/", 1)[1])]
+        + [_row(actor, alias) for alias, actor in members],
+        created_by=sender.address.split("/", 1)[1],
     )
 
 
-async def _session(db) -> object:
-    session_id = uuid4()
-    await db.execute(
-        "INSERT INTO {{tables.chat_sessions}} (session_id, created_by) VALUES ($1, 'alice')",
-        session_id,
+async def _send(env, sender, session_id):
+    raw = json.dumps({"body": "hello"}).encode()
+    return await env.client.post(
+        f"/v1/chat/sessions/{session_id}/messages",
+        content=raw,
+        headers=messaging_actor_headers(sender, body=raw),
     )
-    await db.execute(
-        "INSERT INTO {{tables.chat_participants}} (session_id, did, alias) VALUES ($1, 'did:aw:alice', 'alice')",
-        session_id,
+
+
+async def _retire(env, actor):
+    await archive_messaging_actor(
+        env.db,
+        env.redis,
+        team_id=TEAM,
+        agent_id=actor.agent_id,
+        registry_client=application_registry_client(env.app.state),
     )
-    return session_id
 
 
-def _app(db):
-    app = _build_test_app(db, AsyncMock())
-
-    async def _alice():
-        return MessagingAuth(
-            did_key=named_did_key("z6MkAliceCurrent"),
-            did_aw="did:aw:alice",
-            address="acme.com/alice",
-        )
-
-    app.dependency_overrides[get_messaging_auth] = _alice
-    return app
-
-
-async def _send(app, session_id):
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        return await client.post(
-            f"/v1/chat/sessions/{session_id}/messages", json={"body": "hello"}
-        )
+def _prefix():
+    return "s" + uuid4().hex[:8]
 
 
 @pytest.mark.asyncio
 async def test_a_send_runs_the_same_statements_at_any_participant_count(
-    aweb_cloud_db, monkeypatch
+    shared_test_pool, monkeypatch
 ):
-    db = aweb_cloud_db.aweb_db
-    await _team(db)
-    app = _app(db)
-    statements = _Statements(monkeypatch)
-    counts = {}
-    for size in (2, 20, 200):
-        session_id = await _session(db)
-        for n in range(size - 1):
-            await _member(db, session_id, f"p{size}x{n:03d}")
-        statements.count = 0
-        statements.recording = True
-        response = await _send(app, session_id)
-        statements.recording = False
-        assert response.status_code == 200, response.text
-        counts[size] = statements.count
-    assert counts[2] == counts[20] == counts[200], counts
+    # Two hundred admissions; registry rate limits are not under test here.
+    async with privacy_stack(
+        shared_test_pool,
+        monkeypatch,
+        aliases=(),
+        registry_rate_limiter=NoOpRateLimiter(),
+    ) as env:
+        await register_messaging_team(env, team_id=TEAM)
+        prefix = _prefix()
+        sender = await _admit(env, f"{prefix}-sender")
+        statements = _Statements(monkeypatch)
+        counts = {}
+        members = []
+        for size in (2, 20, 200):
+            while len(members) < size - 1:
+                alias = f"{prefix}-p{len(members):03d}"
+                members.append((alias, await _admit(env, alias)))
+            session_id = await _session(env, sender, members)
+            statements.count = 0
+            statements.recording = True
+            response = await _send(env, sender, session_id)
+            statements.recording = False
+            assert response.status_code == 200, response.text
+            counts[size] = statements.count
+        assert counts[2] == counts[20] == counts[200], counts
 
 
-# Each group has one recipient that fails, between two that do not, so a
+# Each group has one recipient that differs, between two that do not, so a
 # set read that misattributed one recipient's rows to another would answer
-# differently. The expected answers are the per-recipient reads' answers.
-REFUSALS = {
-    "unreadable inbound policy": (
-        {"did_aw": "bravo-legacy"},
-        403,
-        {
-            "detail": "Recipient inbound policy is unavailable. Ask the recipient to reconnect or the server operator to check the recipient's policy.",
-            "reason": "recipient_policy_rejected",
-        },
-    ),
-    "contacts-only inbound policy": (
-        {"inbound_mode": "contacts_only"},
-        403,
-        {
-            "detail": "Recipient only accepts messages from exact active contacts. Ask the recipient to add your exact address as a contact or check their inbound policy.",
-            "reason": "recipient_policy_rejected",
-        },
-    ),
-    "retired human": (
-        {"human": True, "retired": True},
-        410,
-        {
-            "detail": {
-                "code": "participant_retired",
-                "message": "bravo has moved; start a new mail to bravo in backend:acme.com",
-            }
-        },
-    ),
-    "live verified human": (
-        {"human": True},
-        422,
-        {
-            "detail": "bravo is a person; aweb reaches people by mail: aw mail send --to bravo"
-        },
-    ),
-}
+# differently. The expected answers are the per-recipient reads' answers,
+# recorded from the code before aweb-aegq.4.23.
+def _person_refusal(names):
+    return {
+        "detail": f"{', '.join(names)} {'is a person' if len(names) == 1 else 'are people'}; aweb reaches people by mail: aw mail send --to {names[0]}",
+        "reason": "recipient_human_mail_only",
+        "retryable": False,
+        "recipients": list(names),
+    }
+
+
+DELIVERED = (200, {"delivered": True})
+
+
+def _answer(response):
+    body = response.json()
+    if response.status_code == 200:
+        return 200, {"delivered": body["delivered"]}
+    body.pop("correlation_id", None)
+    return response.status_code, body
+
+
+def _expected(case, bravo):
+    return {
+        "contacts-only inbound policy": (
+            403,
+            {
+                "detail": "Recipient only accepts messages from exact active contacts. Ask the recipient to add your exact address as a contact or check their inbound policy.",
+                "reason": "recipient_policy_rejected",
+            },
+        ),
+        "live verified human": (422, _person_refusal([bravo])),
+        # The lifecycle archive takes the member out of its chats, so the
+        # rest of the group is still reached.
+        "retired agent": DELIVERED,
+        "retired human": DELIVERED,
+    }[case]
+
+
+REFUSALS = (
+    "contacts-only inbound policy",
+    "live verified human",
+    "retired agent",
+    "retired human",
+)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", sorted(REFUSALS))
-async def test_one_failing_recipient_in_a_group_is_refused_as_before(
-    aweb_cloud_db, case
+@pytest.mark.parametrize("case", REFUSALS)
+async def test_one_differing_recipient_in_a_group_is_decided_as_before(
+    shared_test_pool, monkeypatch, case
 ):
-    db = aweb_cloud_db.aweb_db
-    await _team(db)
-    session_id = await _session(db)
-    attributes, status, body = REFUSALS[case]
-    await _member(db, session_id, "amber")
-    await _member(db, session_id, "bravo", **attributes)
-    await _member(db, session_id, "cyan")
-    response = await _send(_app(db), session_id)
-    assert (response.status_code, response.json()) == (status, body)
+    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+        await register_messaging_team(env, team_id=TEAM)
+        prefix = _prefix()
+        sender = await _admit(env, f"{prefix}-sender")
+        amber, bravo, cyan = (f"{prefix}-{name}" for name in ("amber", "bravo", "cyan"))
+        differing = await _admit(env, bravo, human="human" in case)
+        members = [
+            (amber, await _admit(env, amber)),
+            (bravo, differing),
+            (cyan, await _admit(env, cyan)),
+        ]
+        session_id = await _session(env, sender, members)
+        if case == "contacts-only inbound policy":
+            await set_messaging_inbound_mode(env, differing, "contacts_only")
+        if case.startswith("retired"):
+            await _retire(env, differing)
+        response = await _send(env, sender, session_id)
+        assert _answer(response) == _expected(case, differing.address)
 
 
 @pytest.mark.asyncio
-async def test_every_verified_human_in_a_group_is_named_in_order(aweb_cloud_db):
-    db = aweb_cloud_db.aweb_db
-    await _team(db)
-    session_id = await _session(db)
-    await _member(db, session_id, "amber", human=True)
-    await _member(db, session_id, "bravo")
-    await _member(db, session_id, "cyan", human=True)
-    response = await _send(_app(db), session_id)
-    assert (response.status_code, response.json()) == (
-        422,
-        {
-            "detail": "amber, cyan are people; aweb reaches people by mail: aw mail send --to amber"
-        },
-    )
+async def test_every_verified_human_in_a_group_is_named_in_order(
+    shared_test_pool, monkeypatch
+):
+    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+        await register_messaging_team(env, team_id=TEAM)
+        prefix = _prefix()
+        sender = await _admit(env, f"{prefix}-sender")
+        amber, bravo, cyan = (f"{prefix}-{name}" for name in ("amber", "bravo", "cyan"))
+        members = [
+            (amber, await _admit(env, amber, human=True)),
+            (bravo, await _admit(env, bravo)),
+            (cyan, await _admit(env, cyan, human=True)),
+        ]
+        session_id = await _session(env, sender, members)
+        response = await _send(env, sender, session_id)
+        assert _answer(response) == (
+            422,
+            _person_refusal([members[0][1].address, members[2][1].address]),
+        )
 
 
 @pytest.mark.asyncio
-async def test_a_group_with_no_failing_recipient_is_delivered(aweb_cloud_db):
-    db = aweb_cloud_db.aweb_db
-    await _team(db)
-    session_id = await _session(db)
-    for alias in ("amber", "bravo", "cyan"):
-        await _member(db, session_id, alias)
-    response = await _send(_app(db), session_id)
-    assert response.status_code == 200, response.text
-    assert response.json()["delivered"] is True
+async def test_a_group_with_no_failing_recipient_is_delivered(
+    shared_test_pool, monkeypatch
+):
+    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+        await register_messaging_team(env, team_id=TEAM)
+        prefix = _prefix()
+        sender = await _admit(env, f"{prefix}-sender")
+        members = [
+            (alias, await _admit(env, alias))
+            for alias in (f"{prefix}-{name}" for name in ("amber", "bravo", "cyan"))
+        ]
+        session_id = await _session(env, sender, members)
+        response = await _send(env, sender, session_id)
+        assert response.status_code == 200, response.text
+        assert response.json()["delivered"] is True
 
 
 @pytest.mark.asyncio
 async def test_the_agent_chat_check_reads_every_recipients_kind_at_once(
-    aweb_cloud_db, monkeypatch
+    shared_test_pool, monkeypatch
 ):
     """Without locked rows, the check reads each recipient's kind: a verified
     human by its stable DID and one by its key alone are both refused and
     named in order, in one statement."""
     from aweb.messaging.chat_policy import HumanChatRefused, require_agent_chat
 
-    db = aweb_cloud_db.aweb_db
-    await _team(db)
-    session_id = await _session(db)
-    await _member(db, session_id, "amber", human=True)
-    await _member(db, session_id, "bravo")
-    await _member(db, session_id, "cyan", human=True)
+    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+        await register_messaging_team(env, team_id=TEAM)
+        prefix = _prefix()
+        amber, bravo, cyan = (f"{prefix}-{name}" for name in ("amber", "bravo", "cyan"))
+        humans = (
+            await _admit(env, amber, human=True),
+            await _admit(env, cyan, human=True),
+        )
+        agent = await _admit(env, bravo)
+        recipients = [
+            {"did_aw": humans[0].stable_id, "alias": amber},
+            {"did_aw": agent.stable_id, "alias": bravo},
+            {"did_key": humans[1].did_key, "alias": cyan},
+        ]
+        statements = _Statements(monkeypatch)
+        statements.recording = True
+        with pytest.raises(HumanChatRefused) as refused:
+            await require_agent_chat(env.infra, recipients)
+        statements.recording = False
+        assert refused.value.recipients == [amber, cyan]
+        assert statements.count == 1
 
-    class _Db:
-        def get_manager(self, name="aweb"):
-            return db
 
-    recipients = [
-        {"did_aw": "did:aw:amber", "alias": "amber"},
-        {"did_aw": "did:aw:bravo", "alias": "bravo"},
-        {"did_key": named_did_key("zSetReadscyan"), "alias": "cyan"},
-    ]
-    statements = _Statements(monkeypatch)
-    statements.recording = True
-    with pytest.raises(HumanChatRefused) as refused:
-        await require_agent_chat(_Db(), recipients)
-    statements.recording = False
-    assert refused.value.recipients == ["amber", "cyan"]
-    assert statements.count == 1
+@pytest.mark.asyncio
+async def test_the_liveness_set_read_decides_each_participant_as_its_single_read(
+    shared_test_pool, monkeypatch
+):
+    """A person the lifecycle archived keeps a deleted row; a participant
+    naming it is refused, at that participant, as the single read refused."""
+    from aweb.messaging.mail_routing import (
+        ParticipantRetiredError,
+        _require_live_mail_participant,
+        require_live_mail_participants,
+    )
+
+    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+        await register_messaging_team(env, team_id=TEAM)
+        prefix = _prefix()
+        actors = [
+            await _admit(env, f"{prefix}-amber"),
+            await _admit(env, f"{prefix}-bravo", human=True),
+            await _admit(env, f"{prefix}-cyan", human=True),
+        ]
+        await _retire(env, actors[1])
+        participants = [
+            {"did": actor.stable_id, "alias": actor.address, "agent_id": actor.agent_id}
+            for actor in actors
+        ]
+        single = None
+        for participant in participants:
+            try:
+                await _require_live_mail_participant(
+                    env.infra, participant, {}, human_only=True
+                )
+            except ParticipantRetiredError as error:
+                single = error.detail
+                break
+        statements = _Statements(monkeypatch)
+        statements.recording = True
+        with pytest.raises(ParticipantRetiredError) as refused:
+            await require_live_mail_participants(
+                env.infra, participants, {}, human_only=True
+            )
+        statements.recording = False
+        assert single == refused.value.detail
+        assert refused.value.detail["message"].startswith(f"{prefix}-bravo has moved")
+        assert statements.count == 1
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_inbound_policy_is_refused_as_its_single_read(
+    shared_test_pool, monkeypatch
+):
+    """An identity with no live member row has no readable policy: the set
+    read stores the refusal and the recipient is refused, never opened."""
+    from aweb.inbound_modes import effective_inbound_modes
+    from aweb.messaging.delivery_policy import (
+        DeliveryPolicyRefused,
+        recipient_inbound_mode,
+    )
+
+    async def outcome(recipient, **modes):
+        try:
+            return str(await recipient_inbound_mode(env.infra, recipient, **modes))
+        except DeliveryPolicyRefused as error:
+            return (error.status_code, error.detail)
+
+    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+        await register_messaging_team(env, team_id=TEAM)
+        prefix = _prefix()
+        amber = await _admit(env, f"{prefix}-amber")
+        bravo = await _admit(env, f"{prefix}-bravo")
+        await set_messaging_inbound_mode(env, bravo, "contacts_only")
+        dids = [amber.stable_id, "did:aw:" + uuid4().hex, bravo.stable_id]
+        statements = _Statements(monkeypatch)
+        statements.recording = True
+        modes = await effective_inbound_modes(env.db, dids, for_share=True)
+        statements.recording = False
+        assert statements.count == 1
+        single = [await outcome({"policy_did_aw": did}) for did in dids]
+        batched = [
+            await outcome({"policy_did_aw": did}, inbound_modes=modes) for did in dids
+        ]
+        assert batched == single
+        assert single[1] == (
+            403,
+            "Recipient inbound policy is unavailable. Ask the recipient to reconnect or the server operator to check the recipient's policy.",
+        )
