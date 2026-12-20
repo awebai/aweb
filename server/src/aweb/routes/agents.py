@@ -35,6 +35,11 @@ from pydantic import (
     model_validator,
 )
 
+from aweb.recipient_changes import (
+    ChangeTarget,
+    append_change_targets,
+    change_transaction,
+)
 from aweb.agent_wake import (
     agent_wake_key,
     agent_wake_publisher,
@@ -1423,16 +1428,29 @@ async def send_control_signal(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     with agent_wake_scope(agent_wake_publisher(request.app.state)):
-        result = await aweb_db.fetch_one(
-            """
-            INSERT INTO {{tables.control_signals}} (team_id, target_agent_id, from_agent_id, signal_type)
-            VALUES ($1, $2, $3, $4)
-            RETURNING signal_id
-            """,
-            identity.team_id,
-            target["agent_id"],
-            UUID(identity.agent_id),
-            payload.signal,
-        )
+        async with change_transaction(aweb_db) as tx:
+            result = await tx.fetch_one(
+                """
+                INSERT INTO {{tables.control_signals}} (team_id, target_agent_id, from_agent_id, signal_type)
+                VALUES ($1, $2, $3, $4)
+                RETURNING signal_id
+                """,
+                identity.team_id,
+                target["agent_id"],
+                UUID(identity.agent_id),
+                payload.signal,
+            )
+            await append_change_targets(
+                tx,
+                [
+                    ChangeTarget(
+                        agent_wake_key(str(target["agent_id"])),
+                        "control",
+                        result["signal_id"],
+                        team_id=identity.team_id,
+                        actor_id=target["agent_id"],
+                    ),
+                ],
+            )
         record_agent_wake(agent_wake_key(str(target["agent_id"])), "control")
     return {"signal_id": str(result["signal_id"]), "signal": payload.signal}

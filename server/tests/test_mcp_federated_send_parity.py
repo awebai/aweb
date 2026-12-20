@@ -64,9 +64,9 @@ class ObservedWakePublisher(AgentWakePublisher):
         super().__init__(redis)
         self.submitted = []
 
-    def submit(self, wakes):
+    def submit(self, wakes, **kwargs):
         self.submitted.append({key: set(kinds) for key, kinds in wakes.items()})
-        super().submit(wakes)
+        super().submit(wakes, **kwargs)
 
 
 @pytest_asyncio.fixture

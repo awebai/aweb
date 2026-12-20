@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from starlette.responses import StreamingResponse
 from starlette.types import Message, Send
 
+from aweb.agent_wake import did_wake_key
 from aweb.application_state import (
     RegistryClientUnavailable,
     application_registry_client,
@@ -33,8 +34,13 @@ from aweb.identity_binding import IdentityProjectionField, verified_identity_fie
 from aweb.live_authority import elapsed
 from aweb.messaging.mail_changes import (
     STATUS_MAX_AGE_SECONDS,
-    MailChangeHub,
-    mail_change_scope,
+    MailChangeReadBudget,
+)
+from aweb.recipient_changes import (
+    decode_change_cursor,
+    encode_change_cursor,
+    read_change_heads,
+    read_recipient_changes,
 )
 from aweb.team_auth_deps import get_team_identity
 
@@ -84,6 +90,7 @@ class _MailChangeResponse(StreamingResponse):
 async def mail_changes(
     request: Request,
     deadline: str = Query(..., min_length=1),
+    after: str = Query("", max_length=8192),
     db=Depends(get_db),
     identity: TeamIdentity = Depends(get_team_identity),
 ):
@@ -114,8 +121,10 @@ async def mail_changes(
         STREAM_MAX_DURATION_SECONDS,
         (ends_at - datetime.now(timezone.utc)).total_seconds(),
     )
-    hub = getattr(native_application_state(request.app.state), "mail_change_hub", None)
-    if hub is None:
+    state = native_application_state(request.app.state)
+    authority = getattr(state, "mail_change_authority", None)
+    hub = getattr(state, "agent_wake_hub", None)
+    if authority is None or hub is None:
         raise HTTPException(503, "Mail change listener unavailable", headers=_RETRY)
     _, admitted = standing
     issuer = admitted.team.statement.issuer
@@ -126,7 +135,17 @@ async def mail_changes(
         raise HTTPException(403, "A current standing team person is required")
     expires = elapsed() + duration
     stream = _changes(
-        request, db, hub, identity, actor_id, domain, team, issuer, expires
+        request,
+        db,
+        hub,
+        authority,
+        identity,
+        actor_id,
+        domain,
+        team,
+        issuer,
+        expires,
+        after,
     )
     return _MailChangeResponse(stream, expires)
 
@@ -142,7 +161,7 @@ async def _bounded_changes(stream, deadline: float):
             yield frame
 
 
-async def _fresh_status(request, hub, identity, domain, team, issuer):
+async def _fresh_status(request, authority, identity, domain, team, issuer):
     try:
         registry = application_registry_client(request.app.state)
         _, admitted = request.state.member_standing
@@ -163,7 +182,7 @@ async def _fresh_status(request, hub, identity, domain, team, issuer):
                 budgeted=True,
             )
 
-        acquired_at, status = await hub.authority.observe(key, read)
+        acquired_at, status = await authority.observe(key, read)
     except (RegistryError, RegistryClientUnavailable, TimeoutError):
         return None, "verification_unavailable"
     if (
@@ -215,80 +234,117 @@ def _recent(acquired_at: float) -> bool:
     return 0 <= elapsed() - acquired_at < STATUS_MAX_AGE_SECONDS
 
 
+def _frame(name: str, payload: dict) -> str:
+    return f"event: {name}\ndata: {json.dumps(payload)}\n\n"
+
+
 async def _changes(
-    request: Request,
+    request,
     db,
-    hub: MailChangeHub,
+    hub,
+    authority: MailChangeReadBudget,
     identity: TeamIdentity,
     actor_id: UUID,
     domain: str,
     team: str,
     issuer: str,
     ends_at: float,
+    after: str,
 ):
-    scope = mail_change_scope(identity.team_id, str(actor_id), identity.did_aw)
-    with hub.subscribe(scope) as subscription:
-        if subscription is None:
-            yield grant_terminal_sse("verification_unavailable")
-            return
-        acquired_at, reason = await _fresh_status(
-            request, hub, identity, domain, team, issuer
+    key = did_wake_key(identity.did_aw)
+    manager = db.get_manager("aweb")
+    positions = decode_change_cursor(after, [key])
+
+    async def authorized_hint(message_id=None):
+        began, reason = await _fresh_status(
+            request, authority, identity, domain, team, issuer
         )
-        if reason is None:
-            reason = await _local_reason(request, db, identity)
+        if reason:
+            return None, reason
+        conversation = None
+        if message_id is not None:
+            conversation = await _attributed_conversation(
+                db, identity, actor_id, message_id
+            )
+        reason = await _local_reason(request, db, identity)
+        if reason:
+            return None, reason
+        if not _recent(began):
+            return None, "verification_unavailable"
+        return conversation, None
+
+    async with hub.subscribe([key], sequenced=True) as subscription:
+        _, reason = await authorized_hint()
         if reason:
             yield grant_terminal_sse(reason)
             return
-        if subscription.lost or not elapsed() < ends_at:
+        if elapsed() >= ends_at:
             return
-        if not _recent(acquired_at):
-            yield grant_terminal_sse("verification_unavailable")
-            return
-        yield "event: ready\ndata: {}\n\n"
-        while not subscription.lost:
+        yield _frame("ready", {})
+        if positions is None:
+            positions = await read_change_heads(manager, [key])
+            yield _frame("reset", {"cursor": encode_change_cursor(positions)})
+        reported = None
+        while elapsed() < ends_at:
+            page = await read_recipient_changes(manager, positions)
+            if page.reset:
+                _, reason = await authorized_hint()
+                if reason:
+                    yield grant_terminal_sse(reason)
+                    return
+                positions = page.heads
+                reported = None
+                yield _frame("reset", {"cursor": encode_change_cursor(positions)})
+                continue
+            for change in page.changes:
+                if elapsed() >= ends_at:
+                    return
+                if (
+                    change.kind == "passive_mail"
+                    and change.team_id == identity.team_id
+                    and change.actor_id == actor_id
+                ):
+                    # The indexed sequence is delivery state, not authority.
+                    # Recheck the original signed local actor and membership.
+                    conversation, reason = await authorized_hint(change.item_id)
+                    if reason:
+                        yield grant_terminal_sse(reason)
+                        return
+                    if (
+                        conversation is not None
+                        and conversation == change.conversation_id
+                    ):
+                        positions[key] = change.seq
+                        yield _frame(
+                            "mail_change",
+                            {
+                                "message_id": str(change.item_id),
+                                "conversation_id": str(conversation),
+                                "recipient_key": key,
+                                "seq": change.seq,
+                                "cursor": encode_change_cursor(positions),
+                            },
+                        )
+                        continue
+                positions[key] = change.seq
+            if positions[key] < page.heads[key]:
+                continue
+            cursor = encode_change_cursor(positions)
+            if cursor != reported:
+                yield _frame("cursor", {"cursor": cursor})
+                reported = cursor
             remaining = ends_at - elapsed()
-            if not remaining > 0:
+            if remaining <= 0:
                 return
             try:
-                message_id = await asyncio.wait_for(
-                    subscription.pending.get(),
-                    timeout=min(_HEARTBEAT_SECONDS, remaining),
+                await asyncio.wait_for(
+                    subscription.wait(), min(_HEARTBEAT_SECONDS, remaining)
                 )
             except TimeoutError:
-                message_id = None
-            if subscription.lost or not elapsed() < ends_at:
-                return
-            if message_id is None:
                 reason = await _local_reason(request, db, identity)
                 if reason:
                     yield grant_terminal_sse(reason)
                     return
-                if subscription.lost or not elapsed() < ends_at:
-                    return
-                yield ": keepalive\n\n"
-                continue
-
-            acquired_at, reason = await _fresh_status(
-                request, hub, identity, domain, team, issuer
-            )
-            if reason is None:
-                conversation_id = await _attributed_conversation(
-                    db, identity, actor_id, message_id
-                )
-                reason = await _local_reason(request, db, identity)
-            if reason:
-                yield grant_terminal_sse(reason)
-                return
-            if subscription.lost or not elapsed() < ends_at:
-                return
-            if not _recent(acquired_at):
-                yield grant_terminal_sse("verification_unavailable")
-                return
-            if conversation_id is not None:
-                data = json.dumps(
-                    {
-                        "message_id": str(message_id),
-                        "conversation_id": str(conversation_id),
-                    }
-                )
-                yield f"event: mail_change\ndata: {data}\n\n"
+                if elapsed() < ends_at:
+                    yield ": keepalive\n\n"
+            subscription.take()

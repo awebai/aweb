@@ -973,6 +973,32 @@ async def test_chat_waiting_cleanup_wakes_the_remaining_participants(aweb_cloud_
                 assert result.chat_waiting_cleanup_status == "cleared"
                 await asyncio.wait_for(wakes.wait(), 1.0)
                 assert wakes.take().kinds == {"chat"}
+                change = await db.fetch_one(
+                    """SELECT seq, kind, item_id FROM {{tables.recipient_changes}}
+                       WHERE recipient_key = $1""",
+                    did_wake_key(bob_did),
+                )
+                assert dict(change) == {
+                    "seq": 1,
+                    "kind": "chat_session",
+                    "item_id": session_id,
+                }
+                published = await db.fetch_value(
+                    """SELECT payload_json->'changes'
+                       FROM {{tables.lifecycle_side_effect_outbox}}
+                       WHERE effect_kind = 'chat_waiting_clear' AND delivered_at IS NOT NULL"""
+                )
+                if isinstance(published, str):
+                    import json
+
+                    published = json.loads(published)
+                assert published == [
+                    {
+                        "recipient_key": did_wake_key(bob_did),
+                        "kind": "chat_session",
+                        "seq": 1,
+                    },
+                ]
         finally:
             await hub.close()
         assert await redis.zscore(f"chat:waiting:{session_id}", did) is None

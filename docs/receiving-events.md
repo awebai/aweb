@@ -1,6 +1,6 @@
 ---
 title: "Receiving events and waking agents"
-description: "Consume wake signals, fetch durable state, and reconnect without inventing a cursor."
+description: "Consume wake signals, fetch durable state, and resume delivery."
 weight: 55
 aliases: [/docs/channel/, /docs/events/]
 ---
@@ -214,11 +214,11 @@ Use a bounded probe when diagnosing:
 aw events stream --json --timeout 10
 ```
 
-The current endpoint is `GET /v1/events/stream?deadline=<timestamp>`. It uses the
+The endpoint is `GET /v1/events/stream?deadline=<timestamp>`. It uses the
 workspace's identity/team authentication and emits SSE event names with JSON
 data.
 
-A normal connection does this:
+A fresh connection does this:
 
 1. emits `connected`;
 2. computes a snapshot of current actionable unread mail, pending chat, control
@@ -227,30 +227,28 @@ A normal connection does this:
 4. emits idle keepalive comments;
 5. ends no later than the server's five-minute response cap.
 
-Postgres stays the only source of truth; the stream does not poll it. Each
-write that changes actionable state publishes a wake through Redis after it
-commits, and the stream then recomputes only the kinds of state the wake names.
-A wake carries no content, so a lost, duplicate or early wake costs at most one
-recomputation or some latency, never content. Wakes are keyed by what the
-snapshot reads: the recipient identity's DIDs for mail and chat, and the agent
-for control signals and app events. A mail or chat wake goes to the identity the
-delivery resolved, never to a stored address field. Opening or leaving a chat
-stream also wakes the session's other participants, because it changes
-`sender_waiting`.
+Postgres stays the source of truth. A write records its change and allocates
+its recipient's sequence in the same transaction. The recipient key is the
+same key the snapshot uses: the delivery-resolved DID for mail or chat, and
+the agent for control signals and app events. The post-commit Redis wake
+carries the recipient key, kind and sequence. It carries no item content.
 
-Every 15 seconds the stream reconciles: it compares per-key change counters in
-Redis with the values it last saw, and recomputes only kinds whose counter
-moved, so an idle stream reads no Postgres between reconciles. Waiting presence
-that only expires in Redis is rechecked there. When the server's Redis
-subscriber reconnects, every stream recomputes all of its state at once. While
-Redis is unavailable, the stream recomputes everything from Postgres every 15
-seconds; it does not fall back to faster polling. A wake lost to a Redis or
-subscriber fault therefore surfaces within 15 seconds, or when a wake that
-failed to publish is retried once Redis returns; a server shutting down first
-publishes the wakes it still holds. A writing process killed outright
-(SIGKILL, out of memory) between committing a write and publishing its wake
-can delay that notification until the recipient's stream reopens or the
-recipient next reads. The write itself is durable and visible to any read.
+Send `after=` to open cursor mode and initialize a copy, or send
+`after=<cursor>` to resume it. In cursor mode the server replays up to 500
+changes per authorized key per page. Store the cursor after applying the
+frame. Reconnect and Redis recovery read from that position. No cursor or
+an expired cursor starts with a snapshot and a new cursor. Change rows age
+out after seven days, while their key heads remain. A missing sequence
+causes a reset. Replay never gives a caller access to an item they could
+not read through the existing authority checks.
+
+A stream without `after` keeps the released client behavior. It recomputes
+only the state named by a wake, and reconciles the Redis counters every 15
+seconds. On subscriber reconnect, that mode recomputes its state. Cursor
+mode replays from its last position. Both modes still reconcile waiting
+presence for their pending sessions because waiting can expire without a
+write. An expiry may change the session's actionable state without giving
+it a new sequence. Consumed control signals are never replayed.
 
 A failed recomputation after the initial snapshot is logged and retried on the
 same stream after 1, 2, 4, then at most 5 seconds between attempts. A complete
@@ -267,8 +265,7 @@ stream does not probe for it. Task cancellation still propagates immediately at
 an await. Queries already in flight retain their existing database
 timeout/cancellation behavior. Failed recomputations do not replace the last
 successful actionable-state snapshot; recovery can therefore emit newly
-available mail or chat. This does not add durable replay or acknowledgement
-semantics to control signals or other event types.
+available mail or chat. Recovery never acknowledges mail or chat.
 
 `aw events stream` reconnects when a response ends or is cut, with backoff
 from 250 ms up to 30 s that resets after a stream that was served, and runs
@@ -330,13 +327,15 @@ The initial mail snapshot contains the newest 50 unread messages and separately
 reports the full unread count. It is a wake window, not a complete mailbox
 export.
 
-## Current reconnect contract: no resumable cursor
+## Reconnect and recovery
 
-The current communication stream emits no SSE `id` frames and accepts no
-`Last-Event-ID` or other resumable server cursor. `aw events stream` therefore
-has no cursor file to save and no flag that resumes after an exact event.
+The native `aweb events stream` reopens from a saved position scoped to its
+identity, issuer, team and service. It saves the position after writing the
+preceding events to stdout. Use the documented `after` query parameter for raw
+SSE. The endpoint uses JSON cursors instead of SSE `id` or `Last-Event-ID`.
 
-On a new connection, the server recomputes actionable state:
+The released `aw` and the wake broker still open without `after`. On each
+such connection, the server recomputes actionable state:
 
 - unread mail is emitted again while it remains in the snapshot window;
 - pending chat is emitted from current pending/read state;
@@ -348,19 +347,17 @@ On a new connection, the server recomputes actionable state:
 
 For a custom long-running consumer:
 
-1. open the stream;
+1. open the stream from the last applied position or request the initial
+   snapshot with `after=`;
 2. after each communication event, deduplicate by stable identifiers such as
    event type plus `message_id`;
 3. fetch durable state;
 4. present it to the runtime;
-5. acknowledge only according to the presentation contract;
+5. save a received cursor only after applying all preceding frames and
+   acknowledge mail or chat according to the presentation contract;
 6. on EOF or transient failure, reconnect with bounded exponential backoff;
 7. on authentication/authorization failure, stop and repair identity or
    membership instead of retrying forever.
-
-A true persisted, server-issued event cursor is target integration shape, not a
-shipped API. See [Portable orchestrator integration](orchestrator-integration.md)
-for the nullable cursor field and current processed-ID recovery state.
 
 ## Presentation and acknowledgement
 

@@ -82,9 +82,9 @@ class _RecordingWakes:
         self.publisher = publisher
         self.submitted = []
 
-    def submit(self, wakes):
+    def submit(self, wakes, **kwargs):
         self.submitted.append({key: set(kinds) for key, kinds in wakes.items()})
-        self.publisher.submit(wakes)
+        self.publisher.submit(wakes, **kwargs)
 
     async def close(self):
         await self.publisher.close()

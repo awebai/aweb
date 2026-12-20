@@ -17,7 +17,7 @@ from aweb.config import get_presence_ttl_seconds
 from aweb.db import DatabaseInfra
 from aweb.lifecycle import replay_lifecycle_side_effects
 from aweb.outbox_recovery import stop_outbox_recovery
-from aweb.presence import clear_workspace_presence
+from aweb.presence import update_agent_presence
 from tests.outbox_lease_clock import outbox_lease_clock
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app
@@ -29,6 +29,44 @@ from test_workspace_liveness_http import (
 )
 
 __all__ = ["privacy_app"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("heartbeat", [False, True], ids=["cold", "heartbeated"])
+async def test_leave_and_retry_do_not_scan_redis(privacy_app, monkeypatch, heartbeat):
+    env = privacy_app
+    actor = env.actors["alice"]
+    workspace_key = f"presence:{actor.workspace}"
+    if heartbeat:
+        response = await _send_member_request(
+            env, alias="alice", method="POST", path="/v1/agents/heartbeat"
+        )
+        assert response.status_code == 200, response.text
+    assert bool(await env.redis.exists(workspace_key)) is heartbeat
+    assert not await env.redis.exists(f"presence_coordinates:{actor.id}")
+
+    scans = []
+    execute = env.redis.execute_command
+
+    async def count_scan(command, *args, **kwargs):
+        if command == "SCAN":
+            scans.append(args)
+        return await execute(command, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.redis, "execute_command", count_scan)
+        path = f"/v1/workspaces/{actor.workspace}"
+        for _ in range(2):
+            response = await _send_member_request(
+                env, alias="alice", method="DELETE", path=path
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["identity_deleted"]
+
+    assert not scans, f"leave and retry issued {len(scans)} SCAN calls"
+    assert not await env.redis.exists(workspace_key)
+    assert not await env.redis.exists(f"presence_coordinates:{actor.workspace}")
+    assert not await env.redis.sismember("idx:all_workspaces", str(actor.workspace))
 
 
 @pytest.mark.asyncio
@@ -244,7 +282,10 @@ async def test_post_commit_redis_permission_failure_is_retried_against_real_serv
         monkeypatch,
         reservation["created_at"] + timedelta(seconds=get_presence_ttl_seconds() + 1),
     )
-    await clear_workspace_presence(env.redis, [str(alice.workspace)])
+    await update_agent_presence(
+        env.redis, workspace_id=str(alice.workspace), alias="alice", team_id=TEAM
+    )
+    await env.redis.pexpire(f"presence:{alice.workspace}", 0)
     # This host owns replay explicitly; the test drives it after the outage.
     await stop_outbox_recovery(env.app)
     async with _redis_without_command(env, "del") as restricted:

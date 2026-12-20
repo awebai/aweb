@@ -191,7 +191,7 @@ files, `test-federation-oss-e2e` also runs the federation journey on the
 release's server wheel. The released aw pairs with the frozen registry ("Rollout
 and measurement" in [awid-controller-requests.md](awid-controller-requests.md)),
 so its lanes, `test-a2a-gateway-e2e`, `test-channel-integration`,
-`test-e2e-oss-journey`, `test-federation-oss-e2e`, `cli-e2e` and
+`test-e2e-oss-journey`, `test-federation-oss-e2e` and
 `e2e-folio-wakes`, run in main's gate. No candidate journey yet covers native
 delivery between two registries or a real channel-standing integration.
 

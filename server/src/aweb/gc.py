@@ -6,6 +6,8 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from aweb.recipient_changes import CHANGE_RETENTION_DAYS
+
 logger = logging.getLogger(__name__)
 
 
@@ -25,7 +27,7 @@ class DeadRowRule:
     """
 
     table: str
-    key: str
+    key: str | tuple[str, ...]
     age_column: str
     age_days: int
 
@@ -43,6 +45,12 @@ DEAD_ROW_RULES = (
     # Replay and recovery read only rows whose delivered_at is NULL
     # (lifecycle.replay_lifecycle_side_effects); an operation's id is not reused.
     DeadRowRule("lifecycle_side_effect_outbox", "outbox_id", "delivered_at", 30),
+    DeadRowRule(
+        "recipient_changes",
+        ("recipient_key", "seq"),
+        "created_at",
+        CHANGE_RETENTION_DAYS,
+    ),
 )
 
 
@@ -60,6 +68,8 @@ async def delete_dead_rows(db, *, apply: bool = False, batch_size: int = 1000) -
     for rule in DEAD_ROW_RULES:
         table = f"{{{{tables.{rule.table}}}}}"
         cutoff = now - timedelta(days=rule.age_days)
+        cols = rule.key if isinstance(rule.key, str) else ", ".join(rule.key)
+        key = cols if isinstance(rule.key, str) else f"({cols})"
         dead = await db.fetch_value(
             f"SELECT COUNT(*) FROM {table} WHERE {rule.age_column} < $1",
             cutoff,
@@ -70,8 +80,8 @@ async def delete_dead_rows(db, *, apply: bool = False, batch_size: int = 1000) -
                 await db.execute(
                     f"""
                     DELETE FROM {table}
-                    WHERE {rule.key} IN (
-                        SELECT {rule.key} FROM {table}
+                    WHERE {key} IN (
+                        SELECT {cols} FROM {table}
                         WHERE {rule.age_column} < $1
                         LIMIT $2
                     )

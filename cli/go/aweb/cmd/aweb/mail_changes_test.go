@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,8 @@ import (
 func TestStandingParticipantMailChanges(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	w := newFoundedWorld(t, ctx)
+	requests := registryRequests{receipts: filepath.Join(t.TempDir(), "requests.jsonl")}
+	w := newFoundedWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+requests.receipts)
 	founder, team, run := w.mailing(t, ctx)
 	resolver := w.stack.TXTResolver()
 	asFounder := []string{"--team", team, "--human", founder.ID, "--human-domain", founder.Domain}
@@ -78,7 +80,7 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 		}
 		defer m.Close()
 		for attempt := 0; attempt < 3; attempt++ {
-			stream, err := m.Client.Client.OpenMailChanges(ctx, time.Now().Add(lifetime))
+			stream, err := m.Client.Client.OpenMailChanges(ctx, time.Now().Add(lifetime), "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -109,7 +111,7 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stream, err := client.Client.OpenMailChanges(ctx, time.Now().Add(time.Minute)); err == nil {
+	if stream, err := client.Client.OpenMailChanges(ctx, time.Now().Add(time.Minute), ""); err == nil {
 		_ = stream.Close()
 		t.Fatal("local agent opened a person change subscription")
 	}
@@ -254,7 +256,12 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 	assertAgentWake(t, ctx, wake, afterWithdrawal.MessageID)
 	_ = changes.Close()
 	_ = outsider.Close()
-	renewing := open(alice, 2500*time.Millisecond)
+	renewing := open(alice, 3500*time.Millisecond)
+	reset, err := renewing.Next()
+	var position awid.MailChange
+	if err != nil || reset.Event != "reset" || json.Unmarshal([]byte(reset.Data), &position) != nil || position.Cursor == "" {
+		t.Fatalf("snapshot checkpoint: %+v, %v", reset, err)
+	}
 	if event, err := nextParticipantChange(t, renewing); event != nil || err != io.EOF {
 		t.Fatalf("planned expiration: %+v %v, wanted clean EOF", event, err)
 	}
@@ -274,7 +281,7 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 	appliedDuringWatch := map[string]int{}
 	go func() {
 		watchDone <- observer.Client.Client.WatchMailChanges(
-			watchCtx,
+			watchCtx, "",
 			func(_ context.Context, entry awid.InboxMessage) error {
 				if appliedDuringWatch[entry.MessageID] == 0 {
 					appliedDuringWatch[entry.MessageID]++
@@ -285,13 +292,14 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 				}
 				return nil
 			},
-			func(incomplete bool) {
+			func(_ string, incomplete bool) error {
 				if !incomplete {
 					select {
 					case reconciled <- struct{}{}:
 					default:
 					}
 				}
+				return nil
 			},
 		)
 	}()
@@ -316,13 +324,40 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 		t.Fatalf("second client applied offline=%d online=%d, live ID %s", appliedDuringWatch[offline.MessageID], appliedDuringWatch[online.MessageID], onlineID)
 	}
 	t.Log("a fresh watched connection applied the offline row through authorized history and the online row through an exact signed read")
+
+	beforeReplay := len(requests.since(t, 0))
+	replaying, err := observer.Client.Client.OpenMailChanges(ctx, time.Now().Add(time.Minute), position.Cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replaying.Close()
+	if first, err := nextParticipantChange(t, replaying); err != nil || first.Event != "ready" {
+		t.Fatalf("replay ready: %+v, %v", first, err)
+	}
+	expectParticipantHint(t, replaying, offline)
+	expectParticipantHint(t, replaying, online)
+	statusReads := 0
+	for _, request := range requests.since(t, beforeReplay) {
+		if request == "GET /v1/namespaces/{}/teams/{}/certificates/{}/status" {
+			statusReads++
+		}
+	}
+	if statusReads != 3 {
+		t.Fatalf("replay made %d team certificate status reads, want 1 for readiness and 1 per hint", statusReads)
+	}
+	t.Logf("two replayed hints used %d fresh certificate status reads including readiness", statusReads)
 }
 
 func nextParticipantChange(t *testing.T, stream *awid.SSEStream) (*awid.SSEEvent, error) {
 	t.Helper()
 	timer := time.AfterFunc(8*time.Second, func() { _ = stream.Close() })
 	defer timer.Stop()
-	return stream.Next()
+	for {
+		event, err := stream.Next()
+		if err != nil || (event.Event != "reset" && event.Event != "cursor") {
+			return event, err
+		}
+	}
 }
 
 func expectParticipantHint(t *testing.T, stream *awid.SSEStream, expected threadRun) {
@@ -334,7 +369,7 @@ func expectParticipantHint(t *testing.T, stream *awid.SSEStream, expected thread
 	var hint awid.MailChange
 	dec := json.NewDecoder(strings.NewReader(event.Data))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&hint); err != nil || hint.MessageID != expected.MessageID || hint.ConversationID != expected.ConversationID {
+	if err := dec.Decode(&hint); err != nil || hint.MessageID != expected.MessageID || hint.ConversationID != expected.ConversationID || hint.Seq < 1 || hint.Cursor == "" {
 		t.Fatalf("hint %+v %v, want exact IDs for %s", hint, err, expected.MessageID)
 	}
 }
