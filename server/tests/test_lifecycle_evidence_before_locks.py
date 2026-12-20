@@ -13,8 +13,10 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
+import asyncpg
 import pytest
 from awid.registry import RegistryClient
+from pgdbm.errors import QueryError
 
 import aweb.workspace_activity as workspace_activity
 from aweb.lifecycle import (
@@ -87,11 +89,21 @@ async def test_peer_cleanup_waiting_on_the_network_holds_no_transaction(
         apply_lifecycle_cascade(env.db, env.redis, request, registry_client=registry)
     )
 
-    async def no_open_transaction() -> bool:
-        return not await env.db.fetch_value(
-            "SELECT count(*) FROM pg_stat_activity "
-            "WHERE datname = current_database() AND state LIKE 'idle in transaction%'"
-        )
+    async def target_unlocked() -> bool:
+        # The cleanup locks its target workspace rows FOR UPDATE. Probing that
+        # exact row, rather than every backend of the database, cannot be
+        # tripped by another test's work.
+        try:
+            await env.db.fetch_value(
+                "SELECT 1 FROM {{tables.workspaces}} WHERE workspace_id=$1 "
+                "FOR UPDATE NOWAIT",
+                actor.workspace,
+            )
+        except QueryError as exc:
+            if isinstance(exc.__cause__, asyncpg.LockNotAvailableError):
+                return False
+            raise
+        return True
 
     held_reads = 0
     try:
@@ -99,7 +111,7 @@ async def test_peer_cleanup_waiting_on_the_network_holds_no_transaction(
             held_reads += 1
             try:
                 # While the read waits, the cleanup targets are not locked.
-                assert await eventually(no_open_transaction)
+                assert await eventually(target_unlocked)
             finally:
                 release.set()
         assert held_reads >= 1
