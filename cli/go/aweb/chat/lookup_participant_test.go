@@ -99,3 +99,56 @@ func TestLookupByDIDPrefersAnActiveSession(t *testing.T) {
 		t.Fatalf("session = %q", sessionID)
 	}
 }
+
+// A bare alias is the selected team's member, read by key, and then that
+// member's sessions, read by participant: neither pending nor the whole
+// session list is read (aweb-aegq.4.10.1). Another identity with the same
+// alias is not the member, and its newer session is not chosen.
+func TestLookupByBareAliasReadsTheTeamMemberThenItsSessions(t *testing.T) {
+	handler, asked := participantLookupServer(t, []awid.ChatSessionItem{
+		{SessionID: "with-other-bob", Participants: []string{"bob"}, ParticipantDIDs: []string{"did:aw:otherbob"}, LastActivity: "2026-12-20T10:00:09Z"},
+		{SessionID: "with-bob", Participants: []string{"bob"}, ParticipantDIDs: []string{"did:aw:bob"}, LastActivity: "2026-12-20T10:00:01Z"},
+	})
+	var membersAsked []string
+	handler.handlers["GET /v1/agents/by-alias/bob"] = func(w http.ResponseWriter, r *http.Request) {
+		membersAsked = append(membersAsked, r.URL.Path)
+		jsonResponse(w, map[string]any{"alias": "bob", "did_aw": "did:aw:bob", "did_key": "did:key:z6MkBob", "standing": "active"})
+	}
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+
+	sessionID, _, err := lookupSession(context.Background(), mustClient(t, server.URL), "bob", "", latestSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sessionID != "with-bob" {
+		t.Fatalf("session = %q", sessionID)
+	}
+	if len(membersAsked) != 1 {
+		t.Fatalf("member lookups: %v", membersAsked)
+	}
+	if got := asked(); len(got) == 0 || got[0] != "did:aw:bob" {
+		t.Fatalf("participants asked for: %v", got)
+	}
+}
+
+// The server's member_not_found is definitive: no such person, so no session
+// is read at all.
+func TestLookupByBareAliasStopsAtNoSuchMember(t *testing.T) {
+	handler, asked := participantLookupServer(t, nil)
+	handler.handlers["GET /v1/agents/by-alias/nobody"] = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"detail":{"code":"member_not_found"}}`))
+	}
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+
+	_, _, err := lookupSession(context.Background(), mustClient(t, server.URL), "nobody", "", latestSession)
+	if err == nil || err.Error() != "no team member named nobody" {
+		t.Fatalf("err = %v", err)
+	}
+	if got := asked(); len(got) != 0 {
+		t.Fatalf("sessions read after no such member: %v", got)
+	}
+}

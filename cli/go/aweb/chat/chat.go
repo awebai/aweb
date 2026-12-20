@@ -561,19 +561,6 @@ func normalizeMatchedIdentityKeys(ctx context.Context, client *awid.Client, keys
 	return normalized
 }
 
-func uniqueHandleParticipantMatch(participants []string, _ []string, _ []string, target string) bool {
-	handle := addressHandle(target)
-	if handle == "" {
-		return false
-	}
-	for _, participant := range participants {
-		if strings.EqualFold(strings.TrimSpace(participant), handle) {
-			return true
-		}
-	}
-	return false
-}
-
 func normalizeSessionTarget(ctx context.Context, client *awid.Client, target string) string {
 	target = strings.TrimSpace(target)
 	if target == "" || !strings.HasPrefix(target, "did:") || client == nil {
@@ -623,19 +610,14 @@ const (
 	waitingSessionFirst
 )
 
-// findSessionWithOptions finds the session ID for a conversation with targetAlias.
-// Checks pending first (captures sender_waiting), falls back to listing sessions;
-// choice sets the pending priority below (waitingSessionFirst) or takes the
-// latest session (latestSession).
-//
-// Selection priority for pending sessions:
-//  1. sender_waiting sessions over non-waiting (urgent conversations first)
-//  2. smallest participant count (1:1 over group)
-//  3. most recent LastActivity (tiebreaker)
-//
-// Selection priority for fallback (all sessions):
-//  1. smallest participant count
-//  2. most recent LastActivity, falling back to CreatedAt (tiebreaker)
+// findSessionWithOptions finds the session ID for a conversation with
+// targetAlias. A bare alias names the selected team's member and is read by
+// key (findSessionByTeamAlias); a DID or an address is read by participant
+// (findSessionByParticipant). Neither reads every pending conversation or
+// the whole session list (aweb-aegq.4.10.1). Among matching sessions, choice
+// sets the order: an active one first (unread or its other party waiting),
+// then, with waitingSessionFirst, a waiting party, then the fewest
+// participants (1:1 over group), then the latest activity.
 func findSessionWithOptions(ctx context.Context, client *awid.Client, targetAlias string, choice sessionChoice) (sessionID string, senderWaiting bool, err error) {
 	rawTarget := strings.TrimSpace(targetAlias)
 	targetAlias = normalizeSessionTarget(ctx, client, rawTarget)
@@ -643,126 +625,61 @@ func findSessionWithOptions(ctx context.Context, client *awid.Client, targetAlia
 		!strings.HasPrefix(rawTarget, "did:") &&
 		!strings.Contains(rawTarget, "/") &&
 		!strings.Contains(rawTarget, "~")
-	currentTeamID := ""
-	if client != nil {
-		currentTeamID = client.TeamID()
-	}
 	requireUniqueExact := strings.HasPrefix(rawTarget, "did:") &&
 		targetAlias != "" &&
 		targetAlias != rawTarget &&
 		!strings.Contains(targetAlias, "/")
-	requireUniqueConcreteAlias := bareAliasTarget
-	if !bareAliasTarget {
-		// A DID or an address is a key: the server reads the caller's
-		// sessions with it (aweb-aegq.4.10.1), and the rules below choose
-		// among them as they did among every session.
-		return findSessionByParticipant(ctx, client, []string{rawTarget, targetAlias}, targetAlias, requireUniqueExact, choice)
-	}
-	// Session selection needs routing metadata, not decrypted previews from
-	// every pending conversation (including unrelated ones).
-	var pendingResp awid.ChatPendingResponse
-	if err := client.Get(ctx, "/v1/chat/pending", &pendingResp); err != nil {
-		return "", false, fmt.Errorf("getting pending chats: %w", err)
-	}
-	matchesSelectedTeam := func(itemTeamID string) bool {
-		if !bareAliasTarget || currentTeamID == "" || strings.TrimSpace(itemTeamID) == "" {
-			return true
-		}
-		return strings.EqualFold(strings.TrimSpace(itemTeamID), currentTeamID)
-	}
-	if requireUniqueConcreteAlias {
-		// A bare alias must name one concrete participant across every
-		// conversation, pending or not, before any of them is chosen.
-		sessionsResp, err := client.ChatListSessions(ctx)
-		if err != nil {
-			return "", false, fmt.Errorf("listing chat sessions: %w", err)
-		}
-		identityKeys := []string{}
-		appendKeys := func(participants, participantDIDs, participantAddresses []string) {
-			identityKeys = appendUniqueFold(identityKeys, matchedParticipantIdentityKeys(participants, participantDIDs, participantAddresses, targetAlias)...)
-		}
-		for _, p := range pendingResp.Pending {
-			if matchesSelectedTeam(p.TeamID) {
-				appendKeys(p.Participants, p.ParticipantDIDs, p.ParticipantAddresses)
-			}
-		}
-		for _, item := range sessionsResp.Sessions {
-			if matchesSelectedTeam(item.TeamID) {
-				appendKeys(item.Participants, item.ParticipantDIDs, item.ParticipantAddresses)
-			}
-		}
-		if len(identityKeys) > 1 {
-			identityKeys = normalizeMatchedIdentityKeys(ctx, client, identityKeys)
-		}
-		if len(identityKeys) > 1 {
-			return "", false, ambiguousConversation(targetAlias)
-		}
-	}
-
-	selectAmong := func(candidates []sessionCandidate, rule candidateRule) (sessionCandidate, error) {
-		var best sessionCandidate
-		matchCount := 0
-		identityKeys := []string{}
-		for _, candidate := range candidates {
-			if !matchesSelectedTeam(candidate.teamID) || !rule.match(candidate.participants, candidate.participantDIDs, candidate.participantAddresses, targetAlias) {
-				continue
-			}
-			matchCount++
-			if rule.trackIdentity {
-				identityKeys = appendUniqueFold(identityKeys, matchedParticipantIdentityKeys(candidate.participants, candidate.participantDIDs, candidate.participantAddresses, targetAlias)...)
-			}
-			if candidate.betterThan(best, choice) {
-				best = candidate
-			}
-		}
-		if rule.requireUnique && matchCount > 1 {
-			if rule.trackIdentity && len(identityKeys) > 1 {
-				identityKeys = normalizeMatchedIdentityKeys(ctx, client, identityKeys)
-			}
-			if !(rule.trackIdentity && len(identityKeys) == 1) {
-				return sessionCandidate{}, ambiguousConversation(targetAlias)
-			}
-		}
-		if requireUniqueConcreteAlias && rule.trackIdentity && len(identityKeys) > 1 {
-			identityKeys = normalizeMatchedIdentityKeys(ctx, client, identityKeys)
-		}
-		if requireUniqueConcreteAlias && rule.trackIdentity && len(identityKeys) > 1 {
-			return sessionCandidate{}, ambiguousConversation(targetAlias)
-		}
-		return best, nil
-	}
-	rules := []candidateRule{{match: exactParticipantMatch, requireUnique: requireUniqueExact, trackIdentity: true}}
 	if bareAliasTarget {
-		rules = append(rules, candidateRule{match: uniqueHandleParticipantMatch, requireUnique: true})
+		return findSessionByTeamAlias(ctx, client, rawTarget, choice)
 	}
-	pending := pendingCandidates(pendingResp.Pending)
-	for _, rule := range rules {
-		best, err := selectAmong(pending, rule)
-		if err != nil {
-			return "", false, err
-		}
-		if best.sessionID != "" {
-			return best.sessionID, best.senderWaiting, nil
-		}
-	}
+	// A DID or an address is a key: the server reads the caller's sessions
+	// with it (aweb-aegq.4.10.1), and the rules below choose among them as
+	// they did among every session.
+	return findSessionByParticipant(ctx, client, []string{rawTarget, targetAlias}, targetAlias, requireUniqueExact, choice)
+}
 
-	// Fallback to listing all sessions.
-	sessionsResp, err := client.ChatListSessions(ctx)
+// findSessionByTeamAlias is the lookup for a bare alias: the selected team's
+// member with that alias, read by key (aweb-aegq.4.9), and then that member's
+// sessions read by participant (aweb-aegq.4.10.1). An alias is no identity
+// filter, and participants of other teams may share it, so the alias itself
+// never matches a participant. A server's definitive "no such member" ends
+// the lookup; a server without the member lookup is read from its roster.
+func findSessionByTeamAlias(ctx context.Context, client *awid.Client, alias string, choice sessionChoice) (string, bool, error) {
+	if client == nil {
+		return "", false, fmt.Errorf("no conversation found with %s", alias)
+	}
+	member, found, err := client.TeamMemberByAlias(ctx, alias)
 	if err != nil {
-		return "", false, fmt.Errorf("listing chat sessions: %w", err)
+		return "", false, fmt.Errorf("looking up team member %s: %w", alias, err)
 	}
-	listed := listedCandidates(sessionsResp.Sessions)
-	for _, rule := range rules {
-		best, err := selectAmong(listed, rule)
-		if err != nil {
-			return "", false, err
-		}
-		if best.sessionID != "" {
-			return best.sessionID, false, nil
-		}
+	if !found {
+		return "", false, fmt.Errorf("no team member named %s", alias)
 	}
-
-	return "", false, fmt.Errorf("no conversation found with %s", targetAlias)
+	identities := []string{strings.TrimSpace(member.DIDAW), strings.TrimSpace(member.DIDKey)}
+	address := strings.TrimSpace(member.Address)
+	candidates, err := participantCandidates(ctx, client, append(identities, address))
+	if err != nil {
+		return "", false, err
+	}
+	// The server reads by key; an older one ignores the filter, so each
+	// session's participants are still checked here.
+	best := chooseCandidate(candidates, func(c sessionCandidate) bool {
+		for _, row := range chatParticipantRows(c.participants, c.participantDIDs, c.participantAddresses) {
+			if address != "" && strings.EqualFold(row.Address, address) {
+				return true
+			}
+			for _, did := range identities {
+				if did != "" && strings.EqualFold(row.DID, did) {
+					return true
+				}
+			}
+		}
+		return false
+	}, choice)
+	if best.sessionID != "" {
+		return best.sessionID, best.senderWaiting, nil
+	}
+	return "", false, fmt.Errorf("no conversation found with %s", alias)
 }
 
 // ErrAmbiguousConversation says a target matches more than one conversation
@@ -787,16 +704,6 @@ type sessionCandidate struct {
 	active   bool
 	activity string
 	size     int
-}
-
-func pendingCandidates(items []awid.ChatPendingItem) []sessionCandidate {
-	out := make([]sessionCandidate, 0, len(items))
-	for _, p := range items {
-		out = append(out, sessionCandidate{sessionID: p.SessionID, teamID: p.TeamID, participants: p.Participants,
-			participantDIDs: p.ParticipantDIDs, participantAddresses: p.ParticipantAddresses, senderWaiting: p.SenderWaiting,
-			active: true, activity: p.LastActivity, size: participantIdentityCount(p.Participants, p.ParticipantDIDs, p.ParticipantAddresses)})
-	}
-	return out
 }
 
 func listedCandidates(items []awid.ChatSessionItem) []sessionCandidate {

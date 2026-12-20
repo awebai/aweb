@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,5 +51,20 @@ func TestChatLookupReadsTheSessionsWithOneParticipantFromTheRealServer(t *testin
 	}
 	if r.exit != 0 || json.Unmarshal(r.stdout, &answer) != nil || answer.SessionID != withAlice.SessionID {
 		t.Fatalf("chat extend-wait by alice's DID: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+
+	// A bare alias is the team's member, read by key, and then its sessions.
+	r = runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", bobHome.Root, "--team", w.teamID, "chat", "extend-wait", "alice",
+		"--body-file", bodyFile(t, "another moment"), "--json")
+	answer.SessionID = ""
+	if r.exit != 0 || json.Unmarshal(r.stdout, &answer) != nil || answer.SessionID != withAlice.SessionID {
+		t.Fatalf("chat extend-wait by alias: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+	r = runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", bobHome.Root, "--team", w.teamID, "chat", "extend-wait", "nobody",
+		"--body-file", bodyFile(t, "hello?"), "--json")
+	if r.exit == 0 || !strings.Contains(string(r.stderr)+string(r.stdout), "no team member named nobody") {
+		t.Fatalf("chat extend-wait to no such member: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
 	}
 }

@@ -64,6 +64,13 @@ func (m *mockHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h(w, r)
 		return
 	}
+	// A key ending in "*" serves every path under its prefix.
+	for pattern, h := range m.handlers {
+		if prefix, ok := strings.CutSuffix(pattern, "*"); ok && strings.HasPrefix(key, prefix) {
+			h(w, r)
+			return
+		}
+	}
 	http.NotFound(w, r)
 }
 
@@ -73,11 +80,100 @@ func (m *mockHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func newMockServer(handlers map[string]http.HandlerFunc) *httptest.Server {
 	if _, ok := handlers["GET /v1/chat/sessions"]; !ok {
 		pending := handlers["GET /v1/chat/pending"]
-		handlers["GET /v1/chat/sessions"] = func(w http.ResponseWriter, r *http.Request) {
+		handlers["GET /v1/chat/sessions"] = withParticipantDIDs(func(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, awid.ChatListSessionsResponse{Sessions: sessionsOfPending(pending, r)})
+		})
+	}
+	if _, ok := handlers["GET /v1/agents/by-alias/*"]; !ok {
+		sessions := handlers["GET /v1/chat/sessions"]
+		handlers["GET /v1/agents/by-alias/*"] = func(w http.ResponseWriter, r *http.Request) {
+			memberOfSessions(w, r, sessions)
 		}
 	}
 	return httptest.NewServer(&mockHandler{handlers: handlers})
+}
+
+// aliasDID is the DID the mock server gives a participant a fixture names by
+// alias alone.
+func aliasDID(alias string) string {
+	return "did:key:z6MkAlias" + strings.ToLower(strings.TrimSpace(alias))
+}
+
+// withParticipantDIDs makes the session list derived from pending carry each
+// participant's DID, as a server does: a pending fixture's participant named
+// by alias alone gets aliasDID. A test that serves its own session list
+// states its rows as it means them, sparse ones included.
+func withParticipantDIDs(sessions http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		recorder := httptest.NewRecorder()
+		sessions(recorder, r)
+		var resp awid.ChatListSessionsResponse
+		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &resp) != nil {
+			w.WriteHeader(recorder.Code)
+			_, _ = w.Write(recorder.Body.Bytes())
+			return
+		}
+		for i := range resp.Sessions {
+			session := &resp.Sessions[i]
+			for len(session.ParticipantDIDs) < len(session.Participants) {
+				session.ParticipantDIDs = append(session.ParticipantDIDs, "")
+			}
+			for j, participant := range session.Participants {
+				if strings.TrimSpace(session.ParticipantDIDs[j]) == "" &&
+					(j >= len(session.ParticipantAddresses) || strings.TrimSpace(session.ParticipantAddresses[j]) == "") {
+					session.ParticipantDIDs[j] = aliasDID(participant)
+				}
+			}
+		}
+		jsonResponse(w, resp)
+	}
+}
+
+// memberOfSessions answers the team's member lookup by alias (aweb-aegq.4.9)
+// as a team whose members are the participants of the caller's sessions: the
+// member named alias is the first participant with that alias, with its DID
+// and address. No such participant is the server's definitive
+// member_not_found.
+func memberOfSessions(w http.ResponseWriter, r *http.Request, sessions http.HandlerFunc) {
+	alias := strings.TrimPrefix(r.URL.Path, "/v1/agents/by-alias/")
+	recorder := httptest.NewRecorder()
+	sessions(recorder, httptest.NewRequest(http.MethodGet, "/v1/chat/sessions", nil).WithContext(r.Context()))
+	var resp awid.ChatListSessionsResponse
+	_ = json.Unmarshal(recorder.Body.Bytes(), &resp)
+	for _, session := range resp.Sessions {
+		for i, participant := range session.Participants {
+			if !strings.EqualFold(strings.TrimSpace(participant), alias) {
+				continue
+			}
+			member := map[string]any{"alias": participant, "team_id": "", "standing": "active"}
+			if i < len(session.ParticipantDIDs) {
+				did := strings.TrimSpace(session.ParticipantDIDs[i])
+				if strings.HasPrefix(did, "did:aw:") {
+					member["did_aw"] = did
+				} else if did != "" {
+					member["did_key"] = did
+				}
+			}
+			if i < len(session.ParticipantAddresses) {
+				member["address"] = strings.TrimSpace(session.ParticipantAddresses[i])
+			}
+			jsonResponse(w, member)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write([]byte(`{"detail":{"code":"member_not_found"}}`))
+}
+
+// pendingUnread is a pending session's unread count as the session list
+// gives it: a session is pending only with unread messages or a waiting
+// party, so a fixture that states neither has at least one unread.
+func pendingUnread(item awid.ChatPendingItem) int {
+	if item.UnreadCount == 0 && !item.SenderWaiting {
+		return 1
+	}
+	return item.UnreadCount
 }
 
 // sessionsOfPending is the session list a server holding pending's sessions
@@ -99,7 +195,7 @@ func sessionsOfPending(pending http.HandlerFunc, r *http.Request) []awid.ChatSes
 		sessions = append(sessions, awid.ChatSessionItem{
 			SessionID: item.SessionID, TeamID: item.TeamID, Participants: item.Participants,
 			ParticipantDIDs: item.ParticipantDIDs, ParticipantAddresses: item.ParticipantAddresses,
-			LastActivity: item.LastActivity, SenderWaiting: item.SenderWaiting, UnreadCount: item.UnreadCount,
+			LastActivity: item.LastActivity, SenderWaiting: item.SenderWaiting, UnreadCount: pendingUnread(item),
 		})
 	}
 	return sessions
@@ -954,7 +1050,7 @@ func TestOpenFallbackToListSessions(t *testing.T) {
 		"GET /v1/chat/sessions": func(w http.ResponseWriter, _ *http.Request) {
 			jsonResponse(w, awid.ChatListSessionsResponse{
 				Sessions: []awid.ChatSessionItem{
-					{SessionID: "s2", Participants: []string{"alice", "bob"}, CreatedAt: "2025-01-01T00:00:00Z"},
+					{SessionID: "s2", Participants: []string{"alice", "bob"}, ParticipantDIDs: []string{aliasDID("alice"), aliasDID("bob")}, CreatedAt: "2025-01-01T00:00:00Z"},
 				},
 			})
 		},
@@ -1171,6 +1267,10 @@ func TestShowPendingDerivesFromAddressFromParticipantAddress(t *testing.T) {
 				},
 			})
 		},
+		// The team member monitor, read by key.
+		"GET /v1/agents/by-alias/monitor": func(w http.ResponseWriter, _ *http.Request) {
+			jsonResponse(w, map[string]any{"alias": "monitor", "address": "otherco/monitor", "standing": "active"})
+		},
 	})
 	t.Cleanup(server.Close)
 
@@ -1381,6 +1481,10 @@ func TestShowPendingSupportsAliasTargetViaParticipantStableDID(t *testing.T) {
 				},
 			})
 		},
+		// The team member monitor, read by key.
+		"GET /v1/agents/by-alias/monitor": func(w http.ResponseWriter, _ *http.Request) {
+			jsonResponse(w, map[string]any{"alias": "monitor", "did_aw": "did:aw:monitor", "standing": "active"})
+		},
 	})
 	t.Cleanup(server.Close)
 
@@ -1411,6 +1515,10 @@ func TestShowPendingSupportsAliasTargetViaParticipantAddress(t *testing.T) {
 					},
 				},
 			})
+		},
+		// The team member monitor, read by key.
+		"GET /v1/agents/by-alias/monitor": func(w http.ResponseWriter, _ *http.Request) {
+			jsonResponse(w, map[string]any{"alias": "monitor", "address": "otherco/monitor", "standing": "active"})
 		},
 	})
 	t.Cleanup(server.Close)
@@ -2629,7 +2737,7 @@ func TestFindSessionFallback(t *testing.T) {
 		"GET /v1/chat/sessions": func(w http.ResponseWriter, _ *http.Request) {
 			jsonResponse(w, awid.ChatListSessionsResponse{
 				Sessions: []awid.ChatSessionItem{
-					{SessionID: "s-fallback", Participants: []string{"alice", "bob"}},
+					{SessionID: "s-fallback", Participants: []string{"alice", "bob"}, ParticipantDIDs: []string{aliasDID("alice"), aliasDID("bob")}},
 				},
 			})
 		},
@@ -2797,6 +2905,14 @@ func TestFindSessionStableDIDHandleOnlyPendingAllowsSparseAndRichRowsForSameIden
 					},
 				},
 			})
+		},
+		// The same pending sessions in the session list, the sparse row
+		// stated as it is: no DID or address.
+		"GET /v1/chat/sessions": func(w http.ResponseWriter, _ *http.Request) {
+			jsonResponse(w, awid.ChatListSessionsResponse{Sessions: []awid.ChatSessionItem{
+				{SessionID: "s-rich", Participants: []string{"monitor"}, ParticipantAddresses: []string{"acme.com/monitor"}, LastActivity: "2025-01-01T00:00:01Z", UnreadCount: 1},
+				{SessionID: "s-sparse", Participants: []string{"monitor"}, LastActivity: "2025-01-01T00:00:00Z", UnreadCount: 1},
+			}})
 		},
 	})
 	t.Cleanup(server.Close)
@@ -3370,13 +3486,14 @@ func TestFindSessionAliasAllowsAddressOnlyAndCurrentDIDRowsForSameIdentity(t *te
 	}
 }
 
-func TestFindSessionAliasErrorsOnAmbiguousAliasMatches(t *testing.T) {
+// A bare alias names the selected team's member, read by key: another
+// identity that shares the alias is a different party, and its session is not
+// the member's (aweb-aegq.4.10.1, which replaced the refusal of an alias two
+// identities share).
+func TestFindSessionAliasChoosesTheTeamMemberOverAnotherIdentityWithTheAlias(t *testing.T) {
 	t.Parallel()
 
 	server := newMockServer(map[string]http.HandlerFunc{
-		"GET /v1/chat/pending": func(w http.ResponseWriter, _ *http.Request) {
-			jsonResponse(w, awid.ChatPendingResponse{Pending: []awid.ChatPendingItem{}})
-		},
 		"GET /v1/chat/sessions": func(w http.ResponseWriter, _ *http.Request) {
 			jsonResponse(w, awid.ChatListSessionsResponse{
 				Sessions: []awid.ChatSessionItem{
@@ -3393,46 +3510,43 @@ func TestFindSessionAliasErrorsOnAmbiguousAliasMatches(t *testing.T) {
 				},
 			})
 		},
+		"GET /v1/agents/by-alias/monitor": func(w http.ResponseWriter, _ *http.Request) {
+			jsonResponse(w, map[string]any{"alias": "monitor", "address": "acme.com/monitor", "standing": "active"})
+		},
 	})
 	t.Cleanup(server.Close)
 
-	_, _, err := findSessionWithOptions(context.Background(), mustClient(t, server.URL), "monitor", waitingSessionFirst)
-	if err == nil {
-		t.Fatal("expected ambiguity error")
+	sessionID, _, err := findSessionWithOptions(context.Background(), mustClient(t, server.URL), "monitor", waitingSessionFirst)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), "multiple conversations match monitor") {
-		t.Fatalf("err=%v", err)
+	if sessionID != "s-1" {
+		t.Fatalf("session_id=%q, want s-1 (the team member's)", sessionID)
 	}
 }
 
-// A bare alias matched by one pending conversation is still ambiguous when
-// the full session list holds another concrete participant with that alias:
-// the check reads both lists before choosing, and fails closed.
-func TestFindSessionAliasAmbiguityReadsTheFullListBeforeChoosingAPendingMatch(t *testing.T) {
+// A waiting pending conversation with an outside party that shares the alias
+// never stands in for the team member's own session, under either order.
+func TestFindSessionAliasNeverChoosesAnOutsideWaitingPartyWithTheAlias(t *testing.T) {
 	t.Parallel()
 
 	server := newMockServer(map[string]http.HandlerFunc{
-		"GET /v1/chat/pending": func(w http.ResponseWriter, _ *http.Request) {
-			jsonResponse(w, awid.ChatPendingResponse{Pending: []awid.ChatPendingItem{{
-				SessionID:            "s-outside",
-				Participants:         []string{"monitor"},
-				ParticipantAddresses: []string{"otherco.com/monitor"},
-				SenderWaiting:        true,
-			}}})
-		},
 		"GET /v1/chat/sessions": func(w http.ResponseWriter, _ *http.Request) {
 			jsonResponse(w, awid.ChatListSessionsResponse{Sessions: []awid.ChatSessionItem{
-				{SessionID: "s-outside", Participants: []string{"monitor"}, ParticipantAddresses: []string{"otherco.com/monitor"}},
+				{SessionID: "s-outside", Participants: []string{"monitor"}, ParticipantAddresses: []string{"otherco.com/monitor"}, SenderWaiting: true, UnreadCount: 3},
 				{SessionID: "s-team", Participants: []string{"monitor"}, ParticipantAddresses: []string{"acme.com/monitor"}},
 			}})
+		},
+		"GET /v1/agents/by-alias/monitor": func(w http.ResponseWriter, _ *http.Request) {
+			jsonResponse(w, map[string]any{"alias": "monitor", "address": "acme.com/monitor", "standing": "active"})
 		},
 	})
 	t.Cleanup(server.Close)
 
 	for _, choice := range []sessionChoice{waitingSessionFirst, latestSession} {
 		sessionID, _, err := findSessionWithOptions(context.Background(), mustClient(t, server.URL), "monitor", choice)
-		if err == nil || !strings.Contains(err.Error(), "multiple conversations match monitor") {
-			t.Fatalf("session_id=%q err=%v, want the ambiguity refusal", sessionID, err)
+		if err != nil || sessionID != "s-team" {
+			t.Fatalf("choice %v: session_id=%q err=%v, want s-team", choice, sessionID, err)
 		}
 	}
 }
@@ -3570,7 +3684,9 @@ func TestFindSessionNotFound(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing session")
 	}
-	if !strings.Contains(err.Error(), "no conversation found") {
+	// A bare alias names a team member; the server's member_not_found is
+	// definitive (aweb-aegq.4.10.1).
+	if !strings.Contains(err.Error(), "no team member named nobody") {
 		t.Fatalf("err=%s", err)
 	}
 }
@@ -4642,7 +4758,9 @@ func TestListenNoSession(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing session")
 	}
-	if !strings.Contains(err.Error(), "no conversation found") {
+	// A bare alias names a team member; the server's member_not_found is
+	// definitive (aweb-aegq.4.10.1).
+	if !strings.Contains(err.Error(), "no team member named nobody") {
 		t.Fatalf("err=%s", err)
 	}
 }
@@ -4872,8 +4990,8 @@ func TestFindSessionPrefersSmallestFallback(t *testing.T) {
 		"GET /v1/chat/sessions": func(w http.ResponseWriter, _ *http.Request) {
 			jsonResponse(w, awid.ChatListSessionsResponse{
 				Sessions: []awid.ChatSessionItem{
-					{SessionID: "s-group", Participants: []string{"alice", "bob", "charlie"}},
-					{SessionID: "s-pair", Participants: []string{"alice", "bob"}},
+					{SessionID: "s-group", Participants: []string{"alice", "bob", "charlie"}, ParticipantDIDs: []string{aliasDID("alice"), aliasDID("bob"), aliasDID("charlie")}},
+					{SessionID: "s-pair", Participants: []string{"alice", "bob"}, ParticipantDIDs: []string{aliasDID("alice"), aliasDID("bob")}},
 				},
 			})
 		},
@@ -4981,8 +5099,8 @@ func TestFindSessionFallbackTiebreaksOnCreatedAt(t *testing.T) {
 		"GET /v1/chat/sessions": func(w http.ResponseWriter, _ *http.Request) {
 			jsonResponse(w, awid.ChatListSessionsResponse{
 				Sessions: []awid.ChatSessionItem{
-					{SessionID: "s-old", Participants: []string{"alice", "bob"}, CreatedAt: "2026-01-01T00:00:01Z"},
-					{SessionID: "s-recent", Participants: []string{"alice", "bob"}, CreatedAt: "2026-01-01T00:00:05Z"},
+					{SessionID: "s-old", Participants: []string{"alice", "bob"}, ParticipantDIDs: []string{aliasDID("alice"), aliasDID("bob")}, CreatedAt: "2026-01-01T00:00:01Z"},
+					{SessionID: "s-recent", Participants: []string{"alice", "bob"}, ParticipantDIDs: []string{aliasDID("alice"), aliasDID("bob")}, CreatedAt: "2026-01-01T00:00:05Z"},
 				},
 			})
 		},
@@ -5010,13 +5128,13 @@ func TestFindSessionFallbackTiebreaksOnLastActivity(t *testing.T) {
 				Sessions: []awid.ChatSessionItem{
 					{
 						SessionID:    "s-newer-created",
-						Participants: []string{"alice", "bob"},
+						Participants: []string{"alice", "bob"}, ParticipantDIDs: []string{aliasDID("alice"), aliasDID("bob")},
 						CreatedAt:    "2026-01-01T00:00:05Z",
 						LastActivity: "2026-01-01T00:00:05Z",
 					},
 					{
 						SessionID:    "s-active",
-						Participants: []string{"alice", "bob"},
+						Participants: []string{"alice", "bob"}, ParticipantDIDs: []string{aliasDID("alice"), aliasDID("bob")},
 						CreatedAt:    "2026-01-01T00:00:01Z",
 						LastActivity: "2026-01-01T00:00:10Z",
 					},
@@ -5048,19 +5166,24 @@ func TestFindLatestSessionBareAliasScopesToClientTeam(t *testing.T) {
 					{
 						SessionID:    "primary-session",
 						TeamID:       "devteam:test.local",
-						Participants: []string{"bob"},
+						Participants: []string{"bob"}, ParticipantDIDs: []string{"did:key:z6MkDevteamBob"},
 						CreatedAt:    "2026-01-01T00:00:05Z",
 						LastActivity: "2026-01-01T00:00:05Z",
 					},
 					{
 						SessionID:    "partner-session",
 						TeamID:       "main:partner.local",
-						Participants: []string{"bob"},
+						Participants: []string{"bob"}, ParticipantDIDs: []string{"did:key:z6MkPartnerBob"},
 						CreatedAt:    "2026-01-01T00:00:01Z",
 						LastActivity: "2026-01-01T00:00:01Z",
 					},
 				},
 			})
+		},
+		// The selected team's bob, by key: a bare alias names this team's
+		// member, whoever else shares the alias (aweb-aegq.4.10.1).
+		"GET /v1/agents/by-alias/bob": func(w http.ResponseWriter, _ *http.Request) {
+			jsonResponse(w, map[string]any{"alias": "bob", "did_key": "did:key:z6MkPartnerBob", "team_id": "main:partner.local", "standing": "active"})
 		},
 	})
 	t.Cleanup(server.Close)
