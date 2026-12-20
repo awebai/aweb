@@ -255,22 +255,26 @@ async def _changes(
     manager = db.get_manager("aweb")
     positions = decode_change_cursor(after, [key])
 
-    async def current(began=None):
-        if began is None or not _recent(began):
-            began, reason = await _fresh_status(
-                request, authority, identity, domain, team, issuer
+    async def authorized_hint(message_id=None):
+        began, reason = await _fresh_status(
+            request, authority, identity, domain, team, issuer
+        )
+        if reason:
+            return None, reason
+        conversation = None
+        if message_id is not None:
+            conversation = await _attributed_conversation(
+                db, identity, actor_id, message_id
             )
-            if reason:
-                return None, reason
         reason = await _local_reason(request, db, identity)
         if reason:
             return None, reason
         if not _recent(began):
             return None, "verification_unavailable"
-        return began, None
+        return conversation, None
 
     async with hub.subscribe([key], sequenced=True) as subscription:
-        acquired_at, reason = await current()
+        _, reason = await authorized_hint()
         if reason:
             yield grant_terminal_sse(reason)
             return
@@ -284,7 +288,7 @@ async def _changes(
         while elapsed() < ends_at:
             page = await read_recipient_changes(manager, positions)
             if page.reset:
-                acquired_at, reason = await current(acquired_at)
+                _, reason = await authorized_hint()
                 if reason:
                     yield grant_terminal_sse(reason)
                     return
@@ -302,15 +306,9 @@ async def _changes(
                 ):
                     # The indexed sequence is delivery state, not authority.
                     # Recheck the original signed local actor and membership.
-                    acquired_at, reason = await current(acquired_at)
+                    conversation, reason = await authorized_hint(change.item_id)
                     if reason:
                         yield grant_terminal_sse(reason)
-                        return
-                    conversation = await _attributed_conversation(
-                        db, identity, actor_id, change.item_id
-                    )
-                    if not _recent(acquired_at):
-                        yield grant_terminal_sse("verification_unavailable")
                         return
                     if (
                         conversation is not None
