@@ -48,10 +48,128 @@ class CheckLandingTests(unittest.TestCase):
             "landing check fixture",
         )
 
-    def check(self, ref="refs/remotes/origin/main", *, repo=None):
-        return subprocess.run(
-            [str(CHECKER), str(repo or self.repo), ref], capture_output=True, text=True
+    def check(self, ref="refs/remotes/origin/main", *, base=None, repo=None):
+        args = [str(CHECKER), str(repo or self.repo), ref]
+        if base is not None:
+            args.append(base)
+        return subprocess.run(args, capture_output=True, text=True)
+
+    def aw_base(self):
+        self.commit("cli/go/cmd/aw/main.go", "package main\n")
+        self.git("-C", str(self.origin), "branch", "one-organisation")
+
+    def test_frozen_awid_change_fails(self):
+        self.aw_base()
+        self.commit("cli/go/awid/transport.go", "package awid\n")
+
+        result = self.check()
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("cli/go/awid/transport.go", result.stdout.splitlines())
+
+    def test_native_awid_change_passes_against_the_merge_base(self):
+        self.aw_base()
+        self.commit("cli/go/aweb/awid/transport.go", "package awid\n")
+        self.git("-C", str(self.origin), "switch", "--quiet", "one-organisation")
+        self.commit("cli/go/awid/upstream.go", "package awid\n")
+
+        result = self.check()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_default_base_refreshes_with_a_narrow_fetch_refspec(self):
+        self.aw_base()
+        initial = self.check()
+        self.assertEqual(initial.returncode, 0, initial.stdout + initial.stderr)
+        self.git("-C", str(self.repo), "remote", "set-branches", "origin", "main")
+        self.git("-C", str(self.origin), "switch", "--quiet", "one-organisation")
+        self.commit("cli/go/awid/upstream.go", "package awid\n")
+        self.git("-C", str(self.origin), "switch", "--quiet", "main")
+        self.git(
+            "-C", str(self.origin), "merge", "--quiet", "--ff-only", "one-organisation"
         )
+        self.commit("README.md", "Current design with an unrelated edit.\n")
+
+        result = self.check()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_explicit_base_reports_all_frozen_changes(self):
+        self.aw_base()
+        self.git("-C", str(self.origin), "rm", "--quiet", "cli/go/cmd/aw/main.go")
+        for file in (
+            "approval/check.go",
+            "awconfig/config.go",
+            "chat/chat.go",
+            "internal/wake/embedded.mjs",
+            "run/run.go",
+            "client.go",
+            "go.mod",
+            "go.sum",
+        ):
+            self.commit(f"cli/go/{file}", "fixture\n")
+
+        result = self.check(base="refs/remotes/origin/one-organisation")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(
+            {line for line in result.stdout.splitlines() if line.startswith("cli/go/")},
+            {
+                "cli/go/approval/check.go",
+                "cli/go/awconfig/config.go",
+                "cli/go/chat/chat.go",
+                "cli/go/cmd/aw/main.go",
+                "cli/go/internal/wake/embedded.mjs",
+                "cli/go/run/run.go",
+                "cli/go/client.go",
+                "cli/go/go.mod",
+                "cli/go/go.sum",
+            },
+        )
+
+    def test_missing_default_base_for_aw_is_an_error(self):
+        self.commit("cli/go/cmd/aw/main.go", "package main\n")
+
+        result = self.check()
+
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("origin/one-organisation", result.stderr)
+
+    def test_frozen_only_uses_local_refs_without_content_scans(self):
+        self.aw_base()
+        self.commit("docs/drift.md", "FOR " + "NOW\n")
+        command = [str(CHECKER), "--frozen-aw-only", str(self.origin), "HEAD"]
+
+        result = subprocess.run(
+            [*command, "one-organisation"], capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        self.commit("cli/go/awid/transport.go", "package awid\n")
+        result = subprocess.run(
+            [*command, "one-organisation"], capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("cli/go/awid/transport.go", result.stdout.splitlines())
+
+    def test_release_scope_checks_command_without_inherited_library_paths(self):
+        self.aw_base()
+        command = [
+            str(CHECKER),
+            "--frozen-aw-release",
+            str(self.origin),
+            "HEAD",
+            "one-organisation",
+        ]
+
+        self.commit("cli/go/internal/logschain/chain.go", "package logschain\n")
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        self.commit("cli/go/cmd/aw/main.go", "package main\n\nfunc main() {}\n")
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("cli/go/cmd/aw/main.go", result.stdout.splitlines())
 
     def test_clean_ref_ignores_the_pattern_catalog(self):
         result = self.check()
