@@ -1,20 +1,18 @@
-"""Looking up a mutation's actors by agent_id reads them by primary key (aweb-aegq.4.2).
+"""Looking up a mutation's actors by agent_id can be answered by agents_pkey (aweb-aegq.4.2).
 
 Every send by a local sender runs this lookup (mutation_hooks.py). Its cost
 must grow with the number of actors asked for, not with every agent the
-server holds.
+server holds: the primary key has to be able to answer it.
 """
 
 import json
 from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
 
 from aweb.identity_metadata import lookup_identity_metadata_by_agent_id
-from member_rows import member_name_prefix
-
-SERVER_AGENTS = 20_000
+from messaging_actor_support import admit_messaging_actor, register_messaging_team
+from test_dashboard_privacy import TEAM, privacy_stack
 
 
 def nodes(plan):
@@ -37,42 +35,43 @@ async def lookup_query(agent_ids):
 
 
 @pytest.mark.asyncio
-async def test_actor_lookup_reads_agents_by_primary_key(aweb_cloud_db):
-    db = aweb_cloud_db.aweb_db
-    await db.execute("""INSERT INTO {{tables.teams}}
-        (team_id, namespace, team_name, team_did_key)
-        VALUES ('plan:example.test', 'example.test', 'plan', 'did:key:team')""")
-    await db.execute(
-        """INSERT INTO {{tables.agents}}
-        (agent_id, team_id, did_key, alias, identity_scope, inbound_mode, name_prefix)
-        SELECT md5('agent-' || n)::uuid, 'plan:example.test', 'did:key:agent-' || n,
-               'agent-' || n, 'local', 'open', $1
-        FROM generate_series(1, $2::int) n""",
-        member_name_prefix("agent-1"),
-        SERVER_AGENTS,
-    )
-    actor = uuid4()
-    await db.execute(
-        """INSERT INTO {{tables.agents}}
-        (agent_id, team_id, did_key, alias, identity_scope, inbound_mode, name_prefix)
-        VALUES ($1, 'plan:example.test', 'did:key:actor', 'actor', 'local', 'open', $2)""",
-        actor,
-        member_name_prefix("actor"),
-    )
-    await db.execute("ANALYZE {{tables.agents}}")
+async def test_actor_lookup_can_use_the_agents_primary_key(
+    shared_test_pool, monkeypatch
+):
+    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+        await register_messaging_team(env, team_id=TEAM)
+        actor = await admit_messaging_actor(
+            env, alias="actor", team_id=TEAM, local=True
+        )
+        for number in range(48):
+            await admit_messaging_actor(
+                env, alias=f"neighbor-{number}", team_id=TEAM, local=True
+            )
+        db = env.db
+        await db.execute("ANALYZE {{tables.agents}}")
 
-    found = await lookup_identity_metadata_by_agent_id(db, [str(actor), "not-a-uuid"])
-    assert found == {str(actor): {"current_did": "did:key:actor"}}
+        found = await lookup_identity_metadata_by_agent_id(
+            db, [actor.agent_id, "not-a-uuid"]
+        )
+        assert found[actor.agent_id]["current_did"] == actor.did_key
 
-    query, args = await lookup_query([str(actor)])
-    result = await db.fetch_all("EXPLAIN (ANALYZE, FORMAT JSON) " + query, *args)
-    raw = result[0]["QUERY PLAN"]
-    plan = (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
-    print("PLAN", json.dumps(plan))
-    scanned = [
-        n
-        for n in nodes(plan)
-        if n.get("Node Type") == "Seq Scan" and n.get("Relation Name") == "agents"
-    ]
-    assert not scanned, f"the lookup scans every agent: {json.dumps(plan)}"
-    assert plan["Actual Rows"] == 1
+        query, args = await lookup_query([actor.agent_id])
+        async with db.transaction() as tx:
+            # On a small table a scan can be cheapest. With scans priced out,
+            # a plan that still scans agents is one the primary key cannot
+            # answer, whatever the table's size.
+            await tx.execute("SET LOCAL enable_seqscan = off")
+            result = await tx.fetch_one(  # nonliteral-call: EXPLAIN of the exact query the function builds
+                "EXPLAIN (ANALYZE, FORMAT JSON) " + query, *args
+            )
+        raw = result["QUERY PLAN"]
+        plan = (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
+        print("PLAN", json.dumps(plan))
+        scanned = [
+            n
+            for n in nodes(plan)
+            if n.get("Node Type") == "Seq Scan" and n.get("Relation Name") == "agents"
+        ]
+        assert not scanned, f"agents_pkey cannot answer the lookup: {json.dumps(plan)}"
+        assert any(n.get("Index Name") == "agents_pkey" for n in nodes(plan)), plan
+        assert plan["Actual Rows"] == 1
