@@ -70,8 +70,10 @@ type idProxy struct {
 	unanswered bool
 	// failReads answers each read of a message by its ID with a 500.
 	failReads bool
-	// refusal, when set, answers each send with a 409 of this body.
-	refusal string
+	// refusal, when set, answers each send with this body, and the status
+	// refusalStatus (409 when it is 0).
+	refusal       string
+	refusalStatus int
 	// sends are the bodies of the sends that reached the proxy.
 	sends [][]byte
 }
@@ -96,7 +98,7 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	send := r.Method == http.MethodPost && path == "/v1/messages"
 	read := r.Method == http.MethodGet && idProxyRead.MatchString(path)
 	p.mu.Lock()
-	lose, unanswered, failReads, refusal := false, p.unanswered, p.failReads, p.refusal
+	lose, unanswered, failReads, refusal, refusalStatus := false, p.unanswered, p.failReads, p.refusal, p.refusalStatus
 	if send {
 		p.sends = append(p.sends, plainBody(r, body))
 		if p.lose > 0 && !unanswered && refusal == "" {
@@ -115,8 +117,11 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 		hangUp()
 		return
 	case send && refusal != "":
+		if refusalStatus == 0 {
+			refusalStatus = http.StatusConflict
+		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusConflict)
+		w.WriteHeader(refusalStatus)
 		_, _ = io.WriteString(w, refusal)
 		return
 	case read && failReads:
@@ -467,6 +472,50 @@ func TestMailSendUnderAMessageIDKeepsOtherConflicts(t *testing.T) {
 				t.Fatalf("exit %d, answer %s; want the 409 %q as it is", run.exit, run.stdout, detail)
 			}
 		})
+	}
+}
+
+// A refusal of a retry says nothing about the first send: the service
+// checks admission before the ID, so a recipient that no longer admits the
+// sender refuses the retry of a mail that is stored. One read by the ID
+// then shows the mail: sent before. A refusal whose read shows no such mail
+// is the refusal as without --message-id.
+func TestMailSendUnderAMessageIDAfterARefusal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newIDWorld(t, ctx)
+	alice, _, _ := member(t, ctx, w.teamWorld, "alice")
+	_, _, bob := member(t, ctx, w.teamWorld, "bob")
+	id := newMessageID(t)
+	start := []string{"send", "--to", "bob", "--subject", "Admitted", "--body", "Still there?", "--message-id", id}
+	conversation, _ := result(t, w.mail(t, alice, start...), resultSent, id)["conversation_id"].(string)
+
+	w.proxy.set(func(p *idProxy) {
+		p.refusal, p.refusalStatus = `{"detail":"The recipient does not admit the sender."}`, http.StatusForbidden
+	})
+	if again := result(t, w.mail(t, alice, start...), resultSentBefore, id); again["conversation_id"] != conversation {
+		t.Fatalf("a refused retry of a stored mail: %v; want sent before in %s", again, conversation)
+	}
+	if _, has := idAnswer(t, w.mail(t, alice, start...))["status"]; has {
+		t.Fatal("a sent_before answer has a status")
+	}
+	holdsOnce(t, ctx, bob, conversation, id, 1)
+
+	without := w.mail(t, alice, "send", "--conversation-id", conversation, "--body", "Refused")
+	refused, _ := idAnswer(t, without)["error"].(map[string]any)
+	if without.exit == 0 || refused == nil {
+		t.Fatalf("the refusal without --message-id: exit %d, %s", without.exit, without.stdout)
+	}
+	for what, args := range map[string][]string{
+		"a new ID":                  {"send", "--conversation-id", conversation, "--body", "Refused", "--message-id", newMessageID(t)},
+		"the same ID, another body": {"send", "--to", "bob", "--subject", "Admitted", "--body", "Something else", "--message-id", id},
+	} {
+		run := w.mail(t, alice, args...)
+		answer := idAnswer(t, run)
+		got, _ := answer["error"].(map[string]any)
+		if _, has := answer["result"]; has || run.exit != without.exit || got["code"] != refused["code"] || got["http_status"] != refused["http_status"] {
+			t.Fatalf("%s: exit %d, %s; want the refusal as without --message-id: exit %d, %s", what, run.exit, run.stdout, without.exit, without.stdout)
+		}
 	}
 }
 
