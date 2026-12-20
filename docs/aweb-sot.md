@@ -1287,7 +1287,9 @@ failed batch cannot starve later healthy work. Operation-specific replay may
 retry its own rows immediately after an outer commit. Delivery is at-least-once
 across a process crash: a crash after Redis accepted an effect but before
 `delivered_at` commits may replay it; presence and chat-waiting clears are
-idempotent. Failed rows stay durable
+idempotent. Presence cleanup uses the recorded reverse index keys, or the exact
+index keys from a live legacy presence record. Without either record the clear
+is a no-op. Failed rows stay durable
 until outbox recovery delivers them: `aweb.outbox_recovery.recover_outboxes`
 replays undelivered lifecycle and federation outbox rows in bounded batches.
 The standalone and library lifespans run it at startup and every

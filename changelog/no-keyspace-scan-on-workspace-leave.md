@@ -1,0 +1,1 @@
+- Workspace leave and retry now clear Redis presence using exact index keys, so concurrent leaves do not scan the Redis keyspace.
