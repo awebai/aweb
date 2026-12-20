@@ -32,7 +32,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Callable, Optional
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
@@ -174,6 +174,46 @@ def request_memo() -> Optional[dict[str, Any]]:
     return active.memo
 
 
+# The database connections the running task holds, one entry per open
+# acquire or transaction, outermost first (aweb-aegq.2.9). No request may hold
+# one while it waits on the network; a guard checks this at every outbound
+# call. A scope's connection counts only while a statement borrows it. Each
+# entry is "" unless a holder reader is set, so production only counts.
+_held_by: ContextVar[tuple[str, ...]] = ContextVar(
+    "aweb_connection_held_by", default=()
+)
+_holder_reader: Optional[Callable[[], str]] = None
+
+
+def connection_held() -> bool:
+    """Whether the running task holds a database connection now."""
+    return bool(_held_by.get())
+
+
+def connection_holders() -> tuple[str, ...]:
+    """Who holds each connection the running task holds, outermost first."""
+    return _held_by.get()
+
+
+def track_connection_holders(reader: Optional[Callable[[], str]]) -> None:
+    """Name each holder with reader() when it takes its connection, or stop.
+
+    For a guard in tests: reading the caller costs a stack walk per acquire.
+    """
+    global _holder_reader
+    _holder_reader = reader
+
+
+@asynccontextmanager
+async def _holding() -> AsyncIterator[None]:
+    held = _held_by.get()
+    _held_by.set(held + (_holder_reader() if _holder_reader is not None else "",))
+    try:
+        yield
+    finally:
+        _held_by.set(held)
+
+
 class DatabaseManager(AsyncDatabaseManager):
     """A pgdbm manager that lends the active connection scope's connection."""
 
@@ -201,17 +241,20 @@ class DatabaseManager(AsyncDatabaseManager):
         scope = _active_scope.get()
         if self._pool is None:
             async with super().acquire() as connection:  # raises pgdbm's PoolError
-                yield connection
+                async with _holding():
+                    yield connection
             return
         if scope is None or not scope.lends_for(self._pool):
             connection = await _acquire_from(self._pool)
             try:
-                yield connection
+                async with _holding():
+                    yield connection
             finally:
                 await self._pool.release(connection)
             return
         async with scope.borrow(self._pool) as connection:
-            yield connection
+            async with _holding():
+                yield connection
 
 
 class ConnectionScopeMiddleware:
