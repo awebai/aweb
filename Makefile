@@ -252,6 +252,12 @@ check-private-boundary:
 	python3 scripts/check-private-boundary.py
 	python3 scripts/check-private-boundary.py --self-test
 
+# Two heads that each add a changelog entry merge without a conflict.
+.PHONY: check-changelog-merge
+check-changelog-merge:
+	python3 scripts/check-changelog-merge.py
+	python3 scripts/check-changelog-merge.py --self-test
+
 # Regenerate every committed generated artifact (uv locks, cli reference,
 # reserved-app-ids, resource packs, and the claude-channel + pi bundles) and
 # fail on drift. The clean local release gate runs it before publication.

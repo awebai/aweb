@@ -1,0 +1,4 @@
+# Two heads that each add an entry at the top of the changelog's Unreleased
+# section merge without a conflict: git's built-in union driver keeps both.
+# scripts/check-changelog-merge.py shows it (make check-changelog-merge).
+/CHANGELOG.md merge=union
