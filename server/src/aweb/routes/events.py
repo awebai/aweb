@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 from aweb.messaging.kinds import ContentMode
-from aweb.messaging.mail_attribution import incoming_mail_snapshot_predicate
+from aweb.messaging.mail_attribution import exact_incoming_mail_sql
+from aweb.messaging.mail_summary import mail_unread_total_sql
 from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
 from aweb.messaging.participant_succession import (
     MailSuccessionScope,
@@ -189,42 +190,35 @@ async def _subscription_read_identity(request: Request, db) -> tuple[str, str]:
 async def _current_actionable_mail(
     aweb_db, *, inbox_dids: list[str], mail_scope: MailSuccessionScope
 ) -> list[dict[str, Any]]:
-    """Return unread incoming mail using preloaded, exact thread evidence."""
-    predicate = incoming_mail_snapshot_predicate(
-        inbox_dids=inbox_dids, scope=mail_scope
-    )
+    """Take a bounded unread window from each candidate inbox key."""
+    recipient_dids = list(dict.fromkeys([*inbox_dids, *mail_scope.recipient_dids]))
     rows = await aweb_db.fetch_all(
         f"""
-        WITH unread AS (
-            SELECT message_id, conversation_id, from_did, from_alias, from_address, subject, priority,
-                   created_at, content_mode, message_version
-            FROM {{{{tables.messages}}}} m
-            WHERE {predicate.sql}
-              AND {UNREAD_MAIL_SQL}
-        ),
-        windowed AS (
-            SELECT message_id, conversation_id, from_did, from_alias, from_address, subject, priority,
-                   created_at, content_mode, message_version
-            FROM unread
+        WITH windowed AS MATERIALIZED (
+            SELECT inbox.*
+            FROM unnest($2::text[]) AS candidate(did)
+            CROSS JOIN LATERAL (
+                SELECT m.message_id, m.conversation_id, m.from_did, m.from_alias,
+                       m.from_address, m.subject, m.priority, m.created_at,
+                       m.content_mode, m.message_version
+                FROM {{{{tables.messages}}}} m
+                WHERE m.to_did = candidate.did
+                  AND {UNREAD_MAIL_SQL}
+                  AND {exact_incoming_mail_sql("$1")}
+                ORDER BY m.created_at DESC, m.message_id DESC
+                LIMIT 51
+            ) inbox
             ORDER BY created_at DESC, message_id DESC
             LIMIT 50
         )
-        SELECT
-            message_id,
-            COALESCE(conversation_id, message_id)::text AS conversation_id,
-            from_did,
-            from_alias,
-            from_address,
-            subject,
-            priority,
-            content_mode,
-            message_version,
-            created_at,
-            (SELECT COUNT(*)::int FROM unread) AS unread_count
+        SELECT message_id, COALESCE(conversation_id, message_id)::text AS conversation_id,
+               from_did, from_alias, from_address, subject, priority, content_mode,
+               message_version, created_at, {mail_unread_total_sql("$1")} AS unread_count
         FROM windowed
         ORDER BY created_at ASC, message_id ASC
         """,
-        *predicate.arguments,
+        inbox_dids,
+        recipient_dids,
     )
     sender_map = await lookup_identity_metadata_by_did(
         aweb_db,
@@ -681,7 +675,7 @@ async def _sse_agent_events(
             yield grant_terminal_sse(reason)
             return
 
-        # Thread evidence is immutable for this stream lifetime, not a per-snapshot read.
+        # Candidates are preloaded once. Each bounded seek checks exact thread access.
         mail_scope = await load_mail_succession_scope(aweb_db, viewer_dids=viewer_dids)
         opening = await snapshot(set(STREAM_KINDS))
         initial = changes(opening)

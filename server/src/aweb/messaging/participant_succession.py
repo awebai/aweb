@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from aweb.human_kind import is_verified_human
+from aweb.messaging.mail_attribution import historical_recipients_sql
 from aweb.service_errors import ConflictError, ValidationError
 
 
@@ -26,53 +27,23 @@ class SuccessionResult:
 
 @dataclass(frozen=True)
 class MailSuccessionScope:
-    # Each group binds historical identities to exactly their own threads.
-    # Current participant keys are also thread-local read evidence.
-    identity_threads: tuple[tuple[tuple[str, ...], tuple[UUID, ...]], ...] = ()
+    # Candidate inbox indexes only. Membership and thread-local evidence are
+    # still checked for each message, including mail to a predecessor's key.
+    recipient_dids: tuple[str, ...] = ()
 
 
 async def load_mail_succession_scope(
     db, *, viewer_dids: list[str]
 ) -> MailSuccessionScope:
-    """Snapshot thread-local mail attribution once when opening a stream.
-
-    This is read evidence, never a current identity binding or a wake address.
-    New writes wake the resolved delivery identity. Reconnect/reconcile reloads
-    this snapshot; ticks do not query participant or succession tables.
-    """
-    rows = await db.fetch_all(
-        """SELECT own.conversation_id, own.current_did_key,
-                  succession.predecessor_did, succession.predecessor_did_key
-           FROM {{tables.conversation_participants}} own
-           LEFT JOIN {{tables.conversation_participant_successions}} history
-             ON history.conversation_id = own.conversation_id
-           LEFT JOIN {{tables.local_human_successions}} succession
-             ON succession.predecessor_did = history.predecessor_did
-            AND succession.successor_did = own.did
-           WHERE own.did = ANY($1::text[])
-             AND ((NULLIF(own.current_did_key, '') IS NOT NULL
-                   AND own.current_did_key <> ALL($1::text[]))
-                  OR succession.predecessor_did IS NOT NULL)""",
+    """Preload distinct historical inbox keys once for the stream."""
+    candidates = await db.fetch_all(
+        f"""
+        SELECT DISTINCT to_did FROM ({historical_recipients_sql("$1")}) inbox
+        ORDER BY to_did
+        """,
         viewer_dids,
     )
-    identities_by_thread: dict[UUID, set[str]] = {}
-    viewer = set(viewer_dids)
-    for row in rows:
-        identities = identities_by_thread.setdefault(row["conversation_id"], set())
-        for field in ("current_did_key", "predecessor_did", "predecessor_did_key"):
-            value = str(row.get(field) or "").strip()
-            if value and value not in viewer:
-                identities.add(value)
-    threads_by_identities: dict[tuple[str, ...], list[UUID]] = {}
-    for cid, identities in identities_by_thread.items():
-        if identities:
-            threads_by_identities.setdefault(tuple(sorted(identities)), []).append(cid)
-    return MailSuccessionScope(
-        tuple(
-            (identities, tuple(sorted(cids)))
-            for identities, cids in sorted(threads_by_identities.items())
-        )
-    )
+    return MailSuccessionScope(tuple(row["to_did"] for row in candidates))
 
 
 async def succeed_local_human_participant_on(
@@ -238,6 +209,18 @@ async def succeed_local_human_participant_on(
             if any(r["role"] == "initiator" for r in merged)
             else "participant",
         )
+        if (
+            retained["did"] == successor_did
+            and retained["current_did_key"] == successor["did_key"]
+        ):
+            # The participant trigger handles DID/key changes. When a
+            # successor already had its final row, the new history above
+            # still changes which mail is attributed to that same row.
+            await tx.execute(
+                "SELECT {{tables.mail_summary_refresh_participant}}($1, $2)",
+                cid,
+                retained["participant_id"],
+            )
     return SuccessionResult(
         mapping_created=mapping is None, conversations_updated=len(threads)
     )

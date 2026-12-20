@@ -91,7 +91,8 @@ starts a new thread, titled by its required `--subject`. `aw mail reply
 `Re: <title>`, and `aw mail send --conversation-id <id>` continues a
 conversation by its ID. Neither takes `--subject`: a thread's title is fixed,
 so a new topic is a new thread. `aw mail threads` lists your threads with their
-title, participants, last activity, unread count and conversation ID.
+title, participants, last activity, unread count and conversation ID. The server
+pages mail threads by their maintained last-message time and thread ID.
 
 Mail and chat reads, including lists and live events, require authenticated
 participant authority. Public team visibility never publishes mail, content or
@@ -143,9 +144,11 @@ from the first message, ordered by server receipt time then message ID.
 has an empty server-readable title; an authorized client can read and decrypt
 that message for its title. Later replies do not replace the title. `last_message_at`
 is the last actual message activity, not a conversation settings change.
-`unread_count` counts incoming unread messages across the whole thread,
-excluding the authenticated identity's own sends. Listing never changes
-`read_at`. Existing participant arrays and previews remain available.
+`unread_count` is the maintained count of incoming unread messages across
+the whole thread, excluding the authenticated identity's own sends. Listing
+never changes `read_at`. Existing participant arrays and previews remain
+available. `participants` lists the thread's participant labels from its
+participant records, in `participant_details` order.
 
 `participant_details` binds each participant's display metadata to its identity:
 `{participant_ref: {kind: "native", did: "did:aw:…"}, alias, address}`.
@@ -632,8 +635,10 @@ in another membership.
 
 `GET /v1/messages/unread-count` returns `{ "unread_count": N }`: the
 participant's distinct total incoming unread mail across threads, without
-paging or acknowledging. It uses the same canonical/thread-local attribution
-as the inbox, excludes own sends, and counts each message once even in a
+paging or acknowledging. The server maintains the recipient's total with each
+committed mail send, read acknowledgement, and participant succession. It uses
+the same canonical and thread-local attribution as the inbox, excludes own
+sends, and counts each message once even in a
 multi-peer thread. Per-peer unread summaries cannot be summed into this total.
 
 ### Passive participant mail changes

@@ -1,7 +1,5 @@
 """Measure the work inside the real mail page and unread-count queries."""
 
-import json
-
 import pytest
 
 from aweb.db import TransactionInfra
@@ -14,6 +12,7 @@ from aweb.messaging.mail_storage import (
     PlaintextMailContent,
     store_mail,
 )
+from test_mail_inbox_query_plan import _plans
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
 from test_messages_http import _signed_identity_headers
 
@@ -22,28 +21,37 @@ __all__ = ["mail_server"]
 PAGE_SIZE = 5
 
 
-async def _add_history(env, *, threads=0, length=1, existing=None):
-    sender = {"did": env.human_stable, "alias": "human", "transport_hint": "local"}
-    recipient = {"did": env.pilot_stable, "alias": "pilot", "transport_hint": "local"}
+async def _add_history(env, *, threads=0, length=1, existing=None, isolated=False):
+    sender_did = "did:key:scale-sender" if isolated else env.human_stable
+    sender = {"did": sender_did, "alias": "human", "transport_hint": "local"}
     last_id = existing
     for offset in range(0, threads or length, 500):
         async with env.db.transaction() as tx:
             infra = TransactionInfra(env.fixture.infra, tx)
-            for _ in range(min(500, (threads or length) - offset)):
+            for index in range(offset, min(offset + 500, threads or length)):
+                recipient_did = (
+                    f"did:key:scale-reader-{index}" if isolated else env.pilot_stable
+                )
                 if threads:
                     conversation = await create_conversation(
                         infra,
                         conversation_type="mail",
-                        created_by_did=env.human_stable,
+                        created_by_did=sender_did,
                         initiator=sender,
-                        recipients=[recipient],
+                        recipients=[
+                            {
+                                "did": recipient_did,
+                                "alias": "pilot",
+                                "transport_hint": "local",
+                            }
+                        ],
                     )
                     last_id = conversation["conversation_id"]
                 await store_mail(
                     infra,
                     message=MailStorageInput(
-                        sender=MailSender(did=env.human_stable, alias="human"),
-                        recipient=MailRecipient(did=env.pilot_stable, alias="pilot"),
+                        sender=MailSender(did=sender_did, alias="human"),
+                        recipient=MailRecipient(did=recipient_did, alias="pilot"),
                         content=PlaintextMailContent(subject="Subject", body="Body"),
                         attestation=MailAttestation(),
                         priority="normal",
@@ -87,20 +95,19 @@ async def _measure(env, path, method, select_query, relations):
     assert response.status_code == 200, response.text
     assert len(measured) == 1, measured
     query, args = measured[0]
-    plan = await env.db.fetch_value(
-        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, *args
+    explained = await _plans(env.db, query, args, full=True)
+    examined = max(
+        _rows_examined(plan["Plan"], relations) for plan in explained.values()
     )
-    explanation = json.loads(plan) if isinstance(plan, str) else plan
-    return (
-        response.json(),
-        _rows_examined(explanation[0]["Plan"], relations),
-        explanation[0],
-    )
+    return response.json(), examined, explained["custom"]
 
 
 @pytest.mark.asyncio
 async def test_mail_summary_work_is_bounded_by_page_and_viewer(mail_server):
     env = mail_server
+    # Even the small mailbox is one tenant on a populated server. On an empty
+    # one-page heap PostgreSQL can correctly choose a sequential scan instead.
+    await _add_history(env, threads=1500, isolated=True)
     growth = [(10, 10), (1000, 10), (10000, 10), (10000, 10000)]
     previous_threads = 0
     observations = []
