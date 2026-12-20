@@ -1,18 +1,17 @@
 // Changelog entries (scripts/changelog-entries.mjs): every entry under
 // changelog/ is one list item, and `collect` moves two entries under
-// CHANGELOG.md's Unreleased and removes their files, all or nothing.
+// CHANGELOG.md's Unreleased and removes their files, all or nothing, only
+// from a tree clean in Git.
 // Node builtins only: node scripts/test-changelog-entries.mjs
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { checkEntry, collectInto, entriesDir, journalPath, journalProblem, listEntryFiles, lockPath, main } from "./changelog-entries.mjs";
+import { checkEntry, collectInto, entriesDir, listEntryFiles, main } from "./changelog-entries.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SCRIPT = fileURLToPath(new URL("./changelog-entries.mjs", import.meta.url));
@@ -43,7 +42,16 @@ function tree(t, entries) {
     mkdirSync(entriesDir(root), { recursive: true });
     for (const [name, text] of Object.entries(entries)) writeFileSync(join(entriesDir(root), name), text);
   }
+  git(root, "init", "-q");
+  git(root, "add", "-A");
+  git(root, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "fixture");
   return root;
+}
+
+function git(root, ...args) {
+  const run = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  return run.stdout;
 }
 
 const quiet = () => {};
@@ -116,252 +124,34 @@ test("collect is all or nothing: one bad entry and nothing is written or removed
   assert.ok(existsSync(join(entriesDir(root), "1-good.md")));
 });
 
-const TWO = { "1-first.md": "- First.\n", "2-second.md": "- Second,\n  over two lines.\n" };
-const COLLECTED = CHANGELOG.replace("## Unreleased\n\n", "## Unreleased\n\n- First.\n- Second,\n  over two lines.\n");
-
-function assertCollectedOnce(root) {
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), COLLECTED);
-  assert.equal(existsSync(entriesDir(root)), false, "the entry files and their directory are removed");
-  assert.equal(existsSync(journalPath(root)), false, "the record is removed");
-  assert.deepEqual(readdirSync(root), ["CHANGELOG.md"], "nothing else is left in the tree");
-}
-
-test("a collect that cannot remove its files says so, and running it again finishes it, each entry once", (t) => {
-  const root = tree(t, TWO);
-  const dir = entriesDir(root);
-  const errors = [];
-  chmodSync(dir, 0o555);
-  try {
-    assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
-  } finally {
-    chmodSync(dir, 0o755);
-  }
-  assert.match(errors.join("\n"), /2 entries moved .*cleanup failed.*run collect again/s);
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), COLLECTED);
-  for (const [name, text] of Object.entries(TWO)) assert.equal(readFileSync(join(dir, name), "utf8"), text);
-  assert.equal(main(["check", "--root", root], { out: quiet, err: quiet }), 2, "check refuses while a collect is unfinished");
-
-  assert.equal(main(["collect", "--root", root], { out: quiet, err: quiet }), 0);
-  assertCollectedOnce(root);
-});
-
-test("a collect that cannot write its record or the changelog changes nothing", (t) => {
-  const root = tree(t, TWO);
-  const errors = [];
-  chmodSync(root, 0o555);
-  try {
-    assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
-  } finally {
-    chmodSync(root, 0o755);
-  }
-  assert.match(errors.join("\n"), /refused: .*nothing was written or removed/);
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG);
-  for (const [name, text] of Object.entries(TWO)) assert.equal(readFileSync(join(entriesDir(root), name), "utf8"), text);
-  assert.equal(existsSync(journalPath(root)), false);
-});
-
-// Stops the real command with SIGKILL at one file-system call: a test-only
-// preload wraps that node:fs function; the script is unchanged.
-function killedCollect(t, root, { fn, when, match }) {
-  const preload = join(root, "..", `${root.split("/").at(-1)}-kill.mjs`);
-  t.after(() => rmSync(preload, { force: true }));
-  writeFileSync(preload, `import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-const real = fs[${JSON.stringify(fn)}];
-fs[${JSON.stringify(fn)}] = function (...args) {
-  const hit = args.some((arg) => String(arg).endsWith(${JSON.stringify(match)}));
-  if (hit && ${JSON.stringify(when)} === "before") process.kill(process.pid, "SIGKILL");
-  const result = real.apply(this, args);
-  if (hit && ${JSON.stringify(when)} === "after") process.kill(process.pid, "SIGKILL");
-  return result;
-};
-syncBuiltinESMExports();
-`);
-  const run = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, SCRIPT, "collect", "--root", root], { encoding: "utf8" });
-  assert.equal(run.signal, "SIGKILL", `the collect was not stopped: ${run.status} ${run.stdout} ${run.stderr}`);
-  // A killed collect leaves its lock, and the next collect refuses until the
-  // operator, with no collect running, removes it.
-  assert.ok(existsSync(lockPath(root)), "the killed collect's lock stays");
-  const errors = [];
-  assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
-  assert.match(errors.join("\n"), /\.changelog-collect\.lock is there/);
-  rmSync(lockPath(root));
-}
-
-test("a second collect leaves a running one alone, and the first finishes each entry once", async (t) => {
-  const root = tree(t, TWO);
-  const paused = join(root, "..", `${root.split("/").at(-1)}-paused`);
-  const go = join(root, "..", `${root.split("/").at(-1)}-go`);
-  const preload = join(root, "..", `${root.split("/").at(-1)}-pause.mjs`);
-  t.after(() => { for (const file of [paused, go, preload]) rmSync(file, { force: true }); });
-  // Test-only: the first collect stops at its changelog rename until told to go on.
-  writeFileSync(preload, `import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-const real = fs.renameSync;
-const wait = new Int32Array(new SharedArrayBuffer(4));
-fs.renameSync = function (...args) {
-  if (String(args[1]).endsWith("/CHANGELOG.md")) {
-    fs.writeFileSync(${JSON.stringify(paused)}, "");
-    while (!fs.existsSync(${JSON.stringify(go)})) Atomics.wait(wait, 0, 0, 10);
-  }
-  return real.apply(this, args);
-};
-syncBuiltinESMExports();
-`);
-  const first = spawn(process.execPath, ["--import", pathToFileURL(preload).href, SCRIPT, "collect", "--root", root], { stdio: "ignore" });
-  const exited = new Promise((done) => first.on("exit", (code, signal) => done({ code, signal })));
-  t.after(() => first.kill("SIGKILL"));
-  while (!existsSync(paused)) await new Promise((wake) => setTimeout(wake, 10));
-
-  const errors = [];
-  assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
-  assert.match(errors.join("\n"), /another collect is running/);
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG, "the second collect changed nothing");
-  assert.ok(existsSync(journalPath(root)) && existsSync(join(root, "CHANGELOG.md.tmp")), "the first collect's record and staging file are left alone");
-
-  writeFileSync(go, "");
-  assert.deepEqual(await exited, { code: 0, signal: null });
-  assertCollectedOnce(root);
-  assert.equal(main(["collect", "--root", root], { out: quiet, err: quiet }), 0);
-  assertCollectedOnce(root);
-});
-
-test("a collect killed right after removing its first entry file is finished by the next one, each entry once", (t) => {
-  const root = tree(t, TWO);
-  killedCollect(t, root, { fn: "rmSync", when: "after", match: "/changelog/1-first.md" });
-  assert.equal(existsSync(join(entriesDir(root), "1-first.md")), false, "the kill came after the first removal");
-  assert.ok(existsSync(join(entriesDir(root), "2-second.md")));
-  assert.equal(main(["collect", "--root", root], { out: quiet, err: quiet }), 0);
-  assertCollectedOnce(root);
-});
-
-test("a collect killed before writing the changelog is started again by the next one, each entry once", (t) => {
-  const root = tree(t, TWO);
-  killedCollect(t, root, { fn: "renameSync", when: "before", match: "/CHANGELOG.md" });
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG);
-  assert.ok(existsSync(journalPath(root)), "the kill came after the record was written");
-  assert.equal(main(["collect", "--root", root], { out: quiet, err: quiet }), 0);
-  assertCollectedOnce(root);
-});
-
-test("a collect killed before writing the changelog leaves nothing behind once the next one runs, even with no entry left", (t) => {
-  const root = tree(t, TWO);
-  killedCollect(t, root, { fn: "renameSync", when: "before", match: "/CHANGELOG.md" });
-  rmSync(entriesDir(root), { recursive: true });
-  assert.equal(main(["collect", "--root", root], { out: quiet, err: quiet }), 0);
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG);
-  assert.deepEqual(readdirSync(root), ["CHANGELOG.md"], "the stopped collect's record and temporary file are removed");
-});
-
-test("a file collect did not create in its staging path is refused, never overwritten", (t) => {
-  const root = tree(t, TWO);
-  const draft = join(root, "CHANGELOG.md.tmp");
-  writeFileSync(draft, "a draft\n");
-  const errors = [];
-  assert.equal(main(["check", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
-  assert.match(errors.join("\n"), /CHANGELOG\.md\.tmp: /);
-  assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
-  assert.match(errors.join("\n"), /CHANGELOG\.md\.tmp is in collect's way/);
-  assert.equal(readFileSync(draft, "utf8"), "a draft\n");
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG);
-  for (const name of Object.keys(TWO)) assert.ok(existsSync(join(entriesDir(root), name)));
-  assert.equal(existsSync(journalPath(root)), false);
-
-  const foreign = join(root, ".changelog-collect.json.tmp");
-  rmSync(draft);
-  writeFileSync(foreign, "not a record\n");
-  assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
-  assert.match(errors.join("\n"), /\.changelog-collect\.json\.tmp cannot be read/);
-  assert.equal(readFileSync(foreign, "utf8"), "not a record\n");
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG);
-});
-
-for (const withdrawn of [false, true]) {
-  test(`a collect killed while writing its record is cleared by the next one${withdrawn ? ", even with no entry left" : ", each entry once"}`, (t) => {
-    const root = tree(t, TWO);
-    killedCollect(t, root, { fn: "renameSync", when: "before", match: "/.changelog-collect.json" });
-    assert.ok(existsSync(join(root, ".changelog-collect.json.tmp")) && !existsSync(journalPath(root)), "the kill came before the record was in place");
-    if (withdrawn) rmSync(entriesDir(root), { recursive: true });
-    assert.equal(main(["collect", "--root", root], { out: quiet, err: quiet }), 0);
-    if (!withdrawn) return assertCollectedOnce(root);
-    assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG);
-    assert.deepEqual(readdirSync(root), ["CHANGELOG.md"]);
-  });
-}
-
-test("finishing a collect checks every remaining entry file before removing any", (t) => {
-  const root = tree(t, TWO);
-  killedCollect(t, root, { fn: "renameSync", when: "after", match: "/CHANGELOG.md" });
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), COLLECTED);
-  writeFileSync(join(entriesDir(root), "2-second.md"), "- Second, edited.\n");
-  const errors = [];
-  assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
-  assert.match(errors.join("\n"), /2-second\.md changed since it was collected.*nothing was removed/);
-  assert.equal(readFileSync(join(entriesDir(root), "1-first.md"), "utf8"), TWO["1-first.md"], "the valid first file stays");
-  assert.equal(readFileSync(join(entriesDir(root), "2-second.md"), "utf8"), "- Second, edited.\n");
-  assert.ok(existsSync(journalPath(root)));
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), COLLECTED);
-});
-
-test("an unfinished collect whose changelog changed since is refused, and nothing changes", (t) => {
-  const root = tree(t, TWO);
-  killedCollect(t, root, { fn: "rmSync", when: "after", match: "/changelog/1-first.md" });
-  const edited = `${readFileSync(join(root, "CHANGELOG.md"), "utf8")}\nAn edit.\n`;
-  writeFileSync(join(root, "CHANGELOG.md"), edited);
-  const errors = [];
-  assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
-  assert.match(errors.join("\n"), /changed since/);
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), edited);
-  assert.ok(existsSync(join(entriesDir(root), "2-second.md")) && existsSync(journalPath(root)));
-});
-
-test("a record that is not one collect writes is refused before anything is removed", (t) => {
-  const hash = "0".repeat(64);
-  const good = { before: hash, after: hash, entries: [{ name: "1-first.md", sha256: hash }] };
-  assert.equal(journalProblem(good), "");
-  for (const [record, expected] of [
-    [{ ...good, extra: 1 }, /exactly before, after and entries/],
-    [{ ...good, before: "x" }, /SHA-256/],
-    [{ ...good, entries: [] }, /non-empty/],
-    [{ ...good, entries: [{ name: "../CHANGELOG.md", sha256: hash }] }, /not an entry file name/],
-    [{ ...good, entries: [{ name: "1-first.md", sha256: hash, path: "/etc" }] }, /exactly name and sha256/],
-    [{ ...good, entries: [good.entries[0], good.entries[0]] }, /appears twice/],
-    [[], /not an object/],
-  ]) assert.match(journalProblem(record), expected);
-
-  const root = tree(t, TWO);
-  const changelogHash = createHash("sha256").update(CHANGELOG).digest("hex");
-  writeFileSync(journalPath(root), JSON.stringify({ before: hash, after: changelogHash, entries: [{ name: "../CHANGELOG.md", sha256: changelogHash }] }));
-  const errors = [];
-  assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
-  assert.match(errors.join("\n"), /not a collect's record: entry name "\.\.\/CHANGELOG\.md"/);
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG);
-  for (const name of Object.keys(TWO)) assert.ok(existsSync(join(entriesDir(root), name)));
-});
-
-test("a recorded entry that is now a link is refused, not removed", (t) => {
+test("collect refuses a tree that is not clean in Git, and changes nothing", (t) => {
   const root = tree(t, { "1-first.md": "- First.\n" });
-  const target = join(root, "kept.md");
-  writeFileSync(target, "- First.\n");
-  rmSync(join(entriesDir(root), "1-first.md"));
-  symlinkSync(target, join(entriesDir(root), "1-first.md"));
-  const hash = createHash("sha256").update("- First.\n").digest("hex");
-  const changelogHash = createHash("sha256").update(CHANGELOG).digest("hex");
-  writeFileSync(journalPath(root), JSON.stringify({ before: "0".repeat(64), after: changelogHash, entries: [{ name: "1-first.md", sha256: hash }] }));
+  writeFileSync(join(entriesDir(root), "2-uncommitted.md"), "- Not committed.\n");
   const errors = [];
   assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
-  assert.match(errors.join("\n"), /not a regular file/);
-  assert.ok(existsSync(join(entriesDir(root), "1-first.md")) && existsSync(target));
+  assert.match(errors.join("\n"), /refused: commit or restore .*nothing was written or removed.*not clean in Git: \?\? changelog\/2-uncommitted\.md/s);
+  rmSync(join(entriesDir(root), "2-uncommitted.md"));
+  writeFileSync(join(root, "CHANGELOG.md"), `${CHANGELOG}An edit.\n`);
+  assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
+  assert.match(errors.join("\n"), /not clean in Git:  ?M CHANGELOG\.md/);
+  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), `${CHANGELOG}An edit.\n`);
+  assert.ok(existsSync(join(entriesDir(root), "1-first.md")));
 });
 
-test("an entry whose text already appears under Unreleased, as in a code example, is still added", (t) => {
-  const withExample = CHANGELOG.replace("- An entry already here,", "```text\n- Report the deployment when starting.\n```\n- An entry already here,");
-  const root = tree(t, { "1-report.md": "- Report the deployment when starting.\n" });
-  writeFileSync(join(root, "CHANGELOG.md"), withExample);
-  assert.equal(main(["collect", "--root", root], { out: quiet, err: quiet }), 0);
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"),
-    withExample.replace("## Unreleased\n\n", "## Unreleased\n\n- Report the deployment when starting.\n"));
-  assert.equal(existsSync(entriesDir(root)), false);
+test("a collect that fails prints the command that puts everything back", (t) => {
+  const root = tree(t, { "1-first.md": "- First.\n", "2-second.md": "- Second.\n" });
+  const errors = [];
+  chmodSync(entriesDir(root), 0o555);
+  try {
+    assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
+  } finally {
+    chmodSync(entriesDir(root), 0o755);
+  }
+  const printed = errors.join("\n").match(/Put CHANGELOG\.md and changelog\/ back with: (git restore .*)$/m);
+  assert.ok(printed, errors.join("\n"));
+  git(root, ...printed[1].split(" ").slice(1));
+  assert.equal(git(root, "status", "--porcelain", "--untracked-files=all"), "", "the printed command restores the tree");
+  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG);
 });
 
 test("collect with no entry changes nothing", (t) => {
