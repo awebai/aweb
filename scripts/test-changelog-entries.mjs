@@ -138,6 +138,18 @@ test("collect refuses a tree that is not clean in Git, and changes nothing", (t)
   assert.ok(existsSync(join(entriesDir(root), "1-first.md")));
 });
 
+test("collect refuses an ignored entry file, which git restore could not bring back", (t) => {
+  const root = tree(t, { "1-first.md": "- First.\n" });
+  writeFileSync(join(root, ".git", "info", "exclude"), "changelog/2-draft.md\n");
+  writeFileSync(join(entriesDir(root), "2-draft.md"), "- A local draft.\n");
+  const errors = [];
+  assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
+  assert.match(errors.join("\n"), /not clean in Git: !! changelog\/2-draft\.md/);
+  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG);
+  assert.equal(readFileSync(join(entriesDir(root), "1-first.md"), "utf8"), "- First.\n");
+  assert.equal(readFileSync(join(entriesDir(root), "2-draft.md"), "utf8"), "- A local draft.\n");
+});
+
 test("a collect that fails prints the command that puts everything back", (t) => {
   const root = tree(t, { "1-first.md": "- First.\n", "2-second.md": "- Second.\n" });
   const errors = [];

@@ -154,9 +154,9 @@ function parseArgs(argv) {
   return opts;
 }
 
-/** What makes CHANGELOG.md and changelog/ not clean in Git, as printable lines; empty when they are. */
+/** What makes CHANGELOG.md and changelog/ not clean in Git, as printable lines; empty when they are. An ignored file counts: git restore cannot bring it back. */
 export function gitProblems(root) {
-  const run = spawnSync("git", ["-C", root, "status", "--porcelain", "--untracked-files=all", "--", "CHANGELOG.md", "changelog"], { encoding: "utf8" });
+  const run = spawnSync("git", ["-C", root, "status", "--porcelain", "--untracked-files=all", "--ignored=matching", "--", "CHANGELOG.md", "changelog"], { encoding: "utf8" });
   if (run.error || run.status !== 0) return [`git status failed (${run.error?.message ?? run.stderr.trim()}): collect runs in a Git checkout`];
   return run.stdout.split("\n").filter(Boolean).map((line) => `not clean in Git: ${line}`);
 }
