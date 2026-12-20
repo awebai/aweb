@@ -19,7 +19,7 @@ from aweb.member_team_key import (
     CertificateStandingState,
     grant_issuer_current,
     member_row_active,
-    read_certificate_standings,
+    request_certificate_standings,
 )
 from aweb.team_auth_deps import admitted_certificate_standing
 
@@ -145,14 +145,11 @@ async def grant_validities(
         issuer_ids_by_team.setdefault(team, set()).add(issuer)
 
     standings = reused
-    for team, issuer_ids in issuer_ids_by_team.items():
-        batch = await read_certificate_standings(
-            registry_client,
-            team,
-            issuer_ids,
-            request=request,
-            mode=registration_mode,
-        )
+    # Before a lifecycle transaction, never under its locks (aweb-aegq.2.4).
+    by_team = await request_certificate_standings(
+        registry_client, issuer_ids_by_team, request=request, mode=registration_mode
+    )
+    for team, batch in by_team.items():
         standings.update(
             {(team, issuer): standing for issuer, standing in batch.items()}
         )
