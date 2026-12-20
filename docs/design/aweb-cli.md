@@ -242,11 +242,11 @@ home fixtures. Advertise v1 only after every approved scenario is qualified.
 Record HTTP calls and database and registry work per command. Version makes no
 remote call; offline home checks touch only the selected home; manager
 operations address the named per-user service. A point operation does keyed
-work per request. A message page grows with its bounded page size, and member
-enumeration grows with the selected team's result. The roster must not gain a
-whole-organisation scan, per-member network verification or a silently
-truncated result. Validate the selected-team roster cost with evidence, and
-take any pagination it needs to protocol coordination as a contract decision.
+work per request. A message page grows with its bounded page size. A member is
+read by key; member enumeration is a bounded cursor page and is never on a
+send, receive or verification path (aweb-sot.md, Scale rules). The roster must
+not gain a whole-organisation scan, per-member network verification or a
+silently truncated result.
 The 1M harness is used only to answer a measured question.
 
 ### 1.6 Who decides what remains

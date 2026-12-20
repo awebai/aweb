@@ -57,6 +57,31 @@ interface LocalAgentResolution {
   lifetime?: string;
 }
 
+/** One member by key: a roster entry, its team and its standing (aweb-aegq.4.9). */
+interface MemberLookupResponse extends LocalAgentResolution {
+  team_id?: string;
+  standing?: string;
+}
+
+/** A server without the member lookup routes: a 404 or 405 without member_not_found. */
+const MEMBER_LOOKUP_UNSUPPORTED = Symbol("member lookup unsupported");
+
+function lookupRefusal(error: unknown): "member_not_found" | typeof MEMBER_LOOKUP_UNSUPPORTED | undefined {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  if (status !== 404 && status !== 405) return undefined;
+  if (status === 404) {
+    try {
+      const body = String((error as { body?: unknown }).body ?? "");
+      if ((JSON.parse(body) as { detail?: { code?: unknown } }).detail?.code === "member_not_found") {
+        return "member_not_found";
+      }
+    } catch {
+      // Not the lookup's coded answer.
+    }
+  }
+  return MEMBER_LOOKUP_UNSUPPORTED;
+}
+
 interface LocalAgentsResponse {
   team_id?: string;
   agents?: LocalAgentResolution[];
@@ -198,6 +223,7 @@ export class SenderTrustManager {
   private readonly localMismatchRefreshAfter = new Map<string, number>();
   private teamRosterCache: TeamRosterCacheEntry | undefined;
   private teamRosterRequest: Promise<TeamRosterSnapshot> | undefined;
+  private memberLookupUnsupported = false;
 
   constructor(
     private readonly client: APIClient,
@@ -1228,6 +1254,16 @@ export class SenderTrustManager {
       throw new Error("team roster resolution requires authenticated team access");
     }
 
+    // One member by key (aweb-aegq.4.9). Only a server without the lookup
+    // routes is read through the roster, as before.
+    const member = await this.lookupMember(localAlias);
+    if (member === null) {
+      throw Object.assign(new Error(`local alias ${localAlias} is not a current member of the authenticated team`), {
+        statusCode: 404,
+      });
+    }
+    if (member !== undefined) return this.localIdentity(member, localAlias);
+
     const roster = presentationRoster
       ? await presentationRoster(localAlias)
       : await this.resolveAuthenticatedTeamRoster(forceRefresh);
@@ -1244,6 +1280,39 @@ export class SenderTrustManager {
         statusCode: 404,
       });
     }
+    return this.localIdentity(response, localAlias);
+  }
+
+  /**
+   * The member by alias, read fresh by key: the member, null for a definitive
+   * absence (member_not_found, or a certificate out of standing, which the
+   * roster omits too), or undefined when the server lacks the routes.
+   */
+  private async lookupMember(alias: string): Promise<LocalAgentResolution | null | undefined> {
+    if (this.memberLookupUnsupported || typeof this.client.memberByAlias !== "function") return undefined;
+    let member: MemberLookupResponse;
+    try {
+      member = await this.client.memberByAlias<MemberLookupResponse>(alias);
+    } catch (error) {
+      const refusal = lookupRefusal(error);
+      if (refusal === "member_not_found") return null;
+      if (refusal === MEMBER_LOOKUP_UNSUPPORTED) {
+        this.memberLookupUnsupported = true;
+        return undefined;
+      }
+      throw error;
+    }
+    if ((member.team_id || "").trim() !== this.teamID) {
+      throw new Error("member lookup answered for another team");
+    }
+    if (member.standing === "inactive") return null;
+    if (member.standing !== "active") {
+      throw new Error(`member ${alias} standing is ${JSON.stringify(member.standing)}: retry`);
+    }
+    return member;
+  }
+
+  private localIdentity(response: LocalAgentResolution, localAlias: string): ResolvedIdentity {
     const did = (response.did_key || "").trim();
     if (did) {
       extractPublicKey(did);

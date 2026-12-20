@@ -76,6 +76,35 @@ For supporting reference material that does not redefine the contract:
    verified same-team membership is delivery authority when the recipient uses
    `team_and_contacts`. See the Messaging section below for the full model.
 
+### Scale rules
+
+1. No request's cost grows with team size, total agents, thread length or
+   session count. A read is by key, or a page from a cursor with a fixed
+   maximum.
+2. A client never downloads a collection to decide about one item. The server
+   attaches the evidence to the item, and the client checks signatures and
+   bindings.
+3. State a client shows over and over (unread counts, pending chats, the
+   conversation list) is kept up to date when something is written, not
+   recomputed when it's read.
+4. A wake names what changed (the kind and the item's id) and never carries
+   content. The reader catches up from a durable cursor, so a lost wake costs a
+   short replay, not a full re-read.
+5. No network call inside a database transaction. No request holds a database
+   connection or transaction across a network call (HTTP, registry or Redis);
+   the connection-held guard enforces it in every server test run
+   (`server/tests/connection_held_guard.py`, covering httpx and redis.asyncio).
+6. Every list has a page limit. Every unauthenticated public read has a rate
+   limit.
+
+Rule 1 also bounds team-member enumeration: it is a cursor page
+(`GET /v1/agents?limit=N`), never on a send, receive or verification path. A
+member is read by key ([Agents and presence](#agents-and-presence)).
+
+For rule 6, authenticated coordination reads keep operator-set rate limits
+([Rate limiting](#rate-limiting)): for them the rule means bounded cost per
+request (rule 1) plus operator quotas, not built-in limits.
+
 ---
 
 ## Concepts
@@ -401,7 +430,8 @@ aweb has three authentication classes:
   `grant_did_key`, and the request to fall inside the grant's scopes
   (`mail.read`, `mail.send`, `chat.read`, `chat.send`, `events.read`,
   `coord.read`, `coord.write`, `presence.write`, `contacts.read`,
-  `contacts.write`; `GET /v1/agents` is allowed for recipient resolution).
+  `contacts.write`; `GET /v1/agents`, `GET /v1/agents/by-alias/{alias}` and
+  `GET /v1/agents/by-did/{did}` are allowed for recipient resolution).
   Everything else — including minting or revoking grants, session leases,
   and team lifecycle — is refused. Actions resolve
   to the subject identity for attribution and carry typed grant provenance;
@@ -1080,7 +1110,8 @@ listing and continuation.
 (`domain/name`) resolved via awid. A bare external `did:aw` is an identity
 binding, not a delivery route, and first-contact delivery fails closed unless an
 existing conversation/session supplies stored participant route state. Aliases
-within a shared team remain backwards-compatible local shorthand.
+within a shared team remain backwards-compatible local shorthand, resolved as
+one member by key (`GET /v1/agents/by-alias/{alias}`), never from the roster.
 
 Global address resolution is governed by the cross-service
 [`identity-messaging-contract.md`](identity-messaging-contract.md). Stable
@@ -1137,7 +1168,9 @@ transient `did:key`.
 | `GET /v1/agents/{alias}/events` | SSE event stream |
 | `POST /v1/agents/heartbeat` | Keep-alive |
 | `POST /v1/agents/suggest-alias-prefix` | Suggest the next available classic alias prefix |
-| `GET /v1/agents` | List team agents |
+| `GET /v1/agents/by-alias/{alias}`, `GET /v1/agents/by-did/{did}` | One current member of the caller's team by alias, or by `did:key` or verified `did:aw`: one keyed read. The answer is the member's roster entry plus `team_id` and `standing` (`active`, `inactive` or `unknown`: the `sender_membership` state for that member, certificate-checked) and its encryption-key assertion. No current member, and a member of another team, give one byte-identical 404 `{"detail":{"code":"member_not_found"}}`; a malformed DID gives 422. Every answer carries `Cache-Control: no-store`. The member row is read live. `standing` is current to the server's certificate cache: with `AWEB_MEMBER_STANDING` on, the certificate status cache (60 s); off (the default), the team revocations cache (60 s, 120 s at worst with stale-while-revalidate); in a registry outage, the last-known-good revocations for up to 15 minutes, then `unknown`. Team removal is live. A client maps only `member_not_found` to "not a member"; a 404 or 405 without that code is a server that predates the routes, and the client reads the roster instead. |
+| `GET /v1/agents?limit=N&cursor=C` | The team roster as a keyset page ordered by alias (unique among a team's live members). `N` is 1-200; `cursor` is the opaque `next_cursor` of the previous page. The answer adds `has_more` and `next_cursor`. A page may hold fewer than `N` entries while `has_more` holds, since a member whose certificate is out of standing is not listed. A cursor without `limit` is refused with 422. |
+| `GET /v1/agents` | The complete team roster, unchanged, for the released callers that read it: the frozen `aw` (`cli/go/awid/agents.go` ListAgents), the deployed aweb clients from `f37fdf17`, and the downstream client fork. It is removed in a later release once nothing calls it, theirs included, with its removal agreed with that fork's client owner. New clients pass `limit`. |
 | `PATCH /v1/agents/me` | Update workspace info |
 | `POST /v1/agents/{alias}/replace-key` | Compare-and-swap a local identity key and append the audit record; auth is a request signature by the team's controller `did:key`, not member team-cert auth |
 | `POST /v1/agents/{alias}/control` | Control signals |
