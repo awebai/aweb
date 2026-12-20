@@ -357,6 +357,30 @@ func TestEventStreamSkipsUnknownEventsAndSurfacesErrorEvent(t *testing.T) {
 	}
 }
 
+func TestEventStreamCursorRefusesUnknownSequencedFrame(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: future_action\ndata: {\"recipient_key\":\"fixture\",\"seq\":4}\n\n")
+		_, _ = io.WriteString(w, "event: cursor\ndata: {\"cursor\":\"past-future-action\"}\n\n")
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := New(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.EventStreamAfter(context.Background(), time.Now().Add(time.Minute), "previous")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	event, err := stream.Next(context.Background())
+	var decode *AgentEventDecodeError
+	if event != nil || !errors.As(err, &decode) || decode.Event != "future_action" {
+		t.Fatalf("expected refusal at the unknown action before the checkpoint, got %v, %v", event, err)
+	}
+}
+
 func TestEventStreamHTTPError(t *testing.T) {
 	t.Parallel()
 

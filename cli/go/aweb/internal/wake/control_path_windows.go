@@ -2,7 +2,10 @@
 
 package wake
 
-import "errors"
+import (
+	"errors"
+	"os"
+)
 
 func prepareControlSocket(path string) error {
 	return checkControlSocket(path)
@@ -14,3 +17,4 @@ func checkControlSocket(string) error {
 
 // Windows state access is governed by ACLs.
 func checkWakeControlDirectory(string, bool) error { return nil }
+func ownedByWakeUser(os.FileInfo) bool             { return true }
