@@ -9,10 +9,14 @@
 // aweb-org.yaml on stdin and prints what it says as one JSON line
 // (lib/org-definition.mjs). It exits 0 whether or not the file is valid.
 import { enterFrameworkPair } from "./lib/framework-pair.mjs";
-import { enterPermanentForeground } from "./lib/permanent-run-foreground.mjs";
 
 enterFrameworkPair();
-enterPermanentForeground();
+// Only the native pair's permanent foreground hands over a connection; no
+// other start loads that module or the bundled hook it reads.
+if (process.env._AWEB_PERMANENT_FOREGROUND_FD !== undefined) {
+  const { enterPermanentForeground } = await import("./lib/permanent-run-foreground.mjs");
+  await enterPermanentForeground();
+}
 if (process.argv[2] === "org-definition" && process.argv.length === 3) {
   const { parseOrgDefinition } = await import("./lib/org-definition.mjs");
   const chunks = [];

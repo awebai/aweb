@@ -4,13 +4,15 @@ import { Socket } from "node:net";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { PKG_ROOT } from "./version.mjs";
-import { fitsPermanentRun } from "../oats-package/capabilities/aweb-messaging/lib/permanent-run.mjs";
 
 let connection = null;
+let fitsPermanentRun = null;
 
 // Only the paired launcher calls this, before importing the CLI. The number
 // selects an already connected native stream. It does not identify an owner.
-export function enterPermanentForeground(env = process.env) {
+// The receipt rule comes from the hook the pair bundles; the npm kernel has
+// neither, and no other start reaches this.
+export async function enterPermanentForeground(env = process.env) {
   const inherited = env._AWEB_PERMANENT_FOREGROUND_FD;
   delete env._AWEB_PERMANENT_FOREGROUND_FD;
   if (inherited === undefined) return;
@@ -18,6 +20,7 @@ export function enterPermanentForeground(env = process.env) {
   if (!Number.isSafeInteger(fd) || fd < 10 || String(fd) !== inherited || !fstatSync(fd).isSocket()) {
     throw new Error("the native permanent owner connection is invalid");
   }
+  ({ fitsPermanentRun } = await import(new URL("../oats-package/capabilities/aweb-messaging/lib/permanent-run.mjs", import.meta.url).href));
   const stream = new Socket({ fd, readable: false, writable: false });
   stream.unref();
   connection = { fd, stream };
@@ -60,6 +63,7 @@ export function permanentForegroundHook(event, capability, prior) {
 }
 
 export function hasForegroundRetirement(home, admission) {
+  if (connection === null) return false;
   const receipt = admission.meta?.capabilityMeta?.["aweb.messaging"];
   const cleanup = admission.quarantine?.cleanup;
   const hooks = admission.meta?.capabilityRuntime;
