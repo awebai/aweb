@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -328,6 +331,88 @@ func TestAnAgentsWhoErrorGivesTheCheck(t *testing.T) {
 	if state.ParentConversationID != "" || state.ParentSourceID != "" || state.ParentCheck == nil || *state.ParentCheck != want {
 		t.Fatalf("the agent reads parent %q, source %q, check %+v; want none, none, and %+v", state.ParentConversationID, state.ParentSourceID, state.ParentCheck, want)
 	}
+}
+
+// Test 8, the part with no registry: send --parent and ask --parent refuse
+// before anything is sent. A check of the agent that could not be made (here,
+// a home with no identity) is the retryable parent_check_unavailable, with an
+// exit status of its own; a person is the definite parent_requires_agent.
+// The refusal comes before the walk of the parents: the client's service
+// would fail any request.
+func TestParentAgentCheckRefusals(t *testing.T) {
+	c, _, _, older, _ := parentFoldWorld(t)
+	var refused *refusal
+	if err := checkThreadParent(context.Background(), c, "thread", firstParent); !errors.As(err, &refused) || refused.code != "parent_requires_agent" || refused.exit != 2 {
+		t.Fatalf("a person's --parent: %v; want parent_requires_agent, exit 2", err)
+	}
+	c.person = nil
+	c.Client.SetStableID(older.stableID)
+	c.Home = standinghome.Home{Root: t.TempDir()}
+	for _, parent := range []string{firstParent, "none"} {
+		err := checkThreadParent(context.Background(), c, "thread", parent)
+		if !errors.As(err, &refused) || refused.code != "parent_check_unavailable" || refused.exit != exitParentCheckUnavailable ||
+			refused.message != "the selected agent could not be checked now; nothing was sent; run the command again" {
+			t.Fatalf("--parent %s with no check of the agent: %v; want parent_check_unavailable, exit %d", parent, err, exitParentCheckUnavailable)
+		}
+	}
+	if exitParentCheckUnavailable == refuse("parent_requires_agent", "").exit {
+		t.Fatal("the retryable refusal has the exit status of the definite one")
+	}
+}
+
+// The agent's check of itself, for --parent: the agent; a check that failed
+// or whose evidence could not be got; or a definite answer that it is not
+// the agent.
+func TestSelfProof(t *testing.T) {
+	const self = "did:aw:agent"
+	for _, c := range []struct {
+		name string
+		who  whoAnswer
+		err  error
+		want parentProof
+	}{
+		{"the agent", checkedWho(self, "agent", true, "verified"), nil, parentLineProven},
+		{"a person", checkedWho(self, "human", true, "verified"), nil, parentLineRefused},
+		{"a revoked agent", checkedWho(self, "agent", false, "revoked"), nil, parentLineRefused},
+		{"another ID", checkedWho("did:aw:other", "agent", true, "verified"), nil, parentLineRefused},
+		{"evidence not got", checkedWho(self, "", false, string(awid.IDChainOutcomeUnavailable)), nil, parentLineUnavailable},
+		{"a check that failed", whoAnswer{}, errors.New("lookup _awid.one.test: no such host"), parentLineUnavailable},
+	} {
+		if got := selfProof(c.who, c.err, self); got != c.want {
+			t.Errorf("%s: %v; want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// The agent's check of itself is made once for each command, for
+// parentStatusLife at most, and a check that failed is kept as that: a send
+// and the parent lines that its walk reads cost one check. With no
+// parentStatus, each check is made again.
+func TestParentStatusChecksTheAgentOnce(t *testing.T) {
+	ctx := context.Background()
+	at := time.Unix(1_800_000_000, 0)
+	status := &parentStatus{now: func() time.Time { return at }}
+	home := standinghome.Home{Root: t.TempDir()}
+	_, first := status.checkSelf(ctx, home)
+	if first == nil {
+		t.Fatal("a home with no identity was checked")
+	}
+	// The home changes; the command keeps its check.
+	if err := os.WriteFile(filepath.Join(home.Root, "identity.yaml"), []byte("did: [not an identity"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, again := status.checkSelf(ctx, home); again == nil || again.Error() != first.Error() {
+		t.Fatalf("a second check in the command gave %v; want the first, %v", again, first)
+	}
+	at = at.Add(parentStatusLife)
+	later := func(status *parentStatus) {
+		t.Helper()
+		if _, err := status.checkSelf(ctx, home); err == nil || err.Error() == first.Error() {
+			t.Fatalf("a new check gave %v; want the changed home's answer", err)
+		}
+	}
+	later(status)
+	later(nil)
 }
 
 // parentFieldsJSON is each parent field of state's JSON, as it is printed:

@@ -534,7 +534,16 @@ func newMailAskCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
-			who, err := executeWho(ctx, c.Home, "", teamServiceResolver)
+			if parentID != "" {
+				// The parent's check of the agent comes first, so that a
+				// check that could not be made now refuses as that
+				// (checkParentAgent), and not as no person.
+				if err := checkParentAgent(ctx, c); err != nil {
+					return err
+				}
+			}
+			// The command's one check of the agent (checkSelf).
+			who, err := c.parentStatus.checkSelf(ctx, c.Home)
 			if err != nil {
 				return fmt.Errorf("find the person you answer to: %w", err)
 			}

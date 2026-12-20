@@ -13,6 +13,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
@@ -75,11 +76,21 @@ const parentStatusLife = 10 * time.Second
 // status request, and not once for each thread. It keeps one reader for each
 // checked registry authority, for parentStatusLife at most. Only the
 // registry's answer is reused: each line is still checked against its own
-// chain and signed parties.
+// chain and signed parties. The agent's check of itself is made once for
+// the command too (checkSelf).
 type parentStatus struct {
 	mu      sync.Mutex
 	now     func() time.Time
 	readers map[parentStatusKey]*parentStatusReader
+	selfMu  sync.Mutex
+	self    *parentSelf
+}
+
+// parentSelf is the agent's check of itself, as one command made it.
+type parentSelf struct {
+	who   whoAnswer
+	err   error
+	since time.Time
 }
 
 type parentStatusKey struct {
@@ -129,6 +140,45 @@ func (p *parentStatus) reader(registry, domain string, authority awid.DomainAuth
 		p.readers[key] = reader
 	}
 	return reader, nil
+}
+
+// status is the command's status reader for a home's own chain
+// (executeWhoReading).
+func (p *parentStatus) status(registry, domain string, authority awid.DomainAuthority) (idexchange.Status, error) {
+	reader, err := p.reader(registry, domain, authority)
+	if err != nil {
+		return nil, err
+	}
+	return reader, nil
+}
+
+// checkSelf is the agent's check of its own identity (executeWho), made once
+// for each command and kept for parentStatusLife at most, so that a send and
+// the parent lines that its walk reads cost one status read. Its status read
+// goes through the command's reader. A check whose evidence could not be got
+// is kept as that, never as a refusal.
+func (p *parentStatus) checkSelf(ctx context.Context, home standinghome.Home) (whoAnswer, error) {
+	if p == nil {
+		return executeWho(ctx, home, "", teamServiceResolver)
+	}
+	p.selfMu.Lock()
+	defer p.selfMu.Unlock()
+	if kept := p.self; kept != nil && p.clock().Sub(kept.since) < parentStatusLife {
+		return kept.who, kept.err
+	}
+	who, err := executeWhoReading(ctx, home, "", teamServiceResolver, p.status)
+	p.self = &parentSelf{who: who, err: err, since: p.clock()}
+	return who, err
+}
+
+// selfProof reads the agent's check of itself: the agent itself; a check
+// that failed or whose evidence could not be got; or a definite answer that
+// it is not that agent.
+func selfProof(who whoAnswer, err error, self string) parentProof {
+	if err != nil {
+		return parentLineUnavailable
+	}
+	return parentAgentProof(who, self, true)
 }
 
 // parentStatusReader is idexchange.Status for one checked authority. Beside
@@ -251,7 +301,7 @@ func verifiedParentAgent(ctx context.Context, c messaging, message awid.InboxMes
 		if sender != c.identity().id() {
 			return parentLineRefused
 		}
-		who, err := executeWho(ctx, c.Home, "", teamServiceResolver)
+		who, err := c.parentStatus.checkSelf(ctx, c.Home)
 		if err != nil {
 			return parentLineUnavailable
 		}
@@ -428,13 +478,33 @@ func walkThreadParents(ctx context.Context, c messaging, child, parent string, k
 	return false, nil
 }
 
-func checkThreadParent(ctx context.Context, c messaging, child, parent string) error {
+// exitParentCheckUnavailable is the exit status of a --parent whose agent
+// could not be checked now: sysexits' EX_TEMPFAIL, a failure that the same
+// command can get past when it runs again.
+const exitParentCheckUnavailable = 75
+
+// checkParentAgent is the check that only the selected agent sets a parent,
+// before anything is sent. A check whose evidence could not be got (DNS, the
+// registry's route, its refusal or its rate limit) refuses apart from a
+// definite answer that this is not an agent: it can be tried again.
+func checkParentAgent(ctx context.Context, c messaging) error {
 	if c.person != nil {
 		return refuse("parent_requires_agent", "only an agent can set a thread parent")
 	}
-	who, err := executeWho(ctx, c.Home, "", teamServiceResolver)
-	if err != nil || !parentAgentIdentity(who, c.identity().id()) {
-		return refuse("parent_requires_agent", "the selected agent could not be verified; nothing was sent")
+	who, err := c.parentStatus.checkSelf(ctx, c.Home)
+	switch selfProof(who, err, c.identity().id()) {
+	case parentLineProven:
+		return nil
+	case parentLineUnavailable:
+		return &refusal{code: "parent_check_unavailable", exit: exitParentCheckUnavailable,
+			message: "the selected agent could not be checked now; nothing was sent; run the command again"}
+	}
+	return refuse("parent_requires_agent", "the selected agent could not be verified; nothing was sent")
+}
+
+func checkThreadParent(ctx context.Context, c messaging, child, parent string) error {
+	if err := checkParentAgent(ctx, c); err != nil {
+		return err
 	}
 	if parent == "none" {
 		return nil

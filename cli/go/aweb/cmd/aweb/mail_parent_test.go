@@ -243,6 +243,70 @@ func TestPersonAsksOnceForAStatusThatCannotBeRead(t *testing.T) {
 	}
 }
 
+// Test 8: with status reads refused, the agent's send --parent and ask
+// --parent send nothing, and exit with the retryable parent_check_unavailable
+// and its own exit status. One command makes one status read for the agent's
+// check of itself: also a send whose walk reads a parent line of the agent.
+func TestParentSendWithStatusReadsRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, agent, person, _ := personAndHelper(t, ctx)
+	withStackDNS(t, w)
+	to := w.person.Person.StableID
+	grand := agent("send", "--to-did", to, "--subject", "Plan", "--body", "The plan.").thread(t).ConversationID
+	parent := agent("send", "--to-did", to, "--subject", "Part", "--body", "A part.", "--parent", grand).thread(t).ConversationID
+	threads := len(stateOfThreads(t, person("threads", "--state")))
+	mailOf := func(conversation string) int {
+		t.Helper()
+		return len(agent("show", "--conversation-id", conversation).thread(t).Messages)
+	}
+	inParent := mailOf(parent)
+	reads := watchParentStatusReads(t)
+
+	reads.refuse.Store(true)
+	for _, args := range [][]string{
+		{"send", "--to-did", to, "--subject", "Step", "--body", "A step.", "--parent", parent},
+		{"send", "--conversation-id", parent, "--body", "Moved.", "--parent", grand},
+		{"send", "--conversation-id", parent, "--parent", "none"},
+		{"ask", "--subject", "Step?", "--body", "Go?", "--choice", "Yes", "--parent", parent},
+		{"ask", "--conversation-id", parent, "--body", "Go?", "--choice", "Yes", "--parent", grand},
+	} {
+		reads.count.Store(0)
+		run := agent(args...)
+		var refused struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if run.exit != exitParentCheckUnavailable || json.Unmarshal(run.stdout, &refused) != nil || refused.Error.Code != "parent_check_unavailable" {
+			t.Fatalf("%v with status reads refused: exit %d, %s %s; want exit %d, parent_check_unavailable", args, run.exit, run.stdout, run.stderr, exitParentCheckUnavailable)
+		}
+		t.Logf("%v: exit %d, %s", args[:1], run.exit, bytes.TrimSpace(run.stdout))
+		if got := reads.count.Load(); got != 1 {
+			t.Fatalf("%v made %d status reads; want 1, for the agent's check of itself", args, got)
+		}
+	}
+	reads.refuse.Store(false)
+	if got := len(stateOfThreads(t, person("threads", "--state"))); got != threads {
+		t.Fatalf("the person has %d threads after the refused sends; want %d: something was sent", got, threads)
+	}
+	if got := mailOf(parent); got != inParent {
+		t.Fatalf("the parent thread has %d mails after the refused sends; want %d: something was sent", got, inParent)
+	}
+
+	// Once the status can be read, the send goes, and its walk reads the
+	// parent's line of the agent with the same check.
+	reads.count.Store(0)
+	child := agent("send", "--to-did", to, "--subject", "Step", "--body", "A step.", "--parent", parent).thread(t).ConversationID
+	if got := reads.count.Load(); got != 1 {
+		t.Fatalf("a send whose walk reads the agent's parent line made %d status reads; want 1", got)
+	}
+	if state := person("show", "--conversation-id", child).thread(t).Thread; state.ParentConversationID != parent || state.ParentSourceID == "" || state.ParentCheck != nil {
+		t.Fatalf("the person reads the sent child with parent %q, source %q, check %+v; want %q, its line, no check (failed status reads: %v)", state.ParentConversationID, state.ParentSourceID, state.ParentCheck, parent, reads.failures())
+	}
+}
+
 // rowOf is the mail of messageID among messages.
 func rowOf(t *testing.T, messages []awid.InboxMessage, messageID string) awid.InboxMessage {
 	t.Helper()

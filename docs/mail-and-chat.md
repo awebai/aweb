@@ -618,6 +618,10 @@ the thread's (a mismatch) is a refusal, never `parent_check`: that line is
 ordinary mail. Only a verified line sets the parent or is hidden as a line;
 the text hides an agent's parent line by its key in a thread with the
 person in any case (above).
+The client keeps no parent between commands: an older verified parent holds
+only when its line can be verified in the same command. When the evidence of
+every line of the thread cannot be got, the thread reads as having no parent,
+with `parent_check`; a reader that holds a parent keeps it.
 
 The client refuses self-parenting and a loop it can verify before sending.
 The read view omits a self-parent or a loop the reader can verify. When a
@@ -746,6 +750,15 @@ cleared by `none`), `parent_source_id` (the last verified parent line), and
 `parent_check` when a newer parent line's evidence could not be got
 ("Parent threads"); a person's mail starting with `parent: ` is a normal message and sets
 nothing.
+
+Only an agent sets a parent. Before any mail goes out, `--parent` checks the agent's own
+identity, once for the command: a person, or an agent that the check finds is not one, is
+refused (`parent_requires_agent`, exit 2, nothing sent). When the check cannot be made now
+(DNS, the registry's route, its refusal or its rate limit), nothing is sent either, and the
+command exits 75 with `parent_check_unavailable` ("the selected agent could not be checked
+now; nothing was sent; run the command again"): the same command can be run again. This
+holds for `mail send --parent` and `mail ask --parent`; `ask` checks it before it looks for
+the person.
 
 Before any mail goes out, `--parent <conversation_id>` is refused (exit 2, nothing sent) when
 the parent is the thread itself (`parent_is_thread`), or when the parent's own chain of
