@@ -74,6 +74,38 @@ The output includes a `message_id` and `conversation_id`. Preserve both in
 machine integrations: the message id identifies one immutable item; the
 conversation id identifies the thread and its stored participant route.
 
+A send is idempotent by its `message_id`, which the client chooses before the
+first attempt. Resending the exact accepted artifact (the signed payload and
+signature, or the encrypted envelope) returns the first send's stored result
+with no second effect, while that result is available and the current
+signature, binding and admission checks still pass; a recipient that no longer
+admits the sender refuses the retry too. A plaintext exact retry is exempt from
+the signed-timestamp age limit. An encrypted envelope carries its own
+`expires_at`, at most five minutes after it was made: an exact encrypted retry
+after that is refused with 422 `request_invalid` ("encrypted envelope expired"). A
+changed artifact under an id already stored is refused with 409
+("message_id already exists for a different signed message"; a federated
+send's reason is `federation_message_replay_conflict`) once it passes the
+freshness and admission checks; a stale changed artifact can be refused with
+422 first.
+
+A held send is settled only by evidence: an exact stored result, or an
+authorized read of the message by its id whose returned artifact (subject,
+body and signed payload, or encrypted envelope) is one the client attempted,
+or verifies as the same intended message. A read that cannot establish that
+leaves the outcome unknown. A 404 on that read does not show the
+send failed: the read also answers 404 for a message outside the caller's
+readable scope, and a federated recipient can commit before the sender's own
+copy is written. A 409 can also be a conversation conflict raised before the
+message write. So a missing read, or a conflict with nothing readable, leaves
+the outcome unknown: the client reports it as unknown, does not send the same
+content under a replacement id, and does not report a deletion. After an
+encrypted envelope expires, the client may try a fresh artifact for the same
+intended send under the same id on the same route, subject to the normal
+validation, admission and id checks; a refusal leaves the earlier outcome
+unknown until an exact result or a matching read settles it
+([Receiver-Wide Replay](identity-messaging-contract.md#receiver-wide-replay-and-contact-compatibility)).
+
 `aweb mail send --to-did DID --subject TITLE --body-file FILE` can start a
 plaintext thread with one verified member of the sending team. The client
 checks the member's current key at the address namespace's registry. For an
@@ -91,7 +123,8 @@ starts a new thread, titled by its required `--subject`. `aw mail reply
 `Re: <title>`, and `aw mail send --conversation-id <id>` continues a
 conversation by its ID. Neither takes `--subject`: a thread's title is fixed,
 so a new topic is a new thread. `aw mail threads` lists your threads with their
-title, participants, last activity, unread count and conversation ID.
+title, participants, last activity, unread count and conversation ID. The server
+pages mail threads by their maintained last-message time and thread ID.
 
 Mail and chat reads, including lists and live events, require authenticated
 participant authority. Public team visibility never publishes mail, content or
@@ -143,9 +176,11 @@ from the first message, ordered by server receipt time then message ID.
 has an empty server-readable title; an authorized client can read and decrypt
 that message for its title. Later replies do not replace the title. `last_message_at`
 is the last actual message activity, not a conversation settings change.
-`unread_count` counts incoming unread messages across the whole thread,
-excluding the authenticated identity's own sends. Listing never changes
-`read_at`. Existing participant arrays and previews remain available.
+`unread_count` is the maintained count of incoming unread messages across
+the whole thread, excluding the authenticated identity's own sends. Listing
+never changes `read_at`. Existing participant arrays and previews remain
+available. `participants` lists the thread's participant labels from its
+participant records, in `participant_details` order.
 
 `participant_details` binds each participant's display metadata to its identity:
 `{participant_ref: {kind: "native", did: "did:aw:…"}, alias, address}`.
@@ -632,9 +667,13 @@ in another membership.
 
 `GET /v1/messages/unread-count` returns `{ "unread_count": N }`: the
 participant's distinct total incoming unread mail across threads, without
-paging or acknowledging. It uses the same canonical/thread-local attribution
-as the inbox, excludes own sends, and counts each message once even in a
+paging or acknowledging. The server maintains the recipient's total with each
+committed mail send, read acknowledgement, and participant succession. It uses
+the same canonical and thread-local attribution as the inbox, excludes own
+sends, and counts each message once even in a
 multi-peer thread. Per-peer unread summaries cannot be summed into this total.
+The server records whether mail is the recipient's own send when it stores the
+message, using the admitted identity rather than a display alias.
 
 ### Passive participant mail changes
 
