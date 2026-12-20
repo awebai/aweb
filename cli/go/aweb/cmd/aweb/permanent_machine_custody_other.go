@@ -19,7 +19,7 @@ func foregroundMachineCustody(context.Context, standinghome.Home, standinghome.S
 	return "", "", refuse("permanent_custody_unavailable", "Resident custody needs the installed launchd or systemd machine unit.")
 }
 
-type machineCustodyLease struct{}
+type machineCustodyLease struct{ identity string }
 
 func takeMachineCustodyLease(string) (*machineCustodyLease, error) {
 	return nil, refuse("permanent_custody_unavailable", "Resident custody needs the installed launchd or systemd machine unit.")

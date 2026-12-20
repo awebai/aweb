@@ -195,6 +195,16 @@ func bareWakeService() (wakeservice.Service, error) {
 		Host:    wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: name, Home: home, Systemd: wakeservice.SystemdRuns},
 		Version: version,
 		Commit:  commit,
+		CustodyDrainRecorded: func(context.Context) (bool, error) {
+			if os.Getenv(standingwake.EnvVar) != "" {
+				return false, nil
+			}
+			store, err := wakeStore("", false)
+			if err != nil || store == nil {
+				return false, err
+			}
+			return machineCustodyDrainRecorded(store.Dir())
+		},
 		CustodyDrain: func(ctx context.Context, initialize bool) (func(bool) error, error) {
 			if os.Getenv(standingwake.EnvVar) != "" {
 				return nil, refuse("wake_service_state_dir", "the resident custody unit uses the machine's default wake store")

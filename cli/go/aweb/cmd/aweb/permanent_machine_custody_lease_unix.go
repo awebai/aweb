@@ -22,7 +22,12 @@ var errMachineCustodyDrainHeld = errors.New("a change of the machine custody uni
 // the process that drains, from before it records its drain until after it
 // clears it. The kernel drops a dead process's lock, so a free lease beside a
 // recorded drain proves that drain's process is gone.
-type machineCustodyLease struct{ fd int }
+type machineCustodyLease struct {
+	fd int
+	// identity is the lease file's device and inode. A drain records it: a
+	// free lock proves the recording process gone only on that same file.
+	identity string
+}
 
 // takeMachineCustodyLease takes the lease without waiting. The descriptor is
 // close-on-exec: a broker, companion or service manager the change starts
@@ -33,12 +38,26 @@ func takeMachineCustodyLease(dir string) (*machineCustodyLease, error) {
 		return nil, err
 	}
 	unsafe := fmt.Errorf("the machine custody drain lease %s is not a private regular file of this user on the store's filesystem", path)
-	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	flags := unix.O_RDWR | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	fd, err := unix.Open(path, flags, 0)
+	created := false
+	if errors.Is(err, unix.ENOENT) {
+		fd, err = unix.Open(path, flags|unix.O_CREAT|unix.O_EXCL, 0o600)
+		created = err == nil
+	}
 	if err != nil {
 		if errors.Is(err, unix.ELOOP) {
 			return nil, unsafe
 		}
 		return nil, fmt.Errorf("open the machine custody drain lease %s: %w", path, err)
+	}
+	// A lease this process just created gets exactly 0600 whatever the umask;
+	// one found already in place must be 0600 itself.
+	if created {
+		if err := unix.Fchmod(fd, 0o600); err != nil {
+			_ = unix.Close(fd)
+			return nil, err
+		}
 	}
 	var lease, store unix.Stat_t
 	if err := unix.Fstat(fd, &lease); err != nil {
@@ -61,7 +80,7 @@ func takeMachineCustodyLease(dir string) (*machineCustodyLease, error) {
 		}
 		return nil, fmt.Errorf("lock the machine custody drain lease %s: %w", path, err)
 	}
-	return &machineCustodyLease{fd: fd}, nil
+	return &machineCustodyLease{fd: fd, identity: fmt.Sprintf("%d:%d", uint64(lease.Dev), uint64(lease.Ino))}, nil
 }
 
 func (l *machineCustodyLease) release() {

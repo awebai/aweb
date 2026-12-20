@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -53,7 +54,10 @@ type machineCustodyIndex struct {
 	Drain   string `json:"drain,omitempty"`
 	// DrainOwner is the selected machine owner who recorded Drain: only that
 	// owner may take over a drain whose process is gone.
-	DrainOwner string                              `json:"drain_owner,omitempty"`
+	DrainOwner string `json:"drain_owner,omitempty"`
+	// DrainLease is the device and inode of the lease file the recording
+	// process locked.
+	DrainLease string                              `json:"drain_lease,omitempty"`
 	Runs       map[string]machineCustodyDependency `json:"runs"`
 }
 
@@ -84,7 +88,8 @@ func readMachineCustodyIndex(dir string) (machineCustodyIndex, error) {
 	}
 	if err := json.Unmarshal(raw, &index); err != nil || index.Version != 1 || index.Runs == nil ||
 		(index.Drain != "" && !permanentRunUUID.MatchString(index.Drain)) ||
-		(index.DrainOwner != "" && (index.Drain == "" || !strings.HasPrefix(index.DrainOwner, "did:aw:"))) {
+		(index.DrainOwner != "" && (index.Drain == "" || !strings.HasPrefix(index.DrainOwner, "did:aw:"))) ||
+		(index.DrainLease != "" && (index.Drain == "" || !machineCustodyLeaseIdentity.MatchString(index.DrainLease))) {
 		return index, errors.New("the original machine custody index is invalid")
 	}
 	canonical, err := json.Marshal(index)
@@ -102,6 +107,21 @@ func readMachineCustodyIndex(dir string) (machineCustodyIndex, error) {
 		}
 	}
 	return index, nil
+}
+
+var machineCustodyLeaseIdentity = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
+
+// machineCustodyDrainRecorded reports whether a drain is recorded in the
+// store's index; a store with no index has none.
+func machineCustodyDrainRecorded(dir string) (bool, error) {
+	if _, err := os.Lstat(filepath.Join(dir, "machine-custody.json")); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	index, err := readMachineCustodyIndex(dir)
+	if err != nil {
+		return false, err
+	}
+	return index.Drain != "", nil
 }
 
 func readMachineCustodyAdmission(dir string) (machineCustodyIndex, error) {
@@ -200,6 +220,10 @@ func beginMachineCustodyDrain(dir string, initialize bool, owner string, authori
 			refusal = fmt.Sprintf("an earlier machine custody drain has no recorded owner and cannot be taken over: once no install or remove of the wake service is running, remove its \"drain\" member from %s by hand", filepath.Join(dir, "machine-custody.json"))
 		case index.DrainOwner != owner:
 			refusal = "an earlier machine custody drain belongs to another machine owner"
+		case index.DrainLease != lease.identity:
+			// The lock the recording process held was on another file: a
+			// free lock on this one does not show that process is gone.
+			refusal = fmt.Sprintf("the lease of an earlier machine custody drain was replaced, so its process cannot be shown to have ended: once no install or remove of the wake service is running, remove the \"drain\" member from %s by hand", filepath.Join(dir, "machine-custody.json"))
 		}
 		if refusal != "" {
 			unlock()
@@ -238,7 +262,7 @@ func beginMachineCustodyDrain(dir string, initialize bool, owner string, authori
 		if err != nil {
 			return err
 		}
-		index.Drain, index.DrainOwner = token, owner
+		index.Drain, index.DrainOwner, index.DrainLease = token, owner, lease.identity
 		return writeMachineCustodyIndex(dir, index)
 	})
 	unlock()
@@ -283,7 +307,7 @@ func finishMachineCustodyDrain(dir, drain string, clear bool) error {
 	if index.Drain != drain {
 		return errors.New("the installed custody drain changed")
 	}
-	index.Drain, index.DrainOwner = "", ""
+	index.Drain, index.DrainOwner, index.DrainLease = "", "", ""
 	if clear {
 		index.Runs = map[string]machineCustodyDependency{}
 	}

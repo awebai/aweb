@@ -2,16 +2,19 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/internal/wakeservice"
 	"golang.org/x/sys/unix"
 )
 
@@ -299,4 +302,100 @@ func TestMachineCustodyDrainLeftByAKilledChange(t *testing.T) {
 			})
 		}
 	})
+}
+
+// A free lock proves the recording process gone only on the lease file it
+// locked: a lease removed or replaced while its drain is recorded refuses
+// the takeover and keeps admission fenced.
+func TestMachineCustodyDrainNeedsTheSameLease(t *testing.T) {
+	for name, replace := range map[string]func(string) error{
+		"removed": os.Remove,
+		"replaced": func(path string) error {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			return os.WriteFile(path, nil, 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := drainDir(t)
+			startDrainChild(t, dir, false).kill(t)
+			before, err := readMachineCustodyIndex(dir)
+			if err != nil || before.DrainLease == "" {
+				t.Fatalf("the drain does not record its lease: %+v %v", before, err)
+			}
+			if err := replace(filepath.Join(dir, machineCustodyDrainLeaseFile)); err != nil {
+				t.Fatal(err)
+			}
+			_, err = beginMachineCustodyDrain(dir, false, drainOwnerFixture, authorizedDrain)
+			if err == nil || !strings.Contains(err.Error(), "was replaced") ||
+				!strings.Contains(err.Error(), filepath.Join(dir, "machine-custody.json")) {
+				t.Fatalf("a takeover crossed a lost lease: %v", err)
+			}
+			after, err := readMachineCustodyIndex(dir)
+			if err != nil || after.Drain != before.Drain || after.DrainOwner != before.DrainOwner || after.DrainLease != before.DrainLease {
+				t.Fatalf("a refused takeover changed the drain: %+v %v", after, err)
+			}
+			if _, err := readMachineCustodyAdmission(dir); err == nil {
+				t.Fatal("admission crossed a drain whose lease was lost")
+			}
+		})
+	}
+}
+
+// A lease this process creates is 0600 whatever the umask. The index and
+// its lock exist already; only the lease is new.
+func TestMachineCustodyDrainLeaseUnderAStrictUmask(t *testing.T) {
+	dir := drainDir(t)
+	finish, err := beginMachineCustodyDrain(dir, true, drainOwnerFixture, authorizedDrain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := finish(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, machineCustodyDrainLeaseFile)); err != nil {
+		t.Fatal(err)
+	}
+	old := syscall.Umask(0o277)
+	finish, err = beginMachineCustodyDrain(dir, false, drainOwnerFixture, authorizedDrain)
+	syscall.Umask(old)
+	if err != nil {
+		t.Fatalf("a strict umask refused the lease this process created: %v", err)
+	}
+	if err := finish(true); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, machineCustodyDrainLeaseFile))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the created lease is not 0600: %v %v", info.Mode(), err)
+	}
+}
+
+// The ordinary remove, with the unit already gone, ends a drain left by a
+// killed change through the same hooks the command uses.
+func TestRemoveEndsADrainLeftByAKilledChange(t *testing.T) {
+	dir := drainDir(t)
+	startDrainChild(t, dir, false).kill(t)
+	service := wakeservice.Service{
+		Host:                 wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), Home: canonicalDir(t)},
+		CustodyDrainRecorded: func(context.Context) (bool, error) { return machineCustodyDrainRecorded(dir) },
+		CustodyDrain: func(_ context.Context, initialize bool) (func(bool) error, error) {
+			return beginMachineCustodyDrain(dir, initialize, drainOwnerFixture, authorizedDrain)
+		},
+	}
+	t.Setenv("XDG_CONFIG_HOME", "")
+	if _, err := service.Remove(context.Background()); err != nil {
+		var refused *wakeservice.Error
+		if errors.As(err, &refused) && refused.Code == wakeservice.CodeUnsupported {
+			t.Skipf("no service manager command here: %v", err)
+		}
+		t.Fatal(err)
+	}
+	if recorded, err := machineCustodyDrainRecorded(dir); err != nil || recorded {
+		t.Fatalf("remove left the killed change's drain recorded: %v %v", recorded, err)
+	}
+	if _, err := readMachineCustodyAdmission(dir); err != nil {
+		t.Fatalf("admission stayed fenced after the ordinary remove: %v", err)
+	}
 }

@@ -93,13 +93,16 @@ type Daemon struct {
 // and Commit are the broker it runs, and Broker asks the one that answers.
 type Service struct {
 	Host
-	Program        []string
-	Version        string
-	Commit         string
-	Broker         func() (Daemon, error)
-	Custody        bool
-	CustodyDrain   func(context.Context, bool) (finish func(completed bool) error, err error)
-	trustedManager bool
+	Program      []string
+	Version      string
+	Commit       string
+	Broker       func() (Daemon, error)
+	Custody      bool
+	CustodyDrain func(context.Context, bool) (finish func(completed bool) error, err error)
+	// CustodyDrainRecorded reports a drain that an interrupted install or
+	// remove left recorded, which the ordinary command then takes over.
+	CustodyDrainRecorded func(context.Context) (bool, error)
+	trustedManager       bool
 }
 
 // Status is what the manager and the broker say of the service.
@@ -175,7 +178,7 @@ func (s Service) Install(ctx context.Context) (started bool, warnings []string, 
 	}
 	warnings = s.warnings(ctx)
 	if installed == text && s.runs(broker, pid) {
-		return false, warnings, nil
+		return false, warnings, s.endRetainedDrain(ctx, installed, pid, func() int { return s.pid(ctx) })
 	}
 	finish, err := s.beforeCustodyChange(ctx, installed)
 	if err != nil {
@@ -211,6 +214,36 @@ func (s Service) runs(broker Daemon, pid int) bool {
 	return broker.Running && pid != 0 && broker.PID == pid && broker.Version == s.Version && broker.Commit == s.Commit
 }
 
+// endRetainedDrain settles an install that has nothing left to change: the
+// unit is already this release and runs as pid. An install interrupted after
+// the manager started it completed its change but left its drain recorded;
+// the owner's rerun takes that drain over and ends it, discharging the runs
+// that have closed. With no drain recorded it changes nothing.
+func (s Service) endRetainedDrain(ctx context.Context, installed string, pid int, current func() int) error {
+	if !strings.Contains(installed, custodyMarker) {
+		return nil
+	}
+	retained, err := s.custodyDrainRecorded(ctx)
+	if err != nil || !retained {
+		return err
+	}
+	finish, err := s.beforeCustodyChange(ctx, installed)
+	if err != nil {
+		return err
+	}
+	if current() != pid {
+		return errors.Join(fail(CodeManager, "the custody unit process changed during drain"), finish(false))
+	}
+	return finish(true)
+}
+
+func (s Service) custodyDrainRecorded(ctx context.Context) (bool, error) {
+	if s.CustodyDrainRecorded == nil {
+		return false, nil
+	}
+	return s.CustodyDrainRecorded(ctx)
+}
+
 func (s Service) beforeCustodyChange(ctx context.Context, installed string) (func(bool) error, error) {
 	protected := strings.Contains(installed, custodyMarker)
 	if !protected && !s.Custody {
@@ -229,8 +262,24 @@ func (s Service) Remove(ctx context.Context) (removed bool, err error) {
 		return false, err
 	}
 	installed, err := s.installed()
-	if err != nil || installed == "" {
+	if err != nil {
 		return false, err
+	}
+	if installed == "" {
+		// A remove interrupted after the unit was gone left its drain
+		// recorded: the removal completed, so take the drain over and end it.
+		retained, err := s.custodyDrainRecorded(ctx)
+		if err != nil || !retained {
+			return false, err
+		}
+		if s.CustodyDrain == nil {
+			return false, fail(CodeManager, "the machine custody drain is unavailable")
+		}
+		finish, err := s.CustodyDrain(ctx, false)
+		if err != nil {
+			return false, err
+		}
+		return false, finish(true)
 	}
 	if strings.Contains(installed, custodyMarker) {
 		s.trustedManager = true
